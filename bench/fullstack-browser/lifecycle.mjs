@@ -52,7 +52,7 @@ function parserURLs() {
     assets: [...document.querySelectorAll('link[rel~="stylesheet"][href],img[src]')].map((el) => ({
       type: el.localName === "link" ? "Stylesheet" : "Image", ...asset(el.localName === "link" ? el.href : el.currentSrc || el.src) })) };
 }
-async function boundedSend(session, method, params, timeoutMs = 1000) {
+export async function boundedSend(session, method, params, timeoutMs = 1000) {
   let timer;
   try { return await Promise.race([session.send(method, params), new Promise((_, reject) => {
     timer = setTimeout(() => reject(new Error(`${method} observation deadline exceeded`)), timeoutMs);

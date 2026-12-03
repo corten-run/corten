@@ -791,8 +791,9 @@ For enhanced writes, the native form declares its typed server-function path. Th
 reads that declaration on the same mounted node it listens to and rechecks the method and
 full action on the trusted submit. Capture and replay confirm the port against the initial
 document request and bind the full action to the canonical item route with the default
-seller and sort values. Cancellation is observed while the same event bubbles to the
-window, not by reading the event later. The prevented submit must precede a same-document fetch to the exact,
+seller and sort values. The observer reads the trusted event's native timestamp in a
+Chromium isolated world during propagation and checks cancellation as the same event bubbles
+to the window. The prevented submit must precede a same-document fetch to the exact,
 query-free action URL from the matched code. Browser dispatch and terminal times cannot
 fall after their corresponding journal receipts, apart from timestamp rounding. This establishes the observed order and code
 provenance, not that the submit handler caused the fetch. The URL-encoded action must send the action's locale,
@@ -803,8 +804,9 @@ request digest. Its body read must follow the transfer terminal and finish by ac
 before the DOM checkpoint. The dispatch wall time must agree with Chromium's independent
 monotonic samples, and dispatch must follow the submit on Chromium's own clock. A bounded
 pre-submit sample provides the active document's navigation origin; a submit after the
-POST receipt refuses independently. The store read starts after this action's DOM read completes and
-finishes before its post-read resource checkpoint. DOM, store contents and cleanup checks still apply.
+POST receipt refuses independently. The host's monotonic clock places the independent store read
+after this action's DOM read and before its post-read resource checkpoint, even when the wall clock
+records the same millisecond. DOM, store contents and cleanup checks still apply.
 The HTML rejection probes are retained. Enhanced Leptos cases also require HTTP 403 and
 unchanged independent store readback for both cross-site probes sent to the exact
 server-function URL as URL-encoded requests accepting JSON. A parse error does not count

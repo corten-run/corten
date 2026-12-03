@@ -330,13 +330,17 @@ export function leptosWriteEndpoint(row, request, action, evidence, journal = ev
     || !within(postBody.startedAt, postBody.queuedAt, postBody.receivedAt) || !within(postBody.receivedAt, postBody.startedAt, end)
     || !hash(request.bodySha256) || postBody.bodySha256 !== request.bodySha256
     || !Number.isSafeInteger(decodedBytes) || decodedBytes < 0 || decodedBytes > 16 * 1024 ** 2 || postBody.bytes !== decodedBytes) return null;
-  const read = row.readback, domRead = row.dom?.readWindow;
-  // The independent read follows this action's settled DOM and ends before the
-  // post-read resource checkpoint. Date.now records whole milliseconds.
+  const read = row.readback, domRead = row.dom?.readWindow, readClock = read?.clock;
+  // Use the shared host monotonic clock for ordering, not a whole-millisecond
+  // pause between observations. Wall stamps still corroborate the saved read.
   if (read?.outcome !== "read" || ![domRead?.startedAt, domRead?.finishedAt, read.startedAt, read.finishedAt].every(Number.isSafeInteger)
      || !within(domRead.startedAt, Math.floor(origin + row.resourcesAtDOM.at), domRead.finishedAt)
-     || !within(read.startedAt, domRead.finishedAt + 1, read.finishedAt)
-     || !within(read.finishedAt + 1, read.startedAt, origin + row.resources?.at)) return null;
+     || !within(read.startedAt, domRead.finishedAt, read.finishedAt)
+     || !within(row.domObservedAt, row.resourcesAtDOM.at, readClock?.startedAt)
+     || !within(readClock?.finishedAt, readClock?.startedAt, row.resources?.at)
+     || domRead.finishedAt > origin + row.domObservedAt + 2
+     || Math.abs(origin + readClock.startedAt - read.startedAt) > 2
+     || Math.abs(origin + readClock.finishedAt - read.finishedAt) > 2) return null;
   for (const [asset, script] of [[leptosClient, glue], [leptosWasm, wasm]]) {
     const loads = events.filter((e) => e.event === post.event && e.frame === post.frame && e.loader === post.loader
       && e.method === "GET" && e.redirectStatus === null && e.urlSha256 === urlHash(asset) && e.receivedAt < start);

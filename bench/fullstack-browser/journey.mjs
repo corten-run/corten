@@ -120,6 +120,7 @@ export async function readStore(base, specification, request, observation = null
   if (observation) Object.assign(observed, { requestId: randomUUID(), context: observation.byRequest.get(request)?.id ?? null,
     app: observation.app, case: observation.case, round: observation.round, source: observation.source, phase, startedAt: Date.now(), finishedAt: null, responseEvidence: null });
   else if (withClock) Object.assign(observed, { startedAt: Date.now(), finishedAt: null });
+  if (withClock) observed.clock = { startedAt: performance.now(), finishedAt: null };
   try {
     const response = await request.get(base + specification.path, { maxRedirects: 0, headers: { accept: "application/json", "cache-control": "no-cache" }, timeout: 5000 });
     observed.status = response.status();
@@ -134,6 +135,7 @@ export async function readStore(base, specification, request, observation = null
       catch { observed.captureFailure = "public-readback-unproved"; }
     }
     if (observation || withClock) observed.finishedAt = Date.now();
+    if (withClock) observed.clock.finishedAt = performance.now();
     return { ...observed, outcome: "read" };
   } catch (e) { e.readback = { ...observed, reason: e.message }; throw e; }
 }
@@ -283,6 +285,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
         }
         row.resourcesAtDOM = await resources.checkpoint();
         row.dom = await observeDOM();
+        if (leptosForm) row.domObservedAt = performance.now();
         await nativeForm(page, row.dom.native, app, profile.js, cdp);
         assert.equal(row.dom.url.path, step.path, "visible logical route differs from action");
         if (step.kind === "initial") {

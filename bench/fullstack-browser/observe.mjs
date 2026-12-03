@@ -9,7 +9,7 @@ import { leptosFormEnhancement, leptosPayloadSha256, singleFetchData } from "./n
 import { NativeNetworkAudit, responseDateHash } from "./cancellations.mjs";
 import { performance } from "node:perf_hooks";
 import { installResourceObserver, ResourceAudit } from "./resources.mjs";
-import { PlatformLifecycle } from "./lifecycle.mjs";
+import { boundedSend, PlatformLifecycle } from "./lifecycle.mjs";
 import { collectBrowserDOM } from "./native-browser-dom.mjs";
 import { retainBrowserDOMProjection } from "./native-responses.mjs";
 
@@ -138,9 +138,24 @@ export function observeNetwork(page) {
 export async function observeLeptosSubmit(page, formReceipt) {
   const expected = formReceipt?.enhancement?.documentSha256;
   if (!expected) return null;
-  let observer;
-  try {
-    observer = await page.locator(".marketplace__alert form").evaluateHandle((form) => {
+  let cdp, objectId;
+  const call = async (functionDeclaration) => (await boundedSend(cdp, "Runtime.callFunctionOn",
+    { functionDeclaration, objectId, returnByValue: true, silent: true })).result?.value;
+  const finish = async () => {
+    if (!cdp) return null;
+    try { return objectId ? await call("function () { return this.finish(); }") : null; }
+    catch { return null; }
+    finally {
+      const session = cdp;
+      cdp = null;
+      await session.detach().catch(() => {});
+    }
+  };
+  // The page's JavaScript can rewrite both an Event instance and its main-world
+  // prototype. Listen in an isolated world and read the native timestamp in flight.
+  const arm = () => {
+      const form = document.querySelector(".marketplace__alert form");
+      if (!(form instanceof HTMLFormElement)) return null;
       const url = location.href;
       const current = () => form.isConnected && location.href === url && document.querySelector(".marketplace__alert form") === form;
       const declaration = () => {
@@ -151,6 +166,8 @@ export async function observeLeptosSubmit(page, formReceipt) {
       };
       const observed = declaration();
       if (!observed) return null;
+      const elapsedMs = Object.getOwnPropertyDescriptor(Event.prototype, "timeStamp").get;
+      const timeOrigin = performance.timeOrigin;
       let count = 0, submit = null;
       const read = (event) => {
         count = Math.min(count + 1, 2);
@@ -158,7 +175,7 @@ export async function observeLeptosSubmit(page, formReceipt) {
         if (event instanceof SubmitEvent && event.isTrusted && event.target === form
           && buttons.length === 1 && event.submitter === buttons[0] && buttons[0].form === form
           && declared?.method === observed.method && declared.action === observed.action
-          && declared.endpoint === observed.endpoint && event.cancelable) submit = { event, declared, prevented: null };
+          && declared.endpoint === observed.endpoint && event.cancelable) submit = { event, declared, at: elapsedMs.call(event), prevented: null };
       };
       // Snapshot during propagation. The Event can acquire defaultPrevented
       // later, even after its default action has already run.
@@ -172,27 +189,30 @@ export async function observeLeptosSubmit(page, formReceipt) {
         form.removeEventListener("submit", read, true);
         window.removeEventListener("submit", cancellation);
         return count === 1 && submit && submit.prevented !== null && current()
-          ? { ...submit.declared, timeOrigin: performance.timeOrigin, elapsedMs: submit.event.timeStamp, prevented: submit.prevented } : null;
+          ? { ...submit.declared, timeOrigin, elapsedMs: submit.at, prevented: submit.prevented } : null;
       } };
-    });
-    const observed = await observer.evaluate((binding) => binding?.observed ?? null);
+  };
+  try {
+    cdp = await page.context().newCDPSession(page);
+    const { frameTree } = await boundedSend(cdp, "Page.getFrameTree");
+    const { executionContextId: contextId } = await boundedSend(cdp, "Page.createIsolatedWorld",
+      { frameId: frameTree.frame.id, worldName: "corten-leptos-submit" });
+    const { result } = await boundedSend(cdp, "Runtime.evaluate", { expression: `(${arm.toString()})()`, contextId, silent: true });
+    objectId = result?.objectId;
+    const observed = objectId && await call("function () { return this.observed; }");
     if (observed && sha256(observed.url) === expected && observed.method === formReceipt.method
       && observed.path === formReceipt.action && observed.endpoint === formReceipt.leptosAction) {
       const formNode = randomUUID(), formActionSha256 = sha256(observed.action);
       return { form: { ...formReceipt, enhancement: { ...formReceipt.enhancement, formNode, formActionSha256 } },
         finish: async () => {
-          try {
-            const receipt = await observer.evaluate((binding) => binding.finish());
-            return receipt && { formNode, formActionSha256: sha256(receipt.action), method: receipt.method,
-              endpoint: receipt.endpoint, documentSha256: sha256(receipt.url), at: receipt.timeOrigin + receipt.elapsedMs,
-              timeOrigin: receipt.timeOrigin, elapsedMs: receipt.elapsedMs, prevented: receipt.prevented, preventionBasis: "window-bubble" };
-          } catch { return null; }
-          finally { await observer.dispose().catch(() => {}); }
+          const receipt = await finish();
+          return receipt && { formNode, formActionSha256: sha256(receipt.action), method: receipt.method,
+            endpoint: receipt.endpoint, documentSha256: sha256(receipt.url), at: receipt.timeOrigin + receipt.elapsedMs,
+            timeOrigin: receipt.timeOrigin, elapsedMs: receipt.elapsedMs, prevented: receipt.prevented, preventionBasis: "window-bubble" };
         } };
     }
   } catch { /* No mounted form binding. */ }
-  await observer?.evaluate((binding) => { binding?.finish(); }).catch(() => {});
-  await observer?.dispose().catch(() => {});
+  await finish();
   return null;
 }
 

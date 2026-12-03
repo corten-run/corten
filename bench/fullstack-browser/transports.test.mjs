@@ -44,8 +44,8 @@ test("Leptos enhanced writes require an observed submit, exact endpoint, and all
     documentSha256: observed.enhancement.documentSha256, at: 2000, timeOrigin: 1926, elapsedMs: 74,
     prevented: true, preventionBasis: "window-bubble" };
   const row = { formBefore: observed, leptosSubmit: submitReceipt, at: 70, dispatchStartedAt: 99, timing: { settledObservedMs: 20 },
-    resourcesAtDOM: { at: 120 }, resources: { at: 145.25 }, dom: { readWindow: { startedAt: 2028, finishedAt: 2031 } },
-    readback: { outcome: "read", startedAt: 2032, finishedAt: 2035 } };
+    resourcesAtDOM: { at: 120 }, resources: { at: 145.25 }, dom: { readWindow: { startedAt: 2028, finishedAt: 2031 } }, domObservedAt: 131.1,
+    readback: { outcome: "read", startedAt: 2032, finishedAt: 2035, clock: { startedAt: 132.1, finishedAt: 135.3 } } };
   const answer = '{"message":"Alerte cr\u00e9\u00e9e"}';
   const posted = { method: "POST", path, query: {}, transport, resource: "fetch", urlSha256: digest(origin + path), status: 200, completed: true, failure: null,
     bodySha256: digest(answer), bytes: { decodedBody: Buffer.byteLength(answer), encodedBody: 42 },
@@ -160,11 +160,19 @@ test("Leptos enhanced writes require an observed submit, exact endpoint, and all
     assert.equal(read(row, posted, initial, conflict), null);
   });
   await t.test("refuses a readback outside its own completed write", () => {
-    for (const [startedAt, finishedAt] of [[1975, 1981], [2002, 2010], [2032, 2023], [2023, 2024], [2031, 2035], [2033, 2045], [2033, 2046]]) {
+    for (const [startedAt, finishedAt] of [[1975, 1981], [2002, 2010], [2032, 2023], [2023, 2024], [2029, 2035], [2033, 2045], [2033, 2046]]) {
       const readback = { ...row.readback, startedAt, finishedAt };
       assert.equal(read({ ...row, readback }), null, `${startedAt}..${finishedAt}`);
     }
     assert.equal(read({ ...row, dom: undefined }), null, "DOM read completion missing");
+  });
+  await t.test("same-millisecond DOM/readback/checkpoint observations keep their monotonic order", () => {
+    const readback = { ...row.readback, startedAt: 2031, finishedAt: 2031, clock: { startedAt: 131.2, finishedAt: 131.4 } };
+    const sameTick = { ...row, readback, resources: { at: 131.5 } };
+    assert.equal(read(sameTick), path);
+    for (const clock of [{ startedAt: 131.05, finishedAt: 131.4 }, { startedAt: 131.4, finishedAt: 131.2 },
+      { startedAt: 131.2, finishedAt: 131.55 }, null]) assert.equal(read({ ...sameTick, readback: { ...readback, clock } }), null);
+    assert.equal(read({ ...sameTick, domObservedAt: undefined }), null);
   });
   const withPostBody = (patch) => ({ ...journal, events: journal.events.map((e) => e === postBody ? { ...e, ...patch } : e) });
   await t.test("binds the POST response digest independently of the request payload", () => {
@@ -400,7 +408,7 @@ test("only the observed Leptos form node with its unchanged declaration can supp
       const before = !change && await listenerCounts();
       const binding = await observeLeptosSubmit(page, formBefore);
       assert.ok(binding);
-      if (!change) assert.deepEqual(await listenerCounts(), before.map((count) => count + 1));
+      if (!change) assert.deepEqual(await listenerCounts(), before, "Isolated observers are not application resources");
       await form.evaluate((node, change) => {
         if (change === "replace") node.replaceWith(node.cloneNode(true));
         if (change === "move") {
@@ -417,12 +425,54 @@ test("only the observed Leptos form node with its unchanged declaration can supp
       const receipt = await binding.finish();
       if (change) assert.equal(receipt, null, change);
       else {
-        assert.deepEqual(await listenerCounts(), before, "Both observer listeners must return to their pre-arm counts");
+        assert.deepEqual(await listenerCounts(), before, "Submit observation must not change application counts");
         assert.equal(receipt?.prevented, true);
         assert.equal(receipt.formNode, binding.form.enhancement.formNode);
         assert.equal(receipt.formActionSha256, binding.form.enhancement.formActionSha256);
       }
     }
+  } finally {
+    await browser?.close(); server.closeAllConnections(); await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("a page cannot time-shift a trusted Leptos submit before an earlier native POST", { timeout: 30000 }, async () => {
+  const path = "/marketplace/fr-FR/item_2", endpoint = "/api/marketplace-alert";
+  const server = createServer((req, res) => {
+    if (req.method === "POST") { req.resume(); res.end("ok"); return; }
+    res.setHeader("content-type", "text/html");
+    res.end(`<!doctype html><section class="marketplace__alert">
+      <form method="post" action="${path}?seller=&amp;sort=asc" data-leptos-alert-action="${endpoint}"><button type="submit">Notify me</button></form>
+      </section><script>
+        const native = Object.getOwnPropertyDescriptor(Event.prototype, "timeStamp").get;
+        Object.defineProperty(Event.prototype, "timeStamp", {get: () => 1});
+        document.querySelector("form").addEventListener("submit", event => {
+          event.preventDefault();
+          window.nativeSubmitAt = native.call(event);
+          Object.defineProperty(event, "timeStamp", {value: 2});
+        });
+      </script>`);
+  });
+  server.listen(0, "127.0.0.1"); await once(server, "listening");
+  let browser;
+  try {
+    browser = await chromium.launch();
+    const page = await browser.newPage(), cdp = await page.context().newCDPSession(page);
+    await cdp.send("Performance.enable"); await cdp.send("Network.enable");
+    await page.goto(`http://127.0.0.1:${server.address().port}${path}`);
+    const form = await nativeForm(page, { form: { method: "POST", action: path, leptosAction: endpoint }, markers: { leptos: true } }, "leptos", true);
+    const binding = await observeLeptosSubmit(page, form);
+    assert.ok(binding);
+    const nav = (await cdp.send("Performance.getMetrics")).metrics.find(({ name }) => name === "NavigationStart").value;
+    const beforeClick = new Promise((resolve) => cdp.on("Network.requestWillBeSent", (e) => {
+      if (e.request.method === "POST") resolve((e.timestamp - nav) * 1000);
+    }));
+    await page.evaluate((url) => fetch(url, { method: "POST" }), endpoint);
+    const nativePostAt = await beforeClick;
+    await page.locator("form button").click();
+    const submit = await binding.finish();
+    assert.equal(submit.elapsedMs, await page.evaluate(() => window.nativeSubmitAt));
+    assert.ok(nativePostAt < submit.elapsedMs, "the earlier native POST must not follow the trusted submit");
   } finally {
     await browser?.close(); server.closeAllConnections(); await new Promise((resolve) => server.close(resolve));
   }

@@ -234,7 +234,7 @@ function storeReads(e, profile, summary, app, endpoints, block, nativeProof) {
   if (!nativeProof?.readbacks) block("Independent readback endpoint/context/source binding is not independently bundled; custom target paths are never opened");
 }
 
-function observationTiming(e, block, caseKey) {
+function observationTiming(e, block, profile, app) {
   let latest = e.clock.startedAt, previous = e.clock.startedAt;
   const windows = [];
   const durationKeys = ["dispatchMs", "visibleChangeObservedMs", "settledObservedMs"];
@@ -288,10 +288,10 @@ function observationTiming(e, block, caseKey) {
       latest = Math.max(latest, at);
     }
   }
-  return Math.max(latest, receiptChronology(e, windows, block, caseKey));
+  return Math.max(latest, receiptChronology(e, windows, block, profile, app));
 }
 
-function receiptChronology(e, windows, block, caseKey) {
+function receiptChronology(e, windows, block, { key: caseKey, js }, app) {
   const origin = e.clock.startedAt, missing = (v) => v === null || v === undefined;
   for (const row of e.steps.filter((r) => r.formBefore?.enhancement?.bindingProof)) {
     if (!validateBindingWindow(row.formBefore.enhancement, e, row, row.bindingWindow?.case))
@@ -363,7 +363,7 @@ function receiptChronology(e, windows, block, caseKey) {
             need(validateBindingClockPhase(r, e, caseKey, saved), "Unbound or inconsistent native binding-clock phase");
           else if (r.event === "native-clock-sample" && r.phase?.startsWith("leptos-")) {
             const rows = e.steps.filter((row) => row.action?.input && r.phase === `leptos-${row.action.id}-native-clock`);
-            need((application || saved.events.indexOf(r) < j.events.length) && e.architecture === "leptos" && e.environment.js && rows.length === 1
+            need((application || saved.events.indexOf(r) < j.events.length) && app === "leptos" && js && rows.length === 1
               && saved.events.filter((clock) => clock.event === r.event && clock.phase === r.phase).length === 1,
               "Unbound native Leptos submit-clock phase");
             order(origin + rows[0].at, started, "Leptos submit-clock/action");
@@ -523,7 +523,7 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
   if (e.functionalChecksPassed === undefined) block("Functional checks interrupted before aggregate observation");
   same(e.environment, { ...settings.profiles[profile.device], js: profile.js }, "Native environment differs from profile");
   need(e.clock?.origin === "node.performance.now" && finite(e.clock.startedAt), "Native observation clock missing/malformed");
-  const latestObservation = observationTiming(e, block, profile.key);
+  const latestObservation = observationTiming(e, block, profile, app);
   storeReads(e, profile, summary, app, endpoints, block, nativeProof);
   if (e.resourceBaseline) { resource(e.resourceBaseline); same(e.resourceBaseline.scriptExecutionEnabled, profile.js, "Baseline JS configuration differs from profile"); }
   else block("Native resource baseline missing");
