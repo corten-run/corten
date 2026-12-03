@@ -530,19 +530,19 @@ impl sealed::Sealed for f32 {
         }
         let adjusted = || {
             let cap = &out[hi.clone()];
-            let cap = Decimal::from_f32_hint(cap, fraction_places(cap))?;
+            let cap = Decimal::from_f32_hint(self, cap, fraction_places(cap))?;
             if places > 12 && drawn_cap_covers_step(self, step, cap) {
                 return None;
             }
             let e = -(places as i32);
-            let from = Decimal::from_f32_hint(from, min_places)?;
-            let gap = Decimal::from_f32_hint(gap, step_places)?;
+            let from = Decimal::from_f32_hint(min, from, min_places)?;
+            let gap = Decimal::from_f32_hint(step, gap, step_places)?;
             let limit = 10u128.pow(f32::DIGITS - 1);
             f32_native_max(
                 Bounds::new(min, self).step(step),
                 e,
-                from.at(e)?,
-                gap.at(e)?,
+                from.native_floor_at(e)?,
+                gap.native_floor_at(e)?,
                 cap,
                 short_grid_coefficients(from, gap, limit),
             )
@@ -696,7 +696,7 @@ macro_rules! float {
                             let short = short_grid_coefficients(from, gap, limit);
                             if <$t>::MANTISSA_DIGITS == f32::MANTISSA_DIGITS && min < max {
                                 let bounds = Bounds::new(min as f32, max as f32).step(step as f32);
-                                if let Some(text) = cap.and_then(|cap| f32_native_max(bounds, exponent, from_digits, step_digits, cap, short)) {
+                                if let Some(text) = cap.and_then(|cap| f32_native_max(bounds, exponent, from_digits as i64, step_digits as i64, cap, short)) {
                                     return Some(text);
                                 }
                             }
@@ -784,6 +784,15 @@ struct Decimal {
 // The number of decimal digits Blink keeps in fixed fractional input and arithmetic.
 const NATIVE_DECIMAL_PLACES: usize = 18;
 const NATIVE_DECIMAL_LIMIT: i128 = 1_000_000_000_000_000_000;
+const NATIVE_SCALES: [i64; NATIVE_DECIMAL_PLACES + 1] = {
+    let mut scales = [1; NATIVE_DECIMAL_PLACES + 1];
+    let mut i = 1;
+    while i < scales.len() {
+        scales[i] = 10 * scales[i - 1];
+        i += 1;
+    }
+    scales
+};
 
 // Below 2^23 grid units the binary32 rounding interval is narrower than one unit.
 // If a grid point reads as max, its shortest spelling can use no more places than
@@ -791,7 +800,7 @@ const NATIVE_DECIMAL_LIMIT: i128 = 1_000_000_000_000_000_000;
 // boundary the power of ten itself has the shortest spelling. The prefill uses the
 // same spacing test, taking a finer minimum into account before excluding a repair.
 fn f32_cap_needs_check(min: f32, max: f32, step: f32, places: usize) -> bool {
-    let scale = 10_i64.pow(places as u32);
+    let scale = NATIVE_SCALES[places];
     if f64::from(max.abs()) * (scale as f64) < 8_388_608.0 {
         return false;
     }
@@ -836,7 +845,8 @@ fn drawn_cap_covers_step(max: f32, step: f32, cap: Decimal) -> bool {
     // exact power of ten. A strict comparison after both coefficients round
     // to f64 proves the same ordering before rounding; equality defers.
     let threshold = (lower + f64::from(step.next_up())).next_up();
-    cap.digits as f64 > threshold * 10_u64.pow(cap.exponent.unsigned_abs()) as f64
+    i64::try_from(cap.digits)
+        .is_ok_and(|digits| digits as f64 > threshold * NATIVE_SCALES[cap.exponent.unsigned_abs() as usize] as f64)
 }
 
 // With a spare decimal digit there is no shortest-spelling tie with the
@@ -846,49 +856,40 @@ fn short_grid_coefficients(from: Decimal, gap: Decimal, limit: u128) -> (bool, b
 }
 
 // Use the decimals already drawn for these hints (or already read to check a prefill).
-fn f32_native_max(
-    bounds: Bounds<f32>,
-    exponent: i32,
-    from: i128,
-    gap: i128,
-    cap: Decimal,
-    short: (bool, bool),
-) -> Option<Buf<64>> {
+fn f32_native_max(bounds: Bounds<f32>, exponent: i32, from: i64, gap: i64, cap: Decimal, short: (bool, bool)) -> Option<Buf<64>> {
     let Bounds { min, max, step } = bounds;
-    let exact = |value: f32, digits: i128| {
+    let places = exponent.unsigned_abs() as usize;
+    let exact = |value: f32, digits: i64| {
         // An exact spelling is already the nearest to the binary value.
-        exponent >= -12
-            && digits.unsigned_abs() <= 1 << 53
-            && f64::from(value) * 10_u64.pow(exponent.unsigned_abs()) as f64 == digits as f64
+        exponent >= -12 && digits.unsigned_abs() <= 1 << 53 && f64::from(value) * NATIVE_SCALES[places] as f64 == digits as f64
     };
     let same_grid = || (short.0 || exact(min, from)) && (short.1 || exact(step, gap));
-    let limit = NATIVE_DECIMAL_LIMIT;
-    if from.unsigned_abs() >= limit as u128 || !(1..limit).contains(&gap) {
+    let limit = NATIVE_DECIMAL_LIMIT as i64;
+    if from.unsigned_abs() >= limit as u64 || !(1..limit).contains(&gap) {
         return None;
     }
-    let distance = u64::try_from(cap.floor_at(exponent)?.checked_sub(from)?).ok()?;
+    let distance = u64::try_from(cap.native_floor_at(exponent)?.checked_sub(from)?).ok()?;
     if distance >= limit as u64 {
         return None;
     }
     let next = distance - distance % gap as u64 + gap as u64;
-    let upper = from + i128::from(next);
+    // The origin, distance and gap each have at most 18 digits, so their sum fits i64.
+    let upper = from + next as i64;
     // Both neighbors are at least from; the upper must also fit the two upper limits.
     if next >= limit as u64 || upper >= limit {
         return None;
     }
-    let spelling = |digits| {
+    let spelling = |digits: i64| {
         let mut text = Buf { bytes: [0; 64], len: 0 };
-        Decimal { digits, exponent }.write_fixed(&mut text).unwrap();
+        Decimal { digits: i128::from(digits), exponent }.write_fixed(&mut text).unwrap();
         text
     };
-    let reads_as_max = |digits: i128| {
-        if exponent >= -12 && digits.unsigned_abs() <= 1 << 53 {
-            return scaled_rounds_to(max, (-exponent) as usize, digits as f64);
-        }
-        cap_grid_rounds_to(max, (-exponent) as usize, digits as i64)
+    let rounds_to_max = scaled_interval(max, places);
+    let reads_as_max = |digits| {
+        rounds_to_max(digits)
             .unwrap_or_else(|| spelling(digits).text().parse::<f32>().is_ok_and(|v| v.to_bits() == max.to_bits()))
     };
-    (reads_as_max(upper) && !reads_as_max(upper - gap) && (same_grid() || max.on_step(min, step))).then(|| spelling(upper))
+    (!reads_as_max(upper - gap) && reads_as_max(upper) && (same_grid() || max.on_step(min, step))).then(|| spelling(upper))
 }
 
 fn fraction_places(text: &str) -> usize {
@@ -918,37 +919,29 @@ fn zero_grid_coefficient(value: f32, scaled: f64, places: usize, step: i128) -> 
     if digits > 1 << 53 {
         return None;
     }
-    scaled_rounds_to(value, places, digits as f64).then_some(digits)
+    scaled_interval(value, places)(digits)?.then_some(digits)
 }
 
-fn scaled_midpoints(value: f32, places: usize) -> (f64, f64) {
-    let half_scale = 0.5 * 10_u64.pow(places as u32) as f64;
+fn scaled_interval(value: f32, places: usize) -> impl Fn(i64) -> Option<bool> {
+    let half_scale = 0.5 * NATIVE_SCALES[places] as f64;
     let midpoint = |neighbor| (f64::from(value) + f64::from(neighbor)) * half_scale;
-    (midpoint(value.next_down()), midpoint(value.next_up()))
-}
-
-fn scaled_rounds_to(value: f32, places: usize, digits: f64) -> bool {
-    // Each midpoint has at most 25 significant bits; 25 bits times 5^12
-    // still fits the 53-bit significand. Equality belongs to the even f32.
-    let (lo, hi) = scaled_midpoints(value, places);
-    if value.to_bits() & 1 == 0 {
-        (lo..=hi).contains(&digits)
-    } else {
-        lo < digits && digits < hi
-    }
-}
-
-fn cap_grid_rounds_to(value: f32, places: usize, digits: i64) -> Option<bool> {
-    if !(value != 0.0 && value.abs() < f32::MAX && places <= NATIVE_DECIMAL_PLACES) {
-        return None;
-    }
+    let (lo, hi) = (midpoint(value.next_down()), midpoint(value.next_up()));
     // The adjacent f32 sum and 10^places / 2 are exact in f64. Their product
     // and the integer coefficient each round once. Rounding is monotone: distinct
     // rounded values order the exact values, but equality can hide either
     // side of a midpoint or a tie. Leave those cases to the fixed-decimal parser.
-    let (lo, hi) = scaled_midpoints(value, places);
-    let point = digits as f64;
-    (point != lo && point != hi).then_some(lo < point && point < hi)
+    move |digits: i64| {
+        if !(value != 0.0 && value.abs() < f32::MAX) {
+            return None;
+        }
+        let point = digits as f64;
+        if point != lo && point != hi {
+            Some(lo < point && point < hi)
+        } else {
+            // A 25-bit midpoint times 5^12 still fits f64; exact ties belong to the even f32.
+            (places <= 12 && digits.unsigned_abs() <= 1 << 53).then_some(value.to_bits() & 1 == 0)
+        }
+    }
 }
 
 /// Only proposes an index; the caller checks the exact point, range and float bits.
@@ -968,7 +961,17 @@ impl Decimal {
     // places. Its finite spellings are fixed ASCII decimals; the rest end in
     // a letter. Up to 18 digits need neither HTML parsing nor checked i128
     // arithmetic. Keep the full decimal reader for longer hints.
-    fn from_f32_hint(text: &str, places: usize) -> Option<Self> {
+    fn from_f32_hint(value: f32, text: &str, places: usize) -> Option<Self> {
+        if let Some(&scale) = NATIVE_SCALES.get(places) {
+            let scaled = f64::from(value) * scale as f64;
+            // The spelling has an integral coefficient at its own scale. Below
+            // 2^22 the f32 half-spacing is at most 1/4 scaled unit (and the
+            // f64 multiply errs by less than one more quarter). Rounding thus
+            // recovers that *drawn* integer without reading the digits again.
+            if scaled.abs() < 4_194_304.0 {
+                return Some(Self { digits: i128::from(scaled.round_ties_even() as i64), exponent: -(places as i32) });
+            }
+        }
         let magnitude = text.strip_prefix('-').unwrap_or(text);
         if magnitude.len() > i64::MAX.ilog10() as usize + usize::from(places != 0) {
             return Self::from_display(text);
@@ -1009,6 +1012,15 @@ impl Decimal {
         }
         let cut = (exponent - self.exponent) as u32;
         Some(10i128.checked_pow(cut).map_or(-i128::from(self.digits < 0), |scale| self.digits.div_euclid(scale)))
+    }
+
+    // Native origins and steps scale up exactly. A cap can have finer places;
+    // keep Euclidean floor (also for negatives) in that uncommon direction.
+    fn native_floor_at(self, exponent: i32) -> Option<i64> {
+        if self.exponent < exponent {
+            return self.floor_at(exponent)?.try_into().ok();
+        }
+        i64::try_from(self.digits).ok()?.checked_mul(*NATIVE_SCALES.get((self.exponent - exponent) as usize)?)
     }
 
     /// Write a point already checked against the native fixed-width limits.
@@ -1671,7 +1683,7 @@ mod tests {
         let check = |v: f32| {
             for v in [v, -v] {
                 let hint = v.to_string();
-                assert_eq!(Decimal::from_f32_hint(&hint, fraction_places(&hint)), Decimal::from_display(&hint), "{hint}");
+                assert_eq!(Decimal::from_f32_hint(v, &hint, fraction_places(&hint)), Decimal::from_display(&hint), "{hint}");
             }
         };
         for biased in 0..=255 {
@@ -1679,11 +1691,30 @@ mod tests {
                 check(f32::from_bits((biased << 23) | fraction));
             }
         }
+        for scale in NATIVE_SCALES {
+            let boundary = (4_194_304.0 / scale as f64) as f32;
+            for v in [boundary.next_down(), boundary, boundary.next_up()] {
+                check(v);
+            }
+        }
+    }
+
+    #[test]
+    fn native_grid_scaling_matches_wide_floor_or_refuses_overflow() {
+        let max = i128::from(i64::MAX);
+        for digits in [1, -11, max / 10, max / 10 + 1, max, max + 1, -max - 1, -max - 2, i128::MAX] {
+            for exponent in [-20, -18, -1, 0] {
+                let decimal = Decimal { digits, exponent };
+                for native in -18..=0 {
+                    assert_eq!(decimal.native_floor_at(native), decimal.floor_at(native).and_then(|d| d.try_into().ok()));
+                }
+            }
+        }
     }
 
     fn cap_covers_step(cap: f32, step: f32) -> bool {
         let hint = cap.to_string();
-        Decimal::from_f32_hint(&hint, fraction_places(&hint)).is_some_and(|drawn| drawn_cap_covers_step(cap, step, drawn))
+        Decimal::from_f32_hint(cap, &hint, fraction_places(&hint)).is_some_and(|drawn| drawn_cap_covers_step(cap, step, drawn))
     }
 
     #[test]
@@ -1698,7 +1729,7 @@ mod tests {
         for text in ["1000.0000600000001", "1000.0000590000001"] {
             assert_eq!(text.parse::<f32>().unwrap().to_bits(), bounds.max().to_bits());
             let digits = Decimal::from_display(text).unwrap().at(-13).unwrap();
-            assert_eq!(cap_grid_rounds_to(bounds.max(), 13, digits as i64), Some(true));
+            assert_eq!(scaled_interval(bounds.max(), 13)(digits as i64), Some(true));
         }
     }
 
@@ -1755,7 +1786,7 @@ mod tests {
                     Decimal { digits: i128::from(digits), exponent: -14 }.write_fixed(&mut text).unwrap();
                     let expected = text.parse::<f32>().unwrap().to_bits() == cap.to_bits();
                     assert_eq!(expected, if even { offset <= 0 } else { offset > 0 });
-                    let decision = cap_grid_rounds_to(cap, 14, digits);
+                    let decision = scaled_interval(cap, 14)(digits);
                     // Adding one grid unit rounds to the same f64 as the midpoint.
                     assert_eq!(decision, (offset.abs() == 64).then_some(expected), "{cap} {text}");
                 }
@@ -1764,7 +1795,7 @@ mod tests {
         // A zero coefficient spells positive zero; an interval alone cannot
         // distinguish its bits from the negative cap's.
         for cap in [-0.0_f32, 0.0] {
-            assert_eq!(cap_grid_rounds_to(cap, 18, 0), None);
+            assert_eq!(scaled_interval(cap, 18)(0), None);
             assert_eq!("0.000000000000000000".parse::<f32>().unwrap().to_bits() == cap.to_bits(), cap.is_sign_positive());
         }
     }
