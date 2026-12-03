@@ -551,9 +551,9 @@ install with a mismatched receipt is refused. No PR artifact seeds another run. 
 force a cold setup for comparison or after a tooling security refresh, dispatch that
 workflow with `cold_tools`.
 
-Framework CI's browser benchmark apparatus looks for that same recipe key in a small
-window of completed, successful Benchmark Evidence runs from this repository's `main`
-pushes. CI downloads by immutable run and artifact ID and requires GitHub's archive
+Framework CI's browser benchmark apparatus searches for that same recipe key and accepts
+only artifacts from completed, successful Benchmark Evidence runs on this repository's
+`main` pushes. CI downloads by immutable run and artifact ID and requires GitHub's archive
 digest check before rebuilding the final image and running its partial-clone check.
 There is no reuse from PRs or dispatched runs. A different base digest or declared
 recipe misses the old key. With no verified download, CI builds from signed Git source

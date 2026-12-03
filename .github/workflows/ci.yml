@@ -534,17 +534,22 @@ jobs:
           tag="mcr.microsoft.com/playwright:v$(node -p 'require("@playwright/test/package.json").version')-noble"
           timeout -k 5s 150s docker pull --platform linux/amd64 "$tag"
           base=$(timeout -k 5s 10s docker image inspect --format '{{index .RepoDigests 0}}' "$tag")
-          key=$(bash scripts/benchmark-evidence-tools.sh input-key "$base")
-          printf 'base=%s\nkey=%s\n' "$base" "$key" >> "$GITHUB_OUTPUT"
+          [[ "$base" =~ ^mcr\.microsoft\.com/playwright@sha256:[0-9a-f]{64}$ ]]
+          printf 'base=%s\n' "$base" >> "$GITHUB_OUTPUT"
       - name: Find a matching Benchmark Evidence install on main
         id: apparatus-install
         if: >-
-          contains(env.PARTS, ' group-apparatus ') && steps.apparatus-base.outputs.key != '' &&
+          contains(env.PARTS, ' group-apparatus ') && steps.apparatus-base.outputs.base != '' &&
           !(github.event_name == 'workflow_dispatch' && inputs.cold_apparatus_tools)
         env:
           GH_TOKEN: ${{ github.token }}
-          INPUT_KEY: ${{ steps.apparatus-base.outputs.key }}
-        run: node scripts/ci-apparatus-tools.mjs "$INPUT_KEY"
+          PLAYWRIGHT_BASE: ${{ steps.apparatus-base.outputs.base }}
+        run: |
+          if ! key=$(bash scripts/benchmark-evidence-tools.sh input-key "$PLAYWRIGHT_BASE"); then
+            echo 'Benchmark Evidence artifact key unavailable; using signed Git source'
+            exit 0
+          fi
+          node scripts/ci-apparatus-tools.mjs "$key"
       - name: Download the verified main-run Git install
         id: apparatus-download
         if: contains(env.PARTS, ' group-apparatus ') && steps.apparatus-install.outputs.artifact != ''
@@ -573,7 +578,7 @@ jobs:
             timeout -k 5s 2m docker build "${flags[@]}" --build-arg GIT_TOOLING=git-reused "$RUNNER_TEMP/apparatus-git"
           else
             echo 'Building apparatus tools from signed Git source'
-            timeout -k 5s 12m docker build "${flags[@]}" .
+            docker build "${flags[@]}" .
           fi
       - name: Playwright's image
         if: env.PARTS != ' npm-check ' && steps.apparatus-scope.outputs.decision != 'skip'

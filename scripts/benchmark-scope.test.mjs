@@ -1530,11 +1530,13 @@ const artifact = {
     repository_id: repositoryId, head_repository_id: repositoryId },
 };
 
-function stub(runs, listing) {
+function stub(runs, listing, first = [], find = assert.fail) {
   const calls = [];
   const select = (hash = key) => selectApparatusTools(async (endpoint, query) => {
     calls.push({ endpoint, query });
+    if (endpoint === `repos/${repository}/actions/artifacts`) return { artifacts: first };
     if (endpoint.includes("/workflows/")) return { workflow_runs: runs };
+    if (/\/runs\/\d+$/.test(endpoint)) return find(endpoint);
     return listing(endpoint);
   }, repository, repositoryId, hash);
   return { calls, select };
@@ -1546,6 +1548,8 @@ test("only a successful same-repository main push can supply the immutable artif
   const { calls, select } = stub([run], () => single(artifact));
   assert.deepEqual(await select(), { artifact: artifact.id, run: run.id });
   assert.deepEqual(calls, [
+    { endpoint: `repos/${repository}/actions/artifacts`,
+      query: { name: `evidence-git-v1-${key}-1`, per_page: "20" } },
     { endpoint: `repos/${repository}/actions/workflows/benchmark-evidence.yml/runs`,
       query: { branch: "main", event: "push", status: "success", per_page: "4" } },
     { endpoint: `repos/${repository}/actions/runs/${run.id}/artifacts`,
@@ -1562,7 +1566,7 @@ test("a PR, dispatch, fork, off-main, different workflow or unsuccessful run can
   ]) {
     const { calls, select } = stub([{ ...run, ...change }], () => assert.fail("artifact queried"));
     assert.equal(await select(), null, JSON.stringify(change));
-    assert.equal(calls.length, 1);
+    assert.equal(calls.length, 2);
   }
 });
 
@@ -1579,17 +1583,31 @@ test("mismatched, expired and ambiguous artifacts cannot supply a download", asy
   assert.equal(await stub([run], () => ({ total_count: 2, artifacts: [artifact] })).select(), null);
 });
 
-test("lookup is limited to four candidates and can skip a nonmatching newer run", async () => {
+test("the bounded rerun lookup can skip a nonmatching newer attempt", async () => {
   const { calls, select } = stub([{ ...run, id: 51 }, run, run, run, run], endpoint =>
     endpoint.endsWith("/29/artifacts") ? single(artifact) : { total_count: 0, artifacts: [] });
   assert.deepEqual(await select(), { artifact: artifact.id, run: run.id });
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 4);
   const bounded = stub(Array(6).fill(run), () => ({ total_count: 0, artifacts: [] }));
   assert.equal(await bounded.select(), null);
-  assert.equal(bounded.calls.length, 5);
+  assert.equal(bounded.calls.length, 6);
   const invalid = stub([], assert.fail);
   assert.equal(await invalid.select([key]), null);
   assert.equal(invalid.calls.length, 0);
+});
+
+test("the first-attempt artifact lookup is independent of newer runs that never built tools", async () => {
+  const exportOf = (id, origin = {}) => ({ ...artifact, id, name: `evidence-git-v1-${key}-1`,
+    workflow_run: { ...artifact.workflow_run, ...origin } });
+  const { calls, select } = stub(Array(10).fill({ ...run, id: 99, run_attempt: 1 }), assert.fail,
+    [exportOf(11, { head_branch: "pr" }), exportOf(12, { id: 70 }), exportOf(13), exportOf(14)],
+    endpoint => endpoint.endsWith("/70") ? { ...run, id: 70, event: "pull_request", run_attempt: 1 }
+      : { ...run, run_attempt: 1 });
+  assert.deepEqual(await select(), { artifact: 13, run: run.id });
+  assert.deepEqual(calls.map(({ endpoint }) => endpoint.replace(`repos/${repository}/actions/`, "")),
+    ["artifacts", "runs/70", "runs/29"]);
+  const earlierAttempt = stub([], assert.fail, [exportOf(13)], () => run);
+  assert.equal(await earlierAttempt.select(), null, "a successful rerun does not certify the earlier attempt");
 });
 
 test("Browser CI skips the artifact lookup when forced cold and never supplies an unsuccessful download to Docker", () => {
@@ -1599,9 +1617,11 @@ test("Browser CI skips the artifact lookup when forced cold and never supplies a
   assert.deepEqual(permissions, { contents: "read", actions: "read" });
   const base = steps.find(step => step.id === "apparatus-base");
   assert.match(base.if, /contains\(env\.PARTS, ' group-apparatus '\).*decision != 'skip'/);
-  assert.match(base.run, /benchmark-evidence-tools\.sh input-key "\$base"/);
+  assert.doesNotMatch(base.run, /input-key/);
+  assert.match(base.run, /sha256:\[0-9a-f\]\{64\}/);
   const selection = steps.find(step => step.id === "apparatus-install");
   assert.match(selection.if, /!\(github\.event_name == 'workflow_dispatch' && inputs\.cold_apparatus_tools\)/);
+  assert.match(selection.run, /if ! key=\$\(bash scripts\/benchmark-evidence-tools\.sh input-key "\$PLAYWRIGHT_BASE"\); then\n[^\n]*\n  exit 0/);
   const download = steps.find(step => step.id === "apparatus-download");
   assert.equal(download.with["run-id"], "${{ steps.apparatus-install.outputs.run }}");
   assert.equal(download.with["artifact-ids"], "${{ steps.apparatus-install.outputs.artifact }}");
@@ -1620,7 +1640,7 @@ test("the actual apparatus assembly shell uses a good download, but never a fail
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(join(dir, "apparatus-git"));
   const invoke = outcome => spawnSync("bash", ["--noprofile", "--norc", "-e", "-c",
-    `timeout() { printf '<%s>\\n' "$@"; }\n${run}`], {
+    `timeout() { printf '<%s>\\n' "$@"; }\ndocker() { printf '<docker>\\n'; printf '<%s>\\n' "$@"; }\n${run}`], {
     env: { ...process.env, INSTALL_DOWNLOAD: outcome, INSTALL_RUN: "29", RUNNER_TEMP: dir,
       PLAYWRIGHT_BASE: `mcr.microsoft.com/playwright@sha256:${key}` }, encoding: "utf8",
   });
@@ -1635,7 +1655,7 @@ test("the actual apparatus assembly shell uses a good download, but never a fail
   for (const outcome of ["failure", "skipped"]) {
     const cold = invoke(outcome);
     assert.equal(cold.status, 0, cold.stderr);
-    assert.match(cold.stdout, /<12m>\n<docker>/);
+    assert.match(cold.stdout, /<docker>\n<build>/);
     assert.doesNotMatch(cold.stdout, /(?:git-reused|apparatus-git)/);
   }
 });
