@@ -81,7 +81,8 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `unstaged-any-long-split`, `unstaged-any-long-split-own` | as `unstaged-any-long`, switch off and on | The same bytes in four writes, cut at 37, 2,048 and two bytes before the end | `3` |
 | `get-handed-own` | `api`, with `App::own_http1(true)` | One uncounted `post` followed by bodiless `get` requests on the same native connection; the historical case name is unchanged | `3` |
 
-**Number field prefills.** The three depth-one cases count the
+**Number field prefills.** The hosted job counts these three cases at depth one. Manual
+pipelined runs also include them unless `--cases` narrows the selection. They exercise the
 [`Bounds::input_value`](../../docs/guide/requests-and-forms.md#forms) path shared with
 `NumberField`, without requiring a separate widget dependency. The `f32` value takes the
 large zero-origin grid repair; the already-exact `f32` returns before checking rounding
