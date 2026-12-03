@@ -776,12 +776,12 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
     const target = () => { try { return readlinkSync(lock); } catch { return null; } };
     // With `fast`, droplet.mjs waits no minute between the tries of a step (its retry).
     const fastTimers = `data:text/javascript,${encodeURIComponent("const wait = globalThis.setTimeout; globalThis.setTimeout = (f, ms, ...a) => wait(f, ms === 60_000 ? 0 : ms, ...a);")}`;
-    /** @typedef {{ progress?: string | null, extra?: string[], hook?: string, held?: string, fake?: Record<string, string>, fast?: boolean, create?: boolean, detach?: boolean, log?: string, collect?: boolean }} Setup */
+    /** @typedef {{ progress?: string | null, extra?: string[], hook?: string, held?: string, fake?: Record<string, string>, fast?: boolean, create?: boolean, detach?: boolean, log?: string, collect?: boolean, stamped?: boolean }} Setup */
     // Lays out the droplet for a launch and returns droplet.mjs's arguments and environment. With
     // `create`, the launch creates its droplet (doctl's stand-in) rather than reusing it with --host.
     // With `collect`, it is a --collect of the round, which finds the droplet DigitalOcean lists
     // under the round's name, as one this run created, and so may delete it.
-    const prepare = (/** @type {Setup} */ { progress = null, extra = [], hook, held, fake = {}, fast = false, create = false, detach = true, log = "the droplet's own log\n", collect = false }) => {
+    const prepare = (/** @type {Setup} */ { progress = null, extra = [], hook, held, fake = {}, fast = false, create = false, detach = true, log = "the droplet's own log\n", collect = false, stamped = true }) => {
       rmSync(remote, { recursive: true, force: true });
       mkdirSync(join(remote, "bench", "bench", "fullstack"), { recursive: true });
       mkdirSync(join(remote, "systemd"), { recursive: true });
@@ -790,6 +790,10 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       writeFileSync(join(remote, "cgroup", "cgroup.controllers"), "cpu io memory pids\n");
       writeFileSync(remoteLog, log);
       if (progress !== null) writeFileSync(remoteProgress, progress);
+      if (extra.includes("--from") && !create && stamped) {
+        writeFileSync(join(dirname(remoteLog), ".build-source"), "a".repeat(64) + "\n");
+        writeFileSync(join(dirname(remoteLog), "round.mjs"), "previously extracted source\n");
+      }
       if (held) {
         mkdirSync(join(remote, "lock"));
         symlinkSync(held, lock);
@@ -853,9 +857,15 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       assert.ok(ok.started, label(extra));
       assert.equal(ok.progress, null, label(extra));
       assert.ok(existsSync(join(remote, "bench", "bench", "fullstack", "round.mjs")), label(extra));
-      const upload = readFileSync(join(remote, "bench", "src.tgz"));
-      assert.equal(readFileSync(join(remote, "bench", "bench", "fullstack", ".build-source"), "utf8"),
-        createHash("sha256").update(upload).digest("hex") + "\n", label(extra));
+      const stamp = readFileSync(join(dirname(remoteLog), ".build-source"), "utf8");
+      if (extra.length) {
+        assert.equal(stamp, "a".repeat(64) + "\n");
+        assert.equal(readFileSync(join(dirname(remoteLog), "round.mjs"), "utf8"), "previously extracted source\n");
+        assert.ok(!ok.calls.some((call) => call.startsWith("scp ") || call.includes("tar -xzf src.tgz")));
+      } else {
+        const upload = readFileSync(join(remote, "bench", "src.tgz"));
+        assert.equal(stamp, createHash("sha256").update(upload).digest("hex") + "\n");
+      }
       assert.equal(readFileSync(remoteLog, "utf8"), extra.length ? "the droplet's own log\n" : "", label(extra));
       assert.equal(target(), null, label(extra));
       assert.ok(!existsSync(`${lock}.cleared`), label(extra));
@@ -864,6 +874,11 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       assert.ok(changes.length >= 5, label(extra));
       for (const c of changes.slice(1)) assert.ok(c.includes("no longer holds"), `${label(extra)}: ${c.slice(0, 200)}`);
     }
+    const unstamped = launch({ progress: unfinished(other), extra: ["--from", "count"], stamped: false });
+    assert.notEqual(unstamped.status, 0, unstamped.stdout);
+    assert.match(unstamped.stderr, /Cannot resume without a stamped source upload/);
+    notStarted(unstamped, "unstamped");
+    assert.equal(unstamped.progress, unfinished(other));
     // Another launch holds the lock (or a stopped one left it): refused before the unit is even
     // stopped, with how to clear it, and the lock is left as it is.
     const held = launch({ progress: unfinished(other), held: "another-launch" });
