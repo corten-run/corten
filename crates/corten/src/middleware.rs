@@ -279,7 +279,7 @@ fn handle<'a>(ends: &'a Ends<'a>, mut req: Request) -> impl Future<Output = Resp
         || !req.extensions().is_empty()
         || !ends.route.as_ref().is_some_and(|route| route.discards_bare_request())
     {
-        Some(rebuilt(&mut req))
+        Some(rebuilt(&mut req, ends.signal))
     } else {
         // No extractor can read this request's signal. Keyed still watches the answer.
         None
@@ -320,7 +320,10 @@ fn handle<'a>(ends: &'a Ends<'a>, mut req: Request) -> impl Future<Output = Resp
 /// it without a `Signal` for what reads that.
 #[cold]
 #[inline(never)]
-fn rebuilt(req: &mut Request) -> crate::Signal {
+fn rebuilt(req: &mut Request, serving: &crate::Signal) -> crate::Signal {
+    // An explicit invalidation still belongs to the app serving this route, even if middleware
+    // removed or replaced the signal. Keep this context only on the rebuilt request.
+    req.extensions_mut().insert(crate::kept::RebuiltKept(crate::KeptAnswers::from_signal(serving)));
     if let Some(theirs) = req.extensions().get::<crate::Signal>() {
         return theirs.clone();
     }

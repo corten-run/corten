@@ -4732,11 +4732,12 @@ async fn an_app_task_names_the_path_in_the_store_the_server_uses() {
 
     let (change, changed) = oneshot::channel::<()>();
     let (record, recorded) = oneshot::channel();
+    let (notice, noticed) = oneshot::channel();
     let app = App::new(Routes::from(routes_with_kept_items())).task_with_kept_answers("change", |signal, kept| async move {
         changed.await.unwrap();
         kept.changed(&InvalidatedItems);
         record.send(()).unwrap();
-        signal.aborted().await;
+        notice.send(signal.aborted().await).unwrap();
     });
     let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
     let addr = listeners[0].local_addr().unwrap();
@@ -4760,7 +4761,39 @@ async fn an_app_task_names_the_path_in_the_store_the_server_uses() {
     assert!(!kept("/items").await, "the task dropped the server's copy");
     assert!(kept("/items").await);
     stop.send(()).unwrap();
+    assert_eq!(tokio::time::timeout(Duration::from_secs(10), noticed).await.unwrap().unwrap(), crate::Abort::Shutdown);
     server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn an_explicit_change_uses_the_app_store_after_middleware_rebuilds_the_write() {
+    #[derive(Clone)]
+    struct RebuildWrite(Rebuilds);
+
+    impl crate::Middleware for RebuildWrite {
+        async fn call(&self, req: Request, next: impl crate::middleware::Next) -> crate::response::Response {
+            if req.method() == http::Method::POST {
+                self.0.call(req, next).await
+            } else {
+                next.run(req).await
+            }
+        }
+    }
+
+    for rebuild in [Rebuilds::Fresh, Rebuilds::Replaced] {
+        let routes = routes_with_kept_items().route(
+            "/edit",
+            crate::router::post(|kept: crate::KeptAnswers| async move {
+                kept.changed(&InvalidatedItems);
+                StatusCode::NO_CONTENT
+            }),
+        );
+        let router = App::new(Routes::from(routes)).middleware(RebuildWrite(rebuild)).router();
+        assert!(!fetch(&router, "GET", "/items", &[]).await.1.contains_key(header::AGE));
+        assert!(fetch(&router, "GET", "/items", &[]).await.1.contains_key(header::AGE));
+        assert_eq!(fetch(&router, "POST", "/edit", &[("sec-fetch-site", "same-origin")]).await.0, StatusCode::NO_CONTENT);
+        assert!(!fetch(&router, "GET", "/items", &[]).await.1.contains_key(header::AGE), "{rebuild:?}");
+    }
 }
 
 #[tokio::test]

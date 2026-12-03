@@ -613,7 +613,15 @@ pub(crate) struct Answers(Arc<Store>);
 #[derive(Clone)]
 pub struct KeptAnswers(pub(crate) Option<Answers>);
 
+/// The serving app's handle when the route receives a rebuilt request with a different signal.
+#[derive(Clone)]
+pub(crate) struct RebuiltKept(pub(crate) KeptAnswers);
+
 impl KeptAnswers {
+    pub(crate) fn from_signal(signal: &crate::Signal) -> Self {
+        Self(signal.shared().filter(|shared| !shared.dev).and_then(|shared| shared.kept.clone()))
+    }
+
     /// Drop what this process kept at the link's path, for every query, host and language.
     ///
     /// Call once the change is visible to readers, for example after the transaction commits.
@@ -650,8 +658,11 @@ impl<S: Send + Sync> crate::extract::FromRequestParts<S> for KeptAnswers {
     type Rejection = std::convert::Infallible;
 
     async fn from_request_parts(parts: &mut http::request::Parts, _: &S) -> Result<Self, Self::Rejection> {
-        let shared = parts.extensions.get::<crate::Signal>().and_then(crate::Signal::shared);
-        Ok(Self(shared.filter(|shared| !shared.dev).and_then(|shared| shared.kept.clone())))
+        let extensions = &parts.extensions;
+        Ok(match extensions.get::<RebuiltKept>() {
+            Some(rebuilt) => rebuilt.0.clone(),
+            None => extensions.get::<crate::Signal>().map_or(Self(None), Self::from_signal),
+        })
     }
 }
 

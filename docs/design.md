@@ -9211,8 +9211,8 @@ rules something out.
     fields it declares) and `Uri` already read, with which a page stays eligible to be kept; removing a written path's pages by a search of the store or
     a second index by path, which a write would pay for under the store's lock; a sweep that
     removes pages as their lifetimes end, since a page that no longer stands is replaced when it
-    is next asked for and goes when room is made; and, left for changes of their own, a call
-    that drops a page for a change no write to its path made, every `Public` body kept whatever its size
+    is next asked for and goes when room is made; and, left for changes of their own,
+    every `Public` body kept whatever its size
     (what this first did, for the 3.9% and at the price of the 13.8% below), a least size other than the one the
     compressor starts at (by instruction counts a body asked for with a coding named gains from about 350 bytes, and at 1,024 it gained nothing shown in cycles; no size under 1,024 was run), a way for a route to say its bodies are
     worth keeping (a second way to say what `Public` says, until an app shows the handler it

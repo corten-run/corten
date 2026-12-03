@@ -2250,12 +2250,13 @@ wait for, a database whose readers lag its writer) can leave the page as it was 
 lifetime ends.
 
 If a write at `/items/7/edit` updates the list but returns a patch rather than a redirect to
-the list, give its handler a `KeptAnswers` argument. After commit, call
+the list, give its handler a `KeptAnswers` argument. Once the change is visible to readers, call
 `kept.changed(&items::List)` using the typed route you would use for a link. A scheduled job
 can do the same with the second argument of
 `app.task_with_kept_answers("reprice", |signal, kept| reprice(signal, kept))`. The next
-lookup makes a new answer; an answer already in flight can finish but cannot refill the store
-with the previous view. This drops all variants at that path, including other queries.
+lookup no longer serves the old kept copy; an answer already in flight can finish but cannot
+refill the store with a view from before the call. This drops all variants at that path,
+including other queries.
 It does not reach another process, a browser cache, or a CDN. The same counter rules apply as
 for a write: two paths can share a count, and a change before the app has made its first
 count can affect other paths. Purging a CDN in front does not purge the app, which can still
