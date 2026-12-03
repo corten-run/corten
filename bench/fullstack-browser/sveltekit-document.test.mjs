@@ -82,6 +82,11 @@ test("SvelteKit Home cleanup needs a live realm and a unique empty retired scope
   j.contextConfiguration.svelteKitData = true;
   j.observationFailures = [];
   Object.assign(j.boundaries, { terminalStartedAt: 59, endedAt: 78 });
+  j.target.context = "browser-context";
+  const inventory = { event: "Target.getTargets", phase: "terminal", startedAt: 69, receivedAt: 70,
+    targets: [{ target: "frame", context: "browser-context", type: "page", path: "/" }],
+    observedContexts: [{ context: 2, uniqueId: "unique", frame: "frame", default: true }] };
+  j.events.push(inventory);
   const path = "/marketplace/en-US/item_1";
   const zero = { subscriptions: 0, connections: 0, listeners: 0, timers: 0, pendingTasks: 0 };
   function pair(at, home = false) {
@@ -114,6 +119,15 @@ test("SvelteKit Home cleanup needs a live realm and a unique empty retired scope
   svelteKitSettledResources.scopes = [...scopes, { scope: "home", connected: false, owned: { ...zero, listeners: 1 } }];
   assert.deepEqual(replay(), { actions: ["initial"], cleanup: false });
   svelteKitSettledResources.scopes = scopes;
+  j.events.pop();
+  assert.deepEqual(replay(), { actions: ["initial"], cleanup: false });
+  j.events.push(inventory);
+  inventory.observedContexts[0].uniqueId = "other";
+  assert.deepEqual(replay(), { actions: ["initial"], cleanup: false });
+  inventory.observedContexts[0].uniqueId = "unique";
+  j.events.push({ event: "Target.targetDestroyed", target: "frame", receivedAt: 72 });
+  assert.deepEqual(replay(), { actions: ["initial"], cleanup: false });
+  j.events.pop();
   j.events.push({ event: "Runtime.executionContextDestroyed", context: 2, uniqueId: "unique", receivedAt: 74 });
   assert.deepEqual(replay(), { actions: ["initial"], cleanup: false });
 });

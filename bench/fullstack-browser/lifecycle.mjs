@@ -28,6 +28,7 @@ export function svelteKitDataDestination(value) {
   return { path, urlSha256: urlHash(url.origin + path + (query.length ? "?" + query.join("&") : "")) };
 }
 export const svelteKitHomeDataLimit = 512 * 1024;
+export const svelteKitDataType = (type) => typeof type === "string" && /^application\/json(?:\s*;|$)/i.test(type);
 export function svelteKitHomeDataProof(data, bytes) {
   return Number.isSafeInteger(bytes) && bytes > 0 && bytes <= svelteKitHomeDataLimit
     && data?.framework === "sveltekit" && data.type === "data"
@@ -608,12 +609,12 @@ function networkCoverage(journal, requests, sockets = [], routeReads = [], histo
     if (candidates.length !== 1) return null;
     const request = candidates[0], { dispatch: d, response: r, terminal: t } = request;
     const dataPath = (doc.path === "/" ? "" : doc.path) + "/__data.json";
-    const mime = svelteKit ? /^application\/json(?:\s*;|$)/i : /^text\/html(?:\s*;|$)/i;
+    const matchesType = svelteKit ? svelteKitDataType : (type) => typeof type === "string" && /^text\/html(?:\s*;|$)/i.test(type);
     if (d.type !== "Fetch" || d.method !== "GET" || d.redirectStatus !== null || d.path !== (svelteKit ? dataPath : doc.path)
       || d.scheme !== origin.scheme
       || d.sameDocumentOrigin !== true || d.document?.urlSha256 !== before.identityObservation.documentSha256
       || d.document?.scheme !== origin.scheme || d.document?.path !== before.path
-      || r?.status !== 200 || typeof r.mime !== "string" || !mime.test(r.mime) || t?.event !== "Network.loadingFinished"
+      || r?.status !== 200 || !matchesType(r.mime) || t?.event !== "Network.loadingFinished"
       || requests.filter(({ dispatch }) => dispatch.request === d.request).length !== 1) return null;
     const stack = events.filter((e) => e.event === "Network.requestWillBeSentExtraInfo" && e.request === d.request);
     const bodies = events.filter((e) => ["native-response-body", "native-document-body"].includes(e.event) && e.request === d.request);

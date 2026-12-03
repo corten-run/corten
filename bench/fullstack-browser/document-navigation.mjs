@@ -95,6 +95,15 @@ export function replaySvelteKitDocumentSample(j, sample, receipt, { start, end, 
   if (!realm || !ns || realm.frame !== j.target?.target || ns.targetId !== realm.frame || ns.namespaceKind !== "observer-assigned"
     || !text(ns.observerSession) || !ordered(ns.receivedAt, b.startedAt) || !text(realm.loader) || !text(realm.uniqueId) || !positive(realm.context)
     || ["context", "uniqueId", "frame", "loader"].some((key) => receipt[key] !== realm[key])) return false;
+  if (throughSeal) {
+    const terminal = one(events.filter((r) => r.event === "Target.getTargets" && r.phase === "terminal"));
+    if (!terminal || !ordered(receipt.observedAt, terminal.startedAt, terminal.receivedAt, b.endedAt)
+      || !Array.isArray(terminal.targets) || !Array.isArray(terminal.observedContexts)) return false;
+    const page = one(terminal.targets.filter((r) => r?.target === realm.frame));
+    const context = one(terminal.observedContexts.filter((r) => r?.frame === realm.frame && r.default === true));
+    if (page?.type !== "page" || !text(j.target.context) || page.context !== j.target.context || page.path !== "/"
+      || context?.context !== realm.context || context.uniqueId !== realm.uniqueId) return false;
+  }
   const commit = one(events.filter((r) => r.event === "Page.frameNavigated" && r.frame === realm.frame && r.loader === realm.loader));
   const created = one(events.filter((r) => r.event === "Runtime.executionContextCreated" && r.default === true
     && r.context === realm.context && r.uniqueId === realm.uniqueId && r.frame === realm.frame));
@@ -102,6 +111,7 @@ export function replaySvelteKitDocumentSample(j, sample, receipt, { start, end, 
   if (commit?.parent !== null || !created || !ordered(b.applicationStartedAt, commit.receivedAt, created.receivedAt, realm.observedAt, sample.at)
     || events.some((r) => r !== created && created.receivedAt <= r.receivedAt && r.receivedAt <= liveUntil
       && (r.event === "Runtime.executionContextsCleared"
+        || r.event === "Target.targetDestroyed" && r.target === realm.frame
         || r.event === "Runtime.executionContextDestroyed" && (r.context === realm.context || r.uniqueId === realm.uniqueId)
         || r.event === "Runtime.executionContextCreated" && (r.context === realm.context || r.default && r.frame === realm.frame)
         || ["Page.frameNavigated", "Page.frameDetached"].includes(r.event) && r.frame === realm.frame))) return false;

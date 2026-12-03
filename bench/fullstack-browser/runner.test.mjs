@@ -856,14 +856,15 @@ test("network observer saves measured encoded/decoded bytes and sanitized native
 });
 test("SvelteKit Home fetch captures only its bounded data envelope", async () => {
   const good = { type: "data", nodes: [{ type: "skip" }, { type: "data", data: { privateField: "not saved" } }] };
-  for (const [input, captured] of [[JSON.stringify(good), true], ["{", false],
+  for (const [input, captured, type = "application/json"] of [[JSON.stringify(good), true],
+    [JSON.stringify(good), true, "application/json; charset=utf-8"], [JSON.stringify(good), false, "application/json-other"], ["{", false],
     [JSON.stringify({ type: "redirect", location: "/" }), false],
     [JSON.stringify({ ...good, nodes: [{ type: "data" }, { type: "unrecognized" }] }), false],
     [JSON.stringify({ ...good, nodes: [false, {}, { type: "data" }] }), false],
     [JSON.stringify({ ...good, nodes: [{ type: null }, { type: "data" }] }), false],
     [JSON.stringify({ ...good, padding: "a".repeat(512 * 1024) }), false]]) {
     const page = new EventEmitter(), ledger = observeNetwork(page);
-    const response = { status: () => 200, headers: () => ({ "content-type": "application/json" }), body: async () => Buffer.from(input) };
+    const response = { status: () => 200, headers: () => ({ "content-type": type }), body: async () => Buffer.from(input) };
     const r = req({ url: () => "http://127.0.0.1:8080/__data.json?x-sveltekit-trailing-slash=1&x-sveltekit-invalidated=01",
       response: async () => response, sizes: async () => ({ responseBodySize: input.length, responseHeadersSize: 20 }) });
     response.request = () => r;

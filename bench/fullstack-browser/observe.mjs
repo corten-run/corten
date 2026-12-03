@@ -9,7 +9,7 @@ import { leptosFormEnhancement, leptosPayloadSha256, singleFetchData } from "./n
 import { NativeNetworkAudit, responseDateHash } from "./cancellations.mjs";
 import { performance } from "node:perf_hooks";
 import { installResourceObserver, ResourceAudit } from "./resources.mjs";
-import { boundedSend, PlatformLifecycle, svelteKitDataDestination, svelteKitHomeDataLimit, svelteKitHomeDataProof } from "./lifecycle.mjs";
+import { boundedSend, PlatformLifecycle, svelteKitDataDestination, svelteKitDataType, svelteKitHomeDataLimit, svelteKitHomeDataProof } from "./lifecycle.mjs";
 import { collectBrowserDOM } from "./native-browser-dom.mjs";
 import { retainBrowserDOMProjection } from "./native-responses.mjs";
 
@@ -103,7 +103,7 @@ export function observeNetwork(page) {
     const homeData = row.path === "/__data.json" && row.method === "GET" && row.transport === "fetch" && row.resource === "fetch"
       && svelteKitDataDestination(request.url())?.path === "/";
     if ((homeData ? body.length <= svelteKitHomeDataLimit : row.transport === "router" && /\/__data\.json$/.test(row.path))
-      && /^application\/json\b/.test(row.type ?? "")) {
+      && svelteKitDataType(row.type)) {
       try {
         const value = JSON.parse(body.toString("utf8"));
         if (value?.type !== "data" || !Array.isArray(value.nodes) || homeData && value.nodes.length > 16) return;

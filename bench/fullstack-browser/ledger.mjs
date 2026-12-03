@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
-import { classifyNoJSRequests, nativeNetworkRequests, svelteKitHomeDataProof } from "./lifecycle.mjs";
+import { classifyNoJSRequests, nativeNetworkRequests, svelteKitDataType, svelteKitHomeDataProof } from "./lifecycle.mjs";
 import { nativeOriginId } from "./cancellations.mjs";
 import { encodedSha256 } from "./json-records.mjs";
 
@@ -64,7 +64,7 @@ function bindSameDocumentReads(evidence, network) {
   const used = new Set();
   for (const { before, doc, document, request, svelteKitHistory } of network.routeReads) {
     need(Boolean(svelteKitHistory) === svelteKit, "Same-document route kind differs from the observed architecture");
-    const data = (r) => r?.method === "GET" && r.resource === "fetch" && r.type === "application/json"
+    const data = (r) => r?.method === "GET" && r.resource === "fetch" && svelteKitDataType(r.type)
       && (doc.path === "/" ? r.path === "/__data.json" && r.transport === "fetch"
         && svelteKitHomeDataProof(r.nativeData, r.bytes?.decodedBody)
         : r.transport === "router" && r.path === doc.path + "/__data.json" && r.nativeData?.framework === "sveltekit"

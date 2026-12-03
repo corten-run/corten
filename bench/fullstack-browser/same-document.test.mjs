@@ -330,6 +330,12 @@ test("SvelteKit Home needs its own parser observation and history event in captu
   const homeData = (nativeData) => (e) => {
     e.nativeCleanup.requests[0].nativeData = e.requestLedger.at(-1).nativeData = nativeData;
   };
+  const homeContentType = (type) => (e) => {
+    e.nativeCleanup.requests[0].type = e.requestLedger.at(-1).type = type;
+  };
+  const parameters = fixture({ architecture: "sveltekit", svelteKitHome: true }).evidence;
+  homeContentType("application/json; charset=utf-8")(parameters);
+  assert.equal(reconcileNativeNetwork(JSON.parse(JSON.stringify(parameters)), false).outcome, "reconciled");
   const largeHome = (e) => {
     const j = e.platformLifecycle;
     const home = j.events.find((r) => r.svelteKitDestination?.path === "/");
@@ -337,7 +343,7 @@ test("SvelteKit Home needs its own parser observation and history event in captu
     body.bytes = e.nativeCleanup.requests[0].bytes.decodedBody = e.requestLedger.at(-1).bytes.decodedBody = 512 * 1024 + 1;
   };
   for (const change of [null, observeHome, omitHistory, (e) => { observeHome(e); omitHistory(e); }, changeHomeAfterObservation,
-    detour((e, doc) => doc.identityObservation.startedAt), detour((e) => e.steps.at(-1).resources.at), largeHome,
+    detour((e, doc) => doc.identityObservation.startedAt), detour((e) => e.steps.at(-1).resources.at), largeHome, homeContentType("application/json-other"),
     homeData(null), homeData({ framework: "sveltekit", type: "redirect", nodes: ["data"] }),
     homeData({ framework: "sveltekit", type: "data", nodes: "data" }),
     homeData({ framework: "sveltekit", type: "data", nodes: ["data"], extra: true })]) {
