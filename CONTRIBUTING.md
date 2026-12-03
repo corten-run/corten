@@ -159,12 +159,13 @@ their absence cannot establish framework or host qualification.
 `Catalog Contract` runs the harness and Corten parity for framework-only changes; app
 changes run the harness and the affected apps, including consumers of shared drivers.
 The Catalog guide (`bench/catalog/README.md`), the server dependency refresh note
-(`bench/fullstack/server-refresh.md`), the workload overview
-(`bench/workloads/README.md`), the listed fleet-controller files and
+(`bench/fullstack/server-refresh.md`), the workload overview and its exact tooling paths
+(`bench/workloads/README.md`, `docs.mjs`, and `plan.test.mjs` in that directory), the listed fleet-controller files and
 the Corten Live and Marketplace apps' `Cargo.lock` files
 keep the harness, Corten's root-context build and both JSON jobs, but do not select unrelated
-app builds. This includes the listed cloud controller tests, which still run in
-`check:workloads`. Browser CI omits the workload fixture suite, Marketplace browser oracle and
+app builds. The offline plan test and listed cloud controller tests still run in
+`check:workloads`. Changes to the actual workload plan or registry still select all adapters.
+Browser CI omits the workload fixture suite, Marketplace browser oracle and
 native workload apparatus on a pull request only when the verified merge diff changes one or more
 of the three exact test drivers in `scripts/ci-workload-scope.mjs` and no other files except
 optional changelog notes or the no-JavaScript Watchlist driver's own unit test with that driver.
