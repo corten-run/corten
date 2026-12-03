@@ -12006,7 +12006,8 @@ rules something out.
     wants an answer. The [maintainer decided on 2026-11-29](https://github.com/corten-run/corten/issues/2406#issuecomment-7257327472)
     to answer complete requests rather than treat a FIN as cancellation
     ([#2406 Corten's own HTTP/1.1 connection drops a finished request unanswered when its client has only closed its sending side, as hyper does: decide whether to answer it once hyper is no longer the reference](https://github.com/corten-run/corten/issues/2406)).
-    That includes requests pipelined before the end. An unfinished head gets no answer. An
+    That includes requests pipelined before the end. A merely incomplete head gets no answer;
+    a malformed unfinished head gets a 400. An
     unfinished body fails the app's read, which can result in a 400. hyper's connection, as
     Corten runs it, stops answering when it reads the client's end. Its `half_close` setting
     turns those looks off; Corten's own connection instead checks the input when waiting but
@@ -12020,9 +12021,25 @@ rules something out.
     does not change the ordinary read sizing: it uses existing room or, when a head has taken
     the whole allocation, at most one read's worth beside it. It takes no more while any of
     that input remains. The intervening one-byte probe split reads that came together, and its
-    timer could cancel a healthy pipeline; neither behavior is kept. A read error, including
-    a reset, ends the connection, with an awaited body read given its error first. A clean EOF
-    is latched without dropping the answer; the following heads already read can still be parsed.
+    timer could cancel a healthy pipeline; neither behavior is kept. A clean EOF is latched
+    without dropping the answer; the following heads already read can still be parsed.
+
+    A read error, including a reset, is the connection's end wherever it is found: before a
+    handler, while one or its body waits, during a discard, behind part of the next head, or
+    in the look after a blocked send. The connection latches it. An awaited body read is
+    given the error first (`Broken::Reading`), so the app can see it, but nothing the app
+    returns after that is polled for an answer or written. Answers already made are sent
+    first if the transport takes them without waiting, as `main` did before a handler; a
+    writer that does not take them does not hold the connection, and the socket is closed
+    without the closing drain. Before this round a look before a handler returned the error
+    before any send, so three pipelined `GET`s ahead of an `UnexpectedEof` ran three handlers
+    and wrote no answer; a handler that caught an upload's reset could have its stream
+    written to a stalled writer; and a read error behind part of the next head was taken for
+    a clean EOF. Each has a test that failed before its fix. Over TLS the half-close policy
+    holds only for a client that sends `close_notify`: reading the locked `tokio-rustls`
+    0.26.6 and `rustls` 0.23.46 sources shows that a TCP EOF without the alert is exposed as
+    `UnexpectedEof` after buffered TLS data, a read error, and with the alert the read yields
+    clean EOF. This TLS distinction was checked in source, not run in a TLS test.
 
     A known EOF arms a quiet `send_timeout` (60 seconds by default) after output has flushed;
     output progress restarts the interval and a blocked write or flush has its own timeout.
@@ -12035,39 +12052,76 @@ rules something out.
     half-closed handler. As with the send timeout, cutting a close-delimited response can
     look like a completed response, notably with HTTP/1.0. That consequence is accepted.
 
+    *Decision: a visible answer when the quiet bound fires first.* When the bound ends a wait
+    whose answer has not started, at a known EOF or at the discard cap below, the connection
+    writes a 503, the status the deadline answers with, then closes; an answer already
+    started is cut (`a_half_close_keeps_a_quiet_bound_without_a_send_timeout` holds both). The
+    handler has been dropped by then, so the 503 is the connection's own: no body,
+    `cache-control: private, no-store` and `connection: close`, not the app's error page.
+    A client still there (the discard cap) is told the server gave up instead of seeing a
+    bare close. Reversal: close silently, as before this round.
+
     An active upload owns the read side. A read error is given to its waiting body reader,
     so the handler can observe the failure before the connection ends. Clean EOF during an
     upload also fails the body read, and the app can send a 400. When a handler drops the
     body and waits, the connection checks for EOF or a read error as soon as the feed is
     gone, including when it passed the body to its end. For an abandoned upload that prevents
-    parsing another request, discard in batches until pending, end, error, or the existing
-    24 KiB pass allowance for those extra reads is spent. A positive read alone cannot leave
-    the connection waiting for a wake. At the cap, stop reading and arm the same quiet bound,
-    even without a known EOF: the connection closes behind this answer anyway.
+    parsing another request, discard in batches until pending, end, error, or a further
+    24 KiB (`PASSED`, the pass allowance's size) is spent, reading at most `TURN` times on one
+    poll before it wakes itself and yields, so a client that keeps a few bytes ready cannot
+    hold the task, and a positive read alone cannot leave the connection waiting for a wake
+    (`an_abandoned_upload_reschedules_after_a_turn_of_short_reads`, with a real waker). In
+    all, a short head and a large body sent
+    at once had 55,808 bytes read: the head's reads and the pieces `pass` takes without
+    waiting (31,232 bytes), then the 24,576-byte discard
+    (`the_most_read_behind_a_given_up_upload_is_its_first_reads_and_the_discard_cap`).
 
-    `send_timeout(None)` intentionally removes the quiet bound too. A proxy can signal a
-    client abort by cleanly closing the upstream connection, which the server cannot tell
-    from a half-close. Keep a handler deadline in that configuration and bound any stream
-    that must end. If this leaves too much abandoned work, the reversal is a minimum quiet
-    bound after a known FIN even when no send timeout is configured. With both defaults,
-    the 30-second app deadline fires before the 60-second quiet bound for a handler. The
-    suite checks the connection cap with quiet handlers and streams, including missing
-    fixed-length and chunked bodies, and that live pipelining does not start the bound.
+    *Decision: keep the discard cap and its bound.* At the cap, stop reading and arm the same
+    quiet bound, even without a known EOF: the connection closes behind this answer anyway,
+    and a FIN behind the unread input could never be seen. This is a compatibility change:
+    a live client still sending an upload its handler gave up on, whose answer takes longer
+    than the bound after the cap, now gets the 503 above (or a cut answer) where it would
+    have been answered. Security outweighs that narrow case, and with default settings the
+    30-second handler deadline fires before the 60-second bound.
+    `a_live_upload_gets_a_visible_failure_at_the_discard_cap_but_can_wait_just_below_it`
+    holds the policy end to end, with one byte under the cap as its live control.
+    Reversal: stop reading at the cap without arming the bound, which reopens the hidden-FIN
+    hold (a client that leaves behind such an upload holds its handler to the deadline, or
+    without end with `deadline(None)`).
+
+    *Decision: a minimum quiet bound under `send_timeout(None)`.* After a known FIN, or at
+    the discard cap, a quiet wait is bounded at 60 seconds (`QUIET`, the default send
+    timeout) even when the send timeout is `None`. Behind a proxy, the proxy's clean close of
+    its upstream connection is how its client's abort arrives, and the server cannot tell it
+    from a half-close, so without the floor that abort would hold work without end. Before
+    this round `None` removed the bound too. Reversal: no bound under `None`. With both
+    defaults, the 30-second app deadline fires before the 60-second quiet bound for a
+    handler. The suite checks the connection cap with quiet handlers and streams, including
+    missing fixed-length and chunked bodies, the floor with no send timeout, and that live
+    pipelining does not start the bound.
 
     After an orderly response and write-side shutdown, the connection tries to read one byte
     without waiting, unless its reader has already ended or spent the allowance. It drains
     without dispatching only if there is a byte to read or the inbox already held unread input.
-    The drain is bounded by 50 milliseconds and the rest of the 24 KiB allowance. Plain TCP
-    uses the non-registering socket read; TLS and other wrappers are polled through their own
-    reader. They use the same drain rule on the bytes returned by the reader: for TLS, those
-    are plaintext bytes, not the presence of an incomplete record. This follows the staged
-    close in RFC 9112 section 9.6 without holding a quiet connection for a timer on every close.
-    Bytes that arrive after the first read on the no-wait path, or after the limit, can still
-    cause a reset. The socket test requires a complete answer followed by EOF rather than
-    counting a reset as a close. Reading the locked `tokio-rustls` 0.26.6 and `rustls` 0.23.46
-    sources shows that a TCP EOF without `close_notify` is exposed as `UnexpectedEof` after
-    buffered TLS data; with the alert the read yields clean EOF. This TLS distinction was
-    checked in source, not run in a TLS test.
+    The drain is bounded by 50 milliseconds and the rest of the 24 KiB allowance. On plain TCP
+    that read asks the kernel: a non-blocking `recv` through `socket2::SockRef`. Tokio
+    1.54.1's `TcpStream::try_read` answers `WouldBlock` from cached readiness without touching
+    the socket when that readiness is empty, so bytes already queued (a request pipelined
+    while the handler answered `Connection: close`) could be missed, and the socket closed
+    unread, which resets the answer
+    (`a_closing_tcp_probe_sees_queued_bytes_before_tokio_is_notified` queues them before Tokio
+    is told and failed with `try_read`). `socket2` is already in Tokio's tree through its
+    `net` feature, at the same version; the alternatives are `unsafe` code on the raw
+    descriptor or a duplicated descriptor on every close. TLS and other wrappers are polled
+    once through their own reader, and for wrapped IO a first `Pending` is not proof that the
+    kernel holds nothing: the wrapper may answer from its own readiness or buffer, as Tokio's
+    does, so a byte queued behind it can still be missed and reset the answer. Wrappers use
+    the same drain rule on the bytes their reader returns: for TLS, those are plaintext
+    bytes, not the presence of an incomplete record. This follows the staged close in RFC
+    9112 section 9.6 without holding a quiet connection for a timer on every close. Bytes that
+    arrive after the first read on the no-wait path, or after the limit, can still cause a
+    reset. The socket test requires a complete answer followed by EOF rather than counting a
+    reset as a close.
 
     A full close without a reset may take two writes to detect: the first write after a FIN
     can be accepted and draw the reset that makes the next fail. Corten's own SSE and feed
@@ -13867,6 +13921,15 @@ rules something out.
     includes normal teardown; the kit does not exercise a quiet wait after known EOF or a
     reset racing resumed app work. These instruction and allocation counts do not show cycles
     or decide the measured change);
+    measured (a focused Linux request-cost comparison used a median of three counts per
+    case. For `close-own` the base `72b3003c35` took 25,299 instructions per request. Waiting
+    to drain only on evidence brought the previous 29,380 down to 25,592 (`30bea8d68`). With
+    the same compact upload outcome, the one-byte wrapped read took 25,595 (`8dfb8919f`,
+    +1.170% from base) and the non-registering TCP read took 25,387 (`e3efbcc23`, +0.348%).
+    For `post-chunked-own` the base took 45,829, the previous code and drain-only change
+    46,215, and the compact upload outcome 45,773. The chunk decoder and handoff of each
+    piece were unchanged in the profile; the upload poll and its callers accounted for most
+    of the increase. These intermediate counts isolate the changes, not the final result);
     measured (a separate Linux loopback TCP fixture compared `72b3003c35` and `cca2d12d9`,
     with ten repetitions per case, no handler deadline, a 100 ms send timeout, and a delayed
     handler released after 20 ms. The open delayed control returned all ten answers on both
@@ -13882,7 +13945,8 @@ rules something out.
     switches wait for a proved boundary and a successful flush, why a differential test gates
     the shared cases, and why a client that has only closed its side is answered what it sent
     whole, as RFC 9112 9.6 has it, where hyper is the reference no longer; small surface
-    and deliberate dependencies, no new items or crates for bodies and protocol switches, Value 6).
+    and deliberate dependencies, no new items or crates for bodies and protocol switches, and
+    for the close read only `socket2`, already in Tokio's tree, above, Value 6).
 
     Revisit when: any other condition for the default above comes true, or all of them; a
     change to when this connection writes, or to how much it offers a socket in one write, which
@@ -13907,8 +13971,13 @@ rules something out.
     that timeout after a known EOF or the discard cap, a live pipeline is cut by the quiet
     timer, or the bound cuts off useful half-closed answers often enough to change policy;
     a FIN still hidden by buffered input or an active upload leaves abandoned work often
-    enough to reopen the read-ahead rule; disabling the send timeout behind a proxy makes a minimum quiet bound
-    necessary; the closing drain drops a complete reply or holds connections too long;
+    enough to reopen the read-ahead rule; the 60-second floor under `send_timeout(None)` cuts
+    useful answers to clients that half-close and wait longer; a live client past the discard
+    cap gets the 503 often enough to reopen the cap's bound; a 503 from the quiet bound is
+    found to mislead a client or cache more than a bare close; the closing drain drops a
+    complete reply or holds connections too long; a Tokio release reads the socket in
+    `try_read` whatever its cached readiness, or the close read can be made without
+    `socket2`, `unsafe` or a duplicated descriptor, which takes the direct dependency out;
     hyper changes what its
     `half_close` setting does, or
     the gate stops comparing with hyper, which takes the ninth class off its list; the kit's cases
@@ -14131,7 +14200,14 @@ rules something out.
     2026-12-03, the second-review socket and framing regressions on `c38895b38` and
     `72b3003c35`, and focused checks, both full debug gate feature sets and the loopback
     comparison with restored read order at `cca2d12d9`. The TLS EOF distinction was checked
-    against the locked `tokio-rustls` and `rustls` read paths.
+    against the locked `tokio-rustls` and `rustls` read paths;
+    2026-12-03, the lowered drain cost and the compact upload outcome at `30bea8d68`,
+    `8dfb8919f` and `e3efbcc23`, above;
+    2026-12-03, the focused upload and replay regressions and both canonical debug gates at
+    `dec943c25b`, each sending 257,818 streams with seed 20261124: with the default features
+    256,083 alike, 1,735 listed and 40 refusal replays, and with all features 256,048 alike,
+    1,770 listed and 33 refusal replays, each with 999 half-close cases, 973 matched switches
+    and no failures.
 
 ## Rules
 

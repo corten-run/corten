@@ -1016,22 +1016,23 @@ const HALF_CLOSE: &str = "behind its client's half-close, own answers what hyper
 /// (`Stream::closes`). `replay`: hyper's outcome for the same writes over the same pipe, with
 /// the client's side left open. hyper is silent, or stops, after the half-close where Corten's
 /// connection answers: hyper sent a part of what own sent, from its first byte, and both closed
-/// before anything was sent behind the stream. The replay must match own before the snapshot.
-/// If it closed, its final answer must be complete; otherwise the later bytes must be only the
-/// probe's framed reply. The refused-CONNECT composition is held separately below.
+/// before anything was sent behind the stream. The replay must match own before the snapshot,
+/// and what it sent there must end with a whole answer, framed by its head (by the replay's
+/// close only where it closed there). If it closed, nothing follows; otherwise the later bytes
+/// must be only the probe's framed reply. The refused-CONNECT composition is held separately
+/// below.
 fn half_close_held(sent: &[u8], hyper: &Outcome, replay: &Outcome, own: &Outcome, index: usize) -> bool {
     stops_behind_a_half_close(hyper, own)
         && own.before == replay.before
-        && if replay.closed {
-            replay.after.0.is_empty() && complete_final_reply(sent, &replay.before.0)
-        } else {
-            replay.closed_after && probe_reply(&replay.after.0, index)
-        }
+        && complete_final_reply(sent, &replay.before.0, replay.closed)
+        && if replay.closed { replay.after.0.is_empty() } else { replay.closed_after && probe_reply(&replay.after.0, index) }
 }
 
-/// Walk response frames and the requests they answer from the beginning. A status-line
-/// spelling in an echoed body is just data and cannot start a new response.
-fn complete_final_reply(mut sent: &[u8], mut wire: &[u8]) -> bool {
+/// Walk response frames and the requests they answer from the beginning, to a response boundary
+/// at the end of `wire`. A status-line spelling in an echoed body is just data and cannot start
+/// a new response. An interim answer has no framing of its own (RFC 9110 8.6, RFC 9112 6.1).
+/// `closed`: the connection closed behind `wire`, which then frames a body without a length.
+fn complete_final_reply(mut sent: &[u8], mut wire: &[u8], closed: bool) -> bool {
     loop {
         let mut headers = [httparse::EMPTY_HEADER; 100];
         let mut response = httparse::Response::new(&mut headers);
@@ -1039,7 +1040,10 @@ fn complete_final_reply(mut sent: &[u8], mut wire: &[u8]) -> bool {
         let Some(code) = response.code else { return false };
         let body = &wire[head..];
         if code < 200 {
-            if code == 101 || body.is_empty() {
+            let framed = response.headers.iter().any(|field| {
+                field.name.eq_ignore_ascii_case("content-length") || field.name.eq_ignore_ascii_case("transfer-encoding")
+            });
+            if code == 101 || framed || body.is_empty() {
                 return false;
             }
             wire = body;
@@ -1056,7 +1060,7 @@ fn complete_final_reply(mut sent: &[u8], mut wire: &[u8]) -> bool {
         let size = if request.method == Some("HEAD") || matches!(code, 204 | 304) {
             Some(0)
         } else {
-            response_body_size(&response, body)
+            response_body_size(&response, body, closed)
         };
         let Some(rest) = size.and_then(|size| body.get(size..)) else { return false };
         if rest.is_empty() {
@@ -1068,7 +1072,7 @@ fn complete_final_reply(mut sent: &[u8], mut wire: &[u8]) -> bool {
     }
 }
 
-fn response_body_size(response: &httparse::Response<'_, '_>, body: &[u8]) -> Option<usize> {
+fn response_body_size(response: &httparse::Response<'_, '_>, body: &[u8], closed: bool) -> Option<usize> {
     let named = |name: &'static str| response.headers.iter().filter(move |field| field.name.eq_ignore_ascii_case(name));
     let mut lengths = named("content-length");
     let mut codings = named("transfer-encoding");
@@ -1081,7 +1085,7 @@ fn response_body_size(response: &httparse::Response<'_, '_>, body: &[u8]) -> Opt
             chunked_or_cut(&body[..end]).then_some(end)
         }
         // For a close-delimited body, the replay's close frames its end.
-        (None, None) => Some(body.len()),
+        (None, None) => closed.then_some(body.len()),
         _ => None,
     }
 }
@@ -3088,6 +3092,32 @@ fn the_judge_names_each_kind_of_difference() {
     };
     assert_eq!(format!("{:?}", odd(b"\xff")), format!("{:?}", odd(b"\xfe")));
     assert!(matches!(judge(&odd(b"\xff"), &odd(b"\xfe")), Verdict::Unlisted(_)));
+}
+
+/// A complete probe answer cannot corroborate an earlier reply cut short of its length, nor a
+/// close-delimited one the replay's open connection never framed; and a 100 Continue that
+/// carries framing (RFC 9110 8.6, RFC 9112 6.1) is not an interim answer the walk passes. The
+/// interim answer without framing, and the whole earlier reply, are the controls.
+#[test]
+fn half_close_replay_rejects_an_incomplete_prefix_or_a_framed_interim_reply() {
+    let sent = b"GET /seen HTTP/1.1\r\nhost: localhost\r\n\r\n";
+    let closed = |before: &str| Outcome { before: before.into(), closed: true, after: Sent::default(), closed_after: true };
+    let index = 8;
+    let body = probe_body(index);
+    let probe = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+    let whole = "HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nhello";
+    assert!(half_close_held(sent, &closed(""), &split_reply(whole, &probe), &closed(whole), index));
+    let cut = &whole[..whole.len() - 3];
+    assert!(!half_close_held(sent, &closed(""), &split_reply(cut, &probe), &closed(cut), index));
+    let unframed = "HTTP/1.1 200 OK\r\n\r\nhello";
+    assert!(!half_close_held(sent, &closed(""), &split_reply(unframed, &probe), &closed(unframed), index));
+    let final_reply = "HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n";
+    let interim = closed(&format!("HTTP/1.1 100 Continue\r\n\r\n{final_reply}"));
+    assert!(half_close_held(sent, &closed(""), &interim, &interim, index));
+    for field in ["content-length: 1", "content-length: 0", "transfer-encoding: chunked"] {
+        let replay = closed(&format!("HTTP/1.1 100 Continue\r\n{field}\r\n\r\n{final_reply}"));
+        assert!(!half_close_held(sent, &closed(""), &replay, &replay, index), "{field}");
+    }
 }
 
 /// The half-close class holds a stream only where hyper's bytes behind a half-close are the start of

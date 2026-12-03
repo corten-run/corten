@@ -27,7 +27,7 @@ not remove that requirement.
 | Middleware of your own | none | `.middleware((RequestId, RateLimit))`: steps of the app's own, at one place in Corten's order; `Area::middleware`, `Api::middleware` for the requests at a prefix ([below](#your-own-middleware)) |
 | Health | `/health/live`, `/health/ready` (always ready; a check that has not answered in 800 ms is `unavailable`, [below](#health)) | `.ready(\|\| async { db_ok().await })`, `.ready_within(Duration::from_millis(500))` |
 | Work that lives as long as the app | none | `.task("refresh", refresh)`: started by `serve`, told when shutdown begins ([below](#tasks)); on a schedule, with tokio's intervals ([below](#on-a-schedule)) |
-| Connections | a request's head (its line and headers) must arrive within 30 seconds of the connection opening or its last answer, or the connection is closed; it may be 32 KiB, with up to 100 headers, or it is answered 431 and the connection closed; a write that waits 60 seconds for room in the send buffer closes its connection; no limit on how many are open | `.header_timeout(d)` (`None` behind a proxy that buffers heads), `.max_request_head(bytes)`, `.send_timeout(d)` (`None` disables the quiet-answer bound too; see below), `.max_connections(n)`: past it, connections wait to be accepted, up to 511 in each listener's queue on Linux, and a WebSocket or tunnel counts until its route closes it; `.own_http1(true)`: requests and their bodies are read and answered by Corten's own connection code in the place of hyper's ([connection limits and differences](#cortens-own-connection)); connections are HTTP/1.1, so an app with live streams goes behind a proxy or CDN that serves HTTP/2 or HTTP/3 ([Deploying](deploy.md)) |
+| Connections | a request's head (its line and headers) must arrive within 30 seconds of the connection opening or its last answer, or the connection is closed; it may be 32 KiB, with up to 100 headers, or it is answered 431 and the connection closed; a write that waits 60 seconds for room in the send buffer closes its connection; no limit on how many are open | `.header_timeout(d)` (`None` behind a proxy that buffers heads), `.max_request_head(bytes)`, `.send_timeout(d)` (with `own_http1`, `None` still leaves 60 seconds as the bound on a quiet wait after a client's FIN, [item 8 below](#cortens-own-connection)), `.max_connections(n)`: past it, connections wait to be accepted, up to 511 in each listener's queue on Linux, and a WebSocket or tunnel counts until its route closes it; `.own_http1(true)`: requests and their bodies are read and answered by Corten's own connection code in the place of hyper's ([connection limits and differences](#cortens-own-connection)); connections are HTTP/1.1, so an app with live streams goes behind a proxy or CDN that serves HTTP/2 or HTTP/3 ([Deploying](deploy.md)) |
 | Deadline | a handler that has not started its answer in 30 seconds is answered 503 (`Failure::TimedOut`), or, under `serve`, the client's 408 when it was waiting for the body (`Failure::Failed`) | `.deadline(d)` (`None` for none); `Area::deadline`, `Api::deadline` for slower routes at a prefix |
 | Request bodies | `Json`, `Form`, `String` and `Bytes` read at most 2 MiB, and an `Upload` keeps as much unless its handler sets `upload.limit(bytes)`; over it, a 413 | `.body_limit(bytes)`; `Area::body_limit`, `Api::body_limit` (the innermost prefix that sets one decides); a proxy in front sizes its own body limit from it (nginx's `client_max_body_size`, [Deploying](deploy.md)) |
 | Shutdown | Ctrl-C and `SIGTERM` (on Windows Ctrl-C, Ctrl-Break, the console closing and system shutdown), or the app's `corten::shutdown()`, tell the tasks, end live streams, close the listeners, let requests in progress finish and answers be written for the longer of the grace and the request's deadline (its area's or API's where that sets one; a connection still open then is closed), and wait for the tasks and for work handlers finish (`Signal::finish`) (5 seconds) | `.shutdown_grace(d)`; the platform's wait before it kills the process (`docker stop`: 10 seconds; Kubernetes: 30) above the longer of the grace and the deadline of every route whose requests should finish |
@@ -307,7 +307,9 @@ answer. A test sends both connections the same streams of bytes, well formed and
 compares what comes back byte for byte, `Date` aside; what it sends and what it does not is in
 the Choice. Every limit above holds as it
 does with hyper: the header and send timeouts, the size of a head and its 100 headers, the cap on
-connections, the deadline, and shutdown's grace. The host check answers these requests as it
+connections, the deadline, and shutdown's grace. The one change is after a client's clean FIN,
+where hyper stops answering: the send timeout also bounds a quiet wait then, and is 60 seconds
+for it when set to `None` (item 8). The host check answers these requests as it
 answers any other ([below](#host-names)). What differs:
 
 1. Small answers to requests that arrived together (a pipeline) can share one write, where hyper
@@ -379,22 +381,40 @@ answers any other ([below](#host-names)). What differs:
    reading. Corten's policy is to answer complete requests in order, then close, subject to
    the usual limits and connection-ending rules. For example, no requests are processed behind
    one with `Connection: close`. [RFC 9112 section 9.6](https://www.rfc-editor.org/rfc/rfc9112.html#section-9.6)
-   allows this: a half-close neither delimits a request nor means an answer is unwanted. An
-   unfinished request head gets no answer; a body cut short fails the handler's read and can
-   get a 400. hyper, as Corten runs it, stops answering as soon as it sees the client's end.
-   With `own_http1`, a detected read error drops waiting work, but a clean FIN does not.
-   Once the server reads a FIN, `send_timeout` (60 s by default) bounds a wait with no output
-   progress, even with `deadline(None)`. The same bound starts if an abandoned upload reaches
-   its discard limit: no more input is read or parsed. Otherwise any unread input can hide a
-   FIN or reset, including behind an active upload. The quiet timeout alone is not a bound
-   against a client holding input unread; the handler deadline and the timeout for blocked
-   writes or flushes still apply. An active reader receives a body-read error if its upload
-   fails. `send_timeout(None)` disables the quiet bound. A proxy can signal that the client
-   left by cleanly closing upstream, so keep a handler deadline behind such a proxy and
-   separately bound any stream that must end. When closing normally, the server shuts the
-   write side and checks once for unread
-   input. If any was read or already buffered, it briefly drains without dispatching requests.
-   Input arriving after that check or the drain's bound can still cause a reset.
+   allows this: a half-close neither delimits a request nor means an answer is unwanted. A
+   merely incomplete request head gets no answer, and a malformed unfinished one gets a 400; a
+   body cut short fails the handler's read and can get a 400. hyper, as Corten runs it, stops
+   answering as soon as it sees the client's end.
+
+   With `own_http1`, a read error (a reset) ends the connection. A handler reading its body
+   is given the error first, but nothing it answers after that is written; answers already
+   made go out first if the transport takes them without waiting. Over TLS this policy holds
+   only for clients that send `close_notify` before their FIN: a TCP FIN without it is a read
+   error. A clean FIN does not cancel waiting work. Once the server has read it and flushed
+   its output, `send_timeout` (60 s by default, and 60 s when set to `None`) bounds a wait in
+   which nothing is written, even with `deadline(None)`. When that bound ends a wait whose
+   answer has not started, the client gets a `503` with no body and `connection: close`;
+   an answer already started is cut, and like a blocked write's timeout, that can make a
+   close-delimited response look complete (HTTP/1.0 without a length). A proxy tells the app
+   its client left by closing its upstream connection cleanly, which looks the same
+   ([Deploying](deploy.md#cortens-own-connection)): keep a handler deadline, and bound any
+   stream that must end. Corten's own live streams and feeds write a keep-alive every
+   15 seconds, so they find a departed viewer by those writes 15 to 30 seconds later.
+
+   An upload its handler gave up on is read past only as hyper would (item 5); if it does
+   not end there, nothing more is parsed, and while the answer waits the connection reads
+   and drops at most 24 KiB more as it comes, to see the client's end. That is 55,808 bytes
+   read in all for a short head and a large body sent at once. Past that limit it stops
+   reading and starts the same bound, with no FIN seen, since a FIN behind that input could
+   not be seen otherwise. So a client still sending such an upload, whose answer takes
+   longer than the bound after that, gets the `503` (or a cut answer) rather than the
+   handler's answer, even though it is still there. Short of
+   both, unread input can hide a FIN or reset, behind an active upload too; the handler
+   deadline and the timeout for blocked writes or flushes still apply. When closing
+   normally, the server shuts its write side and checks once for unread input (on TCP by
+   asking the kernel). If any was read or already buffered, it briefly drains without
+   dispatching requests. Input arriving after that check or the drain's bound can still
+   cause a reset.
 9. A chunked body with a line feed that has no carriage return before it among its trailers.
    Corten's connection fails the body there, so the handler's read fails and the connection is
    closed behind its answer. hyper takes that line feed for a byte of a trailer and goes on
@@ -3107,9 +3127,9 @@ long relayed stream holds no compression context: the encoding is the upstream's
 should be compressed forwards the client's `Accept-Encoding`, and the upstream's encoded body goes
 on as it is, as long as the HTTP client does not decode it (for reqwest, leave its `gzip`, `brotli`
 and `zstd` features off). When the connection drops the body, it also drops the upstream request.
-With `own_http1`, a clean close can look like a half-close. `send_timeout` bounds a quiet
-relay after a known FIN or when an abandoned upload reaches its discard limit. Otherwise
-hidden EOF, or disabling the timeout, can leave it waiting ([connection behavior](#cortens-own-connection)). The route decides what else to drop
+With `own_http1`, a clean close can look like a half-close. `send_timeout` (60 seconds when it
+is `None`) bounds a quiet relay after a known FIN or when an abandoned upload reaches its
+discard limit. Otherwise a hidden EOF can leave it waiting ([connection behavior](#cortens-own-connection)). The route decides what else to drop
 (such as `Set-Cookie`).
 
 A route that answers some requests itself and passes the rest on (by method, body or tenant,

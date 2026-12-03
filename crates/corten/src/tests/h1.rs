@@ -1454,6 +1454,7 @@ struct PipelineWrites {
     write_waiting: bool,
     reset: bool,
     reset_on_progress: bool,
+    read_error: Option<std::io::ErrorKind>,
     shut: bool,
     drain_reads: usize,
     drained: usize,
@@ -1480,8 +1481,11 @@ impl AsyncRead for PipelineIo {
         cx: &mut std::task::Context<'_>,
         buf: &mut tokio::io::ReadBuf<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
-        if self.writes.lock().unwrap().reset {
-            return std::task::Poll::Ready(Err(std::io::ErrorKind::ConnectionReset.into()));
+        {
+            let writes = self.writes.lock().unwrap();
+            if let Some(kind) = writes.read_error.or(writes.reset.then_some(std::io::ErrorKind::ConnectionReset)) {
+                return std::task::Poll::Ready(Err(kind.into()));
+            }
         }
         let before = buf.filled().len();
         let read = std::pin::Pin::new(&mut self.pipe).poll_read(cx, buf);
@@ -1635,16 +1639,21 @@ async fn a_quiet_answer_checks_for_fin_or_reset_behind_discarded_bytes() {
 }
 
 #[tokio::test]
-async fn a_reset_during_an_upload_is_reported_to_the_body_reader() {
+async fn an_upload_reset_reaches_the_body_reader_but_its_answer_is_not_started() {
     let (io, mut client) = PipelineIo::new(0, usize::MAX).await;
     let writes = io.writes.clone();
     client.write_all(format!("POST / HTTP/1.1\r\n{HOST}content-length: 4\r\n\r\nx").as_bytes()).await.unwrap();
     let observed = std::cell::Cell::new(false);
+    let polled = Arc::new(AtomicBool::new(false));
     let service = tower::service_fn(|request: Request<Body>| {
         let observed = &observed;
+        let polled = polled.clone();
         let inner = Box::pin(async move {
             observed.set(crate::body::to_bytes(request.into_body(), 4).await.is_err());
-            Ok::<_, std::convert::Infallible>(Response::new(Body::empty()))
+            Ok::<_, std::convert::Infallible>(Response::new(Body::from_stream(futures_util::stream::poll_fn(move |_| {
+                polled.store(true, SeqCst);
+                std::task::Poll::<Option<Result<Bytes, std::io::Error>>>::Pending
+            }))))
         });
         crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
     });
@@ -1652,9 +1661,78 @@ async fn a_reset_during_an_upload_is_reported_to_the_body_reader() {
     let mut serving = std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, None, &ending));
     assert!(poll_once(serving.as_mut()).await.is_pending());
     assert!(!observed.get());
+    {
+        let mut writes = writes.lock().unwrap();
+        writes.reset = true;
+        writes.block_write = true;
+    }
+    let done = poll_once(serving.as_mut()).await;
+    assert!(observed.get(), "the application observed the upload read error");
+    assert!(matches!(done, std::task::Poll::Ready(None)), "the connection must not wait to send an answer");
+    assert!(!polled.load(SeqCst), "the application could not start a reply on a failed connection");
+    assert!(!writes.lock().unwrap().write_waiting);
+}
+
+/// A task that outlived its handler reads the upload behind a whole answer; when that read
+/// fails, the task is given the error and the connection ends, without waiting on a flush that
+/// cannot finish.
+#[tokio::test]
+async fn an_upload_reset_behind_a_made_answer_reaches_its_reader_and_ends_the_connection() {
+    let (io, mut client) = PipelineIo::new(0, 0).await;
+    let writes = io.writes.clone();
+    client.write_all(format!("POST / HTTP/1.1\r\n{HOST}content-length: 4\r\n\r\nx").as_bytes()).await.unwrap();
+    let (read, result) = tokio::sync::oneshot::channel();
+    let read = std::sync::Mutex::new(Some(read));
+    let service = Does(|request: Request<Body>| {
+        let read = read.lock().unwrap().take().unwrap();
+        tokio::spawn(async move { read.send(crate::body::to_bytes(request.into_body(), 4).await.is_err()).unwrap() });
+        Response::new(Body::from("made"))
+    });
+    let ending = AtomicBool::new(false);
+    let mut serving = std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, None, &ending));
+    assert!(poll_once(serving.as_mut()).await.is_pending());
+    // The reader takes what came and asks for more.
+    tokio::task::yield_now().await;
+    assert!(poll_once(serving.as_mut()).await.is_pending(), "the flush of the made answer waits");
     writes.lock().unwrap().reset = true;
-    let _ = poll_once(serving.as_mut()).await;
-    assert!(observed.get(), "the application observed the upload error before the connection ended");
+    assert!(matches!(poll_once(serving.as_mut()).await, std::task::Poll::Ready(None)), "the failed read ends the connection");
+    assert!(tokio::time::timeout(SOON, result).await.unwrap().unwrap(), "the reader was given the error");
+}
+
+#[tokio::test]
+async fn a_partial_next_head_with_a_read_error_does_not_hold_a_blocked_writer() {
+    let (io, mut client) = PipelineIo::new(1, usize::MAX).await;
+    let writes = io.writes.clone();
+    writes.lock().unwrap().block_write = true;
+    client.write_all(b"GET /next HTTP/1.1\r\n").await.unwrap();
+    let ending = AtomicBool::new(false);
+    let mut serving =
+        std::pin::pin!(crate::h1::serve(io, Does(|_| Response::new(Body::from("first"))), 32 * 1024, None, &ending));
+    assert!(poll_once(serving.as_mut()).await.is_pending());
+    assert!(writes.lock().unwrap().write_waiting);
+    writes.lock().unwrap().read_error = Some(std::io::ErrorKind::ConnectionReset);
+    assert!(matches!(poll_once(serving.as_mut()).await, std::task::Poll::Ready(None)));
+}
+
+#[tokio::test]
+async fn an_unexpected_read_eof_before_a_handler_keeps_already_made_answers() {
+    let (io, mut client) = PipelineIo::new(3, usize::MAX).await;
+    let writes = io.writes.clone();
+    let called = std::cell::Cell::new(0);
+    let service = Does(|_| {
+        let request = called.get() + 1;
+        called.set(request);
+        if request == 3 {
+            writes.lock().unwrap().read_error = Some(std::io::ErrorKind::UnexpectedEof);
+        }
+        Response::new(Body::from(request.to_string()))
+    });
+    let ending = AtomicBool::new(false);
+    assert!(crate::h1::serve(io, service, 32 * 1024, None, &ending).await.is_none());
+    let mut got = String::new();
+    client.read_to_string(&mut got).await.unwrap();
+    assert_eq!(statuses(&got), [200, 200], "{got}");
+    assert!(got.contains("\r\n\r\n1HTTP/1.1 200 OK\r\n") && got.ends_with("\r\n\r\n2"), "{got}");
 }
 
 #[tokio::test]
@@ -3557,8 +3635,9 @@ async fn a_client_that_closes_its_side_behind_whole_requests_is_answered_each() 
 
 /// A client that closes its side and then goes altogether, or reads nothing, does not have
 /// Corten's connection work for it without bound: a reset or a stalled transport releases the
-/// single connection slot, and few of the pipelined requests are handled. The separate blocked
-/// write test checks exactly when the read error wins over pending output.
+/// single connection slot, and few of the pipelined requests are handled. Every request is
+/// sent and the half-close made, both within a bound, before the reset or the wait is timed.
+/// The separate blocked write test checks exactly when the read error wins over pending output.
 #[tokio::test]
 async fn a_client_that_closes_its_side_and_goes_or_reads_nothing_is_not_served_without_bound() {
     const REQUESTS: usize = 2_000;
@@ -3580,20 +3659,22 @@ async fn a_client_that_closes_its_side_and_goes_or_reads_nothing_is_not_served_w
             first.set_zero_linger().unwrap();
         }
         let (reading, mut writing) = first.into_split();
-        let sending = tokio::spawn(async move {
-            let _ = writing.write_all(GET.repeat(REQUESTS).as_bytes()).await;
-            let _ = writing.shutdown().await;
-            writing
-        });
+        let sending = async move {
+            writing.write_all(GET.repeat(REQUESTS).as_bytes()).await?;
+            writing.shutdown().await?;
+            Ok::<_, std::io::Error>(writing)
+        };
+        let writing = tokio::time::timeout(SOON, sending).await.expect("the requests and the half-close are sent in time");
+        let writing = writing.expect("every request is sent and the client's side closed");
         // The server answers until what it writes waits for its client.
         tokio::time::sleep(Duration::from_millis(300)).await;
         let kept = if goes {
             // With answers unread: the client's side sends a reset.
             drop(reading);
-            drop(sending.await.unwrap());
+            drop(writing);
             None
         } else {
-            Some((reading, sending))
+            Some((reading, writing))
         };
         let mut second = TcpStream::connect(served.addr).await.unwrap();
         second.write_all(format!("GET / HTTP/1.1\r\n{HOST}connection: close\r\n\r\n").as_bytes()).await.unwrap();
@@ -3603,6 +3684,79 @@ async fn a_client_that_closes_its_side_and_goes_or_reads_nothing_is_not_served_w
         assert!(handled < REQUESTS / 4, "goes: {goes}: {handled} requests handled");
         drop(kept);
         served.stop().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_half_close_keeps_a_quiet_bound_without_a_send_timeout() {
+    for started in [false, true] {
+        let (io, mut client) = PipelineIo::new(1, usize::MAX).await;
+        client.shutdown().await.unwrap();
+        let service = tower::service_fn(|_: Request<Body>| {
+            let inner = Box::pin(async move {
+                if !started {
+                    std::future::pending::<()>().await;
+                }
+                let body = Body::from_stream(futures_util::stream::pending::<Result<Bytes, std::io::Error>>());
+                Ok::<_, std::convert::Infallible>(Response::new(body))
+            });
+            crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
+        });
+        let ending = AtomicBool::new(false);
+        let mut serving = std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, None, &ending));
+        assert!(poll_once(serving.as_mut()).await.is_pending());
+        tokio::time::advance(Duration::from_secs(59)).await;
+        assert!(poll_once(serving.as_mut()).await.is_pending());
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert!(matches!(poll_once(serving.as_mut()).await, std::task::Poll::Ready(None)), "started: {started}");
+        let mut got = String::new();
+        client.read_to_string(&mut got).await.unwrap();
+        if started {
+            assert_eq!(statuses(&got), [200], "{got}");
+            assert!(!got.ends_with("0\r\n\r\n"), "the started stream was cut, not ended: {got}");
+        } else {
+            assert_eq!(statuses(&got), [503], "{got}");
+            assert!(got.contains("connection: close\r\n"), "{got}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_live_upload_gets_a_visible_failure_at_the_discard_cap_but_can_wait_just_below_it() {
+    const CAP: usize = 24 * 1024;
+    for bytes in [CAP, CAP - 1] {
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let (mut client, (io, _)) =
+            tokio::try_join!(TcpStream::connect(listener.local_addr().unwrap()), listener.accept()).unwrap();
+        let (dropped, observed) = tokio::sync::oneshot::channel();
+        let (release, waiting) = tokio::sync::oneshot::channel();
+        let start = std::sync::Mutex::new(Some((dropped, waiting)));
+        let service = tower::service_fn(move |request: Request<Body>| {
+            drop(request);
+            let (dropped, waiting) = start.lock().unwrap().take().unwrap();
+            let inner = Box::pin(async move {
+                dropped.send(()).unwrap();
+                waiting.await.unwrap();
+                Ok::<_, std::convert::Infallible>(Response::new(Body::from("slow")))
+            });
+            crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
+        });
+        let server = tokio::spawn(async move {
+            assert!(crate::h1::serve(io, service, 32 * 1024, Some(Duration::from_secs(1)), &AtomicBool::new(false))
+                .await
+                .is_none());
+        });
+        client.write_all(format!("POST / HTTP/1.1\r\n{HOST}content-length: 32768\r\n\r\n").as_bytes()).await.unwrap();
+        tokio::time::timeout(SOON, observed).await.unwrap().unwrap();
+        client.write_all(&vec![b'x'; bytes]).await.unwrap();
+        if bytes < CAP {
+            tokio::time::sleep(Duration::from_millis(1250)).await;
+            release.send(()).unwrap();
+        }
+        let (got, closed) = read(&mut client, SOON).await;
+        assert!(closed, "the abandoned upload's connection closes behind its reply: {got}");
+        assert_eq!(statuses(&got), [if bytes == CAP { 503 } else { 200 }], "{bytes}: {got}");
+        tokio::time::timeout(SOON, server).await.unwrap().unwrap();
     }
 }
 
@@ -4228,4 +4382,62 @@ async fn a_connection_over_a_wrapped_io_answers_as_a_plain_one_does() {
         tokio::time::timeout(Duration::from_secs(10), server).await.expect("shutdown ends").unwrap().unwrap();
     }
     assert_eq!(answers[1], answers[0]);
+}
+
+/// A reader that counts the bytes the connection takes from it.
+struct CountedIo(tokio::io::DuplexStream, Arc<AtomicUsize>);
+
+impl AsyncRead for CountedIo {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let read = std::pin::Pin::new(&mut self.0).poll_read(cx, buf);
+        self.1.fetch_add(buf.filled().len() - before, SeqCst);
+        read
+    }
+}
+
+impl AsyncWrite for CountedIo {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.0).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.0).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.0).poll_shutdown(cx)
+    }
+}
+
+/// The most the connection reads behind an upload its handler gave up on while the answer
+/// waits, the figure the guide gives: the head's reads and the pieces `pass` takes without
+/// waiting (31,232 bytes here), then the discard cap (the connection's `PASSED`, 24,576 bytes).
+#[tokio::test]
+async fn the_most_read_behind_a_given_up_upload_is_its_first_reads_and_the_discard_cap() {
+    const BODY: usize = 4 * 1024 * 1024;
+    let (mut client, server) = tokio::io::duplex(BODY + 1024);
+    client.write_all(format!("POST / HTTP/1.1\r\n{HOST}content-length: {BODY}\r\n\r\n").as_bytes()).await.unwrap();
+    client.write_all(&vec![b'x'; BODY]).await.unwrap();
+    let read = Arc::new(AtomicUsize::new(0));
+    let service = tower::service_fn(|request: Request<Body>| {
+        drop(request);
+        let inner = Box::pin(std::future::pending::<Result<Response<Body>, std::convert::Infallible>>());
+        crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
+    });
+    let ending = AtomicBool::new(false);
+    let serving = crate::h1::serve(CountedIo(server, read.clone()), service, 32 * 1024, Some(Duration::from_secs(3600)), &ending);
+    assert!(tokio::time::timeout(Duration::from_millis(200), serving).await.is_err(), "the answer still waits");
+    assert_eq!(read.load(SeqCst), 31_232 + 24_576);
 }

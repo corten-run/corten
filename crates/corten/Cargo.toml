@@ -69,6 +69,13 @@ zmij = "1"
 # `io-util` for `AsyncReadExt::read_buf`, which reads into a buffer's spare room without `unsafe`
 # in Corten (`App::own_http1`'s read buffer).
 tokio = { version = "1.44", default-features = false, features = ["io-util", "macros", "net", "rt", "signal", "sync", "time"] }
+# Already in Tokio's tree at this version (its `net` feature): the one read Corten's own
+# connection makes as it closes a TCP connection (`App::own_http1`) asks the kernel with a
+# non-blocking `recv`, where Tokio's `try_read` answers from cached readiness and can miss bytes
+# queued behind the last request, so the socket would close unread and reset the answer. Without
+# it, that read needs `unsafe` or a duplicated descriptor on every close
+# (docs/design.md#own-http1-half-close).
+socket2 = "0.6"
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 # Always on for `Form` and `Query`; `json` adds the derive.
 serde = { version = "1", default-features = false, features = ["std"] }

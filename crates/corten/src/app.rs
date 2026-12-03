@@ -1240,12 +1240,14 @@ impl<M: Middleware> App<M> {
     /// written as it closes, is held to it too. `None` removes it, for a server that only a proxy
     /// which reads answers as they come reaches; with [`App::header_timeout`] also `None`, the
     /// clock and its per-request work are gone. With [`App::own_http1`] on, this also bounds
-    /// a quiet wait for the handler or response body after a clean read-side EOF or after
-    /// the server reaches its discard limit on an abandoned upload. Unread bytes can hide
-    /// EOF, but do not otherwise start the timer. `None` disables the quiet bound too.
-    /// If a proxy signals a client abort by cleanly closing its upstream connection, the
-    /// server cannot tell that close from a half-close. Keep a handler deadline if you
-    /// disable the send timeout behind such a proxy, and bound any stream that must end.
+    /// a quiet wait for the handler or response body after a clean read-side EOF (a client
+    /// that closed its sending side) or after the server reaches its discard limit on an
+    /// abandoned upload. Unread bytes can hide EOF, but do not otherwise start the timer. When
+    /// the bound ends a wait whose answer has not started, the client is sent a bodiless
+    /// `503 Service Unavailable` and the connection closes; an answer already started is cut.
+    /// `None` does not remove that bound: it stays at 60 seconds, because a proxy that signals
+    /// a client's abort by cleanly closing its upstream connection looks the same as a
+    /// half-close, and without it such work would run unbounded.
     pub fn send_timeout(mut self, timeout: impl Into<Option<Duration>>) -> Self {
         self.connections.send_timeout = timeout.into();
         self
@@ -1298,7 +1300,9 @@ impl<M: Middleware> App<M> {
     /// which is not a promise of hyper's bytes for every answer. Every limit here holds as it
     /// does with hyper: [`App::header_timeout`], [`App::send_timeout`],
     /// [`App::max_request_head`], [`App::max_connections`], the [deadline](App::deadline) and
-    /// [`App::shutdown_grace`]. What is known to differ (the app guide lists each): small, ready
+    /// [`App::shutdown_grace`], except that after a client's clean close of its sending side
+    /// [`App::send_timeout`] also bounds a quiet wait, at 60 seconds when it is `None`, where
+    /// hyper stops answering. What is known to differ (the app guide lists each): small, ready
     /// answers to requests that arrived together (pipelined) can share a write, where hyper writes
     /// each as it is made, and their handlers can run before earlier answers have gone (the
     /// next paragraph); an answer's trailers are not sent; a head refused at the limit, or

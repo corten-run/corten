@@ -40,10 +40,15 @@ instead (the request had not arrived whole in time; a 413 while a body over its 
 past), and is warned of as the 503 is ([design.md, Choice 30](../design.md#choice-deadline-body)).
 On hyper's HTTP/1.1 connection, reading the client's clean close can abort a handler with
 `Disconnected`. With `own_http1` on, a clean FIN can be a half-close from a client still reading
-its answer. It does not itself abort the handler or its stream. A read error can still drop
-waiting work promptly. A quiet wait after EOF is bounded by `send_timeout`, including with
-`deadline(None)`; a shorter app deadline still reports `Deadline` if it fires first
-([connection behavior](app.md#cortens-own-connection)). The deadline's timer starts only when a
+its answer. It does not itself abort the handler or its stream. A read error still drops
+waiting work promptly. Once the connection has read the FIN, a wait with nothing written is
+bounded by `send_timeout`, or 60 seconds when it is `None`, including with `deadline(None)`;
+the handler is dropped with `Disconnected`, and a client whose answer had not started gets a
+503. The same bound starts when the client keeps sending an upload its handler gave up on and
+the connection has read and dropped 24 KiB of it, even with no FIN seen. Until then, unread
+input can hide a FIN (a client that sent more than the handler read, then left), and such a
+handler runs to its deadline. A shorter app deadline still reports `Deadline` if it fires
+first ([connection behavior](app.md#cortens-own-connection)). The deadline's timer starts only when a
 handler waits, so a page rendered from memory registers none.
 
 A connection `serve` accepted keeps one timer for its requests' deadlines once it has warmed
@@ -152,7 +157,8 @@ the work is the handler's while the handler awaits it, and is logged once it is 
 serves its router another way (its own hyper loop around `App::router`) runs the work to its end,
 but it is not told of shutdown or waited for. The work takes what it uses by value (it is `Send +
 'static`). Keep only what must finish in it: the rest of the handler is still dropped when the
-client leaves, which is what stops it.
+connection finds that its client left (at once on hyper's connection; with `own_http1`, on a read
+or write error, or at the quiet bound after a clean FIN, above), which is what stops it.
 
 A step that stopping midway would lose (a paid call whose answer is not recorded yet) is not stopped
 on the signal: the work checks the signal before it starts one, and bounds each with a timeout so
