@@ -172,7 +172,7 @@ export async function observeLeptosSubmit(page, formReceipt) {
         form.removeEventListener("submit", read, true);
         window.removeEventListener("submit", cancellation);
         return count === 1 && submit && submit.prevented !== null && current()
-          ? { ...submit.declared, at: performance.timeOrigin + submit.event.timeStamp, prevented: submit.prevented } : null;
+          ? { ...submit.declared, timeOrigin: performance.timeOrigin, elapsedMs: submit.event.timeStamp, prevented: submit.prevented } : null;
       } };
     });
     const observed = await observer.evaluate((binding) => binding?.observed ?? null);
@@ -184,7 +184,8 @@ export async function observeLeptosSubmit(page, formReceipt) {
           try {
             const receipt = await observer.evaluate((binding) => binding.finish());
             return receipt && { formNode, formActionSha256: sha256(receipt.action), method: receipt.method,
-              endpoint: receipt.endpoint, documentSha256: sha256(receipt.url), at: receipt.at, prevented: receipt.prevented, preventionBasis: "window-bubble" };
+              endpoint: receipt.endpoint, documentSha256: sha256(receipt.url), at: receipt.timeOrigin + receipt.elapsedMs,
+              timeOrigin: receipt.timeOrigin, elapsedMs: receipt.elapsedMs, prevented: receipt.prevented, preventionBasis: "window-bubble" };
           } catch { return null; }
           finally { await observer.dispose().catch(() => {}); }
         } };

@@ -801,7 +801,9 @@ receipt, not the raw request body. The unredirected POST's own Chromium response
 must match the SHA-256 and length of the decoded semantic response bytes, independently of that
 request digest. Its body read must follow the transfer terminal and finish by action settlement,
 before the DOM checkpoint. The dispatch wall time must agree with Chromium's independent
-monotonic samples. The store read starts after this action's settled DOM observation and
+monotonic samples, and dispatch must follow the submit on Chromium's own clock. A bounded
+pre-submit sample provides the active document's navigation origin; a submit after the
+POST receipt refuses independently. The store read starts after this action's DOM read completes and
 finishes before its post-read resource checkpoint. DOM, store contents and cleanup checks still apply.
 The HTML rejection probes are retained. Enhanced Leptos cases also require HTTP 403 and
 unchanged independent store readback for both cross-site probes sent to the exact

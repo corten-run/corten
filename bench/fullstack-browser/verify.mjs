@@ -361,7 +361,14 @@ function receiptChronology(e, windows, block, caseKey) {
           else if (r.phase?.startsWith("terminal")) order(b.terminalStartedAt, started, "Terminal lifecycle inventory/clock");
           else if (r.event === "native-clock-sample" && r.phase?.startsWith("binding-"))
             need(validateBindingClockPhase(r, e, caseKey, saved), "Unbound or inconsistent native binding-clock phase");
-          else need(false, "Unknown lifecycle inventory/clock phase");
+          else if (r.event === "native-clock-sample" && r.phase?.startsWith("leptos-")) {
+            const rows = e.steps.filter((row) => row.action?.input && r.phase === `leptos-${row.action.id}-native-clock`);
+            need((application || saved.events.indexOf(r) < j.events.length) && e.architecture === "leptos" && e.environment.js && rows.length === 1
+              && saved.events.filter((clock) => clock.event === r.event && clock.phase === r.phase).length === 1,
+              "Unbound native Leptos submit-clock phase");
+            order(origin + rows[0].at, started, "Leptos submit-clock/action");
+            order(received, rows[0].dispatchStartedAt, "Leptos submit-clock/action");
+          } else need(false, "Unknown lifecycle inventory/clock phase");
         }
         if (r.event === "unique-context-read-probe" && missing(finished)) block("Lifecycle probe completion unavailable");
         if (r.event === "domain-enabled") order(received, b.startedAt, "Pre-baseline lifecycle domain");

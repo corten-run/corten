@@ -276,14 +276,28 @@ export function leptosWriteEndpoint(row, request, action, evidence, journal = ev
   if (live ? terminalClocks.length !== 0 : terminalClocks.length !== 1 || !sample(lastClock)
     || !within(bounds.terminalStartedAt, end, lastClock.startedAt) || !within(lastClock.receivedAt, lastClock.startedAt, bounds.endedAt)
     || !within(post.at, firstClock.at, lastClock.at)) return null;
-  const clocks = live ? initialClocks : [...initialClocks, lastClock];
+  const actionClocks = byPhase(`leptos-${action.id}`), [actionClock] = actionClocks;
+  if (actionClocks.length !== 1 || !sample(actionClock)
+    || !within(d.identityObservation.finishedAt, bounds.startedAt, actionClock.startedAt)
+    || !within(actionClock.receivedAt, actionClock.startedAt, start)
+    || !within(actionClock.navigationStart, firstClock.at, actionClock.at) || !within(actionClock.at, firstClock.at, post.at)
+    || !Number.isFinite(submit.timeOrigin) || !Number.isFinite(submit.elapsedMs) || submit.elapsedMs < 0
+    || submit.at !== submit.timeOrigin + submit.elapsedMs) return null;
+  const clocks = live ? [firstClock, actionClock] : [firstClock, actionClock, lastClock];
   const low = Math.max(...clocks.map((s) => s.at * 1000 - s.receivedAt));
   const high = Math.min(...clocks.map((s) => s.at * 1000 - s.startedAt));
   const dispatchEpoch = origin + post.at * 1000;
+  const navigationEpoch = origin + actionClock.navigationStart * 1000;
   const requestTime = exchange.response.timing.requestTime;
   // Convert Chromium's resource clock to the epoch used by Playwright, allowing
   // only for their timestamp rounding. This is not an action timing budget.
-  if (low > high || dispatchEpoch - low < submit.at || !within(post.wall, dispatchEpoch - high - 2, dispatchEpoch - low + 2)
+  if (low > high || !within(submit.timeOrigin, navigationEpoch - high - 2, navigationEpoch - low + 2)
+     // Event.timeStamp is relative to the document's NavigationStart. Compare on
+     // Chromium's own clock rather than ordering within an uncertain host offset.
+     // Allow for the whole 100 us reduced-resolution tick at the event boundary.
+     || !within(submit.elapsedMs, (actionClock.at - actionClock.navigationStart) * 1000, (post.at - actionClock.navigationStart) * 1000 - .1)
+     || submit.at > origin + post.receivedAt
+     || !within(post.wall, dispatchEpoch - high - 2, dispatchEpoch - low + 2)
     || !Number.isFinite(requestTime)
     || Math.abs(post.wall + (requestTime - post.at) * 1000 - request.leptos.at) > 2
     || post.wall > origin + post.receivedAt + 2
@@ -298,7 +312,8 @@ export function leptosWriteEndpoint(row, request, action, evidence, journal = ev
   const [context] = contexts;
   if (contexts.length !== 1 || context.default !== true || context.frame !== d.frame || !within(context.receivedAt, 0, d.observedAt)
     || events.some((e) => within(e.receivedAt, context.receivedAt, post.receivedAt)
-      && (e.event === "Runtime.executionContextsCleared" || e.event === "Runtime.executionContextDestroyed" && e.context === context.context))) return null;
+       && (e.event === "Runtime.executionContextsCleared" || e.event === "Runtime.executionContextDestroyed" && e.context === context.context
+         || e.event === "Page.frameNavigated" && e.frame === d.frame && e.loader !== d.loader && e.receivedAt >= d.observedAt))) return null;
   const namespaces = events.filter((e) => e.event === "native-network-observer");
   const [ns] = namespaces;
   if (namespaces.length !== 1 || ns.namespaceKind !== "observer-assigned" || ns.targetId !== d.frame
@@ -315,12 +330,13 @@ export function leptosWriteEndpoint(row, request, action, evidence, journal = ev
     || !within(postBody.startedAt, postBody.queuedAt, postBody.receivedAt) || !within(postBody.receivedAt, postBody.startedAt, end)
     || !hash(request.bodySha256) || postBody.bodySha256 !== request.bodySha256
     || !Number.isSafeInteger(decodedBytes) || decodedBytes < 0 || decodedBytes > 16 * 1024 ** 2 || postBody.bytes !== decodedBytes) return null;
-  const read = row.readback;
+  const read = row.readback, domRead = row.dom?.readWindow;
   // The independent read follows this action's settled DOM and ends before the
   // post-read resource checkpoint. Date.now records whole milliseconds.
-  if (read?.outcome !== "read" || !Number.isSafeInteger(read.startedAt) || !Number.isSafeInteger(read.finishedAt)
-    || !within(read.startedAt, Math.floor(origin + row.resourcesAtDOM.at), read.finishedAt)
-    || !within(read.finishedAt, read.startedAt, Math.ceil(origin + row.resources?.at))) return null;
+  if (read?.outcome !== "read" || ![domRead?.startedAt, domRead?.finishedAt, read.startedAt, read.finishedAt].every(Number.isSafeInteger)
+     || !within(domRead.startedAt, Math.floor(origin + row.resourcesAtDOM.at), domRead.finishedAt)
+     || !within(read.startedAt, domRead.finishedAt + 1, read.finishedAt)
+     || !within(read.finishedAt + 1, read.startedAt, origin + row.resources?.at)) return null;
   for (const [asset, script] of [[leptosClient, glue], [leptosWasm, wasm]]) {
     const loads = events.filter((e) => e.event === post.event && e.frame === post.frame && e.loader === post.loader
       && e.method === "GET" && e.redirectStatus === null && e.urlSha256 === urlHash(asset) && e.receivedAt < start);

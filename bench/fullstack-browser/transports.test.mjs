@@ -35,15 +35,17 @@ test("Leptos enhanced writes require an observed submit, exact endpoint, and all
   const formNode = "6191f181-2fb0-4a0c-8aad-83ac8e65aec3", formActionSha256 = digest(page.url() + "?seller=&sort=asc");
   Object.assign(observed.enhancement, { formNode, formActionSha256 });
   const { path, transport } = observed.enhancement;
-  const step = { path: base.action, query: {}, input: { email: "a@b.test", target_price: "1,25" } };
+  const step = { id: "submit", path: base.action, query: {}, input: { email: "a@b.test", target_price: "1,25" } };
   const payload = (body, type = "application/x-www-form-urlencoded") => leptosPayloadSha256({
     method: () => "POST", headers: () => ({ "content-type": type }), postData: () => body,
   });
   const fields = "item_id=item_2&target_price=1%2C25&tag=fr-FR&email=a%40b.test";
   const submitReceipt = { formNode, formActionSha256, method: "POST", endpoint: path,
-    documentSha256: observed.enhancement.documentSha256, at: 2000, prevented: true, preventionBasis: "window-bubble" };
+    documentSha256: observed.enhancement.documentSha256, at: 2000, timeOrigin: 1926, elapsedMs: 74,
+    prevented: true, preventionBasis: "window-bubble" };
   const row = { formBefore: observed, leptosSubmit: submitReceipt, at: 70, dispatchStartedAt: 99, timing: { settledObservedMs: 20 },
-    resourcesAtDOM: { at: 120 }, resources: { at: 145 }, readback: { outcome: "read", startedAt: 2023, finishedAt: 2032 } };
+    resourcesAtDOM: { at: 120 }, resources: { at: 145.25 }, dom: { readWindow: { startedAt: 2028, finishedAt: 2031 } },
+    readback: { outcome: "read", startedAt: 2032, finishedAt: 2035 } };
   const answer = '{"message":"Alerte cr\u00e9\u00e9e"}';
   const posted = { method: "POST", path, query: {}, transport, resource: "fetch", urlSha256: digest(origin + path), status: 200, completed: true, failure: null,
     bodySha256: digest(answer), bytes: { decodedBody: Buffer.byteLength(answer), encodedBody: 42 },
@@ -103,6 +105,7 @@ test("Leptos enhanced writes require an observed submit, exact endpoint, and all
   events: [...assets.flat(), ...postExchange,
     ...scriptRows, { event: "Runtime.executionContextCreated", ...context, receivedAt: 25 }, ns,
     { event: "native-clock-sample", phase: "initial-native-clock", startedAt: 4.9, receivedAt: 5.1, at: .914 },
+    { event: "native-clock-sample", phase: "leptos-submit-native-clock", startedAt: 97, receivedAt: 98, at: 1.0065, navigationStart: .935 },
     { event: "native-clock-sample", phase: "terminal-native-clock", startedAt: 150.9, receivedAt: 151.1, at: 1.060 }, postBody, ...bodies] };
   const read = (current = row, request = posted, firstStep = initial, platformLifecycle = journal) => leptosWriteEndpoint(current, request, step,
     { steps: [firstStep, previous, current], clock: { timeOrigin: 1900, startedAt: 20 }, platformLifecycle });
@@ -120,6 +123,31 @@ test("Leptos enhanced writes require an observed submit, exact endpoint, and all
       nativeOriginId(ns, shifted.events.find((e) => e.event === "Network.requestWillBeSent" && e.request === "post"), 0);
     assert.equal(read(row, posted, initial, shifted), null);
   });
+  await t.test("requires the entire dispatch interval and receipt to follow the submit", () => {
+    const earlyReceipt = structuredClone(journal);
+    earlyReceipt.events.find((e) => e.event === "Network.requestWillBeSent" && e.request === "post").receivedAt = 99.2;
+    const overlap = structuredClone(journal);
+    const post = overlap.events.find((e) => e.event === "Network.requestWillBeSent" && e.request === "post");
+    const body = overlap.events.find((e) => e.event === "native-response-body" && e.request === "post");
+    for (const e of overlap.events.filter((e) => e.request === "post")) {
+      if (e.at !== undefined) e.at -= .00095;
+      if (e.timing) e.timing.requestTime -= .00095;
+    }
+    body.dispatchAt = post.at;
+    body.originId = nativeOriginId(ns, post, 0);
+    for (const [saved, label] of [[earlyReceipt, "received before submit"], [overlap, "dispatch could be before submit"]]) {
+      assert.equal(read(row, posted, initial, saved), null, label);
+      const open = { ...saved, boundaries: { startedAt: saved.boundaries.startedAt }, events: saved.events.filter((e) => e.phase !== "terminal-native-clock") };
+      assert.equal(leptosWriteEndpoint(row, posted, step, { steps: [initial, previous, row],
+        clock: { timeOrigin: 1900, startedAt: 20 } }, open), null, label);
+    }
+  });
+  await t.test("requires a unique pre-submit clock from the same document", () => {
+    const a = journal.events.find((e) => e.phase === "leptos-submit-native-clock"), without = journal.events.filter((e) => e !== a);
+    for (const events of [without, [...journal.events, a], [...without, { ...a, at: 1.008, receivedAt: 110 }],
+      [...without, { ...a, navigationStart: .96 }], [...journal.events, { event: "Page.frameNavigated", frame: "f", loader: "other", receivedAt: 98.5 }]])
+      assert.equal(read(row, posted, initial, { ...journal, events }), null);
+  });
   await t.test("replay requires the terminal clock and agreement with the opening sample", () => {
     const open = { ...journal, boundaries: { startedAt: journal.boundaries.startedAt },
       events: journal.events.filter((e) => e.phase !== "terminal-native-clock") };
@@ -132,10 +160,11 @@ test("Leptos enhanced writes require an observed submit, exact endpoint, and all
     assert.equal(read(row, posted, initial, conflict), null);
   });
   await t.test("refuses a readback outside its own completed write", () => {
-    for (const [startedAt, finishedAt] of [[1975, 1981], [2002, 2010], [2032, 2023], [2023, 2046]]) {
+    for (const [startedAt, finishedAt] of [[1975, 1981], [2002, 2010], [2032, 2023], [2023, 2024], [2031, 2035], [2033, 2045], [2033, 2046]]) {
       const readback = { ...row.readback, startedAt, finishedAt };
       assert.equal(read({ ...row, readback }), null, `${startedAt}..${finishedAt}`);
     }
+    assert.equal(read({ ...row, dom: undefined }), null, "DOM read completion missing");
   });
   const withPostBody = (patch) => ({ ...journal, events: journal.events.map((e) => e === postBody ? { ...e, ...patch } : e) });
   await t.test("binds the POST response digest independently of the request payload", () => {

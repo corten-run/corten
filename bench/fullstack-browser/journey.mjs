@@ -238,7 +238,10 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       const leptosForm = leptosWrites && step.input ? await observeLeptosSubmit(page, row.formBefore) : null;
       if (leptosForm) {
         row.formBefore = leptosForm.form;
-        try { await lifecycle.drainLeptosScripts(); }
+        try {
+          await lifecycle.drainLeptosScripts();
+          await lifecycle.sampleNativeClock(`leptos-${step.id}`, lifecycle, 1000, true);
+        }
         catch (error) { await leptosForm.finish(); throw error; }
       }
       network.bindForm(row.formBefore);
@@ -246,7 +249,11 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       row.dispatchStartedAt = at;
       const deadline = at + settings.actionTimeoutMs;
       const observeDOM = async () => {
-        if (!observation) return visibleDOM(page);
+        if (!observation) {
+          if (!leptosForm) return visibleDOM(page);
+          const startedAt = Date.now(), dom = await visibleDOM(page);
+          return { ...dom, readWindow: { startedAt, finishedAt: Date.now() } };
+        }
         const sample = row.resourcesAtDOM ?? await resources.checkpoint();
         return visibleDOM(page, observation, { context: evidence.context, case: profile.key, action: step.id, scope: sample.scope,
           originatingResponse: network.originatingDocument(lifecycle.realms.get(sample.realm)) });

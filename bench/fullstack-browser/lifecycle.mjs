@@ -195,12 +195,13 @@ export class PlatformLifecycle {
     await this.sampleNativeClock("initial");
     await this.inventory("initial"); this.boundaries.startedAt = performance.now();
   }
-  async sampleNativeClock(phase, sink = this, timeoutMs = 1000) {
+  async sampleNativeClock(phase, sink = this, timeoutMs = 1000, includeNavigationStart = false) {
     const startedAt = performance.now();
     try {
       const { metrics } = await boundedSend(this.cdp, "Performance.getMetrics", undefined, timeoutMs);
       const at = metrics.find((m) => m.name === "Timestamp")?.value ?? null;
-      sink.events.push({ event: "native-clock-sample", phase: `${phase}-native-clock`, startedAt, receivedAt: performance.now(), at });
+      const navigation = includeNavigationStart ? { navigationStart: metrics.find((m) => m.name === "NavigationStart")?.value ?? null } : {};
+      sink.events.push({ event: "native-clock-sample", phase: `${phase}-native-clock`, startedAt, receivedAt: performance.now(), at, ...navigation });
     } catch (error) { sink.observationFailures.push({ phase: `${phase}-native-clock`, at: performance.now(), error: error.message }); }
   }
   async captureLateHomeAnchor(deadline, binding) {
