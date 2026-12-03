@@ -61,7 +61,10 @@
 //!    one is hyper's replay over a wide pipe: the class holds only if that replay sent whole
 //!    what the cut began and differs from own's outcome by this class alone. It also holds a
 //!    malformed head both refuse with the same bytes, hyper's sent only once the last request
-//!    woke its connection ([`refused_late`]).
+//!    woke its connection ([`refused_late`]), and, over a pipe that holds little, a head past the
+//!    limit that own refuses with its 431 and closes behind where hyper sends nothing for it and
+//!    waits, where hyper's replay over a wide pipe is own's outcome exactly
+//!    ([`waits_where_own_refuses_at_the_limit`]).
 //! 2. A chunked body with an LF that has no CR before it among its trailers is refused by
 //!    Corten's connection, which fails the body there and closes behind that request's answer,
 //!    and taken by hyper's, which reads the LF for a byte of a trailer and goes on reading
@@ -98,7 +101,10 @@
 //!    client that stays. Where the last request own answers is a `CONNECT` it refuses and hyper,
 //!    without the half-close, tunnels, the replay is held to own by the fifth class's exact rule
 //!    instead ([`half_close_held_behind_a_refused_connect`]), the two classes together and
-//!    nothing else. It holds only while hyper is compared; once it is not, fixed tests hold
+//!    nothing else; where it is a request own refuses by a stricter class's rule (the second and
+//!    third above, and the size line, empty lines and long method of `docs/design.md`) and
+//!    hyper, without the half-close, reads, the replay is held to own as that class holds hyper
+//!    ([`half_close_held_behind_a_stricter_refusal`]). It holds only while hyper is compared; once it is not, fixed tests hold
 //!    the rule (`tests::h1`, `a_client_that_closes_its_side_behind_whole_requests_is_answered_each`).
 //! 7. Own answers requests behind the point where hyper's connection closed, each read whole,
 //!    and hyper's gives the same requests sent alone the same answers ([`answered_on`]).
@@ -502,6 +508,19 @@ fn refused_late(stream: &Stream, hyper: &Outcome, own: &Outcome) -> bool {
     let Some(from) = unanswered_from(&body, answers(prior).len()) else { return false };
     let mut fields = [httparse::EMPTY_HEADER; 100];
     matches!(httparse::Request::new(&mut fields).parse(&body[from..]), Err(error) if error != httparse::Error::TooManyHeaders)
+}
+
+/// Whether, over a pipe that holds little, Corten's connection refused a head that passed the
+/// limit with its own complete 431 and closed behind it, where hyper's sent the same bytes before
+/// that refusal and then nothing, and kept the connection open, still waiting on the head. The
+/// caller holds the stream to the first class only where hyper's replay of the same writes over a
+/// wide pipe is own's outcome exactly, the same 431 and the close in the same snapshot.
+fn waits_where_own_refuses_at_the_limit(hyper: &Outcome, own: &Outcome) -> bool {
+    if hyper.closed || hyper.closed_after || !hyper.after.0.is_empty() || !(own.closed || own.closed_after) {
+        return false;
+    }
+    let wire = own.wire();
+    final_head(&wire).is_some_and(|(prior, last)| hyper.before.0 == prior && empty_refusal(last, 431))
 }
 
 /// The end of a complete response head. The parser also accepts bare LF, which is not
@@ -1178,6 +1197,24 @@ pub(super) fn stops_behind_a_half_close(hyper: &Outcome, own: &Outcome) -> bool 
 fn half_close_held_behind_a_refused_connect(sent: &[u8], hyper: &Outcome, replay: &Outcome, own: &Outcome) -> bool {
     stops_behind_a_half_close(hyper, own)
         && matches!(switch_difference(sent, replay, own), Some(SwitchDifference::ConnectRefused))
+}
+
+/// The half-close class where the replay differs from own by a stricter class alone ([`BARE_LF`],
+/// [`BOTH_FRAMINGS`], [`CHUNK_LINE`], [`EMPTY_LINES`] or [`LONG_METHOD`]): the last request own
+/// answers behind the half-close is one it refuses by that class's rule and hyper, without the
+/// half-close, reads. `stricter` is that class as [`run`] finds it, by the refused request's bytes
+/// and Corten's own count of the rule's refusals, and the replay is held to own as [`judge`] holds
+/// hyper to own for a stream of that class: the bytes before the refused answer exact, the answer
+/// complete and the close behind it. The two classes together and nothing else.
+fn half_close_held_behind_a_stricter_refusal(
+    hyper: &Outcome,
+    replay: &Outcome,
+    own: &Outcome,
+    stricter: Option<Refused>,
+) -> bool {
+    stricter.is_some_and(|(class, ..)| {
+        stops_behind_a_half_close(hyper, own) && judge(replay, own, false, stricter) == Verdict::Listed(class)
+    })
 }
 
 /// The tenth class in the trace and the pins (the module's seventh difference): behind the point
@@ -2368,6 +2405,15 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
                     listed.map_or(verdict, Verdict::Listed)
                 } else if refused_late(&stream, &theirs, &ours) {
                     Verdict::Listed(LIMIT_OR_GRAMMAR)
+                } else if stream.pipe != WIDE && waits_where_own_refuses_at_the_limit(&theirs, &ours) {
+                    let wide = Stream { pipe: WIDE, ..stream.clone() };
+                    if observed_exchange(hyper, &wide).await.outcome == ours {
+                        replayed = true;
+                        found.replayed_limits += 1;
+                        Verdict::Listed(LIMIT_OR_GRAMMAR)
+                    } else {
+                        verdict
+                    }
                 } else {
                     verdict
                 }
@@ -2389,6 +2435,9 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
                 } else if half_close_held_behind_a_refused_connect(&sent, &theirs, &replay, &ours) {
                     replayed = true;
                     found.half_close_connects += 1;
+                    Verdict::Listed(HALF_CLOSE)
+                } else if half_close_held_behind_a_stricter_refusal(&theirs, &replay, &ours, stricter) {
+                    replayed = true;
                     Verdict::Listed(HALF_CLOSE)
                 } else {
                     verdict
@@ -2614,17 +2663,16 @@ fn report(seed: u64, found: &Found) {
     for line in trace {
         eprintln!("{line}");
     }
-    let limit_or_grammar =
-        listed
-            - bare_lfs
-            - both_framings
-            - chunk_lines
-            - empty_lines
-            - long_methods
-            - unused_upgrades
-            - connects
-            - half_closes
-            - answered_on;
+    let limit_or_grammar = listed
+        - bare_lfs
+        - both_framings
+        - chunk_lines
+        - empty_lines
+        - long_methods
+        - unused_upgrades
+        - connects
+        - half_closes
+        - answered_on;
     eprintln!(
         "H1 FUZZ seed={seed} streams={streams} same={same} (the app answered in {answered}) listed={listed} (head at the limit in {limit_or_grammar}, of which held by a replay in {replayed_limits}, a bare LF among trailers in {bare_lfs}, a length and chunks in {both_framings}, a size line outside the grammar in {chunk_lines}, empty lines past the cap in {empty_lines}, a method at the limit in {long_methods}, a refusal behind an unused Upgrade in {unused_upgrades}, a CONNECT refused in {connects}, answered behind a half-close in {half_closes}, of which a CONNECT refused in the replay in {half_close_connects}, answered on behind hyper's close in {answered_on}) failed={} last_request_replied={last_replied} committed_switches_alike={switched} replayed_refusals={replayed_refusals}",
         failures.len()
@@ -2948,6 +2996,12 @@ async fn a_stream_longer_than_cortens_first_read_begins_one_answer_more_there() 
 /// and a whole `CONNECT` behind which the client closed its side, which Corten's refuses and
 /// hyper's answers nothing to, and opens a tunnel for a client that stays (the fifth); and a
 /// malformed head both refuse alike, hyper's only once the gate's last request came (the first).
+/// Then, from the runs at fresh seeds with the half-close change merged: heads the gate's last
+/// request carries past the limit over a 64-byte pipe, which Corten's refuses with its 431 where
+/// hyper's sends nothing and waits, and sends the same 431 over a wide pipe (the first, held by
+/// that replay); and chunked bodies with a size line outside the grammar behind which the client
+/// closed its side, which Corten's refuses and hyper's, without the half-close, reads (the ninth
+/// with the sixth).
 #[test]
 fn the_streams_other_seeds_failed_on_are_listed_by_their_class() {
     let streams = [
@@ -2965,6 +3019,13 @@ fn the_streams_other_seeds_failed_on_are_listed_by_their_class() {
         (5_303_407_935, 34_870, ANSWERED_ON),
         (7_701_572_881, 24_419, CONNECT_REFUSED),
         (7_705_505_011, 14_264, LIMIT_OR_GRAMMAR),
+        (4_400_556_945, 23_891, LIMIT_OR_GRAMMAR),
+        (4_402_042_081, 7_833, LIMIT_OR_GRAMMAR),
+        (4_402_042_081, 26_829, LIMIT_OR_GRAMMAR),
+        (4_404_084_143, 20_637, LIMIT_OR_GRAMMAR),
+        (4_404_362_606, 8_423, LIMIT_OR_GRAMMAR),
+        (4_401_299_513, 31_435, HALF_CLOSE),
+        (3_115_466_710, 29_626, HALF_CLOSE),
     ];
     for (seed, index, class) in streams {
         let found = watched(seed, bases, vec![std::iter::once(index)], STALLED);
