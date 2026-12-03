@@ -1789,7 +1789,7 @@ impl<M: Middleware> App<M> {
         }
         let router = if self.access_log { router.access_log(outside) } else { router };
         if let Some((handle, answers)) = invalidation {
-            handle.bind(answers);
+            handle.bind(&answers);
         }
         router
     }

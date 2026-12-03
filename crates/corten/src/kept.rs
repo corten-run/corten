@@ -115,9 +115,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher, Hasher, RandomState};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
-#[cfg(feature = "compress")]
-use std::sync::Weak;
-use std::sync::{Arc, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock, Weak};
 use std::time::Instant;
 
 use bytes::Bytes;
@@ -594,16 +592,17 @@ pub(crate) struct Answers(Arc<Store>);
 
 /// The answers one app keeps in this process. Given once by [`crate::App::with_kept_invalidation`],
 /// then held in route state or captured by a task. It is not taken from the request's extensions.
+/// Holding it does not keep the app's store alive.
 #[derive(Clone)]
-pub struct KeptAnswers(Arc<OnceLock<Answers>>);
+pub struct KeptAnswers(Arc<OnceLock<Weak<Store>>>);
 
 impl KeptAnswers {
     pub(crate) fn new() -> Self {
         Self(Arc::new(OnceLock::new()))
     }
 
-    pub(crate) fn bind(&self, answers: Answers) {
-        assert!(self.0.set(answers).is_ok(), "corten: the invalidation handle already has an app");
+    pub(crate) fn bind(&self, answers: &Answers) {
+        assert!(self.0.set(Arc::downgrade(&answers.0)).is_ok(), "corten: the invalidation handle already has an app");
     }
 
     /// Drop what this process kept at the link's path, for every query, host and language.
@@ -611,9 +610,9 @@ impl KeptAnswers {
     /// Call once the change is visible to readers, for example after the transaction commits.
     /// An answer being made across the call can still go to its own request but is not kept.
     /// This does not reach other processes, a browser's cache or a CDN. It has no effect when
-    /// the app keeps no answers. As with a write, different paths can share a count, and a
-    /// change before the app has per-path counts may also stop other in-flight fills. The link
-    /// is typed like any other link; its type does not prove that the app mounts the route.
+    /// the app keeps no answers or its store is gone. As with a write, different paths can share
+    /// a count, and a change before the app has per-path counts may also stop other in-flight
+    /// fills. The link is typed like any other link; its type does not prove the route is mounted.
     ///
     /// ```compile_fail,E0277
     /// fn invalidate(kept: corten::KeptAnswers) {
@@ -621,7 +620,7 @@ impl KeptAnswers {
     /// }
     /// ```
     pub fn changed(&self, to: &(impl crate::OnSite + ?Sized)) {
-        let Some(answers) = self.0.get() else { return };
+        let Some(answers) = self.0.get().and_then(Weak::upgrade).map(Answers) else { return };
         let text;
         let link = if let Some(link) = to.as_text() {
             link
@@ -2268,10 +2267,24 @@ mod tests {
     }
 
     #[test]
+    fn an_invalidation_handle_does_not_own_the_store() {
+        let answers = Answers::new(1 << 20).expect("a bound");
+        let store = Arc::downgrade(&answers.0);
+        let kept = KeptAnswers::new();
+        kept.bind(&answers);
+        let link = crate::Local::parse("/items").unwrap();
+        kept.changed(&link);
+        assert!(store.upgrade().is_some());
+        drop(answers);
+        assert!(store.upgrade().is_none(), "a retained handle must not keep the old store alive");
+        kept.changed(&link);
+    }
+
+    #[test]
     fn an_explicit_change_rejects_old_fills_without_displacing_a_new_one() {
         let answers = Answers::new(1 << 20).expect("a bound");
         let kept = KeptAnswers::new();
-        kept.bind(answers.clone());
+        kept.bind(&answers);
         let target = crate::Local::parse("/items?from=change#top").unwrap();
         let before_counts = Written::of(&answers.0, "/items?page=2");
         kept.changed(&target);

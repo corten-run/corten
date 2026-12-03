@@ -9181,9 +9181,10 @@ rules something out.
     change after it becomes readable. It uses the same path count (or the early count when
     the per-path counts do not exist yet), so the same checks reject a late fill. App setup
     opts in once and passes the handle to route state or tasks; the completed router binds it
-    to its own store. It adds no request extension, including on rebuilt requests, and a
-    forwarded request does not carry the sending app's handle. A change in another instance,
-    a purge at a CDN in front, and a request's `Cache-Control: no-cache` do not drop a kept answer here.
+    to its own store without making the handle keep it alive. It adds no request extension,
+    including on rebuilt requests, and a forwarded request does not carry the sending app's handle.
+    A change in another instance, a purge at a CDN in front, and a request's `Cache-Control: no-cache`
+    do not drop a kept answer here.
     The lifetime still bounds what this process can give again if it is not told of a change.
 
     Not chosen: in front of the middleware, for the reasons above, though it would save the
