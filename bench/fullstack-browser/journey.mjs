@@ -8,7 +8,7 @@ import { architecture, classifyDisabledPreloads, LeptosSubmitTeardownError, nati
 import { UpstreamAudit, reconcileUpstream, upstreamReadFailures } from "./upstream.mjs";
 import { reconcileRequests } from "./ledger.mjs";
 import { accountsForActionResources, cleanupObserved, cortenHoverReleaseAt, replayDocumentNavigation, replayJSReplacement,
-  replayLeptosDocumentResources, replaySvelteKitDocumentResources, unattributedCleanup } from "./document-navigation.mjs";
+  replayHotwireDocumentResources, replayLeptosDocumentResources, replaySvelteKitDocumentResources, unattributedCleanup } from "./document-navigation.mjs";
 import { comparePage } from "../marketplace/check.mjs";
 import { labels } from "../marketplace/records.mjs";
 import { leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, writeDestination } from "./navigation.mjs";
@@ -445,8 +445,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
         evidence.nativeCleanup.hotwireRuntimeHome = await lifecycle.hotwireResourceReceipt(terminalResources);
       }
     } catch (error) { evidence.gaps.push(`Terminal parser observation unavailable: ${error.message}`); }
-    if (!traceLeptos && !traceSvelteKit && !documentLanding && evidence.nativeCleanup.outcome !== "observed") evidence.gaps.push(...evidence.nativeCleanup.failures);
-    if (!traceLeptos && !traceSvelteKit && evidence.nativeCleanup.outcome === "failed") evidence.failures.push(...evidence.nativeCleanup.failures);
+    if (!traceLeptos && !traceSvelteKit && !traceHotwire && !documentLanding && evidence.nativeCleanup.outcome !== "observed") evidence.gaps.push(...evidence.nativeCleanup.failures);
+    if (!traceLeptos && !traceSvelteKit && !traceHotwire && evidence.nativeCleanup.outcome === "failed") evidence.failures.push(...evidence.nativeCleanup.failures);
   } catch (e) {
     evidence.failures.push(e.message);
     if (e instanceof LeptosSubmitTeardownError) {
@@ -506,19 +506,22 @@ export async function runJourney({ browser, app, base, profile, records, readbac
         if (binding) lateHomeTail = await lifecycle.captureLateHomeAnchor(finalNetworkDeadline, binding);
       }
     }
-    if (traceLeptos || traceSvelteKit) {
-      documentResources = (traceLeptos ? replayLeptosDocumentResources : replaySvelteKitDocumentResources)(evidence, profile, settings, app);
+    if (traceLeptos || traceSvelteKit || traceHotwire) {
+      const readResources = traceLeptos ? replayLeptosDocumentResources : traceHotwire ? replayHotwireDocumentResources : replaySvelteKitDocumentResources;
+      documentResources = readResources(evidence, profile, settings, app);
       const cleanup = evidence.nativeCleanup;
       if (cleanup?.outcome === "failed" && documentResources.cleanup && isDeepStrictEqual(cleanup.failures, [unattributedCleanup])) {
         cleanup.outcome = "observed"; cleanup.failures = [];
       } else if (cleanup?.outcome === "observed" && cleanup.before?.realm === cleanup.after?.realm && !documentResources.cleanup) {
         cleanup.outcome = "failed";
-        cleanup.failures = [traceLeptos ? "Leptos Window cleanup lacks a complete native document proof" : "SvelteKit cleanup lacks a complete native document proof"];
+        cleanup.failures = [traceLeptos ? "Leptos Window cleanup lacks a complete native document proof"
+          : traceHotwire ? "Hotwire cleanup lacks a complete native document proof" : "SvelteKit cleanup lacks a complete native document proof"];
       }
       if (cleanup?.outcome === "failed") {
         evidence.gaps.push(...cleanup.failures); evidence.failures.push(...cleanup.failures);
       }
-      if (!documentResources.actions.length) evidence.gaps.push(traceLeptos ? "Leptos Window registrations lack a complete native document proof"
+      if (traceHotwire && documentResources.reason) evidence.gaps.push(documentResources.reason);
+      else if (!documentResources.actions.length) evidence.gaps.push(traceLeptos ? "Leptos Window registrations lack a complete native document proof"
         : "SvelteKit registrations lack a complete native document proof");
     }
     if (profile.js && (evidence.steps.some((row) => row.platformRetirement) || evidence.nativeCleanup?.landingResources)) {
@@ -550,7 +553,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     if (lifecycle) try { await lifecycle.close(); } catch (error) { evidence.failures.push(`Platform observer detach: ${error.message}`); }
   }
   if (evidence.steps.some((row) => row.resources && Object.values(row.resources.unattributed).some(Boolean)
-    && !(traceLeptos || traceSvelteKit ? documentResources?.actions.includes(row.action.id)
+    && !(traceLeptos || traceSvelteKit || traceHotwire ? documentResources?.actions.includes(row.action.id)
       : accountsForActionResources(evidence.jsDocumentNavigationProof, row.action.id))))
     evidence.gaps.push("Native resources without provable marketplace ownership remain in the document-start ledger");
   evidence.gaps = [...new Set(evidence.gaps)];

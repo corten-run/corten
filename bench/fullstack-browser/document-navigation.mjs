@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { leptosObserverSha256, replacedRealm, validatePlatformRetirement } from "./lifecycle.mjs";
+import { hotwireModulePaths, hotwireObserverSha256, hotwirePrefetchReleaseAt, hotwireRegistrationSet, hotwireRenderFramePending,
+  leptosObserverSha256, replacedRealm, validatePlatformRetirement } from "./lifecycle.mjs";
 import { readbackEntries, reconcileNativeNetwork, reconcileRequests, semanticRequestKey } from "./ledger.mjs";
 import { replayPeerApplicability, replayWorkerAbsence } from "./native-lifetimes.mjs";
 import { reconcileUpstream } from "./upstream.mjs";
@@ -74,31 +75,24 @@ function bodyMatches(events, ns, realm, commit, path, urlSha256, bodySha256, at)
     && ordered(commit.receivedAt, d.receivedAt, r.receivedAt, f.receivedAt, body.queuedAt, body.startedAt, body.receivedAt, at);
 }
 
-// This proves one resource snapshot only. It cannot settle navigation,
-// retirement, the request ledger, or the cell verdict.
-export function replaySvelteKitDocumentSample(j, sample, receipt, { start, end, settled, throughSeal = false }) {
-  const b = j?.boundaries, events = j?.events, counts = sample?.unattributed, active = sample?.unattributedDetails;
+function moduleDocumentBinding(j, sample, receipt, start, end, throughSeal) {
+  const b = j?.boundaries, events = j?.events;
   if (j?.schema !== "native-browser-platform-lifetimes/v2" || j.contextConfiguration?.javaScriptEnabled !== true
     || j.coverage?.runtime !== true || j.coverage.pageFrames !== true || j.coverage.pageNetwork !== true
-    || !Array.isArray(events) || events.length > 100000
-    || !Array.isArray(j.realms) || typeof settled !== "boolean" || !sample || !receipt || !text(sample.observer) || !text(sample.scope)
+    || !Array.isArray(events) || events.length > 100000 || !Array.isArray(j.realms)
+    || !sample || !receipt || !text(sample.observer) || !text(sample.scope)
     || !text(sample.realm) || sample.scriptExecutionEnabled !== true || sample.unsupported?.length !== 0
     || !ordered(b?.applicationStartedAt, start, sample.at, receipt.observedAt, end, b?.endedAt)
-    || sample.observer !== receipt.observer || sample.scope !== receipt.scope || sample.realm !== receipt.realm
-    || !Array.isArray(active) || !Array.isArray(receipt.registrations) || active.length !== receipt.registrations.length
-    || active.length < 12 || active.length > 14 || counts?.subscriptions !== 0 || counts?.connections !== 0 || counts?.pendingTasks !== 0
-    || Object.keys(counts).length !== 5
-    || counts.listeners !== active.filter((row) => row?.kind === "listeners").length
-    || counts.timers !== active.length - counts.listeners) return false;
+    || sample.observer !== receipt.observer || sample.scope !== receipt.scope || sample.realm !== receipt.realm) return null;
   const realm = one(j.realms.filter((r) => r.realm === sample.realm));
   const ns = one(events.filter((r) => r.event === "native-network-observer"));
   if (!realm || !ns || realm.frame !== j.target?.target || ns.targetId !== realm.frame || ns.namespaceKind !== "observer-assigned"
     || !text(ns.observerSession) || !ordered(ns.receivedAt, b.startedAt) || !text(realm.loader) || !text(realm.uniqueId) || !positive(realm.context)
-    || ["context", "uniqueId", "frame", "loader"].some((key) => receipt[key] !== realm[key])) return false;
+    || ["context", "uniqueId", "frame", "loader"].some((key) => receipt[key] !== realm[key])) return null;
   if (throughSeal) {
     const terminal = one(events.filter((r) => r.event === "Target.getTargets" && r.phase === "terminal"));
     if (!terminal || !ordered(receipt.observedAt, terminal.startedAt, terminal.receivedAt, b.endedAt)
-      || !Array.isArray(terminal.targets) || !Array.isArray(terminal.observedContexts)) return false;
+      || !Array.isArray(terminal.targets) || !Array.isArray(terminal.observedContexts)) return null;
     const page = one(terminal.targets.filter((r) => r?.target === realm.frame));
     const context = one(terminal.observedContexts.filter((r) => r?.frame === realm.frame && r.default === true));
     const home = j.documents?.at(-1);
@@ -107,7 +101,7 @@ export function replaySvelteKitDocumentSample(j, sample, receipt, { start, end, 
       || home.path !== "/" || home.scope !== sample.scope || home.realm !== realm.realm
       || home.frame !== realm.frame || home.loader !== realm.loader || home.identityObservation.uniqueId !== realm.uniqueId
       || !ordered(home.observedAt, home.identityObservation.startedAt, home.identityObservation.finishedAt, sample.at)
-      || context?.context !== realm.context || context.uniqueId !== realm.uniqueId) return false;
+      || context?.context !== realm.context || context.uniqueId !== realm.uniqueId) return null;
   }
   const commit = one(events.filter((r) => r.event === "Page.frameNavigated" && r.frame === realm.frame && r.loader === realm.loader));
   const created = one(events.filter((r) => r.event === "Runtime.executionContextCreated" && r.default === true
@@ -119,8 +113,22 @@ export function replaySvelteKitDocumentSample(j, sample, receipt, { start, end, 
         || r.event === "Target.targetDestroyed" && r.target === realm.frame
         || r.event === "Runtime.executionContextDestroyed" && (r.context === realm.context || r.uniqueId === realm.uniqueId)
         || r.event === "Runtime.executionContextCreated" && (r.context === realm.context || r.default && r.frame === realm.frame)
-        || ["Page.frameNavigated", "Page.frameDetached"].includes(r.event) && r.frame === realm.frame))) return false;
+        || ["Page.frameNavigated", "Page.frameDetached"].includes(r.event) && r.frame === realm.frame))) return null;
+  return { events, ns, realm, commit };
+}
 
+// This proves one resource snapshot only. It cannot settle navigation,
+// retirement, the request ledger, or the cell verdict.
+export function replaySvelteKitDocumentSample(j, sample, receipt, { start, end, settled, throughSeal = false }) {
+  const counts = sample?.unattributed, active = sample?.unattributedDetails;
+  if (typeof settled !== "boolean" || !Array.isArray(active) || !Array.isArray(receipt?.registrations)
+    || active.length !== receipt.registrations.length || active.length < 12 || active.length > 14
+    || counts?.subscriptions !== 0 || counts?.connections !== 0 || counts?.pendingTasks !== 0 || Object.keys(counts).length !== 5
+    || counts.listeners !== active.filter((row) => row?.kind === "listeners").length
+    || counts.timers !== active.length - counts.listeners) return false;
+  const binding = moduleDocumentBinding(j, sample, receipt, start, end, throughSeal);
+  if (!binding) return false;
+  const { events, ns, realm, commit } = binding;
   const seen = new Set(), ids = new Set(), targets = new Map(), bodies = new Map(), kinds = [];
   for (const [i, tuple] of receipt.registrations.entries()) {
     if (!Array.isArray(tuple) || tuple.length !== 8) return false;
@@ -199,6 +207,95 @@ export function replaySvelteKitDocumentResources(e, profile, { actionTimeoutMs, 
     && checkpoint(final, c.svelteKitRuntimeSettled, "/", b.terminalStartedAt + observationMs, b.endedAt, true, true)
     && [c.after, c.released, final].every((sample) => sample.scopes.some((s) => s.scope === c.before.scope && s.connected === false && empty(s.owned))));
   return { actions, cleanup };
+}
+
+export function replayHotwireDocumentResources(e, profile, { actionTimeoutMs, observationMs, maxCleanupMs }, app) {
+  const proof = { actions: [], cleanup: false, reason: "Hotwire resource checkpoints unavailable" };
+  const j = e?.platformLifecycle, b = j?.boundaries, c = e?.nativeCleanup, rows = e?.steps;
+  if (app !== "rails" || e?.architecture !== "hotwire" || profile.js !== true || j?.contextConfiguration?.hotwireHome !== true
+    || j.observationFailures?.length !== 0 || !Array.isArray(rows) || !rows.length || rows.length !== profile.steps.length) return proof;
+  const realms = new Map(), observers = new Set();
+  function checkpoint(sample, receipt, path, framePresent, start, end, throughSeal = false) {
+    if (sample?.document?.path !== path || receipt?.observerSha256 !== hotwireObserverSha256 || observers.has(sample.observer)
+      || !Array.isArray(sample.scopes) || !sample.scopes.every((s) => text(s?.scope))
+      || new Set(sample.scopes.map((s) => s.scope)).size !== sample.scopes.length
+      || sample.scopes.filter((s) => s.scope === sample.scope && s.connected === true).length !== 1
+      || sample.scopes.some((s) => s.scope !== sample.scope && (s.connected !== false || !empty(s.owned)))
+      || path === "/" && !empty(sample.scopes.find((s) => s.scope === sample.scope)?.owned)) return false;
+    const binding = moduleDocumentBinding(j, sample, receipt, start, end, throughSeal);
+    const set = hotwireRegistrationSet(sample, receipt, framePresent);
+    if (!binding || !set) return false;
+    observers.add(sample.observer);
+    const { events, ns, realm, commit } = binding;
+    if (!realms.has(realm.realm)) {
+      for (const [body, url] of set.modules) if (!bodyMatches(events, ns, realm, commit, hotwireModulePaths[body], url, body, sample.at)) return false;
+      realms.set(realm.realm, { ...set, stable: new Map() });
+    }
+    const saved = realms.get(realm.realm);
+    if (!isDeepStrictEqual(set.targets, saved.targets) || !isDeepStrictEqual(set.modules, saved.modules)) return false;
+    for (const [id, identity] of set.ids) {
+      if (saved.ids.has(id) && !isDeepStrictEqual(saved.ids.get(id), identity)) return false;
+      saved.ids.set(id, identity);
+      const [, , , line, column, , role] = identity;
+      // Captured/bubbled pairs get new registrations during Turbo navigation.
+      const key = role === null ? `startup:${line}:${column}` : [3, 4, 5, 6, 7, 8, 14, 15].includes(role) ? null
+        : role >= 18 ? `${sample.scope}:${role}` : `owner:${role}`;
+      if (key !== null) {
+        if (saved.stable.has(key) && saved.stable.get(key) !== id) return false;
+        saved.stable.set(key, id);
+      }
+    }
+    return true;
+  }
+  const early = (sample, settled, path, start) => sample?.document?.path === path && sameScope(sample, settled)
+    && sample.scriptExecutionEnabled === true && sample.unsupported?.length === 0 && text(sample.observer)
+    && !observers.has(sample.observer) && ordered(start, sample.at, settled.at)
+    && isDeepStrictEqual(sample.hotwireOwnerClaims, settled.hotwireOwnerClaims)
+    && isDeepStrictEqual(sample.unattributedDetails?.filter((r) => r.kind !== "timers" && r.kind !== "pendingTasks"), settled.unattributedDetails);
+  for (const [i, row] of rows.entries()) {
+    const first = row.resourcesAtDOM, last = row.resources, start = row.dispatchStartedAt, path = row.action?.path;
+    const end = Math.min(start + actionTimeoutMs, rows[i + 1]?.dispatchStartedAt ?? c?.before?.at);
+    const framePresent = row.action?.kind !== "missing", before = row.hotwireRenderBefore;
+    if (!isDeepStrictEqual(row.action, profile.steps[i]) || !first || !last || !sameScope(first, last) || last.scope !== row.dom?.scope
+      || !checkpoint(first, row.hotwireRuntimeAtDOM, path, framePresent, start, last.at)
+      || !checkpoint(last, row.hotwireRuntimeResources, path, framePresent, first.at, end)
+      || before !== undefined && !(early(before, first, path, start) && hotwireRenderFramePending(before)
+        && isDeepStrictEqual(before.unattributed, { ...first.unattributed, timers: 1 })))
+      return { ...proof, reason: `Hotwire cannot replay action ${i + 1} resource ownership` };
+    if (before) observers.add(before.observer);
+  }
+  const last = rows.at(-1), p = c?.probe, final = c?.hotwireSettledResources, home = c?.hotwireHomeResources;
+  const after = c?.after, detached = c?.hotwireDetachedResources;
+  proof.actions = rows.map((row) => row.action.id);
+  proof.reason = "Hotwire Home cleanup cannot replay its resource ownership";
+  if (!(p && c.dom && c.navigation?.via === "native-header-link" && c.navigation.path === "/"
+    && final && home && after && c.released && c.before && sameScope(c.before, last.resources)
+    && c.before.realm === after.realm && c.before.scope !== after.scope
+    && c.retired?.probeAvailable === true && c.retired.scope === c.before.scope && c.retired.connected === false
+    && p.kind === "retired-page-event" && p.scope === c.before.scope && c.dom.scope === c.before.scope
+    && empty(c.retired.owned) && empty(p.owned) && empty(p.afterResources)
+    && digest(p.beforeSha256) && p.beforeSha256 === p.immediateSha256 && p.beforeSha256 === p.afterSha256
+    && Array.isArray(p.dispatched) && p.dispatched.length === 0 && p.requests?.length === 0 && p.errors?.length === 0
+    && ordered(last.resources.at, c.before.at, c.navigation.at, after.at, c.released.at, p.at, p.afterAt, p.resources?.at,
+      home.at, b?.terminalStartedAt, final.at, b?.endedAt)
+    && p.afterAt - p.at >= observationMs && final.at - b.terminalStartedAt >= observationMs
+    && c.released.at - c.navigation.at <= maxCleanupMs
+    && checkpoint(c.before, c.hotwireRuntimeBefore, last.action.path, true, last.resources.at, c.navigation.at)
+    && checkpoint(after, c.hotwireRuntimeAfter, "/", false, c.navigation.at, c.released.at)
+    && checkpoint(c.released, c.hotwireRuntimeReleased, "/", false, after.at, p.at)
+    && checkpoint(p.resources, p.hotwireRuntime, "/", false, p.afterAt, home.at)
+    && checkpoint(home, c.hotwireRuntimeHome, "/", false, p.resources.at, b.terminalStartedAt)
+    && checkpoint(final, c.hotwireRuntimeSettled, "/", false, b.terminalStartedAt + observationMs, b.endedAt, true)
+    && [after, c.released, p.resources, home, final].every((sample) => sameScope(sample, after)
+      && sample.scopes.some((s) => s.scope === c.before.scope && s.connected === false && empty(s.owned))))) return proof;
+  const possible = detached?.unattributed, release = hotwirePrefetchReleaseAt(detached);
+  const tasks = detached?.unattributedDetails?.filter((r) => r.kind === "pendingTasks");
+  if (!(early(detached, after, "/", c.navigation.at) && [0, 1].includes(possible?.pendingTasks)
+    && tasks?.length === possible.pendingTasks
+    && (release === null ? possible.timers === 0 : release <= after.at)
+    && isDeepStrictEqual(possible, { ...after.unattributed, timers: Number(release !== null), pendingTasks: tasks.length })
+    && tasks.every((task) => /\/assets\/turbo\.min-9fd88cd5\.js:5:7238\)?$/.test(task.source?.[1] ?? "")))) return proof;
+  return { ...proof, cleanup: true, reason: null };
 }
 
 

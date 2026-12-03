@@ -562,6 +562,10 @@ For the other registrations, the Rails-only observer compares the installed call
 with fields of the live Turbo session, Stimulus application, or connected alert frame.
 An identical callback created by a different instance remains unclassified. These
 claims are saved beside the native registrations and do not remove resources from the ledger.
+Saved replay requires every registration to match one of those owners or an exact module
+startup stack. It matches the scripts to the bodies Chromium received in the same loader and
+binds the final clean Home scope to the browser's terminal inventory. The request, retired-DOM,
+and worker checks still run independently.
 The runner keeps the first snapshot if it sees Turbo's one-shot render frame, then checks
 once more before reading DOM, outside the saved timing. On same-document Home it retains
 the first detached snapshot and waits for the observed requests within the existing cleanup
