@@ -16,10 +16,13 @@ test("real no-JS document replacement proves only platform retirement and journa
     else if (req.url === "/r2") { res.writeHead(307, { location: "/before?secret=SECRET" }); res.end(); }
     else if (req.url === "/site.css") { res.setHeader("content-type", "text/css"); res.end("body{color:black}"); }
     else if (req.url === "/module.js") { res.setHeader("content-type", "text/javascript"); res.end('throw new Error("must not execute")'); }
+    else if (req.url === "/page.wasm?secret=WASM-CANARY") {
+      res.setHeader("content-type", "application/wasm"); res.end(Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]));
+    }
     else {
       res.setHeader("content-type", "text/html");
       if (req.url.startsWith("/before?")) res.setHeader("Link", "</site.css>; rel=preload; as=style; nopush, </alternate?token=HEADER-CANARY>; rel=alternate");
-      res.end('<!doctype html><html lang="en-US"><head><link rel="stylesheet" href="/site.css"><link rel="modulepreload" href="/module.js"></head><body>Actual native document</body></html>');
+      res.end('<!doctype html><html lang="en-US"><head><link rel="stylesheet" href="/site.css"><link rel="modulepreload" href="/module.js"><link rel="preload" as="fetch" type="application/wasm" href="/page.wasm?secret=WASM-CANARY" crossorigin></head><body>Actual native document</body></html>');
     }
   });
   server.listen(0, "127.0.0.1"); await once(server, "listening");
@@ -49,7 +52,58 @@ test("real no-JS document replacement proves only platform retirement and journa
       assert.ok(proof.requests.some((r) => r.terminal.event === "Network.loadingFailed"));
       assert.equal(Object.hasOwn(proof, "owned"), false); assert.equal(Object.hasOwn(proof, "dom"), false);
       const classified = classifyNoJSRequests(snapshot);
-      assert.equal(classified.outcome, "classified", JSON.stringify(classified));
+      assert.equal(classified.outcome, "classified", classified.reasons.join("; "));
+      const wasm = classified.requests.filter((r) => r.dispatch.path === "/page.wasm");
+      assert.equal(wasm.length, 2);
+      assert.ok(wasm.every((r) => r.dispatch.type === "Other" && r.dispatch.initiator.type === "parser"
+        && r.classification === "parser-asset" && r.response.mime === "application/wasm" && r.proof.wasmPreload.path === "/page.wasm"));
+      const erasedWasm = structuredClone(snapshot), wasmId = wasm[0].dispatch.request;
+      erasedWasm.events = erasedWasm.events.filter((event) => event.request !== wasmId);
+      const erased = classifyNoJSRequests(erasedWasm);
+      assert.equal(erased.outcome, "unknown");
+      assert.ok(erased.reasons.includes("Observed Wasm preload lacks a matched non-speculative native request"));
+      const embellished = structuredClone(snapshot);
+      const declared = embellished.documents.find((doc) => doc.loader === wasm[0].dispatch.loader).preloads.find((p) => p.urlSha256 === wasm[0].dispatch.urlSha256);
+      declared.rel += " RELTOKENCANARY"; declared.unknown = "SAVEDKEYCANARY";
+      const derived = classifyNoJSRequests(embellished).requests.find((r) => r.dispatch.request === wasmId);
+      assert.deepEqual(derived.proof.wasmPreload, { path: "/page.wasm", urlSha256: wasm[0].dispatch.urlSha256 });
+      for (const [name, alter] of [
+        ["missing declaration", (decl, doc) => { doc.preloads = doc.preloads.filter((p) => p !== decl); }],
+        ["ambiguous declaration", (decl, doc) => { doc.preloads.push(decl); }],
+        ["uppercase duplicate", (decl, doc) => { doc.preloads.push({ ...decl, rel: "PRELOAD" }); }],
+        ["multi-token duplicate", (decl, doc) => { doc.preloads.push({ ...decl, rel: "noop\tpreload" }); }],
+        ["conditional declaration", (decl) => { decl.unconditional = false; }],
+        ["cross-origin declaration", (decl) => { decl.sameOrigin = false; }],
+        ["changed declaration URL", (decl) => { decl.urlSha256 = "0".repeat(64); }],
+        ["different destination", (decl) => { decl.as = "image"; }],
+        ["different initiator", (decl, doc, request) => { request.initiator.type = "script"; }],
+        ["redirect arrival", (decl, doc, request) => { request.redirectStatus = 302; }],
+        ["contradictory redirect arrival", (decl, doc, request) => { request.redirectHasExtraInfo = true; request.redirectResponse = { status: 302 }; }],
+        ["application fetch", (decl, doc, request, response) => { request.type = response.type = "Fetch"; }],
+        ["unavailable response", (decl, doc, request, response) => { response.status = 404; }],
+        ["different media type", (decl, doc, request, response) => { response.mime = "application/octet-stream"; }],
+      ]) {
+        const copy = structuredClone(snapshot);
+        const request = copy.events.find((row) => row.event === "Network.requestWillBeSent" && row.request === wasm[0].dispatch.request);
+        const response = copy.events.find((row) => row.event === "Network.responseReceived" && row.request === request.request);
+        const doc = copy.documents.find((row) => row.loader === request.loader), decl = doc.preloads.find((p) => p.urlSha256 === request.urlSha256);
+        alter(decl, doc, request, response);
+        const replay = classifyNoJSRequests(copy);
+        assert.equal(replay.outcome, "unknown", name);
+        assert.notEqual(replay.requests.find((r) => r.dispatch.request === request.request)?.classification, "parser-asset", name);
+      }
+      for (const alter of [
+        (j, i) => { j.events.splice(i, 1); },
+        (j, i) => { j.events[i].noSpeculativePurpose = false; },
+        (j, i) => { j.events[i].at -= 0.01; },
+        (j, i) => { j.events.splice(i, 0, { ...j.events[i] }); },
+      ]) {
+        const copy = structuredClone(snapshot);
+        const i = copy.events.findIndex((r) => r.event === "Network.requestWillBeSentExtraInfo" && r.request === wasmId);
+        assert.ok(i >= 0);
+        alter(copy, i);
+        assert.equal(classifyNoJSRequests(copy).requests.find((r) => r.dispatch.request === wasmId).classification, "unknown");
+      }
       assert.deepEqual(classified.requests.filter((r) => r.terminal?.event === "native-redirect").map((r) => [r.dispatch.path, r.terminal.status]), [["/r1", 302], ["/r2", 307]]);
       const headerStyle = classified.requests.find((r) => r.dispatch.path === "/site.css" && r.dispatch.document.path === "/before");
       assert.equal(headerStyle?.dispatch.initiator.type, "other");
@@ -58,6 +112,7 @@ test("real no-JS document replacement proves only platform retirement and journa
       assert.ok(classified.requests.some((r) => r.classification === "parser-asset" && r.dispatch.path === "/site.css" && r.dispatch.document.path === "/after"));
       assert.ok(classified.requests.some((r) => r.classification === "intentionally-disabled-preload" && r.dispatch.path === "/module.js" && r.terminal.event === "Network.loadingFailed"));
       assert.equal(JSON.stringify(snapshot), original); assert.ok(!original.includes("SECRET")); assert.ok(!original.includes("HEADER-CANARY"));
+      assert.ok(!original.includes("WASM-CANARY"));
 
       for (const [label, alter] of [
         ["missing header", (doc) => { delete doc.stylePreloadSha256; }],
@@ -242,10 +297,23 @@ test("real no-JS document replacement proves only platform retirement and journa
 
 test("same-URL redirect dispatches and query-distinct parser assets retain independent coverage", { timeout: 30000 }, async (t) => {
   let loops = 0, browser;
+  const wasmPurposes = [];
   const server = createServer((req, res) => {
     if (req.url === "/loop") { res.writeHead(302, { location: ++loops === 1 ? "/loop" : "/before" }); res.end(); return; }
     if (req.url.startsWith("/site.css")) { res.setHeader("content-type", "text/css"); res.end("body{color:black}"); return; }
+    if (["/prefetched.wasm", "/asset.wasm"].includes(req.url)) {
+      wasmPurposes.push([req.url, req.headers["sec-purpose"] ?? null]);
+      res.setHeader("content-type", "application/wasm"); res.end(Buffer.from([0, 97, 115, 109, 1, 0, 0, 0])); return;
+    }
     res.setHeader("content-type", "text/html");
+    if (req.url === "/prefetch") {
+      res.end('<!doctype html><link rel="preload" as="fetch" media="not all" href="/prefetched.wasm" crossorigin><link rel="prefetch" href="/prefetched.wasm"><p>Prefetch is not preload</p>');
+      return;
+    }
+    if (req.url === "/prefetch-before-base") {
+      res.end('<!doctype html><link rel="prefetch" href="asset.wasm" crossorigin><base href="/other/"><link rel="preload" as="fetch" href="/asset.wasm" crossorigin><p>Late base does not change the dispatched URL</p>');
+      return;
+    }
     res.end(`<!doctype html><html><head>${req.url.startsWith("/query")
       ? '<link rel="stylesheet" href="/site.css?one=SECRET_ONE"><link rel="stylesheet" href="/site.css?two=SECRET_TWO"><link rel="stylesheet" href="/site.css?one=SECRET_ONE">'
       : '<link rel="stylesheet" href="/site.css">'}</head><body>Observed native document</body></html>`);
@@ -254,7 +322,7 @@ test("same-URL redirect dispatches and query-distinct parser assets retain indep
   try {
     browser = await chromium.launch({ headless: true });
     const outcomes = [];
-    for (const kind of ["same-url-redirect", "query-assets"]) {
+    for (const kind of ["same-url-redirect", "query-assets", "prefetch", "prefetch-before-base"]) {
       const context = await browser.newContext({ javaScriptEnabled: false, serviceWorkers: "block" });
       let journal;
       try {
@@ -268,11 +336,39 @@ test("same-URL redirect dispatches and query-distinct parser assets retain indep
           await journal.recordDocument({ observer: randomUUID(), scope: resources.scope, url: { path: new URL(page.url()).pathname }, native: await page.evaluate(nativeDOM) }, resources);
           return resources;
         };
-        await page.goto(base + (kind === "same-url-redirect" ? "/loop" : "/query-before"));
+        if (kind === "prefetch") {
+          const [response] = await Promise.all([page.waitForResponse(base + "/prefetched.wasm"), page.goto(base + "/prefetch")]);
+          assert.equal(await response.finished(), null);
+        } else if (kind === "prefetch-before-base") {
+          const fetched = [];
+          page.on("response", (response) => { if (response.url() === base + "/asset.wasm") fetched.push(response); });
+          await page.goto(base + "/prefetch-before-base");
+          await page.waitForLoadState("networkidle");
+          assert.equal(fetched.length, 2);
+          await Promise.all(fetched.map((response) => response.finished()));
+        } else await page.goto(base + (kind === "same-url-redirect" ? "/loop" : "/query-before"));
         const before = await observe(), retiredAt = performance.now();
-        await page.goto(base + (kind === "same-url-redirect" ? "/after" : "/query-after")); await observe();
+        await page.goto(base + (kind === "query-assets" ? "/query-after" : "/after")); await observe();
         await journal.finishObservation({ observationMs: 25, realms: [before.realm] });
         const snapshot = journal.snapshot(), options = { realm: before.realm, retiredAt, observationMs: 25 };
+        if (kind === "prefetch") {
+          const replay = classifyNoJSRequests(snapshot);
+          const request = replay.requests.find((row) => row.dispatch.path === "/prefetched.wasm");
+          assert.deepEqual(wasmPurposes, [["/prefetched.wasm", "prefetch"]]);
+          assert.equal(request?.terminal?.event, "Network.loadingFinished");
+          assert.equal(request?.classification, "unknown", "The inactive preload did not issue the prefetched request");
+          assert.equal(replay.outcome, "unknown");
+          continue;
+        }
+        if (kind === "prefetch-before-base") {
+          const replay = classifyNoJSRequests(snapshot);
+          const pair = replay.requests.filter((r) => r.dispatch.path === "/asset.wasm");
+          assert.ok(snapshot.documents.some((doc) => doc.preloads.some((p) => p.rel === "prefetch" && p.path === "/other/asset.wasm")));
+          assert.deepEqual(wasmPurposes.filter(([path]) => path === "/asset.wasm").map(([, purpose]) => purpose ?? "preload").sort(), ["prefetch", "preload"]);
+          assert.deepEqual(pair.map((r) => r.classification).sort(), ["parser-asset", "unknown"]);
+          assert.equal(replay.outcome, "unknown");
+          continue;
+        }
         const intact = { retirement: validatePlatformRetirement(snapshot, options).outcome, noJS: classifyNoJSRequests(snapshot).outcome };
         const reduced = structuredClone(snapshot);
         if (kind === "same-url-redirect") {

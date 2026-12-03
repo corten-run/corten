@@ -192,6 +192,20 @@ test("the workload overview keeps Corten and JSON checks without hiding shared i
     assert.deepEqual(selectScope(allApps, [overview, shared]), { apps: allApps, json: true });
 });
 
+test("the multicore guide keeps Corten and JSON parity without rebuilding unrelated apps", () => {
+  const guide = "bench/workloads/multicore/README.md";
+  const paths = [guide, "changelog.d/branch-i1445-native-topology-1.md"];
+  assert.deepEqual(selectScope(allApps, paths), { apps: ["corten"], json: true });
+  assert.equal(selectEvidence(paths), true);
+  assert.equal(selectKernel(paths), true);
+  assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/apps/gin/Dockerfile"]),
+    { apps: ["corten", "gin"], json: true });
+  for (const shared of ["bench/workloads/multicore/express.mjs", guide + ".bak"]) {
+    assert.deepEqual(selectScope(allApps, [shared]), { apps: allApps, json: true });
+    assert.deepEqual(selectScope(allApps, [...paths, shared]), { apps: allApps, json: true });
+  }
+});
+
 test("known controller and CI tests keep their workload checks without building unrelated Catalog apps", () => {
   const tests = ["account-diagnostics", "bootstrap", "bootstrap-execution", "control-controller", "controller", "failed-native", "fleet", "grouped-failure",
     "preplan-archive", "production", "provider-worker", "public-errors", "recovery", "setup-recovery"]
@@ -582,6 +596,62 @@ exit "$STATUS"
     const script = rust.steps[0].run.replaceAll("${{ needs.rust-checks.result }}", "success")
       .replaceAll("${{ needs.rust-release.result }}", result);
     assert.equal(run(script, {}).status, result === "success" ? 0 : 1, result);
+  }
+});
+
+const layoutStepName = "Report staged request future sizes";
+
+test("the layout report reuses the required release library harness", () => {
+  const steps = rustWorkflow()["rust-release"].steps;
+  const index = steps.findIndex(step => step.name === layoutStepName);
+  assert.ok(index > steps.findIndex(step => step.name === longGateName) && index > 0);
+  const step = steps[index];
+  assert.equal(step.if, undefined);
+  assert.equal(step["continue-on-error"], undefined);
+  assert.equal(step.env.PR_HEAD, '${{ github.event.pull_request.head.sha }}');
+  assert.match(step.run, /cargo test --locked --release --workspace --all-features --lib -- \\\n\s+router::tests::staged_page_future_sizes --exact --nocapture --format terse/);
+});
+
+test("the layout summary binds one passing size report to the checked tree", {
+  skip: process.platform === "win32" && "requires Linux Bash",
+}, t => {
+  const { cwd, env, git, write, commit } = fixture(t);
+  write("checked");
+  const checked = commit();
+  const tree = git("rev-parse", "HEAD^{tree}").trim();
+  const pr = "ab".repeat(20);
+  assert.notEqual(pr, checked);
+  writeFileSync(join(cwd, "cargo"), '#!/bin/bash\nprintf "%s\\n" "$REPORT" "$RESULT" >&2\nexit "$STATUS"\n', { mode: 0o755 });
+  writeFileSync(join(cwd, "rustc"), '#!/bin/bash\nprintf "%s\\n" "rustc mocked" "host: x86_64-unknown-linux-gnu"\n', { mode: 0o755 });
+  const step = rustWorkflow()["rust-release"].steps.find(step => step.name === layoutStepName);
+  const pass = "test result: ok. 1 passed; 0 failed; 0 ignored;";
+  const report = "stage future: 2280 bytes; handler future: 760 bytes; request: 240 bytes";
+  const summary = join(cwd, "summary.md");
+  for (const [RESULT, REPORT, STATUS, PR_HEAD, want] of /** @type {[string, string, string, string, number][]} */ ([
+    [pass, report, "0", pr, 0],
+    [pass, report, "0", "", 0],
+    ["test result: ok. 0 passed; 0 failed; 0 ignored;", report, "0", pr, 1],
+    [`${pass}\n${pass}`, report, "0", pr, 1],
+    [pass, `${report}\n${report}`, "0", pr, 1],
+    [pass, report.replace("2280", "unknown"), "0", pr, 1],
+    [pass, report, "101", pr, 101],
+  ])) {
+    writeFileSync(summary, "");
+    const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", step.run], {
+      cwd, env: { ...env, PATH: `${cwd}:${process.env.PATH}`, RUNNER_TEMP: cwd,
+        GITHUB_STEP_SUMMARY: summary, REPORT, RESULT, STATUS, PR_HEAD },
+      encoding: "utf8", timeout: 10_000,
+    });
+    assert.equal(result.status, want, result.error ?? result.stdout + result.stderr);
+    const saved = readFileSync(summary, "utf8");
+    if (want !== 0) {
+      assert.equal(saved, "");
+      continue;
+    }
+    for (const value of [report, checked, tree, "rustc mocked", "x86_64-unknown-linux-gnu", "--all-features"]) {
+      assert.ok(saved.includes(value), value);
+    }
+    assert.equal(saved.includes(pr), PR_HEAD !== "");
   }
 });
 
@@ -1037,9 +1107,10 @@ function fixture(t, { cumulative = true } = {}) {
 
 const prEvent = GITHUB_SHA => ({ GITHUB_EVENT_NAME: "pull_request", GITHUB_SHA });
 
-test("Browser workload fixtures skip only exact test drivers in a verified PR merge", t => {
-  const { cwd, git, write, commit, rename, merge } = fixture(t);
+test("Browser workload fixtures and apparatus skip only exact test drivers in a verified PR merge", t => {
+  const { cwd, env, git, write, commit, rename, merge } = fixture(t);
   const driver = "scripts/smoke/without-js.mjs";
+  const companion = "scripts/smoke/without-js.unit.test.mjs";
   const fixtureInput = "bench/workloads/fixture.mjs";
   write(driver);
   const fork = commit();
@@ -1047,8 +1118,8 @@ test("Browser workload fixtures skip only exact test drivers in a verified PR me
   commit();
 
   const script = fileURLToPath(new URL("./ci-workload-scope.mjs", import.meta.url));
-  const scope = event => execFileSync(process.execPath, [script], {
-    cwd, env: fixtureGitEnv(event), encoding: "utf8",
+  const scope = (event, worktree = cwd) => execFileSync(process.execPath, [script], {
+    cwd: worktree, env: fixtureGitEnv(event), encoding: "utf8",
   }).trim();
   const current = () => ({
     ...prEvent(git("rev-parse", "HEAD")),
@@ -1056,12 +1127,21 @@ test("Browser workload fixtures skip only exact test drivers in a verified PR me
   });
   git("switch", "--quiet", "--detach", fork);
   write(driver, "new driver\n");
+  write(companion);
   write("changelog.d/branch-driver-1.md");
   const topic = commit();
   assert.equal(scope(current()), "run", "a non-merge checkout");
   merge(topic);
   const event = current();
   assert.equal(scope(event), "skip", "base-only workload change is not in the PR diff");
+  const clone = mkdtempSync(join(tmpdir(), "corten-apparatus-checkout-"));
+  t.after(() => rmSync(clone, { recursive: true, force: true }));
+  const copy = depth => execFileSync("git", ["clone", "--quiet", "--depth", depth, pathToFileURL(cwd).href, depth],
+    { cwd: clone, env, encoding: "utf8" });
+  copy("1");
+  copy("2");
+  assert.equal(scope(event, join(clone, "1")), "run", "checkout missing the parents");
+  assert.equal(scope(event, join(clone, "2")), "skip", "apparatus shallow checkout with both parents");
   assert.equal(scope({ ...event, GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main" }), "run");
   assert.equal(scope({ ...event, GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/tags/v1.0.0" }), "run");
   assert.equal(scope({ ...event, GITHUB_EVENT_NAME: "workflow_dispatch" }), "run");
@@ -1074,10 +1154,17 @@ test("Browser workload fixtures skip only exact test drivers in a verified PR me
   merge(commit());
   assert.equal(scope(current()), "run", "moving a workload fixture cannot hide its deletion");
 
+  git("switch", "--quiet", "--detach", "main");
+  write(companion, "only a companion\n");
+  merge(commit());
+  assert.equal(scope(current()), "run", "companion without its driver");
+
   for (const [path, allowed] of [
     ["examples/ui-gallery/smoke/dialog.mjs", true],
     ["crates/corten/src/tests/h1_fuzz.rs", true],
     ["scripts/smoke/without-js.test.mjs", false],
+    ["bench/marketplace/check.test.mjs", false],
+    ["bench/fullstack-browser/runner.test.mjs", false],
     ["crates/corten/src/router.rs", false],
     [".github/workflows/ci.yml", false],
     ["changelog.d/not-a-fragment.md", false],
@@ -1101,7 +1188,7 @@ test("Browser workload fixtures skip only exact test drivers in a verified PR me
   assert.equal(scope(current()), "run", "empty change");
 });
 
-test("Browser CI scopes just the workload suite, retaining its Python requirement and the other checks", () => {
+test("Browser CI scopes the workload suite, retaining its Python requirement and the other host checks", () => {
   const workflow = parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8"));
   const steps = Object.values(workflow.jobs).find(job => job.strategy?.matrix?.include?.some(group => group.group === "benchmark-checks")).steps;
   const index = steps.findIndex(step => step.name === "Benchmark workload fixtures");
@@ -1114,6 +1201,50 @@ test("Browser CI scopes just the workload suite, retaining its Python requiremen
     "bench/marketplace", "bench/client-heavy/verify.test.mjs", 'echo npm-check >> "$RUNNER_TEMP/ran"']) {
     assert.ok(remaining.run.includes(check), check);
   }
+});
+
+test("Browser CI accounts for a scoped apparatus omission without marking skipped parts as run", () => {
+  const { jobs } = parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8"));
+  const { steps, strategy } = jobs.smoke;
+  const apparatus = strategy.matrix.include.find(group => group.group === "benchmark-apparatus");
+  assert.equal(apparatus.parts, "marketplace-oracle group-apparatus");
+  const checkout = steps.find(step => step.uses?.startsWith("actions/checkout@"));
+  assert.match(checkout.with["fetch-depth"], /matrix\.group == 'benchmark-apparatus' && github\.event_name == 'pull_request' && '2'/);
+  const gate = steps.find(step => step.id === "apparatus-scope");
+  assert.equal(gate.if, "contains(env.PARTS, ' group-apparatus ')");
+  assert.equal(gate.env.CORTEN_BENCH_SIZE_BASE, "${{ github.event.pull_request.base.sha }}");
+  assert.match(gate.run, /decision=\$\(node scripts\/ci-workload-scope\.mjs\) \|\| decision=run/);
+  assert.match(gate.run, /if \[ "\$decision" = skip \]; then\n  echo "decision=skip" >> "\$GITHUB_OUTPUT"/);
+  const install = steps.find(step => step.name === "Install the browser check dependencies");
+  assert.ok(steps.indexOf(install) > steps.indexOf(gate));
+  assert.equal(install.if, undefined);
+  assert.equal(install.env.APPARATUS_DECISION, "${{ steps.apparatus-scope.outputs.decision }}");
+  assert.equal(install.run.trim(), 'if [ "$APPARATUS_DECISION" != skip ]; then\n  npm ci\nfi');
+  const omitted = ["npm --prefix bench ci", "Playwright's image", "Marketplace browser oracle", "Native workload group apparatus"];
+  for (const name of omitted) {
+    const step = steps.find(step => (step.name ?? step.run) === name);
+    assert.ok(steps.indexOf(step) > steps.indexOf(gate), name);
+    assert.match(step.if, /steps\.apparatus-scope\.outputs\.decision != 'skip'/, name);
+  }
+  const verdict = steps.at(-1);
+  assert.equal(verdict.env.APPARATUS_DECISION, "${{ steps.apparatus-scope.outputs.decision }}");
+  assert.match(verdict.run, /if \[ "\$APPARATUS_DECISION" = skip \]; then\n  test "\$PARTS" = " marketplace-oracle group-apparatus "\n  test ! -e "\$RUNNER_TEMP\/ran"/);
+  assert.match(verdict.run, /fi\nwant=.*\nran=\$\(sort "\$RUNNER_TEMP\/ran"\)\n.*\ntest "\$want" = "\$ran"/);
+  assert.deepEqual(jobs.browser.needs, ["main-tip", "smoke"]);
+  assert.match(jobs.browser.steps.at(-1).run, /test "\$\{\{ needs\.smoke\.result \}\}" = success/);
+});
+
+test("Browser CI conditions still account for every part at the aggregate gate", () => {
+  const { jobs } = parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8"));
+  const { steps, strategy } = jobs.smoke;
+  const grouped = strategy.matrix.include.flatMap(group => group.parts.split(" ")).sort();
+  assert.ok(grouped.length > 0);
+  assert.deepEqual([...new Set(grouped)], grouped, "no part is in two groups");
+  // The hosted yq/grep verdict accepts lowercase, quoted PARTS tokens only.
+  const partTokens = condition => [...condition.matchAll(/' ([a-z-]+) '/g)].map(match => match[1]);
+  const conditioned = steps.filter(step => step.if != null);
+  assert.deepEqual(conditioned.filter(step => !partTokens(step.if).length), [], "no unnamed conditions");
+  assert.deepEqual([...new Set(conditioned.flatMap(step => partTokens(step.if)))].sort(), grouped);
 });
 
 test("PR diff excludes base-only changes and includes both sides of an app rename without an API lookup", async t => {
