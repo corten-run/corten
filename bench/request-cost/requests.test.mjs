@@ -20,6 +20,21 @@ test("pipelined counts omit split, turnover and HTTP/1.0 cases and refuse them w
 
 const answer = (/** @type {string} */ body, more = "", status = "200 OK") => Buffer.from(`HTTP/1.1 ${status}\r\ncontent-length: ${Buffer.byteLength(body, "latin1")}\r\n${more}\r\n${body}`, "latin1");
 
+test("prefill cases require HTML with the exact value and rendered bounds", () => {
+  const html = "Content-Type: text/html; charset=utf-8\r\n";
+  for (const [name, field, value, min, max, step, wrong] of [
+    ["prefill-f32", "gauge", "335545.10", "0", "1000000", "0.05", "335545.09"],
+    ["prefill-f32-exact", "gauge", "335545.25", "0", "1000000", "0.05", "335545.24"],
+    ["prefill-f64", "amount", "0.35", "0.35", "10", "1", "0.3"],
+  ]) {
+    const body = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Number field prefill</title><meta name="corten-scripts" content="/assets/scripts/"><script type="importmap">{"imports":{}}</script><script type="module" src="/assets/corten.js"></script></head><body><main><label>Amount<input type="number" name="${field}" value="${value}" min="${min}" max="${max}" step="${step}"></label></main></body></html>`;
+    assert.equal(unexpected(name, answer(body, html)), null);
+    assert.match(String(unexpected(name, answer(body.replace(`value="${value}"`, `value="${wrong}"`), html))), /not the body/);
+    assert.match(String(unexpected(name, answer(body.replace(`step="${step}"`, 'step="any"'), html))), /not the body/);
+    assert.match(String(unexpected(name, answer(body))), /Content-Type/);
+  }
+});
+
 test("a connection's bytes are split into answers wherever a read ends", () => {
   const two = Buffer.concat([answer("3"), answer("ok")]);
   for (let cut = 1; cut < two.length; cut += 1) {
@@ -44,6 +59,46 @@ test("an answer's length is its Content-Length whatever the header's case, and a
 
 test("an answer without Content-Length is refused, not waited for", () => {
   assert.throws(() => new Answers().push(Buffer.from("HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n")), /without Content-Length/);
+});
+
+test("204 ends at its head and cannot declare framing", () => {
+  const empty = Buffer.from("HTTP/1.1 204 No Content\r\nAllow: GET, HEAD, OPTIONS\r\n\r\n");
+  const full = answer("3");
+  const pair = Buffer.concat([empty, full]);
+  for (let cut = 1; cut < pair.length; cut += 1) {
+    const answers = new Answers();
+    assert.deepEqual([...answers.push(pair.subarray(0, cut)), ...answers.push(pair.subarray(cut))], [empty, full], `cut at ${cut}`);
+  }
+  for (const field of ["Content-Length: 0", "Transfer-Encoding: chunked", "content-length:"]) {
+    assert.throws(() => new Answers().push(Buffer.from(`HTTP/1.1 204 No Content\r\n${field}\r\n\r\n`)), /204 cannot frame HTTP content/);
+  }
+  assert.throws(() => new Answers().push(Buffer.from("HTTP/1.1 204 No Content\r\nContent-Length : 0\r\n\r\n")), /invalid response header field name/);
+  assert.match(String(unexpected("get", empty)), /not a 200/);
+});
+
+test("OPTIONS * requires a whole bodyless 204 with exactly the probe's methods", () => {
+  const options = (/** @type {string} */ fields, body = "") => Buffer.from(`HTTP/1.1 204 No Content\r\n${fields}\r\n${body}`);
+  const allow = "Allow: GET, HEAD, POST, OPTIONS\r\n";
+  for (const name of ["options-star", "options-star-own"]) {
+    assert.match(String(unexpected(name, answer(""))), /not a 204/);
+    assert.equal(unexpected(name, options(allow)), null);
+    assert.match(String(unexpected(name, options(""))), /Allow/);
+    assert.match(String(unexpected(name, options(allow + allow))), /Allow/);
+    assert.match(String(unexpected(name, options("Allow: GET, HEAD, OPTIONS\r\n"))), /Allow/);
+    assert.match(String(unexpected(name, options(allow + "Content-Length: 0\r\n"))), /cannot frame/);
+    assert.match(String(unexpected(name, options(allow + "Content-Length : 0\r\n"))), /invalid response header field name/);
+    assert.match(String(unexpected(name, options(allow + "Transfer-Encoding: chunked\r\n"))), /cannot frame/);
+    assert.match(String(unexpected(name, options(allow, "unexpected body"))), /content/);
+  }
+});
+
+test("CONNECT over ordinary HTTP requires the exact refusal, not any non-success status", () => {
+  for (const name of ["connect-tunnel", "connect-tunnel-own"]) {
+    assert.equal(unexpected(name, answer("Not implemented.", "", "501 Not Implemented")), null);
+    assert.match(String(unexpected(name, answer("Not implemented.", "Content-Length : 0\r\n", "501 Not Implemented"))), /invalid response header field name/);
+    assert.match(String(unexpected(name, answer("Not implemented.", "", "400 Bad Request"))), /not a 501/);
+    assert.match(String(unexpected(name, answer("different", "", "501 Not Implemented"))), /not the body/);
+  }
 });
 
 test("masking replaces the date and the tag and nothing else", () => {
@@ -71,6 +126,9 @@ test("each case is its request, byte for byte, to its configuration", () => {
     text: ["pages", `GET /text HTTP/1.1\r\n${host}\r\n`],
     page: ["pages", `GET /page HTTP/1.1\r\n${host}\r\n`],
     "page-public": ["public-page", `GET /page HTTP/1.1\r\n${host}\r\n`],
+    "prefill-f32": ["prefills", `GET /prefill-f32 HTTP/1.1\r\n${host}\r\n`],
+    "prefill-f32-exact": ["prefills", `GET /prefill-f32-exact HTTP/1.1\r\n${host}\r\n`],
+    "prefill-f64": ["prefills", `GET /prefill-f64 HTTP/1.1\r\n${host}\r\n`],
     "get-browser": ["api", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}${browser}\r\n`],
     "text-browser": ["pages", `GET /text HTTP/1.1\r\n${host}${browser}\r\n`],
     "page-browser": ["pages", `GET /page HTTP/1.1\r\n${host}${browser}\r\n`],
@@ -90,14 +148,18 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "screen-json": ["screen", `GET /listing HTTP/1.1\r\n${host}Accept: application/json\r\n\r\n`],
     "post-chunked": ["api", `POST /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Content-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n` +
       "1\r\n1\r\n1\r\n2\r\n1\r\n3\r\n1\r\n4\r\n1\r\n5\r\n1\r\n6\r\n1\r\n7\r\n1\r\n8\r\n1\r\n9\r\n".repeat(2) + "0\r\n\r\n"],
+    "post-chunked-extensions": ["api", `POST /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Content-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n` +
+      Array.from("123456789123456789", (digit) => `1 \t;probe=sample\r\n${digit}\r\n`).join("") + "0 \t;probe=sample\r\n\r\n"],
     "get-10": ["api", `GET /baseline11?a=1&b=2 HTTP/1.0\r\n${host}Connection: keep-alive\r\n\r\n`],
+    "options-star": ["api", `OPTIONS * HTTP/1.1\r\n${host}\r\n`],
+    "connect-tunnel": ["api", `CONNECT localhost:8123 HTTP/1.1\r\n${host}\r\n`],
     "unstaged-any-long-split": ["api", `GET /unstaged11?a=1&b=2 HTTP/1.1\r\nHost: ${"a".repeat(4095)}_:8123\r\n\r\n`, "*"],
     close: ["switch", `GET /socket HTTP/1.1\r\n${host}Connection: close\r\n\r\n`, "close"],
     switch: ["switch", `GET /socket HTTP/1.1\r\n${host}Connection: upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`, "switch"],
     "get-log": ["api", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`, "log"],
   };
   // The cases with App::own_http1 on, last: each the request of its case with the switch off.
-  const own = ["get", "post", "unstaged", "pipeline", "get-browser", "page-browser", "unstaged-any-long", "unstaged-any-long-split", "post-chunked", "close", "switch", "get-10"];
+  const own = ["get", "post", "unstaged", "pipeline", "get-browser", "page-browser", "unstaged-any-long", "unstaged-any-long-split", "post-chunked", "post-chunked-extensions", "close", "switch", "get-10", "options-star", "connect-tunnel"];
   assert.deepEqual(OWN, own);
   const all = {
     ...expected,
@@ -245,6 +307,8 @@ test("an answer is the case's only as a 200 with the case's body and encoding", 
     "post-absolute": "23",
     "post-chunked": "123456789123456792",
     "post-chunked-own": "123456789123456792",
+    "post-chunked-extensions": "123456789123456792",
+    "post-chunked-extensions-own": "123456789123456792",
     unstaged: "3",
     pipeline: "ok",
     text: "ok",

@@ -52,6 +52,9 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `post` | `api` | `POST /baseline11?a=1&b=2` with a two-byte `text/plain` body | `23` |
 | `post-absolute` | `api` | `post` with an absolute-form target and a matching `Host` and `Origin`, no `Sec-Fetch-Site` | `23` |
 | `post-chunked`, `post-chunked-own` | `api`, with `App::own_http1` off and on, respectively | Same route as `post`, with 123456789123456789 in 18 one-byte `text/plain` chunks | 123456789123456792 |
+| `post-chunked-extensions`, `post-chunked-extensions-own` | Same as `post-chunked` | The same chunks with whitespace before a `probe=sample` extension on every size line, including the last | 123456789123456792 |
+| `options-star`, `options-star-own` | `api`, with `App::own_http1` off and on, respectively | `OPTIONS *`, without calling a route | A bodyless 204 with the probe's `Allow`: GET, HEAD, POST, OPTIONS |
+| `connect-tunnel`, `connect-tunnel-own` | Same as `options-star` | An authority-form `CONNECT` to the local probe's address, not opening a tunnel | A length-framed 501, `Not implemented.` |
 | `switch`, `switch-own` | `switch`, with `App::own_http1` off and on | `GET /socket` with a WebSocket handshake, once per connection | 101, `Connection: upgrade`, `Upgrade: websocket`, the expected `Sec-WebSocket-Accept`, `88 00` (an empty WebSocket close frame, hexadecimal), then EOF |
 | `close`, `close-own` | `switch`, with `App::own_http1` off and on | `GET /socket` with `Connection: close`, once per connection | 200, `Connection: close`, length-framed `ok`, then EOF |
 | `unstaged` | `api` | `GET /unstaged11?a=1&b=2`: the same answer from a route that says `unstaged` | `3` |
@@ -59,6 +62,9 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `text` | `pages` | `GET /text` | `ok` |
 | `page` | `pages` | `GET /page` | A page of about 12 KB |
 | `page-public` | `public-page` | `GET /page` | The same page; requires a single `Cache-Control: public, max-age=60` and no `Age` (a kept hit has one even in its first second) |
+| `prefill-f32` | `prefills` | `GET /prefill-f32`: a large stepped `f32` on a zero-based grid that needs a repaired spelling | HTML with the exact native prefill `335545.10` and its bounds |
+| `prefill-f32-exact` | `prefills` | `GET /prefill-f32-exact`: a large `f32` already on that grid | HTML with the unchanged native prefill `335545.25` and the same bounds |
+| `prefill-f64` | `prefills` | `GET /prefill-f64`: a stepped `f64` whose origin needs more places than its step | HTML with the exact native prefill `0.35` and its bounds |
 | `media`, `media-stream` | `answers` | `GET /media` or `GET /media-stream`: `Media::new` or one chunk from `Media::stream_sized` | `application/octet-stream`, exactly `ok` (buffered) or `st` (streamed) |
 | `json` | `answers` | `GET /json`: a `Json<i64>` answer | `application/json`, exactly `42` |
 | `rebuilt-json` | `rebuilt` | `GET /rebuilt-json`: the same handler behind middleware that rebuilds both messages without extensions | `application/json`, exactly `42` |
@@ -74,6 +80,16 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `get-own`, `post-own`, `unstaged-own`, `pipeline-own`, `get-browser-own`, `page-browser-own`, `unstaged-any-long-own` | as the case without `-own`, with `App::own_http1(true)` | The same | The same |
 | `unstaged-any-long-split`, `unstaged-any-long-split-own` | as `unstaged-any-long`, switch off and on | The same bytes in four writes, cut at 37, 2,048 and two bytes before the end | `3` |
 | `get-handed-own` | `api`, with `App::own_http1(true)` | One uncounted `post` followed by bodiless `get` requests on the same native connection; the historical case name is unchanged | `3` |
+
+**Number field prefills.** The hosted job counts these three cases at depth one. Manual
+pipelined runs also include them unless `--cases` narrows the selection. They exercise the
+[`Bounds::input_value`](../../docs/guide/requests-and-forms.md#forms) path shared with
+`NumberField`, without requiring a separate widget dependency. The `f32` value takes the
+large zero-origin grid repair; the already-exact `f32` returns before checking rounding
+neighbors. The `f64` value takes the step-index estimate. They keep separate counts so a cost
+in one does not cancel a saving in another. The kit requires each build's answer to contain
+the expected input in the probe's only main content. It reports full-answer differences
+for review; it does not measure native submission or browser work.
 
 **The cases with the switch on.** Every case without `-own` runs with `App::own_http1` off, as
 an app has it unless it asks. All but `get-handed-own` repeat switch-off
@@ -231,6 +247,12 @@ crates differ. Use one checkout of the kit and one directory for every commit of
 has that API; v0.2.0 does not. To compare a commit without it, use the same compatible
 older kit for both builds and compare only the cases that kit supports.
 
+Compiling the probe does not mean an older commit can answer every case. For example, v0.3.0
+and v0.3.1 can render the numeric fields but lack the later exact-grid spellings required by
+the repaired `f32` and finer-origin `f64` cases. The oracle refuses those old answers even
+when both sides send the same bytes. Use the same compatible older kit on both sides for a full
+comparison with those tags, rather than treating declined rows as a pass.
+
 None of CI's own checks builds the probe: Corten is at `../work/crates/corten` only after
 `build.sh` has put a commit there. `corten fmt --check`, which CI runs over `bench`, reads its
 markup; a change to Corten that stops it compiling shows the next time the kit is run, which
@@ -256,12 +278,10 @@ reading with the switch on, not against the one with it off.
 
 1. `--answers` clears past captures and refusals for the selected cases, then writes each
    answer as sent, with its `Date` and `ETag` values replaced, or the probe's refusal.
-   It captures every kept case first. Each turnover capture has a 10-second deadline shared
-   by probe startup, all three answers through EOF and probe shutdown; an expired deadline kills
-   the probe. All four can spend 40 seconds of a hosted turnover batch's 120-second cap before
-   overhead. A failed turnover capture leaves no file for that case; the kit takes the remaining
-   captures and switch-on refusals before
-   reporting the failure.
+   It captures every kept case first. Each capture has a 10-second deadline shared by probe startup,
+   reading the three answers and clean EOF, and probe shutdown; an expired deadline kills the probe.
+   A failed capture leaves no file for that case; the kit continues to the remaining captures
+   and switch-on refusals before reporting the failure, subject to the hosted batch's own deadline.
    Compare the two builds' directories (`diff -r`) before counting: item 2 asks that the answers
    be verified, and a count of two builds that answer differently compares two different jobs.
    Every reading also checks each answer against the case's own, as above.
@@ -591,7 +611,8 @@ On one runner it does what [Running it](#running-it) says, the first three by
    leaves its probe's SHA-256, which the log prints (`the probe built against base: sha256 ...`).
 2. Clears prior answers, figures, refusals and capability records in both readings directories
    before either build can be skipped, then takes kept-case answers on base and head
-   (`count.mjs --answers`).
+   (`count.mjs --answers`). A failed capture fails the batch but leaves later cases eligible for
+   capture. A kept answer is saved only after the socket closes with no bytes left over.
 3. Takes each run [`compare.mjs`](compare.mjs) names (`node compare.mjs --readings`) with
    `--json`, a case a run, base then head for each: kept instructions (three windows each),
    five kept rows at depth 16, kept allocations, and the six idle readings (three with the

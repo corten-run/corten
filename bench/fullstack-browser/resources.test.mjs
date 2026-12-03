@@ -7,7 +7,140 @@ import { once } from "node:events";
 import { chromium } from "@playwright/test";
 import { installResourceObserver, ResourceAudit } from "./resources.mjs";
 import { PlatformLifecycle } from "./lifecycle.mjs";
-import { observeNetwork } from "./observe.mjs";
+import { nativeDOM, nativeForm, observeNetwork } from "./observe.mjs";
+import { readRetiredDOM } from "./retired.mjs";
+
+test("same-document Leptos Home waits for the shelf and reads the declaration from the retired form", { timeout: 15000 }, async () => {
+  const path = "/marketplace/en-US/item_1", marker = "data-leptos-alert-action", endpoint = "/api/marketplace-alert";
+  const server = createServer((req, res) => {
+    if (req.url === "/shelf") {
+      setTimeout(() => res.writeHead(200, { "content-type": "text/plain" }).end("Shelf ready"), 500);
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><html lang="en-US">
+      <header><a href="/">Home</a></header><main><article class="marketplace">
+      <h1>Item</h1>
+      <section class="marketplace__listings"><form><label>Seller<input name="seller"></label>
+        <label>Sort<select name="sort"><option>Default</option></select></label><button type="submit">Apply</button></form>
+        <table><tbody></tbody></table></section>
+      <section class="marketplace__offers"><table><tbody></tbody></table></section>
+      <section class="marketplace__details"><dl></dl><p>Description</p></section>
+      <section class="marketplace__contents"></section><section class="marketplace__included"></section>
+      <section class="marketplace__alert"><form method="post" action="${path}?seller=&amp;sort=asc" ${marker}="${endpoint}">
+        <label>Email<input name="email"></label><label>Target<input name="target_price"></label><button type="submit">Submit</button>
+      </form></section><p class="marketplace__message"></p></article></main>
+      <script>
+      // The real live reader recognizes the declaration; there is no submit handler.
+      // wasm_bindgen
+      document.querySelector("a").addEventListener("click", async (event) => {
+        event.preventDefault(); history.pushState(null, "", "/");
+        document.querySelector("article").remove();
+        const label = await (await fetch("/shelf", { method: "POST" })).text();
+        const shelf = document.createElement("ul"), item = document.createElement("li");
+        shelf.className = "item-list__list"; item.textContent = label;
+        shelf.append(item); document.querySelector("main").append(shelf);
+      });
+      </script>`);
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  let browser;
+  try {
+    browser = await chromium.launch();
+    const context = await browser.newContext();
+    await context.addInitScript(installResourceObserver, "leptos");
+    const page = await context.newPage(), cdp = await context.newCDPSession(page);
+    const network = observeNetwork(page);
+    const url = `http://127.0.0.1:${server.address().port}${path}`;
+    const action = url + "?seller=&sort=asc";
+    await page.goto(url);
+    await page.waitForLoadState("networkidle");
+    const root = await page.locator("article.marketplace").elementHandle();
+    const native = await page.evaluate(nativeDOM);
+    const live = await nativeForm(page, native, "leptos", true);
+    assert.equal(live.leptosAction, endpoint);
+    assert.equal(live.enhancement.transport, "fetch");
+    const cleanup = await new ResourceAudit(page, cdp, true).cleanup({
+      timeoutMs: 3000, observationMs: 10, network, runtimeErrors: [], leptosHome: true,
+    });
+    assert.equal(cleanup.after.unattributed.pendingTasks, 0);
+    assert.deepEqual(cleanup.requests.map((r) => [r.path, r.status, r.completed]), [["/shelf", 200, true]]);
+    assert.deepEqual(cleanup.probe.requests, []);
+    assert.equal(cleanup.outcome, "observed", cleanup.failures.join("; "));
+    assert.equal(cleanup.domError, undefined);
+    assert.deepEqual(cleanup.dom.form, {
+      method: live.method, action: live.action, fields: live.fields,
+      enhancement: { path: live.enhancement.path, transport: live.enhancement.transport },
+    });
+    assert.equal(cleanup.dom.enhancementUnavailable, false);
+    const actionSha256 = createHash("sha256").update(action).digest("hex");
+    assert.equal(cleanup.leptosBeforeActionSha256, actionSha256);
+    assert.equal(cleanup.dom.leptosActionSha256, actionSha256);
+    const metadata = { path, locale: "en-US", leptos: { document: url, action } };
+    const read = (data = metadata) => root.evaluate(readRetiredDOM, data);
+    assert.equal((await read({ path, locale: "en-US" })).form.enhancement, null, "no JS or another adapter must not interpret the marker");
+    const update = (name, value) => root.evaluate((article, [key, next]) => {
+      const form = article.querySelector(".marketplace__alert form");
+      if (next === null) form.removeAttribute(key);
+      else form.setAttribute(key, next);
+    }, [name, value]);
+    await update("wire:submit", "save");
+    assert.equal((await read()).enhancementUnavailable, true, "unknown live bindings stay unavailable");
+    await update("wire:submit", null);
+    for (const changed of [null, "/api/other", "https://other.invalid" + endpoint]) {
+      await update(marker, changed);
+      await assert.rejects(read(), /Retired Leptos form declaration changed/);
+    }
+    await update(marker, endpoint);
+    for (const changed of [null, "https://other.invalid" + path, path, path + "?seller=changed&sort=asc", "/marketplace/en-US/item_2"]) {
+      await update("action", changed);
+      await assert.rejects(read(), /Retired (?:native form action|Leptos form declaration) changed/);
+    }
+    await update("action", action);
+    await update("method", "get");
+    await assert.rejects(read(), /Retired Leptos form declaration changed/);
+    await root.dispose();
+  } finally {
+    await browser?.close();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("the Leptos Window probe observes a real retained callback mutating the old root", { timeout: 30000 }, async () => {
+  const server = createServer((_, res) => res.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html>
+    <header><a href="/">Home</a></header><article class="marketplace"></article>
+    <script>
+    const old = document.querySelector("article");
+    window.addEventListener("click", () => {});
+    window.addEventListener("popstate", () => {});
+    window.addEventListener("click", (e) => {
+      if (e.target === window && !old.isConnected) old.dataset.retained = "yes";
+    });
+    document.querySelector("a").addEventListener("click", (e) => {
+      e.preventDefault(); history.pushState(null, "", "/"); old.remove();
+    });
+    </script>`)).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  let browser;
+  try {
+    browser = await chromium.launch();
+    const context = await browser.newContext();
+    await context.addInitScript(installResourceObserver, "leptos");
+    const page = await context.newPage(), cdp = await context.newCDPSession(page);
+    const network = observeNetwork(page);
+    await page.goto(`http://127.0.0.1:${server.address().port}/marketplace/en-US/item_1`);
+    const cleanup = await new ResourceAudit(page, cdp, true).cleanup({ timeoutMs: 3000, observationMs: 10, network, runtimeErrors: [] });
+    assert.equal(cleanup.outcome, "failed");
+    assert.match(cleanup.failures.join(" "), /Retired native DOM changed/);
+    assert.equal(cleanup.retired.connected, false);
+    assert.equal(cleanup.after.unattributed.listeners, 3);
+    assert.equal(cleanup.probe.resources.unattributed.listeners, 3);
+    assert.deepEqual(cleanup.probe.windowEvents, ["click", "popstate"]);
+    assert.notEqual(cleanup.probe.beforeSha256, cleanup.probe.immediateSha256);
+  } finally {
+    await browser?.close();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
 
 test("unattributed details omit a collected listener target and keep a live one", { timeout: 30000 }, async () => {
   const browser = await chromium.launch({ headless: true });

@@ -181,10 +181,11 @@ export class Connection {
   /** How long `answer` waits with nothing read, in milliseconds: as long as Corten waits for a request. */
   patience = 30_000;
 
-  /** @param {net.Socket} socket @param {number} port */
-  constructor(socket, port) {
+  /** @param {net.Socket} socket @param {number} port @param {AbortSignal} [deadline] */
+  constructor(socket, port, deadline) {
     this.socket = socket;
     this.port = port;
+    this.deadline = deadline;
     socket.on("data", (chunk) => {
       try {
         this.#whole.push(...this.#answers.push(chunk));
@@ -205,11 +206,11 @@ export class Connection {
     });
   }
 
-  /** @param {number} port @param {string} [from] the client's own address, another of 127.0.0.0/8 */
-  static async open(port, from) {
-    const socket = net.connect({ host: "127.0.0.1", port, localAddress: from, noDelay: true });
+  /** @param {number} port @param {string} [from] the client's own address, another of 127.0.0.0/8 @param {AbortSignal} [deadline] */
+  static async open(port, from, deadline) {
+    const socket = net.connect({ host: "127.0.0.1", port, localAddress: from, noDelay: true, signal: deadline });
     await once(socket, "connect");
-    return new Connection(socket, port);
+    return new Connection(socket, port, deadline);
   }
 
   /** @param {Buffer} bytes */
@@ -221,7 +222,7 @@ export class Connection {
   async waitForRead(sample = async () => {
     const { remoteAddress, remotePort, localAddress, localPort } = this.socket;
     const filter = `src ${remoteAddress}:${remotePort} and dst ${localAddress}:${localPort}`;
-    return (await socketStats("ss", ["-4HntiO", filter], { timeout: this.patience })).stdout;
+    return (await socketStats("ss", ["-4HntiO", filter], { timeout: this.patience, signal: this.deadline })).stdout;
   }) {
     const until = performance.now() + this.patience;
     let arrived = false;
@@ -262,11 +263,19 @@ export class Connection {
     this.socket.end();
     await gone;
   }
+
+  /** For an untimed capture, require the replies already taken to account for every byte. */
+  async finishCapture() {
+    await this.close();
+    if (this.#failed) throw this.#failed;
+    if (this.#whole.length || this.#answers.pending) throw new Error("bytes after the last answer");
+  }
 }
 
-/** Opens a connection and checks the case's uncounted first request, if any. @param {string} name @param {number} port @param {string} [from] */
-export async function connect(name, port, from) {
-  const connection = await Connection.open(port, from);
+/** Opens a connection and checks the case's uncounted first request, if any.
+ * @param {string} name @param {number} port @param {string} [from] @param {AbortSignal} [deadline] */
+export async function connect(name, port, from, deadline) {
+  const connection = await Connection.open(port, from, deadline);
   const before = cases[name]?.before;
   try {
     if (before) await send(connection, before, 1);

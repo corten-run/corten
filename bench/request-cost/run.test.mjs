@@ -153,7 +153,8 @@ test("reusing an answers directory cannot keep selected captures after a failed 
   const retry = await running("count.mjs", [...options, "screen-json,text"], fixed);
   assert.equal(retry.status, 1, retry.stderr);
   assert.match(retry.stderr, /screen-json document control: expected a single Content-Type of text\/html/);
-  assert.deepEqual(["screen-json", "text"].map((name) => existsSync(file(name))), [false, false]);
+  assert.equal(existsSync(file("screen-json")), false);
+  assert.equal(unexpected("text", readFileSync(file("text"))), null);
   assert.deepEqual(readFileSync(file("get")), unselected);
   // job.sh still attempts these independent readings: their requests have the JSON Accept.
   for (const reading of compare.readings().filter(({ expect }) => expect.case === "screen-json")) {
@@ -162,6 +163,48 @@ test("reusing an answers directory cannot keep selected captures after a failed 
     assert.ok(compare.figure(run.stdout, reading.expect));
   }
   assert.equal(existsSync(file("screen-json")), false);
+});
+
+test("OPTIONS captures reject old answers and bytes after the final 204 without skipping other cases", { skip }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "request-cost-answers-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const options = ["--answers", directory, "--cases", "options-star,get"];
+  const file = join(directory, "options-star.http");
+  const old = await running("count.mjs", options);
+  assert.equal(old.status, 1, old.stderr);
+  assert.match(old.stderr, /not a 204: HTTP\/1\.1 404/);
+  assert.equal(existsSync(file), false);
+  assert.equal(unexpected("get", readFileSync(join(directory, "get.http"))), null);
+
+  const sound = await running("count.mjs", options, { STAND_IN_OPTIONS: "valid" });
+  assert.equal(sound.status, 0, sound.stderr);
+  assert.equal(unexpected("options-star", readFileSync(file)), null);
+
+  const extra = await running("count.mjs", options, { STAND_IN_OPTIONS: "trailing" });
+  assert.equal(extra.status, 1, extra.stderr);
+  assert.match(extra.stderr, /bytes after the last answer/);
+  assert.equal(existsSync(file), false);
+  assert.equal(unexpected("get", readFileSync(join(directory, "get.http"))), null);
+});
+
+test("an OPTIONS capture that stalls after the client's FIN expires without skipping a kept case", { skip }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "request-cost-answers-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const file = join(directory, "options-star.http");
+  const fin = join(directory, "options.fin");
+  writeFileSync(file, "stale");
+  const clock = `data:text/javascript,${encodeURIComponent(`
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    AbortSignal.timeout = (ms) => timeout(ms === 10000 ? 1000 : ms);
+  `)}`;
+  const run = await running("count.mjs", ["--answers", directory, "--cases", "options-star,get"],
+    { STAND_IN_OPTIONS: "stall", STAND_IN_OPTIONS_FIN: fin }, { imports: [clock], timeout: 8_000 });
+  assert.ifError(run.error);
+  assert.equal(run.status, 1, run.stderr);
+  assert.match(run.stderr, /options-star: capture did not finish within 10 s/);
+  assert.equal(readFileSync(fin, "utf8"), "3 replies before FIN\n");
+  assert.equal(existsSync(file), false);
+  assert.equal(unexpected("get", readFileSync(join(directory, "get.http"))), null);
 });
 
 test("a failed turnover capture leaves fresh kept captures and switch-on refusals", { skip }, async (t) => {

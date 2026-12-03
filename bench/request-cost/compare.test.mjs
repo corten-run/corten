@@ -899,6 +899,17 @@ test("builds that answer differently are said to and fail nothing; a case either
   }
 });
 
+test("the comparison requires one OPTIONS answer and the declared CONNECT status", (t) => {
+  const { base, head } = builds(t);
+  assert.equal(compare(base, head, { description: counting }).status, 0);
+  writeFileSync(join(head, "answers", "options-star.http"), Buffer.concat([answer("options-star"), Buffer.from("extra")]));
+  writeFileSync(join(base, "answers", "connect-tunnel-own.http"), answer("connect-tunnel-own").latin1Slice().replace("501 Not Implemented", "400 Bad Request"), "latin1");
+  const { status, markdown } = compare(base, head, { description: counting });
+  assert.equal(status, 1);
+  assert.match(verdict(markdown), /`options-star` has no answer on head \(`not one whole answer and no more`\)/);
+  assert.match(verdict(markdown), /`connect-tunnel-own` has no answer on base \(`not a 501: HTTP\/1\.1 400 Bad Request`\)/);
+});
+
 test("matching public pages with Age on both builds are not unkept readings", (t) => {
   const { base, head } = builds(t);
   const kept = answer("page-public").latin1Slice().replace("date: -", "Age: 0\r\ndate: -");
@@ -906,6 +917,53 @@ test("matching public pages with Age on both builds are not unkept readings", (t
   const { markdown, status, holds } = compare(base, head, { description: counting });
   assert.deepEqual([status, holds], [1, false]);
   assert.ok(verdict(markdown).includes("`page-public` has no answer on base and head (`a kept public page (Age header)`)"));
+});
+
+test("matching off-grid prefills cannot qualify a counted comparison", (t) => {
+  const { base, head } = builds(t);
+  const wrong = answer("prefill-f32").latin1Slice().replace('value="335545.10"', 'value="335545.09"');
+  for (const side of [base, head]) writeFileSync(join(side, "answers", "prefill-f32.http"), wrong, "latin1");
+  const { markdown, status, holds } = compare(base, head, { description: counting });
+  assert.deepEqual([status, holds], [1, false]);
+  assert.match(verdict(markdown), /`prefill-f32` has no answer on base and head/);
+});
+
+/** A valid transport answer whose probe document is changed for a negative control.
+ * @param {(html: string) => string} change */
+function changedPrefill(change) {
+  const wire = answer("prefill-f32").latin1Slice();
+  const split = wire.indexOf("\r\n\r\n");
+  const body = change(wire.slice(split + 4));
+  const head = wire.slice(0, split).replace(/content-length: \d+/, `content-length: ${body.length}`);
+  return `${head}\r\n\r\n${body}`;
+}
+
+test("a correct-looking second main cannot qualify an off-grid prefill", (t) => {
+  const { base, head } = builds(t);
+  const decoy = changedPrefill((body) => {
+    const first = body.slice(body.indexOf("<main"), body.indexOf("</body>"));
+    return body.replace(first, first.replace('value="335545.10"', 'value="335545.09"') + first);
+  });
+  for (const side of [base, head]) {
+    writeFileSync(join(side, "answers", "prefill-f32.http"), decoy, "latin1");
+  }
+  const { markdown, status, holds } = compare(base, head, { description: counting });
+  assert.deepEqual([status, holds], [1, false]);
+  assert.match(verdict(markdown), /`prefill-f32` has no answer on base and head/);
+});
+
+test("input text inside an unterminated attribute cannot qualify a prefill", (t) => {
+  const { base, head } = builds(t);
+  for (const broken of [
+    changedPrefill((html) => html.replace("<main>", "<main data-x='>")),
+    changedPrefill((html) => html.replace("</title>", "</title><meta data-x='>")),
+    changedPrefill((html) => html.replace("</title>", "</title><script data-x='></script>")),
+  ]) {
+    for (const side of [base, head]) writeFileSync(join(side, "answers", "prefill-f32.http"), broken, "latin1");
+    const { markdown, status, holds } = compare(base, head, { description: counting });
+    assert.deepEqual([status, holds], [1, false]);
+    assert.match(verdict(markdown), /`prefill-f32` has no answer on base and head/);
+  }
 });
 
 test("equal screen captures with a non-JSON type cannot qualify a comparison", (t) => {
