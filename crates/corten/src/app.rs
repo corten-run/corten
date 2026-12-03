@@ -1223,9 +1223,9 @@ impl<M: Middleware> App<M> {
     /// How long a write may wait for room in the connection's send buffer before [`serve`]
     /// closes the connection: 60 seconds unless set, as nginx's `send_timeout`. A client that
     /// sends requests and stops reading their answers cannot hold its connection, and a live
-    /// stream, a feed or a WebSocket to one ends (the route sees its write fail). It counts only
-    /// while a write waits, from when the connection last reported room: a stream quiet between
-    /// events is not cut, and a download is cut only when its reader goes that long without the
+    /// stream, a feed or a WebSocket to one ends (the route sees its write fail). A blocked write
+    /// counts from when the connection last reported room: a stream quiet between events is not
+    /// cut for silence alone, and a download stalled on a write is cut when its reader goes that long without the
     /// system reporting room, which it does once a good part of the buffer is free, so a reader
     /// that takes a little each minute can be. Over TLS a write or a flush stays pending while the
     /// TLS library sends what it holds, and its wait starts over at each report of room too. What
@@ -1239,7 +1239,9 @@ impl<M: Middleware> App<M> {
     /// of input), a report of room does not start the wait over. A TLS connection's last record,
     /// written as it closes, is held to it too. `None` removes it, for a server that only a proxy
     /// which reads answers as they come reaches; with [`App::header_timeout`] also `None`, the
-    /// clock and its per-request work are gone.
+    /// clock and its per-request work are gone. With [`App::own_http1`] on, this also bounds
+    /// a quiet wait for the handler or response body after a read-side EOF or once buffered
+    /// pipelined input reaches the request-head limit. `None` disables that bound too.
     pub fn send_timeout(mut self, timeout: impl Into<Option<Duration>>) -> Self {
         self.connections.send_timeout = timeout.into();
         self
@@ -1305,8 +1307,8 @@ impl<M: Middleware> App<M> {
     /// connection may be kept where hyper would have closed it, or closed where it would
     /// have been kept; a body its handler holds unread while the rest of it arrives in several
     /// writes keeps its connection where hyper closes it; a client that has closed its sending
-    /// side is answered every request it sent whole, and then the connection closes, where hyper
-    /// answers none it finds that end behind (RFC 9112 section 9.6); a body type of the app's own
+    /// side can still receive answers to complete requests before the normal connection-ending
+    /// rules apply, where hyper stops when it finds that end (RFC 9112 section 9.6); a body type of the app's own
     /// that panics where it is asked its length or whether it has ended, or as it is dropped,
     /// takes with its connection the answers before it that had not been sent; and a client that
     /// pipelines requests and reads no answer holds more of the server's memory than it does
@@ -1320,10 +1322,10 @@ impl<M: Middleware> App<M> {
     /// before beginning another request. Answers to requests with bodies count too. Neither a
     /// handler wait, a body read that waits, nor a partial write resets the count on its own.
     /// The 16 KiB buffer threshold can require a flush sooner. A flush says the transport took
-    /// the bytes, not that the client read them. A handler can still run for a request whose
-    /// answer is never sent, which hyper would not have begun. An app whose handlers are costly,
-    /// or change something, should leave this off or bound that work itself (for each client, or
-    /// by how much runs at once), unless its clients reach it through a proxy that does not pipeline.
+    /// the bytes, not that the client read them. A handler can still run for a request whose answer
+    /// is never sent. A proxy that does not pipeline limits how far handlers can run ahead, but
+    /// even a single request can run after its client leaves with a clean FIN. Apps with costly
+    /// handlers or side effects should bound that work themselves, by client or concurrency.
     pub fn own_http1(mut self, enabled: bool) -> Self {
         self.connections.own = enabled;
         self
@@ -2298,9 +2300,10 @@ impl OwnConnection {
         // The connection is told that shutdown began by `ending`, and polled again.
         let ending = std::sync::atomic::AtomicBool::new(false);
         // The IO as a type of this connection's own (`Apart` says why), watched as hyper's is.
+        let send_timeout = watch.as_deref().and_then(crate::watch::Watch::send_timeout);
         let io = crate::watch::Watched { io: crate::h1::Apart(io), watch, _open: permit };
         let switched = 'own: {
-            let mut conn = std::pin::pin!(crate::h1::serve(io, data.service(connection), head, &ending));
+            let mut conn = std::pin::pin!(crate::h1::serve(io, data.service(connection), head, send_timeout, &ending));
             let closing = match until_stopped(conn.as_mut(), &mut stop).await {
                 Ok(handed) => break 'own handed,
                 Err(closing) => closing,

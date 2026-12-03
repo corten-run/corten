@@ -54,15 +54,12 @@
 //! before anything is written behind it. The body is asked for the piece after it first, once,
 //! and that piece is held (not copied) until the one before has gone, so a stream is read one
 //! piece ahead of what its client has taken, and a body that fails before any of its answer had
-//! to go leaves no part of it with the client. What the client sent is read only when the
-//! connection needs it (a head, or a piece of a body the app has asked for) and never while
-//! bytes it has read wait to be taken, so a client
-//! that sends without reading is held back by the socket; the read buffer holds one read
-//! ([`Inbox`]): [`READ`] bytes or fewer, a head of the app's limit, or, while the app takes a
-//! body in pieces that large, up to [`READ_MOST`]. A head's bytes are its
-//! request's while it is answered (its header values share them), and nothing more is read
-//! while it is: so while a request without a body is answered a connection holds no more of
-//! what its client sent than the app's limit.
+//! to go leaves no part of it with the client. The read buffer ([`Inbox`]) holds one read:
+//! [`READ`] bytes or fewer, a head of the app's limit, or, while the app takes a body in pieces
+//! that large, up to [`READ_MOST`]. When an answer waits without a request body to read, the
+//! connection may also buffer pipelined input up to the app's head limit, without parsing it.
+//! The current head's bytes remain its request's (its header values share them). A client that
+//! sends without reading is held back by the socket after the buffer fills.
 //!
 //! Of a request's body the connection holds one read and nothing more of its own: a piece is
 //! the read's own bytes, shared and not copied, and is the app's from when it is given, one
@@ -93,23 +90,14 @@
 //! with it here. Those two questions are answered by code of the app's only for a body type of
 //! its own (an `http_body::Body` given to `Body::new`).
 //!
-//! **A client that closes its side** (a TCP half-close: it sends no more and may still read) is
-//! answered every request it sent whole, in the order sent, and the connection closes behind
-//! the last of those answers (RFC 9112 section 9.6: a half-close does not delimit a request and
-//! does not say the client wants no answer). The connection learns of that end only where it
-//! reads, and it reads only for a head or for a body the app asked for: a head unfinished there
-//! is not answered, and a body unfinished there fails the app's read, as any body cut short
-//! does. Nothing is read to look for the end while a request is answered, which is what
-//! hyper's `half_close` setting does too. So a client that has gone altogether is found where
-//! the connection next writes to it and the write fails, and one that has closed its side and
-//! reads nothing is waited for as any client that reads nothing is, for as long as the send
-//! timeout lets a write wait. A handler, or an answer's body that waits, is not stopped for
-//! either before then, since neither can be told from a client that waits for its answer. Of
-//! the looks this connection made as hyper does (before a handler, while one or a body waits,
-//! before a body is asked for more, where a write waits, at a body's end hyper reads ahead, and
-//! before a head where a send stalled), each only withheld an answer; the one where a write
-//! waits was weighed as a bound for a client that has gone and bounds nothing a failed write
-//! and the send timeout do not, so none is kept (`docs/design.md#own-http1-half-close`).
+//! **A client that closes its side** (a TCP half-close) can still read answers to complete
+//! requests in order, subject to the usual connection-ending rules. RFC 9112 section 9.6 says
+//! a half-close neither delimits a request nor says the client wants no answer. An unfinished
+//! head is not answered, and a body cut short fails the app's read. While the handler or its
+//! answer body waits, a read error ends the connection, but a clean EOF does not. If EOF is
+//! known, or pipelined input fills the read-ahead bound so EOF could be hidden behind it,
+//! `send_timeout` bounds a wait with no output progress, even when the app sets no deadline.
+//! A blocked write or flush has its existing timeout (`docs/design.md#own-http1-half-close`).
 //!
 //! **What a connection that waits for a request holds.** Its two buffers, each as large as its
 //! client made it and no larger than a bound: the read buffer begins at [`FIRST`] bytes and
@@ -134,9 +122,10 @@ use std::{
     pin::{pin, Pin},
     sync::atomic::{AtomicBool, Ordering::Relaxed},
     task::{ready, Context, Poll},
+    time::Duration,
 };
 
-use bytes::{Buf, Bytes, BytesMut};
+use bytes::{Buf, BufMut, Bytes, BytesMut};
 use http::{header, HeaderMap, Method, StatusCode, Version};
 use tokio::io::{AsyncRead, AsyncWrite};
 
@@ -254,11 +243,13 @@ pub(crate) struct Inbox {
     /// The last read filled what it was offered: more of what the client sent with those bytes
     /// may wait in the socket.
     filled: bool,
+    /// The read side reached EOF. Bytes already read are still used in order.
+    eof: bool,
 }
 
 impl Inbox {
     pub(crate) fn new() -> Inbox {
-        Inbox { buf: BytesMut::new(), room: FIRST, small: 0, most: 0, grown: false, filled: false }
+        Inbox { buf: BytesMut::new(), room: FIRST, small: 0, most: 0, grown: false, filled: false, eof: false }
     }
 
     /// The connection begins to wait for a request: a buffer that grew is freed if nothing is
@@ -335,6 +326,20 @@ impl Inbox {
         cx: &mut Context<'_>,
         limit: usize,
     ) -> Poll<io::Result<usize>> {
+        self.read::<false, _>(io, cx, limit)
+    }
+
+    /// An ahead read also caps how much of an existing allocation it offers to the socket.
+    #[inline(always)]
+    fn read<const AHEAD: bool, I: AsyncRead + Unpin>(
+        &mut self,
+        io: &mut I,
+        cx: &mut Context<'_>,
+        limit: usize,
+    ) -> Poll<io::Result<usize>> {
+        if self.eof {
+            return Poll::Ready(Ok(0));
+        }
         // The pieces the last read was taken in say how much this one is offered. Nothing taken
         // of it (a head that has not ended) leaves the room as it is.
         if self.most > 0 {
@@ -371,10 +376,16 @@ impl Inbox {
         #[cfg(test)]
         HELD.set(HELD.get().max(self.buf.capacity()));
         let offered = self.buf.capacity() - self.buf.len();
-        let count = {
+        let (offered, count) = if AHEAD {
+            let offered = offered.min(limit - self.buf.len());
+            let mut room = (&mut self.buf).limit(offered);
+            let mut read = pin!(tokio::io::AsyncReadExt::read_buf(io, &mut room));
+            (offered, ready!(read.as_mut().poll(cx))?)
+        } else {
             let mut read = pin!(tokio::io::AsyncReadExt::read_buf(io, &mut self.buf));
-            ready!(read.as_mut().poll(cx))?
+            (offered, ready!(read.as_mut().poll(cx))?)
         };
+        self.eof = count == 0;
         self.most = 0;
         self.filled = count == offered;
         if count == offered {
@@ -482,6 +493,9 @@ struct Conn<I> {
     /// with hyper, which stops reading there and does not note that it will close.)
     unkept: bool,
     switch: Option<SwitchRequest>,
+    send_timeout: Option<Duration>,
+    /// The socket's write position when the wait started, and its lazily armed timer.
+    quiet: Option<(u64, Pin<Box<tokio::time::Sleep>>)>,
 }
 
 /// State for checking the handler's final response. Only a committed upgrade
@@ -509,7 +523,7 @@ enum Fed {
 }
 
 impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
-    fn new(io: I, limit: usize) -> Conn<I> {
+    fn new(io: I, limit: usize, send_timeout: Option<Duration>) -> Conn<I> {
         let vectored = io.is_write_vectored();
         Conn {
             feed: None,
@@ -536,6 +550,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
             unflushed: false,
             waited: true,
             vectored,
+            send_timeout,
+            quiet: None,
         }
     }
 
@@ -1022,9 +1038,53 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
         sent.await.is_ok()
     }
 
-    /// The handler's answer. Its client's end is not looked for: a request read whole is
-    /// answered whether its client has closed its side behind it or not, and the answers before
-    /// it go out while the handler waits.
+    /// While app work waits, keep the read side registered. A read error ends the connection;
+    /// a clean end does not. Keep pipelined bytes in the inbox, but leave request-body reads to
+    /// their app. At the inbox limit we cannot read far enough to see a close, so apply the same
+    /// quiet bound there as after EOF. There is no timer while the input is still open and can
+    /// be polled. The bound only runs on waits, and restarts after output progress.
+    #[inline(never)]
+    fn waiting_for_app(&mut self, cx: &mut Context<'_>, flushed: bool) -> io::Result<()> {
+        let can_read = self.feed.is_none() && !self.ends;
+        if can_read && !self.inbox.eof {
+            for turn in 1..=TURN {
+                if self.inbox.len() >= self.limit {
+                    break;
+                }
+                match self.inbox.read::<true, _>(&mut self.io, cx, self.limit) {
+                    Poll::Ready(Ok(0)) | Poll::Pending => break,
+                    Poll::Ready(Ok(_)) => {
+                        if turn == TURN {
+                            cx.waker().wake_by_ref();
+                        }
+                    }
+                    Poll::Ready(Err(error)) => return Err(error),
+                }
+            }
+        }
+        let input_blocked = can_read && self.inbox.len() >= self.limit;
+        // An outstanding write or flush has the transport's own progress timeout.
+        if !flushed || !(self.inbox.eof || input_blocked) {
+            self.quiet = None;
+            return Ok(());
+        }
+        let Some(timeout) = self.send_timeout else { return Ok(()) };
+        let (written, timer) = self.quiet.get_or_insert_with(|| (self.gone, Box::pin(tokio::time::sleep(timeout))));
+        if *written != self.gone {
+            *written = self.gone;
+            let now = tokio::time::Instant::now();
+            if let Some(until) = now.checked_add(timeout) {
+                timer.as_mut().reset(until);
+            }
+        }
+        if timer.as_mut().poll(cx).is_ready() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "corten: no answer progress past the send timeout"));
+        }
+        Ok(())
+    }
+
+    /// The handler's answer. A request read whole is answered whether its client has closed its
+    /// side behind it or not. The answers before it go out while the handler waits.
     ///
     /// A handler that waits for its request's body is given the next piece of it and polled
     /// again ([`Conn::poll_feed`]), [`TURN`] times at the most before other tasks run.
@@ -1067,9 +1127,11 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
         }
         // While the handler waits, everything written so far goes out: the answers before this
         // one.
-        if let Poll::Ready(Err(error)) = self.poll_send(cx) {
+        let sent = self.poll_send(cx);
+        if let Poll::Ready(Err(error)) = sent {
             return Poll::Ready(Err(error));
         }
+        self.waiting_for_app(cx, sent.is_ready())?;
         Poll::Pending
     }
 
@@ -1236,10 +1298,12 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
     fn poll_waiting(&mut self, cx: &mut Context<'_>, body: &mut Answered) -> Poll<io::Result<Option<Bytes>>> {
         let mut turns = 0;
         loop {
-            if let Poll::Ready(Err(error)) = self.poll_send(cx) {
+            let sent = self.poll_send(cx);
+            if let Poll::Ready(Err(error)) = sent {
                 return Poll::Ready(Err(error));
             }
             if self.feed.is_none() || self.poll_feed(cx, false) != Fed::Again {
+                self.waiting_for_app(cx, sent.is_ready())?;
                 return Poll::Pending;
             }
             turns += 1;
@@ -1257,8 +1321,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
     /// `ahead`: what the body gave while the piece before it waited to go, kept by the caller
     /// from one poll to the next.
     ///
-    /// Its client's end is not looked for: a client that has closed its side behind its
-    /// request is written the whole answer, as one that has not is.
+    /// A clean EOF does not stop the answer. Only a body that waits checks the input and
+    /// the quiet timeout ([`Conn::poll_waiting`]).
     fn poll_body(
         &mut self,
         cx: &mut Context<'_>,
@@ -1406,13 +1470,14 @@ pub(crate) fn serve<'a, I, S>(
     io: I,
     mut service: S,
     head_limit: usize,
+    send_timeout: Option<Duration>,
     closing: &'a AtomicBool,
 ) -> impl Future<Output = Option<(I, Bytes, Offered)>> + 'a
 where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     S: tower_service::Service<http::Request<Body>, Response = http::Response<Answered>, Error = Infallible> + 'a,
 {
-    let mut conn = Conn::new(io, head_limit);
+    let mut conn = Conn::new(io, head_limit, send_timeout);
     let serve = async move {
         let mut first = true;
         // How many requests have been answered since the task last waited.
@@ -1552,7 +1617,7 @@ mod tests {
 
     #[test]
     fn connections_reuse_only_the_starting_answer_buffer() {
-        let connection = || Conn::new(tokio::io::duplex(64).0, 64 * 1024);
+        let connection = || Conn::new(tokio::io::duplex(64).0, 64 * 1024, None);
         let mut first = connection();
         first.lend();
         first.out.extend_from_slice(b"unsent");
@@ -1577,7 +1642,7 @@ mod tests {
     /// through a feed, and the first frame the app is given of it.
     async fn fed(sent: &str) -> (bool, Bytes) {
         let (io, _client) = tokio::io::duplex(64);
-        let mut conn = Conn::new(io, 64 * 1024);
+        let mut conn = Conn::new(io, 64 * 1024, None);
         conn.inbox = Inbox::holding(sent.as_bytes());
         let scanned = head::scan(conn.inbox.data(), conn.limit, &mut conn.indices).unwrap().expect("a whole head");
         let bytes = conn.inbox.take(scanned.len);

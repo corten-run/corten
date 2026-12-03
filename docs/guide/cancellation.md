@@ -23,7 +23,7 @@ CopyButton follows this rule; it cannot cancel the clipboard write itself.
 | a layout read ([`LayoutRead`](views.md#the-document)) | none: dropping it stops it | the answer draws no layout (a redirect, a JSON answer), the page gave the value, or the client left; past the deadline it draws nothing |
 
 On the server, work the handler awaits needs no signal to stop: Rust drops the handler's future
-when the client leaves or the deadline passes. The signal is for what a drop cannot reach: spawned
+when the connection detects a disconnect or the deadline passes. The signal is for what a drop cannot reach: spawned
 tasks, blocking threads, queries running elsewhere. A read started ahead with `corten::Ahead` is
 the exception among spawned tasks: dropping it stops it, so it needs none. A drop also cannot run
 async cleanup, so a handler that holds something across an await (a lease it claimed, a lock in
@@ -38,9 +38,13 @@ long as they need. It includes reading the request body, so an app that takes la
 raises it. A deadline that finds the handler waiting for more of the body is the client's 408
 instead (the request had not arrived whole in time; a 413 while a body over its limit is read
 past), and is warned of as the 503 is ([design.md, Choice 30](../design.md#choice-deadline-body)).
-A client closing an HTTP/1.1 connection mid-request is seen at once (an integration test closes
-the socket and waits for `Disconnected`). The deadline's timer starts only when a handler waits,
-so a page rendered from memory registers none.
+On hyper's HTTP/1.1 connection, reading the client's clean close can abort a handler with
+`Disconnected`. With `own_http1` on, a clean FIN can be a half-close from a client still reading
+its answer. It does not itself abort the handler or its stream. A read error can still drop
+waiting work promptly. A quiet wait after EOF is bounded by `send_timeout`, including with
+`deadline(None)`; a shorter app deadline still reports `Deadline` if it fires first
+([connection behavior](app.md#cortens-own-connection)). The deadline's timer starts only when a
+handler waits, so a page rendered from memory registers none.
 
 A connection `serve` accepted keeps one timer for its requests' deadlines once it has warmed
 up, rather than making one a request

@@ -156,6 +156,10 @@ pub(crate) struct Watch {
 }
 
 impl Watch {
+    pub(crate) fn send_timeout(&self) -> Option<Duration> {
+        (self.clock.send != NEVER).then(|| Duration::from_millis(self.clock.send))
+    }
+
     /// A request's head has arrived. Also when the clock has just expired the connection: the
     /// head came in time for it to read.
     /// Returns the head's number, for [`Watch::idle`].

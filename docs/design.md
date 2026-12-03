@@ -11707,13 +11707,12 @@ rules something out.
     (10 fewer) and `switch` (5 more, inside the spread of its three counts, 42,277 to 42,314 on
     `main`). Allocations and every idle figure are the same on both builds, but the idle
     reading before any byte with the switch on, which is 2,048 bytes lower on the change. These are
-    instructions, allocations and bytes, which measure work and memory and not speed. The change
-    is one [Choice 76](#choice-counted-or-measured) has measured and not counted: with the switch
-    on a connection writes to its socket at other times than hyper's does, no case of the kit
-    asked for the switch when these were counted (the counts with it on above are of the kit's
-    probe with that one call added; the kit now has cases that ask for it, Stands on, below), a
-    connection handed to hyper held more idle memory than hyper's own before the handoff was
-    removed (below), and the reason for the choice is a win in cycles. The placement runs
+    instructions, allocations and bytes, which measure work and memory and not speed. That count
+    is historical: it predates the quiet-answer bound and does not exercise a half-close. The
+    older change introducing the connection itself was measured, not counted, under
+    [Choice 76](#choice-counted-or-measured): it changed write timing, the kit had not yet gained
+    cases that asked for the switch, the old handoff to hyper raised idle memory, and the reason
+    for the choice was a win in cycles. The placement runs
     ([Choice 72](#choice-placement-runs)) at `2f8984ddc`
     and `0bcb3138c` are recorded under `evidence/own-http1-cycles`; they do not include the
     revised handoff or requests with a browser's header lines. The plan was
@@ -12001,26 +12000,18 @@ rules something out.
 
     <a id="own-http1-half-close"></a>**A client that closes its side.** A client that has
     closed its side of the connection (a TCP half-close: it sends no more and may still read)
-    is answered every request it sent whole, in the order it sent them, and the connection
-    closes behind the last of those answers. [RFC 9112 section 9.6](https://www.rfc-editor.org/rfc/rfc9112.html#section-9.6)
-    is the ground: a half-close does not delimit a request and does not mean the client no
-    longer wants an answer, and the [maintainer decided on 2026-11-29](https://github.com/corten-run/corten/issues/2406#issuecomment-7257327472)
-    that a complete request gets its answer after one and the connection then closes
+    is answered complete requests in order, until input is exhausted or an ordinary rule ends
+    the connection, for example `Connection: close`. [RFC 9112 section 9.6](https://www.rfc-editor.org/rfc/rfc9112.html#section-9.6)
+    permits this policy: a half-close does not delimit a request or mean the client no longer
+    wants an answer. The [maintainer decided on 2026-11-29](https://github.com/corten-run/corten/issues/2406#issuecomment-7257327472)
+    to answer complete requests rather than treat a FIN as cancellation
     ([#2406 Corten's own HTTP/1.1 connection drops a finished request unanswered when its client has only closed its sending side, as hyper does: decide whether to answer it once hyper is no longer the reference](https://github.com/corten-run/corten/issues/2406)).
-    Requests pipelined ahead of the end are each answered too. The client sent each of them
-    whole before it closed its side, the RFC gives a server nothing by which to tell which of
-    them it no longer wants, and a client that wants no more answers closes the connection,
-    which the next write finds. The connection learns of the end only where it reads, for a
-    head or for a body the app asked for: a head unfinished there is not answered, as before;
-    a body unfinished there fails the app's read, as any body cut short does; and with nothing
-    behind the last whole request the connection closes. hyper answers nothing more to such a
-    client: it looks at the socket each time it has read a head with nothing behind it, and
-    while a request is answered, and drops the request it finds the end behind. Its
-    `half_close` setting, which Corten leaves off on hyper's connection, takes those looks
-    away (in hyper 1.12.0's `proto/h1/conn.rs` the look returns at once when the setting is
-    on, and the setting is used nowhere else), so this connection now does what hyper does
-    with that setting. Against hyper's default the gate lists the difference as its ninth
-    class, held exact by a replay (below).
+    That includes requests pipelined before the end. An unfinished head gets no answer. An
+    unfinished body fails the app's read, which can result in a 400. hyper's connection, as
+    Corten runs it, stops answering when it reads the client's end. Its `half_close` setting
+    turns those looks off; Corten's own connection instead checks the input when waiting but
+    does not cancel on a clean EOF. The gate lists the difference as its ninth class and
+    checks it by a replay (below).
 
     This connection used to look as hyper does, in six places: before it asked a handler,
     whenever nothing the client sent waited to be read; while a handler or a body waited;
@@ -12029,24 +12020,34 @@ rules something out.
     to have ended as its handler dropped it, for an answer with nothing behind its head too
     (`Conn::ended_ahead_and_left`, from the review of
     [#2277 Read request bodies on Corten's own HTTP/1.1 connection when an app asks (App::own_http1)](https://github.com/corten-run/corten/pull/2277));
-    and before it read for a head where a send had stalled. All six are removed. Five only
-    withheld an answer. The one where a write waits was weighed as the bound on work for a
-    client that has really gone, which the issue asked to keep if it is one, and it is not:
-    a client that has gone altogether makes the next write fail (over TCP its host answers
-    the write with a reset), and one that sends nothing back is given up at the send timeout,
-    as any client that reads nothing is, with no look; a client that has closed only its side
-    and reads nothing is waited for the same, as one that keeps its side open and reads
-    nothing is. So no look is kept. Kept, that one would cut an answer a client that closed
-    its side is still reading, which the decision rules out, and the ninth class could not be
-    held exact, since hyper sends all of it without the half-close. What the removal costs: a
-    handler, or an answer's body that waits, runs on for a client that has gone until a write
-    to it fails or the send timeout passes, where the look stopped it when the task was next
-    woken; its `Signal` aborts with `Abort::Disconnected` only then, and a handler that waits
-    without writing runs to its answer or the app's deadline
-    (`finished_work_releases_what_it_holds_when_the_handler_is_dropped` holds each connection to
-    its reason: `Disconnected` on hyper's, `Deadline` on this one, for a client that closes the
-    connection mid-call). The connection's buffers stay bounded as before, and it runs no more handlers than
-    its buffer of answers lets run ahead of a client that reads nothing
+    and before it read for a head where a send had stalled. None of those checks now cancels
+    on a clean EOF. For a handler or an answer body that waits, the connection still polls
+    the read side while it can, so a reset wakes and can cancel work with
+    `Abort::Disconnected`. It keeps any pipelined bytes in order and bounds that read-ahead
+    by the request-head limit; it does not prefetch a body the app has not asked to read.
+    A ready handler or body does not do that extra read. A FIN does not distinguish a client
+    that is still reading from one that has left. After EOF, a quiet handler or answer body
+    has a lazily started `send_timeout` (60 seconds by default); progress writing to the IO
+    starts the interval over. The same bound applies when the pipeline buffer fills because a
+    FIN may be behind unread input. A blocked write or flush uses its existing send timeout
+    instead. `send_timeout(None)` disables both bounds, and an open, readable connection with
+    no EOF has no quiet-answer timer. No read looks ahead of an unfinished request body, so an
+    app that holds one without reading should keep its deadline or give that work its own bound.
+    The app's deadline still applies until the answer starts and fires first with both defaults
+    (30 seconds against 60). The handler or stream is dropped at the quiet bound even if the
+    app set `deadline(None)`. The regression tests hold the one-connection cap through a quiet
+    body and a handler with no deadline; the handler test checks `Disconnected` after a reset
+    and after a clean close reaches the bound. The existing
+    `finished_work_releases_what_it_holds_when_the_handler_is_dropped` still distinguishes
+    hyper's `Disconnected` from this connection's `Deadline` for a clean close during a call
+    with a shorter app deadline.
+
+    A full close without a reset may take two writes to detect: the first write after a FIN
+    can be accepted and draw the reset that makes the next fail. Corten's own SSE and feed
+    streams write keep-alives every 15 seconds, so if no read error is observed earlier and
+    there is no event to send, detection through those writes can take 15 to 30 seconds. A
+    client that reads nothing is bounded by the write's send timeout once the transport stalls.
+    The connection runs no more handlers than its buffer of answers lets run ahead of it
     (`handlers_run_ahead_of_a_client_that_reads_nothing_on_cortens_connection_and_not_on_hypers`).
     `a_client_that_closes_its_side_and_goes_or_reads_nothing_is_not_served_without_bound`
     pipelines 2,000 requests for a 64 KiB page, closes its side, and then either drops the
@@ -12062,11 +12063,11 @@ rules something out.
     waits, and an answer that streams with a wait between its pieces, each answered whole, in
     order, with the bytes both connections send a client that sends the same and stays, and the
     connection closed behind; a whole request with half of one behind it, and half of one
-    alone, answer the whole one and nothing else. Run on `main` at `72b3003c3` (the test added
+    alone, answer the whole one and nothing else. Run on `main` at `72b3003c35` (the test added
     to it and committed nowhere), seven of the eight cases failed: the four single requests had
-    no answer, the four pipelined two, the streamed answer was cut short, and the
-    whole request with half of one behind it was not answered as a client that stays is. Half
-    of a request alone passed, as it is not answered either way.
+    no answer, the pipeline had two, and the streamed answer was cut short. The whole request
+    followed by an unfinished head got a 200 but did not match the answer to a client that
+    stays. The unfinished head alone passed and got no answer on either build.
     The fixed tests that held the old rule against hyper now hold this connection to hyper
     replayed without the half-close, and hyper to its own rule:
     `a_request_that_comes_with_its_clients_end_is_answered_by_corten_and_not_by_hyper`,
@@ -12857,8 +12858,11 @@ rules something out.
     again with the client's side left open, and is of the class only where both connections
     closed with nothing sent behind the stream, what hyper sent with the half-close is the
     start of what this connection sent and shorter, and what this connection sent is, byte for
-    byte but `Date`, what hyper sent in the replay before the request the gate sends behind a
-    stream (`half_close_held`). Where the replay itself differs only as the fifth class allows
+    byte but `Date`, what hyper sent in the replay before the snapshot. That snapshot is not a
+    message boundary: the replay must either have closed itself by then or send only the
+    complete length-framed reply to the gate's tagged probe request after it (`half_close_held`).
+    A late original reply, including a body that continues across the snapshot, cannot count as
+    the probe. Where the replay itself differs only as the fifth class allows
     (a CONNECT that this connection refuses after its tunnel would have opened), the stream is
     of the ninth class only where both hold, the half-close against hyper and the refusal
     against the replay (`half_close_held_behind_a_refused_connect`), and the gate counts those
@@ -13797,16 +13801,15 @@ rules something out.
     has a half-close delimit nothing and say nothing of whether an answer is wanted, the
     maintainer decided so on 2026-11-29 in
     [#2406 Corten's own HTTP/1.1 connection drops a finished request unanswered when its client has only closed its sending side, as hyper does: decide whether to answer it once hyper is no longer the reference](https://github.com/corten-run/corten/issues/2406),
-    and a client that has gone is bounded by a failed write or the send timeout without a look
-    for its end, which the fixed test of a client that goes or reads nothing holds on base and
-    head alike; hyper 1.12.0's `half_close` setting takes away the same looks);
-    measured (what answering a client that has closed its side costs: `bench/request-cost`
-    as it is on `main`, callgrind over a socket with jemalloc preloaded, `main` at `72b3003c3`
-    against the change merged onto it at `a7651f3d7`, three counts of each case and three runs
-    of each idle figure over 5,000 connections, every answer the same on both; the change is
-    counted, [CONTRIBUTING](../CONTRIBUTING.md) item 2.1's fifth kind, since what it removes
-    runs only with the switch on and every `-own` case runs it, and it passes as counted; the
-    counts do not measure cycles or time);
+    and no clean EOF alone cancels a reply; tests hold the quiet-handler and stream bounds
+    after EOF, and check prompt handler cancellation on a reset. The ordinary send timeout
+    still bounds a blocked write or flush; the app's deadline and the quiet wait bound cover
+    different intervals, as described above);
+    measured (historical instruction, allocation and idle comparison from `main` at
+    `72b3003c3` to `a7651f3d7`, above, with callgrind and jemalloc. The new quiet-answer path
+    has no half-close case in the kit and is measured under [CONTRIBUTING](../CONTRIBUTING.md)
+    item 2.1. The kit's own-connection cases read the ordinary paths, not a quiet wait after
+    EOF, and do not establish its cycle cost);
     value (fast and proven fast, with a number behind the claim and none claimed that was not
     taken, Value 1; correctness before speed, which is why a body is read by hyper's rules,
     state for state, and more strictly only where RFC 9112 is and a proxy could disagree, why
@@ -13834,10 +13837,11 @@ rules something out.
     the 48 instructions it was at an earlier head; what tiny-chunk-flood holds more of with the
     switch on is found, or its peak comes within what its runs vary by; the extra copy of a
     bodiless request's head returns or starting the body grows the serving future beyond its
-    bound; a client that has gone altogether is found to keep a handler or a body of this
-    connection's working past a failed write or the send timeout, or one that has closed only
-    its side is found to read nothing more often than the send timeout bounds well, which
-    reopens a look where a write waits; hyper changes what its `half_close` setting does, or
+    bound; a write or flush stalls past its send timeout, a quiet handler or stream waits past
+    that timeout with a known EOF or a full pipeline buffer, or the bound cuts off a useful
+    half-closed answer often enough to change the policy; an unfinished upload hides a close
+    often enough to warrant reopening the no-read-ahead rule; hyper changes what its
+    `half_close` setting does, or
     the gate stops comparing with hyper, which takes the ninth class off its list; the kit's cases
     with the switch on count a case further from the counts above, taken with the call added
     by hand, than the +0.5% budget of [Choice 76](#choice-counted-or-measured), so the two

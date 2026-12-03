@@ -65,9 +65,10 @@ comes after: a write that finds the connection's send buffer full may wait that 
 or the connection closes, so a client that sends requests and stops reading cannot hold its
 connection, and a live stream, a feed or a WebSocket to one ends rather than waiting on it. With
 `None`, such a client holds its connection until shutdown, whether its answer is a stream or a
-whole body: the header timeout does not start until the answer has been sent. It
-counts only while a write waits, from when the connection last reported room: a stream quiet
-between events is not cut, and a download is cut only when its reader goes that long without the
+whole body: the header timeout does not start until the answer has been sent. On a blocked write
+the timeout counts from when the connection last reported room. A quiet stream is not cut for
+silence alone (with `own_http1`, see [item 8 below](#cortens-own-connection)). A download blocked
+on a write is cut only when its reader goes that long without the
 system reporting room, which it does once a good part of the buffer is free, so a reader that
 takes a little each minute can be. Over TLS a write or a flush stays pending while the TLS library
 sends what it holds to a client reading slower than the server writes, and its wait starts over at
@@ -321,11 +322,10 @@ answers any other ([below](#host-names)). What differs:
    its own. A handler that changes something has changed it then, and a request with a body
    is such a request like any other: a `POST` sent behind other requests by a client that
    reads nothing is read and handled while the answers ahead of it wait (as many `POST`s as
-   `GET`s in the same measurement). Only a client that pipelines
-   sends such requests, and HTTP promises it nothing about a request it got no answer to. An
-   app whose handlers are costly, or change something, should
-   leave the switch off or bound that work itself (for each client, or by how much runs at
-   once), unless its clients reach it through a proxy that does not pipeline.
+   `GET`s in the same measurement). A non-pipelining proxy limits that run-ahead, but even
+   a single request can run after its client leaves with a clean FIN (item 8). HTTP promises
+   a client nothing about a request it got no answer to. An app with costly handlers or side
+   effects should bound its own work, by client or by how much runs at once.
 2. An answer's trailers are not sent, nor a `Trailer` line with them, and a status's reason
    phrase is always its own.
 3. A head that reaches `max_request_head` unfinished and is malformed further on is refused by
@@ -376,18 +376,19 @@ answers any other ([below](#host-names)). What differs:
    it, where hyper had written each as it was made. Those two questions are answered by the
    app's code only for a body type the app wrote and gave to `Body::new`.
 8. A client that closes its sending side of the connection (a TCP half-close) and goes on
-   reading. Corten's connection answers every request it sent whole, in order, each answer to
-   its end, and then closes the connection, as
-   [RFC 9112 section 9.6](https://www.rfc-editor.org/rfc/rfc9112.html#section-9.6) has it: a
-   half-close does not say the client wants no answer. A request it had not finished sending is
-   not answered, and a body it had not finished fails where the handler reads it. hyper's
-   connection, as Corten runs it, answers nothing more once it sees that end, and cuts an
-   answer it has begun. A client that has gone altogether is found by either connection where
-   a write to it fails, or given up at `send_timeout` if it reads nothing; until then a handler
-   or a streamed body that waits runs on, as it would for a client that is still waiting, and
-   its `Signal` does not abort with `Abort::Disconnected` (a handler that waits without writing
-   runs to its answer or the app's `deadline`). hyper's connection drops such a handler when it
-   reads the client's end.
+   reading. Corten's policy is to answer complete requests in order, then close, subject to
+   the usual limits and connection-ending rules. For example, no requests are processed behind
+   one with `Connection: close`. [RFC 9112 section 9.6](https://www.rfc-editor.org/rfc/rfc9112.html#section-9.6)
+   allows this: a half-close neither delimits a request nor means an answer is unwanted. An
+   unfinished request head gets no answer; a body cut short fails the handler's read and can
+   get a 400. hyper, as Corten runs it, stops answering as soon as it sees the client's end.
+   With `own_http1`, a handler or streamed body still waiting is dropped on a detected read
+   error, not a clean FIN. After a FIN, or when pipelined input fills the head-size buffer and
+   hides any further read, a wait with no output progress is bounded by `send_timeout` (60 s
+   by default), even with `deadline(None)`. `send_timeout(None)` disables that bound. The app's
+   deadline still applies to the start of an answer and normally fires first (30 s by default).
+   Request bodies are still read as the app asks for them: the server does not read ahead of an
+   unfinished upload to look for a FIN. Blocked writes and flushes have their usual send timeout.
 9. A chunked body with a line feed that has no carriage return before it among its trailers.
    Corten's connection fails the body there, so the handler's read fails and the connection is
    closed behind its answer. hyper takes that line feed for a byte of a trailer and goes on
@@ -3099,8 +3100,10 @@ arrives. Corten compresses no relayed body, buffered or streamed, an event strea
 long relayed stream holds no compression context: the encoding is the upstream's. A relay that
 should be compressed forwards the client's `Accept-Encoding`, and the upstream's encoded body goes
 on as it is, as long as the HTTP client does not decode it (for reqwest, leave its `gzip`, `brotli`
-and `zstd` features off). When the client leaves, the body is dropped, and the upstream request with
-it. What else to drop (`Set-Cookie`) is the route's to decide.
+and `zstd` features off). When the connection drops the body, it also drops the upstream request.
+With `own_http1`, a clean close can look like a half-close, so a quiet relay can keep waiting until
+`send_timeout` ([connection behavior](#cortens-own-connection)). What else to drop (`Set-Cookie`)
+is the route's to decide.
 
 A route that answers some requests itself and passes the rest on (by method, body or tenant,
 while it moves off another service; a cache in front of an upstream) names one answer for both.

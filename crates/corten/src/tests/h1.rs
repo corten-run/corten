@@ -724,7 +724,7 @@ async fn http_1_0_tokens_keep_the_native_connection() {
             let (mut client, server) = tokio::io::duplex(4096);
             let (ending, handled) = (AtomicBool::new(false), Arc::new(AtomicUsize::new(0)));
             let serving = async {
-                let handed = crate::h1::serve(server, Hi(handled.clone()), 32 * 1024, &ending).await;
+                let handed = crate::h1::serve(server, Hi(handled.clone()), 32 * 1024, None, &ending).await;
                 assert!(handed.is_none(), "{lines:?} at {cut}: the connection is native");
             };
             let asking = async {
@@ -1422,7 +1422,7 @@ async fn a_pipeline_is_bounded_by_answers_and_bytes() {
         let written = Arc::new(std::sync::Mutex::new(Vec::new()));
         let io = Stuck { sent: GET.repeat(requests).into_bytes(), read: 0, takes, flushes, written: written.clone() };
         let ending = AtomicBool::new(false);
-        let serving = crate::h1::serve(io, Slow { ran: ran.clone(), waits, long }, 32 * 1024, &ending);
+        let serving = crate::h1::serve(io, Slow { ran: ran.clone(), waits, long }, 32 * 1024, None, &ending);
         assert!(tokio::time::timeout(Duration::from_secs(30), serving).await.is_err(), "the connection waits");
         let writes = std::mem::take(&mut *written.lock().unwrap());
         (ran.load(SeqCst), writes)
@@ -1528,7 +1528,7 @@ async fn a_pipeline_resumes_only_after_the_blocked_flush_completes() {
         crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
     });
     PARSED.set(0);
-    let mut serving = std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, &ending));
+    let mut serving = std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, None, &ending));
     // First poll waits in the handler; the second finishes it and waits at the cap.
     assert!(poll_once(serving.as_mut()).await.is_pending());
     assert!(poll_once(serving.as_mut()).await.is_pending());
@@ -1588,7 +1588,7 @@ async fn a_flush_while_the_sixteenth_requests_body_waits_controls_the_next_batch
             crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
         });
         PARSED.set(0);
-        let mut serving = std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, &ending));
+        let mut serving = std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, None, &ending));
         assert!(poll_once(serving.as_mut()).await.is_pending());
         assert_eq!(written(), 15 * 75, "the first fifteen answers are written while handler sixteen yields");
         if flush_before_body_ends {
@@ -1632,7 +1632,7 @@ async fn a_ready_pipeline_shorter_than_the_cap_shares_one_write_and_flush() {
     let writes = io.writes.clone();
     let ending = AtomicBool::new(false);
     let service = Does(|_| Response::new(Body::empty()));
-    let mut serving = std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, &ending));
+    let mut serving = std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, None, &ending));
     assert!(poll_once(serving.as_mut()).await.is_pending(), "the connection waits for more requests");
     let writes = writes.lock().unwrap();
     assert_eq!((writes.writes.as_slice(), writes.flush_calls), (&[15 * 75][..], 1), "one write and one flush for the batch");
@@ -1880,7 +1880,7 @@ async fn a_request_with_a_body_is_not_hypers() {
     for request in bodies {
         let (mut client, server) = tokio::io::duplex(1 << 20);
         let (ending, handled) = (AtomicBool::new(false), Arc::new(AtomicUsize::new(0)));
-        let serving = crate::h1::serve(server, Hi(handled.clone()), 32 * 1024, &ending);
+        let serving = crate::h1::serve(server, Hi(handled.clone()), 32 * 1024, None, &ending);
         let asking = async {
             client.write_all(format!("{request}GET / HTTP/1.1\r\n{HOST}connection: close\r\n\r\n").as_bytes()).await.unwrap();
             let mut got = Vec::new();
@@ -2610,7 +2610,7 @@ async fn a_head_as_long_as_the_limit_is_answered_with_nothing_read_behind_it() {
             let io = Full { sent: head.into_bytes(), read: 0, answered: answered.clone(), empty_reads: empty_reads.clone() };
             let (ending, handled) = (AtomicBool::new(false), Arc::new(AtomicUsize::new(0)));
             HELD.set(0);
-            let serving = crate::h1::serve(io, Hi(handled.clone()), limit, &ending);
+            let serving = crate::h1::serve(io, Hi(handled.clone()), limit, None, &ending);
             // The connection waits for its client's next request, which does not come.
             assert!(tokio::time::timeout(Duration::from_secs(1), serving).await.is_err());
             let answered = String::from_utf8_lossy(&answered.lock().unwrap()).into_owned();
@@ -2685,7 +2685,7 @@ async fn the_buffer_of_answers_holds_what_is_unsent_and_no_more() {
             Response::new(Body::from(Bytes::from_static(&PAGE)))
         })
     };
-    let serving = crate::h1::serve(server, service, 32 * 1024, &ending);
+    let serving = crate::h1::serve(server, service, 32 * 1024, None, &ending);
     let asking = async move {
         client.write_all(GET.as_bytes()).await.unwrap();
         let (mut first, mut buf) = (Vec::new(), [0u8; 256]);
@@ -3000,7 +3000,7 @@ async fn an_answer_written_after_a_write_waited_says_the_time_it_is_written_at()
         "/large" => Response::new(Body::from(vec![b'l'; 100_000])),
         _ => Response::new(Body::from("hi")),
     });
-    let serving = crate::h1::serve(server, service, 32 * 1024, &ending);
+    let serving = crate::h1::serve(server, service, 32 * 1024, None, &ending);
     let asking = async move {
         client.write_all(format!("GET /large HTTP/1.1\r\n{HOST}\r\n{GET}").as_bytes()).await.unwrap();
         tokio::time::sleep(Duration::from_millis(1_100)).await;
@@ -3134,7 +3134,7 @@ async fn a_head_that_comes_a_byte_a_read_is_copied_a_bounded_number_of_times() {
     let io = Chopped { input, at: 0, output: output.clone(), dice, most: 1, vectored: true, fails_at: None };
     let (ending, handled) = (AtomicBool::new(false), Arc::new(AtomicUsize::new(0)));
     MOVED.set((0, 0));
-    let serving = crate::h1::serve(io, Hi(handled.clone()), 256 * 1024, &ending);
+    let serving = crate::h1::serve(io, Hi(handled.clone()), 256 * 1024, None, &ending);
     let handed = tokio::time::timeout(Duration::from_secs(300), serving).await.expect("the head is read and answered");
     assert!(handed.is_none(), "no request here is hyper's");
     let answers = String::from_utf8(output.lock().unwrap().clone()).unwrap();
@@ -3269,8 +3269,9 @@ fn half_closing_app(handled: Arc<AtomicUsize>) -> App {
 /// Each is answered whole and in order, with the bytes hyper's connection and this one send a
 /// client that sends the same and stays. Before the change each was left unanswered or cut
 /// short where the connection looked for its client's end (hyper's rule, which this test does
-/// not run on hyper's connection, which keeps it). A request left unfinished, alone or behind a
-/// whole one, is still not answered, as before (those two cases passed before the change too).
+/// not run on hyper's connection, which keeps it). An unfinished head alone passed on base
+/// `72b3003c35`. A whole request followed by an unfinished head got a 200 on base, but did
+/// not pass the comparison with a client that stays. Neither case answers the unfinished head.
 #[tokio::test]
 async fn a_client_that_closes_its_side_behind_whole_requests_is_answered_each() {
     let post = |fields: &str, body: &str| format!("POST /read HTTP/1.1\r\n{HOST}{fields}\r\n{body}");
@@ -3369,6 +3370,72 @@ async fn a_client_that_closes_its_side_and_goes_or_reads_nothing_is_not_served_w
         let handled = handled.load(SeqCst);
         assert!(handled < REQUESTS / 4, "goes: {goes}: {handled} requests handled");
         drop(kept);
+        served.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn a_quiet_stream_releases_its_connection_after_a_clean_client_close() {
+    let stream = || async { Body::from_stream(futures_util::stream::pending::<Result<Bytes, std::io::Error>>()) };
+    let table = Table::new().route("/", get(|| async { "hi" })).route("/stream", get(stream));
+    let app = App::new(Routes::from(table)).max_connections(1).send_timeout(Duration::from_millis(250));
+    let served = Served::start(app, true).await;
+    let mut client = TcpStream::connect(served.addr).await.unwrap();
+    client.write_all(format!("GET /stream HTTP/1.1\r\n{HOST}\r\n").as_bytes()).await.unwrap();
+    // Read the head before closing, so the socket has nothing unread that would cause a reset.
+    let mut head = Vec::new();
+    tokio::time::timeout(SOON, async {
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(client.read_u8().await.unwrap());
+        }
+    })
+    .await
+    .unwrap();
+    assert!(head.starts_with(b"HTTP/1.1 200 "));
+    let mut second = TcpStream::connect(served.addr).await.unwrap();
+    second.write_all(format!("GET / HTTP/1.1\r\n{HOST}connection: close\r\n\r\n").as_bytes()).await.unwrap();
+    let (got, closed) = read(&mut second, Duration::from_millis(400)).await;
+    assert!(!closed && got.is_empty(), "a quiet body with an open client keeps its connection");
+    drop(client);
+    let (got, closed) = read(&mut second, SOON).await;
+    assert!(closed && statuses(&got) == [200], "the quiet body no longer holds the only connection: {got}");
+    served.stop().await;
+}
+
+#[tokio::test]
+async fn a_handler_without_a_deadline_releases_its_connection_after_its_client_closes() {
+    use std::sync::Mutex;
+    use tokio::sync::oneshot;
+    for (reset, backlog) in [(false, false), (true, false), (false, true)] {
+        let (started, waiting) = oneshot::channel();
+        let started = Arc::new(Mutex::new(Some(started)));
+        let wait = move |signal: crate::Signal| {
+            started.lock().unwrap().take().unwrap().send(signal.clone()).unwrap();
+            async move {
+                signal.aborted().await;
+                "never sent"
+            }
+        };
+        let table = Table::new().route("/", get(|| async { "hi" })).route("/wait", get(wait));
+        let send_timeout = if reset { Duration::from_secs(30) } else { Duration::from_millis(250) };
+        let app =
+            App::new(Routes::from(table)).max_connections(1).max_request_head(700).deadline(None).send_timeout(send_timeout);
+        let served = Served::start(app, true).await;
+        let mut client = TcpStream::connect(served.addr).await.unwrap();
+        client.write_all(format!("GET /wait HTTP/1.1\r\n{HOST}\r\n").as_bytes()).await.unwrap();
+        let signal = tokio::time::timeout(SOON, waiting).await.unwrap().unwrap();
+        if reset {
+            client.set_zero_linger().unwrap();
+        }
+        if backlog {
+            // The FIN is beyond the read-ahead cap, and the handler still has not answered.
+            client.write_all(GET.repeat(100).as_bytes()).await.unwrap();
+        }
+        drop(client);
+        let reason = tokio::time::timeout(SOON, signal.aborted()).await.expect("the waiting handler is dropped");
+        assert_eq!(reason, crate::Abort::Disconnected, "reset: {reset}, backlog: {backlog}");
+        let got = served.closed(format!("GET / HTTP/1.1\r\n{HOST}connection: close\r\n\r\n")).await;
+        assert_eq!(statuses(&got), [200], "the handler no longer holds the only connection");
         served.stop().await;
     }
 }

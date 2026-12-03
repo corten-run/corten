@@ -5,7 +5,7 @@
 //! sends bodies made at random to both.
 
 use super::h1::{dateless, find};
-use super::h1_fuzz::{answers, exchange, half_close_held, serve_app, Outcome, Piped, Stream, QUIET, WIDE};
+use super::h1_fuzz::{answers, exchange, serve_app, stops_behind_a_half_close, Outcome, Piped, Stream, QUIET, WIDE};
 use super::*;
 use bytes::Bytes;
 use std::sync::{Arc, Mutex};
@@ -1211,7 +1211,10 @@ async fn a_body_held_or_given_back_is_cut_where_each_connection_has_read() {
     let (theirs, ours) = both(&[&format!("{held}{echo}")], true, 512).await;
     assert_eq!(did(&ours).0, [(200, true), (200, true)], "{}", brief(&ours));
     let (stays, _) = both(&[&format!("{held}{echo}")], false, 512).await;
-    assert!(half_close_held(&theirs, &stays, &ours), "hyper's: {theirs:?}\nown: {ours:?}\nto a client that stays: {stays:?}");
+    assert!(
+        stops_behind_a_half_close(&theirs, &ours) && ours.before == stays.before,
+        "hyper's: {theirs:?}\nown: {ours:?}\nto a client that stays: {stays:?}"
+    );
     let (fewer, more) = (&theirs.before.0, &ours.before.0);
     // hyper's sent the first answer and part of the second's head.
     let second = find(&more[1..], b"HTTP/1.").expect("a second answer") + 1;
@@ -1225,7 +1228,7 @@ async fn a_body_held_or_given_back_is_cut_where_each_connection_has_read() {
     assert_eq!(did(&theirs).0.len(), 2, "hyper's, over a wide pipe: {}", brief(&theirs));
     assert!(theirs.before.0.ends_with(b"\r\n\r\n"), "hyper's, over a wide pipe: {}", brief(&theirs));
     let (stays, _) = both(&[&format!("{held}{echo}")], false, WIDE).await;
-    assert!(half_close_held(&theirs, &stays, &ours), "over a wide pipe: {}", brief(&ours));
+    assert!(stops_behind_a_half_close(&theirs, &ours) && ours.before == stays.before, "over a wide pipe: {}", brief(&ours));
 }
 
 /// A body read by a task that outlives its handler, behind the handler's answer: the connection
