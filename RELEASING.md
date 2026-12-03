@@ -144,11 +144,10 @@ branch for one patch, not a maintained release branch.
 4. Record the merged commit's SHA on the patch branch as the candidate. At that SHA, confirm
    `git diff origin/main CANDIDATE_SHA -- .github/workflows/release.yml` prints nothing and
    `git diff vX.Y.W CANDIDATE_SHA -- .github/workflows/ci.yml` prints nothing beyond what step 3
-   added. Run `node scripts/changelog.mjs --check-release` at that SHA too. CI does not run on
-   pushes to that branch, so run the [checks](CONTRIBUTING.md#checks)
-   the tag's tree has on that commit before tagging it; the Release run also reuses CI on the
-   tagged commit before anything publishes. Right before tagging, confirm `vX.Y.W` is still the
-   newest published release: check the [`corten-run` versions on crates.io](https://crates.io/api/v1/crates/corten-run/versions)
+   added. Run `node scripts/changelog.mjs --check-release` and the
+   [patch candidate checks](#patch-candidate-checks) at that SHA. The Release run still reuses
+   CI on the tagged commit before anything publishes. Confirm `vX.Y.W` is still the newest
+   published release: check the [`corten-run` versions on crates.io](https://crates.io/api/v1/crates/corten-run/versions)
    and take the highest version that is not yanked. This is the framework package users install. If a
    newer minor shipped meanwhile, patch from its tag instead. Prepare one release at a time, so a
    patch and a minor are never tagged in parallel. Then [publish](#publish) that SHA.
@@ -157,6 +156,26 @@ branch for one patch, not a maintained release branch.
    own `CHANGELOG.X.Y.Z.md` and link it under `## Release archive` in version order. Remove the
    fix's pending entry from `changelog.d/` (or from `## Unreleased` if it was an inline entry)
    so it is not released twice.
+
+### Patch candidate checks
+
+CI does not start on a patch branch push. If the candidate's CI supports the `candidate` input,
+dispatch its read-only preflight instead of running the same matrix locally:
+
+```sh
+gh workflow run ci.yml --ref patch/X.Y.Z -f candidate=CANDIDATE_SHA
+```
+
+Omit `base`, which is only for `main` dispatches. Confirm that the workflow and its
+`patch-preflight` job both succeeded for the requested SHA. It checks the branch tip before
+and after the ordinary Rust, MSRV and browser gates, including the locked package dry run,
+without creating a tag or accessing the release environment. If the branch moves, dispatch
+for the new candidate after review. For a retry at the same SHA, dispatch fresh or use
+**Re-run all jobs** so both tip checks run; rerunning selected or failed jobs alone may reuse
+the earlier admission check.
+
+If the candidate's CI predates the `candidate` input, run the applicable
+[checks](CONTRIBUTING.md#checks) from the candidate's tree locally on the exact merged SHA.
 
 ## Publish
 
@@ -175,6 +194,10 @@ broader pattern would let something other than a release tag deploy). If either 
 and do not push the tag. GitHub creates an environment a
 workflow names without protection rules, so `publish` would run with no approval. A repository
 admin restores the protection first.
+
+For a candidate prepared on `patch/X.Y.Z`, run
+`git ls-remote --exit-code origin refs/heads/patch/X.Y.Z` with the actual patch ref immediately
+before tagging. Stop if the remote lookup fails or returns a SHA different from `CANDIDATE_SHA`.
 
 Then replace `X.Y.Z` and `CANDIDATE_SHA` below, tag the validated commit explicitly and push
 only that tag:

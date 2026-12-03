@@ -158,7 +158,9 @@ export function nativeDOM() {
   }
   return { scriptPaths, nextPage, turbo, turboDisabled, components: [...new Set(wire.map((el) => el.getAttribute("wire:id")))],
     hasMetaCsp: Boolean(document.querySelector('meta[http-equiv="Content-Security-Policy" i]')),
-    preloads: [...document.querySelectorAll("link[rel][href]")].map((el) => ({ rel: el.rel, as: el.as, path: new URL(el.href).pathname, sameOrigin: new URL(el.href).origin === location.origin })),
+    preloads: [...document.querySelectorAll("link[rel][href]")].map((el) => ({ rel: el.rel, as: el.as,
+      ...(el.as === "fetch" ? { unconditional: !el.hasAttribute("media") } : {}),
+      path: new URL(el.href).pathname, sameOrigin: new URL(el.href).origin === location.origin })),
     assets: [...document.querySelectorAll('link[rel~="stylesheet"][href],img[src]')].map((el) => ({
       type: el.localName === "link" ? "Stylesheet" : "Image", path: new URL(el.localName === "link" ? el.href : el.currentSrc || el.src).pathname,
       sameOrigin: new URL(el.localName === "link" ? el.href : el.currentSrc || el.src).origin === location.origin })),

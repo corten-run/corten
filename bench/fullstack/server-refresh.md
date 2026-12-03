@@ -191,6 +191,14 @@ all 13 catalog, marketplace and alert unit checks passed, as did the marketplace
 HTTP suite (three checks, including both fixture and HTTP sources). These are
 local build and behavior checks, not a new timed result.
 
+### Nuxt cross-spawn refresh
+
+Nuxt's lock takes [`cross-spawn` 7.1.2](https://registry.npmjs.org/cross-spawn/7.1.2)
+within the existing `execa` range, without changing its dependency ranges.
+[GHSA-ghv9-86vm-4v8m](https://github.com/advisories/GHSA-ghv9-86vm-4v8m) applies to
+Windows batch-file launches, not the Linux benchmark image. This refresh changes
+the lock for future builds, not the workload or any saved result.
+
 ## Phoenix locale library refresh
 
 The standalone Phoenix item-page app moves from `ex_cldr` 2.47.5 to

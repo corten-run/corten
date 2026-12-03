@@ -12,12 +12,39 @@ const targetInfo = (t) => ({ target: t.targetId, context: t.browserContextId ?? 
 const notFound = (message) => /Protocol error \(Runtime\.evaluate\): (?:uniqueContextId not found|Cannot find context with specified (?:unique )?id)$/.test(message ?? "");
 const sameOrigin = (a, b) => { try { return new URL(a).origin === new URL(b).origin; } catch { return false; } };
 const urlHash = (value) => typeof value === "string" ? createHash("sha256").update(value).digest("hex") : null;
+const relationTokens = (rel) => rel.toLowerCase().split(/[\t\n\f\r ]+/);
+const wasmDeclaration = (p) => p.as === "fetch" && p.unconditional === true
+  && /\.wasm$/.test(p.path) && relationTokens(p.rel).includes("preload");
 const responseTiming = (r) => r?.timing ? { requestTime: r.timing.requestTime, receiveHeadersEnd: r.timing.receiveHeadersEnd } : null;
+function stylePreloadHashes(response) {
+  const headers = Object.entries(response.headers ?? {}).filter(([key]) => key.toLowerCase() === "link");
+  const value = headers.length === 1 ? headers[0][1] : null;
+  if (typeof value !== "string" || value.length > 8192 || /["\r\n]/.test(value)) return [];
+  const entries = value.split(",");
+  if (entries.length > 64) return [];
+  const hashes = [];
+  for (const entry of entries) {
+    // Retain only the unquoted Rails-style header form, never raw header text.
+    const link = /^ *<([^<>,\s]+)>((?: *; *[a-z-]+(?:=[^;<>,\s]+)?)*) *$/i.exec(entry);
+    if (!link) return [];
+    const [, href, parameters] = link;
+    const tokens = parameters.split(";").slice(1).map((token) => token.trim().toLowerCase());
+    if (tokens.length !== new Set(tokens).size || !tokens.includes("rel=preload") || !tokens.includes("as=style")
+      || tokens.some((token) => !["rel=preload", "as=style", "nopush"].includes(token))
+      || !/^\/(?!\/)[a-z0-9_./%-]+$/i.test(href)) continue;
+    try {
+      const url = new URL(href, response.url);
+      if (url.pathname === href) hashes.push(urlHash(url.href));
+    } catch { return []; }
+  }
+  return hashes;
+}
 function parserURLs() {
   const audit = globalThis.__fullstackBrowserAudit?.checkpoint();
   const asset = (url) => ({ url, path: new URL(url).pathname, sameOrigin: new URL(url).origin === location.origin });
   return { realm: audit?.realm, scope: audit?.scope, path: location.pathname, url: location.href,
-    preloads: [...document.querySelectorAll("link[rel][href]")].map((el) => ({ rel: el.rel, as: el.as, ...asset(el.href) })),
+    preloads: [...document.querySelectorAll("link[rel][href]")].map((el) => ({ rel: el.rel, as: el.as,
+      ...(el.as === "fetch" ? { unconditional: !el.hasAttribute("media") } : {}), ...asset(el.href) })),
     assets: [...document.querySelectorAll('link[rel~="stylesheet"][href],img[src]')].map((el) => ({
       type: el.localName === "link" ? "Stylesheet" : "Image", ...asset(el.localName === "link" ? el.href : el.currentSrc || el.src) })) };
 }
@@ -65,9 +92,17 @@ export class PlatformLifecycle {
         redirectHasExtraInfo: e.redirectHasExtraInfo,
         redirectResponse: e.redirectResponse ? { ...address(e.redirectResponse.url), urlSha256: urlHash(e.redirectResponse.url), status: e.redirectResponse.status, timing: responseTiming(e.redirectResponse) } : null });
     });
-    cdp.on("Network.requestWillBeSentExtraInfo", (e) => record("Network.requestWillBeSentExtraInfo", { request: e.requestId, at: e.connectTiming?.requestTime ?? null }));
-    cdp.on("Network.responseReceived", (e) => record("Network.responseReceived", { request: e.requestId, frame: e.frameId ?? null, loader: e.loaderId, type: e.type, status: e.response.status, at: e.timestamp,
-      mime: e.response.mimeType ?? null, timing: responseTiming(e.response), dateSha256: responseDateHash(e.response.headers), hasCsp: Object.keys(e.response.headers ?? {}).some((key) => key.toLowerCase() === "content-security-policy") }));
+    cdp.on("Network.requestWillBeSentExtraInfo", (e) => record("Network.requestWillBeSentExtraInfo", { request: e.requestId, at: e.connectTiming?.requestTime ?? null,
+      ...(this.contextConfiguration.javaScriptEnabled === false ? {
+        noSpeculativePurpose: e.headers !== null && typeof e.headers === "object" && !Array.isArray(e.headers)
+          && !Object.keys(e.headers).some((key) => /^(sec-purpose|purpose)$/i.test(key)),
+      } : {}) }));
+    cdp.on("Network.responseReceived", (e) => {
+      const style = this.contextConfiguration.javaScriptEnabled === false && e.type === "Document" ? stylePreloadHashes(e.response) : [];
+      record("Network.responseReceived", { request: e.requestId, frame: e.frameId ?? null, loader: e.loaderId, type: e.type, status: e.response.status, at: e.timestamp,
+        mime: e.response.mimeType ?? null, timing: responseTiming(e.response), dateSha256: responseDateHash(e.response.headers), hasCsp: Object.keys(e.response.headers ?? {}).some((key) => key.toLowerCase() === "content-security-policy"),
+        ...(style.length ? { stylePreloadDocumentSha256: urlHash(e.response.url), stylePreloadSha256: style } : {}) });
+    });
     cdp.on("Network.loadingFinished", (e) => record("Network.loadingFinished", { request: e.requestId, at: e.timestamp }));
     cdp.on("Network.loadingFailed", (e) => record("Network.loadingFailed", { request: e.requestId, at: e.timestamp, canceled: e.canceled === true, errorText: e.errorText, blockedReason: e.blockedReason ?? null }));
     for (const event of ["Target.targetCreated", "Target.targetInfoChanged"]) targets?.on(event, ({ targetInfo: t }) => record(event, targetInfo(t)));
@@ -686,8 +721,12 @@ export function classifyNoJSRequests(journal) {
     result.reasons.push("Script-disabled context configuration and native page/parser journal required"); return result;
   }
   if (!Array.isArray(journal.observationFailures) || journal.observationFailures.length) result.reasons.push("Native observer coverage interrupted");
-  const latest = new Map(), identities = redirectDispatchIdentities(journal.events);
+  const latest = new Map(), extras = new Map(), identities = redirectDispatchIdentities(journal.events);
   for (const event of journal.events) {
+    if (event.event === "Network.requestWillBeSentExtraInfo") {
+      if (!extras.has(event.request)) extras.set(event.request, []);
+      extras.get(event.request).push(event);
+    }
     if (event.event === "Network.requestWillBeSent") {
       if (typeof event.type !== "string") { result.reasons.push("Request resource type unavailable"); continue; }
       const previous = latest.get(event.request);
@@ -752,9 +791,36 @@ export function classifyNoJSRequests(journal) {
     const stylesheet = result.requests.find((s) => s.dispatch.type === "Stylesheet" && s.dispatch.frame === r.frame && s.dispatch.loader === r.loader
       && s.dispatch.path === r.initiator?.path && s.dispatch.urlSha256 === r.initiator?.urlSha256 && s.response?.mime === "text/css" && s.terminal?.event === "Network.loadingFinished"
       && observed.assets.some((a) => a.type === "Stylesheet" && a.path === s.dispatch.path && a.urlSha256 === s.dispatch.urlSha256 && a.sameOrigin === true));
-    if (r.method === "GET" && (directParser && declaration || r.initiator?.type === "parser" && r.initiator.sameDocumentOrigin === true && stylesheet && ["Image", "Font", "Stylesheet"].includes(r.type))) {
+    const headerStyles = documentRequest.response.stylePreloadSha256;
+    const headerStyle = r.type === "Stylesheet" && r.initiator?.type === "other" && declaration
+      && documentRequest.dispatch.urlSha256 === r.document.urlSha256
+      && documentRequest.response.stylePreloadDocumentSha256 === documentRequest.dispatch.urlSha256
+      && Number.isFinite(documentRequest.response.at) && Number.isFinite(r.at) && documentRequest.response.at <= r.at
+      && row.response?.mime === "text/css" && row.response.status >= 200 && row.response.status < 300
+      && Array.isArray(headerStyles) && headerStyles.length <= 64
+      && headerStyles.every((value) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value))
+      && headerStyles.filter((value) => value === r.urlSha256).length === 1;
+    // With JS disabled Chromium reports a parser-issued Wasm preload as Other, not Fetch.
+    const wasmLinks = r.type === "Other" && directParser && r.redirectStatus === null && r.redirectResponse === null
+      && r.redirectHasExtraInfo === false && row.terminal.event === "Network.loadingFinished"
+      && row.response?.mime === "application/wasm" && row.response.status === 200
+      && typeof r.urlSha256 === "string" && /^[a-f0-9]{64}$/.test(r.urlSha256)
+      ? observed.preloads.filter((p) => p.sameOrigin === true && p.path === r.path && p.urlSha256 === r.urlSha256
+        && relationTokens(p.rel).some((token) => token === "preload" || token === "prefetch")) : [];
+    const [wasm] = wasmLinks, stack = extras.get(r.request);
+    const wasmPreload = wasmLinks.length === 1 && wasmDeclaration(wasm) && !relationTokens(wasm.rel).includes("prefetch")
+      && stack?.length === 1 && stack[0].noSpeculativePurpose === true && Number.isFinite(stack[0].at)
+      && stack[0].at === row.response?.timing?.requestTime && stack[0].receivedAt <= row.terminal.receivedAt;
+    if (r.method === "GET" && (directParser && declaration || headerStyle || wasmPreload || r.initiator?.type === "parser" && r.initiator.sameDocumentOrigin === true && stylesheet && ["Image", "Font", "Stylesheet"].includes(r.type))) {
       row.classification = "parser-asset"; row.proof.stylesheetRequest = stylesheet?.dispatch.request ?? null;
+      if (headerStyle) row.proof.stylesheetHeaderPreload = true;
+      if (wasmPreload) row.proof.wasmPreload = { path: wasm.path, urlSha256: wasm.urlSha256 };
     } else result.reasons.push(`Request ${r.request} has no independently observed parser asset provenance`);
+  }
+  for (const doc of journal.documents) for (const p of doc.preloads.filter(wasmDeclaration)) {
+    if (!result.requests.some(({ dispatch: d, proof }) => proof?.wasmPreload?.urlSha256 === p.urlSha256
+      && proof.wasmPreload.path === p.path && d.frame === doc.frame && d.loader === doc.loader && d.receivedAt <= doc.observedAt))
+      result.reasons.push("Observed Wasm preload lacks a matched non-speculative native request");
   }
   result.reasons.push(...networkCoverage(journal, result.requests));
   if (!result.requests.length) result.reasons.push("No native document requests observed");

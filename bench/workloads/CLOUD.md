@@ -2548,10 +2548,12 @@ for `CHECKOUT`. The preview checks that it can capture the measured replay
 sources. A closed terminal seal and a successful saved exit marker are
 required. The approval names `collect-saved-sealed-archive-with-measured-replay`
 and binds the measured commit, reservation, host, archive, extraction and
-terminal seal. Each replay may take up to 45 minutes; the measured source
-snapshot and all archive and native checks are unchanged. The ordinary
-ownership, remote idle and archive checks still precede any DELETE. A timeout,
-interruption or unverified replay does not authorize a DELETE. Once custody is
+terminal seal. Each replay under this approval may take up to three hours,
+including the final replay after confirmed deletion and a retry of a saved
+DELETE intent after confirmed absence. The measured source snapshot and all
+archive and native checks are unchanged. The ordinary ownership, remote idle
+and archive checks still precede any DELETE. A timeout, interruption or
+unverified replay does not authorize a DELETE. Once custody is
 clear, a retry after a recorded deletion intent confirms absence without
 sending another DELETE, unless it has proof that the earlier DELETE was never
 sent. The recovery checks its extraction, saved reservation,
@@ -2567,6 +2569,8 @@ lock; a proof that appears after preview requires a new approval. A missing, par
 or mismatched proof, or a host that is already absent, keeps absence-only
 recovery. Uncertain dispatch never writes the withdrawal proof.
 This mode does not pack, download or start a job. Other replay budgets are unchanged.
+The original Mixed Production r173 saved archive verified in 57 minutes 30 seconds
+in an offline replay after the earlier 45-minute collection limit expired.
 
 On the r21 catalog archive from `4225a2837`, one Windows scan of 9,131 campaign
 entries took 62 seconds. A complete replay also checks the journal, group results,

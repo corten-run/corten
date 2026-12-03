@@ -192,6 +192,20 @@ test("the workload overview keeps Corten and JSON checks without hiding shared i
     assert.deepEqual(selectScope(allApps, [overview, shared]), { apps: allApps, json: true });
 });
 
+test("the multicore guide keeps Corten and JSON parity without rebuilding unrelated apps", () => {
+  const guide = "bench/workloads/multicore/README.md";
+  const paths = [guide, "changelog.d/branch-i1445-native-topology-1.md"];
+  assert.deepEqual(selectScope(allApps, paths), { apps: ["corten"], json: true });
+  assert.equal(selectEvidence(paths), true);
+  assert.equal(selectKernel(paths), true);
+  assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/apps/gin/Dockerfile"]),
+    { apps: ["corten", "gin"], json: true });
+  for (const shared of ["bench/workloads/multicore/express.mjs", guide + ".bak"]) {
+    assert.deepEqual(selectScope(allApps, [shared]), { apps: allApps, json: true });
+    assert.deepEqual(selectScope(allApps, [...paths, shared]), { apps: allApps, json: true });
+  }
+});
+
 test("known controller and CI tests keep their workload checks without building unrelated Catalog apps", () => {
   const tests = ["account-diagnostics", "bootstrap", "bootstrap-execution", "control-controller", "controller", "failed-native", "fleet", "grouped-failure",
     "preplan-archive", "production", "provider-worker", "public-errors", "recovery", "setup-recovery"]
@@ -320,15 +334,128 @@ test("the Actions lookup gets a read-only token in the benchmark scope jobs and 
   assert.deepEqual(smoke.permissions, { contents: "read", actions: "read" });
   assert.deepEqual(release.permissions, ci.permissions);
   assert.deepEqual(release.jobs.checks.permissions, smoke.permissions);
-  assert.equal(ci.on.workflow_dispatch.inputs.base.required, true);
+  assert.equal(ci.on.workflow_dispatch.inputs.base.required, false);
   assert.equal(ci.on.workflow_dispatch.inputs.base.type, "string");
+  assert.equal(ci.on.workflow_dispatch.inputs.candidate.type, "string");
   const step = smoke.steps.find(step => step.name === "The bench size check's base");
   assert.deepEqual(step.env, { PUSH_BEFORE: "${{ github.event.before }}",
     DISPATCH_BASE: "${{ inputs.base }}",
+    DISPATCH_ADMISSION: "${{ needs.main-tip.result }}",
     GITHUB_TOKEN: "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.token || '' }}" });
   assert.match(step.run, /base=\$\(git rev-parse 'HEAD\^1'\) ;;/);
   assert.match(step.run, /if \[ "\$GITHUB_REF" = refs\/heads\/main \]; then\s+base=\$\(node scripts\/benchmark-scope.mjs ci-base-cumulative-v1\) \|\| exit 1\s+else\s+base=\$PUSH_BEFORE/);
-  assert.match(step.run, /workflow_dispatch\)[^]*git merge-base --is-ancestor "\$DISPATCH_BASE" "\$GITHUB_SHA"[^]*base=\$DISPATCH_BASE ;;/);
+  assert.match(step.run, /workflow_dispatch\)[^]*git merge-base --is-ancestor "\$DISPATCH_BASE" "\$GITHUB_SHA"[^]*base=\$DISPATCH_BASE/);
+});
+
+test("patch preflight only reads and checks the candidate around the ordinary CI verdicts", () => {
+  const ci = parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8"));
+  const admission = ci.jobs["main-tip"];
+  const verdict = ci.jobs["patch-preflight"];
+  const validate = admission.steps.findIndex(step => step.name === "Validate direct CI dispatch inputs");
+  const checkoutPatch = admission.steps.findIndex(step => step.uses?.startsWith("actions/checkout@"));
+  assert.ok(validate >= 0 && validate < checkoutPatch, "reject bad input before checkout");
+  assert.equal(admission.steps[validate].if, "github.event_name == 'workflow_dispatch'");
+  assert.deepEqual(admission.steps[validate].env, {
+    DISPATCH_BASE: "${{ inputs.base }}", PATCH_SHA: "${{ inputs.candidate }}",
+  });
+  const ancestry = admission.steps.findIndex(step => step.name === "Verify the dispatch base is an earlier main ancestor");
+  assert.ok(validate < ancestry && ancestry < checkoutPatch, "verify the main base before heavy jobs");
+  assert.equal(admission.steps[ancestry].if, "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'");
+  assert.deepEqual(admission.steps[ancestry].env, {
+    DISPATCH_BASE: "${{ inputs.base }}", GH_TOKEN: "${{ github.token }}",
+  });
+  assert.deepEqual(verdict.needs, ["main-tip", "rust", "msrv", "browser"]);
+  for (const check of ["rust", "msrv", "browser"]) {
+    assert.ok(verdict.steps[0].run.includes('test "${{ needs.' + check + '.result }}" = success'), check);
+  }
+  assert.deepEqual(ci.permissions, { contents: "read" });
+  for (const job of [admission, verdict]) {
+    assert.match(job.if, /github\.event_name == 'workflow_dispatch'/);
+    assert.match(job.if, /github\.workflow_ref == format\('\{0\}\/\.github\/workflows\/ci\.yml@\{1\}'/);
+    assert.equal(job.environment, undefined);
+    assert.equal(job.permissions, undefined);
+    const checkout = job.steps.find(step => step.uses?.startsWith("actions/checkout@"));
+    assert.deepEqual(checkout.with, { ref: "${{ github.sha }}", "persist-credentials": false });
+    const verify = job.steps.find(step => step.run === "bash scripts/ci-patch-tip.sh");
+    assert.deepEqual(verify.env, { PATCH_SHA: "${{ inputs.candidate }}" });
+  }
+  assert.match(verdict.if, /startsWith\(github\.ref, 'refs\/heads\/patch\/'\)/);
+  for (const step of admission.steps.filter(step => step.uses?.startsWith("actions/checkout@") ||
+    step.run === "bash scripts/ci-patch-tip.sh")) {
+    assert.equal(step.if, "github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/patch/')");
+  }
+});
+
+test("direct CI dispatch refuses missing, conflicting and unsupported inputs before the matrix", {
+  skip: process.platform === "win32" && "requires Linux Bash",
+}, () => {
+  const ci = parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8"));
+  const { run } = ci.jobs["main-tip"].steps.find(step => step.name === "Validate direct CI dispatch inputs");
+  const main = "refs/heads/main";
+  const patch = "refs/heads/patch/1.2.3";
+  const base = "a".repeat(40);
+  const candidate = "b".repeat(40);
+  for (const [ref, givenBase, givenCandidate, error] of [
+    [main, base, "", undefined],
+    [patch, "", candidate, undefined],
+    [main, "", "", "Dispatch on main"],
+    [main, "not-a-sha", "", "Dispatch on main"],
+    [main, candidate, "", "Dispatch on main"],
+    [main, base, candidate, "Dispatch on main"],
+    [patch, "", "", "Dispatch on patch/X.Y.Z"],
+    [patch, base, candidate, "Dispatch on patch/X.Y.Z"],
+    [patch, "", base, "The dispatch SHA does not match"],
+    ["refs/heads/patch/not-a-version", "", candidate, "Dispatch CI only"],
+    ["refs/heads/feature", base, "", "Dispatch CI only"],
+    ["refs/tags/patch/1.2.3", "", candidate, "Dispatch CI only"],
+  ]) {
+    const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", run], {
+      env: { ...process.env, GITHUB_REF: ref, GITHUB_SHA: candidate, DISPATCH_BASE: givenBase,
+        PATCH_SHA: givenCandidate },
+      encoding: "utf8", timeout: 5_000,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, error ? 1 : 0, result.stdout + result.stderr);
+    assert.equal(error ? result.stdout.includes(`::error::${error}`) : result.stdout === "", true,
+      result.stdout);
+  }
+});
+
+test("manual CI dispatch checks main ancestry before the matrix without a full checkout", {
+  skip: process.platform === "win32" && "requires Linux Bash and GNU timeout",
+}, t => {
+  const { cwd, env, write } = fixture(t, { cumulative: false });
+  const ci = parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8"));
+  const { run } = ci.jobs["main-tip"].steps.find(step => step.name === "Verify the dispatch base is an earlier main ancestor");
+  const bin = join(cwd, "bin");
+  write("bin/gh", `#!/usr/bin/env bash
+set -eu
+[[ "$1" == api && "$2" == "repos/example/repo/compare/$DISPATCH_BASE...$GITHUB_SHA?per_page=1" ]]
+[[ "$3" == --jq && "$4" == '[.status,.base_commit.sha,.merge_base_commit.sha] | @tsv' ]]
+printf '%s\\n' "$FIXTURE_COMPARISON"
+exit "$FIXTURE_STATUS"
+`);
+  execFileSync("chmod", ["+x", join(bin, "gh")]);
+  const base = "a".repeat(40);
+  const head = "b".repeat(40);
+  for (const [given, comparison, result, expected] of [
+    [base, `ahead\t${base}\t${base}`, 0, 0],
+    [base, `diverged\t${base}\t${"c".repeat(40)}`, 0, 1],
+    [base, `behind\t${base}\t${head}`, 0, 1],
+    ["0".repeat(40), "", 1, 1],
+    [base, `ahead\t${head}\t${base}`, 0, 1],
+    [base, `ahead\t${base}\t${head}`, 0, 1],
+    [base, `ahead\t${base}\t${base}`, 1, 1],
+  ]) {
+    const checked = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", run], {
+      cwd, env: { ...env, PATH: `${bin}:${env.PATH}`, GITHUB_REPOSITORY: "example/repo", GITHUB_SHA: head,
+        DISPATCH_BASE: given, FIXTURE_COMPARISON: comparison, FIXTURE_STATUS: String(result) },
+      encoding: "utf8", timeout: 5_000,
+    });
+    assert.ifError(checked.error);
+    assert.equal(checked.status, expected, checked.stderr + checked.stdout);
+    assert.equal(checked.stdout, expected ? "::error::Cannot verify base as a commit strictly before the dispatched main commit.\n" : "");
+  }
 });
 
 test("only direct PRs share a cancellable ref group; an older main run cannot cancel the tip", () => {
@@ -374,16 +501,19 @@ test("only direct PRs share a cancellable ref group; an older main run cannot ca
   }
 });
 
-test("only a first direct main push reads the tip, before any heavy work can begin", () => {
+test("a first direct main push or manual CI dispatch checks admission before heavy work", () => {
   const initial = "github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1'";
   const read = (file) => parse(readFileSync(new URL(`.github/workflows/${file}`, root), "utf8")).jobs;
   const direct = (file) => ` && github.workflow_ref == format('{0}/.github/workflows/${file}@refs/heads/main', github.repository)`;
   const ci = read("ci.yml");
-  assert.equal(ci["main-tip"].if, initial + direct("ci.yml"));
-  assert.deepEqual(ci["main-tip"].steps.map(step => step.name), ["Stop a superseded main push"]);
+  assert.equal(ci["main-tip"].if,
+    "github.workflow_ref == format('{0}/.github/workflows/ci.yml@{1}', github.repository, github.ref)" +
+    ` && ((${initial}) || github.event_name == 'workflow_dispatch')`);
+  assert.equal(ci["main-tip"].steps[0].name, "Stop a superseded main push");
+  assert.equal(ci["main-tip"].steps[0].if, "github.event_name == 'push'");
   const admit = "(needs.main-tip.result == 'success' || needs.main-tip.result == 'skipped')";
   for (const [name, job] of Object.entries(ci)) {
-    if (name === "main-tip") continue;
+    if (name === "main-tip" || name === "patch-preflight") continue;
     assert.ok([job.needs].flat().includes("main-tip"), name);
     assert.equal(job.if, (name === "rust" || name === "browser" ? "always()" : "!cancelled()") + " && " + admit, name);
   }
@@ -513,6 +643,62 @@ exit "$STATUS"
   }
 });
 
+const layoutStepName = "Report staged request future sizes";
+
+test("the layout report reuses the required release library harness", () => {
+  const steps = rustWorkflow()["rust-release"].steps;
+  const index = steps.findIndex(step => step.name === layoutStepName);
+  assert.ok(index > steps.findIndex(step => step.name === longGateName) && index > 0);
+  const step = steps[index];
+  assert.equal(step.if, undefined);
+  assert.equal(step["continue-on-error"], undefined);
+  assert.equal(step.env.PR_HEAD, '${{ github.event.pull_request.head.sha }}');
+  assert.match(step.run, /cargo test --locked --release --workspace --all-features --lib -- \\\n\s+router::tests::staged_page_future_sizes --exact --nocapture --format terse/);
+});
+
+test("the layout summary binds one passing size report to the checked tree", {
+  skip: process.platform === "win32" && "requires Linux Bash",
+}, t => {
+  const { cwd, env, git, write, commit } = fixture(t);
+  write("checked");
+  const checked = commit();
+  const tree = git("rev-parse", "HEAD^{tree}").trim();
+  const pr = "ab".repeat(20);
+  assert.notEqual(pr, checked);
+  writeFileSync(join(cwd, "cargo"), '#!/bin/bash\nprintf "%s\\n" "$REPORT" "$RESULT" >&2\nexit "$STATUS"\n', { mode: 0o755 });
+  writeFileSync(join(cwd, "rustc"), '#!/bin/bash\nprintf "%s\\n" "rustc mocked" "host: x86_64-unknown-linux-gnu"\n', { mode: 0o755 });
+  const step = rustWorkflow()["rust-release"].steps.find(step => step.name === layoutStepName);
+  const pass = "test result: ok. 1 passed; 0 failed; 0 ignored;";
+  const report = "stage future: 2280 bytes; handler future: 760 bytes; request: 240 bytes";
+  const summary = join(cwd, "summary.md");
+  for (const [RESULT, REPORT, STATUS, PR_HEAD, want] of /** @type {[string, string, string, string, number][]} */ ([
+    [pass, report, "0", pr, 0],
+    [pass, report, "0", "", 0],
+    ["test result: ok. 0 passed; 0 failed; 0 ignored;", report, "0", pr, 1],
+    [`${pass}\n${pass}`, report, "0", pr, 1],
+    [pass, `${report}\n${report}`, "0", pr, 1],
+    [pass, report.replace("2280", "unknown"), "0", pr, 1],
+    [pass, report, "101", pr, 101],
+  ])) {
+    writeFileSync(summary, "");
+    const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", step.run], {
+      cwd, env: { ...env, PATH: `${cwd}:${process.env.PATH}`, RUNNER_TEMP: cwd,
+        GITHUB_STEP_SUMMARY: summary, REPORT, RESULT, STATUS, PR_HEAD },
+      encoding: "utf8", timeout: 10_000,
+    });
+    assert.equal(result.status, want, result.error ?? result.stdout + result.stderr);
+    const saved = readFileSync(summary, "utf8");
+    if (want !== 0) {
+      assert.equal(saved, "");
+      continue;
+    }
+    for (const value of [report, checked, tree, "rustc mocked", "x86_64-unknown-linux-gnu", "--all-features"]) {
+      assert.ok(saved.includes(value), value);
+    }
+    assert.equal(saved.includes(pr), PR_HEAD !== "");
+  }
+});
+
 test("the main-tip Bash step checks the newer push and stops the older push even if it arrives last", {
   skip: process.platform === "win32" && "requires Linux Bash and GNU timeout",
 }, t => {
@@ -540,7 +726,7 @@ test("the main-tip Bash step checks the newer push and stops the older push even
   }
 });
 
-test("CI dispatch validates its explicit ancestor and Release keeps the original tag base", {
+test("CI dispatch validates its explicit main ancestor and checks the whole patch, like a new release tag", {
   skip: process.platform === "win32" && "requires Linux Bash",
 }, t => {
   const { cwd, env, git, write, commit } = fixture(t);
@@ -556,25 +742,67 @@ test("CI dispatch validates its explicit ancestor and Release keeps the original
   const ci = parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8"));
   const { run } = ci.jobs.smoke.steps.find(step => step.name === "The bench size check's base");
   const zero = "0".repeat(40);
-  for (const [event, ref, base, expected] of [
+  for (const [event, ref, base, expected, admission = "success"] of [
     ["workflow_dispatch", "refs/heads/main", ancestor, ancestor],
     ["workflow_dispatch", "refs/heads/main", unrelated],
     ["workflow_dispatch", "refs/heads/main", head],
     ["workflow_dispatch", "refs/heads/main", tipTag],
     ["workflow_dispatch", "refs/heads/main", "not-a-sha"],
+    ["workflow_dispatch", "refs/heads/main", ""],
     ["workflow_dispatch", "refs/tags/main", ancestor],
+    ["workflow_dispatch", "refs/heads/other", ancestor],
+    ["workflow_dispatch", "refs/heads/patch/1.2.3", "", zero],
+    ["workflow_dispatch", "refs/heads/patch/1.2.3", "", undefined, "skipped"],
+    ["workflow_dispatch", "refs/heads/patch/1.2.3", ancestor],
     ["push", "refs/tags/v1.0.0", zero, zero],
   ]) {
     const output = join(cwd, "github-env");
     write("github-env", "");
     const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", run], {
       cwd, env: { ...env, GITHUB_ENV: output, GITHUB_EVENT_NAME: event, GITHUB_REF: ref,
-        GITHUB_SHA: head, DISPATCH_BASE: base, PUSH_BEFORE: base },
+        GITHUB_SHA: head, DISPATCH_BASE: base, DISPATCH_ADMISSION: admission, PUSH_BEFORE: base },
       encoding: "utf8", timeout: 25_000,
     });
     assert.equal(result.status, expected ? 0 : 1, result.error ?? result.stderr);
     assert.equal(readFileSync(output, "utf8"), expected ? `CORTEN_BENCH_SIZE_BASE=${expected}\n` : "");
   }
+});
+
+test("patch preflight refuses a wrong checkout, stale event or patch ref that moves between checks", {
+  skip: process.platform === "win32" && "requires Linux Bash and GNU timeout",
+}, t => {
+  const { cwd, env, git, write, commit } = fixture(t);
+  const base = commit();
+  write("candidate");
+  const candidate = commit();
+  const ref = "refs/heads/patch/1.2.3";
+  git("branch", "patch/1.2.3", candidate);
+  const server = join(cwd, "server");
+  mkdirSync(join(server, "example"), { recursive: true });
+  const remote = join(server, "example", "repo.git");
+  git("clone", "--quiet", "--bare", cwd, remote);
+  const script = fileURLToPath(new URL("scripts/ci-patch-tip.sh", root));
+  const run = (/** @type {NodeJS.ProcessEnv} */ overrides = {}) => spawnSync("bash", [script], {
+    cwd,
+    env: { ...env, PATCH_SHA: candidate, GITHUB_SHA: candidate, GITHUB_REF: ref,
+      GITHUB_SERVER_URL: pathToFileURL(server).href, GITHUB_REPOSITORY: "example/repo", ...overrides },
+    encoding: "utf8", timeout: 25_000,
+  });
+  const check = (/** @type {NodeJS.ProcessEnv} */ overrides, /** @type {number} */ status, /** @type {RegExp} */ message) => {
+    const result = run(overrides);
+    assert.equal(result.status, status, result.error ?? result.stdout + result.stderr);
+    assert.match(result.stdout, message);
+  };
+  check({}, 0, new RegExp(`patch/1\\.2\\.3 at ${candidate}`));
+  check({ PATCH_SHA: "" }, 1, /full commit SHA/);
+  check({ GITHUB_REF: "refs/tags/patch/1.2.3" }, 1, /patch\/X\.Y\.Z branch/);
+  check({ GITHUB_SHA: base }, 1, /dispatch SHA/);
+  check({ GITHUB_REPOSITORY: "example/missing" }, 1, /read the live patch tip/);
+  git("switch", "--quiet", "--detach", base);
+  check({}, 1, /checkout does not match/);
+  git("switch", "--quiet", "--detach", candidate);
+  git("--git-dir", remote, "update-ref", ref, base, candidate);
+  check({}, 1, /patch branch moved/);
 });
 
 async function localImports(entries, cwd = fileURLToPath(root)) {
@@ -923,9 +1151,10 @@ function fixture(t, { cumulative = true } = {}) {
 
 const prEvent = GITHUB_SHA => ({ GITHUB_EVENT_NAME: "pull_request", GITHUB_SHA });
 
-test("Browser workload fixtures skip only exact test drivers in a verified PR merge", t => {
-  const { cwd, git, write, commit, rename, merge } = fixture(t);
+test("Browser workload fixtures and apparatus skip only exact test drivers in a verified PR merge", t => {
+  const { cwd, env, git, write, commit, rename, merge } = fixture(t);
   const driver = "scripts/smoke/without-js.mjs";
+  const companion = "scripts/smoke/without-js.unit.test.mjs";
   const fixtureInput = "bench/workloads/fixture.mjs";
   write(driver);
   const fork = commit();
@@ -933,8 +1162,8 @@ test("Browser workload fixtures skip only exact test drivers in a verified PR me
   commit();
 
   const script = fileURLToPath(new URL("./ci-workload-scope.mjs", import.meta.url));
-  const scope = event => execFileSync(process.execPath, [script], {
-    cwd, env: fixtureGitEnv(event), encoding: "utf8",
+  const scope = (event, worktree = cwd) => execFileSync(process.execPath, [script], {
+    cwd: worktree, env: fixtureGitEnv(event), encoding: "utf8",
   }).trim();
   const current = () => ({
     ...prEvent(git("rev-parse", "HEAD")),
@@ -942,12 +1171,21 @@ test("Browser workload fixtures skip only exact test drivers in a verified PR me
   });
   git("switch", "--quiet", "--detach", fork);
   write(driver, "new driver\n");
+  write(companion);
   write("changelog.d/branch-driver-1.md");
   const topic = commit();
   assert.equal(scope(current()), "run", "a non-merge checkout");
   merge(topic);
   const event = current();
   assert.equal(scope(event), "skip", "base-only workload change is not in the PR diff");
+  const clone = mkdtempSync(join(tmpdir(), "corten-apparatus-checkout-"));
+  t.after(() => rmSync(clone, { recursive: true, force: true }));
+  const copy = depth => execFileSync("git", ["clone", "--quiet", "--depth", depth, pathToFileURL(cwd).href, depth],
+    { cwd: clone, env, encoding: "utf8" });
+  copy("1");
+  copy("2");
+  assert.equal(scope(event, join(clone, "1")), "run", "checkout missing the parents");
+  assert.equal(scope(event, join(clone, "2")), "skip", "apparatus shallow checkout with both parents");
   assert.equal(scope({ ...event, GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main" }), "run");
   assert.equal(scope({ ...event, GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/tags/v1.0.0" }), "run");
   assert.equal(scope({ ...event, GITHUB_EVENT_NAME: "workflow_dispatch" }), "run");
@@ -960,10 +1198,17 @@ test("Browser workload fixtures skip only exact test drivers in a verified PR me
   merge(commit());
   assert.equal(scope(current()), "run", "moving a workload fixture cannot hide its deletion");
 
+  git("switch", "--quiet", "--detach", "main");
+  write(companion, "only a companion\n");
+  merge(commit());
+  assert.equal(scope(current()), "run", "companion without its driver");
+
   for (const [path, allowed] of [
     ["examples/ui-gallery/smoke/dialog.mjs", true],
     ["crates/corten/src/tests/h1_fuzz.rs", true],
     ["scripts/smoke/without-js.test.mjs", false],
+    ["bench/marketplace/check.test.mjs", false],
+    ["bench/fullstack-browser/runner.test.mjs", false],
     ["crates/corten/src/router.rs", false],
     [".github/workflows/ci.yml", false],
     ["changelog.d/not-a-fragment.md", false],
@@ -987,7 +1232,7 @@ test("Browser workload fixtures skip only exact test drivers in a verified PR me
   assert.equal(scope(current()), "run", "empty change");
 });
 
-test("Browser CI scopes just the workload suite, retaining its Python requirement and the other checks", () => {
+test("Browser CI scopes the workload suite, retaining its Python requirement and the other host checks", () => {
   const workflow = parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8"));
   const steps = Object.values(workflow.jobs).find(job => job.strategy?.matrix?.include?.some(group => group.group === "benchmark-checks")).steps;
   const index = steps.findIndex(step => step.name === "Benchmark workload fixtures");
@@ -1000,6 +1245,50 @@ test("Browser CI scopes just the workload suite, retaining its Python requiremen
     "bench/marketplace", "bench/client-heavy/verify.test.mjs", 'echo npm-check >> "$RUNNER_TEMP/ran"']) {
     assert.ok(remaining.run.includes(check), check);
   }
+});
+
+test("Browser CI accounts for a scoped apparatus omission without marking skipped parts as run", () => {
+  const { jobs } = parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8"));
+  const { steps, strategy } = jobs.smoke;
+  const apparatus = strategy.matrix.include.find(group => group.group === "benchmark-apparatus");
+  assert.equal(apparatus.parts, "marketplace-oracle group-apparatus");
+  const checkout = steps.find(step => step.uses?.startsWith("actions/checkout@"));
+  assert.match(checkout.with["fetch-depth"], /matrix\.group == 'benchmark-apparatus' && github\.event_name == 'pull_request' && '2'/);
+  const gate = steps.find(step => step.id === "apparatus-scope");
+  assert.equal(gate.if, "contains(env.PARTS, ' group-apparatus ')");
+  assert.equal(gate.env.CORTEN_BENCH_SIZE_BASE, "${{ github.event.pull_request.base.sha }}");
+  assert.match(gate.run, /decision=\$\(node scripts\/ci-workload-scope\.mjs\) \|\| decision=run/);
+  assert.match(gate.run, /if \[ "\$decision" = skip \]; then\n  echo "decision=skip" >> "\$GITHUB_OUTPUT"/);
+  const install = steps.find(step => step.name === "Install the browser check dependencies");
+  assert.ok(steps.indexOf(install) > steps.indexOf(gate));
+  assert.equal(install.if, undefined);
+  assert.equal(install.env.APPARATUS_DECISION, "${{ steps.apparatus-scope.outputs.decision }}");
+  assert.equal(install.run.trim(), 'if [ "$APPARATUS_DECISION" != skip ]; then\n  npm ci\nfi');
+  const omitted = ["npm --prefix bench ci", "Playwright's image", "Marketplace browser oracle", "Native workload group apparatus"];
+  for (const name of omitted) {
+    const step = steps.find(step => (step.name ?? step.run) === name);
+    assert.ok(steps.indexOf(step) > steps.indexOf(gate), name);
+    assert.match(step.if, /steps\.apparatus-scope\.outputs\.decision != 'skip'/, name);
+  }
+  const verdict = steps.at(-1);
+  assert.equal(verdict.env.APPARATUS_DECISION, "${{ steps.apparatus-scope.outputs.decision }}");
+  assert.match(verdict.run, /if \[ "\$APPARATUS_DECISION" = skip \]; then\n  test "\$PARTS" = " marketplace-oracle group-apparatus "\n  test ! -e "\$RUNNER_TEMP\/ran"/);
+  assert.match(verdict.run, /fi\nwant=.*\nran=\$\(sort "\$RUNNER_TEMP\/ran"\)\n.*\ntest "\$want" = "\$ran"/);
+  assert.deepEqual(jobs.browser.needs, ["main-tip", "smoke"]);
+  assert.match(jobs.browser.steps.at(-1).run, /test "\$\{\{ needs\.smoke\.result \}\}" = success/);
+});
+
+test("Browser CI conditions still account for every part at the aggregate gate", () => {
+  const { jobs } = parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8"));
+  const { steps, strategy } = jobs.smoke;
+  const grouped = strategy.matrix.include.flatMap(group => group.parts.split(" ")).sort();
+  assert.ok(grouped.length > 0);
+  assert.deepEqual([...new Set(grouped)], grouped, "no part is in two groups");
+  // The hosted yq/grep verdict accepts lowercase, quoted PARTS tokens only.
+  const partTokens = condition => [...condition.matchAll(/' ([a-z-]+) '/g)].map(match => match[1]);
+  const conditioned = steps.filter(step => step.if != null);
+  assert.deepEqual(conditioned.filter(step => !partTokens(step.if).length), [], "no unnamed conditions");
+  assert.deepEqual([...new Set(conditioned.flatMap(step => partTokens(step.if)))].sort(), grouped);
 });
 
 test("PR diff excludes base-only changes and includes both sides of an app rename without an API lookup", async t => {

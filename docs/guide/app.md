@@ -2157,8 +2157,9 @@ page's body is held whole, so its verdict is said as the answer leaves. Any othe
 size is said as it ends, not before, and it still reaches your middleware and the browser as it
 comes, trailers and all. That verdict is what `corten dev` saw as the body was sent, after the
 route answered: a release build reads the body before the answer leaves, within the route's
-deadline, and keeps it only if it reads whole there. So "would keep its answer ... if it reads
-the body whole within the route's deadline" means a slow body may still miss it, and a body that
+deadline, then checks for writes under the lock that replaces the stored answer. A write after
+that check still invalidates the answer for later requests. So "would keep its answer ... if it
+reads the body whole within the route's deadline" means a slow body may still miss it, and a body that
 failed under `corten dev` is said to have failed as `corten dev` read it, without a status a
 release build would answer, since one that fails only once the request's signal has ended
 (`Abort::Responded`, as the answer leaves) reads whole in a release build. A
@@ -2200,9 +2201,11 @@ counts. An `http://`, `https://` or `//` URL counts only when its authority matc
 [requested host and port](#host-names), compared as written without regard to case
 ([RFC 9111 section 4.4](https://www.rfc-editor.org/rfc/rfc9111.html#section-4.4)). This applies
 to a write with an absolute-form target even though a `GET` in that form bypasses the store.
-A page whose handler was reading while a write went through is sent and not kept. So the process that
-answered a form posted to its own page, or one that redirects to the list, shows what was saved
-on the next load. A write that fails before it names the list (it passes its deadline, or its
+A page whose handler was reading while a write went through is sent and not kept. That also
+holds if the write went through while the app was reading the answer's body to keep it: the
+older answer cannot evict a fresh copy kept in the meantime. So the process that answered a
+form posted to its own page, or one that redirects to the list, shows what was saved on the
+next load. A write that fails before it names the list (it passes its deadline, or its
 client leaves) drops its own path alone.
 
 A write is counted when it is answered, so what it saves must be there for a reader by then, or

@@ -312,7 +312,10 @@ test("approved sealed collection uses the measured replay and does not create or
   const now = performance.now.bind(performance); let elapsed = 0, replayed = 0;
   t.mock.method(performance, "now", () => now() + elapsed);
   const run = () => productionMain(approved, { ...p.deps, inspect: async input => {
-    replayed++; assert.equal(input.commit, commit); elapsed += 16 * 60_000; return h.report();
+    replayed++; assert.equal(input.commit, commit);
+    // After the lost DELETE response, replay the same sealed archive past the former cutoff.
+    elapsed += (h.deletes ? 60 : 16) * 60_000;
+    return h.report();
   } });
   flags.reportStatus = "blocked";
   // Run the actual worker with a synthetic stand-in for the measured source.

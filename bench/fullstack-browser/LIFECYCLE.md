@@ -101,11 +101,25 @@ retired DOM, zero resources or a retired event probe.
 `classifyNoJSRequests(journal)` returns `native-no-js-request-proof/v1`, retaining every
 request and native failure. It binds actual script-disabled context configuration, native
 document/frame/loader, CDP parser initiator, DOM stylesheet/image/preload declarations and
-observed header/meta CSP facts. Parser assets require direct parser provenance or a known
-stylesheet initiator. The existing strict intentional-disabled-preload predicate remains
+observed header/meta CSP facts. Parser assets require direct parser provenance, a known
+stylesheet initiator, or a stylesheet declared in the same Document's response Link header
+and live DOM. The header proof requires a successful CSS response, matching document dispatch
+and response URL digests, the same frame and loader, and response order. It retains no Link
+text and does not change the initiator.
+Chromium can load WebAssembly from a document's `rel=preload as=fetch` declaration with
+JavaScript disabled. An `Other` request is a parser asset only when the known document
+parser initiated a same-origin, non-redirected GET, one unconditional live preload has
+the exact `.wasm` URL digest with no competing preload or prefetch, and the bound request
+completed with HTTP 200 and `application/wasm`. The network-stack receipt must match
+the response's request clock and show no speculative request-purpose header. Each
+unconditional Wasm declaration must have a matched request, even if the saved ledger
+contains none. Media-dependent preloads, application fetches, and missing or ambiguous
+declarations still refuse.
+The existing strict intentional-disabled-preload predicate remains
 unchanged; Chromium can report its initiator as script/about:blank, which is retained, not
 relabeled parser. A real CSP, unbound request, unrelated abort or application transport is
-not classified away. Neither validator filters the strict export or changes qualification.
+not classified away. Neither validator filters the strict export or qualifies a cell by
+itself. All other qualification checks still apply.
 Document classification also requires its own matched frame/loader/status response receipt
 (or native redirect receipt); absent responses remain unknown even in a document-only ledger.
 Asset classification cannot borrow an unverified document's CSP/ownership facts.
@@ -205,18 +219,23 @@ target, root and host at each checkpoint. A nested root, a missing or disconnect
 or host, or movement to a different root or between light and shadow trees does not carry
 that identity. It is not a live landing exemption or a change to the DOM proof.
 
-### Corten same-document routes
+<a id="corten-same-document-routes"></a>
 
-Corten's contents link, filter and sort GET forms, and show-all link can fetch HTML and
-update the live address without a Chromium Document navigation. The parser inventory keeps
-the original Document's dispatch, commit and inventory. A changed live address needs one
+### Same-document routes
+
+Corten and Rails with enabled Hotwire can use an HTML GET for the contents link, filter, sort
+and show-all actions and update the live address without a Chromium Document navigation. The
+parser inventory keeps the original Document's dispatch, commit and inventory. A changed live address needs one
 completed same-origin native HTML GET from the previous observed address in the same frame,
 loader and continuously live default context. The complete URL digests include the query.
 The Fetch keeps its own type and bounded body receipt; it never replaces the DOM's original
 Document response reference. Native retirement uses this check only for parser coverage.
 The Browser ledger independently binds that Fetch to the named action, expected public query,
-DOM checkpoint and matching final browser response. Missing, duplicate, late or unrelated
-route evidence refuses. Script-disabled actions and actual replacements still need native Documents.
+DOM checkpoint and matching final browser response. The semantic transport must be `fetch`
+for Corten or `turbo` for Hotwire, with Turbo observed and enabled on the initial page.
+The latter remains a Chromium `Fetch`, not a semantic `fetch` or a `Document`. Missing,
+duplicate, late or unrelated route evidence refuses. Script-disabled actions and actual
+replacements still need native Documents.
 The JS peer check reuses those action-bound matches only for that exact journal, including
 its original completed Documents. It still checks workers, sockets, streams and unfinished
 requests independently. A saved match or a match from another journal is not proof.
@@ -225,6 +244,13 @@ Read-only r163 evidence at measured source `6bb99172405e13fead92709ad4ceb729dd4b
 showed these four reads in each of 12 Corten JS cells. This is evidence for the route check,
 not a new measurement or qualification of r163. Resource ownership, live landing, peer,
 upstream and cleanup requirements are unchanged.
+
+In r175 at measured source `c610af4f6090bad7ba3b38aa206f15ff0ef9bd57`, four Rails JS cells
+retained complete network evidence for all four reads. The other eight JS cells lacked a
+landing Fetch body; the no-JS stylesheet attribution failures are also separate. This route
+check does not waive those failures or qualify r175.
+
+### Corten landing and cleanup
 
 When the actual cleanup link replaces the document, landing work must settle within the
 cleanup deadline and before terminal observation. This variant supports the landing document
