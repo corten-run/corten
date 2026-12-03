@@ -846,7 +846,8 @@ fn f32_native_max(bounds: Bounds<f32>, exponent: i32, from: i128, gap: i128, cap
         if exponent >= -12 && digits.unsigned_abs() <= 1 << 53 {
             return scaled_rounds_to(max, (-exponent) as usize, digits as f64);
         }
-        spelling(digits).text().parse::<f32>().is_ok_and(|v| v.to_bits() == max.to_bits())
+        cap_grid_rounds_to(max, (-exponent) as usize, digits as i64)
+            .unwrap_or_else(|| spelling(digits).text().parse::<f32>().is_ok_and(|v| v.to_bits() == max.to_bits()))
     };
     (reads_as_max(upper) && !reads_as_max(upper - gap) && (same_grid() || max.on_step(min, step))).then(|| spelling(upper))
 }
@@ -881,17 +882,34 @@ fn zero_grid_coefficient(value: f32, scaled: f64, places: usize, step: i128) -> 
     scaled_rounds_to(value, places, digits as f64).then_some(digits)
 }
 
+fn scaled_midpoints(value: f32, places: usize) -> (f64, f64) {
+    let half_scale = 0.5 * 10_u64.pow(places as u32) as f64;
+    let midpoint = |neighbor| (f64::from(value) + f64::from(neighbor)) * half_scale;
+    (midpoint(value.next_down()), midpoint(value.next_up()))
+}
+
 fn scaled_rounds_to(value: f32, places: usize, digits: f64) -> bool {
     // Each midpoint has at most 25 significant bits; 25 bits times 5^12
     // still fits the 53-bit significand. Equality belongs to the even f32.
-    let half_scale = 0.5 * 10_u64.pow(places as u32) as f64;
-    let midpoint = |neighbor| (f64::from(value) + f64::from(neighbor)) * half_scale;
-    let (lo, hi) = (midpoint(value.next_down()), midpoint(value.next_up()));
+    let (lo, hi) = scaled_midpoints(value, places);
     if value.to_bits() & 1 == 0 {
         (lo..=hi).contains(&digits)
     } else {
         lo < digits && digits < hi
     }
+}
+
+fn cap_grid_rounds_to(value: f32, places: usize, digits: i64) -> Option<bool> {
+    if !(value != 0.0 && value.abs() < f32::MAX && places <= NATIVE_DECIMAL_PLACES) {
+        return None;
+    }
+    // The adjacent f32 sum and 10^places / 2 are exact in f64. Their product
+    // and the integer coefficient each round once. Rounding is monotone: distinct
+    // rounded values order the exact values, but equality can hide either
+    // side of a midpoint or a tie. Leave those cases to the fixed-decimal parser.
+    let (lo, hi) = scaled_midpoints(value, places);
+    let point = digits as f64;
+    (point != lo && point != hi).then_some(lo < point && point < hi)
 }
 
 /// Only proposes an index; the caller checks the exact point, range and float bits.
@@ -1587,6 +1605,48 @@ mod tests {
         bounds.input_value(&Entry::from(5.0)).write_attr(" value", &mut out);
         bounds.render_attrs(&mut out);
         assert_eq!(out, r#" value="5.0000000000001" min="0.0000000000001" max="1000" step="0.000001""#);
+    }
+
+    #[test]
+    fn a_fine_grid_keeps_the_nonwhole_cap_without_parsing_either_neighbor() {
+        let bounds = Bounds::new(1e-13_f32, 1000.00006).step(1e-6);
+        let mut out = String::new();
+        bounds.input_value(&Entry::from(5.0)).write_attr(" value", &mut out);
+        bounds.render_attrs(&mut out);
+        assert_eq!(out, r#" value="5.0000000000001" min="0.0000000000001" max="1000.00006" step="0.000001""#);
+        assert!(f32_cap_needs_check(bounds.min(), bounds.max(), bounds.step_size(), 13));
+        for text in ["1000.0000600000001", "1000.0000590000001"] {
+            assert_eq!(text.parse::<f32>().unwrap().to_bits(), bounds.max().to_bits());
+            let digits = Decimal::from_display(text).unwrap().at(-13).unwrap();
+            assert_eq!(cap_grid_rounds_to(bounds.max(), 13, digits as i64), Some(true));
+        }
+    }
+
+    #[test]
+    fn rounded_cap_midpoints_defer_ties_and_indistinguishable_coefficients() {
+        // The midpoint between 1024 and its successor, at 14 decimal places.
+        let midpoint = 102_400_006_103_515_625_i64;
+        for sign in [-1, 1] {
+            for (cap, even) in [(1024.0_f32, true), (1024.0_f32.next_up(), false)] {
+                let cap = sign as f32 * cap;
+                for offset in [-64_i64, 0, 1, 64] {
+                    let digits = sign * (midpoint + offset);
+                    let mut text = String::new();
+                    Decimal { digits: i128::from(digits), exponent: -14 }.write_fixed(&mut text).unwrap();
+                    let expected = text.parse::<f32>().unwrap().to_bits() == cap.to_bits();
+                    assert_eq!(expected, if even { offset <= 0 } else { offset > 0 });
+                    let decision = cap_grid_rounds_to(cap, 14, digits);
+                    // Adding one grid unit rounds to the same f64 as the midpoint.
+                    assert_eq!(decision, (offset.abs() == 64).then_some(expected), "{cap} {text}");
+                }
+            }
+        }
+        // A zero coefficient spells positive zero; an interval alone cannot
+        // distinguish its bits from the negative cap's.
+        for cap in [-0.0_f32, 0.0] {
+            assert_eq!(cap_grid_rounds_to(cap, 18, 0), None);
+            assert_eq!("0.000000000000000000".parse::<f32>().unwrap().to_bits() == cap.to_bits(), cap.is_sign_positive());
+        }
     }
 
     #[test]
