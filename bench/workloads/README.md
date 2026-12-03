@@ -296,12 +296,12 @@ ASP.NET Core. Unit tests use a deliberately small test server, not a comparative
 
 ## Retained evidence
 
-The [registry](registry.mjs) keeps these entry points even when no adapter qualifies.
-An entry point is not evidence of a current result. Keep historical, unsupported and not-run
+The [registry](registry.mjs) keeps these references even when no adapter qualifies.
+A registry entry is not evidence of a current result. Keep historical, unsupported and not-run
 results distinct from measured zero, and use the registry at the measured commit for replay.
 
 <!-- retained:start -->
-| Evidence family | Entry point | Scope |
+| Evidence family | Registry entry | Scope |
 |---|---|---|
 | `cold-efficiency-latency` | [run.mjs](../marketplace/run.mjs) | Retained suite |
 | `html-css-js-wasm-bytes` | [bytes.mjs](../fullstack/bytes.mjs) | Retained suite |
@@ -339,8 +339,10 @@ its older wording for compatible replay. It lists the
 [standalone Watchlist diagnostic](../fullstack/README.md#watchlist-save-to-visible-reload)
 separately as `watchlist-save-to-reload`, scoped to Corten. It observes a Rust edit in
 `corten dev` only; it supplies no comparative or grouped result.
-Listings Feed reliability and failover stay separate from single-application live recovery;
-they supply no competitor or grouped result. No new cadence is defined here.
+For Listings Feed, use the [documented command and prerequisites](../../examples/listings-feed/README.md#failover-benchmark);
+`failover.mjs` is an internal worker, not a command to run directly. These tests stay separate
+from single-application live recovery and supply no competitor or grouped result.
+No new cadence is defined here.
 
 A group's published result commits its report and provenance, and a summary only if it fits
 and is approved for disclosure. The collected archive and other raw output stay outside the

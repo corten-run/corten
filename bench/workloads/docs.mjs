@@ -17,7 +17,7 @@ function replaceTable(doc, name, table) {
 function evidenceTable() {
   const row = ({ id, entry }, scope) =>
     `| \`${id}\` | ${entry ? `[${posix.basename(entry)}](${posix.relative("bench/workloads", entry)})` : "None"} | ${scope} |`;
-  return ["| Evidence family | Entry point | Scope |", "|---|---|---|",
+  return ["| Evidence family | Registry entry | Scope |", "|---|---|---|",
     ...retainedFamilies.map((family) => row(family, family.status === "not-implemented" ? "Not implemented in grouped runs"
       : family.scope === "corten-only" ? "Corten-only diagnostic" : "Retained suite")),
     ...standaloneDiagnostics.map((diagnostic) => row(diagnostic, "Standalone; not part of grouped runs")),
