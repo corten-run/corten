@@ -4,7 +4,7 @@
 use super::h1::{find, undated, Dice};
 use super::h1_fuzz::{
     app, class_by_bytes, exchange, judge, last_request, mix, mutate, serve_app, Outcome, Piped, Sent, Stream, Verdict, BARE_LF,
-    BOTH_FRAMINGS, WIDE,
+    BOTH_FRAMINGS, CHUNK_LINE, WIDE,
 };
 use super::{header, http, Duration, OuterFn, Request, ServiceExt, StatusCode};
 use std::io;
@@ -550,13 +550,16 @@ async fn compare_listed(
 ) {
     let stream = stream(vec![sent.as_bytes().to_vec()]);
     let hyper = exchange(&servers[0].connect, &stream).await;
-    let counts = || (crate::h1::body::BARE_LFS.get(), crate::h1::head::BOTH_FRAMINGS.get());
+    let counts = || {
+        (crate::h1::body::BARE_LFS.get(), crate::h1::head::BOTH_FRAMINGS.get(), crate::h1::body::SIZE_LINES.get())
+    };
     let before = counts();
     let own = exchange(&servers[1].connect, &stream).await;
     let after = counts();
-    let counted = match (after.0 - before.0, after.1 - before.1) {
-        (1, 0) => Some(BARE_LF),
-        (0, 1) => Some(BOTH_FRAMINGS),
+    let counted = match (after.0 - before.0, after.1 - before.1, after.2 - before.2) {
+        (1, 0, 0) => Some(BARE_LF),
+        (0, 1, 0) => Some(BOTH_FRAMINGS),
+        (0, 0, 1) => Some(CHUNK_LINE),
         _ => None,
     };
     assert_eq!(counted, Some(class), "{label}: own's count of the class's refusals");
@@ -668,13 +671,15 @@ async fn two_edits_that_each_change_framing_or_refusal() {
         let hyper = [("prior", Json), (tag, read(tag))];
         compare_listed(&servers, label, &post(tag, &fields, chunked), BOTH_FRAMINGS, (&hyper, true), refused).await;
     }
-    // A bare LF among the trailers, behind an extension both pass over: Corten's connection fails
-    // the body and closes, and hyper's reads the request behind it as trailers (the second class).
+    // A bare LF among the trailers, behind an extension of a control byte: Corten's connection
+    // fails the body at that size line, which RFC 9112 7.1.1's grammar does not have, and closes,
+    // and hyper's takes the extension and reads the request behind it as trailers (the sixth
+    // class, a size line outside the grammar, before the second is reached).
     compare_listed(
         &servers,
         "an extension of a control byte, then a trailer with a bare LF",
         &post("c4", te, "5;\x01\r\nhello\r\n0\r\nx-t: 1\n\r\n"),
-        BARE_LF,
+        CHUNK_LINE,
         (&[("prior", Json), ("c4", read("c4"))], false),
         &[("prior", Json), ("c4", Failed)],
     )

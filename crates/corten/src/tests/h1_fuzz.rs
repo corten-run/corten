@@ -709,7 +709,7 @@ pub(super) const BOTH_FRAMINGS: &str = "a head with a length and chunks: refused
 
 /// The fourth: Corten's connection refused a body for a size line RFC 9112 7.1.1 does not have
 /// (spaces before its end, a `;` with no name, a byte no token holds), which hyper's takes.
-const CHUNK_LINE: &str = "a body with a size line the grammar does not have: refused by own, read by hyper";
+pub(super) const CHUNK_LINE: &str = "a body with a size line the grammar does not have: refused by own, read by hyper";
 
 /// The fifth: Corten's connection refused a head behind more than 32 bytes of empty lines, which
 /// hyper's takes up to its limit on a head.
@@ -2366,8 +2366,6 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
                     found.replayed_limits += usize::from(held_limit);
                     replayed = held_whole || held_limit;
                     listed.map_or(verdict, Verdict::Listed)
-                } else if answered_on(&sent, &stream, &theirs, &ours, hyper).await {
-                    Verdict::Listed(ANSWERED_ON)
                 } else if refused_late(&stream, &theirs, &ours) {
                     Verdict::Listed(LIMIT_OR_GRAMMAR)
                 } else {
@@ -2392,6 +2390,19 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
                     replayed = true;
                     found.half_close_connects += 1;
                     Verdict::Listed(HALF_CLOSE)
+                } else {
+                    verdict
+                }
+            }
+            _ => verdict,
+        };
+        // Still unlisted: requests answered on behind hyper's close, held by hyper's answers to
+        // them sent alone. After the half-close class, which holds a stream whose client closed
+        // its side to hyper's own bytes for the same writes and so is the stricter of the two.
+        let verdict = match verdict {
+            Verdict::Unlisted(_) | Verdict::Laxer(_) => {
+                if answered_on(&sent, &stream, &theirs, &ours, hyper).await {
+                    Verdict::Listed(ANSWERED_ON)
                 } else {
                     verdict
                 }
@@ -2838,16 +2849,23 @@ fn own_and_hyper_answer_every_stream_alike_at_more_seeds() {
 /// The streams the long run failed on at three of [`MORE_SEEDS`] before the generator counted the
 /// pipe and Corten's first read: a held body over a pipe that holds less than the stream, and two
 /// bodies given back that are longer than Corten's first read under the lower limit. Each is
-/// now sent to a route the app does not have, and answered alike.
+/// now sent to a route the app does not have. The first two are answered alike. The third's
+/// client closes its side behind a request whose body came whole, which Corten's connection
+/// answers and hyper's does not, as it answers the same writes from a client that stays: the
+/// half-close class.
 #[test]
 fn the_streams_three_seeds_failed_on_are_answered_alike() {
-    for (seed, index) in [(918_273_645, 23_274), (1_234_567_890_123, 24_317), (555_000_111, 16_429)] {
+    for (seed, index, half_closes) in [(918_273_645, 23_274, 0), (1_234_567_890_123, 24_317, 0), (555_000_111, 16_429, 1)] {
         let sent = stream(seed, index, &bases()).bytes();
         assert!(find(&sent, b" /hold ").or_else(|| find(&sent, b" /ekho ")).is_some(), "seed {seed}, stream {index}");
         let found = watched(seed, bases, vec![std::iter::once(index)], STALLED);
         report(seed, &found);
         assert!(found.failures.is_empty(), "seed {seed}, stream {index}: {}", found.failures[0]);
-        assert_eq!(found.same, 1, "seed {seed}, stream {index} is answered alike");
+        assert_eq!(
+            (found.same, found.listed, found.half_closes),
+            (1 - half_closes, half_closes, half_closes),
+            "seed {seed}, stream {index} is answered alike, or listed by the half-close class"
+        );
     }
 }
 
@@ -2860,19 +2878,22 @@ fn the_streams_three_seeds_failed_on_are_answered_alike() {
 /// The held body's stream, 8,045 bytes over a pipe of 4,096, comes whole in no first read: it
 /// differs by the pipe and by how far each connection reads ahead, and Corten's answers the
 /// request behind it, `POST /read`, whole. The two bodies given back come whole in hyper's first
-/// read and not in Corten's, 700 bytes under the lower limit; each body fails (a request line
-/// read as a trailer, and a body that ends short at the client's close), and Corten's connection
-/// sends the answer's head the app gave before it reads on, and nothing of its body.
+/// read and not in Corten's, 700 bytes under the lower limit. The first fails (a request line
+/// read as a trailer), and Corten's connection sends the answer's head the app gave before it
+/// reads on, and nothing of its body. The second, 2,588 bytes behind a `GET /wait`, comes whole
+/// before its client closes its side: hyper's connection, finding that end, answers it nothing,
+/// and Corten's answers it whole, the body given back, as it answers any request that came whole
+/// behind a half-close (the half-close class, which the gate lists for such a stream).
 #[tokio::test(start_paused = true)]
 async fn a_stream_longer_than_cortens_first_read_begins_one_answer_more_there() {
     // The seed and stream, then what Corten's connection sends more: its status line, how its
     // body is framed (a length, chunks, or the close of an HTTP/1.0 answer), and what of its body
-    // comes before the close.
-    type Case = (u64, usize, &'static str, Option<(&'static str, &'static [u8])>, &'static [u8]);
+    // comes before the close, or `None` for the whole body the request sent, given back.
+    type Case = (u64, usize, &'static str, Option<(&'static str, &'static [u8])>, Option<&'static [u8]>);
     let cases: [Case; 3] = [
-        (918_273_645, 23_274, "HTTP/1.1 200 OK\r\n", Some(("content-length", b"9")), b"read 7635"),
-        (1_234_567_890_123, 24_317, "HTTP/1.1 200 OK\r\n", Some(("transfer-encoding", b"chunked")), b""),
-        (555_000_111, 16_429, "HTTP/1.0 200 OK\r\n", None, b""),
+        (918_273_645, 23_274, "HTTP/1.1 200 OK\r\n", Some(("content-length", b"9")), Some(b"read 7635")),
+        (1_234_567_890_123, 24_317, "HTTP/1.1 200 OK\r\n", Some(("transfer-encoding", b"chunked")), Some(b"")),
+        (555_000_111, 16_429, "HTTP/1.0 200 OK\r\n", None, None),
     ];
     for (seed, index, status_line, framing, body) in cases {
         let made = stream(seed, index, &bases());
@@ -2883,6 +2904,10 @@ async fn a_stream_longer_than_cortens_first_read_begins_one_answer_more_there() 
             }
         }
         assert!(bytes.len() > own_first_read(index).min(made.pipe), "seed {seed}, stream {index}");
+        // The body of the request given back, everything behind its head.
+        let given = find(&bytes, b"PUT /echo ")
+            .and_then(|at| find(&bytes[at..], b"\r\n\r\n").map(|end| bytes[at + end + 4..].to_vec()))
+            .unwrap_or_default();
         let sent = Stream { writes: vec![bytes], ..made };
         let hyper = exchange(&serve(false, limit(index)), &sent).await;
         let own = exchange(&serve(true, limit(index)), &sent).await;
@@ -2904,17 +2929,21 @@ async fn a_stream_longer_than_cortens_first_read_begins_one_answer_more_there() 
             .map(|field| (field.name, field.value))
             .collect();
         assert_eq!(framed, framing.into_iter().collect::<Vec<_>>(), "{label}");
-        assert_eq!(&more[end..], body, "{label}");
+        if body.is_none() {
+            assert_eq!(given.len(), 2_588, "{label}");
+        }
+        assert_eq!(&more[end..], body.unwrap_or(&given), "{label}");
         assert_eq!(answers(ours).len(), answers(theirs).len() + 1, "{label}");
     }
 }
 
 /// Streams a review's long runs at other seeds failed on, each listed by the class its bytes
 /// describe: a request with a length and chunks that Corten's connection refuses where hyper's
-/// gave it to the app and answered nothing before it closed (the third class), and requests
-/// Corten's answers behind hyper's close (the tenth): a complete chunked request behind which the
-/// client closed its side, and requests behind a body left unread that hyper's did not read to
-/// its end, among them the gate's last request alone, one behind an answer hyper's said it closes
+/// gave it to the app and answered nothing before it closed (the third class), a complete
+/// chunked request behind which the client closed its side, which Corten's answers as hyper's
+/// answers it only without the half-close (the ninth), and requests Corten's answers behind hyper's
+/// close (the tenth): requests behind a body left unread that hyper's did not read to its end,
+/// among them the gate's last request alone, one behind an answer hyper's said it closes
 /// behind, a malformed head Corten's refuses, and a request of the stream that asks to close;
 /// and a whole `CONNECT` behind which the client closed its side, which Corten's refuses and
 /// hyper's answers nothing to, and opens a tunnel for a client that stays (the fifth); and a
@@ -2926,7 +2955,7 @@ fn the_streams_other_seeds_failed_on_are_listed_by_their_class() {
         (23, 32_636, BOTH_FRAMINGS),
         (20_261_203, 8_379, BOTH_FRAMINGS),
         (42, 27_547, BOTH_FRAMINGS),
-        (1_099_511_628_211, 36_380, ANSWERED_ON),
+        (1_099_511_628_211, 36_380, HALF_CLOSE),
         (4_242, 24_673, ANSWERED_ON),
         (9_100_174_235, 15_113, ANSWERED_ON),
         (9_100_269_263, 27_995, ANSWERED_ON),
