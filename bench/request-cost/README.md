@@ -637,14 +637,15 @@ On one runner it does what [Running it](#running-it) says, the first three by
    all, whatever it left, and the table is written without its figures. A successful build
    leaves its probe's SHA-256, which the log prints (`the probe built against base: sha256 ...`).
 2. Clears prior answers, figures, refusals and capability records in both readings directories
-   before either build can be skipped, then takes kept-case answers on base and head
+   before either build can be skipped, verifies both executable checksums on the hosted path,
+   then takes kept-case answers on the retained probe or on base and head
    (`count.mjs --answers`). A failed capture fails the batch but leaves later cases eligible for
    capture. A kept answer is saved only after the socket closes with no bytes left over.
 3. Takes each run [`compare.mjs`](compare.mjs) names (`node compare.mjs --readings`) with
-   `--json`, a case a run, base then head for each: kept instructions (three windows each),
+   `--json`, a case a run, base then head for each case with distinct probes: kept instructions (three windows each),
    five kept rows at depth 16, kept allocations, and the six idle readings (three with the
    switch off and three with it on, each repeated three times a build). Only after these
-   does it take turnover answers on both sides, then turnover instructions and allocations.
+   does it take turnover answers, then turnover instructions and allocations.
    The cases with the switch
    on took the readings from 297 seconds to 452 on an 8-CPU host (`job.sh read`, one run
    each, with the kit at `2f8984ddc` and at `8c4957bea`), about half as long again; the hosted
@@ -655,8 +656,9 @@ On one runner it does what [Running it](#running-it) says, the first three by
    past `STOP_AT`, 36 minutes from the first step. A prior hosted run reached the old 24-minute
    cutoff while collecting turnover allocations; on that runner a standalone turnover
    instruction row took about 13 seconds per build and a paced allocation row about 12.
-   The later cutoff leaves room for those remaining rows and the post-body pairs without
-   dropping either build's readings. Otherwise the job gives the reading the
+   A later identical-binary run still ran out of time at the 36-minute cutoff with three
+   allocation rows incomplete ([hosted Request Cost job](https://github.com/corten-run/corten/actions/runs/47187298928/job/144542733187)).
+   Otherwise the job gives the reading the
    remaining time at that sample, at most 120 seconds. A launch can cross the cutoff after
    the sample, and a stopped run can take 10 more seconds to end. The six minutes left for
    the table are a reserve, not a guarantee. The checkout, the toolchain and the builds are
@@ -749,15 +751,15 @@ line, or how many there are and at which lines. When two different binaries answ
 those cases are named above the table and fail nothing: a change may be meant to change an
 answer, and the review weighs a count of two different jobs.
 
-**One binary.** When both builds built and their probes have one SHA-256, base and head are the
-same binary, byte for byte, and the kit that runs them is the checkout's for both, so nothing
-the job reads can differ by the change. The verdict is then
-`One binary: nothing compared.`, with the checksum, and the job passes whatever the
-description declares. The tables show the available readings from two runs of one binary. The
-verdict says what the rule would have read of them as two builds: they are an A/A of the
-runner and decide nothing. [Design Choice 76](../../docs/design.md#choice-counted-or-measured)
-records the maintainer's ruling and why these readings are kept as evidence for the idle
-floor. Builds that are two binaries are compared as above, whatever the change is: a change
+**One binary.** Hosted `job.sh read --reuse-identical` rehashes both probes. If their
+checked SHA-256 and exact HTTP/1 capability records match, the checkout's kit and runner use
+only head's probe. The verdict is `One binary: nothing compared.`, with the checksum; a
+complete single observation passes regardless of the description, and missing or refused
+evidence is reported and fails the single-observation run. There are no synthetic base
+readings, deltas or A/A claims. To study runner spread explicitly, use `job.sh read` without
+`--reuse-identical`: the earlier two-set report still reads those A/A figures without applying
+the comparison thresholds. [Design Choice 76](../../docs/design.md#choice-counted-or-measured)
+records the reason. Builds that are two binaries are compared as above, whatever the change is: a change
 that is not to rendering, the runtime or the request path but changes the probe's binary
 (a comment can: built as `build.sh` builds it, with Corten's crates as at `4fd6fd348`, the
 probe differed from the unedited build when a comment was added at the top of

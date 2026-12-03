@@ -1277,6 +1277,40 @@ function sums(at, base, head) {
   }
 }
 
+test("a single verified observation reports only the head readings, and fails on missing evidence", (t) => {
+  const at = builds(t);
+  sums(at, `${SUM}\n`, `${SUM}\n`);
+  // A base file must not be mistaken for a second observation or fill a missing head row.
+  rmSync(join(at.base, "answers", "get.http"));
+  const options = { description: measuring, singleObservation: `${SUM}\n` };
+  const single = compare(at.base, at.head, options);
+  assert.deepEqual([single.status, single.holds], [0, true]);
+  assert.match(single.markdown, /Only head's probe was run\. Its evidence is complete\./);
+  assert.match(single.markdown, /^\| Case \| Observed median \| Counts \|$/m);
+  assert.match(single.markdown, /^\| `get` \| 20,000 \|/m);
+  assert.doesNotMatch(single.markdown, /As two builds|Base's counts|Base's runs|^base,|Difference/mi);
+
+  rmSync(join(at.head, "allocations-get.json"));
+  rmSync(join(at.head, "idle-silent-1.json"));
+  rmSync(join(at.head, "answers", "get.http"));
+  const incomplete = compare(at.base, at.head, options);
+  assert.deepEqual([incomplete.status, incomplete.holds], [1, false]);
+  assert.match(incomplete.markdown, /Its evidence is incomplete: .*allocations has no figure on head.*idle memory .* has no figure on head.*`get` has no answer on head/);
+});
+
+test("a single-observation receipt cannot change the verdict for different, failed, or unverified builds", (t) => {
+  const at = builds(t);
+  const singleObservation = `${SUM}\n`;
+  for (const head of [`${OTHER}\n`, null, `${SUM}\n\n`]) {
+    sums(at, `${SUM}\n`, head);
+    assert.throws(() => compare(at.base, at.head, { singleObservation }), /receipt does not match the two successful builds/);
+  }
+  sums(at, `${SUM}\n`, `${SUM}\n`);
+  assert.throws(() => compare(at.base, at.head, { singleObservation: `${SUM}\n\n` }), /receipt does not match/);
+  writeFileSync(join(at.head, "unbuilt"), "build failed\n");
+  assert.throws(() => compare(at.base, at.head, { singleObservation }), /receipt does not match/);
+});
+
 test("base and head that are one binary pass under any declaration, whatever their figures, and say nothing was compared", (t) => {
   const inside = builds(t);
   const missing = builds(t, (_, build) => {

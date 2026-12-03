@@ -10687,6 +10687,13 @@ rules something out.
     away nothing a count could see: one binary run twice by one kit has no difference that is
     the change's. Its two sets of readings are kept as evidence for the idle floor.
 
+    For [#2710 Request Cost times a byte-identical probe twice and runs out of time before every allocation row](https://github.com/corten-run/corten/issues/2710),
+    the hosted job still compares nothing on identical probes, but it keeps one complete set
+    of readings instead of an incidental A/A. The original A/A observations remain evidence;
+    use the kit's explicit two-set mode to look for new runner spread. A single set cannot
+    establish such spread or an allocation or idle delta. The two-binary comparison, release
+    trend and placement A/A are unchanged. See [The hosted job](../bench/request-cost/README.md#the-hosted-job).
+
     Not chosen: cycles asked of every change, the rule as it stood, at a pilot and a gated run
     across placements for an effect one build cannot show; a count for every change, which passes
     a lock, a wake, kernel work or a structure laid out to miss the cache more; no rise at all,

@@ -141,6 +141,53 @@ fi
 /** An hour from now, and `seconds` from now, in seconds since the epoch. */
 const later = (seconds = 3600) => String(Math.floor(Date.now() / 1000) + seconds);
 
+test("hosted identical probes capture one set of observations without copying it", { skip }, (t) => {
+  const { builds, head, job, called, left } = fixture(t);
+  const built = job({}, "build", builds);
+  assert.equal(built.status, 0, built.stderr);
+  const read = job({ STOP_AT: later() }, "read", builds, "3", "--reuse-identical");
+  assert.equal(read.status, 0, read.stderr);
+  assert.equal(left("single-observation"), left("head/sha256"));
+  assert.deepEqual(called(), [`${head} --answers ${join(builds, "head", "answers")} --cases ${kept}`, `${head} --json --cases get`, `${head} --json --silent`]);
+  assert.equal(left("base/count-get.json"), null);
+  assert.notEqual(left("head/count-get.json"), null);
+});
+
+test("hosted distinct probes still capture two sets and clear the prior marker", { skip }, (t) => {
+  const { builds, base, head, job, called, left } = fixture(t);
+  const built = job({ STAND_IN_DIFFERS: head }, "build", builds);
+  assert.equal(built.status, 0, built.stderr);
+  writeFileSync(join(builds, "single-observation"), left("head/sha256") ?? assert.fail("missing checksum"));
+  const read = job({ STOP_AT: later() }, "read", builds, "3", "--reuse-identical");
+  assert.equal(read.status, 0, read.stderr);
+  assert.equal(left("single-observation"), null);
+  assert.deepEqual(called().filter((call) => call.endsWith("--json --cases get")), [`${base} --json --cases get`, `${head} --json --cases get`]);
+});
+
+for (const [name, spoil, expected] of [
+  ["a missing digest", "missing-digest", /the head probe does not match its build checksum/],
+  ["a stale digest", "stale-digest", /the head probe does not match its build checksum/],
+  ["a malformed capability record", "bad-capability", /identical probes do not have matching valid HTTP\/1 capability records/],
+  ["different capability records", "different-capabilities", /identical probes do not have matching valid HTTP\/1 capability records/],
+]) {
+  test(`hosted reuse refuses ${name} before capture`, { skip }, (t) => {
+    const { builds, base, head, job, called, left } = fixture(t);
+    const built = job({}, "build", builds);
+    assert.equal(built.status, 0, built.stderr);
+    if (spoil === "missing-digest") rmSync(join(builds, "head/sha256"));
+    if (spoil === "stale-digest") writeFileSync(join(builds, "head/sha256"), `${"1".repeat(64)}\n`);
+    if (spoil === "bad-capability") {
+      for (const commit of [base, head]) writeFileSync(join(builds, "bin", `${commit}.own-http1`), "unknown\n");
+    }
+    if (spoil === "different-capabilities") writeFileSync(join(builds, "bin", `${head}.own-http1`), "without\n");
+    const read = job({ STOP_AT: later() }, "read", builds, "3", "--reuse-identical");
+    assert.equal(read.status, 1, read.stderr);
+    assert.match(read.stderr, /** @type {RegExp} */ (expected));
+    assert.deepEqual(called(), []);
+    assert.equal(left("single-observation"), null);
+  });
+}
+
 test("with no merge base job.sh fails, and builds nothing", { skip }, (t) => {
   const { builds, job } = fixture(t, { merged: false });
   const built = job({}, "build", builds);

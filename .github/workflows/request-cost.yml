@@ -73,9 +73,9 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         shell: bash
         run: bash bench/request-cost/job.sh build "$RUNNER_TEMP/request-cost"
-      # Each build's answers and each run of the kit that compare.mjs names, on base and then on
-      # head, on one CPU: the kept cases' answers and readings and the idle readings first, then the
-      # turnover cases' answers and readings. The limit is at most 120 seconds. If the clock sample is at or past
+      # Answers and each run compare.mjs names, on one CPU. Read two distinct probes base then
+      # head; collect one set when both verified probes and capability records match. Kept cases
+      # and idle readings first, then turnover. The limit is at most 120 seconds. If the clock sample is at or past
       # STOP_AT, the reading does not start. A collection that exits nonzero is retried once if time remains.
       - name: Answers, counts, allocations and idle memory
         if: steps.scope.outputs.run == 'true'
@@ -86,7 +86,7 @@ jobs:
           lscpu | grep -E '^(Model name|CPU\(s\)|Thread|Core)' || true
           valgrind --version; rustc --version; node --version
           sysctl net.ipv4.tcp_tw_reuse net.ipv4.ip_local_port_range net.core.somaxconn || true
-          bash bench/request-cost/job.sh read "$RUNNER_TEMP/request-cost" "$cpu"
+          bash bench/request-cost/job.sh read "$RUNNER_TEMP/request-cost" "$cpu" --reuse-identical
           echo "sockets in TIME_WAIT: $(ss -Htan state time-wait | wc -l)"
       # The description is the event's own copy, written to a file and read there: never text in
       # a script. The comparison's exit status is the job's.
@@ -96,8 +96,10 @@ jobs:
         run: |
           builds=$RUNNER_TEMP/request-cost
           jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/description.md"
+          observation=()
+          if [ -f "$builds/single-observation" ]; then observation=(--single-observation "$builds/single-observation"); fi
           status=0
-          node bench/request-cost/compare.mjs "$builds/base" "$builds/head" --description "$RUNNER_TEMP/description.md" --base "$(cat "$builds/base/commit")" --head "$(cat "$builds/head/commit")" > "$RUNNER_TEMP/table.md" || status=$?
+          node bench/request-cost/compare.mjs "$builds/base" "$builds/head" --description "$RUNNER_TEMP/description.md" --base "$(cat "$builds/base/commit")" --head "$(cat "$builds/head/commit")" "${observation[@]}" > "$RUNNER_TEMP/table.md" || status=$?
           {
             cat "$RUNNER_TEMP/table.md"
             echo
