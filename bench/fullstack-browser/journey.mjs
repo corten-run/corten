@@ -172,6 +172,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
   const context = await observedContext(browser, { javaScriptEnabled: profile.js, viewport: environment.viewport, serviceWorkers: "block", reducedMotion: "reduce" }, observation, "application");
   if (observation) evidence.context = observation.byContext.get(context).id;
   const traceCortenLanding = app === "corten" && profile.js;
+  const leptosHome = app === "leptos" && profile.js;
   if (!traceCortenLanding) await context.addInitScript(installResourceObserver);
   context.setDefaultTimeout(settings.actionTimeoutMs); context.setDefaultNavigationTimeout(settings.actionTimeoutMs);
   let network, lifecycle, resources, bindings;
@@ -191,7 +192,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       bindings = new BindingLinkObserver(cdp, bindingArtifact); await bindings.enable();
       evidence.bindingArtifact = bindingArtifact ? { sha256: bindingArtifact.sha256, imageId: bindingArtifact.imageId, sourceCommit: bindingArtifact.sourceCommit } : null;
     }
-    lifecycle = new PlatformLifecycle(cdp, await browser.newBrowserCDPSession(), { javaScriptEnabled: profile.js }); await lifecycle.enable();
+    lifecycle = new PlatformLifecycle(cdp, await browser.newBrowserCDPSession(), { javaScriptEnabled: profile.js, ...(leptosHome ? { leptosHome } : {}) }); await lifecycle.enable();
     network.attachCDP(cdp, lifecycle);
     resources = new ResourceAudit(page, cdp, profile.js, lifecycle);
     await lifecycle.enableDomains(); await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
@@ -369,8 +370,11 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     if (evidence.nativeCleanup.after) try {
       const terminalResources = await resources.checkpoint();
       if (documentLanding) evidence.nativeCleanup.landingResources = terminalResources;
-      lifecycle.recordDocument({ observer: documentLanding ? terminalResources.observer : randomUUID(), scope: terminalResources.scope, url: { path: new URL(page.url()).pathname },
-        native: await page.evaluate(nativeDOM) }, terminalResources);
+      const { before, after, navigation } = evidence.nativeCleanup, path = new URL(page.url()).pathname;
+      const historyHome = leptosHome && path === "/" && before?.scope && before.realm === after.realm && before.scope !== after.scope
+        && navigation?.via === "native-header-link" && navigation.path === "/" ? { clickedAt: navigation.at, seenAt: after.at } : null;
+      lifecycle.recordDocument({ observer: documentLanding ? terminalResources.observer : randomUUID(), scope: terminalResources.scope, url: { path },
+        native: await page.evaluate(nativeDOM) }, terminalResources, historyHome);
       if (documentLanding && traceCortenLanding && terminalResources.unattributedDetails?.length)
         evidence.nativeCleanup.cortenRuntimeLanding = await lifecycle.cortenResourceReceipt(terminalResources);
     } catch (error) { evidence.gaps.push(`Terminal parser observation unavailable: ${error.message}`); }
