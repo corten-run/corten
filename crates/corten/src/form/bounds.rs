@@ -524,7 +524,7 @@ impl sealed::Sealed for f32 {
         out.push('"');
         let (from, gap) = (&out[lo], &out[spacing]);
         let places = fraction_places(from).max(fraction_places(gap));
-        if !(min < self && step > 0.0 && places <= NATIVE_DECIMAL_PLACES && f32_grid_may_lose_digit(self, places)) {
+        if !(min < self && step > 0.0 && places <= NATIVE_DECIMAL_PLACES && f32_cap_needs_check(min, self, step, places)) {
             return;
         }
         let adjusted = || {
@@ -777,8 +777,30 @@ const NATIVE_DECIMAL_LIMIT: i128 = 1_000_000_000_000_000_000;
 // that point, so it is the only such point: the cap already spells it. At a decade
 // boundary the power of ten itself has the shortest spelling. The prefill uses the
 // same spacing test, taking a finer minimum into account before excluding a repair.
-fn f32_grid_may_lose_digit(max: f32, places: usize) -> bool {
-    f64::from(max.abs()) * 10_u64.pow(places as u32) as f64 >= 8_388_608.0
+fn f32_cap_needs_check(min: f32, max: f32, step: f32, places: usize) -> bool {
+    let scale = 10_i64.pow(places as u32);
+    if f64::from(max.abs()) * (scale as f64) < 8_388_608.0 {
+        return false;
+    }
+    // Below 2^24 every whole cap is drawn exactly. At up to nine places the
+    // scaled cap fits i64, and scaling either f32 grid operand is exact in f64.
+    let whole = max as i32;
+    if places <= 9 && max.abs() < 16_777_216.0 && whole as f32 == max {
+        let from = f64::from(min) * scale as f64;
+        let gap = f64::from(step) * scale as f64;
+        // The printed operands have at most 'places' decimals, hence integral
+        // coefficients at this scale. Below 2^23 their rounding error is less
+        // than half a unit: rounding recovers those exact drawn coefficients.
+        if from.abs() < 8_388_608.0 && gap < 8_388_608.0 {
+            let gap = gap.round_ties_even() as i64;
+            let remainder = (i64::from(whole) * scale - from.round_ties_even() as i64) % gap;
+            let half = (f64::from(max.next_up()) - f64::from(max)) * 0.5 * scale as f64;
+            // On grid the cap is usable; past the upper midpoint the next step
+            // cannot read as max. Leave equality to the ordinary even-bit check.
+            return remainder != 0 && (gap - remainder) as f64 <= half;
+        }
+    }
+    true
 }
 
 // Use the decimals already drawn for these hints (or already read to check a prefill).
@@ -1537,6 +1559,16 @@ mod tests {
     }
 
     #[test]
+    fn a_whole_cap_skips_only_an_on_grid_or_outside_step_on_a_small_grid() {
+        let cap = 2_000_000.0;
+        assert!(!f32_cap_needs_check(-0.5, cap, 0.25, 2)); // on grid
+        assert!(!f32_cap_needs_check(0.025, cap, 0.12, 3)); // next is 0.065 above
+        assert!(!f32_cap_needs_check(0.0626, cap, 0.5, 4));
+        assert!(f32_cap_needs_check(0.0625, cap, 0.5, 4)); // exact upper midpoint
+        assert!(f32_cap_needs_check(0.0624, cap, 0.5, 4));
+    }
+
+    #[test]
     fn native_cap_and_prefill_match_decimal_neighbors_across_f32_spacings() {
         // Reference the two adjacent drawn points with decimal arithmetic and the
         // actual parser and handler, without the spacing or binary midpoint shortcuts.
@@ -1578,6 +1610,11 @@ mod tests {
         for (min, step) in [
             (0.0, 0.05),
             (0.25, 0.1),
+            (0.025, 0.12),
+            (0.0624, 0.5),
+            (0.0625, 0.5),
+            (0.0626, 0.5),
+            (0.5, 1.0),
             (-1_010_000.25, 0.1),
             (-2e7, 3.0),
             (-0.015, 0.05),
