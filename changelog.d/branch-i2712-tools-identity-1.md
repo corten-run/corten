@@ -1,0 +1,1 @@
+- Benchmark Evidence names its compiled Git artifact by the declared recipe inputs and Playwright base digest, without changing what the browser checks run. See [#2712 CI's benchmark-apparatus job spends up to 24 minutes rebuilding its Playwright tools image before the tests](https://github.com/corten-run/corten/issues/2712).
