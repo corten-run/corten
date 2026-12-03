@@ -358,3 +358,13 @@ requires a compatible upstream update. No version-range override is used. See
 These are inputs to future builds, not changes to saved results or reservations.
 They do not establish deployed exposure or a performance change. Run the existing
 adapter and browser correctness checks on the new images before measuring them.
+
+## Livewire 4.4.11 security refresh (2026-12-03)
+
+Both Laravel benchmark locks take [Livewire 4.4.11](https://github.com/livewire/livewire/releases/tag/v4.4.11),
+whose release notes recommend upgrading for security fixes. The Browser DOM
+check accepts only the public script marker from that revision's asset manifest.
+The retired-form listener hook is unchanged; this does not resolve
+[#2634 Fullstack Browser Laravel retains a submit listener that changes detached Marketplace DOM](https://github.com/corten-run/corten/issues/2634).
+Future builds have a different dependency input; results and existing reservations
+stay pinned to their measured source. Replay each result with its measured checkout.
