@@ -11,7 +11,8 @@ import { exportBrowserCaptures } from "./capture.mjs";
 import { recordSchema, cellReader, cellRecordName } from "./cell-records.mjs";
 import { readbackEntries, reconcileNativeNetwork, reconcileRequests, semanticRequestKey } from "./ledger.mjs";
 import { lateHomeFailure, replayCanceledHomeClose, replayLateHomeTail } from "./late-home.mjs";
-import { accountsForActionResources, cleanupObserved, oldHomeCancellation, replayDocumentNavigation, replayJSReplacement } from "./document-navigation.mjs";
+import { accountsForActionResources, cleanupObserved, oldHomeCancellation, replayDocumentNavigation, replayJSReplacement,
+  replayLeptosDocumentResources } from "./document-navigation.mjs";
 import { reconcileUpstream } from "./upstream.mjs";
 import { classifyNoJSRequests, replacedRealm, validatePlatformRetirement } from "./lifecycle.mjs";
 import { leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, writeDestination } from "./navigation.mjs";
@@ -614,15 +615,19 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
     if (navigation.outcome !== "proved") block(`Native document navigation unproved: ${navigation.reason}`);
   }
   const jsNavigation = e.jsDocumentNavigationProof === undefined ? null : replayJSReplacement(e, profile, settings);
+  const leptos = app === "leptos" && profile.js ? replayLeptosDocumentResources(e, profile, settings, app) : null;
   let provedActions = jsNavigation;
   if (jsNavigation) {
     same(e.jsDocumentNavigationProof, jsNavigation, "Stored JS document replacement proof differs from native receipts");
   }
   if (profile.js && cell.outcome === "captured" && e.steps.some((row) => row.retired?.owned === null))
     need(jsNavigation?.outcome === "proved", "Captured JS replacement lacks native proof");
-  if (cell.outcome === "captured") for (const row of e.steps) if (row.resources)
-    need(Object.values(row.resources.unattributed).every((n) => n === 0)
-      || accountsForActionResources(jsNavigation, row.action.id), "Captured case retains unattributed native resources");
+  if (cell.outcome === "captured") {
+    if (leptos) need(leptos.actions.length === profile.steps.length, "Leptos Window listener proof unavailable");
+    else for (const row of e.steps) if (row.resources)
+      need(Object.values(row.resources.unattributed).every((n) => n === 0)
+        || accountsForActionResources(jsNavigation, row.action.id), "Captured case retains unattributed native resources");
+  }
   const replaced = navigation?.outcome === "proved" || jsNavigation?.outcome === "proved" && jsNavigation.cleanup;
   if (c !== null && c !== undefined) need(object(c) && ["observed", "failed", "unsupported"].includes(c.outcome) && list(c.failures), "Malformed native cleanup outcome");
   if (c?.before && c.after) { resource(c.before); resource(c.after); same(c.retired, retired(c.before, c.released ?? c.after), "Cleanup retirement differs from raw ledger"); }
@@ -674,7 +679,8 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
     counts(c.probe.afterResources); counts(c.retired.owned); counts(c.probe.owned);
     need([...Object.values(c.probe.afterResources), ...Object.values(c.retired.owned), ...Object.values(c.probe.owned)].every((n) => n === 0), "Claimed cleanup retains resources");
     need(c.retired.connected === false && c.retired.scope === c.before?.scope && c.probe.scope === c.before.scope
-      && Object.values(c.after.unattributed).every((n) => n === 0) && !c.after.unsupported.length, "Claimed cleanup lacks attributed native retirement");
+      && (leptos ? leptos.cleanup : Object.values(c.after.unattributed).every((n) => n === 0)) && !c.after.unsupported.length,
+    "Claimed cleanup lacks attributed native retirement");
     need(finite(c.navigation?.at) && c.before.at <= c.navigation.at && c.navigation.at <= c.after.at
       && c.after.at <= c.released?.at && c.released.at <= c.probe.at, "Cleanup observation boundaries out of order");
     need(hash.test(c.probe.beforeSha256) && c.probe.beforeSha256 === c.probe.immediateSha256 && c.probe.beforeSha256 === c.probe.afterSha256

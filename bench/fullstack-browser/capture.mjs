@@ -3,7 +3,8 @@ import { browserCaptureSchema, validateBrowserCapture } from "../workloads/brows
 import { candidates, settings as nativeSettings, sha256 } from "./contract.mjs";
 import { leptosWriteEndpoint, leptosWriteMissing, navigationDestination, writeDestination } from "./navigation.mjs";
 import { reconcileRequests } from "./ledger.mjs";
-import { accountsForActionResources, replayDocumentNavigation, replayJSReplacement } from "./document-navigation.mjs";
+import { accountsForActionResources, replayDocumentNavigation, replayJSReplacement,
+  replayLeptosDocumentResources } from "./document-navigation.mjs";
 import { reconcileUpstream } from "./upstream.mjs";
 import { replayActionBinding } from "./binding-window.mjs";
 import { validateBindingArtifact } from "./binding-artifact.mjs";
@@ -65,6 +66,9 @@ export function projectCase(cell, profile, app, settings, bindingArtifact = null
     assert.deepEqual(jsNavigation, e.jsDocumentNavigationProof, "Stored JS document replacement proof differs from native receipts");
     assert.equal(jsNavigation.outcome, "proved", jsNavigation.reason);
   }
+  const leptos = app === "leptos" && profile.js
+    ? replayLeptosDocumentResources(e, profile, { observationMs: settings.cleanupObservationMs, actionTimeoutMs: nativeSettings.actionTimeoutMs }, app) : null;
+  if (leptos) assert.equal(leptos.actions.length, profile.steps.length, "Leptos Window listener proof unavailable");
   const classes = new Map(navigation?.requests.map((r) => [r.request, r.classification]));
   const request = (r, env) => {
     const classification = classes.get(r.id);
@@ -93,7 +97,7 @@ export function projectCase(cell, profile, app, settings, bindingArtifact = null
   const steps = e.steps.map((row) => {
     assert.deepEqual(row.failures, []); assert.deepEqual(row.lifecycleFailures, []);
     assert.equal(row.resourcesAtDOM?.scope, row.dom?.scope, "DOM and resource scope differ");
-    if (!accountsForActionResources(jsNavigation, row.action.id)) empty(row.resources.unattributed);
+    if (!leptos && !accountsForActionResources(jsNavigation, row.action.id)) empty(row.resources.unattributed);
     assert.deepEqual(row.resources.unsupported, []);
     const env = { app, architecture: e.architecture, js: profile.js, form: row.formBefore };
     let retired = [];
@@ -116,6 +120,7 @@ export function projectCase(cell, profile, app, settings, bindingArtifact = null
   if (navigation || jsNavigation?.cleanup) return { ...capture, cleanup: { kind: "platform-destruction", scope: cleanup.before.scope, navigationAt: cleanup.navigation.at,
     replacementAt: cleanup.after.at, observationStartedAt: e.platformLifecycle.boundaries.terminalStartedAt, afterAt: e.platformLifecycle.boundaries.endedAt,
     detached: null, afterProbe: null, probe: null, dom: null, network: cleanup.requests.map((r) => request(r, { app, js: profile.js })), errors: [] } };
+  if (leptos) assert.ok(leptos.cleanup, "Leptos Window cleanup proof unavailable");
   assert.ok(d && !d.enhancementUnavailable, cleanup.domError ?? "Fresh retired DOM/native binding unavailable");
   const detached = empty(cleanup.retired.owned), afterProbe = empty(cleanup.probe.afterResources);
   assert.equal(cleanup.probe.beforeSha256, cleanup.probe.immediateSha256); assert.equal(cleanup.probe.beforeSha256, cleanup.probe.afterSha256);
