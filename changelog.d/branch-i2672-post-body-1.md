@@ -1,0 +1,1 @@
+- The request-cost kit counts long-method refusals that arrive in the preceding POST's body read, on both HTTP/1.1 connections. It checks both replies and the server's receive boundaries. [#2672 Count OPTIONS *, CONNECT, empty lines, chunk extensions and long methods in the request-cost kit](https://github.com/corten-run/corten/issues/2672)

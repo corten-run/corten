@@ -61,7 +61,7 @@ import { parseArgs } from "node:util";
 import { allocatorTotals, isAllocatorCalls, nonRequestCalls, watchSweep } from "./allocations.mjs";
 import { COUNTED, FLOOR_WORD, TURNOVER_ALLOCATION_PACE, checkIdleSample, idleRise, median, sent } from "./figures.mjs";
 import { REFUSAL, builtWithoutOwnHttp1 } from "./own-http1.mjs";
-import { Answers, cases, unexpected } from "./requests.mjs";
+import { cases, recorded } from "./requests.mjs";
 
 /** Idle readings taken on each build, and the counts of a case `count.mjs` takes in a run. */
 export const RUNS = 3;
@@ -316,8 +316,7 @@ function captured(directory, name) {
   }
   try {
     if (bytes.length === 0) return { bytes, why: "no capture" };
-    if (cases[name]?.turnover !== "switch" && new Answers().push(bytes)[0]?.length !== bytes.length) return { bytes, why: "not one whole answer and no more" };
-    return { bytes, why: unexpected(name, bytes) };
+    return { bytes, why: recorded(name, bytes).why };
   } catch (error) {
     return { bytes, why: /** @type {Error} */ (error).message };
   }
@@ -637,11 +636,13 @@ export function compare(base, head, { description = "", names = { base: "base", 
     verdict = `**One binary: nothing compared.** Base and head built the same probe, byte for byte (SHA-256 ${code(oneBinary)}), so any figures below are the runner's readings of one binary and decide nothing, whatever the description declares (README.md, The hosted job). As two builds the rule would ${holds ? "pass" : `not pass: ${why}`}. ${read}`;
   }
 
+  const pairs = namesOfCases.filter((name) => cases[name]?.afterPost);
   const markdown = [
     `## What a request costs: ${code(short(names.head))} against ${code(short(names.base))}`,
     verdict,
     ...(oneBinary === undefined ? [] : ["The tables below show the available readings from two runs of one binary, not a comparison of two binaries."]),
     answered,
+    ...(pairs.length > 0 ? [`For ${pairs.map(code).join(", ")}, the instructions and allocations are per connection and include both requests, not just the refusal.`] : []),
     "### Instructions a request",
     table(["Case", "Base", "Head", "Difference", "Percent", "Base's counts", "Head's counts", "Rule"], instructions),
     "### Allocations a request",
