@@ -4065,8 +4065,8 @@ async fn a_batch_behind_a_stalled_write_goes_when_the_writer_is_ready_with_a_rea
         writes.block_write = false;
         writes.read_error = Some(std::io::ErrorKind::UnexpectedEof);
     }
+    // The serving future has ended, and with it the connection's end of the socket.
     assert!(matches!(poll_once(serving.as_mut()).await, std::task::Poll::Ready(None)));
-    drop(serving);
     let mut got = String::new();
     tokio::time::timeout(SOON, client.read_to_string(&mut got)).await.unwrap().unwrap();
     assert_eq!(statuses(&got), [200; 16], "{got}");
@@ -4093,7 +4093,6 @@ async fn a_shutdown_that_waits_after_a_read_error_does_not_hold_the_connection()
     let mut serving = std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, None, true, &ending));
     assert!(matches!(poll_once(serving.as_mut()).await, std::task::Poll::Ready(None)), "the connection ends at once");
     assert!(writes.lock().unwrap().shut, "the shutdown was tried");
-    drop(serving);
     let mut got = String::new();
     tokio::time::timeout(SOON, client.read_to_string(&mut got)).await.unwrap().unwrap();
     assert_eq!(statuses(&got), [200], "{got}");

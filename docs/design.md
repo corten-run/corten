@@ -12057,8 +12057,12 @@ rules something out.
     (`a_shutdown_that_waits_after_a_read_error_does_not_hold_the_connection`). Each failed
     before its fix. The client's input is gone by then, by a reset or a TLS stream cut short,
     so a wait on its writer buys nothing the server can count on, and a ready writer still
-    takes what is offered. Reversal: wait for the answers and the shutdown under the send
-    timeout, as an orderly close does.
+    takes what is offered. The offer is made where the delivery's look finds the error and in
+    the first poll of a close after it, not in a step of its own: a first placement, a check
+    after each delivery's poll and a wait of its own at the start of the close, cost
+    `close-own` about 35 instructions a request more in nine counts (a delivery's poll was no
+    longer inlined), and this one costs nothing those counts see. Reversal: wait for the answers and the
+    shutdown under the send timeout, as an orderly close does.
 
     A known EOF arms a quiet `send_timeout` (60 seconds by default) after output has flushed;
     output progress restarts the interval and a blocked write or flush has its own timeout.

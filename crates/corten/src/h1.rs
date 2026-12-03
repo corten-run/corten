@@ -1048,13 +1048,15 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// and if all of it went, the write side is shut, once and without waiting (over TLS, its
     /// `close_notify`). The socket is then dropped: a writer that takes neither does not hold the
     /// connection, and no closing drain follows. Every way a read error ends the connection comes
-    /// here ([`Conn::close`], [`Conn::deliver`]).
+    /// here: a delivery's look that finds it ([`Conn::poll_deliver`]), and a close after it
+    /// ([`Conn::close`]). It hands back `error`, which ends what called it.
     #[cold]
     #[inline(never)]
-    fn offer(&mut self, cx: &mut Context<'_>) {
+    fn offer(&mut self, cx: &mut Context<'_>, error: io::Error) -> io::Error {
         if let Poll::Ready(Ok(())) = self.poll_send(cx) {
             let _ = Pin::new(&mut self.io).poll_shutdown(cx);
         }
+        error
     }
 
     /// Where the quiet bound ended a handler before its answer began: the 503 the deadline
@@ -1383,28 +1385,29 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
 
     /// Sends everything written so far, looking for a read failure while delivery waits.
     /// Once it has waited, look before trying again, as hyper reads before it writes when
-    /// the task wakes. `looked`: the caller has already looked in this poll.
-    fn poll_deliver(&mut self, cx: &mut Context<'_>, looked: bool) -> Poll<io::Result<()>> {
+    /// the task wakes. `looked`: the caller has already looked in this poll. A look that finds a
+    /// read error ends the delivery; where what is written is `whole` answers, they are offered
+    /// once ([`Conn::offer`]). An answer still being written is taken back by its caller first.
+    fn poll_deliver(&mut self, cx: &mut Context<'_>, looked: bool, whole: bool) -> Poll<io::Result<()>> {
         let waited = self.stalled;
         if waited && !looked {
-            self.poll_left(cx)?;
+            if let Err(error) = self.poll_left(cx) {
+                return Poll::Ready(Err(if whole { self.offer(cx, error) } else { error }));
+            }
         }
         let sent = self.poll_send(cx);
         if sent.is_pending() && !waited && !looked {
-            self.poll_left(cx)?;
+            if let Err(error) = self.poll_left(cx) {
+                return Poll::Ready(Err(if whole { self.offer(cx, error) } else { error }));
+            }
         }
         sent
     }
 
-    /// [`Conn::poll_deliver`] to its end: `false` on a transport failure. Only whole answers
-    /// wait here, so where a read error ends the delivery they are offered once ([`Conn::offer`]).
+    /// [`Conn::poll_deliver`] to its end: `false` on a transport failure.
     async fn deliver(&mut self) -> bool {
         poll_fn(|cx| {
-            let sent = self.poll_deliver(cx, false);
-            if self.read_failed && sent.is_ready() {
-                self.offer(cx);
-                return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()));
-            }
+            let sent = self.poll_deliver(cx, false, true);
             self.waited |= sent.is_pending();
             sent
         })
@@ -1787,7 +1790,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                         },
                     }
                 }
-                ready!(self.poll_deliver(cx, self.waited))?;
+                ready!(self.poll_deliver(cx, self.waited, false))?;
             }
             let next = match ahead.take() {
                 Some(next) => next,
@@ -1867,10 +1870,12 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// (RFC 9112 section 9.6). After a failed read nothing waits ([`Conn::offer`]), and where
     /// the runtime has no clock there is no drain: nothing would bound it.
     async fn close(&mut self) {
-        if self.read_failed {
-            return poll_fn(|cx| Poll::Ready(self.offer(cx))).await;
-        }
-        if self.send().await.is_err()
+        // After a failed read the send is the offer, in its first poll, and the close ends there.
+        let sent = poll_fn(|cx| match self.read_failed {
+            true => Poll::Ready(Err(self.offer(cx, io::ErrorKind::ConnectionAborted.into()))),
+            false => self.poll_send(cx),
+        });
+        if sent.await.is_err()
             || poll_fn(|cx| Pin::new(&mut self.io).poll_shutdown(cx)).await.is_err()
             || self.eof
             || self.discard_left == 0
