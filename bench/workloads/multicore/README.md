@@ -80,12 +80,15 @@ own CPU and memory limits.
 
 For an untimed Linux cgroup v2 check, observe `cpu.max`, `cpuset.cpus.effective`
 and `memory.max` in the app container. Check the server's process tree and each
-thread's `Cpus_allowed_list`, not just the container launch flags. For the stock
-image at startup, `/proc/1/task/*/comm` should show the main `server` thread and
-the requested number of `tokio-rt-worker` threads. Check again after the fixture
-or upstream reads. A thread name alone is not proof of scheduler topology under
-load: Tokio blocking work can use the same name. These observations account for
-the local read control only, not per-worker utilization or scaling.
+thread's `Cpus_allowed_list`, not just the container launch flags. The local
+startup and read control checks `/proc/1/task/*/comm` for the main `server`
+thread and the requested number of `tokio-rt-worker` threads. JSON API also
+has one `corten-clock` thread for connection timeouts; the lean profile
+disables both timeouts so it has no clock thread. Count that thread in the
+app's shared CPU and memory budget, not as another Tokio worker. A thread
+name alone is not proof of scheduler topology under load: Tokio blocking
+work can use the same name. These observations account for the local read
+control only, not per-worker utilization or scaling.
 
 ## FastAPI worker topology is not yet comparable
 
