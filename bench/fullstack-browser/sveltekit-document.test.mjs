@@ -84,7 +84,7 @@ test("SvelteKit Home cleanup needs a live realm and a unique empty retired scope
   Object.assign(j.boundaries, { terminalStartedAt: 59, endedAt: 78 });
   j.target.context = "browser-context";
   const inventory = { event: "Target.getTargets", phase: "terminal", startedAt: 69, receivedAt: 70,
-    targets: [{ target: "frame", context: "browser-context", type: "page", path: "/" }],
+    targets: [{ target: "frame", context: "browser-context", type: "page", path: "/", scheme: "http:", urlSha256: url }],
     observedContexts: [{ context: 2, uniqueId: "unique", frame: "frame", default: true }] };
   j.events.push(inventory);
   const path = "/marketplace/en-US/item_1";
@@ -104,6 +104,8 @@ test("SvelteKit Home cleanup needs a live realm and a unique empty retired scope
   const steps = [{ action, dispatchStartedAt: 35, dom: { scope: "item" }, resourcesAtDOM, svelteKitRuntimeAtDOM, resources, svelteKitRuntimeResources }];
   const [before, svelteKitRuntimeBefore] = pair(43), [after, svelteKitRuntimeAfter] = pair(48, true);
   const [released, svelteKitRuntimeReleased] = pair(50, true), [svelteKitSettledResources, svelteKitRuntimeSettled] = pair(66, true);
+  j.documents = [{ path: "/", observer: svelteKitSettledResources.observer, scope: "home", realm: "realm", frame: "frame", loader: "loader",
+    identityObservation: { documentSha256: url } }];
   const sha256 = "f".repeat(64);
   const nativeCleanup = { before, svelteKitRuntimeBefore, after, svelteKitRuntimeAfter, released, svelteKitRuntimeReleased,
     svelteKitSettledResources, svelteKitRuntimeSettled, navigation: { via: "native-header-link", path: "/", at: 46 },
@@ -113,6 +115,12 @@ test("SvelteKit Home cleanup needs a live realm and a unique empty retired scope
   const replay = () => replaySvelteKitDocumentResources({ architecture: "sveltekit", platformLifecycle: j, nativeCleanup, steps },
     { js: true, steps: [action] }, { actionTimeoutMs: 15, observationMs: 5, maxCleanupMs: 15 }, "sveltekit");
   assert.deepEqual(replay(), { actions: ["initial"], cleanup: true });
+  inventory.targets[0].scheme = "https:";
+  assert.deepEqual(replay(), { actions: ["initial"], cleanup: false });
+  inventory.targets[0].scheme = "http:";
+  inventory.targets[0].urlSha256 = "b".repeat(64);
+  assert.deepEqual(replay(), { actions: ["initial"], cleanup: false });
+  inventory.targets[0].urlSha256 = url;
   const scopes = svelteKitSettledResources.scopes;
   svelteKitSettledResources.scopes = scopes.slice(0, 1);
   assert.deepEqual(replay(), { actions: ["initial"], cleanup: false });

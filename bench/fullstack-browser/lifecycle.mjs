@@ -2,7 +2,7 @@ import { performance } from "node:perf_hooks";
 import { createHash } from "node:crypto";
 import { intentionalDisabledPreload, isScriptPreload } from "../catalog/check.mjs";
 import { nativeOriginId, responseDateHash } from "./cancellations.mjs";
-import { leptosAssetScript, leptosWasmInitiator } from "./navigation.mjs";
+import { leptosAssetScript, leptosWasmInitiator, svelteKitDataType } from "./navigation.mjs";
 
 function address(value) {
   try { const url = new URL(value); return { scheme: url.protocol, path: ["http:", "https:", "ws:", "wss:"].includes(url.protocol) ? url.pathname : null }; }
@@ -28,7 +28,6 @@ export function svelteKitDataDestination(value) {
   return { path, urlSha256: urlHash(url.origin + path + (query.length ? "?" + query.join("&") : "")) };
 }
 export const svelteKitHomeDataLimit = 512 * 1024;
-export const svelteKitDataType = (type) => typeof type === "string" && /^application\/json(?:\s*;|$)/i.test(type);
 export function svelteKitHomeDataProof(data, bytes) {
   return Number.isSafeInteger(bytes) && bytes > 0 && bytes <= svelteKitHomeDataLimit
     && data?.framework === "sveltekit" && data.type === "data"
@@ -209,7 +208,9 @@ export class PlatformLifecycle {
     try {
       if (!this.discovery) throw new Error("Browser target discovery unavailable");
       const { targetInfos } = await boundedSend(this.targets, "Target.getTargets", undefined, timeoutMs);
-      sink.events.push({ event: "Target.getTargets", phase, startedAt, receivedAt: performance.now(), targets: targetInfos.map(targetInfo),
+      const targets = targetInfos.map((t) => ({ ...targetInfo(t),
+        ...(phase === "terminal" && this.contextConfiguration.svelteKitData && t.targetId === this.target?.target ? { urlSha256: urlHash(t.url) } : {}) }));
+      sink.events.push({ event: "Target.getTargets", phase, startedAt, receivedAt: performance.now(), targets,
         observedContexts: [...this.contexts.values()].filter((c) => c.live).map(({ context, uniqueId, frame, default: isDefault }) => ({ context, uniqueId, frame, default: isDefault })),
         contextInventoryBasis: "Runtime.enable enumeration and continuous created/destroyed/cleared events" });
     } catch (error) { sink.observationFailures.push({ phase, at: performance.now(), error: error.message }); }

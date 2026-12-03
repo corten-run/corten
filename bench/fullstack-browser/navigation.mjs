@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { nativeOriginId } from "./cancellations.mjs";
 
+export const svelteKitDataType = (type) => typeof type === "string" && /^application\/json(?:\s*;|$)/i.test(type);
+
 // Physical URLs remain in the ledger. Only observed native router requests get
 // a logical destination; this never turns a document/fetch into a router request.
 export function navigationDestination(request, { app, architecture, js, form }) {
@@ -11,7 +13,7 @@ export function navigationDestination(request, { app, architecture, js, form }) 
     if (match && ![".", ".."].includes(match[1])) return match[2];
   }
   if (app === "sveltekit" && architecture === "sveltekit" && request.resource === "fetch"
-    && /^application\/json\b/.test(request.type ?? "")) {
+    && svelteKitDataType(request.type)) {
     const match = /^(\/marketplace\/(?:en-US|fr-FR|de-DE)\/item_[1-9]\d*)\/__data\.json$/.exec(request.path);
     if (match && request.nativeData?.framework === "sveltekit" && request.nativeData.type === "data"
       && Array.isArray(request.nativeData.nodes) && request.nativeData.nodes.includes("data")) return match[1];

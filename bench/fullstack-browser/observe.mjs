@@ -5,11 +5,11 @@ import { intentionalDisabledPreload, isScriptPreload } from "../catalog/check.mj
 import { discoverReactEndpoint } from "./bindings.mjs";
 import { observeBindingLinks } from "./binding-links.mjs";
 import { inspectScopedBinding } from "./scopes.mjs";
-import { leptosFormEnhancement, leptosPayloadSha256, singleFetchData } from "./navigation.mjs";
+import { leptosFormEnhancement, leptosPayloadSha256, singleFetchData, svelteKitDataType } from "./navigation.mjs";
 import { NativeNetworkAudit, responseDateHash } from "./cancellations.mjs";
 import { performance } from "node:perf_hooks";
 import { installResourceObserver, ResourceAudit } from "./resources.mjs";
-import { boundedSend, PlatformLifecycle, svelteKitDataDestination, svelteKitDataType, svelteKitHomeDataLimit, svelteKitHomeDataProof } from "./lifecycle.mjs";
+import { boundedSend, PlatformLifecycle, svelteKitDataDestination, svelteKitHomeDataLimit, svelteKitHomeDataProof } from "./lifecycle.mjs";
 import { collectBrowserDOM } from "./native-browser-dom.mjs";
 import { retainBrowserDOMProjection } from "./native-responses.mjs";
 

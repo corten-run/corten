@@ -7,6 +7,7 @@ import { reconciledRouteOrigins, reconcileNativeNetwork } from "./ledger.mjs";
 import { encodedSha256 } from "./json-records.mjs";
 import { classifyNoJSRequests, replacedRealm, svelteKitDataDestination, validatePlatformRetirement } from "./lifecycle.mjs";
 import { replayPeerApplicability, replayWorkerAbsence } from "./native-lifetimes.mjs";
+import { navigationDestination } from "./navigation.mjs";
 
 const hash = (s) => createHash("sha256").update(s).digest("hex");
 const origin = "http://example.test";
@@ -342,8 +343,30 @@ test("SvelteKit Home needs its own parser observation and history event in captu
     const body = j.events.find((r) => r.event === "native-response-body" && r.request === home.request);
     body.bytes = e.nativeCleanup.requests[0].bytes.decodedBody = e.requestLedger.at(-1).bytes.decodedBody = 512 * 1024 + 1;
   };
+  const unrelatedPost = (e) => {
+    const j = e.platformLifecycle, doc = j.documents.at(-1);
+    const ns = j.events.find((row) => row.event === "native-network-observer");
+    const request = "unrelated-home-post", { frame, loader } = doc, path = "/unrelated";
+    const urlSha256 = hash("http://unrelated.test" + path), bodySha256 = hash("unrelated");
+    const dispatch = { event: "Network.requestWillBeSent", receivedAt: 330, request, frame, loader, type: "Fetch",
+      scheme: "http:", path, urlSha256, method: "POST", at: 1.324, redirectStatus: null, sameDocumentOrigin: false,
+      document: { scheme: "http:", path: "/", urlSha256: doc.identityObservation.documentSha256 },
+      initiator: { type: "other", sameDocumentOrigin: false } };
+    j.events.push(dispatch,
+      { event: "Network.requestWillBeSentExtraInfo", receivedAt: 331, request, at: 1.325 },
+      { event: "Network.responseReceived", receivedAt: 332, request, frame, loader, type: "Fetch", status: 200,
+        mime: "text/plain", hasCsp: false, at: 1.326, timing: { requestTime: 1.325, receiveHeadersEnd: 0.5 } },
+      { event: "Network.loadingFinished", receivedAt: 333, request, at: 1.327 },
+      { event: "native-response-body", receivedAt: 336, startedAt: 335, queuedAt: 334, observerSession: ns.observerSession,
+        targetId: ns.targetId, originId: nativeOriginId(ns, dispatch, 0), hop: 0, request, dispatchAt: dispatch.at,
+        frame, loader, urlSha256, method: "POST", status: 200, dateSha256: null, bodySha256, bytes: 9 });
+    j.events.sort((a, b) => a.receivedAt - b.receivedAt);
+    const row = { id: request, scheme: "http:", path, query: {}, urlSha256, method: "POST", transport: "fetch", resource: "fetch",
+      status: 200, completed: true, failure: null, type: "text/plain", bodySha256, bytes: { decodedBody: 9 } };
+    e.nativeCleanup.requests.push(row); e.requestLedger.push(structuredClone(row));
+  };
   for (const change of [null, observeHome, omitHistory, (e) => { observeHome(e); omitHistory(e); }, changeHomeAfterObservation,
-    detour((e, doc) => doc.identityObservation.startedAt), detour((e) => e.steps.at(-1).resources.at), largeHome, homeContentType("application/json-other"),
+    detour((e, doc) => doc.identityObservation.startedAt), detour((e) => e.steps.at(-1).resources.at), largeHome, unrelatedPost, homeContentType("application/json-other"),
     homeData(null), homeData({ framework: "sveltekit", type: "redirect", nodes: ["data"] }),
     homeData({ framework: "sveltekit", type: "data", nodes: "data" }),
     homeData({ framework: "sveltekit", type: "data", nodes: ["data"], extra: true })]) {
@@ -352,9 +375,18 @@ test("SvelteKit Home needs its own parser observation and history event in captu
     for (const input of [evidence, JSON.parse(JSON.stringify(evidence))]) {
       const result = reconcileNativeNetwork(input, false);
       assert.equal(result.outcome, change ? "unknown" : "reconciled", result.reasons.join("; "));
+      if (change === unrelatedPost) assert.deepEqual(result.reasons, ["Unproved request in SvelteKit Home cleanup"]);
       if (!change) assert.equal(reconciledRouteOrigins(result, input.platformLifecycle, encodedSha256(input.platformLifecycle)).size, 5);
     }
   }
+});
+
+test("SvelteKit navigation projects only the same JSON media type the replay accepts", () => {
+  const { evidence } = fixture({ architecture: "sveltekit" });
+  const row = evidence.steps[1].requests[0];
+  const options = { app: "sveltekit", architecture: "sveltekit", js: true };
+  assert.equal(navigationDestination({ ...row, type: "Application/JSON; charset=utf-8" }, options), second);
+  assert.equal(navigationDestination({ ...row, type: "application/json-other" }, options), row.path);
 });
 
 test("Rails Turbo route attribution requires the same unique action, body and Document binding", async (t) => {

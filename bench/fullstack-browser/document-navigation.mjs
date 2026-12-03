@@ -101,7 +101,11 @@ export function replaySvelteKitDocumentSample(j, sample, receipt, { start, end, 
       || !Array.isArray(terminal.targets) || !Array.isArray(terminal.observedContexts)) return false;
     const page = one(terminal.targets.filter((r) => r?.target === realm.frame));
     const context = one(terminal.observedContexts.filter((r) => r?.frame === realm.frame && r.default === true));
+    const home = j.documents?.at(-1);
     if (page?.type !== "page" || !text(j.target.context) || page.context !== j.target.context || page.path !== "/"
+      || page.scheme !== "http:" || !digest(page.urlSha256) || page.urlSha256 !== home?.identityObservation?.documentSha256
+      || home.path !== "/" || home.observer !== sample.observer || home.scope !== sample.scope || home.realm !== realm.realm
+      || home.frame !== realm.frame || home.loader !== realm.loader
       || context?.context !== realm.context || context.uniqueId !== realm.uniqueId) return false;
   }
   const commit = one(events.filter((r) => r.event === "Page.frameNavigated" && r.frame === realm.frame && r.loader === realm.loader));
