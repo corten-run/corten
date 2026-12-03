@@ -6,7 +6,8 @@ import { settings, alertsFromReadback, nativeFailures, sha256 } from "./contract
 import { architecture, classifyDisabledPreloads, nativeDOM, nativeForm, observeNetwork, responseDocument, sanitizeNative, visibleDOM, observedContext, closeObservedContext } from "./observe.mjs";
 import { UpstreamAudit, reconcileUpstream, upstreamReadFailures } from "./upstream.mjs";
 import { reconcileRequests } from "./ledger.mjs";
-import { accountsForActionResources, cleanupObserved, cortenHoverReleaseAt, replayDocumentNavigation, replayJSReplacement } from "./document-navigation.mjs";
+import { accountsForActionResources, cleanupObserved, cortenHoverReleaseAt, replayDocumentNavigation, replayJSReplacement,
+  replayLeptosDocumentResources, unattributedCleanup } from "./document-navigation.mjs";
 import { comparePage } from "../marketplace/check.mjs";
 import { labels } from "../marketplace/records.mjs";
 import { navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, writeDestination } from "./navigation.mjs";
@@ -172,9 +173,10 @@ export async function runJourney({ browser, app, base, profile, records, readbac
   const context = await observedContext(browser, { javaScriptEnabled: profile.js, viewport: environment.viewport, serviceWorkers: "block", reducedMotion: "reduce" }, observation, "application");
   if (observation) evidence.context = observation.byContext.get(context).id;
   const traceCortenLanding = app === "corten" && profile.js;
-  if (!traceCortenLanding) await context.addInitScript(installResourceObserver);
+  const traceLeptos = app === "leptos" && profile.js;
+  if (!traceCortenLanding && !traceLeptos) await context.addInitScript(installResourceObserver);
   context.setDefaultTimeout(settings.actionTimeoutMs); context.setDefaultNavigationTimeout(settings.actionTimeoutMs);
-  let network, lifecycle, resources, bindings;
+  let network, lifecycle, resources, bindings, leptosResources;
   const runtimeErrors = [];
   const started = performance.now();
   evidence.clock = { origin: "node.performance.now", startedAt: started, ...(observation ? { timeOrigin: performance.timeOrigin } : {}) };
@@ -196,6 +198,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     resources = new ResourceAudit(page, cdp, profile.js, lifecycle);
     await lifecycle.enableDomains(); await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
     if (traceCortenLanding) await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})(true);`);
+    if (traceLeptos) await lifecycle.observeLeptosRegistrations(`(${installResourceObserver.toString()})("leptos");`);
     if (environment.network) await cdp.send("Network.emulateNetworkConditions", environment.network);
     await cdp.send("Emulation.setCPUThrottlingRate", { rate: environment.cpu });
     await lifecycle.startObservation();
@@ -374,13 +377,17 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       if (documentLanding && traceCortenLanding && terminalResources.unattributedDetails?.length)
         evidence.nativeCleanup.cortenRuntimeLanding = await lifecycle.cortenResourceReceipt(terminalResources);
     } catch (error) { evidence.gaps.push(`Terminal parser observation unavailable: ${error.message}`); }
-    if (!documentLanding && evidence.nativeCleanup.outcome !== "observed") evidence.gaps.push(...evidence.nativeCleanup.failures);
-    if (evidence.nativeCleanup.outcome === "failed") evidence.failures.push(...evidence.nativeCleanup.failures);
+    if (!traceLeptos && !documentLanding && evidence.nativeCleanup.outcome !== "observed") evidence.gaps.push(...evidence.nativeCleanup.failures);
+    if (!traceLeptos && evidence.nativeCleanup.outcome === "failed") evidence.failures.push(...evidence.nativeCleanup.failures);
   } catch (e) { evidence.failures.push(e.message); }
   finally {
     if (lifecycle) try {
       evidence.platformLifecycle = await lifecycle.finishObservation({ observationMs: settings.observationMs, realms: [...lifecycle.realms.keys()] });
       if (evidence.nativeCleanup?.landingResources) evidence.nativeCleanup.terminalResources = await resources.checkpoint();
+      else if (traceLeptos && evidence.nativeCleanup?.probe) {
+        evidence.nativeCleanup.terminalResources = await resources.checkpoint();
+        evidence.platformLifecycle = lifecycle.snapshot();
+      }
     }
     catch (error) { evidence.failures.push(`Platform terminal observation: ${error.message}`); }
     evidence.platformLifecycle ??= lifecycle?.snapshot() ?? null;
@@ -418,6 +425,19 @@ export async function runJourney({ browser, app, base, profile, records, readbac
         if (binding) lateHomeTail = await lifecycle.captureLateHomeAnchor(finalNetworkDeadline, binding);
       }
     }
+    if (traceLeptos) {
+      leptosResources = replayLeptosDocumentResources(evidence, profile, settings, app);
+      const cleanup = evidence.nativeCleanup;
+      if (cleanup?.outcome === "failed" && leptosResources.cleanup && isDeepStrictEqual(cleanup.failures, [unattributedCleanup])) {
+        cleanup.outcome = "observed"; cleanup.failures = [];
+      } else if (cleanup?.outcome === "observed" && cleanup.before?.realm === cleanup.after?.realm && !leptosResources.cleanup) {
+        cleanup.outcome = "failed"; cleanup.failures = ["Leptos Window cleanup lacks a complete native document proof"];
+      }
+      if (cleanup?.outcome === "failed") {
+        evidence.gaps.push(...cleanup.failures); evidence.failures.push(...cleanup.failures);
+      }
+      if (!leptosResources.actions.length) evidence.gaps.push("Leptos Window registrations lack a complete native document proof");
+    }
     if (profile.js && (evidence.steps.some((row) => row.platformRetirement) || evidence.nativeCleanup?.landingResources)) {
       const proof = evidence.jsDocumentNavigationProof = replayJSReplacement(evidence, profile, settings);
       if (proof.outcome !== "proved") {
@@ -453,7 +473,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     if (lifecycle) try { await lifecycle.close(); } catch (error) { evidence.failures.push(`Platform observer detach: ${error.message}`); }
   }
   if (evidence.steps.some((row) => row.resources && Object.values(row.resources.unattributed).some(Boolean)
-    && !accountsForActionResources(evidence.jsDocumentNavigationProof, row.action.id)))
+    && !(traceLeptos ? leptosResources?.actions.includes(row.action.id) : accountsForActionResources(evidence.jsDocumentNavigationProof, row.action.id))))
     evidence.gaps.push("Native resources without provable marketplace ownership remain in the document-start ledger");
   evidence.gaps = [...new Set(evidence.gaps)];
   result.qualificationPassed = !evidence.failures.length && !evidence.gaps.length

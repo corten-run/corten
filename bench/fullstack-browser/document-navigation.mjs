@@ -4,6 +4,7 @@ import { replacedRealm, validatePlatformRetirement } from "./lifecycle.mjs";
 import { readbackEntries, reconcileNativeNetwork, reconcileRequests, semanticRequestKey } from "./ledger.mjs";
 import { replayPeerApplicability, replayWorkerAbsence } from "./native-lifetimes.mjs";
 import { reconcileUpstream } from "./upstream.mjs";
+import { nativeOriginId } from "./cancellations.mjs";
 
 const keys = ["subscriptions", "connections", "listeners", "timers", "pendingTasks"];
 const empty = (counts) => counts && Object.keys(counts).length === keys.length && keys.every((key) => counts[key] === 0);
@@ -15,6 +16,170 @@ const sameScope = (a, b) => a?.realm === b?.realm && a?.scope === b?.scope;
 export const oldHomeCancellation = "Chromium canceled the retired Corten document's Home GET during cleanup";
 export const accountsForActionResources = (proof, action) => proof?.initialDocumentResources?.includes(action)
   || proof?.cortenDocumentResources?.includes(action);
+
+// Only these two hydration call paths in reviewed emitted bodies are known.
+// CDP uses byte offsets for Wasm and zero-based line/column for JavaScript.
+const leptosBootstrap = {
+  glue: "fa8ee094351a26a476ee1fd20e3bb8d1d11f421a41472d57396204c3c99cdced",
+  wasm: "a5e88f6c30e9c557126aa4d4437fa52d078f5b434851ecb390235d3ca80acc3a",
+  sites: [1497, 20476, 1475, 797615, 530380, 469253, 469602, 1071261, 1676],
+};
+export const unattributedCleanup = "Unattributed native resources prevent page-ownership qualification";
+
+// Independent of whole-document request reconciliation: naming these two
+// listeners cannot settle a parser read, another primitive, or a dead realm.
+export function replayLeptosDocumentResources(e, profile, { actionTimeoutMs, observationMs }, app) {
+  const proof = { actions: [], cleanup: false };
+  if (app !== "leptos" || e?.architecture !== "leptos" || profile.js !== true) return proof;
+  const j = e.platformLifecycle, c = e.nativeCleanup, b = j?.boundaries, events = j?.events;
+  const rows = e.steps, realms = new Map(), samples = new Set();
+  const hash = (v) => typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
+  const id = (v) => typeof v === "string" && v.length > 0;
+  const positive = (n) => Number.isSafeInteger(n) && n > 0;
+  const exactly = (both) => both.length === 1 && both[0];
+  try {
+    need(j?.schema === "native-browser-platform-lifetimes/v2" && j.contextConfiguration?.javaScriptEnabled === true
+      && j.coverage?.runtime === true && j.coverage.pageFrames === true && j.coverage.pageNetwork === true
+      && j.observationFailures?.length === 0 && Array.isArray(events)
+      && ordered(b.startedAt, b.applicationStartedAt, b.terminalStartedAt, b.endedAt, e.requestLedgerEndedAt)
+      && b.endedAt - b.terminalStartedAt >= observationMs, "Incomplete Leptos listener observation");
+    const observer = exactly(events.filter((v) => v.event === "leptos-window-observer"));
+    need(hash(observer?.sha256) && ordered(observer.receivedAt, b.startedAt), "Missing Leptos document-start observer");
+    const namespace = exactly(events.filter((v) => v.event === "native-network-observer"));
+    need(namespace?.namespaceKind === "observer-assigned" && id(namespace.observerSession)
+      && id(namespace.targetId) && namespace.targetId === j.target?.target
+      && ordered(namespace.receivedAt, b.startedAt), "Missing Leptos body observer namespace");
+    const clocks = ["initial", "terminal"].map((phase) => exactly(events.filter((r) =>
+      r.event === "native-clock-sample" && r.phase === phase + "-native-clock")));
+    const [firstClock, lastClock] = clocks;
+    need(clocks.every((r) => r && ordered(r.at) && ordered(r.startedAt, r.receivedAt))
+      && ordered(firstClock.at, lastClock.at)
+      && ordered(firstClock.receivedAt, b.startedAt, b.terminalStartedAt, lastClock.startedAt, lastClock.receivedAt, b.endedAt)
+      && Math.max(...clocks.map((r) => r.at - r.receivedAt / 1000)) <= Math.min(...clocks.map((r) => r.at - r.startedAt / 1000)),
+    "Unresolved Leptos native clock");
+    const latestOffset = Math.min(...clocks.map((r) => r.at - r.startedAt / 1000));
+    function asset(path, type, script, realm, commit, firstSample) {
+      const match = exactly(events.filter((r) => r.event === "Network.requestWillBeSent" && r.frame === realm.frame && r.loader === realm.loader && r.path === path));
+      need(match && match.type === type && match.sameDocumentOrigin === true && match.method === "GET" && match.redirectStatus === null
+        && match.urlSha256 === script.urlSha256 && hash(script.urlSha256) && id(match.request)
+        && events.filter((r) => r.event === match.event && r.request === match.request).length === 1,
+      "Unmatched Leptos bootstrap request");
+      const observe = (event) => exactly(events.filter((r) => r.event === event && r.request === match.request));
+      const response = observe("Network.responseReceived"), terminal = observe("Network.loadingFinished"), body = observe("native-response-body");
+      const stack = observe("Network.requestWillBeSentExtraInfo");
+      const headers = stack?.at + response?.timing?.receiveHeadersEnd / 1000;
+      need(response?.status === 200 && response.type === type && response.frame === realm.frame && response.loader === realm.loader
+        && events.every((r) => r.event !== "Network.loadingFailed" || r.request !== match.request)
+        && terminal && stack && stack.at === response.timing?.requestTime
+        && ordered(firstClock.at, match.at, stack.at, headers, terminal.at, lastClock.at) && ordered(match.at, response.at)
+        && [match, stack, response, terminal].every((r) => ordered(firstClock.at, r.at, Math.min(lastClock.at, r.receivedAt / 1000 + latestOffset)))
+        && (type !== "Other" || response.mime === "application/wasm"), "Unproved Leptos bootstrap response");
+      need(body && body.originId === nativeOriginId(namespace, match, 0) && body.observerSession === namespace.observerSession
+        && body.targetId === namespace.targetId && body.hop === 0 && body.dispatchAt === match.at
+        && [body.frame, body.loader, body.method, body.status, body.urlSha256, body.bodySha256].every((v, i) =>
+          v === [realm.frame, realm.loader, "GET", 200, script.urlSha256, script.sha256][i])
+        && positive(body.bytes) && body.bytes <= 3 * 1024 ** 2
+        && ordered(commit.receivedAt, match.receivedAt, response.receivedAt, terminal.receivedAt, body.queuedAt, body.startedAt, body.receivedAt, firstSample.at)
+        && body.receivedAt - body.queuedAt <= 1000 && response.receivedAt <= script.parsedAt, "Unmatched Leptos bootstrap body");
+    }
+    function observeRealm(sample, start, end) {
+      const realm = exactly(j.realms.filter((r) => r.realm === sample.realm));
+      const boot = exactly(events.filter((r) => r.event === "leptos-window-bootstrap" && r.realm === sample.realm));
+      need(realm && boot && ["realm", "context", "uniqueId", "frame", "loader", "observedAt"].every((k) => boot[k] === realm[k])
+        && id(realm.uniqueId) && positive(realm.context) && realm.frame === namespace.targetId && id(realm.loader)
+        && boot.sample === sample.observer && ordered(start, realm.observedAt, sample.at, boot.startedAt, boot.receivedAt, end)
+        && boot.receivedAt - boot.startedAt <= 1000, "Missing Leptos bootstrap in its native realm");
+      const commit = exactly(events.filter((r) => r.event === "Page.frameNavigated" && r.frame === realm.frame && r.loader === realm.loader));
+      const context = exactly(events.filter((r) => r.event === "Runtime.executionContextCreated" && r.context === realm.context
+        && r.uniqueId === realm.uniqueId && r.default === true && r.frame === realm.frame));
+      need(commit?.path === sample.document.path && commit.parent === null && context && ordered(start, commit.receivedAt, context.receivedAt, realm.observedAt),
+        "Leptos bootstrap lacks a real document commit");
+      const [init, glue, wasm] = boot.scripts ?? [];
+      need(boot.scripts?.length === 3 && new Set(boot.scripts.map((s) => s.scriptId)).size === 3
+        && boot.scripts.every((s) => id(s.scriptId) && s.hasSourceURL === false && ordered(context.receivedAt, s.parsedAt, realm.observedAt))
+        && init.scriptLanguage === "JavaScript" && init.isModule === false && init.urlSha256 === null && init.sha256 === observer.sha256
+        && glue.scriptLanguage === "JavaScript" && glue.isModule === true && glue.sha256 === leptosBootstrap.glue
+        && wasm.scriptLanguage === "WebAssembly" && wasm.isModule === false && wasm.sha256 === leptosBootstrap.wasm, "Unexpected Leptos caller code");
+      asset("/pkg/item_page.js", "Script", glue, realm, commit, sample);
+      asset("/pkg/item_page.wasm", "Other", wasm, realm, commit, sample);
+      const registrations = events.filter((r) => r.event === "leptos-window-registration" && (r.realm === sample.realm || r.uniqueId === realm.uniqueId));
+      need(registrations.length === 2 && registrations[0].target === registrations[1].target
+        && registrations[0].registration < registrations[1].registration, "Changed Leptos listener registrations");
+      const [a, h, w, x, y, click, popstate, z, enter] = leptosBootstrap.sites;
+      const details = registrations.map((r, i) => {
+        const type = ["click", "popstate"][i], [top, ...callers] = r.frames ?? [];
+        need(r.realm === sample.realm && r.context === realm.context && r.frame === realm.frame && r.uniqueId === realm.uniqueId
+          && r.eventType === type && r.capture === false && r.once === false && r.signal === false && positive(r.registration) && positive(r.target)
+          && top?.length === 3 && top[0] === init.scriptId && ordered(top[1]) && ordered(top[2])
+          && ordered(Math.max(init.parsedAt, glue.parsedAt, wasm.parsedAt), r.receivedAt, realm.observedAt),
+        "Unmatched Leptos Window registration");
+        const g = glue.scriptId, m = wasm.scriptId;
+        same(callers, [[g, 1, a], [g, 1, h], [g, 1, w], [m, 0, x], [m, 0, y], [m, 0, i ? popstate : click], [m, 0, z], [g, 0, enter]],
+          "Unmatched Leptos bootstrap call sites");
+        return [r.eventType, r.registration, r.target, "window"];
+      });
+      return { realm, context, details };
+    }
+    const liveAt = ({ realm, context }, at) => !events.some((r) => context.receivedAt < r.receivedAt && r.receivedAt <= at && (
+      r.event === "Runtime.executionContextsCleared"
+      || r.event === "Runtime.executionContextDestroyed" && (r.context === realm.context || r.uniqueId === realm.uniqueId)
+      || r.event === "Runtime.executionContextCreated" && (r.context === realm.context || r.default && r.frame === realm.frame)
+      || ["Page.frameNavigated", "Page.frameDetached"].includes(r.event) && r.frame === realm.frame));
+    function checkpoint(sample, path, start, end) {
+      need(sample?.scriptExecutionEnabled === true && id(sample.observer) && !samples.has(sample.observer)
+        && sample.document?.path === path && ordered(start, sample.at, end) && sample.unsupported?.length === 0
+        && sample.scopes?.filter((s) => s.scope === sample.scope && s.connected === true).length === 1
+        && sample.scopes.every((s) => s.scope === sample.scope || s.connected === false && empty(s.owned)),
+      "Missing or dirty Leptos resource checkpoint");
+      samples.add(sample.observer);
+      same(sample.unattributed, { subscriptions: 0, connections: 0, listeners: 2, timers: 0, pendingTasks: 0 },
+        "Other Leptos resources remain unattributed");
+      if (!realms.has(sample.realm)) realms.set(sample.realm, observeRealm(sample, start, end));
+      const bound = realms.get(sample.realm);
+      need(liveAt(bound, sample.at), "Leptos listener document was replaced");
+      same(sample.unattributedDetails.map((r) => r.kind === "listeners" && [r.leptosEvent, ...r.documentTarget]),
+        bound.details, "Leptos Window listener identities changed");
+    }
+    need(Array.isArray(rows) && rows.length === profile.steps.length && rows.length > 0, "Leptos journey incomplete");
+    for (const [i, row] of rows.entries()) {
+      const start = row.dispatchStartedAt, dom = row.resourcesAtDOM, settled = row.resources;
+      const end = Math.min(start + actionTimeoutMs, rows[i + 1]?.dispatchStartedAt ?? c?.before?.at);
+      same(row.action, profile.steps[i], "Wrong action in Leptos listener journey");
+      need(dom?.scope && sameScope(dom, settled) && dom.scope === row.dom?.scope && row.dom?.url?.path === row.action.path
+        && ordered(rows[i - 1]?.resources.at ?? b.applicationStartedAt, start)
+        && (i === 0 || rows[i - 1].resources.realm === dom.realm || !realms.has(dom.realm)), "Leptos listener action changed documents without a fresh observation");
+      checkpoint(dom, row.action.path, start, end);
+      checkpoint(settled, row.action.path, dom.at, end);
+    }
+    proof.actions = rows.map((r) => r.action.id);
+    // Full replacement must pass its existing retirement and landing checks.
+    // This only accounts for Window registrations while Home is in the same document.
+    const last = rows.at(-1).resources, probe = c?.probe;
+    need(sameScope(last, c?.before) && c?.after?.realm === last.realm && c.after.scope !== last.scope
+      && sameScope(c.after, c.released) && sameScope(c.after, probe?.resources) && sameScope(c.after, c.terminalResources)
+      && c.navigation?.path === "/" && c.navigation.via === "native-header-link" && c.retired?.scope === last.scope
+      && c.retired.connected === false && c.retired.probeAvailable === true && empty(c.retired.owned)
+      && c.dom?.scope === last.scope && !c.domError && !c.dom.enhancementUnavailable
+      && [c.after, c.released, probe.resources, c.terminalResources].every((s) =>
+        s.scopes.some((row) => row.scope === last.scope && row.connected === false && empty(row.owned))
+        && s.scopes.some((row) => row.scope === s.scope && empty(row.owned))), "Leptos Home cannot prove same-document retirement");
+    need(probe.kind === "retired-page-event" && probe.scope === last.scope && empty(probe.owned) && empty(probe.afterResources)
+      && hash(probe.beforeSha256) && probe.beforeSha256 === probe.immediateSha256 && probe.beforeSha256 === probe.afterSha256
+      && probe.dispatched?.length === 0 && probe.requests?.length === 0 && probe.errors?.length === 0
+      && ordered(last.at, c.before.at, c.navigation.at, c.after.at, c.detachedAt, c.released.at, probe.at, probe.afterAt, probe.resources.at,
+        b.terminalStartedAt, b.endedAt, c.terminalResources.at, e.requestLedgerEndedAt)
+      && probe.afterAt - probe.at >= observationMs, "Unclean Leptos cleanup probe");
+    same(probe.windowEvents, ["click", "popstate"], "Leptos Window callbacks were not probed");
+    checkpoint(c.before, last.document.path, last.at, c.navigation.at);
+    for (const s of [c.after, c.released, probe.resources, c.terminalResources])
+      checkpoint(s, "/", c.navigation.at, e.requestLedgerEndedAt);
+    proof.cleanup = true;
+  } catch { /* Missing or contradictory evidence leaves the resources unattributed. */ }
+  return proof;
+}
+
+export const hasLeptosResourceObservation = (e) => e?.platformLifecycle?.events?.some((r) => r.event === "leptos-window-observer")
+  || e?.nativeCleanup?.probe?.resources !== undefined;
 
 function canceledHomeRequest({ dispatch: d, response: r, terminal: t, body, hop }, old, destroyedAt, start, offsetHigh, landing) {
   const nativeStart = start / 1000 + offsetHigh;

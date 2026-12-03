@@ -1,0 +1,125 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { nativeOriginId } from "./cancellations.mjs";
+import { replayLeptosDocumentResources } from "./document-navigation.mjs";
+
+const zero = { subscriptions: 0, connections: 0, listeners: 0, timers: 0, pendingTasks: 0 };
+const observerHash = "a".repeat(64), glueURL = "b".repeat(64), wasmURL = "c".repeat(64);
+const glue = "fa8ee094351a26a476ee1fd20e3bb8d1d11f421a41472d57396204c3c99cdced";
+const wasm = "a5e88f6c30e9c557126aa4d4437fa52d078f5b434851ecb390235d3ca80acc3a";
+const sites = [1497, 20476, 1475, 797615, 530380, 469253, 469602, 1071261, 1676];
+const settings = { actionTimeoutMs: 1000, observationMs: 250 };
+const actions = [
+  { id: "initial", kind: "initial", path: "/marketplace/en-US/item_1" },
+  { id: "return", kind: "return", path: "/marketplace/en-US/item_2" },
+];
+const profile = { js: true, steps: actions };
+
+function saved() {
+  const events = [], realms = [];
+  const event = (event, receivedAt, fields = {}) => events.push({ event, receivedAt, ...fields });
+  const ns = { observerSession: "native-observer", targetId: "frame", namespaceKind: "observer-assigned" };
+  event("native-network-observer", 0, ns);
+  event("leptos-window-observer", 1, { sha256: observerHash });
+  event("native-clock-sample", 3, { phase: "initial-native-clock", startedAt: 1, at: 10.002 });
+  function action(action, i) {
+    const start = 100 + i * 100, realm = i ? "b".repeat(32) : "a".repeat(32), scope = realm + ":1";
+    const binding = { realm, context: i + 1, uniqueId: `context-${i}`, frame: "frame", loader: `loader-${i}`, observedAt: start + 70 };
+    realms.push(binding);
+    const { frame, loader, uniqueId, context } = binding;
+    if (i) event("Runtime.executionContextDestroyed", start + 1, { context: 1, uniqueId: "context-0" });
+    event("Page.frameNavigated", start + 2, { frame, loader, parent: null, path: action.path });
+    event("Runtime.executionContextCreated", start + 3, { frame, uniqueId, context, default: true });
+    function asset(path, type, urlSha256, bodySha256, mime, offset) {
+      const request = `${loader}/${type}`, at = 10 + (start + offset) / 1000;
+      const dispatch = { request, frame, loader, path, type, at, method: "GET", sameDocumentOrigin: true, urlSha256, redirectStatus: null };
+      event("Network.requestWillBeSent", start + offset + 1, dispatch);
+      event("Network.requestWillBeSentExtraInfo", start + offset + 2, { request, at: at + 0.001 });
+      // Chromium can deliver a response record whose timestamp is after the
+      // loadingFinished timestamp; the native headers timestamp still orders.
+      event("Network.responseReceived", start + offset + 9, { frame, loader, request, at: at + 0.008, type, status: 200,
+        mime, timing: { requestTime: at + 0.001, receiveHeadersEnd: 2 } });
+      event("Network.loadingFinished", start + offset + 10, { request, at: at + 0.007 });
+      event("native-response-body", start + offset + 12, { request, frame, loader, method: "GET", status: 200, urlSha256, bodySha256, dispatchAt: at,
+        hop: 0, observerSession: ns.observerSession, targetId: ns.targetId, originId: nativeOriginId(ns, dispatch, 0), bytes: 30,
+        queuedAt: start + offset + 10, startedAt: start + offset + 11 });
+    }
+    asset("/pkg/item_page.js", "Script", glueURL, glue, "text/javascript", 10);
+    asset("/pkg/item_page.wasm", "Other", wasmURL, wasm, "application/wasm", 30);
+    const [init, script, module] = [`${i}0`, `${i}1`, `${i}2`];
+    const [a, h, w, x, y, click, popstate, z, enter] = sites;
+    const active = ["click", "popstate"].map((eventType, k) => {
+      const registration = i + k + 2, target = 1;
+      event("leptos-window-registration", start + 57 + k, { realm, frame, uniqueId, context, registration, target, eventType, capture: false, once: false, signal: false,
+        frames: [[init, 121, 6], [script, 1, a], [script, 1, h], [script, 1, w], [module, 0, x], [module, 0, y],
+          [module, 0, k ? popstate : click], [module, 0, z], [script, 0, enter]] });
+      return { kind: "listeners", documentTarget: [registration, target, "window"], leptosEvent: eventType };
+    });
+    function sample(observer, at, home = false) {
+      const currentScope = home ? realm + ":2" : scope;
+      return { observer, at, realm, scope: currentScope, scriptExecutionEnabled: true, document: { path: home ? "/" : action.path },
+        unattributed: { ...zero, listeners: 2 }, unattributedDetails: structuredClone(active), unsupported: [],
+        scopes: [{ scope: currentScope, connected: true, owned: { ...zero } },
+          ...(home ? [{ scope, connected: false, owned: { ...zero } }] : [])] };
+    }
+    event("leptos-window-bootstrap", start + 81, { ...binding, sample: `dom-${i}`, startedAt: start + 78, scripts: [
+      { scriptId: init, scriptLanguage: "JavaScript", isModule: false, hasSourceURL: false, urlSha256: null, sha256: observerHash, parsedAt: start + 4 },
+      { scriptId: script, scriptLanguage: "JavaScript", isModule: true, hasSourceURL: false, urlSha256: glueURL, sha256: glue, parsedAt: start + 25 },
+      { scriptId: module, scriptLanguage: "WebAssembly", isModule: false, hasSourceURL: false, urlSha256: wasmURL, sha256: wasm, parsedAt: start + 55 },
+    ] });
+    return { row: { action, dispatchStartedAt: start, resourcesAtDOM: sample(`dom-${i}`, start + 77), resources: sample(`settled-${i}`, start + 85),
+      dom: { scope, url: { path: action.path } } }, sample, scope };
+  }
+  const first = action(actions[0], 0), last = action(actions[1], 1);
+  event("native-clock-sample", 924, { phase: "terminal-native-clock", startedAt: 922, at: 10.923 });
+  const { scope, sample } = last;
+  return { architecture: "leptos", steps: [first.row, last.row], requestLedgerEndedAt: 940,
+    platformLifecycle: { schema: "native-browser-platform-lifetimes/v2", contextConfiguration: { javaScriptEnabled: true }, observationFailures: [],
+      coverage: { runtime: true, pageFrames: true, pageNetwork: true }, target: { target: "frame" }, realms, events,
+      boundaries: { startedAt: 5, applicationStartedAt: 6, terminalStartedAt: 670, endedAt: 925 } },
+    nativeCleanup: {
+      before: sample("before", 300), navigation: { path: "/", via: "native-header-link", at: 310 },
+      after: sample("after", 320, true), detachedAt: 330, released: sample("released", 340, true),
+      retired: { scope, connected: false, probeAvailable: true, owned: { ...zero } },
+      dom: { scope },
+      probe: { kind: "retired-page-event", scope, at: 350, afterAt: 610, owned: { ...zero }, afterResources: { ...zero },
+        beforeSha256: observerHash, immediateSha256: observerHash, afterSha256: observerHash, dispatched: [], requests: [], errors: [],
+        windowEvents: ["click", "popstate"], resources: sample("after-probe", 620, true) },
+      terminalResources: sample("terminal", 930, true),
+    } };
+}
+
+const replay = (e) => replayLeptosDocumentResources(JSON.parse(JSON.stringify(e)), profile, settings, "leptos");
+const event = (e, type) => e.platformLifecycle.events.find((r) => r.event === type);
+test("Leptos listener proof replays two independent native documents and one same-document Home", () => {
+  assert.deepEqual(replay(saved()), { actions: ["initial", "return"], cleanup: true });
+});
+
+for (const [name, change] of [
+  ["historical records", (e) => { e.platformLifecycle.events = e.platformLifecycle.events.filter((r) => !r.event.startsWith("leptos-")); }],
+  ["renamed JavaScript claiming a Wasm frame", (e) => { event(e, "leptos-window-bootstrap").scripts[2].scriptLanguage = "JavaScript"; }],
+  ["script with an assigned sourceURL", (e) => { event(e, "leptos-window-bootstrap").scripts[1].hasSourceURL = true; }],
+  ["changed Wasm body", (e) => { e.platformLifecycle.events.find((r) => r.bodySha256 === wasm).bodySha256 = observerHash; }],
+  ["wrong emitted Wasm", (e) => { event(e, "leptos-window-bootstrap").scripts[2].sha256 = observerHash; }],
+  ["unproved script context", (e) => { event(e, "leptos-window-registration").uniqueId = "other"; }],
+  ["different Wasm registration site", (e) => { event(e, "leptos-window-registration").frames[6][2]++; }],
+  ["clocks without a common offset", (e) => { e.platformLifecycle.events.at(-1).at += 1; }],
+  ["listener in a changed snapshot", (e) => { e.steps[0].resources.unattributedDetails[0].documentTarget[0]++; }],
+  ["later Window registration", (e) => { e.platformLifecycle.events.push({ ...event(e, "leptos-window-registration"), registration: 5, receivedAt: 299 }); }],
+]) test(`Leptos listener proof refuses ${name}`, () => {
+  const e = saved(); change(e);
+  assert.deepEqual(replay(e), { actions: [], cleanup: false });
+});
+
+for (const [name, change] of [
+  ["API pending task", (c) => { c.after.unattributed.pendingTasks = 1; }],
+  ["unattributed extra Window listener", (c) => { c.terminalResources.unattributed.listeners = 3; }],
+  ["post-probe resource observation missing", (c) => { delete c.probe.resources; }],
+  ["detached root mutated", (c) => { c.probe.immediateSha256 = wasm; }],
+  ["unobserved Window callback", (c) => { c.probe.windowEvents.pop(); }],
+  ["replacement Home realm", (c) => { c.after.realm = "other"; }],
+  ["detached root still owns work", (c) => { c.released.scopes[1].owned.listeners = 1; }],
+]) test(`Leptos listeners do not clear Home cleanup with ${name}`, () => {
+  const e = saved(); change(e.nativeCleanup);
+  assert.deepEqual(replay(e), { actions: ["initial", "return"], cleanup: false });
+});

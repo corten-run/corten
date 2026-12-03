@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { readRetiredDOM } from "./retired.mjs";
 import { replacedRealm } from "./lifecycle.mjs";
+import { unattributedCleanup } from "./document-navigation.mjs";
 
 class DocumentRootNotReady extends Error {
   constructor({ realm, url }) {
@@ -12,12 +13,13 @@ class DocumentRootNotReady extends Error {
 
 // Installed before native scripts. It observes browser primitives, never removes
 // a native listener, clears a native timer, or supplies framework cleanup.
-export function installResourceObserver(traceCortenLanding = false) {
+export function installResourceObserver(mode = false) {
   if (globalThis.__fullstackBrowserAudit) return;
   const entries = [], roots = new Map(), rootIds = new WeakMap(), callbacks = new WeakMap();
   const add = EventTarget.prototype.addEventListener, remove = EventTarget.prototype.removeEventListener;
   const targetIds = new WeakMap(), doc = document, win = window, nav = window.navigation;
-  const traceRegistration = traceCortenLanding && (location.pathname === "/" || location.pathname.startsWith("/marketplace/"))
+  const traceCortenLanding = mode === true, traceLeptos = mode === "leptos";
+  const traceRegistration = (traceCortenLanding || traceLeptos) && (location.pathname === "/" || location.pathname.startsWith("/marketplace/"))
     ? console.debug.bind(console) : null;
   const navigationEntries = traceCortenLanding && typeof nav?.entries === "function" ? nav.entries.bind(nav) : null;
   const includes = Array.prototype.includes;
@@ -98,7 +100,7 @@ export function installResourceObserver(traceCortenLanding = false) {
     const tooling = source.some((line) => /InjectedScript\._setup(?:GlobalListenersRemovalDetection|HitTargetInterceptors)/.test(line));
     const value = { kind, target: target ? new WeakRef(target) : null, scope: scopeOf(target), active: true, source, tooling };
     if (eventType !== null) value.type = eventType;
-    if (traceRegistration && oneShotClock && !tooling && !value.scope) {
+    if (traceCortenLanding && traceRegistration && oneShotClock && !tooling && !value.scope) {
       value.documentTarget = [entries.length + 1, ++targetSequence, "one-shot-clock"];
       traceRegistration("corten-resource-registration", ...value.documentTarget);
     }
@@ -109,7 +111,7 @@ export function installResourceObserver(traceCortenLanding = false) {
         if (!targetIds.has(target)) targetIds.set(target, ++targetSequence);
         value.documentTarget = [entries.length + 1, targetIds.get(target), type ?? "connected-element"];
         if (shadow) value.documentShadow = shadow.map((node) => new WeakRef(node));
-        if (traceRegistration && type && type !== "connected-element")
+        if (traceCortenLanding && traceRegistration && type && type !== "connected-element")
           traceRegistration("corten-resource-registration", value.documentTarget[0], value.documentTarget[1], type);
       }
     }
@@ -128,8 +130,12 @@ export function installResourceObserver(traceCortenLanding = false) {
     // suppresses our event receipt. Do not reuse that removed registration.
     if (bindings.get(key)?.signal?.aborted) bindings.get(key).release();
     if (bindings.has(key)) return Reflect.apply(add, this, [type, bindings.get(key).wrapped, options]);
-    const owned = entry("listeners", this, String(type));
     const signal = options?.signal, once = Boolean(options?.once);
+    const owned = entry("listeners", this, String(type));
+    if (traceLeptos && traceRegistration && owned.documentTarget?.[2] === "window" && ["click", "popstate"].includes(type)) {
+      owned.leptosEvent = type;
+      traceRegistration("leptos-window-registration", realm, ...owned.documentTarget, type, capture(options), once, Boolean(signal));
+    }
     owned.signal = signal;
     const binding = { owned, signal, wrapped: null, release: null };
     const aborted = () => { if (signal.aborted) release(); };
@@ -250,6 +256,7 @@ export function installResourceObserver(traceCortenLanding = false) {
       if (details) {
         const detail = { kind: owned.kind, source: owned.source };
         if (matchesDocumentTarget(owned)) detail.documentTarget = [...owned.documentTarget];
+        if (owned.leptosEvent) detail.leptosEvent = owned.leptosEvent;
         details.push(detail);
       }
     }
@@ -287,7 +294,14 @@ export function installResourceObserver(traceCortenLanding = false) {
         const event = new Event(owned.type, { cancelable: true }); event.preventDefault(); target.dispatchEvent(event); dispatched.push(owned.type);
       }
       root.dispatchEvent(new CustomEvent("retired-page-event"));
-      return { before, after: root.outerHTML, dispatched, owned: counts(scope) };
+      let windowEvents;
+      if (traceLeptos) {
+        const click = new MouseEvent("click", { cancelable: true }); click.preventDefault();
+        win.dispatchEvent(click);
+        win.dispatchEvent(new PopStateEvent("popstate", { state: history.state }));
+        windowEvents = ["click", "popstate"];
+      }
+      return { before, after: root.outerHTML, dispatched, owned: counts(scope), windowEvents };
     },
     root(scope) { return roots.get(scope)?.deref() ?? null; },
   }, configurable: false, writable: false });
@@ -309,7 +323,9 @@ export class ResourceAudit {
     if (!observed) throw new Error("Document-start resource instrumentation absent");
     if (observed.rootNotReady) throw new DocumentRootNotReady(observed.rootNotReady);
     if (this.lifecycle) await this.lifecycle.bindRealm(observed.realm);
-    return { observer: randomUUID(), at: performance.now(), scriptExecutionEnabled: this.javaScriptEnabled, nativeContextEvents: [...this.events], ...observed };
+    const sample = { observer: randomUUID(), at: performance.now(), scriptExecutionEnabled: this.javaScriptEnabled, nativeContextEvents: [...this.events], ...observed };
+    if (this.lifecycle?.leptosRegistrations) await this.lifecycle.captureLeptosBootstrap(sample);
+    return sample;
   }
   async retain(observation) {
     if (!observation.scope) return null;
@@ -396,18 +412,21 @@ export class ResourceAudit {
       const probe = await this.page.evaluate((scope) => globalThis.__fullstackBrowserAudit.probe(scope), evidence.before.scope);
       evidence.probe = { observer: randomUUID(), scope: evidence.before.scope, kind: "retired-page-event", at: performance.now(),
         beforeSha256: hash(probe.before), immediateSha256: hash(probe.after), dispatched: probe.dispatched, owned: probe.owned };
+      if (probe.windowEvents) evidence.probe.windowEvents = probe.windowEvents;
       await new Promise((r) => setTimeout(r, observationMs)); await network.drain();
       const html = await handle.evaluate((root) => root.outerHTML);
       try {
         evidence.dom = { observer: randomUUID(), scope: evidence.before.scope, ...await handle.evaluate(readRetiredDOM, evidence.before.document) };
       } catch (error) { evidence.domError = error.message; }
       evidence.probe.afterSha256 = hash(html); evidence.probe.afterAt = performance.now();
-      evidence.probe.afterResources = (await this.checkpoint()).scopes.find((s) => s.scope === evidence.before.scope)?.owned ?? null;
+      const final = await this.checkpoint();
+      if (probe.windowEvents) evidence.probe.resources = final;
+      evidence.probe.afterResources = final.scopes.find((s) => s.scope === evidence.before.scope)?.owned ?? null;
       evidence.probe.requests = structuredClone(network.rows.slice(probeOffset)); evidence.probe.errors = runtimeErrors.slice(errorsAt);
       if (!evidence.retired.owned || Object.values(evidence.retired.owned).some(Boolean) || Object.values(probe.owned).some(Boolean) || !evidence.probe.afterResources || Object.values(evidence.probe.afterResources).some(Boolean)) throw new Error("Retired native scope still owns browser resources");
       if (evidence.probe.beforeSha256 !== evidence.probe.immediateSha256 || evidence.probe.beforeSha256 !== evidence.probe.afterSha256) throw new Error("Retired native DOM changed after event probe");
       if (evidence.probe.requests.length || evidence.probe.errors.length) throw new Error("Retired native event probe produced network work/errors");
-      if (Object.values(evidence.after.unattributed).some(Boolean) || evidence.after.unsupported.length) throw new Error("Unattributed native resources prevent page-ownership qualification");
+      if (Object.values(evidence.after.unattributed).some(Boolean) || evidence.after.unsupported.length) throw new Error(unattributedCleanup);
       evidence.outcome = "observed";
     } catch (e) { evidence.failures.push(e.message); }
     finally {

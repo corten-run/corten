@@ -667,10 +667,23 @@ native context, loader, network and terminal proof. Counts
 stay recorded. Missing identities, later documents, same-document retirement and all other unknown
 work still block qualification. Older evidence does not gain this proof.
 
+The JS-enabled Leptos adapter can separately account for its two Window registrations
+from hydration, one `click` and one `popstate`. The resource ledger and Chromium's native
+registration stacks must identify the same registrations and Window in each observed
+document, including both action checkpoints and the same-document Home cleanup through
+the terminal sample. Replay checks the exact glue and Wasm body digests and call sites,
+CDP script language and context, and matching successful body receipts on that document's
+loader. A new document must supply its own proof. A changed build needs its own review and
+pin; a matching path or a Wasm-looking stack alone proves nothing.
+
 Cleanup clicks the app's real header link away, without forcing unmount, deleting native DOM,
 clearing timers/listeners, or closing connections. For a same-realm retired root it dispatches
 the actual registered event types (default action prevented) plus a retired-page event, then
 observes resource counts, real DOM hashes, requests and errors for the bounded interval.
+Leptos cleanup also dispatches a prevented click and a popstate on Window and checks the
+same detached root. Extra registrations, retained work, requests or errors from the probe,
+and unknown resources (including pending tasks) still refuse. This does not settle parser
+URL identity or change the full-document replacement checks.
 For an ordinary no-JS full-document journey, native CDP destruction and the replacement
 binding can prove retirement instead. The dead realm's DOM, counts and event probe stay null.
 The bounded window requires proved empty long-lived peer and worker populations, reconciled
