@@ -928,20 +928,42 @@ test("matching off-grid prefills cannot qualify a counted comparison", (t) => {
   assert.match(verdict(markdown), /`prefill-f32` has no answer on base and head/);
 });
 
-test("a correct-looking second main cannot qualify an off-grid prefill", (t) => {
-  const { base, head } = builds(t);
+/** A valid transport answer whose probe document is changed for a negative control.
+ * @param {(html: string) => string} change */
+function changedPrefill(change) {
   const wire = answer("prefill-f32").latin1Slice();
   const split = wire.indexOf("\r\n\r\n");
-  const body = wire.slice(split + 4);
-  const first = body.slice(body.indexOf("<main"), body.indexOf("</body>"));
-  const decoy = body.replace(first, first.replace('value="335545.10"', 'value="335545.09"') + first);
-  const headText = wire.slice(0, split).replace(/content-length: \d+/, `content-length: ${decoy.length}`);
+  const body = change(wire.slice(split + 4));
+  const head = wire.slice(0, split).replace(/content-length: \d+/, `content-length: ${body.length}`);
+  return `${head}\r\n\r\n${body}`;
+}
+
+test("a correct-looking second main cannot qualify an off-grid prefill", (t) => {
+  const { base, head } = builds(t);
+  const decoy = changedPrefill((body) => {
+    const first = body.slice(body.indexOf("<main"), body.indexOf("</body>"));
+    return body.replace(first, first.replace('value="335545.10"', 'value="335545.09"') + first);
+  });
   for (const side of [base, head]) {
-    writeFileSync(join(side, "answers", "prefill-f32.http"), `${headText}\r\n\r\n${decoy}`, "latin1");
+    writeFileSync(join(side, "answers", "prefill-f32.http"), decoy, "latin1");
   }
   const { markdown, status, holds } = compare(base, head, { description: counting });
   assert.deepEqual([status, holds], [1, false]);
   assert.match(verdict(markdown), /`prefill-f32` has no answer on base and head/);
+});
+
+test("input text inside an unterminated attribute cannot qualify a prefill", (t) => {
+  const { base, head } = builds(t);
+  for (const broken of [
+    changedPrefill((html) => html.replace("<main>", "<main data-x='>")),
+    changedPrefill((html) => html.replace("</title>", "</title><meta data-x='>")),
+    changedPrefill((html) => html.replace("</title>", "</title><script data-x='></script>")),
+  ]) {
+    for (const side of [base, head]) writeFileSync(join(side, "answers", "prefill-f32.http"), broken, "latin1");
+    const { markdown, status, holds } = compare(base, head, { description: counting });
+    assert.deepEqual([status, holds], [1, false]);
+    assert.match(verdict(markdown), /`prefill-f32` has no answer on base and head/);
+  }
 });
 
 test("equal screen captures with a non-JSON type cannot qualify a comparison", (t) => {

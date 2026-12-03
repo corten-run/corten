@@ -67,11 +67,12 @@ const PAGE = /^<!DOCTYPE html>.*<td>119<\/td><td>A row of the page, about as lon
 export const screenDocument = get("/listing");
 const LISTING = /^<!DOCTYPE html><html\b[^>]*><head>.*<title>Listing<\/title>.*<\/head><body><main>Ashen<\/main><\/body><\/html>$/s;
 
-// Only the probe's head tags may vary before its sole body/main/label. No second body or
-// main can hide an earlier, wrong input. Script text in this probe contains no literal '<'.
-const PREFILL_START = /^<!DOCTYPE html><html lang="[a-zA-Z0-9-]+"><head><meta charset="utf-8"><title>Number field prefill<\/title>(?:(?:<meta |<link )[^<>]*>|<script(?: [^<>]*)?>[^<]*<\/script>)*<\/head><body><main(?: [^<>]*)?><label>Amount/;
+// This probe renders a literal body/main/label. Only complete double-quoted attributes
+// may vary in its generated head tags; the two setup scripts contain no literal '<'.
+const PREFILL_START = /^<!DOCTYPE html><html lang="[a-zA-Z0-9-]+"><head><meta charset="utf-8"><title>Number field prefill<\/title>/;
+const PREFILL_HEAD = /(?:(?:<meta|<link)(?: [a-z][a-z0-9-]*="[^"<>]*")+>|<script(?: [a-z][a-z0-9-]*="[^"<>]*")*>[^<]*<\/script>)*<\/head><body><main><label>Amount/;
 const PREFILL_END = /<\/label><\/main><\/body><\/html>$/;
-const prefill = (/** @type {RegExp} */ input) => new RegExp(PREFILL_START.source + input.source + PREFILL_END.source);
+const prefill = (/** @type {RegExp} */ input) => new RegExp(PREFILL_START.source + PREFILL_HEAD.source + input.source + PREFILL_END.source);
 
 /**
  * Each case: the probe's configuration that answers it, its request for a port, and the answer
