@@ -137,7 +137,9 @@ jobs:
         run: bash scripts/ci-patch-tip.sh
 
   rust-pr-scope:
-    if: github.event_name == 'pull_request'
+    if: >-
+      github.event_name == 'pull_request'
+      && github.workflow_ref == format('{0}/.github/workflows/ci.yml@{1}', github.repository, github.ref)
     runs-on: ubuntu-26.04
     timeout-minutes: 2
     permissions:

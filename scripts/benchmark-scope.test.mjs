@@ -597,7 +597,8 @@ test("required rust includes the long release gate unless a verified prose-only 
   assert.equal(rust.steps[0].env.SCOPE, "${{ needs.rust-pr-scope.result }}");
   assert.equal(rust.steps[0].env.DECISION, "${{ needs.rust-pr-scope.outputs.rust }}");
   const jobs = rustWorkflow();
-  assert.equal(jobs["rust-pr-scope"].if, "github.event_name == 'pull_request'");
+  assert.equal(jobs["rust-pr-scope"].if, "github.event_name == 'pull_request' && " +
+    "github.workflow_ref == format('{0}/.github/workflows/ci.yml@{1}', github.repository, github.ref)");
   for (const lane of [jobs["rust-checks"], release]) {
     assert.ok(lane.needs.includes("rust-pr-scope"));
     assert.match(lane.if, /!\(github.event_name == 'pull_request' && needs.rust-pr-scope.result == 'success' && needs.rust-pr-scope.outputs.rust == 'prose-only'\)/);
