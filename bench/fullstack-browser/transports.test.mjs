@@ -35,7 +35,7 @@ test("Leptos enhanced writes require an observed submit, exact endpoint, and all
   });
   const fields = "item_id=item_2&target_price=1%2C25&tag=fr-FR&email=a%40b.test";
   const submitReceipt = { documentSha256: observed.enhancement.documentSha256, at: 2000, prevented: true };
-  const row = { formBefore: observed, leptosSubmit: submitReceipt, dispatchStartedAt: 99, timing: { settledObservedMs: 20 } };
+  const row = { formBefore: observed, leptosSubmit: submitReceipt, at: 70, dispatchStartedAt: 99, timing: { settledObservedMs: 20 }, resourcesAtDOM: { at: 120 } };
   const posted = { method: "POST", path, query: {}, transport, resource: "fetch", urlSha256: digest(origin + path), status: 200, completed: true, failure: null,
     leptos: { documentSha256: submitReceipt.documentSha256, at: 2001, payloadSha256: payload(fields) } };
   const document = { method: "GET", path: first, resource: "document", status: 200, completed: true, failure: null, urlSha256: digest(origin + first) };
@@ -68,7 +68,7 @@ test("Leptos enhanced writes require an observed submit, exact endpoint, and all
     identityObservation: { documentSha256: submitReceipt.documentSha256, finishedAt: 96 } }],
   events: [...exchange("js", "GET", digest(glue), 31), ...exchange("wasm", "GET", digest(wasm), 35), ...exchange("post", "POST", posted.urlSha256, 101, dispatch)] };
   const read = (current = row, request = posted, firstStep = initial, platformLifecycle = journal) => leptosWriteEndpoint(current, request, step,
-    { steps: [firstStep, previous, current], clock: { timeOrigin: 1900 }, platformLifecycle });
+    { steps: [firstStep, previous, current], clock: { timeOrigin: 1900, startedAt: 20 }, platformLifecycle });
   assert.equal(path, base.leptosAction);
   assert.equal(read(), base.leptosAction);
   for (const patch of [{ path: base.action }, { method: "GET" }, { resource: "document" }, { transport: "document" },
@@ -106,6 +106,9 @@ test("Leptos enhanced writes require an observed submit, exact endpoint, and all
     leptosSubmit: { ...submitReceipt, documentSha256 } };
   assert.equal(read(changed, { ...posted, leptos: { ...posted.leptos, documentSha256 } }), null);
   assert.equal(read({ ...row, leptosSubmit: { ...submitReceipt, at: 1800 } }, { ...posted, leptos: { ...posted.leptos, at: 1801 } }), null);
+  // The earlier preparation clock cannot make this a post-settlement DOM read.
+  assert.equal(read({ ...row, resourcesAtDOM: { at: 102 } }), null);
+  assert.equal(read({ ...row, at: 80 }), null);
 });
 
 test("a real submit-shaped or click-only JavaScript fetch cannot stand in for the Leptos Wasm initiator", { timeout: 30000 }, async () => {

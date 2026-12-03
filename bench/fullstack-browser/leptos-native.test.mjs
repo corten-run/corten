@@ -7,6 +7,7 @@ import { cellReader } from "./cell-records.mjs";
 import { openEvidence } from "./native-evidence.mjs";
 import { leptosWriteEndpoint } from "./navigation.mjs";
 import { run } from "./run.mjs";
+import { validateSaved } from "./verify.mjs";
 
 test("the real hydrated Leptos writes pass capture and saved replay", {
   skip: process.env.CORTEN_NATIVE_LEPTOS !== "1" && "requires opt-in production Leptos Docker build and Chromium",
@@ -19,6 +20,11 @@ test("the real hydrated Leptos writes pass capture and saved replay", {
   const summary = await run(["w1", "--build", "--out", folder, "--apps", "leptos", "--cases", cases.join(",")]);
   assert.equal(summary.code.dirty, false);
   assert.deepEqual(summary.cleanupFailures, []);
+  const saved = await validateSaved({ folder, round: "w1", commit: summary.code.commit });
+  assert.deepEqual(saved.invalid, []);
+  assert.equal(saved.intrinsic.valid, true);
+  assert.equal(saved.qualificationPassed, false);
+  assert.deepEqual(saved.cells.filter((c) => c.selected).map((c) => [c.app, c.case]).sort(), cases.map((key) => ["leptos", key]).sort());
   const read = cellReader(summary, openEvidence(folder));
   for (const key of cases) {
     const cell = summary.cells.leptos.find((c) => c.case === key);

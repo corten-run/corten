@@ -164,9 +164,10 @@ export function leptosWriteEndpoint(row, request, action, evidence, journal = ev
   if (request.urlSha256 !== urlHash(path)) return null;
   const before = evidence.steps[evidence.steps.indexOf(row) - 1];
   const { dispatchStartedAt: start, timing } = row, end = start + timing?.settledObservedMs;
-  const origin = evidence.clock?.timeOrigin;
+  const origin = evidence.clock?.timeOrigin, caseStart = evidence.clock?.startedAt;
   const within = (at, from, to) => Number.isFinite(at) && Number.isFinite(from) && Number.isFinite(to) && from <= at && at <= to;
-  if (!before?.dom?.observer || ![origin, start, timing?.settledObservedMs].every(Number.isFinite)
+  if (!before?.dom?.observer || ![origin, caseStart, row.at, timing?.settledObservedMs].every(Number.isFinite)
+    || !within(start, caseStart + row.at, end) || !within(end, start, row.resourcesAtDOM?.at)
     || !Array.isArray(journal?.documents) || !Array.isArray(journal?.events)
     || !within(submit.at, origin + start, origin + end) || !within(request.leptos.at, submit.at, origin + end)) return null;
   const docs = journal.documents.filter((d) => d.observer === before.dom.observer);
