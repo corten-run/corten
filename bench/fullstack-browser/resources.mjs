@@ -351,10 +351,11 @@ function installHotwireResourceObserver(install, roles) {
     const sample = checkpoint(allowRootNotReady);
     if (!sample.scope || !sample.unattributedDetails.length) return sample;
     const session = read(win, ["Turbo", "session"]), app = own(win, "Stimulus");
-    turbo ??= session; stimulus ??= app;
+    if (!turbo && session && typeof session === "object") turbo = new WeakRef(session);
+    if (!stimulus && app && typeof app === "object") stimulus = new WeakRef(app);
     const root = audit.root(sample.scope);
     const frames = root?.isConnected && root.matches("article.marketplace") ? root.querySelectorAll("turbo-frame#marketplace-alert") : [];
-    const owners = { turbo: session === turbo ? turbo : null, stimulus: app === stimulus ? stimulus : null,
+    const owners = { turbo: session === turbo?.deref() ? session : null, stimulus: app === stimulus?.deref() ? app : null,
       frame: frames.length === 1 && frames[0].isConnected ? own(frames[0], "delegate") : null };
     const live = paths.map(([owner, ...path]) => read(owners[owner], path));
     const claims = [];
