@@ -136,6 +136,32 @@ export function reconcileRequests(evidence, navigation = null, jsNavigation = nu
   return result;
 }
 
+function leptosHomeReplacement(journal, requests, { before, after, navigation }) {
+  const at = navigation.at, frame = journal.target.target;
+  const opening = journal.documents.findLast((d) => d.realm === before.realm && d.scope === before.scope
+    && d.path === before.document?.path && d.identityObservation?.finishedAt <= at);
+  const landing = journal.documents.at(-1);
+  if (!opening || landing?.realm !== after.realm || landing.scope !== after.scope || landing.path !== "/"
+    || before.realm === after.realm || opening.frame !== frame || landing.frame !== frame || opening.loader === landing.loader
+    || landing.observedAt < after.at) return false;
+  const completed = (doc) => {
+    const binding = journal.realms.find((r) => r.realm === doc.realm);
+    if (!binding || !journal.events.some((e) => e.event === "Runtime.executionContextCreated" && e.default === true
+      && e.frame === frame && e.context === binding.context && e.uniqueId === doc.identityObservation?.uniqueId
+      && e.receivedAt <= binding.observedAt)) return null;
+    return requests.find(({ dispatch: d, terminal }) => d.type === "Document" && d.frame === frame && d.loader === doc.loader
+      && d.urlSha256 === doc.identityObservation.documentSha256 && terminal?.event === "Network.loadingFinished");
+  };
+  const origin = completed(opening), destination = completed(landing);
+  const commits = journal.events.filter((e) => e.event === "Page.frameNavigated" && e.frame === frame);
+  const from = commits.findLast((e) => e.receivedAt < at), to = commits.find((e) => e.receivedAt >= at);
+  return Boolean(origin && destination && origin.terminal.receivedAt <= at && destination.dispatch.method === "GET"
+    && at <= destination.dispatch.receivedAt && opening.identityObservation.uniqueId !== landing.identityObservation.uniqueId
+    && from?.loader === opening.loader && to?.loader === landing.loader && to.path === "/" && to.navigationType === "Navigation"
+    && destination.dispatch.receivedAt <= to.receivedAt && to.receivedAt <= after.at
+    && commits.findLast((e) => e.receivedAt <= after.at) === to);
+}
+
 // This is multiset conservation, not a guessed bijection between protocol IDs.
 export function reconcileNativeNetwork(evidence, documentNavigation = evidence.documentNavigationProof !== undefined) {
   const result = { outcome: "unknown", reasons: [], namespace: null, requests: [] };
@@ -157,22 +183,26 @@ export function reconcileNativeNetwork(evidence, documentNavigation = evidence.d
     const disabled = new Set((classified?.requests ?? []).filter((r) => r.classification === "intentionally-disabled-preload"
       && r.dispatch.method === "GET" && !r.response && r.terminal?.blockedReason === "csp" && r.terminal.errorText === "" && r.terminal.canceled === false)
       .map((r) => r.dispatch.request));
-    const c = evidence.nativeCleanup, last = evidence.steps?.at(-1), target = c?.after;
-    const needsHistoryHome = evidence.architecture === "leptos" && evidence.environment?.js === true
-      && text(c?.before?.realm) && c.before.realm === target?.realm;
-    const historyHomes = j.documents?.filter((d) => d.historyHome !== undefined) ?? [];
-    if (needsHistoryHome || historyHomes.length) {
-      const [doc] = historyHomes;
-      need(needsHistoryHome && historyHomes.length === 1
-        && c.navigation?.via === "native-header-link" && c.navigation.path === "/" && target.document?.path === "/"
-        && text(c.before.scope) && text(target.scope) && c.before.scope !== target.scope
+    const network = nativeNetworkRequests(j, disabled); need(!network.reasons.length, network.reasons.join("; "));
+    const c = evidence.nativeCleanup, last = evidence.steps?.at(-1)?.resources, before = c?.before, target = c?.after;
+    const leptosCleanup = evidence.architecture === "leptos" && evidence.environment?.js === true
+      && (c?.navigation != null || target != null || c?.outcome === "observed");
+    if (leptosCleanup || network.historyHomes.length) {
+      const doc = network.historyHomes[0]?.doc;
+      const home = leptosCleanup && c.navigation?.via === "native-header-link" && c.navigation.path === "/"
+        && target?.document?.path === "/" && text(before?.realm) && text(target.realm)
+        && text(before.scope) && text(target.scope) && before.scope !== target.scope
+        && before.scope === last?.scope && before.realm === last.realm
+        && [before.at, c.navigation.at, target.at].every(finite) && before.at <= c.navigation.at && c.navigation.at <= target.at;
+      const replacement = home && !network.historyHomes.length && leptosHomeReplacement(j, network.requests, c);
+      const scopes = Array.isArray(target?.scopes) ? target.scopes.filter((s) => s?.scope === target.scope) : [];
+      need(replacement || home && network.historyHomes.length === 1 && before.realm === target.realm
         && doc.realm === target.realm && doc.scope === target.scope
-        && c.before.scope === last?.resources?.scope && c.before.realm === last.resources.realm
-        && [c.before.at, c.navigation.at, target.at].every(finite) && c.before.at <= c.navigation.at && c.navigation.at <= target.at
+        && scopes.length === 1 && scopes[0].connected === true
+        && (c.outcome !== "observed" || c.released?.realm === target.realm && c.released.scope === target.scope)
         && isDeepStrictEqual(doc.historyHome, { clickedAt: c.navigation.at, seenAt: target.at }),
       "Same-document Home parser observation does not match the Leptos cleanup");
     }
-    const network = nativeNetworkRequests(j, disabled); need(!network.reasons.length, network.reasons.join("; "));
     const bodies = events.filter((e) => ["native-document-body", "native-response-body"].includes(e.event)), byDispatch = new Map(), used = new Set(), origins = new Set();
     for (const body of bodies) {
       const key = JSON.stringify([body.request, body.dispatchAt]);

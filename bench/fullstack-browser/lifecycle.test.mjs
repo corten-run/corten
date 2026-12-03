@@ -77,12 +77,14 @@ test("Leptos Home history receipt retains the original native loader without inv
       navigationType: "historyApi" });
     const home = await audit.checkpoint();
     assert.equal(home.realm, old.realm); assert.notEqual(home.scope, old.scope);
-    await recordDocument(home, { clickedAt, seenAt: home.at });
+    const released = await audit.checkpoint();
+    await recordDocument(released, { clickedAt, seenAt: home.at });
     await network.drain();
     const snapshot = await journal.finishObservation({ observationMs: 25 });
     assert.deepEqual(nativeNetworkRequests(snapshot).reasons, []);
     const evidence = { architecture: "leptos", environment: { js: true }, platformLifecycle: snapshot, steps: [{ resources: old }],
-      requestLedger: network.rows, nativeCleanup: { before: old, after: home, navigation: { via: "native-header-link", path: "/", at: clickedAt } } };
+      harnessClosedLifecycle: structuredClone(snapshot), requestLedger: network.rows,
+      nativeCleanup: { outcome: "observed", before: old, after: home, released, navigation: { via: "native-header-link", path: "/", at: clickedAt } } };
     const replay = reconcileNativeNetwork(evidence);
     assert.equal(replay.outcome, "reconciled", replay.reasons.join("; "));
     const workers = replayWorkerAbsence(snapshot);
@@ -112,6 +114,24 @@ test("Leptos Home history receipt retains the original native loader without inv
     });
     assert.deepEqual(scopeReplays, Array.from({ length: 3 }, () => ({ outcome: "unknown", reasons: missingHome.reasons })),
       "Missing, null, and copied landing scopes must not waive the Home receipt");
+    const forgedScope = structuredClone(evidence);
+    forgedScope.nativeCleanup.after.scope = "forged-home-scope";
+    for (const j of [forgedScope.platformLifecycle, forgedScope.harnessClosedLifecycle]) j.documents.at(-1).scope = "forged-home-scope";
+    const withInventory = structuredClone(forgedScope);
+    withInventory.nativeCleanup.after.scopes.find((s) => s.scope === home.scope).scope = "forged-home-scope";
+    const withRelease = structuredClone(forgedScope);
+    withRelease.nativeCleanup.released.scope = "forged-home-scope";
+    const disconnected = structuredClone(evidence);
+    disconnected.nativeCleanup.after.scopes.find((s) => s.scope === home.scope).connected = false;
+    const realmMutations = [undefined, "forged-home-realm"].map((realm) => {
+      const after = { ...home, realm };
+      if (realm === undefined) delete after.realm;
+      return { ...evidence, platformLifecycle: stripped, harnessClosedLifecycle: structuredClone(stripped),
+        nativeCleanup: { ...evidence.nativeCleanup, after } };
+    });
+    const cases = { forgedScope, withInventory, withRelease, disconnected, missingRealm: realmMutations[0], renamedRealm: realmMutations[1] };
+    assert.deepEqual(Object.fromEntries(Object.entries(cases).map(([key, e]) => [key, reconcileNativeNetwork(e).outcome])),
+      Object.fromEntries(Object.keys(cases).map((key) => [key, "unknown"])));
     assert.equal(reconcileNativeNetwork({ ...evidence, architecture: "next-pages" }).outcome, "unknown");
     assert.equal(reconcileNativeNetwork({ ...evidence, nativeCleanup: { ...evidence.nativeCleanup,
       after: { ...home, scope: old.scope } } }).outcome, "unknown");
@@ -165,13 +185,16 @@ test("Leptos Home document replacement still reconciles without a history receip
     await recordDocument(await audit.checkpoint());
     await network.drain(); const snapshot = await journal.finishObservation({ observationMs: 25 });
     assert.ok(snapshot.documents.every((doc) => doc.historyHome === undefined));
-    const replay = reconcileNativeNetwork({ architecture: "leptos", environment: { js: true }, platformLifecycle: snapshot,
-      steps: [{ resources: old }], requestLedger: network.rows, nativeCleanup: cleanup });
+    const evidence = { architecture: "leptos", environment: { js: true }, platformLifecycle: snapshot,
+      steps: [{ resources: old }], requestLedger: network.rows, nativeCleanup: cleanup };
+    const replay = reconcileNativeNetwork(evidence);
     assert.equal(replay.outcome, "reconciled", replay.reasons.join("; "));
     const home = replay.requests.filter(({ dispatch }) => dispatch.type === "Document" && dispatch.path === "/");
     assert.equal(home.length, 1);
     assert.notEqual(home[0].dispatch.loader, snapshot.documents[0].loader);
     assert.equal(home[0].terminal.event, "Network.loadingFinished");
+    const lateClick = { ...cleanup, navigation: { ...cleanup.navigation, at: cleanup.after.at } };
+    assert.equal(reconcileNativeNetwork({ ...evidence, nativeCleanup: lateClick }).outcome, "unknown");
   } finally {
     await browser?.close(); server.closeAllConnections(); await new Promise((resolve) => server.close(resolve));
   }
