@@ -527,6 +527,9 @@ impl sealed::Sealed for f32 {
         if !(min < self && step > 0.0 && places <= NATIVE_DECIMAL_PLACES && f32_cap_needs_check(min, self, step, places)) {
             return;
         }
+        if places > 12 && drawn_cap_covers_step(self, step, &out[hi.clone()]) {
+            return;
+        }
         let adjusted = || {
             let e = -(places as i32);
             let from = Decimal::from_display(from)?.at(e)?;
@@ -809,6 +812,20 @@ fn f32_cap_needs_check(min: f32, max: f32, step: f32, places: usize) -> bool {
         }
     }
     true
+}
+
+// Called with the cap's Display spelling and a positive step. The grid point
+// at or below the drawn cap is less than one drawn step away, for any origin.
+fn drawn_cap_covers_step(max: f32, step: f32, cap: &str) -> bool {
+    if !max.is_normal() || max.fract() == 0.0 {
+        return false;
+    }
+    let lower = (f64::from(max.next_down()) + f64::from(max)) * 0.5;
+    // The lower midpoint is exact in f64. The drawn step rounds to step, so it
+    // is below its successor. Both the sum and the parsed cap round once: a
+    // strict comparison proves the grid point lies above the midpoint and no
+    // higher than the drawn cap, which already rounds to max. Equality defers.
+    cap.parse::<f64>().is_ok_and(|drawn| drawn > lower + f64::from(step.next_up()))
 }
 
 // Use the decimals already drawn for these hints (or already read to check a prefill).
@@ -1615,10 +1632,37 @@ mod tests {
         bounds.render_attrs(&mut out);
         assert_eq!(out, r#" value="5.0000000000001" min="0.0000000000001" max="1000.00006" step="0.000001""#);
         assert!(f32_cap_needs_check(bounds.min(), bounds.max(), bounds.step_size(), 13));
+        assert!(drawn_cap_covers_step(bounds.max(), bounds.step_size(), &bounds.max().to_string()));
         for text in ["1000.0000600000001", "1000.0000590000001"] {
             assert_eq!(text.parse::<f32>().unwrap().to_bits(), bounds.max().to_bits());
             let digits = Decimal::from_display(text).unwrap().at(-13).unwrap();
             assert_eq!(cap_grid_rounds_to(bounds.max(), 13, digits as i64), Some(true));
+        }
+    }
+
+    #[test]
+    fn a_tight_grid_proof_uses_the_drawn_cap_and_defers_at_the_midpoint() {
+        // A step down from the stored cap stays in its rounding interval.
+        // A step down from its drawn spelling does not.
+        let cap = 1000.00006_f32;
+        let bounds = Bounds::new(1e-13_f32, cap).step(0.0000298);
+        assert!(f32_cap_needs_check(bounds.min(), cap, bounds.step_size(), 13));
+        assert!(!drawn_cap_covers_step(cap, bounds.step_size(), &cap.to_string()));
+        assert_eq!("1000.0000304000001".parse::<f32>(), Ok(cap.next_down()));
+        assert_eq!("1000.0000602000001".parse::<f32>(), Ok(cap));
+        let mut out = String::new();
+        bounds.render_attrs(&mut out);
+        assert_eq!(out, r#" min="0.0000000000001" max="1000.0000602000001" step="0.0000298""#);
+
+        for cap in [-2048.25_f32, 2048.25] {
+            let half = (cap - cap.next_down()) * 0.5;
+            let drawn = cap.to_string();
+            // With step.next_up() == half, the threshold equals the drawn cap.
+            assert!(!drawn_cap_covers_step(cap, half.next_down(), &drawn));
+            assert!(drawn_cap_covers_step(cap, half.next_down().next_down(), &drawn));
+        }
+        for cap in [0.0_f32, -0.0, f32::from_bits(1), f32::MIN, f32::MAX] {
+            assert!(!drawn_cap_covers_step(cap, 1e-18, &cap.to_string()));
         }
     }
 
