@@ -336,11 +336,14 @@ build without it, such as the default features. Behind an unused `Upgrade` hyper
 a refusal it has not flushed, and `compress` changes the bytes of the answers before it, so the two
 builds list different totals. Each set's current totals were measured the same in Linux containers
 held to 2, 4 and 8 CPUs ([the account](docs/design.md#choice-own-http1) says which). After it the job
-runs the same gate at nine more fixed seeds, 7,000 streams made at random at each, and requires
-one passing test and one report of 7,000 streams for each of those seeds and no other: no
-failure at any seed, the bound of the head-limit
-and switch classes at each and the two stricter classes' bounds over the nine together, with no
-totals pinned.
+runs the same gate at nine more fixed seeds, 30,000 streams made at random at each, and requires
+one passing test and one report of 30,000 streams for each of those seeds and no other: no
+failure at any seed, the bound of the head-limit and switch classes at each and the stricter
+classes' and the sixth class's bounds over the nine together, with no totals pinned. It sends
+30,000 and not fewer so that it reaches the three streams a review found at three of those seeds,
+which 7,000 did not; that takes about as long as the long run's step, or a little longer (the
+account gives both),
+and a gate that catches what it was added for is worth it.
 
 Hosted coverage starts when the change adding this step merges. The required `rust` check runs
 the gate on each pull request's candidate merge as of the run and again on tested `main` tips.

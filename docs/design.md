@@ -12724,11 +12724,16 @@ rules something out.
     which holds each of its streams that ends before the head does to an answer alike and each
     other to the third class alone: its listed streams would swamp the class's bound if they
     were counted in the general run. It fails on any stream where
-    Corten's connection is laxer than hyper's (it answers more requests, or the app answers one
-    hyper refused), on a difference in any byte that is not on the list, on a panic and
+    Corten's connection is laxer than hyper's (it answers more requests, but for the third and
+    sixth classes below, or the app answers one hyper refused), on a difference in any byte that
+    is not on the list, on a panic and
     on a hang, which the test's own thread tells by the clock when no stream has finished in two
     minutes (time on a run's thread is paused, and a server that never stops working would keep
-    it from passing). The list has five classes. The fourth and fifth are the exact cut and
+    it from passing). The gate measures agreement with hyper, and agreement is not the target:
+    where the two connections differ, the RFC decides, and Corten's connection is not changed to
+    match hyper where it is the more correct; such a difference is a class of the list, named
+    with its section and checked by its bytes, and a difference where Corten's is the less
+    correct is a defect of the connection, not a class. The list has six classes. The fourth and fifth are the exact cut and
     tunnel refusal above; the bodies branch's later rules bind them where they are true of
     them (the close taken in the snapshot of the refusal's end, a complete CRLF head, nothing
     behind the final answer, which their exact comparisons already require), and a
@@ -12742,7 +12747,12 @@ rules something out.
     complete head with CRLF line ends if one started: a streaming body may fail after the head
     has gone out. The refusal is judged on the whole capture, and the close is taken in the
     snapshot in which the final answer ended. For
-    both framing fields it requires a complete server 400 with a zero-length body. A stream
+    both framing fields it requires a complete server 400 with a zero-length body, which RFC 9112
+    section 6.3 allows a server (it may refuse such a request, and must close behind its
+    answer), whether hyper's connection read the body by its chunks and answered or gave the
+    request to the app and closed before the app answered: one answer more than hyper's, where
+    it is the connection's own refusal behind the same answers, goes to this judgment and not
+    to the laxer verdict, and any answer more of the app's stays laxer. A stream
     in which Corten is laxer is never of either class (`the_judge_names_each_kind_of_difference`
     holds the judge to both, including differences in earlier headers and bodies and partial
     refusals). The first class also requires complete server refusals with zero-length bodies:
@@ -12766,7 +12776,36 @@ rules something out.
     [#2446 The differential gate's head-limit class lists a 431 sent before the limit was reached, and a refusal that does not close](https://github.com/corten-run/corten/issues/2446)).
     The bytes are counted at the end of the exchange and not where the refusal begins, so a
     431 begun below the limit while the rest of its head was still being accepted is not told
-    apart yet: that issue stays open for it.
+    apart yet: that issue stays open for it. The sixth class is of requests Corten's connection
+    answers behind the point where hyper's closed: a complete request behind which the client
+    closed its sending side, which RFC 9112 section 9.6 says does not mean the client wants no
+    answer (the maintainer's decision of 2026-11-29, below), and requests behind one whose body
+    the app left unread and hyper's had not read to its end, which Corten's reads to its end by
+    its framing and reads on (RFC 9112 section 6.3; RFC 9110 section 10.1.1 lets a server that
+    has answered go on reading the content, and hyper's closes, saying so in its answer or not).
+    The last of those may be a head Corten's refuses with its own 400 and closes behind, as RFC
+    9112 section 2.2 says a server should for bytes that are not a request. It is checked by its
+    bytes and by hyper's own answers: hyper's connection closed before the gate's last request
+    with nothing behind, what it sent is all Corten's sent before that request or all of
+    Corten's up to a status line (where hyper's last answer says it closes, Corten's is that
+    answer without the line), no request it answered asks to close, each further request
+    Corten's answered is whole in what was sent by its framing and none but the last asks to
+    close, and those requests, sent alone to hyper's connection in one write over a wide pipe,
+    are answered with exactly Corten's bytes, and its answer and close to the gate's last
+    request where Corten's answered that too; where it did not, the client had closed its side
+    and Corten's closed behind its answers, or Corten's last answer is its own 400 to a head the
+    common parser refuses, which hyper's refuses alone with the same bytes and closes behind. An
+    answer of another body, a connection kept where hyper's alone closes, or a refusal not
+    closed behind, is not of the class
+    (`requests_answered_on_behind_hyper_close_are_listed_only_as_hyper_answers_them_alone`).
+    The fifth class also takes a whole `CONNECT` behind which the client closed its side, which
+    Corten's refuses with its exact 501 and hyper's answers nothing to, but only where hyper's
+    opens the tunnel, behind the same answers, when a replay sends the same writes from a client
+    that stays. The first also takes a malformed head both connections refuse with the same
+    empty 400 and close behind, which hyper's sends only once the gate's last request wakes its
+    connection, where the common parser refuses that head for its grammar (RFC 9112 section 2.2)
+    and the bytes on both are the same
+    (`a_refusal_hyper_sends_behind_the_last_request_is_listed_only_where_both_are_alike`).
     (Two reviews found the gate had
     compared the whole stream's length, which let a short head's refusal through behind requests
     that were long together, and had compared text read leniently, which lets bytes that only
@@ -12792,11 +12831,11 @@ rules something out.
     built with (below), the streams alike, the streams listed, each listed class, the refusals
     a replay held whole and the limit refusals a replay held. The head-limit, cut-refusal and
     CONNECT classes together must be fewer than one stream in 200, and each of the two
-    stricter classes fewer than one in 2,000. Behind it the job runs the gate at nine more
-    fixed seeds (`own_and_hyper_answer_every_stream_alike_at_more_seeds`: 1, 2, 3, 424242,
-    77777777, 918273645, 555000111, 1234567890123 and 20261202), 7,000 streams made at random
+    stricter classes and the sixth fewer than one in 2,000. Behind it the job runs the gate at
+    nine more fixed seeds (`own_and_hyper_answer_every_stream_alike_at_more_seeds`: 1, 2, 3, 424242,
+    77777777, 918273645, 555000111, 1234567890123 and 20261202), 30,000 streams made at random
     at each and not the fixed ones, which are the same at every seed. No stream may fail at any
-    seed, the first bound holds at each, and the two stricter bounds over the nine together:
+    seed, the first bound holds at each, and the other three over the nine together:
     at a seed of this size each stricter class is a few streams, as many as its bound allows
     give or take a few (at 8,000 a seed, five of the nine had 4 or 5 streams with both
     framing fields, where the bound allows 3, and the nine together 27 in 72,000, one in
@@ -12806,7 +12845,12 @@ rules something out.
     a bare LF among trailers in one) and 2.9 without `compress`, where the long run took 9.6
     and 11.6 seconds in two runs with all features and 10.1 without, each measured in a release
     build in a container held to four CPUs; the hosted step of the long run took 5 to 9
-    seconds in three runs on `main`. A pull
+    seconds in three runs on `main`. That size did not reach the three streams a review failed on
+    at three of these seeds (16429, 23274 and 24317, below), so the step now sends 30,000 a
+    seed, which reaches all three: at 30,000 the nine passed in 10.2 seconds with all features
+    and 15.5 without `compress`, where the long run took 10.2 and 12.9 seconds, measured the
+    same way. The step now takes about as long as the long run, or a little longer, and a step
+    that reaches what it was added for is worth that. A pull
     request that changes either connection reports the seed and counts from
     its CI log and updates a changed expected total in the same change. Before protocol
     switches, the bodies branch's run at `17b71e898`, seed 20261124, sent 255,174 streams:
@@ -12938,8 +12982,73 @@ rules something out.
     behind an unused Upgrade in streams 42170 and 145079, and with `compress` in 206003 too,
     are alike now; fourteen more streams stay in the fourth class with another cut or replay
     (in the build without `compress` that is where the five fewer replays are). Of the nine
-    more seeds, the gate now runs 7,000 streams made at random at each in `rust-release`, after
-    the long run (above).
+    more seeds, the gate then ran 7,000 streams made at random at each in `rust-release`, after
+    the long run, and now runs 30,000 (above).
+
+    A second security review ran the long run at more seeds again and found two kinds of
+    stream that failed where Corten's connection is the more correct, and one where it is the
+    less. In four (12353 of seed 600613, 32636 of seed 23, 8379 of seed 20261203 and 27547 of
+    seed 42) Corten's connection refused a head with a length and chunks with its own 400 and
+    closed, where hyper's gave the request to the app and closed before the app answered,
+    sending nothing for it. The gate called that one answer more, and laxer; it now sends one
+    answer more that is the connection's own refusal behind the same answers to the third
+    class's judgment, which lists it by the refused request's bytes or fails it, and an answer
+    more of the app's is still laxer. In two (36380 of seed 1099511628211 and 24673 of seed 4242)
+    Corten's answered requests behind the point where hyper's closed: a chunked `POST` read
+    whole behind which the client closed its side, and requests behind a `HEAD` that expected
+    to continue and whose body the app left unread. Those are the sixth class (above). The
+    third kind is stream 31316 of seed 42: its third request, a `GET /` with a body of 2,986
+    bytes, came whole in the last write, and the client closed its side behind it; hyper's
+    connection answered it and Corten's did not. RFC 9112 section 9.6 says the close of a
+    client's sending side does not mean it wants no answer, and the maintainer's decision of
+    2026-11-29 (above) is that such a request gets its answer; Corten's connection gives it none
+    under the rule that decision will change. That is a defect of the connection, left to its
+    own change: the stream still fails at that seed, and no class lists it. Then the long run
+    went at 30,000 streams to 64 seeds no list had held (9100000017 and every 7,919th after it).
+    Sixty passed. Three more streams were of the sixth class with the one answer more to the
+    gate's last request alone (15113 of seed 9100174235, 27995 of seed 9100269263 and 32945 of
+    seed 9100490995), which the class now takes. In the fourth, 19271 of seed 9100395967, the
+    client closed its side behind a `GET /drip` that expected to continue and whose body came
+    whole; Corten's connection cut its chunked answer after the first piece, where hyper's sent
+    it whole. Both connections give up an answer in progress when they find the client's end
+    (A client that closes its side, above), and look for it at different times; under that
+    decision a request read whole is answered, so this stream too waits on that change
+    and still fails. A second batch of 64 (6700000003 and every 104,729th after it) failed at
+    three. In 12832 of seed 6705550640 hyper's connection said in its answer to a `GET /wait`
+    with a chunked body the app left unread that it would close, and closed; Corten's read the
+    body, which was all there, kept the connection and answered the gate's last request, and
+    in 12721 of seed 6706493201 Corten's read on behind such a body to a head with lone CRs for
+    line ends and refused it with its own 400 and closed, where hyper's sent nothing more. Both
+    are the sixth class now (above). In 37611 of seed 6703246602 the client closed its side
+    behind a whole `GET` that hyper's answered (421, for its host) and Corten's did not: the
+    defect of stream 31316 of seed 42 again, and it stays failing too. A third batch of 64
+    (5300000011 and every 65,537th after it) failed at four. In 34870 of seed 5303407935
+    Corten's connection answered a request of the stream that asked to close behind a chunked
+    body the app left unread, and closed, where hyper's had closed behind that body: the sixth
+    class too, which now takes a last request that asks to close. The other three are that
+    defect: in 24691 of seed 5301638436 and 18889 of seed 5303604546 the client closed its
+    side behind a whole request that hyper's answered (with 405) and Corten's did not, and in
+    37267 of seed 5300000011, behind a whole `DELETE` that expected to continue, which neither
+    connection answered, Corten's sent `100 Continue` first, though its own rule is to tell a
+    client gone by its body's end nothing (`a_client_gone_by_its_bodys_end_is_written_no_more`);
+    once such a request is answered, as decided, that is moot. A fourth batch of 64
+    (7700000029 and every 131,071st after it) failed at four. In 24419 of seed 7701572881 the
+    client closed its side behind a whole `CONNECT` with a chunked body; Corten's refused it
+    with its 501, as it refuses every tunnel, and hyper's, which drops a request with its
+    client's end behind it, sent nothing, and opens the tunnel for a client that stays: the
+    fifth class now takes it (above). In 14264 of seed 7705505011 both refused a malformed head
+    with the same 400, Corten's at once and hyper's only once the gate's last request came: the
+    first class now takes it (above). 30760 of seed 7705898224 and 29003 of seed 7706029295 are
+    the defect again (in the second, Corten's sent `100 Continue` before it gave the request
+    up). Each batch was run again with the gate as changed for it and failed then only at that
+    defect; the later changes only let more streams onto the list. A fifth batch of 64
+    (3100000037 and every 262,147th after it), with the gate as it now is, failed at two
+    streams, both that defect: 26722 of seed 3115466710, and 34039 of seed 3114418122, with
+    `100 Continue` first; built with the default features, the same batch failed at the same
+    two streams and no other. Every failure the batches found is listed now or is
+    that one defect, which is not the gate's to list. With the gate's changes the canonical run
+    gives the totals it gave before in both builds, with none in the sixth class: no stream of
+    it moved.
 
     Hosted coverage starts at the merge that adds the long run to required CI. The required
     run tests the pull request's candidate merge as it stood when checked, and runs again on
@@ -13452,8 +13561,9 @@ rules something out.
     fingerprint has the head and the body's bytes), so the gate compares how trailers frame a
     body and not what the app reads of them, which the fixed `/framing` comparisons in
     `h1_body.rs` do; streams beyond the seeds it runs at: the canonical seed, at 250,000
-    streams made at random with every total pinned, and nine more at 7,000 each with no failure,
-    but no total pinned and the stricter classes' bounds held only over the nine together;
+    streams made at random with every total pinned, and nine more at 30,000 each with no failure,
+    but no total pinned and the bounds of the stricter classes and the sixth held only over the
+    nine together (the 64 seeds of the account above were run once, not by CI);
     TLS, which no test in the crate has with
     the switch on or off, since the crate
     has no TLS library among its dependencies or its tests' (a fixed test compares both servers
@@ -13966,6 +14076,11 @@ rules something out.
     nine more seeds with all features and with the default ones, none failing;
     2026-12-02, on the tree of `814b9545da`, the long gate with each feature set's release
     binary in containers held to two and to eight CPUs, the same totals as on four;
+    2026-12-02, on the tree of `b09b5c9acf` with the gate's sixth class, release builds with LTO
+    off in a container held to four CPUs: the long gate with all features and with the default
+    ones, each passing its pin, the nine more seeds at 30,000 streams with each, and 320 seeds
+    no list had held at 30,000 streams (five batches of 64, the fifth with each feature set),
+    every failure there listed or the defect the account names;
     2026-12-02, the HttpArena resilience profile (`MDA2AV/HttpArena@42feb9fe37`)
     on `4614847263` with the switch on and off, a two-CPU, 4 GiB server container with
     jemalloc on a dedicated 16-CPU Debian 13 host (kernel 6.12.117), each image's connection
