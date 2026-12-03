@@ -47,17 +47,18 @@ function sameDocumentQuery(action) {
 
 // This exact compiled Home route module is the only additional request proved
 // by the production control, not a general allowance for SvelteKit scripts.
-function svelteKitHomeNetwork(c, before, history, data, requests, clocks) {
+function svelteKitHomeNetwork(c, before, history, data, requests, events) {
   const click = c.navigation.at;
   // nativeNetworkRequests has already verified the two clock brackets.
   // An event delivered after the click can still have happened before it.
+  const clocks = events.filter((r) => r.event === "native-clock-sample" && ["initial-native-clock", "terminal-native-clock"].includes(r.phase));
   const earliest = Math.max(...clocks.map((r) => r.startedAt - r.at * 1000));
   const latest = Math.min(...clocks.map((r) => r.receivedAt - r.at * 1000));
   if (clocks.length !== 2 || !(earliest <= latest)) return false;
   const earliestHost = (row) => earliest + row.at * 1000;
   const latestHost = (row) => Math.min(row.receivedAt, latest + row.at * 1000);
-  if (requests.some(({ dispatch, response, terminal }) => [dispatch, response, terminal]
-    .some((row) => row && !(earliestHost(row) <= row.receivedAt)))) return false;
+  if (events.some((row) => row.event.startsWith("Network.") && Object.hasOwn(row, "at")
+    && (!finite(row.at) || !(earliestHost(row) <= row.receivedAt)))) return false;
   if (!(earliestHost(data.dispatch) >= click)) return false;
   const rows = requests.filter((r) => r !== data && (r.dispatch.receivedAt >= c.before.at || latestHost(r.terminal) >= click));
   if (rows.length > 1 || c.requests.length !== rows.length + 1) return false;
@@ -116,8 +117,7 @@ function bindSameDocumentReads(evidence, network) {
         && isDeepStrictEqual(final.query, {}) && isDeepStrictEqual(semanticRequestKey(final), request.phaseKey)
         && !steps.some((r) => r.requests?.some(({ id }) => id === final.id)),
       "SvelteKit Home data response does not bind to the observed cleanup");
-      const clocks = j.events.filter((r) => r.event === "native-clock-sample" && ["initial-native-clock", "terminal-native-clock"].includes(r.phase));
-      need(svelteKitHomeNetwork(c, before, svelteKitHistory, request, network.requests, clocks), "Unproved request in SvelteKit Home cleanup");
+      need(svelteKitHomeNetwork(c, before, svelteKitHistory, request, network.requests, j.events), "Unproved request in SvelteKit Home cleanup");
       used.add(assigned.id);
       continue;
     }
