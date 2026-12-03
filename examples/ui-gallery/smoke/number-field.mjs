@@ -20,14 +20,12 @@ export async function numberPrefills(browser) {
     check("A grid point within the precision limit preserves the f64", await nearTwo.inputValue() === "2.0000000000000002");
     check("Large f32 prefills stay on both the zero-based and sparse grids",
       await zero.inputValue() === "335545.10" && await sparse.inputValue() === "1234567.35");
-    for (const [kind, max, next] of [["Positive", "1000000.45", "1000000.55"], ["Negative", "-1000000.55", "-1000000.45"]]) {
+    const maxima = [["Positive", "1000000.45", "1000000.55"], ["Negative", "-1000000.55", "-1000000.45"]];
+    for (const [kind, max] of maxima) {
       for (const mode of ["raw", "widget"]) {
         const input = page.getByLabel(`${kind} maximum, ${mode}`, { exact: true });
         check(`${kind} ${mode} prefills its inclusive maximum`,
           await input.inputValue() === max && await input.getAttribute("max") === max && await input.evaluate(i => i.checkValidity()));
-        await input.fill(next);
-        check(`${kind} ${mode} rejects the next grid point`, await input.evaluate(i => i.validity.rangeOverflow));
-        await input.fill(max);
       }
     }
     // Firefox can refuse both the original spelling and the exact grid point.
@@ -41,6 +39,14 @@ export async function numberPrefills(browser) {
     ]);
     check("The typed gallery handler receives all stored floats, including both maxima",
       answer.status() === 200 && await answer.text() === "Stored values submitted");
+    await page.goto(base + "/number-prefills");
+    for (const [kind, , next] of maxima) {
+      for (const mode of ["raw", "widget"]) {
+        const input = page.getByLabel(`${kind} maximum, ${mode}`, { exact: true });
+        await input.fill(next);
+        check(`${kind} ${mode} rejects the next grid point`, await input.evaluate(i => i.validity.rangeOverflow));
+      }
+    }
   } finally { await page.close(); }
 }
 

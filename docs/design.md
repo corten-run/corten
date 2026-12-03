@@ -7861,9 +7861,11 @@ rules something out.
     Revisit when: HTML gains an attribute for exclusive number bounds, or browsers compare
     native number hints at full double precision or consistently accept longer grid spellings.
 
-    Last checked: 2026-12-01, Chromium, Firefox and WebKit (Playwright 1.65.1) submitted
-    the corrected stepped prefill without JavaScript and blocked the old spelling. The handler
-    reads the corrected text as the same stored float; 2026-11-18, gallery POSTs without
+    Last checked: 2026-12-03, Chromium, Firefox and WebKit (Playwright 1.65.1) submitted
+    the untouched positive and negative `f32` maxima without JavaScript, in raw inputs and
+    `NumberField`. The handler read the same stored float and all three browsers refused the
+    next grid point on a separate load. On 2026-12-01, all three engines submitted the corrected
+    stepped prefill without JavaScript and blocked the old spelling; 2026-11-18, gallery POSTs without
     JavaScript returned 422 at ordinary endpoints and 200 for inward values in all three engines
     (Playwright 1.64.1). A separate probe confirmed the precise-end counterexample in Chromium
     and WebKit.
