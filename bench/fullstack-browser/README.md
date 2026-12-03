@@ -512,11 +512,12 @@ page, form, request, status and retirement checks are unchanged. A command-prere
 is not production qualification.
 The typed DOM scan recognizes one canonical same-origin production script from the Laravel app's
 locked Livewire revision. The public version query must match the pinned
-[Livewire 4.4.10 asset manifest](https://github.com/livewire/livewire/blob/33bd7d18b52d787b107bb7da9911be3c392b88c3/dist/manifest.json),
+[Livewire 4.4.11 asset manifest](https://github.com/livewire/livewire/blob/53f6c77b796cd7eb310300875afa877cfdf86bf5/dist/manifest.json),
 and the script, module and update URLs must use the same installation prefix. The typed transcript
 does not record these attributes; the script's credential field is checked for reflection, never
 retained. Other URLs still go through the existing guard. This is not script or endpoint
-attestation, and does not change navigation, network accounting or measurement inputs.
+attestation. The scan does not change navigation or network accounting; a new Livewire
+dependency changes the build inputs for future runs.
 Replay older captures with their measured checkout and its exact accepted marker.
 Derived host subjects carry Node/browser identities and the actual replayed lock SHA, matched to
 the immutable canonical source. Missing or altered lock evidence cannot supply an OS handoff.
