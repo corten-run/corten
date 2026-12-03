@@ -48,6 +48,8 @@ function sameDocumentQuery(action) {
 // This exact compiled Home route module is the only additional request proved
 // by the production control, not a general allowance for SvelteKit scripts.
 function svelteKitHomeNetwork(c, before, history, data, requests) {
+  if (requests.some(({ dispatch, terminal }) => dispatch.receivedAt < c.before.at
+    && terminal.receivedAt >= c.navigation.at)) return false;
   const rows = requests.filter((r) => c.before.at <= r.dispatch.receivedAt && r !== data);
   if (rows.length > 1 || c.requests.length !== rows.length + 1) return false;
   return rows.every(({ dispatch: d, response, terminal, phaseKey }) =>
