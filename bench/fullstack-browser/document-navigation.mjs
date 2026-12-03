@@ -76,7 +76,7 @@ function bodyMatches(events, ns, realm, commit, path, urlSha256, bodySha256, at)
 
 // This proves one resource snapshot only. It cannot settle navigation,
 // retirement, the request ledger, or the cell verdict.
-export function replaySvelteKitDocumentSample(j, sample, receipt, { start, end, settled }) {
+export function replaySvelteKitDocumentSample(j, sample, receipt, { start, end, settled, throughSeal = false }) {
   const b = j?.boundaries, events = j?.events, counts = sample?.unattributed, active = sample?.unattributedDetails;
   if (j?.schema !== "native-browser-platform-lifetimes/v2" || j.contextConfiguration?.javaScriptEnabled !== true
     || j.coverage?.runtime !== true || j.coverage.pageFrames !== true || j.coverage.pageNetwork !== true
@@ -98,8 +98,9 @@ export function replaySvelteKitDocumentSample(j, sample, receipt, { start, end, 
   const commit = one(events.filter((r) => r.event === "Page.frameNavigated" && r.frame === realm.frame && r.loader === realm.loader));
   const created = one(events.filter((r) => r.event === "Runtime.executionContextCreated" && r.default === true
     && r.context === realm.context && r.uniqueId === realm.uniqueId && r.frame === realm.frame));
+  const liveUntil = throughSeal ? b.endedAt : receipt.observedAt;
   if (commit?.parent !== null || !created || !ordered(b.applicationStartedAt, commit.receivedAt, created.receivedAt, realm.observedAt, sample.at)
-    || events.some((r) => r !== created && created.receivedAt <= r.receivedAt && r.receivedAt <= receipt.observedAt
+    || events.some((r) => r !== created && created.receivedAt <= r.receivedAt && r.receivedAt <= liveUntil
       && (r.event === "Runtime.executionContextsCleared"
         || r.event === "Runtime.executionContextDestroyed" && (r.context === realm.context || r.uniqueId === realm.uniqueId)
         || r.event === "Runtime.executionContextCreated" && (r.context === realm.context || r.default && r.frame === realm.frame)
@@ -137,11 +138,11 @@ export function replaySvelteKitDocumentResources(e, profile, { actionTimeoutMs, 
   if (app !== "sveltekit" || e?.architecture !== app || profile.js !== true) return refused;
   const j = e.platformLifecycle, b = j?.boundaries, c = e.nativeCleanup, rows = e.steps;
   const identities = new Map(), observers = new Set();
-  function checkpoint(sample, receipt, path, start, end, settled) {
+  function checkpoint(sample, receipt, path, start, end, settled, throughSeal = false) {
     if (!sample || observers.has(sample.observer) || sample.document?.path !== path
       || !Array.isArray(sample.scopes) || sample.scopes.filter((s) => s.scope === sample.scope && s.connected === true).length !== 1
       || sample.scopes.some((s) => s.scope !== sample.scope && (s.connected !== false || !empty(s.owned)))
-      || !replaySvelteKitDocumentSample(j, sample, receipt, { start, end, settled })) return false;
+      || !replaySvelteKitDocumentSample(j, sample, receipt, { start, end, settled, throughSeal })) return false;
     observers.add(sample.observer);
     for (const [kind, id, target, type, line, column, , body] of receipt.registrations) {
       // Each navigation can start its own copy of this short timer. The
@@ -178,7 +179,7 @@ export function replaySvelteKitDocumentResources(e, profile, { actionTimeoutMs, 
     && checkpoint(c.before, c.svelteKitRuntimeBefore, last.action.path, last.resources.at, c.navigation.at, true)
     && checkpoint(c.after, c.svelteKitRuntimeAfter, "/", c.navigation.at, c.released.at, false)
     && checkpoint(c.released, c.svelteKitRuntimeReleased, "/", c.after.at, p.at, false)
-    && checkpoint(final, c.svelteKitRuntimeSettled, "/", b.terminalStartedAt + observationMs, b.endedAt, true));
+    && checkpoint(final, c.svelteKitRuntimeSettled, "/", b.terminalStartedAt + observationMs, b.endedAt, true, true));
   return { actions, cleanup };
 }
 

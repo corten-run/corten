@@ -30,7 +30,7 @@ test("SvelteKit data URLs name only the measured item routes and the trailing-sl
   ]) assert.equal(svelteKitDataDestination(base + suffix), null, suffix);
 });
 
-function fixture({ sameDocument = true, js = true, architecture = "corten" } = {}) {
+function fixture({ sameDocument = true, js = true, architecture = "corten", svelteKitHome = false } = {}) {
   const target = { target: "page", context: "browser-context", type: "page", scheme: "about:", path: null };
   const namespace = { event: "native-network-observer", namespaceKind: "observer-assigned", observerSession: "network", targetId: "page", receivedAt: 7 };
   const svelteKit = architecture === "sveltekit";
@@ -52,7 +52,7 @@ function fixture({ sameDocument = true, js = true, architecture = "corten" } = {
     const url = new URL(route, origin), num = ++index, request = `request-${num}`;
     const path = url.pathname, scheme = url.protocol, pageHash = hash(url.href);
     const commit = type === "Document";
-    const data = svelteKit && !commit, requestPath = data ? path + "/__data.json" : path;
+    const data = svelteKit && !commit, requestPath = data ? (path === "/" ? "" : path) + "/__data.json" : path;
     const urlSha256 = data ? hash(new URL(requestPath + url.search, origin).href) : pageHash;
     const mime = data ? "application/json" : "text/html";
     if (commit) binding = { realm: `realm-${num}`, uniqueId: `unique-${num}`, context: num, frame: "page", loader: `loader-${num}`, observedAt: start + 8 };
@@ -80,7 +80,7 @@ function fixture({ sameDocument = true, js = true, architecture = "corten" } = {
     if (data) add("Page.navigatedWithinDocument", start + 13, { frame, loader, navigationType: "historyApi", path, scheme, urlSha256: pageHash });
     if (commit) documentOrigin = { requestId: originId, sha256: bodySha256 };
     const observer = `dom-${num}`, scope = `scope-${num}`, publicURL = { path, query: Object.fromEntries(url.searchParams) };
-    const transport = commit ? "document" : architecture === "hotwire" ? "turbo" : data ? "router" : "fetch";
+    const transport = commit ? "document" : architecture === "hotwire" ? "turbo" : data && path !== "/" ? "router" : "fetch";
     const semantic = { id: `browser-${num}`, ...publicURL, path: requestPath, urlSha256, scheme, method: "GET", transport,
       resource: type.toLowerCase(), status: 200, completed: true, failure: null, type: data ? mime : mime + "; charset=utf-8", bodySha256, bytes: { decodedBody: 6 },
       ...(data ? { nativeData: { framework: "sveltekit", type: "data", nodes: ["skip", "data"] } } : {}) };
@@ -104,12 +104,21 @@ function fixture({ sameDocument = true, js = true, architecture = "corten" } = {
   const retiredAt = 240, oldBinding = binding;
   add("Runtime.executionContextDestroyed", retiredAt + 1, { context: binding.context, uniqueId: binding.uniqueId });
   action(retiredAt, "reset", second);
+  let nativeCleanup;
+  if (svelteKitHome) {
+    const { resources: last } = steps.at(-1);
+    action(300, "navigate", "/", {}, "Fetch");
+    const home = steps.pop(), { resourcesAtDOM, resources, dom } = home;
+    nativeCleanup = { before: { ...last, at: 299 }, navigation: { via: "native-header-link", path: "/", at: 300 },
+      after: { ...resourcesAtDOM, document: { path: "/" } },
+      svelteKitTerminalResources: { ...resources, observer: dom.observer }, requests: home.requests };
+  }
   add("unique-context-read-probe", 510, { realm: oldBinding.realm, uniqueId: oldBinding.uniqueId, finishedAt: 511, timeoutMs: 1000,
     outcome: "context-not-found", error: "Protocol error (Runtime.evaluate): uniqueContextId not found" });
   add("native-clock-sample", 782, { phase: "terminal-native-clock", startedAt: 780, at: 1.77 });
   add("Target.getTargets", 785, { phase: "terminal", startedAt: 783, targets: [target],
     observedContexts: [{ context: binding.context, uniqueId: binding.uniqueId, frame: binding.frame, default: true }] });
-  return { evidence: { architecture, ...(svelteKit ? { environment: { js } } : {}), platformLifecycle: journal, requestLedger: ledger, steps }, journal,
+  return { evidence: { architecture, ...(svelteKit ? { environment: { js } } : {}), platformLifecycle: journal, requestLedger: ledger, steps, nativeCleanup }, journal,
     retirement: { realm: oldBinding.realm, retiredAt } };
 }
 
@@ -297,6 +306,23 @@ test("SvelteKit changing the live URL needs both the data response and the nativ
     assert.equal(replayed.outcome, "unknown");
     assert.equal(reconciledRouteOrigins(replayed, run.journal, encodedSha256(run.journal)), null);
   });
+});
+
+test("SvelteKit Home needs its own parser observation and history event in capture and replay", () => {
+  const observeHome = (e) => e.platformLifecycle.documents.pop();
+  const omitHistory = (e) => {
+    const j = e.platformLifecycle;
+    j.events = j.events.filter((r) => r.event !== "Page.navigatedWithinDocument" || r.path !== "/");
+  };
+  for (const change of [null, observeHome, omitHistory, (e) => { observeHome(e); omitHistory(e); }]) {
+    const { evidence } = fixture({ architecture: "sveltekit", svelteKitHome: true });
+    change?.(evidence);
+    for (const input of [evidence, JSON.parse(JSON.stringify(evidence))]) {
+      const result = reconcileNativeNetwork(input, false);
+      assert.equal(result.outcome, change ? "unknown" : "reconciled", result.reasons.join("; "));
+      if (!change) assert.equal(reconciledRouteOrigins(result, input.platformLifecycle, encodedSha256(input.platformLifecycle)).size, 5);
+    }
+  }
 });
 
 test("Rails Turbo route attribution requires the same unique action, body and Document binding", async (t) => {

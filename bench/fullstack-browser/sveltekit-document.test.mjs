@@ -77,6 +77,40 @@ test("a later navigation gets a fresh short timer without changing the document 
   assert.deepEqual(replay(), { actions: [], cleanup: false });
 });
 
+test("the same SvelteKit Home realm must survive from the final resource observation through the seal", () => {
+  const { j } = fixture();
+  j.contextConfiguration.svelteKitData = true;
+  j.observationFailures = [];
+  Object.assign(j.boundaries, { terminalStartedAt: 59, endedAt: 78 });
+  const path = "/marketplace/en-US/item_1";
+  const zero = { subscriptions: 0, connections: 0, listeners: 0, timers: 0, pendingTasks: 0 };
+  function pair(at, home = false) {
+    const { sample, receipt } = fixture();
+    sample.observer = receipt.observer = String(at);
+    sample.at = at; receipt.observedAt = at + 1;
+    sample.scope = receipt.scope = home ? "home" : "item";
+    sample.document = { path: home ? "/" : path };
+    sample.scopes = [{ scope: sample.scope, connected: true, owned: zero }];
+    return [sample, receipt];
+  }
+  const [resourcesAtDOM, svelteKitRuntimeAtDOM] = pair(37), [resources, svelteKitRuntimeResources] = pair(40);
+  const action = { id: "initial", path };
+  const steps = [{ action, dispatchStartedAt: 35, dom: { scope: "item" }, resourcesAtDOM, svelteKitRuntimeAtDOM, resources, svelteKitRuntimeResources }];
+  const [before, svelteKitRuntimeBefore] = pair(43), [after, svelteKitRuntimeAfter] = pair(48, true);
+  const [released, svelteKitRuntimeReleased] = pair(50, true), [svelteKitSettledResources, svelteKitRuntimeSettled] = pair(66, true);
+  const sha256 = "f".repeat(64);
+  const nativeCleanup = { before, svelteKitRuntimeBefore, after, svelteKitRuntimeAfter, released, svelteKitRuntimeReleased,
+    svelteKitSettledResources, svelteKitRuntimeSettled, navigation: { via: "native-header-link", path: "/", at: 46 },
+    retired: { probeAvailable: true, scope: "item", connected: false, owned: zero }, dom: { scope: "item" },
+    probe: { kind: "retired-page-event", scope: "item", owned: zero, afterResources: zero, beforeSha256: sha256,
+      immediateSha256: sha256, afterSha256: sha256, requests: [], errors: [], at: 53, afterAt: 58 } };
+  const replay = () => replaySvelteKitDocumentResources({ architecture: "sveltekit", platformLifecycle: j, nativeCleanup, steps },
+    { js: true, steps: [action] }, { actionTimeoutMs: 15, observationMs: 5, maxCleanupMs: 15 }, "sveltekit");
+  assert.deepEqual(replay(), { actions: ["initial"], cleanup: true });
+  j.events.push({ event: "Runtime.executionContextDestroyed", context: 2, uniqueId: "unique", receivedAt: 74 });
+  assert.deepEqual(replay(), { actions: ["initial"], cleanup: false });
+});
+
 for (const [label, change] of [
   ["unknown call site", ({ receipt }) => { receipt.registrations[0][5]++; }],
   ["computed observer ID", ({ receipt }) => { receipt.observer = "another"; }],

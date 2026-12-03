@@ -45,11 +45,17 @@ function sameDocumentQuery(action) {
 }
 
 function bindSameDocumentReads(evidence, network) {
+  const svelteKit = evidence.architecture === "sveltekit" && evidence.environment?.js === true;
+  const cleanup = evidence.nativeCleanup;
+  if (svelteKit && cleanup?.navigation?.path === "/" && text(cleanup.before?.realm)
+    && cleanup.before.realm === cleanup.after?.realm) {
+    need(network.routeReads.filter(({ doc, svelteKitHistory }) => doc.path === "/" && svelteKitHistory).length === 1,
+      "SvelteKit same-document cleanup lacks exactly one observed Home route");
+  }
   if (!network.routeReads.length) return;
   const { steps, requestLedger: ledger } = evidence;
   need(Array.isArray(steps), "Same-document parser URL requires an action ledger");
   const initial = steps[0]?.dom?.native;
-  const svelteKit = evidence.architecture === "sveltekit" && evidence.environment?.js === true;
   // The native requests are Fetches; the semantic transports are not interchangeable.
   const transport = evidence.architecture === "corten" ? "fetch"
     : evidence.architecture === "hotwire" && initial?.turbo === true && initial.turboDisabled === false ? "turbo" : svelteKit ? "router" : null;
