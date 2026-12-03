@@ -859,6 +859,8 @@ test("SvelteKit Home fetch captures only its bounded data envelope", async () =>
   for (const [input, captured] of [[JSON.stringify(good), true], ["{", false],
     [JSON.stringify({ type: "redirect", location: "/" }), false],
     [JSON.stringify({ ...good, nodes: [{ type: "data" }, { type: "unrecognized" }] }), false],
+    [JSON.stringify({ ...good, nodes: [false, {}, { type: "data" }] }), false],
+    [JSON.stringify({ ...good, nodes: [{ type: null }, { type: "data" }] }), false],
     [JSON.stringify({ ...good, padding: "a".repeat(512 * 1024) }), false]]) {
     const page = new EventEmitter(), ledger = observeNetwork(page);
     const response = { status: () => 200, headers: () => ({ "content-type": "application/json" }), body: async () => Buffer.from(input) };

@@ -27,6 +27,14 @@ export function svelteKitDataDestination(value) {
     || (path === "/" ? query.length > 0 : query.some((field) => !/^(?:seller|sort|offers)=[^&]+$/.test(field)))) return null;
   return { path, urlSha256: urlHash(url.origin + path + (query.length ? "?" + query.join("&") : "")) };
 }
+export const svelteKitHomeDataLimit = 512 * 1024;
+export function svelteKitHomeDataProof(data, bytes) {
+  return Number.isSafeInteger(bytes) && bytes > 0 && bytes <= svelteKitHomeDataLimit
+    && data?.framework === "sveltekit" && data.type === "data"
+    && Object.keys(data).length === 3 && ["framework", "type", "nodes"].every((key) => Object.hasOwn(data, key))
+    && Array.isArray(data.nodes) && data.nodes.length <= 16 && data.nodes.includes("data")
+    && data.nodes.every((node) => node === null || node === "data" || node === "skip");
+}
 // The frozen replay source set excludes resources.mjs. Capture checks this
 // pin against the exact source it sends, and replay checks the saved receipt.
 export const leptosObserverSha256 = "e898ea24c6bd3a29b312a94a756eb6f44133a1c82a3681a29b5dadf5ced4ba1a";

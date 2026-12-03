@@ -320,19 +320,27 @@ test("SvelteKit Home needs its own parser observation and history event in captu
       navigationType: "historyApi", path: "/", scheme: "http:", urlSha256: hash(origin + "/?wrong=1"), receivedAt: 350 });
     j.events.sort((a, b) => a.receivedAt - b.receivedAt);
   };
-  const detourDuringIdentityRead = (e) => {
+  const detour = (from) => (e) => {
     const j = e.platformLifecycle, doc = j.documents.at(-2);
     for (const [time, suffix] of [[0.25, "?detour=1"], [0.5, ""]])
       j.events.push({ event: "Page.navigatedWithinDocument", frame: doc.frame, loader: doc.loader,
-        navigationType: "historyApi", path: doc.path, scheme: "http:", urlSha256: hash(origin + doc.path + suffix), receivedAt: doc.identityObservation.startedAt + time });
+        navigationType: "historyApi", path: doc.path, scheme: "http:", urlSha256: hash(origin + doc.path + suffix), receivedAt: from(e, doc) + time });
     j.events.sort((a, b) => a.receivedAt - b.receivedAt);
   };
   const homeData = (nativeData) => (e) => {
     e.nativeCleanup.requests[0].nativeData = e.requestLedger.at(-1).nativeData = nativeData;
   };
-  for (const change of [null, observeHome, omitHistory, (e) => { observeHome(e); omitHistory(e); }, changeHomeAfterObservation, detourDuringIdentityRead,
+  const largeHome = (e) => {
+    const j = e.platformLifecycle;
+    const home = j.events.find((r) => r.svelteKitDestination?.path === "/");
+    const body = j.events.find((r) => r.event === "native-response-body" && r.request === home.request);
+    body.bytes = e.nativeCleanup.requests[0].bytes.decodedBody = e.requestLedger.at(-1).bytes.decodedBody = 512 * 1024 + 1;
+  };
+  for (const change of [null, observeHome, omitHistory, (e) => { observeHome(e); omitHistory(e); }, changeHomeAfterObservation,
+    detour((e, doc) => doc.identityObservation.startedAt), detour((e) => e.steps.at(-1).resources.at), largeHome,
     homeData(null), homeData({ framework: "sveltekit", type: "redirect", nodes: ["data"] }),
-    homeData({ framework: "sveltekit", type: "data", nodes: "data" })]) {
+    homeData({ framework: "sveltekit", type: "data", nodes: "data" }),
+    homeData({ framework: "sveltekit", type: "data", nodes: ["data"], extra: true })]) {
     const { evidence } = fixture({ architecture: "sveltekit", svelteKitHome: true });
     change?.(evidence);
     for (const input of [evidence, JSON.parse(JSON.stringify(evidence))]) {
