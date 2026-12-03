@@ -90,14 +90,6 @@ const off = {
   // The same GET from a route that says `unstaged`, and the shortest unstaged answer.
   unstaged: { configuration: "api", request: get("/unstaged11?a=1&b=2"), body: "3" },
   pipeline: { configuration: "api", request: get("/pipeline"), body: "ok" },
-  "options-star": {
-    configuration: "api", status: 204, allow: "GET,HEAD,POST,OPTIONS", body: "",
-    request: (port) => Buffer.from(`OPTIONS * HTTP/1.1\r\nHost: localhost:${port}\r\n\r\n`),
-  },
-  "connect-tunnel": {
-    configuration: "api", status: 501, body: "Not implemented.",
-    request: (port) => Buffer.from(`CONNECT localhost:${port} HTTP/1.1\r\nHost: localhost:${port}\r\n\r\n`),
-  },
   // In an app without an API: a short text answer and a page.
   text: { configuration: "pages", request: get("/text"), body: "ok" },
   page: { configuration: "pages", request: get("/page"), body: PAGE },
@@ -140,6 +132,14 @@ const off = {
     request: postChunks(chunkedBody(digits, chunks, true)),
   },
   "get-10": { configuration: "api", keep10: true, request: get("/baseline11?a=1&b=2", ["Connection: keep-alive"], "1.0"), body: "3" },
+  "options-star": {
+    configuration: "api", status: 204, allow: "GET,HEAD,POST,OPTIONS", body: "",
+    request: (port) => Buffer.from(`OPTIONS * HTTP/1.1\r\nHost: localhost:${port}\r\n\r\n`),
+  },
+  "connect-tunnel": {
+    configuration: "api", status: 501, body: "Not implemented.",
+    request: (port) => Buffer.from(`CONNECT localhost:${port} HTTP/1.1\r\nHost: localhost:${port}\r\n\r\n`),
+  },
 };
 
 off["unstaged-any-long-split"] = { .../** @type {Case} */ (off["unstaged-any-long"]), split: true };
@@ -158,7 +158,7 @@ off["get-log"] = { .../** @type {Case} */ (off.get), accessLog: true };
  * the connection-turnover pair, and the kept HTTP/1.0 GET.
  */
 export const OWN = ["get", "post", "unstaged", "pipeline", "get-browser", "page-browser", "unstaged-any-long", "unstaged-any-long-split",
-  "post-chunked", "post-chunked-extensions", "options-star", "connect-tunnel", "close", "switch", "get-10"];
+  "post-chunked", "post-chunked-extensions", "close", "switch", "get-10", "options-star", "connect-tunnel"];
 
 /** Every case: switch-off first, then switch-on. @type {Record<string, Case>} */
 export const cases = {
