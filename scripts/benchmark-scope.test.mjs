@@ -1211,11 +1211,16 @@ test("Browser CI accounts for a scoped apparatus omission without marking skippe
   const checkout = steps.find(step => step.uses?.startsWith("actions/checkout@"));
   assert.match(checkout.with["fetch-depth"], /matrix\.group == 'benchmark-apparatus' && github\.event_name == 'pull_request' && '2'/);
   const gate = steps.find(step => step.id === "apparatus-scope");
-  assert.equal(gate.if, "matrix.group == 'benchmark-apparatus'");
+  assert.equal(gate.if, "contains(env.PARTS, ' group-apparatus ')");
   assert.equal(gate.env.CORTEN_BENCH_SIZE_BASE, "${{ github.event.pull_request.base.sha }}");
   assert.match(gate.run, /decision=\$\(node scripts\/ci-workload-scope\.mjs\) \|\| decision=run/);
   assert.match(gate.run, /if \[ "\$decision" = skip \]; then\n  echo "decision=skip" >> "\$GITHUB_OUTPUT"/);
-  const omitted = ["npm ci", "npm --prefix bench ci", "Playwright's image", "Marketplace browser oracle", "Native workload group apparatus"];
+  const install = steps.find(step => step.name === "Install the browser check dependencies");
+  assert.ok(steps.indexOf(install) > steps.indexOf(gate));
+  assert.equal(install.if, undefined);
+  assert.equal(install.env.APPARATUS_DECISION, "${{ steps.apparatus-scope.outputs.decision }}");
+  assert.equal(install.run.trim(), 'if [ "$APPARATUS_DECISION" != skip ]; then\n  npm ci\nfi');
+  const omitted = ["npm --prefix bench ci", "Playwright's image", "Marketplace browser oracle", "Native workload group apparatus"];
   for (const name of omitted) {
     const step = steps.find(step => (step.name ?? step.run) === name);
     assert.ok(steps.indexOf(step) > steps.indexOf(gate), name);
@@ -1227,6 +1232,19 @@ test("Browser CI accounts for a scoped apparatus omission without marking skippe
   assert.match(verdict.run, /fi\nwant=.*\nran=\$\(sort "\$RUNNER_TEMP\/ran"\)\n.*\ntest "\$want" = "\$ran"/);
   assert.deepEqual(jobs.browser.needs, ["main-tip", "smoke"]);
   assert.match(jobs.browser.steps.at(-1).run, /test "\$\{\{ needs\.smoke\.result \}\}" = success/);
+});
+
+test("Browser CI conditions still account for every part at the aggregate gate", () => {
+  const { jobs } = parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8"));
+  const { steps, strategy } = jobs.smoke;
+  const grouped = strategy.matrix.include.flatMap(group => group.parts.split(" ")).sort();
+  assert.ok(grouped.length > 0);
+  assert.deepEqual([...new Set(grouped)], grouped, "no part is in two groups");
+  // The hosted yq/grep verdict accepts lowercase, quoted PARTS tokens only.
+  const partTokens = condition => [...condition.matchAll(/' ([a-z-]+) '/g)].map(match => match[1]);
+  const conditioned = steps.filter(step => step.if != null);
+  assert.deepEqual(conditioned.filter(step => !partTokens(step.if).length), [], "no unnamed conditions");
+  assert.deepEqual([...new Set(conditioned.flatMap(step => partTokens(step.if)))].sort(), grouped);
 });
 
 test("PR diff excludes base-only changes and includes both sides of an app rename without an API lookup", async t => {

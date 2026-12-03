@@ -358,7 +358,7 @@ jobs:
             bench/package-lock.json
       - name: Scope the browser benchmark apparatus
         id: apparatus-scope
-        if: matrix.group == 'benchmark-apparatus'
+        if: contains(env.PARTS, ' group-apparatus ')
         env:
           CORTEN_BENCH_SIZE_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
@@ -368,8 +368,13 @@ jobs:
           else
             echo "decision=run" >> "$GITHUB_OUTPUT"
           fi
-      - run: npm ci
-        if: steps.apparatus-scope.outputs.decision != 'skip'
+      - name: Install the browser check dependencies
+        env:
+          APPARATUS_DECISION: ${{ steps.apparatus-scope.outputs.decision }}
+        run: |
+          if [ "$APPARATUS_DECISION" != skip ]; then
+            npm ci
+          fi
       # The benchmark harness's classic compiler API, which npm run check:workloads and
       # check:groups:browser parse with (bench/package.json).
       - run: npm --prefix bench ci
