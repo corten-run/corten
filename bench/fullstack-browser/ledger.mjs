@@ -56,6 +56,8 @@ function svelteKitHomeNetwork(c, before, history, data, requests, clocks) {
   if (clocks.length !== 2 || !(earliest <= latest)) return false;
   const earliestHost = (row) => earliest + row.at * 1000;
   const latestHost = (row) => Math.min(row.receivedAt, latest + row.at * 1000);
+  if (requests.some(({ dispatch, response, terminal }) => [dispatch, response, terminal]
+    .some((row) => row && !(earliestHost(row) <= row.receivedAt)))) return false;
   if (!(earliestHost(data.dispatch) >= click)) return false;
   const rows = requests.filter((r) => r !== data && (r.dispatch.receivedAt >= c.before.at || latestHost(r.terminal) >= click));
   if (rows.length > 1 || c.requests.length !== rows.length + 1) return false;
