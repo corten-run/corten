@@ -13082,13 +13082,17 @@ rules something out.
     `compress` 256,048 alike and 1,770 listed (230, 8, 59, 323, 120, 28, 0, 3 and 999; 33 and 1
     held by replays, and one half-close behind a refused CONNECT), and without it 256,083 alike
     and 1,735 listed (230, 8, 59, 288, 120, 28, 0, 3 and 999; 40, 1 and 1). The ninth class is
-    999 of 257,818 streams, under its bound of one in 200. The same 999 streams were the class when the change
-    was first run, on `main` at `06e60815c`, before the third, fourth and fifth stricter rules
-    were merged. Stream 120458 sends a request the app answers 404, one with two `Host` lines
-    that it answers 400 and an HTTP/1.0 CONNECT behind them over a pipe that holds 512 bytes,
-    and closes its side: hyper sends the 404 and the 400 and is silent behind the end, and this
-    connection answers the CONNECT too, with the HTTP/1.0 501 it sends a client that stays,
-    which the replay holds as the fifth class. The first run of the change failed there alone,
+    999 of 257,818 streams, under its bound of one in 200. With the stricter replay check
+    and the quiet timer released between requests (`f95a6754c`), the full debug runs with
+    seed 20261124 passed with the same pins in both feature sets, including the 999 and
+    all replay counts, with no unlisted differences. The same 999 streams were the class
+    when the change was first run, on `main` at `06e60815c`, before the third, fourth and
+    fifth stricter rules were merged. Stream 120458 sends a request the app answers 404,
+    one with two `Host` lines that it answers 400 and an HTTP/1.0 CONNECT behind them over
+    a pipe that holds 512 bytes, and closes its side: hyper sends the 404 and the 400 and is
+    silent behind the end, and this connection answers the CONNECT too, with the HTTP/1.0 501
+    it sends a client that stays, which the replay holds as the fifth class. The first run of
+    the change failed there alone,
     before the judge took both classes together.
 
     The issue names ten streams another branch's gate failed by the old rule. Each was run by
@@ -13810,18 +13814,19 @@ rules something out.
     different intervals, as described above);
     measured (historical instruction, allocation and idle comparison from `main` at
     `72b3003c3` to `a7651f3d7`, above. A separate `bench/request-cost` comparison from
-    `72b3003c35` to `cf9358f84`, with callgrind and jemalloc, took three instruction counts
-    per case on both builds and matched all 45 answers. Own-connection medians fell by 292 to
-    427 instructions per request at depth one and by 45 for `pipeline-own` at depth 16.
-    No allocation count rose. Of the idle live-byte medians, the reading before any byte gained
-    2,048 bytes with the switch on and lost 2,048 with it off, over 5,000 connections; the other
-    four were unchanged. Both switch-on silent sets read the same two live-byte values in a
-    different order of frequency, with the same active page growth in all six runs. The kit's
+    `72b3003c35` to `f95a6754c`, with callgrind and jemalloc, took three instruction counts
+    per case on both builds and matched all 45 answers. Own-connection medians fell by 266 to
+    403 instructions per request at depth one and by 44 for `pipeline-own` at depth 16.
+    No allocation count rose. The median idle live-byte reading before any byte with the
+    switch on gained 2,048 bytes over 5,000 connections; the other five medians were unchanged.
+    Both silent switch-on sets read the same two live-byte values with different frequencies,
+    and five of the six runs had the same active-page growth. The kit's
     [same-binary control](../bench/request-cost/README.md#the-idle-floor) also spans 2,048 bytes
     for this reading. No quiet timer is allocated before a request; these figures do not
     identify an allocation that grew. The new quiet-answer path is measured under
-    [CONTRIBUTING](../CONTRIBUTING.md) item 2.1: no kit case exercises a quiet wait after EOF or
-    reset detection. The counts describe ordinary paths, not those waits or their cycle cost);
+    [CONTRIBUTING](../CONTRIBUTING.md) item 2.1(5): no kit case exercises a quiet wait after EOF
+    or cancellation on a reset. The counts describe ordinary paths, not those waits or their
+    cycle cost);
     value (fast and proven fast, with a number behind the claim and none claimed that was not
     taken, Value 1; correctness before speed, which is why a body is read by hyper's rules,
     state for state, and more strictly only where RFC 9112 is and a proxy could disagree, why
