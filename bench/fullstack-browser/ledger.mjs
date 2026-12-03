@@ -96,7 +96,8 @@ function bindSameDocumentReads(evidence, network) {
     need(network.routeReads.filter(({ doc, svelteKitHistory }) => doc.path === "/" && svelteKitHistory).length === 1,
       "SvelteKit same-document cleanup lacks exactly one observed Home route");
   }
-  if (hotwire && cleanup?.navigation?.path === "/" && text(cleanup.before?.realm) && cleanup.before.realm === cleanup.after?.realm) {
+  if (hotwire && text(cleanup?.before?.realm) && cleanup.before.realm === cleanup.after?.realm) {
+    need(cleanup.navigation?.path === "/" && cleanup.after.document?.path === "/", "Hotwire same-document cleanup must land on Home");
     need(network.routeReads.filter(({ hotwireHistory }) => hotwireHistory).length === 1,
       "Hotwire same-document cleanup lacks exactly one observed Home route");
   }

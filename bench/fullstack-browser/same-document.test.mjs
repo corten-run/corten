@@ -599,6 +599,14 @@ test("Hotwire Home uses the non-prefetch GET and keeps the speculative GET in th
     assert.equal(result.outcome, "unknown");
     assert.deepEqual(result.reasons, ["Hotwire JS context lacks Home observation"]);
   });
+  await t.test("a different navigation label cannot waive a missing Home parser read", () => {
+    const { evidence, journal } = homeFixture();
+    journal.documents.pop();
+    evidence.nativeCleanup.navigation.path = "/not-home";
+    const result = reconcileNativeNetwork(evidence, false);
+    assert.equal(result.outcome, "unknown");
+    assert.deepEqual(result.reasons, ["Hotwire same-document cleanup must land on Home"]);
+  });
   await t.test("native completion cannot occur after its receipt and the Home history event", () => {
     const { evidence, journal } = homeFixture();
     const terminal = requestEvents(journal, "request-7").find((row) => row.event === "Network.loadingFinished");
