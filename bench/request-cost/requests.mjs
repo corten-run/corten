@@ -79,7 +79,7 @@ const LISTING = /^<!DOCTYPE html><html\b[^>]*><head>.*<title>Listing<\/title>.*<
  * `turnover` opens a connection per request and reads it through the server's EOF: ordinary close or a 101.
  * `keep10` sends one request at a time on a kept HTTP/1.0 connection and requires that mode in the answer.
  * `accessLog` enables `App::access_log` and the probe's access event sink (`PROBE_ACCESS_LOG=1`).
- * @typedef {{ configuration: "api" | "pages" | "public-page" | "screen" | "switch" | "answers" | "rebuilt", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch", request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string, status?: 204 | 501, allow?: string }} Case
+ * @typedef {{ configuration: "api" | "pages" | "public-page" | "screen" | "switch" | "answers" | "rebuilt" | "prefills", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch", request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string, status?: 204 | 501, allow?: string }} Case
  * @type {Record<string, Case>}
  */
 const off = {
@@ -94,6 +94,14 @@ const off = {
   text: { configuration: "pages", request: get("/text"), body: "ok" },
   page: { configuration: "pages", request: get("/page"), body: PAGE },
   "page-public": { configuration: "public-page", request: get("/page"), body: PAGE },
+  "prefill-f32": {
+    configuration: "prefills", request: get("/prefill-f32"), type: "text/html; charset=utf-8",
+    body: /^<!DOCTYPE html>.*<main(?: [^>]*)?><label>Amount<input type="number" name="gauge" value="335545\.10" min="0" max="1000000" step="0\.05"><\/label><\/main><\/body><\/html>$/s,
+  },
+  "prefill-f64": {
+    configuration: "prefills", request: get("/prefill-f64"), type: "text/html; charset=utf-8",
+    body: /^<!DOCTYPE html>.*<main(?: [^>]*)?><label>Amount<input type="number" name="amount" value="0\.35" min="0\.35" max="10" step="1"><\/label><\/main><\/body><\/html>$/s,
+  },
   // The same with a browser's header lines: the page is compressed, the short answers are not.
   "get-browser": { configuration: "api", request: get("/baseline11?a=1&b=2", BROWSER), body: "3" },
   "text-browser": { configuration: "pages", request: get("/text", BROWSER), body: "ok" },

@@ -919,6 +919,15 @@ test("matching public pages with Age on both builds are not unkept readings", (t
   assert.ok(verdict(markdown).includes("`page-public` has no answer on base and head (`a kept public page (Age header)`)"));
 });
 
+test("matching off-grid prefills cannot qualify a counted comparison", (t) => {
+  const { base, head } = builds(t);
+  const wrong = answer("prefill-f32").latin1Slice().replace('value="335545.10"', 'value="335545.09"');
+  for (const side of [base, head]) writeFileSync(join(side, "answers", "prefill-f32.http"), wrong, "latin1");
+  const { markdown, status, holds } = compare(base, head, { description: counting });
+  assert.deepEqual([status, holds], [1, false]);
+  assert.match(verdict(markdown), /`prefill-f32` has no answer on base and head/);
+});
+
 test("equal screen captures with a non-JSON type cannot qualify a comparison", (t) => {
   const { base, head } = builds(t);
   const wrong = answer("screen-json").latin1Slice().replace("application/json", "text/plain");

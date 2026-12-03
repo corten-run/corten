@@ -62,6 +62,8 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `text` | `pages` | `GET /text` | `ok` |
 | `page` | `pages` | `GET /page` | A page of about 12 KB |
 | `page-public` | `public-page` | `GET /page` | The same page; requires a single `Cache-Control: public, max-age=60` and no `Age` (a kept hit has one even in its first second) |
+| `prefill-f32` | `prefills` | `GET /prefill-f32`: a large stepped `f32` on a zero-based grid | HTML with the exact native prefill `335545.10` and its bounds |
+| `prefill-f64` | `prefills` | `GET /prefill-f64`: a stepped `f64` whose origin needs more places than its step | HTML with the exact native prefill `0.35` and its bounds |
 | `media`, `media-stream` | `answers` | `GET /media` or `GET /media-stream`: `Media::new` or one chunk from `Media::stream_sized` | `application/octet-stream`, exactly `ok` (buffered) or `st` (streamed) |
 | `json` | `answers` | `GET /json`: a `Json<i64>` answer | `application/json`, exactly `42` |
 | `rebuilt-json` | `rebuilt` | `GET /rebuilt-json`: the same handler behind middleware that rebuilds both messages without extensions | `application/json`, exactly `42` |
@@ -77,6 +79,13 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `get-own`, `post-own`, `unstaged-own`, `pipeline-own`, `get-browser-own`, `page-browser-own`, `unstaged-any-long-own` | as the case without `-own`, with `App::own_http1(true)` | The same | The same |
 | `unstaged-any-long-split`, `unstaged-any-long-split-own` | as `unstaged-any-long`, switch off and on | The same bytes in four writes, cut at 37, 2,048 and two bytes before the end | `3` |
 | `get-handed-own` | `api`, with `App::own_http1(true)` | One uncounted `post` followed by bodiless `get` requests on the same native connection; the historical case name is unchanged | `3` |
+
+**Number field prefills.** The two depth-one cases count the
+[`Bounds::input_value`](../../docs/guide/requests-and-forms.md#forms) path shared with
+`NumberField`, without requiring a separate widget dependency. The `f32` value takes the
+large zero-origin grid repair; the `f64` value takes the step-index estimate. They keep
+separate counts so a cost in one does not cancel a saving in the other. The kit requires the
+same rendered answer on both builds; it does not measure native submission or browser work.
 
 **The cases with the switch on.** Every case without `-own` runs with `App::own_http1` off, as
 an app has it unless it asks. All but `get-handed-own` repeat switch-off
