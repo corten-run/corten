@@ -575,6 +575,30 @@ test("Hotwire Home uses the non-prefetch GET and keeps the speculative GET in th
     assert.equal(result.outcome, "unknown");
     assert.deepEqual(result.reasons, ["Hotwire Home response does not bind to the observed cleanup"]);
   });
+  await t.test("a byte-identical prefetch in another phase still makes Home assignment ambiguous", () => {
+    const { evidence, journal } = homeFixture(true, true);
+    const events = requestEvents(journal, "speculative"), [dispatch, , , , body] = events;
+    for (const row of events) {
+      row.receivedAt -= 36;
+      if (row.at !== undefined) row.at -= 0.036;
+      if (row.timing) row.timing.requestTime -= 0.036;
+    }
+    Object.assign(body, { originId: nativeOriginId(body, dispatch, 0), dispatchAt: dispatch.at,
+      queuedAt: body.queuedAt - 36, startedAt: body.startedAt - 36 });
+    journal.events.sort((a, b) => a.receivedAt - b.receivedAt);
+    evidence.steps.at(-1).requests.push(evidence.nativeCleanup.requests.pop());
+    const result = reconcileNativeNetwork(evidence, false);
+    assert.equal(result.outcome, "unknown");
+    assert.deepEqual(result.reasons, ["Hotwire Home response does not bind to the observed cleanup"]);
+  });
+  await t.test("absent observation marker cannot waive a missing Home parser read", () => {
+    const { evidence, journal } = homeFixture();
+    journal.documents.pop();
+    delete journal.contextConfiguration.hotwireHome;
+    const result = reconcileNativeNetwork(evidence, false);
+    assert.equal(result.outcome, "unknown");
+    assert.deepEqual(result.reasons, ["Hotwire JS context lacks Home observation"]);
+  });
   await t.test("native completion cannot occur after its receipt and the Home history event", () => {
     const { evidence, journal } = homeFixture();
     const terminal = requestEvents(journal, "request-7").find((row) => row.event === "Network.loadingFinished");

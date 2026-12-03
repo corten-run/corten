@@ -88,7 +88,8 @@ function svelteKitHomeNetwork(c, before, history, data, requests, clock, events)
 function bindSameDocumentReads(evidence, network) {
   const svelteKit = evidence.architecture === "sveltekit" && evidence.environment?.js === true;
   const j = evidence.platformLifecycle;
-  const hotwire = evidence.architecture === "hotwire" && evidence.environment?.js === true && j.contextConfiguration?.hotwireHome === true;
+  const hotwire = evidence.architecture === "hotwire" && evidence.environment?.js === true;
+  need(!hotwire || j.contextConfiguration?.hotwireHome === true, "Hotwire JS context lacks Home observation");
   const cleanup = evidence.nativeCleanup;
   if (svelteKit && cleanup?.navigation?.path === "/" && text(cleanup.before?.realm)
     && cleanup.before.realm === cleanup.after?.realm) {
@@ -119,8 +120,9 @@ function bindSameDocumentReads(evidence, network) {
     const origin = document.body && { requestId: document.body.originId, sha256: document.body.bodySha256 };
     if (hotwireHistory) {
       const c = cleanup, terminal = c?.hotwireHomeResources, last = steps.at(-1);
-      const rows = c?.requests?.filter((row) => isDeepStrictEqual(semanticRequestKey(row), request.phaseKey)) ?? [];
-      const [assigned] = rows, final = assigned && ledger.find((row) => row.id === assigned.id);
+      const matches = (row) => isDeepStrictEqual(semanticRequestKey(row), request.phaseKey);
+      const rows = c?.requests?.filter(matches) ?? [];
+      const [assigned] = rows, exact = ledger.filter(matches), [final] = exact;
       need(hotwire && transport === "turbo" && doc === j.documents.at(-1)
         && c?.navigation?.via === "native-header-link" && c.navigation.path === "/" && c.before?.document?.path === before.path
         && origin && isDeepStrictEqual(last?.dom?.originatingResponse, origin) && last.dom.observer === before.observer
@@ -132,7 +134,7 @@ function bindSameDocumentReads(evidence, network) {
           request.dispatch.receivedAt, request.terminal.receivedAt, hotwireHistory.receivedAt, c.after.at, terminal.at, doc.observedAt)
         && clock?.startedAfter(request, c.navigation.at)
         && clock.observedAfterNativeStart(request.terminal)
-        && rows.length === 1 && final && !used.has(assigned.id) && final.transport === "turbo"
+        && rows.length === 1 && exact.length === 1 && !used.has(assigned.id) && final.transport === "turbo"
         && isDeepStrictEqual(final.query, {}) && isDeepStrictEqual(final, assigned)
         && !steps.some((row) => row.requests?.some(({ id }) => id === final.id))
         && !c.probe?.requests?.some(({ id }) => id === final.id), "Hotwire Home response does not bind to the observed cleanup");

@@ -740,6 +740,7 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
       && j.events.every((v) => object(v) && text(v.event) && finite(v.receivedAt))
       && Array.isArray(j.realms) && j.realms.every((v) => object(v) && text(v.realm)), "Malformed native platform journal");
     same(j.contextConfiguration?.javaScriptEnabled, profile.js, "Native context JS configuration differs from profile");
+    same(j.contextConfiguration?.hotwireHome, app === "rails" && profile.js ? true : undefined, "Native Hotwire Home observation differs from app/profile");
     retirement = e.steps.filter((s) => s.platformRetirement).map((s) => ({ action: s.action.id,
       proof: validatePlatformRetirement(j, { ...s.platformRetirement, observationMs: settings.observationMs }) }));
     if (e.platformRetirementProofs !== undefined) same(e.platformRetirementProofs, retirement, "Stored retirement proofs differ from native receipts");
