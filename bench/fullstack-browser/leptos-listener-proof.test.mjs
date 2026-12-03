@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { nativeOriginId } from "./cancellations.mjs";
+import { projectCase } from "./capture.mjs";
 import { replayLeptosDocumentResources } from "./document-navigation.mjs";
 
 const zero = { subscriptions: 0, connections: 0, listeners: 0, timers: 0, pendingTasks: 0 };
@@ -93,6 +94,19 @@ const replay = (e) => replayLeptosDocumentResources(JSON.parse(JSON.stringify(e)
 const event = (e, type) => e.platformLifecycle.events.find((r) => r.event === type);
 test("Leptos listener proof replays two independent native documents and one same-document Home", () => {
   assert.deepEqual(replay(saved()), { actions: ["initial", "return"], cleanup: true });
+});
+
+test("strict JS Leptos projection requires the proof even with no marker and reported zero counts", () => {
+  const e = saved();
+  delete e.platformLifecycle;
+  delete e.nativeCleanup.probe.resources;
+  delete e.nativeCleanup.probe.windowEvents;
+  for (const row of e.steps) for (const sample of [row.resourcesAtDOM, row.resources]) {
+    sample.unattributed = { ...zero };
+    sample.unattributedDetails = [];
+  }
+  assert.throws(() => projectCase({ evidence: e }, profile, "leptos", { cleanupObservationMs: 250 }),
+    /Leptos Window listener proof unavailable/);
 });
 
 for (const [name, change] of [

@@ -178,9 +178,6 @@ export function replayLeptosDocumentResources(e, profile, { actionTimeoutMs, obs
   return proof;
 }
 
-export const hasLeptosResourceObservation = (e) => e?.platformLifecycle?.events?.some((r) => r.event === "leptos-window-observer")
-  || e?.nativeCleanup?.probe?.resources !== undefined;
-
 function canceledHomeRequest({ dispatch: d, response: r, terminal: t, body, hop }, old, destroyedAt, start, offsetHigh, landing) {
   const nativeStart = start / 1000 + offsetHigh;
   return old && d.frame === old.frame && d.loader === old.loader && d.type === "Fetch" && d.method === "GET" && d.path === "/"
