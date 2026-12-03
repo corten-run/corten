@@ -14863,7 +14863,15 @@ rules something out.
     at `ba9060635d`;
     2026-12-03, `bench/request-cost` on `72b3003c35` against `1d2f5d63ad`, above, and the
     library tests with the default features, with all features and with the own connection
-    forced at `1d2f5d63ad`.
+    forced at `1d2f5d63ad`;
+    2026-12-03, the default flip merged with the half-close change (`0b28e2e6c`): the canonical
+    long gate with the stream trace in debug builds with all features and with the default
+    ones, read stream by stream against the change's own run at `cca2d12d9`, and with the gate
+    as changed for the merge at `b131e9791`, the same totals in release builds with LTO off
+    with each feature set and in a debug build with all features, the nine more seeds at 30,000
+    streams in release builds with each
+    feature set, and 256 seeds no list had held at 30,000 streams in release builds with all
+    features (four batches of 64, each run again at `b131e9791` with none failing), above.
 
 ## Rules
 
