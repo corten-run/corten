@@ -12,6 +12,7 @@ const targetInfo = (t) => ({ target: t.targetId, context: t.browserContextId ?? 
 const notFound = (message) => /Protocol error \(Runtime\.evaluate\): (?:uniqueContextId not found|Cannot find context with specified (?:unique )?id)$/.test(message ?? "");
 const sameOrigin = (a, b) => { try { return new URL(a).origin === new URL(b).origin; } catch { return false; } };
 const urlHash = (value) => typeof value === "string" ? createHash("sha256").update(value).digest("hex") : null;
+const relationTokens = (rel) => rel.toLowerCase().split(/[\t\n\f\r ]+/);
 const responseTiming = (r) => r?.timing ? { requestTime: r.timing.requestTime, receiveHeadersEnd: r.timing.receiveHeadersEnd } : null;
 function stylePreloadHashes(response) {
   const headers = Object.entries(response.headers ?? {}).filter(([key]) => key.toLowerCase() === "link");
@@ -40,7 +41,8 @@ function parserURLs() {
   const audit = globalThis.__fullstackBrowserAudit?.checkpoint();
   const asset = (url) => ({ url, path: new URL(url).pathname, sameOrigin: new URL(url).origin === location.origin });
   return { realm: audit?.realm, scope: audit?.scope, path: location.pathname, url: location.href,
-    preloads: [...document.querySelectorAll("link[rel][href]")].map((el) => ({ rel: el.rel, as: el.as, ...asset(el.href) })),
+    preloads: [...document.querySelectorAll("link[rel][href]")].map((el) => ({ rel: el.rel, as: el.as,
+      ...(el.as === "fetch" ? { unconditional: !el.hasAttribute("media") } : {}), ...asset(el.href) })),
     assets: [...document.querySelectorAll('link[rel~="stylesheet"][href],img[src]')].map((el) => ({
       type: el.localName === "link" ? "Stylesheet" : "Image", ...asset(el.localName === "link" ? el.href : el.currentSrc || el.src) })) };
 }
@@ -789,15 +791,19 @@ export function classifyNoJSRequests(journal) {
       && headerStyles.every((value) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value))
       && headerStyles.filter((value) => value === r.urlSha256).length === 1;
     // With JS disabled Chromium reports a parser-issued Wasm preload as Other, not Fetch.
-    const wasm = r.type === "Other" && directParser && r.redirectStatus === null && row.terminal.event === "Network.loadingFinished"
+    const wasmLinks = r.type === "Other" && directParser && r.redirectStatus === null && r.redirectResponse === null
+      && r.redirectHasExtraInfo === false && row.terminal.event === "Network.loadingFinished"
       && row.response?.mime === "application/wasm" && row.response.status === 200
       && typeof r.urlSha256 === "string" && /^[a-f0-9]{64}$/.test(r.urlSha256)
-      ? observed.preloads.filter((p) => p.rel === "preload" && p.as === "fetch" && p.sameOrigin === true
-        && p.path === r.path && p.urlSha256 === r.urlSha256) : [];
-    if (r.method === "GET" && (directParser && declaration || headerStyle || wasm.length === 1 || r.initiator?.type === "parser" && r.initiator.sameDocumentOrigin === true && stylesheet && ["Image", "Font", "Stylesheet"].includes(r.type))) {
+      ? observed.preloads.filter((p) => p.sameOrigin === true && p.path === r.path && p.urlSha256 === r.urlSha256
+        && relationTokens(p.rel).some((token) => token === "preload" || token === "prefetch")) : [];
+    const [wasm] = wasmLinks;
+    const wasmPreload = wasmLinks.length === 1 && wasm.as === "fetch" && wasm.unconditional === true
+      && relationTokens(wasm.rel).includes("preload") && !relationTokens(wasm.rel).includes("prefetch");
+    if (r.method === "GET" && (directParser && declaration || headerStyle || wasmPreload || r.initiator?.type === "parser" && r.initiator.sameDocumentOrigin === true && stylesheet && ["Image", "Font", "Stylesheet"].includes(r.type))) {
       row.classification = "parser-asset"; row.proof.stylesheetRequest = stylesheet?.dispatch.request ?? null;
       if (headerStyle) row.proof.stylesheetHeaderPreload = true;
-      if (wasm.length === 1) row.proof.wasmPreload = wasm[0];
+      if (wasmPreload) row.proof.wasmPreload = wasm;
     } else result.reasons.push(`Request ${r.request} has no independently observed parser asset provenance`);
   }
   result.reasons.push(...networkCoverage(journal, result.requests));

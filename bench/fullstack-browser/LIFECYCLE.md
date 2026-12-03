@@ -108,9 +108,10 @@ and response URL digests, the same frame and loader, and response order. It reta
 text and does not change the initiator.
 Chromium can load WebAssembly from a document's `rel=preload as=fetch` declaration with
 JavaScript disabled. An `Other` request is a parser asset only when the known document
-parser initiated a same-origin, non-redirected GET, one live declaration has the exact
-URL digest, and the bound request completed with HTTP 200 and `application/wasm`.
-Application fetch and missing or ambiguous declarations still refuse.
+parser initiated a same-origin, non-redirected GET, one unconditional live preload has
+the exact URL digest with no competing preload or prefetch, and the bound request
+completed with HTTP 200 and `application/wasm`. A media-dependent preload, application
+fetch, or missing or ambiguous declaration still refuses.
 The existing strict intentional-disabled-preload predicate remains
 unchanged; Chromium can report its initiator as script/about:blank, which is retained, not
 relabeled parser. A real CSP, unbound request, unrelated abort or application transport is

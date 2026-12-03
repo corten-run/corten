@@ -60,11 +60,15 @@ test("real no-JS document replacement proves only platform retirement and journa
       for (const [name, alter] of [
         ["missing declaration", (decl, doc) => { doc.preloads = doc.preloads.filter((p) => p !== decl); }],
         ["ambiguous declaration", (decl, doc) => { doc.preloads.push(decl); }],
+        ["uppercase duplicate", (decl, doc) => { doc.preloads.push({ ...decl, rel: "PRELOAD" }); }],
+        ["multi-token duplicate", (decl, doc) => { doc.preloads.push({ ...decl, rel: "noop\tpreload" }); }],
+        ["conditional declaration", (decl) => { decl.unconditional = false; }],
         ["cross-origin declaration", (decl) => { decl.sameOrigin = false; }],
         ["changed declaration URL", (decl) => { decl.urlSha256 = "0".repeat(64); }],
         ["different destination", (decl) => { decl.as = "image"; }],
         ["different initiator", (decl, doc, request) => { request.initiator.type = "script"; }],
         ["redirect arrival", (decl, doc, request) => { request.redirectStatus = 302; }],
+        ["contradictory redirect arrival", (decl, doc, request) => { request.redirectHasExtraInfo = true; request.redirectResponse = { status: 302 }; }],
         ["application fetch", (decl, doc, request, response) => { request.type = response.type = "Fetch"; }],
         ["unavailable response", (decl, doc, request, response) => { response.status = 404; }],
         ["different media type", (decl, doc, request, response) => { response.mime = "application/octet-stream"; }],
@@ -271,10 +275,19 @@ test("real no-JS document replacement proves only platform retirement and journa
 
 test("same-URL redirect dispatches and query-distinct parser assets retain independent coverage", { timeout: 30000 }, async (t) => {
   let loops = 0, browser;
+  const wasmPurposes = [];
   const server = createServer((req, res) => {
     if (req.url === "/loop") { res.writeHead(302, { location: ++loops === 1 ? "/loop" : "/before" }); res.end(); return; }
     if (req.url.startsWith("/site.css")) { res.setHeader("content-type", "text/css"); res.end("body{color:black}"); return; }
+    if (req.url === "/prefetched.wasm") {
+      wasmPurposes.push(req.headers["sec-purpose"]);
+      res.setHeader("content-type", "application/wasm"); res.end(Buffer.from([0, 97, 115, 109, 1, 0, 0, 0])); return;
+    }
     res.setHeader("content-type", "text/html");
+    if (req.url === "/prefetch") {
+      res.end('<!doctype html><link rel="preload" as="fetch" media="not all" href="/prefetched.wasm" crossorigin><link rel="prefetch" href="/prefetched.wasm"><p>Prefetch is not preload</p>');
+      return;
+    }
     res.end(`<!doctype html><html><head>${req.url.startsWith("/query")
       ? '<link rel="stylesheet" href="/site.css?one=SECRET_ONE"><link rel="stylesheet" href="/site.css?two=SECRET_TWO"><link rel="stylesheet" href="/site.css?one=SECRET_ONE">'
       : '<link rel="stylesheet" href="/site.css">'}</head><body>Observed native document</body></html>`);
@@ -283,7 +296,7 @@ test("same-URL redirect dispatches and query-distinct parser assets retain indep
   try {
     browser = await chromium.launch({ headless: true });
     const outcomes = [];
-    for (const kind of ["same-url-redirect", "query-assets"]) {
+    for (const kind of ["same-url-redirect", "query-assets", "prefetch"]) {
       const context = await browser.newContext({ javaScriptEnabled: false, serviceWorkers: "block" });
       let journal;
       try {
@@ -297,11 +310,23 @@ test("same-URL redirect dispatches and query-distinct parser assets retain indep
           await journal.recordDocument({ observer: randomUUID(), scope: resources.scope, url: { path: new URL(page.url()).pathname }, native: await page.evaluate(nativeDOM) }, resources);
           return resources;
         };
-        await page.goto(base + (kind === "same-url-redirect" ? "/loop" : "/query-before"));
+        if (kind === "prefetch") {
+          const [response] = await Promise.all([page.waitForResponse(base + "/prefetched.wasm"), page.goto(base + "/prefetch")]);
+          assert.equal(await response.finished(), null);
+        } else await page.goto(base + (kind === "same-url-redirect" ? "/loop" : "/query-before"));
         const before = await observe(), retiredAt = performance.now();
-        await page.goto(base + (kind === "same-url-redirect" ? "/after" : "/query-after")); await observe();
+        await page.goto(base + (kind === "query-assets" ? "/query-after" : "/after")); await observe();
         await journal.finishObservation({ observationMs: 25, realms: [before.realm] });
         const snapshot = journal.snapshot(), options = { realm: before.realm, retiredAt, observationMs: 25 };
+        if (kind === "prefetch") {
+          const replay = classifyNoJSRequests(snapshot);
+          const request = replay.requests.find((row) => row.dispatch.path === "/prefetched.wasm");
+          assert.deepEqual(wasmPurposes, ["prefetch"]);
+          assert.equal(request?.terminal?.event, "Network.loadingFinished");
+          assert.equal(request?.classification, "unknown", "The inactive preload did not issue the prefetched request");
+          assert.equal(replay.outcome, "unknown");
+          continue;
+        }
         const intact = { retirement: validatePlatformRetirement(snapshot, options).outcome, noJS: classifyNoJSRequests(snapshot).outcome };
         const reduced = structuredClone(snapshot);
         if (kind === "same-url-redirect") {
