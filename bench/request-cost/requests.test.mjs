@@ -6,7 +6,8 @@ import { Answers, OWN, cases, countCases, masked, named, screenDocument, unexpec
 
 test("pipelined counts omit split, turnover and HTTP/1.0 cases and refuse them when named", () => {
   assert.deepEqual(countCases(undefined, 1), Object.keys(cases));
-  assert.deepEqual(countCases(undefined, 16), Object.keys(cases).filter((name) => !name.includes("-split") && !/^(?:(?:switch|close|get-10|empty-leading-lines|long-method-head|many-request-fields)(?:-own)?|get-10-log-own)$/.test(name)));
+  const notPipelined = /^(?:(?:switch|close|get-10|empty-leading-lines|(?:long|short)-method-head|many-request-fields)(?:-own)?|get-10-log-own)$/;
+  assert.deepEqual(countCases(undefined, 16), Object.keys(cases).filter((name) => !name.includes("-split") && !notPipelined.test(name)));
   for (const name of ["get-10", "get-10-own", "get-10-log-own"]) {
     assert.throws(() => countCases(`get,${name}`, 16), /does not pipeline HTTP\/1\.0/);
   }
@@ -116,6 +117,8 @@ test("standalone head cases check exact status, body, framing and connection fie
     ["empty-leading-lines-own", "400 Bad Request", ""],
     ["long-method-head", "431 Request Header Fields Too Large", ""],
     ["long-method-head-own", "501 Not Implemented", ""],
+    ["short-method-head", "431 Request Header Fields Too Large", ""],
+    ["short-method-head-own", "431 Request Header Fields Too Large", ""],
     ["many-request-fields", "431 Request Header Fields Too Large", ""],
     ["many-request-fields-own", "431 Request Header Fields Too Large", ""],
   ];
@@ -187,6 +190,7 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "connect-portless": ["api", `CONNECT localhost HTTP/1.1\r\n${host}\r\n`],
     "empty-leading-lines": ["api", `${"\r\n".repeat(34)}GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Connection: close\r\n\r\n`, "close"],
     "long-method-head": ["short-head", "A".repeat(300), "close"],
+    "short-method-head": ["short-head", `${"A".repeat(20)} /${"x".repeat(278)}`, "close"],
     "many-request-fields": ["api", `GET / HTTP/1.1\r\n${host}${Array.from({ length: 100 }, (_, i) => `x-${i}: 1\r\n`).join("")}\r\n`, "close"],
     "unstaged-any-long-split": ["api", `GET /unstaged11?a=1&b=2 HTTP/1.1\r\nHost: ${"a".repeat(4095)}_:8123\r\n\r\n`, "*"],
     close: ["switch", `GET /socket HTTP/1.1\r\n${host}Connection: close\r\n\r\n`, "close"],
@@ -194,7 +198,7 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "get-log": ["api", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`, "log"],
   };
   // The cases with App::own_http1 on, last: each the request of its case with the switch off.
-  const own = ["get", "post", "unstaged", "pipeline", "get-browser", "page-browser", "unstaged-any-long", "unstaged-any-long-split", "post-chunked", "post-chunked-extensions", "close", "switch", "get-10", "options-star", "connect-tunnel", "connect-portless", "empty-leading-lines", "long-method-head", "many-request-fields"];
+  const own = ["get", "post", "unstaged", "pipeline", "get-browser", "page-browser", "unstaged-any-long", "unstaged-any-long-split", "post-chunked", "post-chunked-extensions", "close", "switch", "get-10", "options-star", "connect-tunnel", "connect-portless", "empty-leading-lines", "long-method-head", "short-method-head", "many-request-fields"];
   assert.deepEqual(OWN, own);
   const all = {
     ...expected,

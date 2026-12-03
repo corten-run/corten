@@ -172,6 +172,10 @@ const off = {
     // Fill the head without leaving bytes unread when the server closes.
     request: () => Buffer.alloc(300, "A"),
   },
+  "short-method-head": {
+    configuration: "short-head", turnover: "close", status: 431, body: "",
+    request: () => Buffer.from(`${"A".repeat(20)} /${"x".repeat(278)}`),
+  },
   "many-request-fields": {
     configuration: "api", turnover: "close", status: 431, body: "",
     request: get("/", Array.from({ length: 100 }, (_, i) => `x-${i}: 1`)),
@@ -195,7 +199,7 @@ off["get-log"] = { .../** @type {Case} */ (off.get), accessLog: true };
  */
 export const OWN = ["get", "post", "unstaged", "pipeline", "get-browser", "page-browser", "unstaged-any-long", "unstaged-any-long-split",
   "post-chunked", "post-chunked-extensions", "close", "switch", "get-10", "options-star", "connect-tunnel", "connect-portless",
-  "empty-leading-lines", "long-method-head", "many-request-fields"];
+  "empty-leading-lines", "long-method-head", "short-method-head", "many-request-fields"];
 
 /** The two connections intentionally differ before a request line (design Choice 78).
  * @type {Readonly<Record<string, Pick<Case, "status" | "body">>>} */
