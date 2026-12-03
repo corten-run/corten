@@ -4765,21 +4765,21 @@ async fn an_app_task_names_the_path_in_the_store_the_server_uses() {
     server.await.unwrap().unwrap();
 }
 
-#[tokio::test]
-async fn an_explicit_change_uses_the_app_store_after_middleware_rebuilds_the_write() {
-    #[derive(Clone)]
-    struct RebuildWrite(Rebuilds);
+#[derive(Clone)]
+struct RebuildWrite(Rebuilds);
 
-    impl crate::Middleware for RebuildWrite {
-        async fn call(&self, req: Request, next: impl crate::middleware::Next) -> crate::response::Response {
-            if req.method() == http::Method::POST {
-                self.0.call(req, next).await
-            } else {
-                next.run(req).await
-            }
+impl crate::Middleware for RebuildWrite {
+    async fn call(&self, req: Request, next: impl crate::middleware::Next) -> crate::response::Response {
+        if req.method() == http::Method::POST {
+            self.0.call(req, next).await
+        } else {
+            next.run(req).await
         }
     }
+}
 
+#[tokio::test]
+async fn an_explicit_change_uses_the_app_store_after_middleware_rebuilds_the_write() {
     for rebuild in [Rebuilds::Fresh, Rebuilds::Replaced] {
         let routes = routes_with_kept_items().route(
             "/edit",
@@ -4793,6 +4793,37 @@ async fn an_explicit_change_uses_the_app_store_after_middleware_rebuilds_the_wri
         assert!(fetch(&router, "GET", "/items", &[]).await.1.contains_key(header::AGE));
         assert_eq!(fetch(&router, "POST", "/edit", &[("sec-fetch-site", "same-origin")]).await.0, StatusCode::NO_CONTENT);
         assert!(!fetch(&router, "GET", "/items", &[]).await.1.contains_key(header::AGE), "{rebuild:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_forwarded_rebuilt_write_changes_only_the_app_serving_it() {
+    for rebuild in [Rebuilds::Fresh, Rebuilds::Replaced] {
+        let inner = App::new(Routes::from(routes_with_kept_items().route(
+            "/edit",
+            crate::router::post(|kept: crate::KeptAnswers| async move {
+                kept.changed(&InvalidatedItems);
+                StatusCode::NO_CONTENT
+            }),
+        )))
+        .router();
+        let forwarded = inner.clone();
+        let outer = App::new(Routes::from(routes_with_kept_items().route(
+            "/edit",
+            crate::router::post(move |req: Request| {
+                let forwarded = forwarded.clone();
+                async move { forwarded.oneshot(req).await.unwrap() }
+            }),
+        )))
+        .middleware(RebuildWrite(rebuild))
+        .router();
+        for router in [&inner, &outer] {
+            assert!(!fetch(router, "GET", "/items", &[]).await.1.contains_key(header::AGE));
+            assert!(fetch(router, "GET", "/items", &[]).await.1.contains_key(header::AGE));
+        }
+        assert_eq!(fetch(&outer, "POST", "/edit", &[("sec-fetch-site", "same-origin")]).await.0, StatusCode::NO_CONTENT);
+        assert!(!fetch(&inner, "GET", "/items", &[]).await.1.contains_key(header::AGE), "inner: {rebuild:?}");
+        assert!(fetch(&outer, "GET", "/items", &[]).await.1.contains_key(header::AGE), "outer: {rebuild:?}");
     }
 }
 

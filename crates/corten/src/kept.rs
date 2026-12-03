@@ -615,7 +615,10 @@ pub struct KeptAnswers(pub(crate) Option<Answers>);
 
 /// The serving app's handle when the route receives a rebuilt request with a different signal.
 #[derive(Clone)]
-pub(crate) struct RebuiltKept(pub(crate) KeptAnswers);
+pub(crate) struct RebuiltKept {
+    pub(crate) observed: crate::Signal,
+    pub(crate) kept: KeptAnswers,
+}
 
 impl KeptAnswers {
     pub(crate) fn from_signal(signal: &crate::Signal) -> Self {
@@ -659,10 +662,15 @@ impl<S: Send + Sync> crate::extract::FromRequestParts<S> for KeptAnswers {
 
     async fn from_request_parts(parts: &mut http::request::Parts, _: &S) -> Result<Self, Self::Rejection> {
         let extensions = &parts.extensions;
-        Ok(match extensions.get::<RebuiltKept>() {
-            Some(rebuilt) => rebuilt.0.clone(),
-            None => extensions.get::<crate::Signal>().map_or(Self(None), Self::from_signal),
-        })
+        let signal = extensions.get::<crate::Signal>();
+        if let Some(rebuilt) = extensions.get::<RebuiltKept>() {
+            let observed = signal.or_else(|| extensions.get::<crate::signal::Detached>().map(|detached| &detached.0));
+            // A second app installs its own signal when the first forwards the raw request.
+            if observed.is_some_and(|observed| observed.is(&rebuilt.observed)) {
+                return Ok(rebuilt.kept.clone());
+            }
+        }
+        Ok(signal.map_or(Self(None), Self::from_signal))
     }
 }
 

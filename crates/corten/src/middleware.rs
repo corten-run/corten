@@ -321,15 +321,19 @@ fn handle<'a>(ends: &'a Ends<'a>, mut req: Request) -> impl Future<Output = Resp
 #[cold]
 #[inline(never)]
 fn rebuilt(req: &mut Request, serving: &crate::Signal) -> crate::Signal {
+    let observed = match req.extensions().get::<crate::Signal>() {
+        Some(theirs) => theirs.clone(),
+        None => {
+            let made = crate::Signal::default();
+            req.extensions_mut().insert(crate::signal::Detached(made.clone()));
+            made
+        }
+    };
     // An explicit invalidation still belongs to the app serving this route, even if middleware
-    // removed or replaced the signal. Keep this context only on the rebuilt request.
-    req.extensions_mut().insert(crate::kept::RebuiltKept(crate::KeptAnswers::from_signal(serving)));
-    if let Some(theirs) = req.extensions().get::<crate::Signal>() {
-        return theirs.clone();
-    }
-    let made = crate::Signal::default();
-    req.extensions_mut().insert(crate::signal::Detached(made.clone()));
-    made
+    // removed or replaced the signal. Bind the handle to this dispatch's observed signal.
+    req.extensions_mut()
+        .insert(crate::kept::RebuiltKept { observed: observed.clone(), kept: crate::KeptAnswers::from_signal(serving) });
+    observed
 }
 
 pin_project_lite::pin_project! {

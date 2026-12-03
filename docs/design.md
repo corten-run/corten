@@ -9180,9 +9180,11 @@ rules something out.
     `KeptAnswers::changed` lets a handler or an opted-in app task count an explicit local
     change after it becomes readable. It uses the same path count (or the early count when
     the per-path counts do not exist yet), so the same checks reject a late fill. Task
-    registration supplies the handle after the router is built; there is no extra store or
-    request check for an app that does not opt in. A change in another instance, a purge at
-    a CDN in front, and a request's `Cache-Control: no-cache` do not drop a kept answer here.
+    registration supplies the handle after the router is built. An ordinary request with the
+    app's own signal does no extra work unless a handler asks for the handle. A rebuilt
+    request carries a handle bound to its dispatch's observed signal, so forwarding it to
+    another app does not give that app the first app's handle. A change in another instance,
+    a purge at a CDN in front, and a request's `Cache-Control: no-cache` do not drop a kept answer here.
     The lifetime still bounds what this process can give again if it is not told of a change.
 
     Not chosen: in front of the middleware, for the reasons above, though it would save the
