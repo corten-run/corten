@@ -7793,8 +7793,10 @@ rules something out.
     Any-step bounds and programmatic prefills share one formatter, using exponent notation
     past 18 digits written out. The digit budget governs notation, not logical ranges.
     Plain inputs use `Bounds::input_value`, which `NumberField` also uses; it preserves
-    submitted text on redisplay. A stepped prefill can use a finer minimum's decimal places
-    when a point on the drawn grid still reads as the same stored float. Synthesize only fixed
+    submitted text on redisplay. A stepped prefill can use a finer minimum's decimal places.
+    For an `f32` whose binary spacing can round away a grid digit, it can also use another
+    spelling at the step's precision, even with a zero minimum. In both cases a point on the
+    drawn grid must read as the same stored float. Synthesize only fixed
     decimals: retain at most 18 fractional places and require the aligned minimum, step, point,
     and distance from the minimum to fit 18 digits. Chromium and WebKit truncate long fixed
     hints and can block a longer equivalent exponent spelling: with `min=1e-19`, `step=1e-18`,
