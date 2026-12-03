@@ -12042,7 +12042,11 @@ rules something out.
     held exact, since hyper sends all of it without the half-close. What the removal costs: a
     handler, or an answer's body that waits, runs on for a client that has gone until a write
     to it fails or the send timeout passes, where the look stopped it when the task was next
-    woken. The connection's buffers stay bounded as before, and it runs no more handlers than
+    woken; its `Signal` aborts with `Abort::Disconnected` only then, and a handler that waits
+    without writing runs to its answer or the app's deadline
+    (`finished_work_releases_what_it_holds_when_the_handler_is_dropped` holds each connection to
+    its reason: `Disconnected` on hyper's, `Deadline` on this one, for a client that closes the
+    connection mid-call). The connection's buffers stay bounded as before, and it runs no more handlers than
     its buffer of answers lets run ahead of a client that reads nothing
     (`handlers_run_ahead_of_a_client_that_reads_nothing_on_cortens_connection_and_not_on_hypers`).
     `a_client_that_closes_its_side_and_goes_or_reads_nothing_is_not_served_without_bound`

@@ -384,7 +384,10 @@ answers any other ([below](#host-names)). What differs:
    connection, as Corten runs it, answers nothing more once it sees that end, and cuts an
    answer it has begun. A client that has gone altogether is found by either connection where
    a write to it fails, or given up at `send_timeout` if it reads nothing; until then a handler
-   or a streamed body that waits runs on, as it would for a client that is still waiting.
+   or a streamed body that waits runs on, as it would for a client that is still waiting, and
+   its `Signal` does not abort with `Abort::Disconnected` (a handler that waits without writing
+   runs to its answer or the app's `deadline`). hyper's connection drops such a handler when it
+   reads the client's end.
 9. A chunked body with a line feed that has no carriage return before it among its trailers.
    Corten's connection fails the body there, so the handler's read fails and the connection is
    closed behind its answer. hyper takes that line feed for a byte of a trailer and goes on
