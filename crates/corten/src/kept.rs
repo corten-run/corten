@@ -589,7 +589,71 @@ fn marks_for(bound: usize) -> usize {
 }
 
 /// The app's kept answers, at most `bound` bytes of them.
+#[derive(Clone)]
 pub(crate) struct Answers(Arc<Store>);
+
+/// This process's kept answers. A handler takes it as an argument; an
+/// [app task](crate::App::task_with_kept_answers) can take it at startup.
+/// A `Public` handler cannot take it: a kept answer may skip that handler.
+///
+/// ```compile_fail,E0277
+/// use corten::{prelude::*, KeptAnswers};
+/// use std::time::Duration;
+/// #[corten::routes]
+/// mod url {
+///     #[route("/items", get = crate::items)]
+///     pub struct Items;
+/// }
+/// async fn items(kept: KeptAnswers) -> Public<&'static str> {
+///     kept.changed(&url::Items);
+///     Public::new(Duration::from_secs(60), "items")
+/// }
+/// # fn main() { let _ = url::router(); }
+/// ```
+#[derive(Clone)]
+pub struct KeptAnswers(pub(crate) Option<Answers>);
+
+impl KeptAnswers {
+    /// Drop what this process kept at the link's path, for every query, host and language.
+    ///
+    /// Call once the change is visible to readers, for example after the transaction commits.
+    /// An answer being made across the call can still go to its own request but is not kept.
+    /// This does not reach other processes, a browser's cache or a CDN. It has no effect when
+    /// the app keeps no answers. As with a write, different paths can share a count, and a
+    /// change before the app has per-path counts may also stop other in-flight fills. The link
+    /// is typed like any other link; its type does not prove that the app mounts the route.
+    ///
+    /// ```compile_fail,E0277
+    /// fn invalidate(kept: corten::KeptAnswers) {
+    ///     kept.changed("/items");
+    /// }
+    /// ```
+    pub fn changed(&self, to: &(impl crate::OnSite + ?Sized)) {
+        let Some(answers) = &self.0 else { return };
+        let text;
+        let link = if let Some(link) = to.as_text() {
+            link
+        } else {
+            text = crate::route::link(to);
+            &text
+        };
+        let path = link.split(['?', '#']).next().unwrap_or_default();
+        if let Some(counts) = answers.0.written.get() {
+            counts[count_of(path.as_bytes())].fetch_add(1, Ordering::AcqRel);
+        } else {
+            answers.early();
+        }
+    }
+}
+
+impl<S: Send + Sync> crate::extract::FromRequestParts<S> for KeptAnswers {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut http::request::Parts, _: &S) -> Result<Self, Self::Rejection> {
+        let shared = parts.extensions.get::<crate::Signal>().and_then(crate::Signal::shared);
+        Ok(Self(shared.filter(|shared| !shared.dev).and_then(|shared| shared.kept.clone())))
+    }
+}
 
 struct Store {
     bound: usize,
@@ -2218,6 +2282,24 @@ mod tests {
         // An escaped `/` is part of its segment, in either case of its digits.
         assert_eq!(count_of(b"/files/a%2Fb"), count_of(b"/files/a%2fb"));
         assert_ne!(count_of(b"/files/a%2Fb"), count_of(b"/files/a/b"));
+    }
+
+    #[test]
+    fn an_explicit_change_rejects_old_fills_without_displacing_a_new_one() {
+        let answers = Answers::new(1 << 20).expect("a bound");
+        let kept = KeptAnswers(Some(answers.clone()));
+        let target = crate::Local::parse("/items?from=change#top").unwrap();
+        let before_counts = Written::of(&answers.0, "/items?page=2");
+        kept.changed(&target);
+        assert!(!before_counts.stands(&answers.0));
+        assert!(answers.0.written.get().is_none(), "an explicit change alone makes no counters");
+        let stale = entry(&answers, "/items?page=2", None, 60, 10);
+        kept.changed(&target);
+        answers.keep(entry(&answers, "/items?page=2", None, 60, 100)).expect("new fill");
+        let bytes = answers.bytes();
+        assert!(answers.keep(stale).is_none());
+        assert!(answers.find("/items?page=2", None, None, false).is_some());
+        assert_eq!(answers.bytes(), bytes, "the old fill did not change what was kept");
     }
 
     /// The counts of writes by path are made with the first answer that may be kept, not with

@@ -21,7 +21,7 @@ use crate::{
     security::{Applied, Csp, NonceSlot, Origin, Policy},
     signal::{self, Watch},
     sse::Event,
-    task::{Finishing, Running, Task},
+    task::{Finishing, Running, Start, Task},
     Mode, Signal,
 };
 
@@ -991,7 +991,8 @@ impl<M: Middleware> App<M> {
     /// URL asked for once seldom takes a page's room and a page's handler runs twice before
     /// its page is kept. A write to a page's path drops what is
     /// kept there, whatever it is answered, and so does one that redirects to it; a
-    /// change made any other way (a task, another instance) shows when the lifetime ends. None is kept
+    /// handler or app task can also name a changed path with [`crate::KeptAnswers::changed`].
+    /// A change made in another instance shows here when the lifetime ends. None is kept
     /// under `corten dev`, where the log says instead, once for each route and verdict, whether a
     /// release build would keep a `Public` route's answer to a `GET` that shows nothing about who
     /// asks while its store has room, and if not the first reason (a bound of 0 among them); an
@@ -1167,7 +1168,18 @@ impl<M: Middleware> App<M> {
         F: FnOnce(Signal) -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        self.tasks.push(Task { name, start: Box::new(move |signal| Box::pin(task(signal))) });
+        self.tasks.push(Task { name, start: Start::Plain(Box::new(move |signal| Box::pin(task(signal)))) });
+        self
+    }
+
+    /// As [`App::task`], with the app's [kept answers](crate::KeptAnswers) so the task can
+    /// drop the pages a change affects after it commits.
+    pub fn task_with_kept_answers<F, Fut>(mut self, name: &'static str, task: F) -> Self
+    where
+        F: FnOnce(Signal, crate::KeptAnswers) -> Fut + Send + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.tasks.push(Task { name, start: Start::WithKept(Box::new(move |signal, kept| Box::pin(task(signal, kept)))) });
         self
     }
 
@@ -1403,7 +1415,11 @@ impl<M: Middleware> App<M> {
     /// address as a [`crate::PeerAddr`] in its extensions, which [`crate::ClientIp`] starts from,
     /// and writes each answer's `Content-Length` from its body's `size_hint`, as hyper's HTTP/1
     /// server does: the router sets the header only on a `HEAD`, whose body it drops.
-    pub fn router(mut self) -> Router {
+    pub fn router(self) -> Router {
+        self.build_router(None)
+    }
+
+    fn build_router(mut self, task_kept: Option<&mut crate::KeptAnswers>) -> Router {
         let dev = self.dev.unwrap_or_else(|| std::env::var_os("CORTEN_DEV").is_some());
         let bounds = self.drain().each;
         // An API inside another takes what it leaves unset from the nearest one around it, which
@@ -1717,6 +1733,9 @@ impl<M: Middleware> App<M> {
         // release build, but nothing is kept in it, and each `Public` route says in the log what
         // a release build does with its answer (`crate::router::Telling`).
         shared.kept = if !table.keeps() { None } else { crate::kept::Answers::new(self.kept) };
+        if let Some(task_kept) = task_kept.filter(|_| !dev) {
+            task_kept.0 = shared.kept.clone();
+        }
         if dev {
             table = table.telling();
         }
@@ -1926,8 +1945,10 @@ where
     let connections = Connections { drain: app.drain(), ..app.connections };
     let finishing = app.finishing.clone();
     // Built first: a startup panic (a misplaced area) starts no task.
-    let router = app.router();
-    let running = Running::start(tasks, finishing.signal().clone());
+    let mut kept = crate::KeptAnswers(None);
+    let task_kept = tasks.iter().any(|task| matches!(task.start, Start::WithKept(_))).then_some(&mut kept);
+    let router = app.build_router(task_kept);
+    let running = Running::start(tasks, finishing.signal().clone(), kept);
     let stopped = std::sync::OnceLock::new();
     serve_router(listeners, wrap, router, connections, async {
         stop.await;

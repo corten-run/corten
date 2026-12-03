@@ -4685,6 +4685,84 @@ async fn a_write_drops_the_pages_kept_at_its_path() {
     assert!(fetch(&router, "GET", "/read", &[]).await.1.contains_key(header::AGE), "and no other path's page");
 }
 
+#[derive(crate::Route)]
+#[route("/items")]
+struct InvalidatedItems;
+
+fn routes_with_kept_items() -> Table {
+    let listing = |req: Req| async move {
+        let text = "item ".repeat(400);
+        Public::new(Duration::from_secs(60), req.test_page_for("Items", html! { <p>{text}</p> }))
+    };
+    Table::new().route("/items", crate::route::get(listing).0).route("/other", crate::route::get(listing).0)
+}
+
+#[tokio::test]
+async fn an_explicit_change_drops_a_different_path_and_all_its_queries() {
+    let routes = routes_with_kept_items().route("/note", crate::router::post(|| async { StatusCode::NO_CONTENT })).route(
+        "/edit",
+        crate::router::post(|kept: crate::KeptAnswers| async move {
+            kept.changed(&InvalidatedItems);
+            StatusCode::NO_CONTENT
+        }),
+    );
+    let router = App::new(Routes::from(routes)).router();
+    let kept = |path| {
+        let router = &router;
+        async move { fetch(router, "GET", path, &[]).await.1.contains_key(header::AGE) }
+    };
+    for path in ["/items", "/items?page=2", "/other"] {
+        assert!(!kept(path).await);
+        assert!(kept(path).await);
+    }
+    let same_origin = [("sec-fetch-site", "same-origin")];
+    assert_eq!(fetch(&router, "POST", "/note", &same_origin).await.0, StatusCode::NO_CONTENT);
+    assert!(kept("/items").await, "an unnamed change leaves it alone");
+    assert_eq!(fetch(&router, "POST", "/edit", &same_origin).await.0, StatusCode::NO_CONTENT);
+    assert!(!kept("/items").await);
+    assert!(!kept("/items?page=2").await);
+    assert!(kept("/other").await, "another path is unchanged");
+    assert!(kept("/items").await, "the fresh answer is kept");
+}
+
+#[tokio::test]
+async fn an_app_task_names_the_path_in_the_store_the_server_uses() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::sync::oneshot;
+
+    let (change, changed) = oneshot::channel::<()>();
+    let (record, recorded) = oneshot::channel();
+    let app = App::new(Routes::from(routes_with_kept_items())).task_with_kept_answers("change", |signal, kept| async move {
+        changed.await.unwrap();
+        kept.changed(&InvalidatedItems);
+        record.send(()).unwrap();
+        signal.aborted().await;
+    });
+    let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+    let addr = listeners[0].local_addr().unwrap();
+    let (stop, stopped) = oneshot::channel::<()>();
+    let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
+        let _ = stopped.await;
+    }));
+    let kept = |path| async move {
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let request = format!("GET {path} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n");
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).await.unwrap();
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        answer.lines().any(|line| line.to_ascii_lowercase().starts_with("age:"))
+    };
+    assert!(!kept("/items").await);
+    assert!(kept("/items").await);
+    change.send(()).unwrap();
+    recorded.await.unwrap();
+    assert!(!kept("/items").await, "the task dropped the server's copy");
+    assert!(kept("/items").await);
+    stop.send(()).unwrap();
+    server.await.unwrap().unwrap();
+}
+
 #[tokio::test]
 async fn an_absolute_form_write_drops_the_page_named_by_a_matching_location() {
     let runs = Runs::default();

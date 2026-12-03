@@ -2249,12 +2249,17 @@ be saved under `signal.finish`. One that lands later (a task the handler started
 wait for, a database whose readers lag its writer) can leave the page as it was until its
 lifetime ends.
 
-Nothing else is meant to drop a page before its lifetime ends (a write to another path does
-once in 65,536 times, where two paths share a count, and so does one that began before the app
-had made any answer it may keep, below). A write to another path does not drop the
-list, and neither does a change made outside a request to the app (a task, a script, another
-instance): the page shows it when its lifetime ends, which is what the lifetime says. Purging a
-CDN in front does not purge the app, which gives the CDN the kept page again with its `Age`.
+If a write at `/items/7/edit` updates the list but returns a patch rather than a redirect to
+the list, give its handler a `KeptAnswers` argument. After commit, call
+`kept.changed(&items::List)` using the typed route you would use for a link. A scheduled job
+can do the same with the second argument of
+`app.task_with_kept_answers("reprice", |signal, kept| reprice(signal, kept))`. The next
+lookup makes a new answer; an answer already in flight can finish but cannot refill the store
+with the previous view. This drops all variants at that path, including other queries.
+It does not reach another process, a browser cache, or a CDN. The same counter rules apply as
+for a write: two paths can share a count, and a change before the app has made its first
+count can affect other paths. Purging a CDN in front does not purge the app, which can still
+give it the kept page with its `Age`.
 A request's own `Cache-Control: no-cache` (a hard reload) gets the kept page too: how long a
 page stands is the app's to say. Give a page whose changes must show at once a short lifetime.
 
