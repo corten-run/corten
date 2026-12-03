@@ -745,6 +745,12 @@ The corresponding locks under `bench/fullstack/apps` still select their adapters
 Benchmark Evidence and the kernel checks still see these files. Other files under
 `bench/live` use the shared-input rule except the Corten lock listed above.
 
+The workload-only `bench/workloads/cloud-account-settlement.test.mjs` and its
+`cloud-account-settlement-fixture.mjs` do not select Catalog harness, parity or JSON
+jobs. The test still runs in `npm run check:workloads`; both paths still select
+Benchmark Evidence and the kernel checks. The production account code still uses
+the shared-input rule.
+
 The runner creates the shared upstream container with `--pull=missing`. Docker reuses
 the pinned Node image for the requested platform or downloads it within the ten-minute
 preparation deadline. The round folder retains the create output in `prepare-upstream.log`.
