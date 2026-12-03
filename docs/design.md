@@ -11706,8 +11706,7 @@ rules something out.
     (6,988 against 7,029); every case with the switch off is within 1 of `main` but `close`
     (10 fewer) and `switch` (5 more, inside the spread of its three counts, 42,277 to 42,314 on
     `main`). Allocations and every idle figure are the same on both builds, but the idle
-    reading before any byte with the switch on, 2,048 bytes lower on the change. These are
-    fewer instructions, not a speed claimed. These are
+    reading before any byte with the switch on, which is 2,048 bytes lower on the change. These are
     instructions, allocations and bytes, which measure work and memory and not speed. The change
     is one [Choice 76](#choice-counted-or-measured) has measured and not counted: with the switch
     on a connection writes to its socket at other times than hyper's does, no case of the kit
