@@ -282,6 +282,44 @@ test("Corten hover timer receipts bind a one-shot clock until it is released", {
   } finally { await browser.close(); }
 });
 
+test("SvelteKit registration receipts bind each live listener and one-shot timer to its own module", { timeout: 30000 }, async () => {
+  const browser = await chromium.launch({ headless: true });
+  const modules = {
+    "/router.mjs": 'window.addEventListener("popstate", () => {}); setTimeout(() => {}, 3600000);',
+    "/forms.mjs": 'document.addEventListener("reset", () => {});',
+  };
+  try {
+    const context = await browser.newContext(), page = await context.newPage();
+    await page.route("http://127.0.0.1/**", (route) => {
+      const path = new URL(route.request().url()).pathname;
+      return Object.hasOwn(modules, path) ? route.fulfill({ contentType: "text/javascript", body: modules[path] })
+        : route.fulfill({ contentType: "text/html",
+          body: '<article class=marketplace></article><script type=module src="/router.mjs"></script><script type=module src="/forms.mjs"></script>' });
+    });
+    const cdp = await context.newCDPSession(page), lifecycle = new PlatformLifecycle(cdp);
+    await lifecycle.enable(); await lifecycle.enableDomains();
+    await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})("sveltekit");`, "sveltekit");
+    const resources = new ResourceAudit(page, cdp, true, lifecycle);
+    await page.goto("http://127.0.0.1/marketplace/en-US/item_1");
+    const sample = await resources.checkpoint(), receipt = await lifecycle.svelteKitResourceReceipt(sample);
+    const digest = source => createHash("sha256").update(source).digest("hex");
+    assert.equal(receipt?.observer, sample.observer);
+    assert.deepEqual(receipt.registrations.map(([kind, , , target, , , , hash]) => [kind, target, hash]), [
+      ["listeners", "window", digest(modules["/router.mjs"])],
+      ["timers", "one-shot-clock", digest(modules["/router.mjs"])],
+      ["listeners", "document", digest(modules["/forms.mjs"])],
+    ]);
+    await page.evaluate(() => { window.badTimer = setInterval(() => {}, 3600000); });
+    assert.equal(await lifecycle.svelteKitResourceReceipt(await resources.checkpoint()), null);
+    await page.evaluate(() => {
+      clearInterval(window.badTimer);
+      window.badTimer = setTimeout(() => {}, 3600000);
+    });
+    assert.equal(await lifecycle.svelteKitResourceReceipt(await resources.checkpoint()), null,
+      "an unbound console or inline caller cannot borrow a known module");
+  } finally { await browser.close(); }
+});
+
 test("only connected exact document targets carry identity at the next resource checkpoint", { timeout: 30000 }, async () => {
   const browser = await chromium.launch({ headless: true });
   try {

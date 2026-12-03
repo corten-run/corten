@@ -178,7 +178,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
   if (observation) evidence.context = observation.byContext.get(context).id;
   const traceCortenLanding = app === "corten" && profile.js;
   const traceLeptos = app === "leptos" && profile.js;
-  if (!traceCortenLanding && !traceLeptos) await context.addInitScript(installResourceObserver);
+  const traceSvelteKit = app === "sveltekit" && profile.js;
+  if (!traceCortenLanding && !traceLeptos && !traceSvelteKit) await context.addInitScript(installResourceObserver);
   context.setDefaultTimeout(settings.actionTimeoutMs); context.setDefaultNavigationTimeout(settings.actionTimeoutMs);
   let network, lifecycle, resources, bindings, leptosResources;
   const runtimeErrors = [];
@@ -214,6 +215,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     await lifecycle.enableDomains(); await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
     if (traceCortenLanding) await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})(true);`);
     if (traceLeptos) await lifecycle.observeLeptosRegistrations(leptosResourceObserverSource);
+    if (traceSvelteKit) await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})("sveltekit");`, "sveltekit");
     if (environment.network) await cdp.send("Network.emulateNetworkConditions", environment.network);
     await cdp.send("Emulation.setCPUThrottlingRate", { rate: environment.cpu });
     await lifecycle.startObservation();
@@ -349,10 +351,14 @@ export async function runJourney({ browser, app, base, profile, records, readbac
         if (releaseAt && releaseAt < deadline && performance.now() < releaseAt)
           await new Promise((resolve) => setTimeout(resolve, Math.ceil(releaseAt - performance.now())));
       }
+      if (traceSvelteKit && row.resourcesAtDOM?.unattributedDetails?.length)
+        row.svelteKitRuntimeAtDOM = await lifecycle.svelteKitResourceReceipt(row.resourcesAtDOM);
       row.resources = await resources.checkpoint();
       lifecycle.recordDocument(row.dom, row.resources);
       if (traceCortenLanding && row.resources.unattributedDetails?.length)
         row.cortenRuntimeResources = await lifecycle.cortenResourceReceipt(row.resources);
+      if (traceSvelteKit && row.resources.unattributedDetails?.length)
+        row.svelteKitRuntimeResources = await lifecycle.svelteKitResourceReceipt(row.resources);
       row.retired = resources.retired(previousResources, row.resources);
       if (previousResources && previousResources.realm !== row.resources.realm) {
         row.platformRetirement = { realm: previousResources.realm, retiredAt: at };
@@ -413,6 +419,11 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       const terminalResources = await resources.checkpoint();
       if (documentLanding) evidence.nativeCleanup.landingResources = terminalResources;
       const { before, after, navigation } = evidence.nativeCleanup, path = new URL(page.url()).pathname;
+      if (traceSvelteKit) {
+        evidence.nativeCleanup.svelteKitRuntimeAfter = await lifecycle.svelteKitResourceReceipt(after);
+        evidence.nativeCleanup.svelteKitRuntimeTerminal = await lifecycle.svelteKitResourceReceipt(terminalResources);
+        evidence.nativeCleanup.svelteKitTerminalResources = terminalResources;
+      }
       const historyHome = traceLeptos && path === "/" && before?.scope && before.realm === after.realm && before.scope !== after.scope
         && navigation?.via === "native-header-link" && navigation.path === "/" ? { clickedAt: navigation.at, seenAt: after.at } : null;
       lifecycle.recordDocument({ observer: documentLanding ? terminalResources.observer : randomUUID(), scope: terminalResources.scope, url: { path },
