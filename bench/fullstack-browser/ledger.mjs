@@ -45,7 +45,7 @@ function sameDocumentQuery(action) {
   return null;
 }
 
-function svelteKitRequestClock(events) {
+function nativeRequestClock(events) {
   // nativeNetworkRequests has already verified the two clock brackets.
   // An event delivered after the click can still have happened before it.
   const clocks = events.filter((r) => r.event === "native-clock-sample" && ["initial-native-clock", "terminal-native-clock"].includes(r.phase));
@@ -87,15 +87,21 @@ function svelteKitHomeNetwork(c, before, history, data, requests, clock, events)
 
 function bindSameDocumentReads(evidence, network) {
   const svelteKit = evidence.architecture === "sveltekit" && evidence.environment?.js === true;
+  const j = evidence.platformLifecycle;
+  const hotwire = evidence.architecture === "hotwire" && evidence.environment?.js === true && j.contextConfiguration?.hotwireHome === true;
   const cleanup = evidence.nativeCleanup;
   if (svelteKit && cleanup?.navigation?.path === "/" && text(cleanup.before?.realm)
     && cleanup.before.realm === cleanup.after?.realm) {
     need(network.routeReads.filter(({ doc, svelteKitHistory }) => doc.path === "/" && svelteKitHistory).length === 1,
       "SvelteKit same-document cleanup lacks exactly one observed Home route");
   }
+  if (hotwire && cleanup?.navigation?.path === "/" && text(cleanup.before?.realm) && cleanup.before.realm === cleanup.after?.realm) {
+    need(network.routeReads.filter(({ hotwireHistory }) => hotwireHistory).length === 1,
+      "Hotwire same-document cleanup lacks exactly one observed Home route");
+  }
   if (!network.routeReads.length) return;
   const { steps, requestLedger: ledger } = evidence;
-  const clock = svelteKit ? svelteKitRequestClock(evidence.platformLifecycle.events) : null;
+  const clock = svelteKit || hotwire ? nativeRequestClock(j.events) : null;
   need(Array.isArray(steps), "Same-document parser URL requires an action ledger");
   const initial = steps[0]?.dom?.native;
   // The native requests are Fetches; the semantic transports are not interchangeable.
@@ -104,18 +110,38 @@ function bindSameDocumentReads(evidence, network) {
   need(transport, "Same-document parser URL requires a supported action ledger architecture");
   const ordered = (...times) => times.every((t, i) => finite(t) && (!i || times[i - 1] <= t));
   const used = new Set();
-  for (const { before, doc, document, request, svelteKitHistory } of network.routeReads) {
+  for (const { before, doc, document, request, svelteKitHistory, hotwireHistory } of network.routeReads) {
     need(Boolean(svelteKitHistory) === svelteKit, "Same-document route kind differs from the observed architecture");
     const data = (r) => r?.method === "GET" && r.resource === "fetch" && svelteKitDataType(r.type)
       && svelteKitDataProof(r.nativeData, r.bytes?.decodedBody)
       && (doc.path === "/" ? r.path === "/__data.json" && r.transport === "fetch"
         : r.transport === "router" && r.path === doc.path + "/__data.json");
     const origin = document.body && { requestId: document.body.originId, sha256: document.body.bodySha256 };
+    if (hotwireHistory) {
+      const c = cleanup, terminal = c?.hotwireHomeResources, last = steps.at(-1);
+      const rows = c?.requests?.filter((row) => isDeepStrictEqual(semanticRequestKey(row), request.phaseKey)) ?? [];
+      const [assigned] = rows, final = assigned && ledger.find((row) => row.id === assigned.id);
+      need(hotwire && transport === "turbo" && doc === j.documents.at(-1)
+        && c?.navigation?.via === "native-header-link" && c.navigation.path === "/" && c.before?.document?.path === before.path
+        && origin && isDeepStrictEqual(last?.dom?.originatingResponse, origin) && last.dom.observer === before.observer
+        && last.resources?.scope === before.scope && last.resources.realm === before.realm
+        && c.before.scope === before.scope && c.before.realm === before.realm && c.after?.scope === doc.scope && c.after.realm === doc.realm
+        && c.after.document?.path === "/" && before.scope !== doc.scope
+        && terminal?.scope === doc.scope && terminal.realm === doc.realm && terminal.observer === doc.observer && terminal.document?.path === "/"
+        && ordered(last.resources.at, before.observedAt, before.identityObservation.finishedAt, c.before.at, c.navigation.at,
+          request.dispatch.receivedAt, request.terminal.receivedAt, hotwireHistory.receivedAt, c.after.at, terminal.at, doc.observedAt)
+        && clock?.startedAfter(request, c.navigation.at)
+        && rows.length === 1 && final && !used.has(assigned.id) && final.transport === "turbo"
+        && isDeepStrictEqual(final.query, {}) && isDeepStrictEqual(final, assigned)
+        && !steps.some((row) => row.requests?.some(({ id }) => id === final.id))
+        && !c.probe?.requests?.some(({ id }) => id === final.id), "Hotwire Home response does not bind to the observed cleanup");
+      used.add(assigned.id);
+      continue;
+    }
     if (svelteKit && doc.path === "/") {
       const c = evidence.nativeCleanup, terminal = c?.svelteKitTerminalResources, last = steps.at(-1);
       const rows = c?.requests?.filter(data) ?? [], [assigned] = rows;
       const final = assigned && ledger.find((r) => r.id === assigned.id);
-      const j = evidence.platformLifecycle;
       need(doc === j.documents.at(-1) && c?.navigation?.via === "native-header-link" && c.navigation.path === "/"
         && finite(last?.resources?.at) && last.resources.at <= before.observedAt
         && !j.events.some((r) => r !== svelteKitHistory && r.event === "Page.navigatedWithinDocument"

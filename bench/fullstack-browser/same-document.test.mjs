@@ -31,11 +31,12 @@ test("SvelteKit data URLs name only the measured item routes and the trailing-sl
   ]) assert.equal(svelteKitDataDestination(base + suffix), null, suffix);
 });
 
-function fixture({ sameDocument = true, js = true, architecture = "corten", svelteKitHome = false } = {}) {
+function fixture({ sameDocument = true, js = true, architecture = "corten", svelteKitHome = false, hotwireHome = false } = {}) {
   const target = { target: "page", context: "browser-context", type: "page", scheme: "about:", path: null };
   const namespace = { event: "native-network-observer", namespaceKind: "observer-assigned", observerSession: "network", targetId: "page", receivedAt: 7 };
   const svelteKit = architecture === "sveltekit";
-  const journal = { schema: "native-browser-platform-lifetimes/v2", target, contextConfiguration: { javaScriptEnabled: js, ...(svelteKit ? { svelteKitData: true } : {}) },
+  const journal = { schema: "native-browser-platform-lifetimes/v2", target, contextConfiguration: { javaScriptEnabled: js,
+    ...(svelteKit ? { svelteKitData: true } : {}), ...(hotwireHome ? { hotwireHome: true } : {}) },
     boundaries: { startedAt: 10, applicationStartedAt: 11, terminalStartedAt: 500, endedAt: 800 }, observationFailures: [],
     coverage: { runtime: true, pageFrames: true, pageNetwork: true, browserTargetDiscovery: true }, realms: [], documents: [], events: [] };
   const { documents, events } = journal;
@@ -53,21 +54,22 @@ function fixture({ sameDocument = true, js = true, architecture = "corten", svel
     const url = new URL(route, origin), num = ++index, request = `request-${num}`;
     const path = url.pathname, scheme = url.protocol, pageHash = hash(url.href);
     const commit = type === "Document";
-    const data = svelteKit && !commit, requestPath = data ? (path === "/" ? "" : path) + "/__data.json" : path;
+    const data = svelteKit && !commit, turbo = hotwireHome && path === "/";
+    const requestPath = data ? (path === "/" ? "" : path) + "/__data.json" : path;
     const urlSha256 = data ? hash(new URL(requestPath + url.search, origin).href) : pageHash;
     const mime = data ? "application/json" : "text/html";
     if (commit) binding = { realm: `realm-${num}`, uniqueId: `unique-${num}`, context: num, frame: "page", loader: `loader-${num}`, observedAt: start + 8 };
     const { frame, loader, realm, uniqueId, context } = binding;
     const docURL = commit ? url : previousURL;
-    const at = clock(start + (data ? 3.5 : 2)), requestTime = clock(start + (data ? 4 : 3));
+    const at = clock(start + (data || turbo ? 3.5 : 2)), requestTime = clock(start + (data || turbo ? 4 : 3));
     const dispatch = { request, frame, loader, type, method: "GET", scheme, path: requestPath, urlSha256, at,
       ...(data ? { svelteKitDestination: { path, urlSha256: pageHash } } : {}),
       document: { path: docURL.pathname, scheme, urlSha256: hash(docURL.href) }, sameDocumentOrigin: true,
       initiator: { type: type === "Fetch" ? "script" : "other", sameDocumentOrigin: false }, redirectStatus: null };
     add("Network.requestWillBeSent", start + 2, dispatch);
-    add("Network.requestWillBeSentExtraInfo", start + 3, { request, at: requestTime });
+    add("Network.requestWillBeSentExtraInfo", start + 3, { request, at: requestTime, ...(turbo ? { turboPurpose: "absent" } : {}) });
     add("Network.responseReceived", start + 4, { request, frame, loader, type, status: 200, mime,
-      hasCsp: false, at: clock(start + (data ? 5 : 4)), timing: { requestTime, receiveHeadersEnd: 0.5 } });
+      hasCsp: false, at: clock(start + (data || turbo ? 5 : 4)), timing: { requestTime, receiveHeadersEnd: 0.5 } });
     if (commit) {
       add("Page.frameNavigated", start + 5, { frame, loader, scheme, path, parent: null, navigationType: "Navigation" });
       add("Runtime.executionContextCreated", start + 7, { frame, context, uniqueId, default: true });
@@ -78,7 +80,7 @@ function fixture({ sameDocument = true, js = true, architecture = "corten", svel
     add(commit ? "native-document-body" : "native-response-body", start + 12,
       { observerSession: namespace.observerSession, targetId: namespace.targetId, originId, hop: 0, request, dispatchAt: at, frame, loader, urlSha256,
         method: "GET", status: 200, dateSha256: null, bodySha256, bytes: 6, queuedAt: start + 9, startedAt: start + 10 });
-    if (data) add("Page.navigatedWithinDocument", start + 13, { frame, loader, navigationType: "historyApi", path, scheme, urlSha256: pageHash });
+    if (data || turbo) add("Page.navigatedWithinDocument", start + 13, { frame, loader, navigationType: "historyApi", path, scheme, urlSha256: pageHash });
     if (commit) documentOrigin = { requestId: originId, sha256: bodySha256 };
     const observer = `dom-${num}`, scope = `scope-${num}`, publicURL = { path, query: Object.fromEntries(url.searchParams) };
     const transport = commit ? "document" : architecture === "hotwire" ? "turbo" : data && path !== "/" ? "router" : "fetch";
@@ -106,20 +108,22 @@ function fixture({ sameDocument = true, js = true, architecture = "corten", svel
   add("Runtime.executionContextDestroyed", retiredAt + 1, { context: binding.context, uniqueId: binding.uniqueId });
   action(retiredAt, "reset", second);
   let nativeCleanup;
-  if (svelteKitHome) {
+  if (svelteKitHome || hotwireHome) {
     const { resources: last } = steps.at(-1);
     action(300, "navigate", "/", {}, "Fetch");
     const home = steps.pop(), { resourcesAtDOM, resources, dom } = home;
-    nativeCleanup = { before: { ...last, at: 299 }, navigation: { via: "native-header-link", path: "/", at: 300 },
+    nativeCleanup = { before: { ...last, at: 299, ...(hotwireHome ? { document: { path: second } } : {}) },
+      navigation: { via: "native-header-link", path: "/", at: 300 },
       after: { ...resourcesAtDOM, document: { path: "/" } },
-      svelteKitTerminalResources: { ...resources, observer: dom.observer }, requests: home.requests };
+      ...(hotwireHome ? { hotwireHomeResources: { ...resources, observer: dom.observer, document: { path: "/" } } }
+        : { svelteKitTerminalResources: { ...resources, observer: dom.observer } }), requests: home.requests };
   }
   add("unique-context-read-probe", 510, { realm: oldBinding.realm, uniqueId: oldBinding.uniqueId, finishedAt: 511, timeoutMs: 1000,
     outcome: "context-not-found", error: "Protocol error (Runtime.evaluate): uniqueContextId not found" });
-  add("native-clock-sample", 782, { phase: "terminal-native-clock", startedAt: 780, at: svelteKit ? 1.777 : 1.77 });
+  add("native-clock-sample", 782, { phase: "terminal-native-clock", startedAt: 780, at: svelteKit || hotwireHome ? 1.777 : 1.77 });
   add("Target.getTargets", 785, { phase: "terminal", startedAt: 783, targets: [target],
     observedContexts: [{ context: binding.context, uniqueId: binding.uniqueId, frame: binding.frame, default: true }] });
-  return { evidence: { architecture, ...(svelteKit ? { environment: { js } } : {}), platformLifecycle: journal, requestLedger: ledger, steps, nativeCleanup }, journal,
+  return { evidence: { architecture, ...(svelteKit || hotwireHome ? { environment: { js } } : {}), platformLifecycle: journal, requestLedger: ledger, steps, nativeCleanup }, journal,
     retirement: { realm: oldBinding.realm, retiredAt } };
 }
 
@@ -530,6 +534,61 @@ test("Rails Turbo route attribution requires the same unique action, body and Do
     assert.equal(network.outcome, "unknown");
     assert.match(network.reasons.join("; "), reason);
     assert.equal(reconciledRouteOrigins(network, run.journal, encodedSha256(run.journal)), null);
+  });
+});
+
+test("Hotwire Home uses the non-prefetch GET and keeps the speculative GET in the ledger", async (t) => {
+  function homeFixture(prefetch = true) {
+    const run = fixture({ architecture: "hotwire", hotwireHome: true });
+    const { evidence, journal } = run;
+    const nav = evidence.nativeCleanup.requests[0];
+    if (prefetch) {
+      const events = requestEvents(journal, "request-7");
+      const request = "speculative", bodySha256 = hash("speculative response");
+      const duplicate = events.map((row) => ({ ...row, request, receivedAt: row.receivedAt + 4,
+        ...(row.at !== undefined ? { at: row.at + 0.004 } : {}),
+        ...(row.timing ? { timing: { ...row.timing, requestTime: row.timing.requestTime + 0.004 } } : {}) }));
+      const [dispatch, stack, , , body] = duplicate;
+      stack.turboPurpose = "prefetch";
+      Object.assign(body, { originId: nativeOriginId(body, dispatch, 0), dispatchAt: dispatch.at,
+        bodySha256, queuedAt: body.queuedAt + 4, startedAt: body.startedAt + 4 });
+      journal.events.push(...duplicate);
+      journal.events.sort((a, b) => a.receivedAt - b.receivedAt);
+      const row = { ...nav, id: request, bodySha256 };
+      evidence.requestLedger.push(row); evidence.nativeCleanup.requests.push(structuredClone(row));
+    }
+    return run;
+  }
+  for (const prefetch of [false, true]) {
+    const { evidence, journal } = homeFixture(prefetch);
+    const result = reconcileNativeNetwork(evidence, false);
+    assert.equal(result.outcome, "reconciled", result.reasons.join("; "));
+    const committed = result.requests.find(({ dispatch }) => dispatch.request === "request-6");
+    assert.equal(reconciledRouteOrigins(result, journal, encodedSha256(journal)).get(journal.documents.at(-1)), committed.dispatch);
+    assert.equal(result.requests.filter(({ dispatch }) => dispatch.path === "/").length, prefetch ? 2 : 1);
+  }
+  const history = (j) => j.events.find((r) => r.event === "Page.navigatedWithinDocument");
+  const purpose = (j, id) => requestEvents(j, id).find((r) => r.event === "Network.requestWillBeSentExtraInfo");
+  for (const [name, alter] of Object.entries({
+    "unknown purpose": ({ journal }) => { purpose(journal, "speculative").turboPurpose = "unavailable"; },
+    "two ordinary GETs": ({ journal }) => { purpose(journal, "speculative").turboPurpose = "absent"; },
+    "only speculative GETs": ({ journal }) => { purpose(journal, "request-7").turboPurpose = "prefetch"; },
+    "missing history event": ({ journal }) => { journal.events = journal.events.filter((r) => r !== history(journal)); },
+    "history with different digest": ({ journal }) => { history(journal).urlSha256 = hash("other home"); },
+    "unobserved target after Home": ({ journal }) => {
+      journal.events.push({ ...history(journal), frame: "foreign", receivedAt: journal.boundaries.endedAt - 1 });
+    },
+    "navigation proof borrowed from probe": ({ evidence }) => {
+      evidence.nativeCleanup.probe = { requests: [evidence.nativeCleanup.requests.shift()] };
+    },
+    "wrong landing scope": ({ evidence }) => { evidence.nativeCleanup.hotwireHomeResources.scope = "other scope"; },
+    "unmatched prefetch response": ({ evidence }) => { evidence.requestLedger.pop(); },
+    "request already in progress at click": ({ evidence }) => { evidence.nativeCleanup.navigation.at += 2; },
+  })) await t.test(name, () => {
+    const { evidence, journal } = homeFixture(); alter({ evidence, journal });
+    const refused = reconcileNativeNetwork(evidence, false);
+    assert.equal(refused.outcome, "unknown");
+    assert.equal(reconciledRouteOrigins(refused, journal, encodedSha256(journal)), null);
   });
 });
 

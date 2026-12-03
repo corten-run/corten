@@ -606,12 +606,22 @@ function networkCoverage(journal, requests, sockets = [], routeReads = [], histo
           || e.event === "Runtime.executionContextDestroyed" && (e.context === binding.context || e.uniqueId === binding.uniqueId)
           || e.event === "Runtime.executionContextsCleared"))) return null;
     const svelteKit = journal.contextConfiguration.svelteKitData === true;
+    const hotwireHome = journal.contextConfiguration.hotwireHome === true && doc.path === "/";
+    if (hotwireHome && svelteKit) return null;
     const candidates = requests.filter(({ dispatch: d }) => d.frame === doc.frame && d.loader === doc.loader
       && (svelteKit ? d.svelteKitDestination?.urlSha256 : d.urlSha256) === doc.identityObservation.documentSha256
       && d.receivedAt >= before.identityObservation.finishedAt
       && d.receivedAt <= doc.observedAt);
-    if (candidates.length !== 1) return null;
-    const request = candidates[0], { dispatch: d, response: r, terminal: t } = request;
+    // A speculative Turbo GET can have the same URL as the navigation. Its
+    // request remains in the native ledger and never supplies the parser read.
+    const purpose = ({ dispatch }) => {
+      const rows = events.filter((e) => e.event === "Network.requestWillBeSentExtraInfo" && e.request === dispatch.request);
+      return rows.length === 1 ? rows[0].turboPurpose : undefined;
+    };
+    if (hotwireHome && (candidates.length > 2 || candidates.some((candidate) => !["absent", "prefetch"].includes(purpose(candidate))))) return null;
+    const navigations = hotwireHome ? candidates.filter((candidate) => purpose(candidate) === "absent") : candidates;
+    if (navigations.length !== 1) return null;
+    const request = navigations[0], { dispatch: d, response: r, terminal: t } = request;
     const dataPath = (doc.path === "/" ? "" : doc.path) + "/__data.json";
     const matchesType = svelteKit ? svelteKitDataType : (type) => typeof type === "string" && /^text\/html(?:\s*;|$)/i.test(type);
     if (d.type !== "Fetch" || d.method !== "GET" || d.redirectStatus !== null || d.path !== (svelteKit ? dataPath : doc.path)
@@ -632,14 +642,15 @@ function networkCoverage(journal, requests, sockets = [], routeReads = [], histo
       || ![body.queuedAt, body.startedAt, body.receivedAt].every(finite)
       || !(t.receivedAt <= body.queuedAt && body.queuedAt <= body.startedAt && body.startedAt <= body.receivedAt
         && body.receivedAt <= doc.observedAt && body.receivedAt - body.queuedAt <= 1000)) return null;
-    if (svelteKit) {
-      const histories = events.filter((e) => e.event === "Page.navigatedWithinDocument" && e.frame === doc.frame
-        && e.receivedAt > before.identityObservation.finishedAt && e.receivedAt <= doc.observedAt);
+    if (svelteKit || hotwireHome) {
+      const histories = events.filter((e) => e.event === "Page.navigatedWithinDocument" && (hotwireHome
+        ? e.receivedAt >= before.identityObservation.finishedAt && e.receivedAt <= b.endedAt
+        : e.frame === doc.frame && e.receivedAt > before.identityObservation.finishedAt && e.receivedAt <= doc.observedAt));
       const [h] = histories;
-      if (d.svelteKitDestination.path !== doc.path || histories.length !== 1 || h.navigationType !== "historyApi"
+      if (svelteKit && d.svelteKitDestination.path !== doc.path || histories.length !== 1 || h.frame !== doc.frame || h.navigationType !== "historyApi"
         || h.loader !== doc.loader || h.scheme !== d.scheme || h.path !== doc.path || h.urlSha256 !== doc.identityObservation.documentSha256
-        || t.receivedAt > h.receivedAt) return null;
-      return { before, doc, document, request, svelteKitHistory: h };
+        || t.receivedAt > h.receivedAt || h.receivedAt > doc.observedAt) return null;
+      return { before, doc, document, request, ...(hotwireHome ? { hotwireHistory: h } : { svelteKitHistory: h }) };
     }
     return { before, doc, document, request };
   }
