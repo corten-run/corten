@@ -225,7 +225,8 @@ export function leptosWriteEndpoint(row, request, action, evidence, journal = ev
   if (!Number.isFinite(post.at) || !Number.isFinite(requestTime) || requestTime < post.at
     || Math.abs(post.wall + (requestTime - post.at) * 1000 - request.leptos.at) > 2) return null;
   const receivedScripts = [post.leptosInitiator.glue, post.leptosInitiator.wasm].map((id) =>
-    events.filter((e) => e.event === "leptos-asset-script" && e.script === id));
+    events.filter((e) => e.event === "leptos-asset-script" && e.script === id && e.uniqueId === d.identityObservation.uniqueId
+      && e.frame === d.frame));
   const [[glue], [wasm]] = receivedScripts;
   if (receivedScripts.some((rows) => rows.length !== 1) || !distinctLeptosScripts(glue, wasm)
     || glue.frame !== d.frame || glue.uniqueId !== d.identityObservation.uniqueId) return null;

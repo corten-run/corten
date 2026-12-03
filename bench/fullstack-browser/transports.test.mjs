@@ -85,6 +85,11 @@ test("Leptos enhanced writes require an observed submit, exact endpoint, and all
     { steps: [firstStep, previous, current], clock: { timeOrigin: 1900, startedAt: 20 }, platformLifecycle });
   assert.equal(path, base.leptosAction);
   assert.equal(read(), base.leptosAction);
+  // Chromium can report the same compiled Wasm script ID again in a new
+  // document. An earlier parse cannot replace the current context's parse.
+  const previousWasm = { ...scriptRows[1], context: 6, uniqueId: "old-world", receivedAt: 12 };
+  assert.equal(read(row, posted, initial, { ...journal, events: [previousWasm, ...journal.events] }), base.leptosAction);
+  assert.equal(read(row, posted, initial, { ...journal, events: [previousWasm, ...journal.events.filter((e) => e !== scriptRows[1])] }), null);
   for (const patch of [{ path: base.action }, { method: "GET" }, { resource: "document" }, { transport: "document" },
     { query: { sort: "desc" } }, { query: [] }, { query: null }, { urlSha256: "a".repeat(64) }, { completed: false }, { failure: "aborted" }, { captureError: "unreadable" }])
     assert.equal(read(row, { ...posted, ...patch }), null);
@@ -115,6 +120,7 @@ test("Leptos enhanced writes require an observed submit, exact endpoint, and all
     j => { j.events[6].initiator.type = "parser"; },
     j => { j.events.push({ ...j.events[0], urlSha256: digest(origin + "/other.js"), redirectStatus: 302 }); },
     j => { j.events[10].kind = "glue"; }, j => { j.events[10].uniqueId = "other-world"; }, j => { j.events[10].receivedAt = 102; },
+    j => { j.events.push(j.events[10]); },
     j => { j.events.push({ event: "Runtime.executionContextDestroyed", context: 7, receivedAt: 98 }); },
     j => { j.events.push(...exchange("duplicate", "POST", posted.urlSha256, 106, dispatch)); }]) {
     const saved = structuredClone(journal); edit(saved); assert.equal(read(row, posted, initial, saved), null);
