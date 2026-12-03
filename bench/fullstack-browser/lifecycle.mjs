@@ -317,8 +317,8 @@ export class PlatformLifecycle {
     } catch { /* Incomplete native observations do not account for a registration. */ }
   }
   async observeCortenRegistrations(source, mode) {
-    this.svelteKitRegistrationMode = mode === "sveltekit";
-    const registrationEvent = this.svelteKitRegistrationMode ? "sveltekit-document-registration" : "corten-resource-registration";
+    this.moduleRegistrationMode = mode === "sveltekit" || mode === "hotwire" ? mode : null;
+    const registrationEvent = this.moduleRegistrationMode ? `${this.moduleRegistrationMode}-document-registration` : "corten-resource-registration";
     this.cortenObserverHash = urlHash(source);
     this.cortenRegistrations = new Map();
     this.cortenScripts = new Map();
@@ -330,7 +330,7 @@ export class PlatformLifecycle {
       const id = script.executionContextId, context = this.contexts.get(id);
       if (!context?.live || !context.default || context.frame !== this.target.target) return;
       // Transient harness evaluations cannot be the observer or a native module caller.
-      if (this.svelteKitRegistrationMode && (script.hasSourceURL
+      if (this.moduleRegistrationMode && (script.hasSourceURL
         || !(script.isModule && script.url || script.hash === this.cortenObserverHash))) return;
       if (!this.cortenScripts.has(id)) this.cortenScripts.set(id, new Map());
       const scripts = this.cortenScripts.get(id);
@@ -351,10 +351,13 @@ export class PlatformLifecycle {
     await boundedSend(this.cdp, "Page.addScriptToEvaluateOnNewDocument", { source });
   }
   async cortenResourceReceipt(sample) {
-    return this.svelteKitRegistrationMode ? null : this.documentResourceReceipt(sample);
+    return this.moduleRegistrationMode ? null : this.documentResourceReceipt(sample);
   }
   async svelteKitResourceReceipt(sample) {
-    return this.svelteKitRegistrationMode ? this.documentResourceReceipt(sample) : null;
+    return this.moduleRegistrationMode === "sveltekit" ? this.documentResourceReceipt(sample) : null;
+  }
+  async hotwireResourceReceipt(sample) {
+    return this.moduleRegistrationMode === "hotwire" ? this.documentResourceReceipt(sample) : null;
   }
   async documentResourceReceipt(sample) {
     const binding = this.realms.get(sample.realm);
@@ -375,12 +378,12 @@ export class PlatformLifecycle {
       const runtimes = frames.map(([, , caller]) => scripts.get(caller.scriptId));
       const [runtime] = runtimes;
       if (runtimes.some((script) => !script?.isModule || script.hasSourceURL || script.executionContextId !== binding.context || !script.url
-        || !this.svelteKitRegistrationMode && script !== runtime)
+        || !this.moduleRegistrationMode && script !== runtime)
         || frames.some(([entry, wrapper]) => entry.scriptId !== wrapper.scriptId || scripts.get(entry.scriptId)?.executionContextId !== binding.context
           || scripts.get(entry.scriptId)?.hash !== this.cortenObserverHash)) return null;
       const context = this.contexts.get(binding.context);
       if (!context?.live || context.uniqueId !== binding.uniqueId || this.frames.get(binding.frame)?.loader !== binding.loader) return null;
-      if (this.svelteKitRegistrationMode) return { ...binding, observedAt: performance.now(), observer: sample.observer, scope: sample.scope,
+      if (this.moduleRegistrationMode) return { ...binding, observedAt: performance.now(), observer: sample.observer, scope: sample.scope,
         registrations: active.map(({ kind, documentTarget }, i) => [kind, ...documentTarget, frames[i][2].lineNumber,
           frames[i][2].columnNumber, urlHash(runtimes[i].url), runtimes[i].hash]) };
       return { ...binding, observedAt: performance.now(), observer: sample.observer, scope: sample.scope, scriptSha256: runtime.hash,

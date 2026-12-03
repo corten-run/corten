@@ -179,7 +179,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
   const traceCortenLanding = app === "corten" && profile.js;
   const traceLeptos = app === "leptos" && profile.js;
   const traceSvelteKit = app === "sveltekit" && profile.js;
-  if (!traceCortenLanding && !traceLeptos && !traceSvelteKit) await context.addInitScript(installResourceObserver);
+  const traceHotwire = app === "rails" && profile.js;
+  if (!traceCortenLanding && !traceLeptos && !traceSvelteKit && !traceHotwire) await context.addInitScript(installResourceObserver);
   context.setDefaultTimeout(settings.actionTimeoutMs); context.setDefaultNavigationTimeout(settings.actionTimeoutMs);
   let network, lifecycle, resources, bindings, documentResources;
   const runtimeErrors = [];
@@ -217,6 +218,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     if (traceCortenLanding) await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})(true);`);
     if (traceLeptos) await lifecycle.observeLeptosRegistrations(leptosResourceObserverSource);
     if (traceSvelteKit) await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})("sveltekit");`, "sveltekit");
+    if (traceHotwire) await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})("hotwire");`, "hotwire");
     if (environment.network) await cdp.send("Network.emulateNetworkConditions", environment.network);
     await cdp.send("Emulation.setCPUThrottlingRate", { rate: environment.cpu });
     await lifecycle.startObservation();
@@ -360,6 +362,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
         row.cortenRuntimeResources = await lifecycle.cortenResourceReceipt(row.resources);
       if (traceSvelteKit && row.resources.unattributedDetails?.length)
         row.svelteKitRuntimeResources = await lifecycle.svelteKitResourceReceipt(row.resources);
+      if (traceHotwire && row.resources.unattributedDetails?.length)
+        row.hotwireRuntimeResources = await lifecycle.hotwireResourceReceipt(row.resources);
       row.retired = resources.retired(previousResources, row.resources);
       if (previousResources && previousResources.realm !== row.resources.realm) {
         row.platformRetirement = { realm: previousResources.realm, retiredAt: at };
@@ -423,10 +427,14 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       if (traceSvelteKit) evidence.nativeCleanup.svelteKitTerminalResources = terminalResources;
       const historyHome = traceLeptos && path === "/" && before?.scope && before.realm === after.realm && before.scope !== after.scope
         && navigation?.via === "native-header-link" && navigation.path === "/" ? { clickedAt: navigation.at, seenAt: after.at } : null;
-      lifecycle.recordDocument({ observer: documentLanding || traceSvelteKit ? terminalResources.observer : randomUUID(), scope: terminalResources.scope, url: { path },
+      lifecycle.recordDocument({ observer: documentLanding || traceSvelteKit || traceHotwire ? terminalResources.observer : randomUUID(), scope: terminalResources.scope, url: { path },
         native: await page.evaluate(nativeDOM) }, terminalResources, historyHome);
       if (documentLanding && traceCortenLanding && terminalResources.unattributedDetails?.length)
         evidence.nativeCleanup.cortenRuntimeLanding = await lifecycle.cortenResourceReceipt(terminalResources);
+      if (traceHotwire) {
+        evidence.nativeCleanup.hotwireHomeResources = terminalResources;
+        evidence.nativeCleanup.hotwireRuntimeHome = await lifecycle.hotwireResourceReceipt(terminalResources);
+      }
     } catch (error) { evidence.gaps.push(`Terminal parser observation unavailable: ${error.message}`); }
     if (!traceLeptos && !traceSvelteKit && !documentLanding && evidence.nativeCleanup.outcome !== "observed") evidence.gaps.push(...evidence.nativeCleanup.failures);
     if (!traceLeptos && !traceSvelteKit && evidence.nativeCleanup.outcome === "failed") evidence.failures.push(...evidence.nativeCleanup.failures);
@@ -439,10 +447,13 @@ export async function runJourney({ browser, app, base, profile, records, readbac
   }
   finally {
     if (lifecycle && !evidence.cleanup) try {
-      const beforeSeal = (traceLeptos || traceSvelteKit) && evidence.nativeCleanup?.probe ? async () => {
+      const beforeSeal = (traceLeptos || traceSvelteKit || traceHotwire) && evidence.nativeCleanup?.probe ? async () => {
         const terminal = await resources.checkpoint();
         if (traceLeptos) evidence.nativeCleanup.terminalResources = terminal;
-        else {
+        else if (traceHotwire) {
+          evidence.nativeCleanup.hotwireSettledResources = terminal;
+          evidence.nativeCleanup.hotwireRuntimeSettled = await lifecycle.hotwireResourceReceipt(terminal);
+        } else {
           evidence.nativeCleanup.svelteKitSettledResources = terminal;
           evidence.nativeCleanup.svelteKitRuntimeSettled = await lifecycle.svelteKitResourceReceipt(terminal);
         }

@@ -327,6 +327,37 @@ test("SvelteKit registration receipts bind each live listener and one-shot timer
   } finally { await browser.close(); }
 });
 
+test("Hotwire diagnostic binds a document subscription without accepting an unrelated Window listener", { timeout: 30000 }, async () => {
+  const browser = await chromium.launch({ headless: true });
+  const turbo = 'window.addEventListener("click", () => {});';
+  const stimulus = 'window.subscription = new MutationObserver(() => {}); subscription.observe(document.documentElement, { childList: true, subtree: true });';
+  try {
+    const context = await browser.newContext(), page = await context.newPage();
+    await page.route("http://127.0.0.1/**", (route) => {
+      const path = new URL(route.request().url()).pathname;
+      if (path === "/turbo.mjs" || path === "/stimulus.mjs")
+        return route.fulfill({ contentType: "text/javascript", body: path === "/turbo.mjs" ? turbo : stimulus });
+      return route.fulfill({ contentType: "text/html",
+        body: '<article class=marketplace></article><script type=module src="/turbo.mjs"></script><script type=module src="/stimulus.mjs"></script>' });
+    });
+    const cdp = await context.newCDPSession(page), lifecycle = new PlatformLifecycle(cdp);
+    await lifecycle.enable(); await lifecycle.enableDomains();
+    await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})("hotwire");`, "hotwire");
+    const resources = new ResourceAudit(page, cdp, true, lifecycle);
+    await page.goto("http://127.0.0.1/marketplace/en-US/item_1");
+    const sample = await resources.checkpoint(), receipt = await lifecycle.hotwireResourceReceipt(sample);
+    const digest = source => createHash("sha256").update(source).digest("hex");
+    assert.equal(receipt?.observer, sample.observer);
+    assert.deepEqual(receipt.registrations.map(([kind, , , target, , , , hash]) => [kind, target, hash]), [
+      ["listeners", "window", digest(turbo)],
+      ["subscriptions", "document-element", digest(stimulus)],
+    ]);
+    assert.equal(await lifecycle.svelteKitResourceReceipt(sample), null);
+    await page.evaluate(() => window.addEventListener("click", () => {}));
+    assert.equal(await lifecycle.hotwireResourceReceipt(await resources.checkpoint()), null);
+  } finally { await browser.close(); }
+});
+
 test("only connected exact document targets carry identity at the next resource checkpoint", { timeout: 30000 }, async () => {
   const browser = await chromium.launch({ headless: true });
   try {
