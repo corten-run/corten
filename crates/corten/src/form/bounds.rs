@@ -1,6 +1,6 @@
 //! A number field's allowed values, written once for the input and the handler.
 
-use crate::view::{quoted, AttrValue, Attrs, Render};
+use crate::view::{AttrValue, Attrs, Render, quoted};
 
 /// The values a number field allows: from `min` to `max`, in steps of `step` counted from
 /// `min` (1 unless set, as in HTML). One constant gives the input its `min`, `max` and `step`
@@ -532,9 +532,17 @@ impl sealed::Sealed for f32 {
         }
         let adjusted = || {
             let e = -(places as i32);
-            let from = Decimal::from_display(from)?.at(e)?;
-            let gap = Decimal::from_display(gap)?.at(e)?;
-            f32_native_max(Bounds::new(min, self).step(step), e, from, gap, Decimal::from_display(&out[hi.clone()])?)
+            let from = Decimal::from_display(from)?;
+            let gap = Decimal::from_display(gap)?;
+            let limit = 10u128.pow(f32::DIGITS - 1);
+            f32_native_max(
+                Bounds::new(min, self).step(step),
+                e,
+                from.at(e)?,
+                gap.at(e)?,
+                Decimal::from_display(&out[hi.clone()])?,
+                short_grid_coefficients(from, gap, limit),
+            )
         };
         if let Some(text) = adjusted() {
             out.replace_range(hi, text.text());
@@ -681,16 +689,15 @@ macro_rules! float {
                                 return None;
                             }
                             let cap = if self == max { Some(Decimal::from_display(&out[min_end..])?) } else { None };
+                            let limit = 10u128.pow(<$t>::DIGITS - 1);
+                            let short = short_grid_coefficients(from, gap, limit);
                             if <$t>::MANTISSA_DIGITS == f32::MANTISSA_DIGITS && min < max {
                                 let bounds = Bounds::new(min as f32, max as f32).step(step as f32);
-                                if let Some(text) = cap.and_then(|cap| f32_native_max(bounds, exponent, from_digits, step_digits, cap)) {
+                                if let Some(text) = cap.and_then(|cap| f32_native_max(bounds, exponent, from_digits, step_digits, cap, short)) {
                                     return Some(text);
                                 }
                             }
-                            // With a spare decimal digit there is no shortest-spelling tie with
-                            // the handler's LowerExp operands. Otherwise also check its grid.
-                            let limit = 10u128.pow(<$t>::DIGITS - 1);
-                            let check_handler = from.digits.unsigned_abs() >= limit || gap.digits.unsigned_abs() >= limit;
+                            let check_handler = !(short.0 && short.1);
                             let round_trips = |shown: &str| shown.parse::<Self>().is_ok_and(|v| v.to_bits() == self.to_bits());
                             let native_point = |digits: i128, distance: i128| {
                                 // The browser subtracts min before checking the step. Both
@@ -828,18 +835,29 @@ fn drawn_cap_covers_step(max: f32, step: f32, cap: &str) -> bool {
     cap.parse::<f64>().is_ok_and(|drawn| drawn > lower + f64::from(step.next_up()))
 }
 
+// With a spare decimal digit there is no shortest-spelling tie with the
+// handler's LowerExp operands. Check before padding to the common scale.
+fn short_grid_coefficients(from: Decimal, gap: Decimal, limit: u128) -> (bool, bool) {
+    (from.digits.unsigned_abs() < limit, gap.digits.unsigned_abs() < limit)
+}
+
 // Use the decimals already drawn for these hints (or already read to check a prefill).
-fn f32_native_max(bounds: Bounds<f32>, exponent: i32, from: i128, gap: i128, cap: Decimal) -> Option<Buf<64>> {
+fn f32_native_max(
+    bounds: Bounds<f32>,
+    exponent: i32,
+    from: i128,
+    gap: i128,
+    cap: Decimal,
+    short: (bool, bool),
+) -> Option<Buf<64>> {
     let Bounds { min, max, step } = bounds;
-    let unambiguous = |value: f32, digits: i128| {
-        // A short coefficient has a spare digit; an exact spelling is already
-        // the nearest. Neither can tie a different shortest handler operand.
-        digits.unsigned_abs() < 100_000
-            || (exponent >= -12
-                && digits.unsigned_abs() <= 1 << 53
-                && f64::from(value) * 10_u64.pow(exponent.unsigned_abs()) as f64 == digits as f64)
+    let exact = |value: f32, digits: i128| {
+        // An exact spelling is already the nearest to the binary value.
+        exponent >= -12
+            && digits.unsigned_abs() <= 1 << 53
+            && f64::from(value) * 10_u64.pow(exponent.unsigned_abs()) as f64 == digits as f64
     };
-    let same_grid = || unambiguous(min, from) && unambiguous(step, gap);
+    let same_grid = || (short.0 || exact(min, from)) && (short.1 || exact(step, gap));
     let limit = NATIVE_DECIMAL_LIMIT;
     if from.unsigned_abs() >= limit as u128 || !(1..limit).contains(&gap) {
         return None;
@@ -909,11 +927,7 @@ fn scaled_rounds_to(value: f32, places: usize, digits: f64) -> bool {
     // Each midpoint has at most 25 significant bits; 25 bits times 5^12
     // still fits the 53-bit significand. Equality belongs to the even f32.
     let (lo, hi) = scaled_midpoints(value, places);
-    if value.to_bits() & 1 == 0 {
-        (lo..=hi).contains(&digits)
-    } else {
-        lo < digits && digits < hi
-    }
+    if value.to_bits() & 1 == 0 { (lo..=hi).contains(&digits) } else { lo < digits && digits < hi }
 }
 
 fn cap_grid_rounds_to(value: f32, places: usize, digits: i64) -> Option<bool> {
@@ -1650,6 +1664,13 @@ mod tests {
         assert!(!drawn_cap_covers_step(cap, bounds.step_size(), &cap.to_string()));
         assert_eq!("1000.0000304000001".parse::<f32>(), Ok(cap.next_down()));
         assert_eq!("1000.0000602000001".parse::<f32>(), Ok(cap));
+        let min = Decimal::from_display(&bounds.min().to_string()).unwrap();
+        let step = Decimal::from_display(&bounds.step_size().to_string()).unwrap();
+        let limit = 10u128.pow(f32::DIGITS - 1);
+        assert!(step.at(-13).unwrap().unsigned_abs() >= limit);
+        assert_eq!(short_grid_coefficients(min, step, limit), (true, true));
+        assert_eq!(step.at(-13), Decimal::of(bounds.step_size()).unwrap().at(-13));
+        assert!(cap.on_step(bounds.min(), bounds.step_size()));
         let mut out = String::new();
         bounds.render_attrs(&mut out);
         assert_eq!(out, r#" min="0.0000000000001" max="1000.0000602000001" step="0.0000298""#);
