@@ -62,7 +62,7 @@ function svelteKitHomeNetwork(c, before, history, data, requests, events) {
   // The response clock was matched to its independent network-stack receipt.
   const startedAfterClick = ({ dispatch, response }) => {
     const at = response?.timing?.requestTime;
-    return finite(at) && earliestHost({ at }) >= click && earliestHost(dispatch) >= click;
+    return finite(at) && earliestHost({ at }) > click && earliestHost(dispatch) > click;
   };
   if (!startedAfterClick(data)) return false;
   const rows = requests.filter((r) => r !== data && (r.dispatch.receivedAt >= c.before.at || latestHost(r.terminal) >= click));

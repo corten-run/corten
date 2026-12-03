@@ -403,9 +403,19 @@ test("SvelteKit Home needs its own parser observation and history event in captu
     events.sort((a, b) => a.receivedAt - b.receivedAt);
   };
   const earlyStack = [earlyStackStart(295), earlyStackStart(303)];
+  const tiedStackStart = (e) => {
+    const events = e.platformLifecycle.events;
+    const home = events.find((row) => row.svelteKitDestination?.path === "/");
+    const stack = events.find((row) => row.event === "Network.requestWillBeSentExtraInfo" && row.request === home.request);
+    const { timing } = events.find((row) => row.event === "Network.responseReceived" && row.request === home.request);
+    // The earliest feasible offset is -997 ms, so 1.297 s reaches the click at 300 ms.
+    timing.receiveHeadersEnd += (stack.at - 1.297) * 1000;
+    stack.at = timing.requestTime = 1.297;
+  };
+  const unprovedRequests = [unrelatedPost, earlierGet, delayedHome, contradictoryClock, earlyDelivery, earlyStackDelivery, ...earlyStack, tiedStackStart];
   for (const change of [null, observeHome, omitHistory, (e) => { observeHome(e); omitHistory(e); }, changeHomeAfterObservation,
     detour((e, doc) => doc.identityObservation.startedAt), detour((e) => e.steps.at(-1).resources.at), largeHome,
-    unrelatedPost, earlierGet, delayedHome, contradictoryClock, earlyDelivery, earlyStackDelivery, ...earlyStack, homeContentType("application/json-other"),
+    ...unprovedRequests, homeContentType("application/json-other"),
     homeData(null), homeData({ framework: "sveltekit", type: "redirect", nodes: ["data"] }),
     homeData({ framework: "sveltekit", type: "data", nodes: "data" }),
     homeData({ framework: "sveltekit", type: "data", nodes: ["data"], extra: true })]) {
@@ -414,7 +424,7 @@ test("SvelteKit Home needs its own parser observation and history event in captu
     for (const input of [evidence, JSON.parse(JSON.stringify(evidence))]) {
       const result = reconcileNativeNetwork(input, false);
       assert.equal(result.outcome, change ? "unknown" : "reconciled", result.reasons.join("; "));
-      if ([unrelatedPost, earlierGet, delayedHome, contradictoryClock, earlyDelivery, earlyStackDelivery, ...earlyStack].includes(change))
+      if (unprovedRequests.includes(change))
         assert.deepEqual(result.reasons, ["Unproved request in SvelteKit Home cleanup"]);
       if (!change) assert.equal(reconciledRouteOrigins(result, input.platformLifecycle, encodedSha256(input.platformLifecycle)).size, 5);
     }
