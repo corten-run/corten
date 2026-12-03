@@ -64,6 +64,7 @@ build)
     commit=$base
     if [ "$side" = head ]; then commit=$head; fi
     mkdir -p "$builds/$side"
+    rm -f -- "$builds/$side/unbuilt" "$builds/$side/sha256"
     echo "$commit" > "$builds/$side/commit"
     began=$SECONDS
     status=0

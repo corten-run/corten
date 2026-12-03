@@ -175,6 +175,22 @@ test("rebuilding removes the hosted collection receipt before it can describe ne
   assert.equal(left("collection"), null);
 });
 
+test("a retry replaces failed build records before selecting the hosted collection", { skip }, (t) => {
+  const { builds, base, job, left } = fixture(t);
+  assert.equal(job({}, "build", builds).status, 0);
+  assert.notEqual(left("base/sha256"), null);
+  assert.equal(job({ STAND_IN_FAILS: base }, "build", builds).status, 0);
+  assert.match(left("base/unbuilt") ?? "", /the build failed/);
+  assert.equal(left("base/sha256"), null, "a failed rebuild cannot leave the previous checksum");
+  assert.equal(job({ STOP_AT: later() }, "read", builds, "3", "--reuse-identical").status, 0);
+  assert.equal(left("collection"), `pair unbuilt ${left("head/sha256")}`);
+  assert.equal(job({}, "build", builds).status, 0);
+  assert.equal(left("collection"), null);
+  assert.equal(left("base/unbuilt"), null, "a successful retry cannot inherit the failed marker");
+  assert.equal(job({ STOP_AT: later() }, "read", builds, "3", "--reuse-identical").status, 0);
+  assert.equal(left("collection"), `single ${left("head/sha256")?.trim()} with\n`);
+});
+
 for (const [name, spoil, expected] of [
   ["a missing probe", "missing-probe", /the head build has no executable probe/],
   ["a missing digest", "missing-digest", /the head probe does not match its build checksum/],
