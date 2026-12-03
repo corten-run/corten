@@ -104,8 +104,8 @@ Node and Docker metadata on 2026-11-13: Laravel 13.42.0, Livewire 4.4.8, Reverb
 1.13.0, Octane 2.24.0, PHP 8.5.12, FrankenPHP 1.13.5, Node 26.13.1, Echo 2.6.3
 and Pusher 8.6.0. The new image needs its own checks; old-image passes do not apply.
 
-The current recipe uses PHP 8.6.0 ZTS on FrankenPHP 1.14.0 and explicitly
-installs `mbstring`. The [runtime refresh note](../../../fullstack/server-runtime-refresh.md#laravel-php-86-refresh)
+The current recipe uses PHP 8.6.0 ZTS on FrankenPHP 1.14.1 and explicitly
+installs `mbstring`. The [security patch note](../../../fullstack/server-refresh.md#django-frankenphp-and-nuxt-security-patches-2026-12-03)
 describes the new build inputs. Earlier rounds remain on their recorded images.
 
 ## Unreleased
