@@ -179,7 +179,7 @@ export function leptosWriteEndpoint(row, request, action, evidence, journal = ev
   if (dispatches.length !== 1 || events.filter((e) => e.request === post.request && e.event === post.event).length !== 1
     || post.frame !== d.frame || post.loader !== d.loader || post.type !== "Fetch" || post.redirectStatus !== null
     || post.sameDocumentOrigin !== true || post.document?.urlSha256 !== documentSha256 || post.urlSha256 !== request.urlSha256
-    || !within(post.wall, origin + start, origin + end)
+    || !within(post.wall, submit.at, origin + end)
     || post.leptosInitiator?.glueSha256 !== urlHash(leptosClient) || post.leptosInitiator.wasmSha256 !== urlHash(leptosWasm)) return null;
   // Both stack assets must actually have loaded in this document, not just be
   // source labels on unrelated JavaScript. The POST must also finish there.
@@ -189,9 +189,13 @@ export function leptosWriteEndpoint(row, request, action, evidence, journal = ev
     const [response] = responses, [terminal] = terminals;
     return responses.length === 1 && response.status === status && response.frame === r.frame && response.loader === r.loader
       && terminals.length === 1 && terminal.event === "Network.loadingFinished"
-      && within(response.receivedAt, r.receivedAt, terminal.receivedAt) && within(terminal.receivedAt, response.receivedAt, deadline);
+      && within(response.receivedAt, r.receivedAt, terminal.receivedAt) && within(terminal.receivedAt, response.receivedAt, deadline) ? response : null;
   };
-  if (!finished(post, request.status, end)) return null;
+  const response = finished(post, request.status, end), requestTime = response?.timing?.requestTime;
+  // Convert Chromium's resource clock to the epoch used by Playwright, allowing
+  // only for their timestamp rounding. This is not an action timing budget.
+  if (!Number.isFinite(post.at) || !Number.isFinite(requestTime) || requestTime < post.at
+    || Math.abs(post.wall + (requestTime - post.at) * 1000 - request.leptos.at) > 2) return null;
   for (const asset of [leptosClient, leptosWasm]) {
     const loads = events.filter((e) => e.event === post.event && e.frame === post.frame && e.loader === post.loader
       && e.method === "GET" && e.redirectStatus === null && e.urlSha256 === urlHash(asset) && e.receivedAt < start);

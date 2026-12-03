@@ -60,10 +60,10 @@ test("Leptos enhanced writes require an observed submit, exact endpoint, and all
     assert.equal(leptosWasmInitiator(stack(callFrames)), null);
   const exchange = (request, method, urlSha256, at, fields = {}) => [
     { event: "Network.requestWillBeSent", request, method, urlSha256, frame: "f", loader: "l", receivedAt: at, redirectStatus: null, ...fields },
-    { event: "Network.responseReceived", request, frame: "f", loader: "l", status: 200, receivedAt: at + 1 },
+    { event: "Network.responseReceived", request, frame: "f", loader: "l", status: 200, receivedAt: at + 1, timing: { requestTime: 1.01 } },
     { event: "Network.loadingFinished", request, receivedAt: at + 2 },
   ];
-  const dispatch = { type: "Fetch", sameDocumentOrigin: true, document: { urlSha256: submitReceipt.documentSha256 }, wall: 2001, leptosInitiator: receipt };
+  const dispatch = { type: "Fetch", sameDocumentOrigin: true, document: { urlSha256: submitReceipt.documentSha256 }, wall: 2001, at: 1.01, leptosInitiator: receipt };
   const journal = { target: { target: "f" }, documents: [{ observer: previous.dom.observer, frame: "f", loader: "l", path: base.action, observedAt: 95,
     identityObservation: { documentSha256: submitReceipt.documentSha256, finishedAt: 96 } }],
   events: [...exchange("js", "GET", digest(glue), 31), ...exchange("wasm", "GET", digest(wasm), 35), ...exchange("post", "POST", posted.urlSha256, 101, dispatch)] };
@@ -95,7 +95,8 @@ test("Leptos enhanced writes require an observed submit, exact endpoint, and all
     assert.equal(read({ ...row, formBefore: other }), null);
   }
   for (const edit of [j => { delete j.events[6].leptosInitiator; }, j => { j.events[6].loader = "other"; },
-    j => { j.events[6].wall = 1800; }, j => { j.events[8].receivedAt = 120; },
+    j => { j.events[6].wall = 1800; }, j => { j.events[6].wall = 1999.5; },
+    j => { j.events[7].timing.requestTime += 0.010; }, j => { j.events[8].receivedAt = 120; },
     j => { j.events[5].event = "Network.loadingFailed"; }, j => { j.documents[0].identityObservation.finishedAt = 102; },
     j => { j.events.push(...exchange("duplicate", "POST", posted.urlSha256, 106, dispatch)); }]) {
     const saved = structuredClone(journal); edit(saved); assert.equal(read(row, posted, initial, saved), null);
