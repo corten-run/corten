@@ -18,8 +18,9 @@ export function installResourceObserver(mode = false) {
   const entries = [], roots = new Map(), rootIds = new WeakMap(), callbacks = new WeakMap();
   const add = EventTarget.prototype.addEventListener, remove = EventTarget.prototype.removeEventListener;
   const targetIds = new WeakMap(), doc = document, win = window, nav = window.navigation;
-  const traceCortenLanding = mode === true, traceLeptos = mode === "leptos";
-  const traceRegistration = (traceCortenLanding || traceLeptos) && (location.pathname === "/" || location.pathname.startsWith("/marketplace/"))
+  const traceCortenLanding = mode === true, traceLeptos = mode === "leptos", traceSvelteKit = mode === "sveltekit";
+  const documentRegistration = traceSvelteKit ? "sveltekit-document-registration" : "corten-resource-registration";
+  const traceRegistration = (traceCortenLanding || traceLeptos || traceSvelteKit) && (location.pathname === "/" || location.pathname.startsWith("/marketplace/"))
     ? console.debug.bind(console) : null;
   const navigationEntries = traceCortenLanding && typeof nav?.entries === "function" ? nav.entries.bind(nav) : null;
   const includes = Array.prototype.includes;
@@ -100,9 +101,9 @@ export function installResourceObserver(mode = false) {
     const tooling = source.some((line) => /InjectedScript\._setup(?:GlobalListenersRemovalDetection|HitTargetInterceptors)/.test(line));
     const value = { kind, target: target ? new WeakRef(target) : null, scope: scopeOf(target), active: true, source, tooling };
     if (eventType !== null) value.type = eventType;
-    if (traceCortenLanding && traceRegistration && oneShotClock && !tooling && !value.scope) {
+    if ((traceCortenLanding || traceSvelteKit) && traceRegistration && oneShotClock && !tooling && !value.scope) {
       value.documentTarget = [entries.length + 1, ++targetSequence, "one-shot-clock"];
-      traceRegistration("corten-resource-registration", ...value.documentTarget);
+      traceRegistration(documentRegistration, ...value.documentTarget);
     }
     if (!tooling && !value.scope && (kind === "listeners" || kind === "subscriptions")) {
       const type = documentTarget(target, kind, eventType);
@@ -111,8 +112,8 @@ export function installResourceObserver(mode = false) {
         if (!targetIds.has(target)) targetIds.set(target, ++targetSequence);
         value.documentTarget = [entries.length + 1, targetIds.get(target), type ?? "connected-element"];
         if (shadow) value.documentShadow = shadow.map((node) => new WeakRef(node));
-        if (traceCortenLanding && traceRegistration && type && type !== "connected-element")
-          traceRegistration("corten-resource-registration", value.documentTarget[0], value.documentTarget[1], type);
+        if ((traceCortenLanding || traceSvelteKit) && traceRegistration && type && type !== "connected-element")
+          traceRegistration(documentRegistration, value.documentTarget[0], value.documentTarget[1], type);
       }
     }
     entries.push(value); return value;
@@ -167,7 +168,8 @@ export function installResourceObserver(mode = false) {
     if (!original) continue;
     const timers = timerFamilies[start.includes("Animation") ? "animation" : start.includes("Idle") ? "idle" : "clock"];
     globalThis[start] = function(callback, ...args) {
-      const owned = entry("timers", null, null, start === "setTimeout" && args[0] === 65 && typeof callback === "function"); let id;
+      const clock = traceSvelteKit ? args[0] === 0 || args[0] === 100 || args[0] === 3600000 : args[0] === 65;
+      const owned = entry("timers", null, null, start === "setTimeout" && clock && typeof callback === "function"); let id;
       const wrapped = typeof callback === "function" ? function(...values) {
         if (!repeat) { owned.active = false; timers.delete(id); }
         return invoke(owned, callback, this, values);
@@ -339,14 +341,16 @@ export class ResourceAudit {
     const found = after.scopes.find((s) => s.scope === before.scope);
     return { scope: before.scope, owned: found?.owned ?? null, connected: found?.connected ?? null, basis: "Document-start native primitive ledger", probeAvailable: Boolean(found) };
   }
-  async cleanup({ timeoutMs, observationMs, network, runtimeErrors, leptosHome = false }) {
+  async cleanup({ timeoutMs, observationMs, network, runtimeErrors, leptosHome = false, svelteKit = false }) {
     const evidence = { outcome: "failed", before: null, navigation: null, retired: null, probe: null, after: null, failures: [] };
     let handle;
     const offset = network.rows.length;
     let probeOffset = null;
     const hash = (value) => createHash("sha256").update(value).digest("hex");
     try {
-      evidence.before = await this.checkpoint(); handle = await this.retain(evidence.before);
+      evidence.before = await this.checkpoint();
+      if (svelteKit) evidence.svelteKitRuntimeBefore = await this.lifecycle.svelteKitResourceReceipt(evidence.before);
+      handle = await this.retain(evidence.before);
       if (!handle) throw new Error("No native marketplace scope remains to retire");
       const anchor = this.page.locator('header a[href="/"]').first();
       if (!await anchor.count()) throw new Error("No native navigation-away link is available for cleanup");
@@ -393,6 +397,8 @@ export class ResourceAudit {
       if (pendingRealm && !after) throw new Error("Cleanup landing document root unavailable before deadline");
       evidence.after = after;
       evidence.retired = this.retired(evidence.before, after);
+      if (svelteKit && after?.realm === evidence.before.realm)
+        evidence.svelteKitRuntimeAfter = await this.lifecycle.svelteKitResourceReceipt(after);
       if (!evidence.retired?.probeAvailable) {
         if (evidence.retired && evidence.before.realm !== after?.realm) {
           // Commit proves replacement, not completion of the landing document's parser work.
@@ -433,6 +439,7 @@ export class ResourceAudit {
       evidence.detachedAt = performance.now();
       await this.page.waitForLoadState("networkidle"); await network.drain();
       evidence.released = await this.checkpoint();
+      if (svelteKit) evidence.svelteKitRuntimeReleased = await this.lifecycle.svelteKitResourceReceipt(evidence.released);
       evidence.retired = this.retired(evidence.before, evidence.released);
       probeOffset = network.rows.length;
       const errorsAt = runtimeErrors.length;

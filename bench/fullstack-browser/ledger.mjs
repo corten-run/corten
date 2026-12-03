@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
 import { classifyNoJSRequests, nativeNetworkRequests } from "./lifecycle.mjs";
+import { svelteKitDataProof, svelteKitDataType } from "./navigation.mjs";
 import { nativeOriginId } from "./cancellations.mjs";
 import { encodedSha256 } from "./json-records.mjs";
 
@@ -44,22 +45,98 @@ function sameDocumentQuery(action) {
   return null;
 }
 
+function svelteKitRequestClock(events) {
+  // nativeNetworkRequests has already verified the two clock brackets.
+  // An event delivered after the click can still have happened before it.
+  const clocks = events.filter((r) => r.event === "native-clock-sample" && ["initial-native-clock", "terminal-native-clock"].includes(r.phase));
+  const earliest = Math.max(...clocks.map((r) => r.startedAt - r.at * 1000));
+  const latest = Math.min(...clocks.map((r) => r.receivedAt - r.at * 1000));
+  if (clocks.length !== 2 || !(earliest <= latest)) return null;
+  const earliestHost = (row) => earliest + row.at * 1000;
+  const latestHost = (row) => Math.min(row.receivedAt, latest + row.at * 1000);
+  const observedAfterNativeStart = (row) => finite(row.at) && earliestHost(row) <= row.receivedAt;
+  // The response clock was matched to its independent network-stack receipt.
+  const startedAfter = ({ dispatch, response }, actionAt) => {
+    const at = response?.timing?.requestTime;
+    return finite(at) && earliestHost({ at }) > actionAt && earliestHost(dispatch) > actionAt
+      && observedAfterNativeStart(dispatch);
+  };
+  return { startedAfter, latestHost, observedAfterNativeStart };
+}
+
+// This exact compiled Home route module is the only additional request proved
+// by the production control, not a general allowance for SvelteKit scripts.
+function svelteKitHomeNetwork(c, before, history, data, requests, clock, events) {
+  const click = c.navigation.at;
+  if (!clock?.startedAfter(data, click) || events.some((row) => row.event.startsWith("Network.") && Object.hasOwn(row, "at")
+    && !clock.observedAfterNativeStart(row))) return false;
+  const { startedAfter, latestHost } = clock;
+  const rows = requests.filter((r) => r !== data && (r.dispatch.receivedAt >= c.before.at || latestHost(r.terminal) >= click));
+  if (rows.length > 1 || c.requests.length !== rows.length + 1) return false;
+  return rows.every((row) => {
+    const { dispatch: d, response, terminal, phaseKey } = row;
+    return d.frame === before.frame && d.loader === before.loader && d.sameDocumentOrigin === true
+      && d.document?.urlSha256 === before.identityObservation.documentSha256 && d.redirectStatus === null
+      && d.method === "GET" && d.type === "Script" && d.path === "/_app/immutable/nodes/2.zP343s41.js"
+      && response?.status === 200 && response.mime === "text/javascript" && terminal?.event === "Network.loadingFinished"
+      && startedAfter(row, click) && terminal.receivedAt <= history.receivedAt
+      && c.requests.filter((request) => request.bodySha256 === "90fef162076ab058c2c51d42048cf79d1f59e7803e9cfff8fafa17033efa92d4"
+        && isDeepStrictEqual(semanticRequestKey(request), phaseKey)).length === 1;
+  });
+}
+
 function bindSameDocumentReads(evidence, network) {
+  const svelteKit = evidence.architecture === "sveltekit" && evidence.environment?.js === true;
+  const cleanup = evidence.nativeCleanup;
+  if (svelteKit && cleanup?.navigation?.path === "/" && text(cleanup.before?.realm)
+    && cleanup.before.realm === cleanup.after?.realm) {
+    need(network.routeReads.filter(({ doc, svelteKitHistory }) => doc.path === "/" && svelteKitHistory).length === 1,
+      "SvelteKit same-document cleanup lacks exactly one observed Home route");
+  }
   if (!network.routeReads.length) return;
   const { steps, requestLedger: ledger } = evidence;
+  const clock = svelteKit ? svelteKitRequestClock(evidence.platformLifecycle.events) : null;
   need(Array.isArray(steps), "Same-document parser URL requires an action ledger");
   const initial = steps[0]?.dom?.native;
-  // The native request is a Fetch in both cases; the semantic transport is not interchangeable.
+  // The native requests are Fetches; the semantic transports are not interchangeable.
   const transport = evidence.architecture === "corten" ? "fetch"
-    : evidence.architecture === "hotwire" && initial?.turbo === true && initial.turboDisabled === false ? "turbo" : null;
+    : evidence.architecture === "hotwire" && initial?.turbo === true && initial.turboDisabled === false ? "turbo" : svelteKit ? "router" : null;
   need(transport, "Same-document parser URL requires a supported action ledger architecture");
   const ordered = (...times) => times.every((t, i) => finite(t) && (!i || times[i - 1] <= t));
   const used = new Set();
-  for (const { before, doc, document, request } of network.routeReads) {
+  for (const { before, doc, document, request, svelteKitHistory } of network.routeReads) {
+    need(Boolean(svelteKitHistory) === svelteKit, "Same-document route kind differs from the observed architecture");
+    const data = (r) => r?.method === "GET" && r.resource === "fetch" && svelteKitDataType(r.type)
+      && svelteKitDataProof(r.nativeData, r.bytes?.decodedBody)
+      && (doc.path === "/" ? r.path === "/__data.json" && r.transport === "fetch"
+        : r.transport === "router" && r.path === doc.path + "/__data.json");
+    const origin = document.body && { requestId: document.body.originId, sha256: document.body.bodySha256 };
+    if (svelteKit && doc.path === "/") {
+      const c = evidence.nativeCleanup, terminal = c?.svelteKitTerminalResources, last = steps.at(-1);
+      const rows = c?.requests?.filter(data) ?? [], [assigned] = rows;
+      const final = assigned && ledger.find((r) => r.id === assigned.id);
+      const j = evidence.platformLifecycle;
+      need(doc === j.documents.at(-1) && c?.navigation?.via === "native-header-link" && c.navigation.path === "/"
+        && finite(last?.resources?.at) && last.resources.at <= before.observedAt
+        && !j.events.some((r) => r !== svelteKitHistory && r.event === "Page.navigatedWithinDocument"
+          && last.resources.at <= r.receivedAt && r.receivedAt <= j.boundaries.endedAt)
+        && origin && isDeepStrictEqual(last?.dom?.originatingResponse, origin) && last.dom.observer === before.observer
+        && last.resources?.scope === before.scope && c.before?.scope === before.scope && c.before.realm === before.realm
+        && c.after?.scope === doc.scope && c.after.realm === doc.realm && c.after.document?.path === "/"
+        && before.scope !== doc.scope && terminal?.scope === doc.scope && terminal.realm === doc.realm && terminal.observer === doc.observer
+        && ordered(before.identityObservation.finishedAt, c.before.at, c.navigation.at, request.dispatch.receivedAt,
+          request.terminal.receivedAt, svelteKitHistory.receivedAt, c.after.at, terminal.at, doc.observedAt)
+        && rows.length === 1 && final && !used.has(assigned.id) && data(final) && isDeepStrictEqual(final, assigned)
+        && isDeepStrictEqual(final.query, {}) && isDeepStrictEqual(semanticRequestKey(final), request.phaseKey)
+        && !steps.some((r) => r.requests?.some(({ id }) => id === final.id)),
+      "SvelteKit Home data response does not bind to the observed cleanup");
+      need(svelteKitHomeNetwork(c, before, svelteKitHistory, request, network.requests, clock, j.events), "Unproved request in SvelteKit Home cleanup");
+      used.add(assigned.id);
+      continue;
+    }
     const matches = steps.filter((row) => row.dom?.observer === doc.observer);
     need(matches.length === 1, "Same-document parser URL lacks a unique action");
     const row = matches[0], prior = steps[steps.indexOf(row) - 1], query = sameDocumentQuery(row.action);
-    const origin = document.body && { requestId: document.body.originId, sha256: document.body.bodySha256 };
     need(query && row.action.path === doc.path && origin && prior?.dom?.observer === before.observer
       && prior.dom.scope === before.scope && prior.dom.url?.path === before.path
       && row.dom.action === row.action.id && row.dom.extractionComplete === true && row.dom.scope === doc.scope
@@ -67,14 +144,17 @@ function bindSameDocumentReads(evidence, network) {
       && isDeepStrictEqual(row.dom.originatingResponse, origin) && isDeepStrictEqual(prior.dom.originatingResponse, origin)
       && [row.resourcesAtDOM, row.resources].every((s) => s?.realm === doc.realm && s.scope === doc.scope && s.scriptExecutionEnabled === true)
       && prior.resources?.realm === before.realm && prior.resources.scope === before.scope
+      && (!svelteKit || ordered(request.terminal.receivedAt, svelteKitHistory.receivedAt, row.resourcesAtDOM.at))
       && ordered(prior.resources.at, before.observedAt, before.identityObservation.finishedAt, row.dispatchStartedAt,
         request.dispatch.receivedAt, request.terminal.receivedAt, request.body?.receivedAt, row.resourcesAtDOM.at, row.resources.at, doc.observedAt),
     "Same-document parser URL does not bind to the action, original Document or observation window");
+    need(!svelteKit || clock?.startedAfter(request, row.dispatchStartedAt), "SvelteKit item request did not start after the action");
     const html = (r) => r?.method === "GET" && r.resource === "fetch" && typeof r.type === "string" && /^text\/html(?:\s*;|$)/i.test(r.type);
-    const rows = Array.isArray(row.requests) ? row.requests.filter(html) : [];
+    const rows = Array.isArray(row.requests) ? row.requests.filter(svelteKit ? data : html) : [];
     const assigned = rows[0];
     const final = rows.length === 1 && ledger.find((r) => r.id === assigned.id);
-    need(final && !used.has(assigned.id) && final.transport === transport && !assigned.intentionallyDisabledPreload && !final.intentionallyDisabledPreload
+    need(final && !used.has(assigned.id) && final.transport === transport && (!svelteKit || data(final))
+      && !assigned.intentionallyDisabledPreload && !final.intentionallyDisabledPreload
       && isDeepStrictEqual(final.query, query) && isDeepStrictEqual(semanticRequestKey(final), request.phaseKey)
       && steps.filter((s) => Array.isArray(s.requests) && s.requests.some((r) => r.id === final.id)).length === 1,
     "Same-document parser URL lacks one matching action and final HTML response");

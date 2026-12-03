@@ -368,3 +368,12 @@ The retired-form listener hook is unchanged; this does not resolve
 [#2634 Fullstack Browser Laravel retains a submit listener that changes detached Marketplace DOM](https://github.com/corten-run/corten/issues/2634).
 Future builds have a different dependency input; results and existing reservations
 stay pinned to their measured source. Replay each result with its measured checkout.
+
+## Astro and its Node adapter (2026-12-03)
+
+The Astro benchmark app moves from 7.4.11 to [Astro 7.4.14](https://www.npmjs.com/package/astro/v/7.4.14)
+and from 11.1.12 to [the Node adapter 11.1.15](https://www.npmjs.com/package/@astrojs/node/v/11.1.15).
+npm resolved their updated build and runtime dependencies in this app's own lock.
+The standalone adapter mode, middleware preload, Node image and workload definitions are unchanged.
+These dependencies change future build inputs; replay saved runs with their measured checkout.
+This refresh does not establish a speedup or qualify a new result.

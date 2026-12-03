@@ -2,7 +2,7 @@ import { performance } from "node:perf_hooks";
 import { createHash } from "node:crypto";
 import { intentionalDisabledPreload, isScriptPreload } from "../catalog/check.mjs";
 import { nativeOriginId, responseDateHash } from "./cancellations.mjs";
-import { leptosAssetScript, leptosWasmInitiator } from "./navigation.mjs";
+import { leptosAssetScript, leptosWasmInitiator, svelteKitDataType } from "./navigation.mjs";
 
 function address(value) {
   try { const url = new URL(value); return { scheme: url.protocol, path: ["http:", "https:", "ws:", "wss:"].includes(url.protocol) ? url.pathname : null }; }
@@ -13,9 +13,23 @@ const targetInfo = (t) => ({ target: t.targetId, context: t.browserContextId ?? 
 const notFound = (message) => /Protocol error \(Runtime\.evaluate\): (?:uniqueContextId not found|Cannot find context with specified (?:unique )?id)$/.test(message ?? "");
 const sameOrigin = (a, b) => { try { return new URL(a).origin === new URL(b).origin; } catch { return false; } };
 const urlHash = (value) => typeof value === "string" ? createHash("sha256").update(value).digest("hex") : null;
+export function svelteKitDataDestination(value) {
+  const url = URL.parse(value);
+  if (url?.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.username || url.password || url.hash
+    || !/^\/(?:marketplace\/(?:en-US|fr-FR|de-DE)\/item_[1-9]\d*\/)?__data\.json$/.test(url.pathname)) return null;
+  // Retain a digest of the destination, never the URL or its query.
+  const mask = /^x-sveltekit-invalidated=[01]{1,16}$/;
+  const path = url.pathname.slice(0, -"/__data.json".length) || "/";
+  const trailing = "x-sveltekit-trailing-slash=1", fields = url.search.slice(1).split("&").filter(Boolean);
+  const query = fields.filter((field) => !mask.test(field) && field !== trailing);
+  if (fields.filter((field) => mask.test(field)).length > 1
+    || fields.filter((field) => field === trailing).length !== (path === "/" ? 1 : 0)
+    || (path === "/" ? query.length > 0 : query.some((field) => !/^(?:seller|sort|offers)=[^&]+$/.test(field)))) return null;
+  return { path, urlSha256: urlHash(url.origin + path + (query.length ? "?" + query.join("&") : "")) };
+}
 // The frozen replay source set excludes resources.mjs. Capture checks this
 // pin against the exact source it sends, and replay checks the saved receipt.
-export const leptosObserverSha256 = "a2b462c6cc6ea1316e2c4aacf75c996afdcd8e353d2d3c8401278caa765d7934";
+export const leptosObserverSha256 = "e898ea24c6bd3a29b312a94a756eb6f44133a1c82a3681a29b5dadf5ced4ba1a";
 const relationTokens = (rel) => rel.toLowerCase().split(/[\t\n\f\r ]+/);
 const wasmDeclaration = (p) => p.as === "fetch" && p.unconditional === true
   && /\.wasm$/.test(p.path) && relationTokens(p.rel).includes("preload");
@@ -101,13 +115,17 @@ export class PlatformLifecycle {
     cdp.on("Page.frameNavigated", ({ frame: f, type }) => {
       const row = record("Page.frameNavigated", { frame: f.id, parent: f.parentId ?? null, loader: f.loaderId, navigationType: type ?? null, ...address(f.url) }); this.frames.set(f.id, row);
     });
-    if (this.contextConfiguration.leptosHome) cdp.on("Page.navigatedWithinDocument", ({ frameId, navigationType, url }) => {
+    if (this.contextConfiguration.leptosHome || this.contextConfiguration.svelteKitData) cdp.on("Page.navigatedWithinDocument", ({ frameId, navigationType, url }) => {
       const destination = URL.parse(url), loader = this.frames.get(frameId)?.loader;
       if (frameId !== this.target?.target) return;
       const home = destination?.protocol === "http:" && destination.hostname === "127.0.0.1" && destination.href === destination.origin + "/";
+      const svelteKit = this.contextConfiguration.svelteKitData === true && destination?.protocol === "http:"
+        && destination.hostname === "127.0.0.1" && !destination.username && !destination.password && !destination.hash
+        && /^\/(?:marketplace\/(?:en-US|fr-FR|de-DE)\/item_[1-9]\d*)?$/.test(destination.pathname);
       record("Page.navigatedWithinDocument", { frame: frameId, loader: loader ?? null,
         navigationType: ["historyApi", "fragment", "other"].includes(navigationType) ? navigationType : null,
-        path: home ? "/" : null, scheme: home ? "http:" : null, urlSha256: home ? urlHash(destination.href) : null });
+        path: home || svelteKit ? destination.pathname : null, scheme: home || svelteKit ? "http:" : null,
+        urlSha256: home || svelteKit ? urlHash(destination.href) : null });
     });
     cdp.on("Page.frameDetached", (e) => record("Page.frameDetached", { frame: e.frameId, reason: e.reason }));
     cdp.on("Network.webSocketCreated", (e) => record("Network.webSocketCreated", { request: e.requestId, ...address(e.url) }));
@@ -117,12 +135,15 @@ export class PlatformLifecycle {
       const leptosInitiator = this.leptosScripts && e.request.method === "POST" ? leptosWasmInitiator(e, this.leptosScripts) : null;
       const opening = this.contextConfiguration.leptosHome && e.type === "Document" && e.frameId === this.target?.target
         ? URL.parse(e.request.url) : null;
+      const data = this.contextConfiguration.svelteKitData === true && e.frameId === this.target?.target && e.type === "Fetch" && e.request.method === "GET"
+        && svelteKitDataDestination(e.request.url);
       record("Network.requestWillBeSent", { request: e.requestId, frame: e.frameId ?? null, loader: e.loaderId, type: e.type, method: e.request.method, at: e.timestamp, wall: e.wallTime * 1000, ...address(e.request.url), urlSha256: urlHash(e.request.url),
         ...(opening?.protocol === "http:" && opening.hostname === "127.0.0.1" && opening.pathname !== "/"
           ? { homeUrlSha256: urlHash(opening.origin + "/") } : {}),
         document: { ...address(e.documentURL), urlSha256: urlHash(e.documentURL) }, sameDocumentOrigin: sameOrigin(e.request.url, e.documentURL), initiator: { type: e.initiator?.type ?? null, ...address(e.initiator?.url), urlSha256: urlHash(e.initiator?.url), sameDocumentOrigin: sameOrigin(e.initiator?.url, e.documentURL), line: e.initiator?.lineNumber ?? null,
           request: e.initiator?.requestId ?? null }, redirectStatus: e.redirectResponse?.status ?? null,
         redirectHasExtraInfo: e.redirectHasExtraInfo,
+        ...(data ? { svelteKitDestination: data } : {}),
         ...(leptosInitiator ? { leptosInitiator } : {}),
         redirectResponse: e.redirectResponse ? { ...address(e.redirectResponse.url), urlSha256: urlHash(e.redirectResponse.url), status: e.redirectResponse.status, timing: responseTiming(e.redirectResponse) } : null });
     });
@@ -179,7 +200,9 @@ export class PlatformLifecycle {
     try {
       if (!this.discovery) throw new Error("Browser target discovery unavailable");
       const { targetInfos } = await boundedSend(this.targets, "Target.getTargets", undefined, timeoutMs);
-      sink.events.push({ event: "Target.getTargets", phase, startedAt, receivedAt: performance.now(), targets: targetInfos.map(targetInfo),
+      const targets = targetInfos.map((t) => ({ ...targetInfo(t),
+        ...(phase === "terminal" && this.contextConfiguration.svelteKitData && t.targetId === this.target?.target ? { urlSha256: urlHash(t.url) } : {}) }));
+      sink.events.push({ event: "Target.getTargets", phase, startedAt, receivedAt: performance.now(), targets,
         observedContexts: [...this.contexts.values()].filter((c) => c.live).map(({ context, uniqueId, frame, default: isDefault }) => ({ context, uniqueId, frame, default: isDefault })),
         contextInventoryBasis: "Runtime.enable enumeration and continuous created/destroyed/cleared events" });
     } catch (error) { sink.observationFailures.push({ phase, at: performance.now(), error: error.message }); }
@@ -293,7 +316,9 @@ export class PlatformLifecycle {
         scripts: [describe(observer, observer.hash), describe(glue, glue.hash), describe(wasm, createHash("sha256").update(bytes).digest("hex"))] });
     } catch { /* Incomplete native observations do not account for a registration. */ }
   }
-  async observeCortenRegistrations(source) {
+  async observeCortenRegistrations(source, mode) {
+    this.svelteKitRegistrationMode = mode === "sveltekit";
+    const registrationEvent = this.svelteKitRegistrationMode ? "sveltekit-document-registration" : "corten-resource-registration";
     this.cortenObserverHash = urlHash(source);
     this.cortenRegistrations = new Map();
     this.cortenScripts = new Map();
@@ -304,13 +329,16 @@ export class PlatformLifecycle {
     this.cdp.on("Debugger.scriptParsed", (script) => {
       const id = script.executionContextId, context = this.contexts.get(id);
       if (!context?.live || !context.default || context.frame !== this.target.target) return;
+      // Transient harness evaluations cannot be the observer or a native module caller.
+      if (this.svelteKitRegistrationMode && (script.hasSourceURL
+        || !(script.isModule && script.url || script.hash === this.cortenObserverHash))) return;
       if (!this.cortenScripts.has(id)) this.cortenScripts.set(id, new Map());
       const scripts = this.cortenScripts.get(id);
       if (scripts.size <= 128) scripts.set(script.scriptId, script);
     });
     this.cdp.on("Runtime.consoleAPICalled", ({ type, args, executionContextId, stackTrace }) => {
       const context = this.contexts.get(executionContextId);
-      if (type !== "debug" || args.length !== 4 || args[0]?.value !== "corten-resource-registration"
+      if (type !== "debug" || args.length !== 4 || args[0]?.value !== registrationEvent
         || !context?.live || !context.default || context.frame !== this.target.target) return;
       const [, registration, target, kind] = args.map((arg) => arg.value);
       if (![registration, target].every((n) => Number.isSafeInteger(n) && n > 0)
@@ -323,6 +351,12 @@ export class PlatformLifecycle {
     await boundedSend(this.cdp, "Page.addScriptToEvaluateOnNewDocument", { source });
   }
   async cortenResourceReceipt(sample) {
+    return this.svelteKitRegistrationMode ? null : this.documentResourceReceipt(sample);
+  }
+  async svelteKitResourceReceipt(sample) {
+    return this.svelteKitRegistrationMode ? this.documentResourceReceipt(sample) : null;
+  }
+  async documentResourceReceipt(sample) {
     const binding = this.realms.get(sample.realm);
     const traces = this.cortenRegistrations?.get(binding?.context);
     const active = sample.unattributedDetails;
@@ -338,12 +372,17 @@ export class PlatformLifecycle {
       await this.cortenDebugger;
       const scripts = this.cortenScripts.get(binding.context);
       if (!scripts || scripts.size > 128) return null;
-      const runtime = scripts.get(frames[0][2].scriptId);
-      if (!runtime?.isModule || runtime.hasSourceURL || runtime.executionContextId !== binding.context || !runtime.url
-        || frames.some(([entry, wrapper, caller]) => entry.scriptId !== wrapper.scriptId || caller.scriptId !== runtime.scriptId
-          || scripts.get(entry.scriptId)?.executionContextId !== binding.context || scripts.get(entry.scriptId)?.hash !== this.cortenObserverHash)) return null;
+      const runtimes = frames.map(([, , caller]) => scripts.get(caller.scriptId));
+      const [runtime] = runtimes;
+      if (runtimes.some((script) => !script?.isModule || script.hasSourceURL || script.executionContextId !== binding.context || !script.url
+        || !this.svelteKitRegistrationMode && script !== runtime)
+        || frames.some(([entry, wrapper]) => entry.scriptId !== wrapper.scriptId || scripts.get(entry.scriptId)?.executionContextId !== binding.context
+          || scripts.get(entry.scriptId)?.hash !== this.cortenObserverHash)) return null;
       const context = this.contexts.get(binding.context);
       if (!context?.live || context.uniqueId !== binding.uniqueId || this.frames.get(binding.frame)?.loader !== binding.loader) return null;
+      if (this.svelteKitRegistrationMode) return { ...binding, observedAt: performance.now(), observer: sample.observer, scope: sample.scope,
+        registrations: active.map(({ kind, documentTarget }, i) => [kind, ...documentTarget, frames[i][2].lineNumber,
+          frames[i][2].columnNumber, urlHash(runtimes[i].url), runtimes[i].hash]) };
       return { ...binding, observedAt: performance.now(), observer: sample.observer, scope: sample.scope, scriptSha256: runtime.hash,
         urlSha256: urlHash(runtime.url), registrations: active.map(({ kind, documentTarget }, i) => [kind, ...documentTarget, frames[i][2].lineNumber, frames[i][2].columnNumber]) };
     } catch { return null; }
@@ -555,15 +594,20 @@ function networkCoverage(journal, requests, sockets = [], routeReads = [], histo
           || e.event === "Runtime.executionContextCreated" && (e.context === binding.context || e.default === true && e.frame === doc.frame)
           || e.event === "Runtime.executionContextDestroyed" && (e.context === binding.context || e.uniqueId === binding.uniqueId)
           || e.event === "Runtime.executionContextsCleared"))) return null;
+    const svelteKit = journal.contextConfiguration.svelteKitData === true;
     const candidates = requests.filter(({ dispatch: d }) => d.frame === doc.frame && d.loader === doc.loader
-      && d.urlSha256 === doc.identityObservation.documentSha256 && d.receivedAt >= before.identityObservation.finishedAt
+      && (svelteKit ? d.svelteKitDestination?.urlSha256 : d.urlSha256) === doc.identityObservation.documentSha256
+      && d.receivedAt >= before.identityObservation.finishedAt
       && d.receivedAt <= doc.observedAt);
     if (candidates.length !== 1) return null;
     const request = candidates[0], { dispatch: d, response: r, terminal: t } = request;
-    if (d.type !== "Fetch" || d.method !== "GET" || d.redirectStatus !== null || d.path !== doc.path || d.scheme !== origin.scheme
+    const dataPath = (doc.path === "/" ? "" : doc.path) + "/__data.json";
+    const matchesType = svelteKit ? svelteKitDataType : (type) => typeof type === "string" && /^text\/html(?:\s*;|$)/i.test(type);
+    if (d.type !== "Fetch" || d.method !== "GET" || d.redirectStatus !== null || d.path !== (svelteKit ? dataPath : doc.path)
+      || d.scheme !== origin.scheme
       || d.sameDocumentOrigin !== true || d.document?.urlSha256 !== before.identityObservation.documentSha256
       || d.document?.scheme !== origin.scheme || d.document?.path !== before.path
-      || r?.status !== 200 || typeof r.mime !== "string" || !/^text\/html(?:\s*;|$)/i.test(r.mime) || t?.event !== "Network.loadingFinished"
+      || r?.status !== 200 || !matchesType(r.mime) || t?.event !== "Network.loadingFinished"
       || requests.filter(({ dispatch }) => dispatch.request === d.request).length !== 1) return null;
     const stack = events.filter((e) => e.event === "Network.requestWillBeSentExtraInfo" && e.request === d.request);
     const bodies = events.filter((e) => ["native-response-body", "native-document-body"].includes(e.event) && e.request === d.request);
@@ -577,6 +621,15 @@ function networkCoverage(journal, requests, sockets = [], routeReads = [], histo
       || ![body.queuedAt, body.startedAt, body.receivedAt].every(finite)
       || !(t.receivedAt <= body.queuedAt && body.queuedAt <= body.startedAt && body.startedAt <= body.receivedAt
         && body.receivedAt <= doc.observedAt && body.receivedAt - body.queuedAt <= 1000)) return null;
+    if (svelteKit) {
+      const histories = events.filter((e) => e.event === "Page.navigatedWithinDocument" && e.frame === doc.frame
+        && e.receivedAt > before.identityObservation.finishedAt && e.receivedAt <= doc.observedAt);
+      const [h] = histories;
+      if (d.svelteKitDestination.path !== doc.path || histories.length !== 1 || h.navigationType !== "historyApi"
+        || h.loader !== doc.loader || h.scheme !== d.scheme || h.path !== doc.path || h.urlSha256 !== doc.identityObservation.documentSha256
+        || t.receivedAt > h.receivedAt) return null;
+      return { before, doc, document, request, svelteKitHistory: h };
+    }
     return { before, doc, document, request };
   }
   if (!Array.isArray(journal.documents)) reasons.push("Native parser inventory unavailable");
