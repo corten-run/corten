@@ -1,0 +1,1 @@
+- The [Corten Marketplace benchmark app](bench/marketplace/corten/README.md) opens Home in one document request instead of first fetching a page for a different shell.
