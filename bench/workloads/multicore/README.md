@@ -59,6 +59,34 @@ server's process affinity and the aggregate app memory limit. A scheduler trace
 does not prove any of those bounds. See the [Go runtime environment documentation](https://pkg.go.dev/runtime#hdr-Environment_Variables)
 (checked 2026-12-02).
 
+## Corten with a bounded Tokio scheduler
+
+Use the checked-in Catalog Corten image recipe and its `/server` command. Keep one
+application process at every point, including one vCPU. Set `TOKIO_WORKER_THREADS`
+to `1`, `2`, `4` or `8`, and separately give the app the matching CPU quota and
+affinity. For example, use `--cpus=2 --cpuset-cpus=0-1 --env TOKIO_WORKER_THREADS=2`
+for a two-vCPU candidate on CPUs 0 and 1. Keep a single app memory limit across
+its threads. The pinned [Tokio 1.54.1 runtime builder](https://github.com/tokio-rs/tokio/blob/tokio-1.54.1/tokio/src/runtime/builder.rs#L529-L545)
+uses this variable for the multi-thread scheduler unless the application overrides
+its worker count; the benchmark uses `#[tokio::main]` without an override
+(checked 2026-12-03).
+
+Keep the two workload builds distinct. Use `CATALOG_LEAN=1` at build and
+`PROFILE=catalog-lean` at run for Catalog page. Use the default feature build
+and empty `PROFILE` for JSON API. Do not use either workload's ordinary default
+deployment as the one-CPU result for this series. Preserve the workload's fixture
+or HTTP upstream settings, and account for the API upstream separately under its
+own CPU and memory limits.
+
+For an untimed Linux cgroup v2 check, observe `cpu.max`, `cpuset.cpus.effective`
+and `memory.max` in the app container. Check the server's process tree and each
+thread's `Cpus_allowed_list`, not just the container launch flags. For the stock
+image at startup, `/proc/1/task/*/comm` should show the main `server` thread and
+the requested number of `tokio-rt-worker` threads. Check again after the fixture
+or upstream reads. A thread name alone is not proof of scheduler topology under
+load: Tokio blocking work can use the same name. These observations account for
+the local read control only, not per-worker utilization or scaling.
+
 ## FastAPI worker topology is not yet comparable
 
 The [documented Uvicorn worker command](https://fastapi.tiangolo.com/deployment/server-workers/)
