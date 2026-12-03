@@ -236,7 +236,7 @@ export function installResourceObserver(traceCortenLanding = false) {
     Reflect.apply(add, this, ["loadend", () => { owned.active = false; }, { once: true }]);
     try { return Reflect.apply(send, this, args); } catch (e) { owned.active = false; throw e; }
   };
-  const counts = (scope, tooling = false) => {
+  const counts = (scope, tooling = false, details) => {
     const result = { subscriptions: 0, connections: 0, listeners: 0, timers: 0, pendingTasks: 0 };
     for (const owned of entries) {
       if (owned.signal?.aborted) owned.active = false;
@@ -245,23 +245,35 @@ export function installResourceObserver(traceCortenLanding = false) {
       const target = owned.target?.deref();
       if (owned.target && !target) continue;
       owned.scope ??= scopeOf(target);
-      if (tooling || owned.scope === scope) result[owned.kind]++;
+      if (!tooling && owned.scope !== scope) continue;
+      result[owned.kind]++;
+      if (details) {
+        const detail = { kind: owned.kind, source: owned.source };
+        if (matchesDocumentTarget(owned)) detail.documentTarget = [...owned.documentTarget];
+        details.push(detail);
+      }
     }
     return result;
   };
+  let astroAnnouncements, nextAstroAnnouncement = 0;
   Object.defineProperty(globalThis, "__fullstackBrowserAudit", { value: {
+    astroRoute() {
+      const announcer = doc.querySelector(".astro-route-announcer[aria-live=assertive]"), root = documentElement.call(doc);
+      if (!announcer || !root) return { realm, announcement: null, settled: false };
+      // Keep a primitive identity without giving the replaced body a new owner.
+      astroAnnouncements ??= new WeakMap();
+      if (!astroAnnouncements.has(announcer)) astroAnnouncements.set(announcer, ++nextAstroAnnouncement);
+      return { realm, announcement: astroAnnouncements.get(announcer), settled: Boolean(announcer.textContent.trim()
+        && CSS.supports("selector(:active-view-transition)") && !matches.call(root, ":active-view-transition")
+        && !root.hasAttribute("data-astro-transition") && !root.hasAttribute("data-astro-transition-fallback")) };
+    },
     checkpoint(allowRootNotReady = false) {
       const html = documentElement.call(doc);
       if (!html && allowRootNotReady) return { rootNotReady: { realm, url: location.href } };
       const root = document.querySelector("article.marketplace") ?? document.body; const scope = root ? register(root) : null;
       const scopes = [...roots].map(([id, ref]) => ({ scope: id, connected: ref.deref()?.isConnected ?? false, owned: counts(id) }));
       const tooling = { basis: "Observed Playwright InjectedScript setup call stacks", owned: counts(null, true) };
-      const unattributed = counts(null);
-      const unattributedDetails = entries.filter((e) => e.active && !e.scope && !e.tooling).map((e) => {
-        const detail = { kind: e.kind, source: e.source };
-        if (matchesDocumentTarget(e)) detail.documentTarget = [...e.documentTarget];
-        return detail;
-      });
+      const unattributedDetails = [], unattributed = counts(null, false, unattributedDetails);
       return { realm, scope, document: { path: location.pathname, locale: html.lang }, scopes, tooling,
         unattributed, unattributedDetails,
         unsupported: entries.filter((e) => e.active && e.unobservable).map((e) => e.unobservable) };

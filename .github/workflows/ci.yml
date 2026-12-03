@@ -229,6 +229,34 @@ jobs:
             echo '::error::Expected exactly one passing HTTP/1.1 differential gate test and its stream report.'
             exit 1
           fi
+      # Reuse the optimized library harness above. Only this test's output is uncaptured.
+      - name: Report staged request future sizes
+        shell: bash
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          log="$RUNNER_TEMP/staged-future-sizes.log"
+          cargo test --locked --release --workspace --all-features --lib -- \
+            router::tests::staged_page_future_sizes --exact --nocapture --format terse --color never 2>&1 | tee "$log"
+          mapfile -t sizes < <(grep -Ex 'stage future: [1-9][0-9]* bytes; handler future: [1-9][0-9]* bytes; request: [1-9][0-9]* bytes' "$log")
+          if [ "$(grep -cE '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$log")" != 1 ] ||
+             [ "${#sizes[@]}" != 1 ]; then
+            echo '::error::Expected exactly one passing staged future layout test and its size report.'
+            exit 1
+          fi
+          commit=$(git rev-parse HEAD)
+          tree=$(git rev-parse 'HEAD^{tree}')
+          compiler=$(rustc --version --verbose)
+          {
+            printf '### Staged request future sizes\n\n'
+            printf '%s\n\n' "${sizes[0]}"
+            printf 'Checked commit: `%s` (tree `%s`)\n\n' "$commit" "$tree"
+            if [ -n "$PR_HEAD" ]; then
+              printf 'PR head: `%s` (the sizes are from the checked tree above)\n\n' "$PR_HEAD"
+            fi
+            printf 'Build: `--locked --release --workspace --all-features --lib`\n\n'
+            printf '```text\n%s\n```\n' "$compiler"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   msrv:
     needs: main-tip
@@ -316,10 +344,11 @@ jobs:
       # npm run check resolves every commit the Markdown cites (scripts/design-refs.mjs), so the group
       # that runs it takes the whole history, and with it every tag: refs/tags/evidence/<sha> keeps a
       # cited commit no branch has. scripts/bench-size.mjs reads every commit between its base and the
-      # tip and refuses a shallow clone. A depth of 0 fetches +refs/tags/*; the others take one commit.
+      # tip and refuses a shallow clone. For PRs, apparatus needs the merge and its parents to
+      # prove its scope; groups that need neither history nor this comparison take one commit.
       - uses: actions/checkout@v7
         with:
-          fetch-depth: ${{ contains(env.PARTS, ' npm-check ') && '0' || '1' }}
+          fetch-depth: ${{ contains(env.PARTS, ' npm-check ') && '0' || (matrix.group == 'benchmark-apparatus' && github.event_name == 'pull_request' && '2') || '1' }}
       - uses: actions/setup-node@v7
         with:
           node-version-file: .node-version
@@ -327,11 +356,29 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             bench/package-lock.json
-      - run: npm ci
+      - name: Scope the browser benchmark apparatus
+        id: apparatus-scope
+        if: contains(env.PARTS, ' group-apparatus ')
+        env:
+          CORTEN_BENCH_SIZE_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          decision=$(node scripts/ci-workload-scope.mjs) || decision=run
+          if [ "$decision" = skip ]; then
+            echo "decision=skip" >> "$GITHUB_OUTPUT"
+          else
+            echo "decision=run" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install the browser check dependencies
+        env:
+          APPARATUS_DECISION: ${{ steps.apparatus-scope.outputs.decision }}
+        run: |
+          if [ "$APPARATUS_DECISION" != skip ]; then
+            npm ci
+          fi
       # The benchmark harness's classic compiler API, which npm run check:workloads and
       # check:groups:browser parse with (bench/package.json).
       - run: npm --prefix bench ci
-        if: contains(env.PARTS, ' npm-check ') || contains(env.PARTS, ' group-apparatus ')
+        if: contains(env.PARTS, ' npm-check ') || (contains(env.PARTS, ' group-apparatus ') && steps.apparatus-scope.outputs.decision != 'skip')
       # Check every commit since an earlier successful main CI run, including superseded pushes.
       # If the lookup fails, stop rather than guess which commits have already been checked.
       # For a PR use the merge commit's first parent. Release still uses the tag push's before
@@ -386,7 +433,7 @@ jobs:
         run: |
           decision=$(node scripts/ci-workload-scope.mjs) || decision=run
           if [ "$decision" = skip ]; then
-            echo "Only listed framework or example test drivers and optional changelog notes changed."
+            echo "Only listed framework or example test drivers and their allowed companions changed."
           else
             # The runner image has Python 3; workload checks that need it fail without it.
             CORTEN_REQUIRE_PYTHON=1 npm run check:workloads
@@ -407,7 +454,7 @@ jobs:
       # until it was cancelled. `--network host` reaches the example servers at localhost.
       # The group that runs only `npm-check` uses no browser, so it pulls no image.
       - name: Playwright's image
-        if: env.PARTS != ' npm-check '
+        if: env.PARTS != ' npm-check ' && steps.apparatus-scope.outputs.decision != 'skip'
         run: |
           image="mcr.microsoft.com/playwright:v$(node -p 'require("@playwright/test/package.json").version')-noble"
           docker pull "$image"
@@ -423,12 +470,12 @@ jobs:
           # For a test that restarts its server: the runner's docker CLI and socket as well.
           echo "PLAYWRIGHT_WITH_DOCKER=$run -v $(command -v docker):/usr/local/bin/docker:ro -v /var/run/docker.sock:/var/run/docker.sock $image" >> "$GITHUB_ENV"
       - name: Marketplace browser oracle
-        if: contains(env.PARTS, ' marketplace-oracle ')
+        if: contains(env.PARTS, ' marketplace-oracle ') && steps.apparatus-scope.outputs.decision != 'skip'
         run: |
           $PLAYWRIGHT node --test --test-concurrency=1 bench/marketplace/check.test.mjs
           echo marketplace-oracle >> "$RUNNER_TEMP/ran"
       - name: Native workload group apparatus
-        if: contains(env.PARTS, ' group-apparatus ')
+        if: contains(env.PARTS, ' group-apparatus ') && steps.apparatus-scope.outputs.decision != 'skip'
         run: |
           $PLAYWRIGHT_SOURCE env MIXED_BROWSER_TESTS=1 npm run check:groups:browser
           echo group-apparatus >> "$RUNNER_TEMP/ran"
@@ -532,9 +579,17 @@ jobs:
           docker rm -f -v corten-listings-feed feeds-pg feeds-nats
           docker network rm feeds
           echo listings-feed >> "$RUNNER_TEMP/ran"
-      # Every part the group names ran, and no other.
-      - name: The group ran each of its parts
+      # Every part ran, or this is the one group with a proved PR omission.
+      - name: The group accounted for each of its parts
+        env:
+          APPARATUS_DECISION: ${{ steps.apparatus-scope.outputs.decision }}
         run: |
+          if [ "$APPARATUS_DECISION" = skip ]; then
+            test "$PARTS" = " marketplace-oracle group-apparatus "
+            test ! -e "$RUNNER_TEMP/ran"
+            echo "Skipped marketplace-oracle and group-apparatus: only listed test drivers and their allowed companions changed."
+            exit 0
+          fi
           want=$(echo $PARTS | tr ' ' '\n' | sort)
           ran=$(sort "$RUNNER_TEMP/ran")
           echo "ran:"; echo "$ran"

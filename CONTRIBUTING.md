@@ -164,13 +164,14 @@ The Catalog guide (`bench/catalog/README.md`), the server dependency refresh not
 the Corten Live and Marketplace apps' `Cargo.lock` files
 keep the harness, Corten's root-context build and both JSON jobs, but do not select unrelated
 app builds. This includes the listed cloud controller tests, which still run in
-`check:workloads`. Browser CI omits that one fixture suite on a pull request only when the
-verified merge diff changes one or more of the three exact test drivers in
-`scripts/ci-workload-scope.mjs` and no other files except optional changelog notes. It still runs
-the ordinary Rust and browser gates and the rest of the benchmark checks. Pushes, manual runs
-and unknown diffs run the suite. The Fullstack guide and the paired-counter files listed in the
-[Catalog guide](bench/catalog/README.md) have the same scope; the counter tests run in
-`npm run check`. Unlisted workload files can be shared parity inputs. Other files
+`check:workloads`. Browser CI omits the workload fixture suite, Marketplace browser oracle and
+native workload apparatus on a pull request only when the verified merge diff changes one or more
+of the three exact test drivers in `scripts/ci-workload-scope.mjs` and no other files except
+optional changelog notes or the no-JavaScript Watchlist driver's own unit test with that driver.
+It still runs the ordinary Rust and example-browser gates and remaining host fixture checks.
+Pushes, manual runs and unknown diffs run all the suites. The Fullstack guide and the
+paired-counter files listed in the [Catalog guide](bench/catalog/README.md) have the same scope;
+the counter tests run in `npm run check`. Unlisted workload files can be shared parity inputs. Other files
 beside the locks can be shared drivers. Benchmark Evidence selection is unchanged.
 The [listed standalone Live app files](bench/catalog/README.md#running-it) do not select Catalog
 harness, parity or JSON jobs; the scope job still runs. The separate `bench/fullstack/apps`
@@ -356,8 +357,11 @@ The three example groups use the pinned Playwright image directly. Two more grou
 benchmark checks beside them: `benchmark-checks` runs the `npm-check` part, and
 `benchmark-apparatus` runs the marketplace browser oracle and the native workload group
 apparatus, so neither waits for the other under its 30-minute bound. Only
-`benchmark-apparatus` builds the Git-capable test-tools image. The apparatus runs as the
-checkout owner with fingerprint-checked Git and immutable-source checks.
+`benchmark-apparatus` builds the Git-capable test-tools image. For the verified test-only pull
+requests above, that group reports both parts as scoped out and does not install dependencies or
+pull or build an image. Otherwise the apparatus runs as the checkout owner with
+fingerprint-checked Git and immutable-source checks. The browser verdict still waits for the
+matrix and fails if a required group fails.
 
 Add new watchlist runtime checks to the matching area in [`scripts/smoke/`](scripts/smoke/),
 and new gallery checks to the matching widget or area in [`examples/ui-gallery/smoke/`](examples/ui-gallery/smoke/).
@@ -698,8 +702,12 @@ establish a general ranking.
          when its size is shown to have changed: where a change edits an `async` body, the
          description gives the stage's and the handler's for base and for head, as the test
          `staged_page_future_sizes` (`crates/corten/src/router.rs`, built on x86-64 Linux
-         only) prints them:
-         `cargo test --release -p corten-run --lib -- staged_page_future_sizes --nocapture`.
+         only) prints them. Use **Staged request future sizes** in successful [CI runs](https://github.com/corten-run/corten/actions/workflows/ci.yml)
+         for the exact base and the checked candidate tree. Pull request CI checks the
+         merge tree, not the PR head in isolation; name what you compared and use the
+         same compiler, target, profile and features on both sides. If a matching run
+         is unavailable, run locally on x86-64 Linux:
+         `cargo test --locked --release --workspace --all-features --lib -- router::tests::staged_page_future_sizes --exact --nocapture`.
          A future that test does not print is taken as unchanged.
       4. A change of allocator, toolchain or build profile.
       5. A change whose changed code no case of the kit runs as the requests it is for do.

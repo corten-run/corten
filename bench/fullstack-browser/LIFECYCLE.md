@@ -101,11 +101,25 @@ retired DOM, zero resources or a retired event probe.
 `classifyNoJSRequests(journal)` returns `native-no-js-request-proof/v1`, retaining every
 request and native failure. It binds actual script-disabled context configuration, native
 document/frame/loader, CDP parser initiator, DOM stylesheet/image/preload declarations and
-observed header/meta CSP facts. Parser assets require direct parser provenance or a known
-stylesheet initiator. The existing strict intentional-disabled-preload predicate remains
+observed header/meta CSP facts. Parser assets require direct parser provenance, a known
+stylesheet initiator, or a stylesheet declared in the same Document's response Link header
+and live DOM. The header proof requires a successful CSS response, matching document dispatch
+and response URL digests, the same frame and loader, and response order. It retains no Link
+text and does not change the initiator.
+Chromium can load WebAssembly from a document's `rel=preload as=fetch` declaration with
+JavaScript disabled. An `Other` request is a parser asset only when the known document
+parser initiated a same-origin, non-redirected GET, one unconditional live preload has
+the exact `.wasm` URL digest with no competing preload or prefetch, and the bound request
+completed with HTTP 200 and `application/wasm`. The network-stack receipt must match
+the response's request clock and show no speculative request-purpose header. Each
+unconditional Wasm declaration must have a matched request, even if the saved ledger
+contains none. Media-dependent preloads, application fetches, and missing or ambiguous
+declarations still refuse.
+The existing strict intentional-disabled-preload predicate remains
 unchanged; Chromium can report its initiator as script/about:blank, which is retained, not
 relabeled parser. A real CSP, unbound request, unrelated abort or application transport is
-not classified away. Neither validator filters the strict export or changes qualification.
+not classified away. Neither validator filters the strict export or qualifies a cell by
+itself. All other qualification checks still apply.
 Document classification also requires its own matched frame/loader/status response receipt
 (or native redirect receipt); absent responses remain unknown even in a document-only ledger.
 Asset classification cannot borrow an unverified document's CSP/ownership facts.

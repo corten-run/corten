@@ -29,6 +29,11 @@ force unsupported dependencies, substitute its renderer, silently downgrade a ru
 or remove it from its approved groups. An unresolved refresh is not a qualified current
 configuration, and prereleases are not stable alternatives.
 
+Adapter labels identify the stack, not its installed versions. Read the measured checkout
+and image provenance for configured versions, and use runtime or build-toolchain observations
+when the run actually recorded them. An unobserved version stays unknown. Reports that use
+recorded labels keep the round's original wording; do not rewrite earlier evidence.
+
 ## Read-only inventory
 
 ```sh
