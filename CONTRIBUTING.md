@@ -323,8 +323,13 @@ pass the tip check described above. Later runs cover outstanding changes, not th
 commit itself. To check that exact commit, rerun its workflow. Jobs run side by side on
 their own runners: the release tests apart from the other Rust checks, and the
 browser smokes in three groups, one engine of the watchlist's smoke in each. The required checks
-`rust` and `browser` pass only when every job under them ran and passed, `msrv` checks the
-supported Rust floor. `request-cost`, the one job of the `Request Cost` workflow
+  `rust` and `browser` normally pass only when every job under them ran and passed. The one
+  Rust exception is a pull request into `main` whose verified merge changes only the
+  [multicore guide](bench/workloads/multicore/README.md) and optional changelog fragments.
+  Both Rust lanes can reuse the full successful CI push of that exact base. An unknown diff,
+  missing proof, or any other changed input runs both lanes; pushes, releases, and dispatches
+  still run the full gates. The browser, documentation, and benchmark checks do not inherit
+  this decision. `msrv` checks the supported Rust floor. `request-cost`, the one job of the `Request Cost` workflow
 (`.github/workflows/request-cost.yml`), is required too (Pull requests, item 2.1, Counted).
 A new smoke step names
 its part in its condition and in exactly one group's `parts`, or `browser` fails.
@@ -342,7 +347,7 @@ builds list different totals. Neither moved with the CPUs of the Linux container
 measured in, 2 to 8 ([the account](docs/design.md#choice-own-http1) says which).
 
 Hosted coverage starts when the change adding this step merges. The required `rust` check runs
-the gate on each pull request's candidate merge as of the run and again on tested `main` tips.
+  the gate on each non-exempt pull request's candidate merge as of the run and again on tested `main` tips.
 A `rust` result from before the step existed does not cover the long run. If the base advances
 without another PR run, CI can catch a difference after landing when it checks the `main` tip;
 it cannot prevent that merge. A local run does not replace the hosted check.

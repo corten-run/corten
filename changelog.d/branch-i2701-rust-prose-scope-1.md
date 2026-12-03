@@ -1,0 +1,1 @@
+- Pull requests that only edit the multicore benchmark guide can reuse Rust CI from their already-tested base. [#2701 Prose-only benchmark guide edits rebuild both Rust CI lanes](https://github.com/corten-run/corten/issues/2701)
