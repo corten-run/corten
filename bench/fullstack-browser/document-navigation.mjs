@@ -39,7 +39,7 @@ export const unattributedCleanup = "Unattributed native resources prevent page-o
 
 // Independent of whole-document request reconciliation: naming these two
 // listeners cannot settle a parser read, another primitive, or a dead realm.
-export function replayLeptosDocumentResources(e, profile, { actionTimeoutMs, observationMs }, app) {
+export function replayLeptosDocumentResources(e, profile, { actionTimeoutMs, observationMs, maxCleanupMs }, app) {
   const proof = { actions: [], cleanup: false };
   if (app !== "leptos" || e?.architecture !== "leptos" || profile.js !== true) return proof;
   const j = e.platformLifecycle, c = e.nativeCleanup, b = j?.boundaries, events = j?.events;
@@ -196,6 +196,7 @@ export function replayLeptosDocumentResources(e, profile, { actionTimeoutMs, obs
       && probe.dispatched?.length === 0 && probe.requests?.length === 0 && probe.errors?.length === 0
       && ordered(last.at, c.before.at, c.navigation.at, c.after.at, c.detachedAt, c.released.at, probe.at, probe.afterAt, probe.resources.at,
         b.terminalStartedAt, c.terminalResources.at, lastClock.startedAt, b.endedAt)
+      && c.after.at - c.navigation.at <= maxCleanupMs
       && c.terminalResources.at - b.terminalStartedAt >= observationMs
       && probe.afterAt - probe.at >= observationMs, "Unclean Leptos cleanup probe");
     same(probe.windowEvents, ["click", "popstate"], "Leptos Window callbacks were not probed");

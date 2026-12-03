@@ -576,6 +576,7 @@ alert intact. Strict capture and saved replay check the same baseline and refusa
 Each server-action response must finish before its independent store read starts.
 The submit observer removes its listeners before the action's DOM
 resource checkpoint, including before any fallback DOM read on a failed action.
+If removal cannot be confirmed, the journey stops without another DOM read and closes its context.
 
 `functionalChecksPassed` separates actual DOM/navigation/form/input/readback/rejection/isolation
 checks from lifecycle observations. Nonzero retired resources still fail the cell and are

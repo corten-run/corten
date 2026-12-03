@@ -135,17 +135,24 @@ export function observeNetwork(page) {
     } };
 }
 
+export class LeptosSubmitTeardownError extends Error {
+  constructor() { super("Leptos submit observer teardown unconfirmed"); }
+}
+
 export async function observeLeptosSubmit(page, formReceipt) {
   const expected = formReceipt?.enhancement?.documentSha256;
   if (!expected) return null;
-  let cdp, objectId;
+  let cdp, objectId, possiblyArmed = false;
   const call = async (functionDeclaration) => (await boundedSend(cdp, "Runtime.callFunctionOn",
     { functionDeclaration, objectId, returnByValue: true, silent: true })).result?.value;
   const finish = async () => {
     if (!cdp) return null;
-    try { return objectId ? await call("function () { return this.finish(); }") : null; }
-    catch { return null; }
-    finally {
+    try {
+      if (!possiblyArmed) return null;
+      const result = objectId && await call("function () { return this.finish(); }").catch(() => null);
+      if (result?.removed !== true) throw new LeptosSubmitTeardownError();
+      return result.receipt;
+    } finally {
       const session = cdp;
       cdp = null;
       await session.detach().catch(() => {});
@@ -188,8 +195,9 @@ export async function observeLeptosSubmit(page, formReceipt) {
       return { observed, finish: () => {
         form.removeEventListener("submit", read, true);
         window.removeEventListener("submit", cancellation);
-        return count === 1 && submit && submit.prevented !== null && current()
+        const receipt = count === 1 && submit && submit.prevented !== null && current()
           ? { ...submit.declared, timeOrigin, elapsedMs: submit.at, prevented: submit.prevented } : null;
+        return { removed: true, receipt };
       } };
   };
   try {
@@ -197,7 +205,9 @@ export async function observeLeptosSubmit(page, formReceipt) {
     const { frameTree } = await boundedSend(cdp, "Page.getFrameTree");
     const { executionContextId: contextId } = await boundedSend(cdp, "Page.createIsolatedWorld",
       { frameId: frameTree.frame.id, worldName: "corten-leptos-submit" });
-    const { result } = await boundedSend(cdp, "Runtime.evaluate", { expression: `(${arm.toString()})()`, contextId, silent: true });
+    possiblyArmed = true; // A lost reply cannot prove these listeners were never installed.
+    const { result, exceptionDetails } = await boundedSend(cdp, "Runtime.evaluate", { expression: `(${arm.toString()})()`, contextId, silent: true });
+    if (!exceptionDetails && result?.subtype === "null" && result.value === null) possiblyArmed = false;
     objectId = result?.objectId;
     const observed = objectId && await call("function () { return this.observed; }");
     if (observed && sha256(observed.url) === expected && observed.method === formReceipt.method

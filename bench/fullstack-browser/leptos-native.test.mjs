@@ -24,12 +24,16 @@ test("the real hydrated Leptos writes pass capture and saved replay", {
   const saved = await validateSaved({ folder, round: "w1", commit: summary.code.commit });
   assert.deepEqual(saved.invalid, []);
   assert.equal(saved.intrinsic.valid, true);
+  assert.equal(saved.selectedComplete, true);
+  assert.equal(saved.cleanupComplete, true);
   assert.equal(saved.qualificationPassed, false);
-  assert.deepEqual(saved.cells.filter((c) => c.selected).map((c) => [c.app, c.case]).sort(), cases.map((key) => ["leptos", key]).sort());
+  assert.deepEqual(saved.cells.filter((c) => c.selected).map((c) => [c.app, c.case, c.disposition]).sort(),
+    cases.map((key) => ["leptos", key, "qualified"]).sort());
   const read = cellReader(summary, openEvidence(folder));
   for (const key of cases) {
     const cell = summary.cells.leptos.find((c) => c.case === key);
     const e = read(cell, "leptos").evidence;
+    assert.equal(e.nativeCleanup?.outcome, "observed", `Native Leptos Home cleanup failed for ${key}`);
     assert.equal(e.functionalChecksPassed, true, `Native Leptos functional checks failed for ${key}: ${JSON.stringify(e.failures)}`);
     assert.deepEqual(e.mutationProbes.attempts.slice(3).map(({ kind, path, status }) => [kind, path, status]), [
       ["leptos-action-cross-site-origin", "/api/marketplace-alert", 403],

@@ -431,6 +431,24 @@ test("only the observed Leptos form node with its unchanged declaration can supp
         assert.equal(receipt.formActionSha256, binding.form.enhancement.formActionSha256);
       }
     }
+    for (const fault of ["arm", "finish"]) {
+      await page.goto(url);
+      const input = await nativeForm(page, { form: { method: "POST", action: path, leptosAction: endpoint }, markers: { leptos: true } }, "leptos", true);
+      const session = await page.context().newCDPSession(page);
+      const subject = { context: () => ({ newCDPSession: async () => ({
+        send: async (method, params) => {
+          if (fault === "finish" && method === "Runtime.callFunctionOn" && params.functionDeclaration.includes(".finish("))
+            throw new Error("Injected lost finish command");
+          const reply = await session.send(method, params);
+          if (fault === "arm" && method === "Runtime.evaluate") throw new Error("Injected lost arm reply");
+          return reply;
+        },
+        detach: () => session.detach(),
+      }) }) };
+      const work = observeLeptosSubmit(subject, input);
+      await assert.rejects(fault === "arm" ? work : work.then((binding) => binding.finish()),
+        { message: "Leptos submit observer teardown unconfirmed" });
+    }
   } finally {
     await browser?.close(); server.closeAllConnections(); await new Promise((resolve) => server.close(resolve));
   }

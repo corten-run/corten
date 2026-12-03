@@ -18,7 +18,7 @@ const glueURL = "b".repeat(64), wasmURL = "c".repeat(64);
 const glue = "fa8ee094351a26a476ee1fd20e3bb8d1d11f421a41472d57396204c3c99cdced";
 const wasm = "1f27b3a52dc241690fe4efe035756325ede6cac7f7e5f38abeca9cca118b2e22";
 const sites = [1497, 20476, 1475, 797731, 530332, 469205, 469554, 1071530, 1676];
-const settings = { actionTimeoutMs: 1000, observationMs: 250 };
+const settings = { actionTimeoutMs: 1000, observationMs: 250, maxCleanupMs: nativeSettings.maxCleanupMs };
 const actions = [
   { id: "initial", kind: "initial", path: "/marketplace/en-US/item_1" },
   { id: "return", kind: "return", path: "/marketplace/en-US/item_2" },
@@ -108,6 +108,12 @@ function saved() {
 
 const replay = (e) => replayLeptosDocumentResources(JSON.parse(JSON.stringify(e)), profile, settings, "leptos");
 const event = (e, type) => e.platformLifecycle.events.find((r) => r.event === type);
+
+test("Leptos replay bounds the settled Home checkpoint from navigation", () => {
+  const atLimit = (maxCleanupMs) => replayLeptosDocumentResources(saved(), profile, { ...settings, maxCleanupMs }, "leptos");
+  assert.equal(atLimit(10).cleanup, true);
+  assert.equal(atLimit(9).cleanup, false);
+});
 
 test("Leptos capture sends the exact pinned document-start observer", async () => {
   const cdp = new EventEmitter(), calls = [];

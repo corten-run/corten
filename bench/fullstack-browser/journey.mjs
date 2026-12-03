@@ -3,7 +3,8 @@ import { performance } from "node:perf_hooks";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { settings, alertsFromReadback, nativeFailures, sha256 } from "./contract.mjs";
-import { architecture, classifyDisabledPreloads, nativeDOM, nativeForm, observeLeptosSubmit, observeNetwork, responseDocument, sanitizeNative, visibleDOM, observedContext, closeObservedContext } from "./observe.mjs";
+import { architecture, classifyDisabledPreloads, LeptosSubmitTeardownError, nativeDOM, nativeForm, observeLeptosSubmit, observeNetwork, responseDocument,
+  sanitizeNative, visibleDOM, observedContext, closeObservedContext } from "./observe.mjs";
 import { UpstreamAudit, reconcileUpstream, upstreamReadFailures } from "./upstream.mjs";
 import { reconcileRequests } from "./ledger.mjs";
 import { accountsForActionResources, cleanupObserved, cortenHoverReleaseAt, replayDocumentNavigation, replayJSReplacement,
@@ -186,6 +187,15 @@ export async function runJourney({ browser, app, base, profile, records, readbac
   evidence.clock = { origin: "node.performance.now", startedAt: started, ...(observation || leptosWrites ? { timeOrigin: performance.timeOrigin } : {}) };
   const upstream = new UpstreamAudit(counters);
   evidence.upstreamLedger = upstream.ledger;
+  const closeCaseContext = async () => {
+    const beforeClose = performance.now();
+    if (bindings) try { await bindings.close(); } catch (error) { evidence.failures.push(`Binding observer detach: ${error.message}`); }
+    try {
+      await closeObservedContext(browser, context, observation);
+      evidence.cleanup = { contextClosed: !browser.contexts().includes(context), closeMs: performance.now() - beforeClose,
+        nativePageScope: evidence.nativeCleanup ?? null };
+    } catch (e) { evidence.cleanup = { contextClosed: false, error: e.message, nativePageScope: null }; evidence.failures.push("Browser context cleanup failed"); }
+  };
   try {
     await upstream.start();
     await context.route("**/*", (route) => new URL(route.request().url()).origin === base ? route.continue() : route.abort("blockedbyclient"));
@@ -309,6 +319,9 @@ export async function runJourney({ browser, app, base, profile, records, readbac
         }
         row.domPassed = true;
       } catch (e) {
+        // An isolated-world listener may still be installed. Do not read more
+        // page evidence; stop the journey and close the context in its finally.
+        if (e instanceof LeptosSubmitTeardownError) throw e;
         row.failures.push(e.message);
         // A timeout must retain the page that actually failed, not only the
         // planned action. Extraction may itself fail; retain that reason too.
@@ -409,9 +422,12 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     } catch (error) { evidence.gaps.push(`Terminal parser observation unavailable: ${error.message}`); }
     if (!traceLeptos && !documentLanding && evidence.nativeCleanup.outcome !== "observed") evidence.gaps.push(...evidence.nativeCleanup.failures);
     if (!traceLeptos && evidence.nativeCleanup.outcome === "failed") evidence.failures.push(...evidence.nativeCleanup.failures);
-  } catch (e) { evidence.failures.push(e.message); }
+  } catch (e) {
+    evidence.failures.push(e.message);
+    if (e instanceof LeptosSubmitTeardownError) await closeCaseContext();
+  }
   finally {
-    if (lifecycle) try {
+    if (lifecycle && !evidence.cleanup) try {
       const beforeSeal = traceLeptos && evidence.nativeCleanup?.probe ? async () => {
         evidence.nativeCleanup.terminalResources = await resources.checkpoint();
       } : undefined;
@@ -483,13 +499,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     }
     evidence.requestReconciliation = reconcileRequests(evidence, evidence.documentNavigationProof, evidence.jsDocumentNavigationProof);
     if (evidence.requestReconciliation.outcome !== "reconciled") evidence.gaps.push(...evidence.requestReconciliation.reasons);
-    const beforeClose = performance.now();
-    if (bindings) try { await bindings.close(); } catch (error) { evidence.failures.push(`Binding observer detach: ${error.message}`); }
-    try {
-      await closeObservedContext(browser, context, observation);
-      evidence.cleanup = { contextClosed: !browser.contexts().includes(context), closeMs: performance.now() - beforeClose,
-        nativePageScope: evidence.nativeCleanup ?? null };
-    } catch (e) { evidence.cleanup = { contextClosed: false, error: e.message, nativePageScope: null }; evidence.failures.push("Browser context cleanup failed"); }
+    if (!evidence.cleanup) await closeCaseContext();
     if (network) { await network.drain(); network.annotate(); evidence.harnessClosedRequestLedger = structuredClone(network.rows); }
     evidence.harnessClosedLifecycle = lifecycle?.snapshot() ?? null;
     if (network && lifecycle && evidence.cleanup.contextClosed && profile.js && evidence.architecture === "corten"

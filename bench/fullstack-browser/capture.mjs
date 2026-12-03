@@ -70,7 +70,8 @@ export function projectCase(cell, profile, app, settings, bindingArtifact = null
     assert.equal(jsNavigation.outcome, "proved", jsNavigation.reason);
   }
   const leptos = app === "leptos" && profile.js
-    ? replayLeptosDocumentResources(e, profile, { observationMs: settings.cleanupObservationMs, actionTimeoutMs: nativeSettings.actionTimeoutMs }, app) : null;
+    ? replayLeptosDocumentResources(e, profile, { observationMs: settings.cleanupObservationMs, maxCleanupMs: settings.maxCleanupMs,
+      actionTimeoutMs: nativeSettings.actionTimeoutMs }, app) : null;
   if (leptos) assert.equal(leptos.actions.length, profile.steps.length, "Leptos Window listener proof unavailable");
   const classes = new Map(navigation?.requests.map((r) => [r.request, r.classification]));
   const request = (r, env) => {
