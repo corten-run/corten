@@ -103,6 +103,15 @@ test("Leptos Home history receipt retains the original native loader without inv
       assert.equal(relabelled.outcome, "unknown");
       assert.deepEqual(relabelled.reasons, missingHome.reasons);
     }
+    const scopeReplays = [undefined, null, old.scope].map((scope) => {
+      const after = { ...home, scope };
+      if (scope === undefined) delete after.scope;
+      const { outcome, reasons } = reconcileNativeNetwork({ ...evidence, platformLifecycle: stripped,
+        nativeCleanup: { ...evidence.nativeCleanup, after } });
+      return { outcome, reasons };
+    });
+    assert.deepEqual(scopeReplays, Array.from({ length: 3 }, () => ({ outcome: "unknown", reasons: missingHome.reasons })),
+      "Missing, null, and copied landing scopes must not waive the Home receipt");
     assert.equal(reconcileNativeNetwork({ ...evidence, architecture: "next-pages" }).outcome, "unknown");
     assert.equal(reconcileNativeNetwork({ ...evidence, nativeCleanup: { ...evidence.nativeCleanup,
       after: { ...home, scope: old.scope } } }).outcome, "unknown");
@@ -124,6 +133,45 @@ test("Leptos Home history receipt retains the original native loader without inv
       alter(saved, saved.events.findIndex((e) => e.event === "Page.navigatedWithinDocument"));
       assert.ok(nativeNetworkRequests(saved).reasons.includes("Leptos Home has no bound same-document history observation"));
     }
+  } finally {
+    await browser?.close(); server.closeAllConnections(); await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("Leptos Home document replacement still reconciles without a history receipt", { timeout: 15000 }, async () => {
+  const server = createServer((req, res) => {
+    res.setHeader("content-type", "text/html");
+    res.end(req.url === "/" ? "<!doctype html><main>Home</main>"
+      : '<!doctype html><header><a href="/">Home</a></header><article class="marketplace">Item</article>');
+  });
+  server.listen(0, "127.0.0.1"); await once(server, "listening");
+  let browser;
+  try {
+    browser = await chromium.launch();
+    const context = await browser.newContext({ serviceWorkers: "block" });
+    await context.addInitScript(installResourceObserver);
+    const page = await context.newPage(), cdp = await context.newCDPSession(page);
+    const journal = new PlatformLifecycle(cdp, await browser.newBrowserCDPSession(), { javaScriptEnabled: true, leptosHome: true });
+    const network = observeNetwork(page);
+    await journal.enable(); network.attachCDP(cdp, journal);
+    await journal.enableDomains(); await journal.startObservation(); journal.markApplicationStart();
+    const audit = new ResourceAudit(page, cdp, true, journal);
+    const recordDocument = async (sample) => journal.recordDocument({ observer: sample.observer, scope: sample.scope,
+      url: sample.document, native: await page.evaluate(nativeDOM) }, sample);
+    await page.goto(`http://127.0.0.1:${server.address().port}/marketplace/en-US/item_1`);
+    const old = await audit.checkpoint(); await recordDocument(old);
+    const cleanup = await audit.cleanup({ timeoutMs: 5000, observationMs: 25, network, runtimeErrors: [] });
+    assert.notEqual(cleanup.after?.realm, old.realm);
+    await recordDocument(await audit.checkpoint());
+    await network.drain(); const snapshot = await journal.finishObservation({ observationMs: 25 });
+    assert.ok(snapshot.documents.every((doc) => doc.historyHome === undefined));
+    const replay = reconcileNativeNetwork({ architecture: "leptos", environment: { js: true }, platformLifecycle: snapshot,
+      steps: [{ resources: old }], requestLedger: network.rows, nativeCleanup: cleanup });
+    assert.equal(replay.outcome, "reconciled", replay.reasons.join("; "));
+    const home = replay.requests.filter(({ dispatch }) => dispatch.type === "Document" && dispatch.path === "/");
+    assert.equal(home.length, 1);
+    assert.notEqual(home[0].dispatch.loader, snapshot.documents[0].loader);
+    assert.equal(home[0].terminal.event, "Network.loadingFinished");
   } finally {
     await browser?.close(); server.closeAllConnections(); await new Promise((resolve) => server.close(resolve));
   }
