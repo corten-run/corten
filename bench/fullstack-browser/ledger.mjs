@@ -184,11 +184,11 @@ export function reconcileNativeNetwork(evidence, documentNavigation = evidence.d
       && r.dispatch.method === "GET" && !r.response && r.terminal?.blockedReason === "csp" && r.terminal.errorText === "" && r.terminal.canceled === false)
       .map((r) => r.dispatch.request));
     const network = nativeNetworkRequests(j, disabled); need(!network.reasons.length, network.reasons.join("; "));
-    const c = evidence.nativeCleanup, last = evidence.steps?.at(-1)?.resources, before = c?.before, target = c?.after;
+    const c = evidence.nativeCleanup, lastAction = evidence.steps?.at(-1), last = lastAction?.resources, before = c?.before, target = c?.after;
     const leptosCleanup = evidence.architecture === "leptos" && evidence.environment?.js === true
       && (c?.navigation != null || target != null || c?.outcome === "observed");
     if (leptosCleanup || network.historyHomes.length) {
-      const doc = network.historyHomes[0]?.doc;
+      const { before: opening, doc } = network.historyHomes[0] ?? {};
       const home = leptosCleanup && c.navigation?.via === "native-header-link" && c.navigation.path === "/"
         && target?.document?.path === "/" && text(before?.realm) && text(target.realm)
         && text(before.scope) && text(target.scope) && before.scope !== target.scope
@@ -197,6 +197,9 @@ export function reconcileNativeNetwork(evidence, documentNavigation = evidence.d
       const replacement = home && !network.historyHomes.length && leptosHomeReplacement(j, network.requests, c);
       const scopes = Array.isArray(target?.scopes) ? target.scopes.filter((s) => s?.scope === target.scope) : [];
       need(replacement || home && network.historyHomes.length === 1 && before.realm === target.realm
+        && opening.observer === lastAction.dom?.observer && opening.scope === lastAction.dom?.scope
+        && opening.scope === before.scope && opening.realm === before.realm
+        && j.documents.filter((d) => d.observer === opening.observer).length === 1
         && doc.realm === target.realm && doc.scope === target.scope
         && scopes.length === 1 && scopes[0].connected === true
         && (c.outcome !== "observed" || c.released?.realm === target.realm && c.released.scope === target.scope)
