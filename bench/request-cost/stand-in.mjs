@@ -48,7 +48,7 @@
 //   STAND_IN_BAD_TURNOVER=1      give the switch or close request a wrong answer
 //   STAND_IN_HUNG_TURNOVER       startup, eof, or stop: where a turnover capture stalls
 //   STAND_IN_CAPTURE_LOG         append the configurations and modes started to this file
-//   STAND_IN_OPTIONS            serve the OPTIONS * 204; trailing sends extra bytes on EOF
+//   STAND_IN_OPTIONS            serve the OPTIONS * 204; trailing adds bytes and stall waits on EOF
 import { once } from "node:events";
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
 import net from "node:net";
@@ -271,6 +271,10 @@ function serve() {
     socket.on("end", () => {
       if (held > 0) part.closed += 1;
       release();
+      if (options && process.env.STAND_IN_OPTIONS === "stall") {
+        setTimeout(() => socket.end(), 3000).unref();
+        return;
+      }
       socket.end(options && process.env.STAND_IN_OPTIONS === "trailing" ? "extra" : undefined);
     });
     socket.on("close", () => {

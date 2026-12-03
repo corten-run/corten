@@ -216,12 +216,16 @@ function fieldValues(head, field) {
 /** @param {string} head */
 const hasFraming = (head) => fieldValues(head, "content-length:").length > 0 || fieldValues(head, "transfer-encoding:").length > 0;
 
+/** @param {string} head */
+const hasValidFields = (head) => head.split("\r\n").slice(1).every((line) => /^[!#$%&'*+.^_`|~0-9A-Za-z-]+:/.test(line));
+
 /** @param {string} name @param {Pick<Case, "body" | "encoding" | "type" | "keep10" | "turnover" | "status" | "allow">} expected @param {Buffer} answer */
 function checkAnswer(name, { body, encoding, type, keep10, turnover, status = turnover === "switch" ? 101 : 200, allow }, answer) {
   const end = answer.indexOf("\r\n\r\n");
   if (end === -1) return "not a whole answer head";
   const head = answer.latin1Slice(0, end);
   if (!head.startsWith(`HTTP/${keep10 ? "1.0" : "1.1"} ${status} `)) return `not a ${status}: ${head.split("\r\n")[0]}`;
+  if ((status === 204 || status === 501) && !hasValidFields(head)) return "invalid response header field name";
   const one = (/** @type {string} */ field, /** @type {string} */ value, insensitive = false) => {
     const values = fieldValues(head, field);
     return values.length === 1 && (insensitive ? values[0]?.toLowerCase() : values[0]) === value;
@@ -291,6 +295,7 @@ export class Answers {
       if (end < 0) return whole;
       const head = this.#unread.latin1Slice(0, end);
       if (/^HTTP\/1\.[01] 204 /.test(head)) {
+        if (!hasValidFields(head)) throw new Error("invalid response header field name");
         if (hasFraming(head))
           throw new Error("a 204 cannot frame HTTP content");
         whole.push(this.#unread.subarray(0, end + 4));

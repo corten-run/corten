@@ -187,6 +187,24 @@ test("OPTIONS captures reject old answers and bytes after the final 204 without 
   assert.equal(unexpected("get", readFileSync(join(directory, "get.http"))), null);
 });
 
+test("an OPTIONS capture that stalls after the client's FIN expires without skipping a kept case", { skip }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "request-cost-answers-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const file = join(directory, "options-star.http");
+  writeFileSync(file, "stale");
+  const clock = `data:text/javascript,${encodeURIComponent(`
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    AbortSignal.timeout = (ms) => timeout(ms === 10000 ? 1000 : ms);
+  `)}`;
+  const run = await running("count.mjs", ["--answers", directory, "--cases", "options-star,get"],
+    { STAND_IN_OPTIONS: "stall" }, { imports: [clock], timeout: 8_000 });
+  assert.ifError(run.error);
+  assert.equal(run.status, 1, run.stderr);
+  assert.match(run.stderr, /options-star: capture did not finish within 10 s/);
+  assert.equal(existsSync(file), false);
+  assert.equal(unexpected("get", readFileSync(join(directory, "get.http"))), null);
+});
+
 test("a failed turnover capture leaves fresh kept captures and switch-on refusals", { skip }, async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "request-cost-answers-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));

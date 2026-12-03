@@ -259,12 +259,10 @@ reading with the switch on, not against the one with it off.
 
 1. `--answers` clears past captures and refusals for the selected cases, then writes each
    answer as sent, with its `Date` and `ETag` values replaced, or the probe's refusal.
-   It captures every kept case first. Each turnover capture has a 10-second deadline shared
-   by probe startup, all three answers through EOF and probe shutdown; an expired deadline kills
-   the probe. All four can spend 40 seconds of a hosted turnover batch's 120-second cap before
-   overhead. A failed turnover capture leaves no file for that case; the kit takes the remaining
-   captures and switch-on refusals before
-   reporting the failure.
+   It captures every kept case first. Each capture has a 10-second deadline shared by probe startup,
+   reading the three answers and clean EOF, and probe shutdown; an expired deadline kills the probe.
+   A failed capture leaves no file for that case; the kit continues to the remaining captures
+   and switch-on refusals before reporting the failure, subject to the hosted batch's own deadline.
    Compare the two builds' directories (`diff -r`) before counting: item 2 asks that the answers
    be verified, and a count of two builds that answer differently compares two different jobs.
    Every reading also checks each answer against the case's own, as above.

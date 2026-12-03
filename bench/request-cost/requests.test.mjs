@@ -57,6 +57,7 @@ test("204 ends at its head and cannot declare framing", () => {
   for (const field of ["Content-Length: 0", "Transfer-Encoding: chunked", "content-length:"]) {
     assert.throws(() => new Answers().push(Buffer.from(`HTTP/1.1 204 No Content\r\n${field}\r\n\r\n`)), /204 cannot frame HTTP content/);
   }
+  assert.throws(() => new Answers().push(Buffer.from("HTTP/1.1 204 No Content\r\nContent-Length : 0\r\n\r\n")), /invalid response header field name/);
   assert.match(String(unexpected("get", empty)), /not a 200/);
 });
 
@@ -70,6 +71,7 @@ test("OPTIONS * requires a whole bodyless 204 with exactly the probe's methods",
     assert.match(String(unexpected(name, options(allow + allow))), /Allow/);
     assert.match(String(unexpected(name, options("Allow: GET, HEAD, OPTIONS\r\n"))), /Allow/);
     assert.match(String(unexpected(name, options(allow + "Content-Length: 0\r\n"))), /cannot frame/);
+    assert.match(String(unexpected(name, options(allow + "Content-Length : 0\r\n"))), /invalid response header field name/);
     assert.match(String(unexpected(name, options(allow + "Transfer-Encoding: chunked\r\n"))), /cannot frame/);
     assert.match(String(unexpected(name, options(allow, "unexpected body"))), /content/);
   }
@@ -78,6 +80,7 @@ test("OPTIONS * requires a whole bodyless 204 with exactly the probe's methods",
 test("CONNECT over ordinary HTTP requires the exact refusal, not any non-success status", () => {
   for (const name of ["connect-tunnel", "connect-tunnel-own"]) {
     assert.equal(unexpected(name, answer("Not implemented.", "", "501 Not Implemented")), null);
+    assert.match(String(unexpected(name, answer("Not implemented.", "Content-Length : 0\r\n", "501 Not Implemented"))), /invalid response header field name/);
     assert.match(String(unexpected(name, answer("Not implemented.", "", "400 Bad Request"))), /not a 501/);
     assert.match(String(unexpected(name, answer("different", "", "501 Not Implemented"))), /not the body/);
   }
