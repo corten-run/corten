@@ -201,7 +201,7 @@ export const OWN = ["get", "post", "unstaged", "pipeline", "get-browser", "page-
   "post-chunked", "post-chunked-extensions", "close", "switch", "get-10", "options-star", "connect-tunnel", "connect-portless",
   "empty-leading-lines", "long-method-head", "short-method-head", "many-request-fields"];
 
-/** The two connections intentionally differ before a request line (design Choice 78).
+/** The two connections intentionally differ before a request line (docs/design.md#choice-own-http1).
  * @type {Readonly<Record<string, Pick<Case, "status" | "body">>>} */
 const ownAnswer = {
   "empty-leading-lines": { status: 400, body: "" },
