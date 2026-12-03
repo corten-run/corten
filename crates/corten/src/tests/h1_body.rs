@@ -542,8 +542,8 @@ async fn an_http_1_0_request_with_a_body_is_read_and_ends_its_connection() {
 /// A chunked body is read by both connections to the same end, and what is wrong in one fails
 /// its body at the same place: the app's read of it fails (a 400 here), and the connection is
 /// closed behind the answer. RFC 9112, section 7.1: a chunk's size is hexadecimal digits and
-/// nothing else, and each line ends in CRLF. What hyper takes that the grammar does not is taken
-/// here too (the first cases): none of them moves the body's end for any reader.
+/// nothing else, and each line ends in CRLF. What hyper takes that the grammar does not is the
+/// next test's.
 #[tokio::test(start_paused = true)]
 async fn a_chunked_body_is_read_and_refused_as_hyper_does() {
     let pair = pair();
@@ -558,23 +558,14 @@ async fn a_chunked_body_is_read_and_refused_as_hyper_does() {
         ("sizes in both cases", "A\r\n0123456789\r\na\r\n0123456789\r\n0\r\n\r\n".to_owned(), Does::Answers, "body=20"),
         ("an extension", "5;ext=1\r\nhello\r\n0;last\r\n\r\n".to_owned(), Does::Answers, "body=5"),
         ("an extension with a quoted value", "5;ext=\"a b\"\r\nhello\r\n0\r\n\r\n".to_owned(), Does::Answers, "body=5"),
-        ("a space behind a size", "5 \r\nhello\r\n0\r\n\r\n".to_owned(), Does::Answers, "body=5"),
+        (
+            "extensions with spaces where the grammar has them",
+            "5 ; a = b ;c=\"d\\\"\" ; e\r\nhello\r\n0\t;f\r\n\r\n".to_owned(),
+            Does::Answers,
+            "body=5",
+        ),
         ("a tab and an extension behind a size", "5\t;x\r\nhello\r\n0\r\n\r\n".to_owned(), Does::Answers, "body=5"),
         ("zeros before a size", "00000000000000000005\r\nhello\r\n00\r\n\r\n".to_owned(), Does::Answers, "body=5"),
-        // A size line has no limit of its own on either: neither counts these, and neither keeps
-        // them (`what_a_body_makes_the_connection_hold_is_bounded`).
-        (
-            "more zeros before a size than extensions may be",
-            format!("{}5\r\nhello\r\n0\r\n\r\n", "0".repeat(20_000)),
-            Does::Answers,
-            "body=5",
-        ),
-        (
-            "more spaces behind a size than extensions may be",
-            format!("5{}\r\nhello\r\n0\r\n\r\n", " ".repeat(20_000)),
-            Does::Answers,
-            "body=5",
-        ),
         ("a trailer", "5\r\nhello\r\n0\r\nx-t: 1\r\n\r\n".to_owned(), Does::Answers, "body=5 trailers=[\"x-t=1\"]"),
         // A trailer is not a header of the request: one named as a framing line frames nothing.
         (
@@ -669,6 +660,56 @@ async fn a_bare_lf_among_the_trailers_fails_the_body_where_hyper_reads_on() {
     let (theirs, _) = pair.send(&[&request], false).await;
     assert!(find(&theirs.before.0, b"body=5 trailers=[\"a=b\"]").is_some(), "{theirs:?}");
     assert_eq!(did(&theirs), Does::Answers.did(), "{theirs:?}");
+}
+
+/// The other rule on which the two differ: a size line RFC 9112 7.1.1 does not have. hyper reads
+/// any byte but CR and LF behind a `;` as an extension's, and spaces and tabs behind a size to the
+/// line's end, and counts neither the zeros before a size nor the spaces behind it; Corten's
+/// connection holds the line to the grammar, fails the body at the first byte it has no place
+/// for, and counts that padding with the extensions, against the same 16 KiB. The app's read
+/// fails, the connection is closed behind its answer, and nothing behind the body is read.
+#[tokio::test(start_paused = true)]
+async fn a_size_line_the_grammar_does_not_have_fails_the_body_where_hyper_reads_it() {
+    let pair = pair();
+    let get = "GET / HTTP/1.1\r\nhost: localhost\r\n\r\n";
+    let lines = [
+        "5;".to_owned(),
+        "5;bad[=x".to_owned(),
+        "5;\0ext".to_owned(),
+        "5 ".to_owned(),
+        "5\t".to_owned(),
+        "5;a ".to_owned(),
+        "5;a=".to_owned(),
+        "5;a=b ".to_owned(),
+        "5;a=\"b".to_owned(),
+        "5;a=\"b\"c".to_owned(),
+        "5;a=\"b\x01\"".to_owned(),
+        "5;a=b;".to_owned(),
+        "5;;a".to_owned(),
+        "5;a=b=c".to_owned(),
+        "5;=b".to_owned(),
+        format!("{}5", "0".repeat(20_000)),
+        format!("5{};a", " ".repeat(20_000)),
+    ];
+    let mut wrong = Wrong::default();
+    for line in &lines {
+        let request = format!("{POST}{CHUNKED}\r\n{line}\r\nhello\r\n0\r\n\r\n{get}");
+        let (theirs, ours) = pair.send(&[&request], false).await;
+        let shown = &line[..line.len().min(12)];
+        wrong.unless(did(&ours) == Does::Fails.did() && find(&ours.before.0, b"failed after 0").is_some(), || {
+            format!("{shown:?}: {}", brief(&ours))
+        });
+        wrong.unless(find(&ours.before.0, b"\r\n\r\nhi").is_none(), || format!("{shown:?}: {}", brief(&ours)));
+        // hyper reads the body, answers it and then the `GET` behind it, and goes on.
+        let read_on = (vec![(200, true), (200, true)], true);
+        wrong.unless(
+            did(&theirs) == read_on
+                && find(&theirs.before.0, b"body=5").is_some()
+                && find(&theirs.before.0, b"\r\n\r\nhi").is_some(),
+            || format!("hyper's, {shown:?}: {}", brief(&theirs)),
+        );
+    }
+    wrong.none();
 }
 
 /// `Expect: 100-continue` (RFC 9110, section 10.1.1), as hyper's server does it: the client is
@@ -1377,8 +1418,8 @@ async fn a_body_its_handler_does_not_read_stays_in_the_socket() {
 
 /// What a body can make Corten's connection hold while it is read: one read of the socket, of
 /// 256 KiB at the most however fast the client sends, and of 8 KiB while the pieces a body comes
-/// in are small; no byte of a chunk's extensions or of what else a size line is made long with;
-/// and trailers of the app's limit on a head at the most.
+/// in are small; no byte of a chunk's extensions or of the padding a size line is made long with,
+/// which are refused past 16 KiB; and trailers of the app's limit on a head at the most.
 #[tokio::test(start_paused = true)]
 async fn what_a_body_makes_the_connection_hold_is_bounded() {
     let pair = pair();
@@ -1390,10 +1431,13 @@ async fn what_a_body_makes_the_connection_hold_is_bounded() {
         post(CHUNKED) + &format!("1;{}\r\nx\r\n", "e".repeat(16 * 1024 - 2)) + &"1\r\nx\r\n".repeat(1000) + "0\r\n\r\n";
     let trailed = post(CHUNKED) + "1\r\nx\r\n0\r\n" + &"a: b\r\n".repeat(99) + &format!("c: {}\r\n\r\n", "v".repeat(30_000));
     let over = post(CHUNKED) + "1\r\nx\r\n0\r\n" + &format!("c: {}\r\n\r\n", "v".repeat(64 * 1024));
-    // A size line of 4 MiB: zeros before the size and spaces behind it, which nothing counts.
-    let padded = post(CHUNKED) + &"0".repeat(2 << 20) + "1" + &" ".repeat(2 << 20) + "\r\nx\r\n0\r\n\r\n";
+    // A size line of 4 MiB: zeros before the size and spaces before its `;`, counted with the
+    // extensions and refused at their limit.
+    let padded = post(CHUNKED) + &"0".repeat(2 << 20) + "1" + &" ".repeat(2 << 20) + ";a\r\nx\r\n0\r\n\r\n";
+    let spaced = post(CHUNKED) + "1" + &" ".repeat(4 << 20) + ";a\r\nx\r\n0\r\n\r\n";
     let cases: Vec<(&str, String, &str, usize, usize)> = vec![
-        ("a size line of 4 MiB", padded, "body=1", 256 * 1024, 0),
+        ("a size line of 4 MiB", padded, "failed after 0", 256 * 1024, 0),
+        ("4 MiB of spaces behind a size", spaced, "failed after 0", 256 * 1024, 0),
         ("8 MiB sent as fast as the pipe takes it", fast, "body=8388608", 256 * 1024, 0),
         ("100,000 chunks of a byte", tiny, "body=100000", 8192, 0),
         ("extensions at their limit", extended, "body=1001", 8192 + 16 * 1024, 0),

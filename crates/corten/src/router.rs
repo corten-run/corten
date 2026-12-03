@@ -101,6 +101,21 @@ impl Endpoint for Status {
     }
 }
 
+/// The router's `204` to `OPTIONS *` ([`Dispatch::unrouted`]), with the methods some route has
+/// as its `Allow`. The `Allow` is put on this answer and on no other, so a refusal made before
+/// it (the host check's `421` or `400`, a middleware's `429`) carries none. Marked as no
+/// handler's answer, as [`Status`] marks its own.
+struct ServerWide(HeaderValue);
+
+impl Endpoint for ServerWide {
+    #[cold]
+    fn call(&self, _: Request) -> Answering {
+        let mut res = crate::cache::unshared(StatusCode::NO_CONTENT.into_response());
+        res.headers_mut().insert(header::ALLOW, self.0.clone());
+        Box::pin(std::future::ready(res))
+    }
+}
+
 /// The router's `501` for a method no route in the app has, marked so the error page tells it
 /// from a handler's or a middleware's own empty `501` ([`crate::Failure::UnknownMethod`]), and as
 /// no handler's answer, as [`Status`] marks its own.
@@ -530,6 +545,13 @@ impl Known {
 
     fn has(self, method: &Method) -> bool {
         self.every || slot_of(method).is_some_and(|at| self.slots & 1 << at != 0)
+    }
+
+    /// The methods as an `Allow` says them, for `OPTIONS *` ([`Dispatch::unrouted`]).
+    fn allow(self) -> HeaderValue {
+        let names: Vec<&str> =
+            NAMES.iter().enumerate().filter(|&(at, _)| self.every || self.slots & 1 << at != 0).map(|(_, name)| *name).collect();
+        HeaderValue::from_str(&names.join(",")).expect("method names are header text")
     }
 }
 
@@ -1023,7 +1045,7 @@ impl Dispatch {
     fn answer(&self, mut req: Request, edge: bool) -> RouterFuture {
         let mut fix = Fix::of(req.method(), edge);
         let path = req.uri().path();
-        let (route, allow, stages, matched) = match self.paths.at(path) {
+        let routed = match self.paths.at(path) {
             Ok(found) => {
                 let entry = &self.routes[*found.value];
                 let matched = MatchedPath::new(&entry.path, req.uri(), &found.params);
@@ -1033,15 +1055,39 @@ impl Dispatch {
                     Some(written) if !crate::route::routes_path(written, path) => (&self.not_found, None),
                     _ => entry.pick(req.method(), self),
                 };
-                (route, allow, entry.stages.as_ref(), Some(matched))
+                Some((route, allow, entry.stages.as_ref(), matched))
             }
-            Err(_) => (&self.not_found, None, self.stages.as_ref(), None),
+            Err(_) => None,
+        };
+        let Some((route, allow, stages, matched)) = routed else {
+            return self.unrouted(req, fix);
         };
         fix.allow = allow.cloned();
-        if let Some(matched) = matched {
-            req.extensions_mut().insert(matched);
-        }
+        req.extensions_mut().insert(matched);
         let answering = match stages {
+            Some(stages) => stages.clone().run(req, route),
+            None => route.call(req),
+        };
+        RouterFuture { answering, fix: Some(fix) }
+    }
+
+    /// The answer to a target no route has: a `404`, but for `OPTIONS *`, which asks what the
+    /// server itself supports (RFC 9110 9.3.7) and is answered `204` with the methods some route
+    /// has a handler for as its `Allow` ([`Known`], [`ServerWide`]). Not a `405`: no method is
+    /// allowed at `*`, so its `Allow` would be empty and say that `OPTIONS` is not allowed either.
+    /// The host check has refused `*` with any other method (`crate::security`). The `204` is made
+    /// here, for the request that asks, so the router holds nothing more for it.
+    #[cold]
+    #[inline(never)]
+    fn unrouted(&self, req: Request, fix: Fix) -> RouterFuture {
+        let star;
+        let route = if *req.method() == Method::OPTIONS && req.uri().path() == "*" {
+            star = Arc::new(ServerWide(self.known.allow())) as Route;
+            &star
+        } else {
+            &self.not_found
+        };
+        let answering = match &self.stages {
             Some(stages) => stages.clone().run(req, route),
             None => route.call(req),
         };

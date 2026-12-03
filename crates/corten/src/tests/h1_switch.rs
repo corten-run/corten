@@ -1394,7 +1394,11 @@ async fn connect_target_forms_with_and_without_a_body() {
             }),
         ));
         let server = Server::start(app, own, None);
-        for (target, routed) in [("localhost:443", false), ("/tunnel", true), ("http://localhost/tunnel", true), ("*", false)] {
+        // A tunnel's target is the host check's 501, and `*` its 400 for any method but OPTIONS;
+        // each keeps the connection.
+        for (target, routed, refused) in
+            [("localhost:443", false, "501"), ("/tunnel", true, ""), ("http://localhost/tunnel", true, ""), ("*", false, "400")]
+        {
             for (fields, body) in [("", ""), ("Content-Length: 4\r\n", "body")] {
                 let mut client = server.client();
                 let mut request = format!("CONNECT {target} HTTP/1.1\r\nHost: localhost\r\n{fields}\r\n{body}");
@@ -1416,7 +1420,7 @@ async fn connect_target_forms_with_and_without_a_body() {
                     }
                     assert!(rest.is_empty());
                 } else {
-                    assert!(answer.starts_with("HTTP/1.1 404 "), "own={own}, {target}: {answer}");
+                    assert!(answer.starts_with(&format!("HTTP/1.1 {refused} ")), "own={own}, {target}: {answer}");
                     assert!(rest.windows(13).any(|bytes| bytes == b"HTTP/1.1 200 "), "own={own}: {rest:?}");
                     assert!(rest.ends_with(b"\r\n\r\nsentinel answer"));
                     assert!(bodies.try_recv().is_err());

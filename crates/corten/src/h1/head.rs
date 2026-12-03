@@ -78,15 +78,68 @@ pub(crate) enum Refusal {
     TooLarge,
     /// 414.
     UriTooLong,
+    /// 501: a method as long as the limit on a head, which no server implements (RFC 9112 3).
+    NotImplemented,
+    /// 400: more empty lines before a request line than are taken (`Conn::drop_empty_lines`).
+    /// Answered whatever follows them, an HTTP/2 preface included ([`speaks_h2`] is not asked).
+    EmptyLines,
+    /// 431: empty lines before a request line that reach the limit on a head themselves
+    /// (`Conn::drop_empty_lines`). Answered whatever follows them, as [`Refusal::EmptyLines`] is.
+    LinesTooLarge,
 }
 
 impl Refusal {
     pub fn status(self) -> StatusCode {
         match self {
-            Refusal::Bad => StatusCode::BAD_REQUEST,
-            Refusal::TooLarge => StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
+            Refusal::Bad | Refusal::EmptyLines => StatusCode::BAD_REQUEST,
+            Refusal::TooLarge | Refusal::LinesTooLarge => StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
             Refusal::UriTooLong => StatusCode::URI_TOO_LONG,
+            Refusal::NotImplemented => StatusCode::NOT_IMPLEMENTED,
         }
+    }
+
+    /// Decided from the empty lines before a request line alone, so answered whatever follows
+    /// them: the look for an HTTP/2 preface behind them ([`speaks_h2`]) is not made, and a
+    /// preface the read brought with the lines leaves the answer what it is without it.
+    pub fn of_lines(self) -> bool {
+        matches!(self, Refusal::EmptyLines | Refusal::LinesTooLarge)
+    }
+}
+
+/// The longest method in IANA's registry of HTTP methods, `UPDATEREDIRECTREF` (RFC 5323's
+/// `BASELINE-CONTROL` and the rest are shorter).
+const LONGEST_METHOD: usize = "UPDATEREDIRECTREF".len();
+
+/// Why a head that reaches `limit` is refused: a method that has not ended within it, and is
+/// longer than any method HTTP knows, is one no server implements, which RFC 9112 3 answers with
+/// a 501 ("a method longer than any that it implements"); anything else is a head too large
+/// (431). `bytes` and `limit` are what is left behind the empty lines dropped before the head,
+/// which count against the limit, so the method is measured against what they leave it: the
+/// same bytes and the same rest of the limit however the lines and the method were read. Where
+/// that rest is [`LONGEST_METHOD`] bytes or fewer, a method that fills it could be one HTTP
+/// knows (`GET` fills 3, and behind 30 bytes of lines in a limit of 32 fills the rest), so the
+/// head is shown too large and not its method too long: the 431. Looked at only once the head
+/// is refused.
+#[cold]
+pub(crate) fn too_large(bytes: &[u8], limit: usize) -> Refusal {
+    refused(bytes, limit, Refusal::TooLarge)
+}
+
+/// What a head is refused with when its bytes, or the limit, refuse it for `why`: the 501 of
+/// [`too_large`] where a method fills what is left of the limit, whatever else is wrong in the
+/// bytes behind it. Those are bytes past the limit, which a read that stops at the limit does not
+/// bring, and the parser can see them only where they came together with the method (too many
+/// headers behind it, a byte no line has), so the method decides for both reads. Looked at only
+/// once the head is refused.
+#[cold]
+pub(crate) fn refused(bytes: &[u8], limit: usize, why: Refusal) -> Refusal {
+    let method = bytes.iter().take(limit).take_while(|&&byte| super::body::is_tchar(byte)).count();
+    if method >= limit && limit > LONGEST_METHOD {
+        #[cfg(test)]
+        LONG_METHODS.set(LONG_METHODS.get() + 1);
+        Refusal::NotImplemented
+    } else {
+        why
     }
 }
 
@@ -151,9 +204,23 @@ pub(crate) fn may_be_whole(bytes: &[u8], had: usize) -> bool {
     })
 }
 
+/// Whether hyper, looking again for the end of a head that was unfinished when it held `had`
+/// bytes (`is_complete_fast`, from three bytes before them), finds one among the empty lines
+/// before the request line: an LF followed by an LF or a CRLF, which is any LF but the last of
+/// them. The lines are the last three bytes of the `before` dropped earlier (`tail`), then
+/// `new`. What follows them begins with no empty line, so no end found there begins among them.
+#[cold]
+pub(crate) fn lines_end(tail: [u8; 3], before: usize, new: &[u8], had: usize) -> bool {
+    let end = before + new.len();
+    let byte = |at: usize| if at < before { tail[at + 3 - before] } else { new[at - before] };
+    (had.saturating_sub(3).max(before.saturating_sub(3))..end.saturating_sub(1)).any(|at| byte(at) == b'\n')
+}
+
 /// Whether `bytes`, without the line ends before them, begin with all of what a client opens an
 /// HTTP/2 connection with (hyper's `consume_leading_lines` and `has_h2_prefix`): a refusal is not
-/// answered when what is unread begins so.
+/// answered when what is unread begins so. Not asked of a refusal decided from the empty lines
+/// alone ([`Refusal::of_lines`]), which is answered whatever is behind them, so the lines it
+/// left unread are not walked again.
 pub(crate) fn speaks_h2(bytes: &[u8]) -> bool {
     let lines = bytes.iter().take_while(|byte| matches!(byte, b'\r' | b'\n')).count();
     bytes[lines..].starts_with(H2_PREFACE)
@@ -173,6 +240,7 @@ pub(crate) fn scan(bytes: &[u8], limit: usize, indices: &mut Vec<Indices>) -> Re
         Err(httparse::Error::TooManyHeaders) => return Err(Refusal::TooLarge),
         Err(_) => return Err(Refusal::Bad),
     };
+    // Its method is looked at with the refusal ([`refused`]).
     if len > limit {
         return Err(Refusal::TooLarge);
     }
@@ -377,6 +445,9 @@ std::thread_local! {
     /// How many heads of this thread's connections were refused for a `Content-Length` and a
     /// `Transfer-Encoding` together, which hyper takes: the gate lists a stream that has one.
     pub(crate) static BOTH_FRAMINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many heads of this thread's connections were refused with a 501 for a method that
+    /// reached the limit, which hyper refuses with a 431: the gate lists a stream that has one.
+    pub(crate) static LONG_METHODS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The refusal of a head that has both a `Content-Length` and a `Transfer-Encoding`.
