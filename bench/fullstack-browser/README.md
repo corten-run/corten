@@ -649,7 +649,9 @@ abort listener lifetimes, timeouts/intervals/animation/idle callbacks, native DO
 fetch/XHR/microtask work and EventSource/WebSocket/worker connections. DOM roots receive
 observer-owned identities; callback-created work inherits the observed target's scope.
 Global resources without provable ownership remain explicitly unattributed and prevent
-qualification. Native framework subscription internals and arbitrary Promise continuations
+qualification. Unattributed details list the entries counted in that same checkpoint,
+not listeners whose weak targets have already been collected. Native framework
+subscription internals and arbitrary Promise continuations
 are not claimed to be enumerated. Known Playwright hit-target/removal-detection registrations
 are retained separately with their observed `InjectedScript` call stacks, not charged to apps.
 DOM-observer subscriptions are counted per observed target, including multiple marketplace
