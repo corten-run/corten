@@ -227,7 +227,7 @@ export class PlatformLifecycle {
     const observerSha256 = urlHash(source);
     if (observerSha256 !== leptosObserverSha256) throw new Error("Leptos document-start observer source differs from replay pin");
     const registrations = this.leptosRegistrations = new Map(), scripts = new Map();
-    this.leptosScripts = scripts;
+    this.leptosListenerScripts = scripts;
     this.leptosObservedRealms = new Set();
     this.leptosObserverHash = observerSha256;
     const clear = () => { registrations.clear(); scripts.clear(); };
@@ -256,7 +256,7 @@ export class PlatformLifecycle {
         rows.push(row); this.events.push(row);
       }
     });
-    await boundedSend(this.cdp, "Debugger.enable");
+    if (!this.domains.has("Debugger")) await boundedSend(this.cdp, "Debugger.enable");
     await boundedSend(this.cdp, "Page.addScriptToEvaluateOnNewDocument", { source });
     this.events.push({ event: "leptos-window-observer", sha256: this.leptosObserverHash, receivedAt: performance.now() });
   }
@@ -264,7 +264,7 @@ export class PlatformLifecycle {
     if (this.leptosObservedRealms.has(sample.realm) || !sample.document?.path.startsWith("/marketplace/")) return;
     this.leptosObservedRealms.add(sample.realm);
     const binding = this.realms.get(sample.realm), rows = this.leptosRegistrations.get(binding?.context);
-    const parsed = this.leptosScripts.get(binding?.context);
+    const parsed = this.leptosListenerScripts.get(binding?.context);
     if (rows?.length !== 2 || !parsed || parsed.size > 128 || rows.some((row) => row.frames.length !== 9 || row.realm !== sample.realm)) return;
     const [observer, glue, wasm] = [0, 1, 4].map((index) => parsed.get(rows[0].frames[index][0]));
     if (observer?.hash !== this.leptosObserverHash || observer.scriptLanguage !== "JavaScript" || observer.url

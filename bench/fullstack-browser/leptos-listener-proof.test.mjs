@@ -111,6 +111,29 @@ test("Leptos capture sends the exact pinned document-start observer", async () =
   assert.equal(lifecycle.snapshot().events[0].sha256, observerHash);
 });
 
+test("Leptos listener and write observers keep separate script registries on one CDP session", async () => {
+  const cdp = new EventEmitter(), calls = [];
+  cdp.send = async (method) => {
+    calls.push(method);
+    if (method === "Target.getTargetInfo") return { targetInfo: { targetId: "page", type: "page" } };
+    if (method === "Debugger.getScriptSource") return { scriptSource: "export {};" };
+  };
+  const lifecycle = new PlatformLifecycle(cdp, null, { leptosWrites: true });
+  await lifecycle.enable();
+  await lifecycle.enableDomains();
+  const writes = lifecycle.leptosScripts;
+  await lifecycle.observeLeptosRegistrations(leptosResourceObserverSource);
+  cdp.emit("Runtime.executionContextCreated", { context: { id: 1, uniqueId: "live", auxData: { frameId: "page", isDefault: true } } });
+  cdp.emit("Debugger.scriptParsed", { executionContextId: 1, scriptId: "42", url: "http://127.0.0.1/pkg/item_page.js",
+    scriptLanguage: "JavaScript", isModule: true, hasSourceURL: false });
+  await lifecycle.drainLeptosScripts();
+  assert.equal(lifecycle.leptosScripts, writes);
+  assert.equal(writes.get("42")?.kind, "glue");
+  assert.equal(lifecycle.leptosListenerScripts.get(1)?.get("42").scriptId, "42");
+  assert.ok(lifecycle.snapshot().events.find((r) => r.event === "leptos-asset-script")?.code.bytes > 0);
+  assert.equal(calls.filter((method) => method === "Debugger.enable").length, 1);
+});
+
 test("Leptos terminal checkpoint runs after the observation starts and before the native journal seals", async () => {
   const cdp = new EventEmitter(), targets = new EventEmitter();
   cdp.send = async (method) => method === "Target.getTargetInfo" ? { targetInfo: { targetId: "page", type: "page" } }
