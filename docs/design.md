@@ -13981,14 +13981,6 @@ rules something out.
     the long release gate with all features, 741 listed and passing its pin, and with the
     default features, 705 listed (230, 1 of them held by a replay, 8, 59, 288 and 120; 40
     refusals replayed), the set now pinned without `compress`, none failed in either;
-    2026-12-03, the router's 405 `Allow` response change: paired [default-feature
-    traces](https://github.com/corten-run/corten/pull/2652#issuecomment-7366661524) against
-    `1d1a92096`, and [all-features
-    traces](https://github.com/corten-run/corten/pull/2652#issuecomment-7366990785) against the
-    hosted candidate tree `e74336e4b`, both from base `5ec037d61`. The Linux diagnostics used
-    release tests with optimization and LTO off. They account for the changed pins above.
-    The [hosted run before the pin update](https://github.com/corten-run/corten/actions/runs/46983670938/job/143835306101)
-    read the same all-features totals as the paired diagnostic and failed the old pin;
     2026-12-02, the hosted request-cost count of `f4caf8036` against `main` at `31f71a87f`,
     which meets the Revisit-when condition above for a count with the switch off more than 48 instructions
     from `main`: `switch` counts 58 fewer (42,394 and 42,336; 95 fewer against `66beb9449` at
