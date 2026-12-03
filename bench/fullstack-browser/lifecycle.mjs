@@ -13,6 +13,12 @@ const targetInfo = (t) => ({ target: t.targetId, context: t.browserContextId ?? 
 const notFound = (message) => /Protocol error \(Runtime\.evaluate\): (?:uniqueContextId not found|Cannot find context with specified (?:unique )?id)$/.test(message ?? "");
 const sameOrigin = (a, b) => { try { return new URL(a).origin === new URL(b).origin; } catch { return false; } };
 const urlHash = (value) => typeof value === "string" ? createHash("sha256").update(value).digest("hex") : null;
+function turboPurpose(headers) {
+  if (!headers || typeof headers !== "object" || Array.isArray(headers)) return "unavailable";
+  const keys = Object.keys(headers).filter((name) => name.toLowerCase() === "x-sec-purpose");
+  if (!keys.length) return "absent";
+  return keys.length === 1 && headers[keys[0]] === "prefetch" ? "prefetch" : "unavailable";
+}
 export function svelteKitDataDestination(value) {
   const url = URL.parse(value);
   if (url?.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.username || url.password || url.hash
@@ -115,7 +121,8 @@ export class PlatformLifecycle {
     cdp.on("Page.frameNavigated", ({ frame: f, type }) => {
       const row = record("Page.frameNavigated", { frame: f.id, parent: f.parentId ?? null, loader: f.loaderId, navigationType: type ?? null, ...address(f.url) }); this.frames.set(f.id, row);
     });
-    if (this.contextConfiguration.leptosHome || this.contextConfiguration.svelteKitData) cdp.on("Page.navigatedWithinDocument", ({ frameId, navigationType, url }) => {
+    if (this.contextConfiguration.leptosHome || this.contextConfiguration.svelteKitData || this.contextConfiguration.hotwireHome === true)
+      cdp.on("Page.navigatedWithinDocument", ({ frameId, navigationType, url }) => {
       const destination = URL.parse(url), loader = this.frames.get(frameId)?.loader;
       if (frameId !== this.target?.target) return;
       const home = destination?.protocol === "http:" && destination.hostname === "127.0.0.1" && destination.href === destination.origin + "/";
@@ -148,6 +155,7 @@ export class PlatformLifecycle {
         redirectResponse: e.redirectResponse ? { ...address(e.redirectResponse.url), urlSha256: urlHash(e.redirectResponse.url), status: e.redirectResponse.status, timing: responseTiming(e.redirectResponse) } : null });
     });
     cdp.on("Network.requestWillBeSentExtraInfo", (e) => record("Network.requestWillBeSentExtraInfo", { request: e.requestId, at: e.connectTiming?.requestTime ?? null,
+      ...(this.contextConfiguration.hotwireHome === true ? { turboPurpose: turboPurpose(e.headers) } : {}),
       ...(this.contextConfiguration.javaScriptEnabled === false ? {
         noSpeculativePurpose: e.headers !== null && typeof e.headers === "object" && !Array.isArray(e.headers)
           && !Object.keys(e.headers).some((key) => /^(sec-purpose|purpose)$/i.test(key)),

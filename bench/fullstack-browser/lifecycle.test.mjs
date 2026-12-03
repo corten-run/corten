@@ -32,6 +32,34 @@ test("target discovery records only its acknowledged native command boundary", a
   assert.equal(failed.snapshot().observationFailures.at(-1)?.phase, "target-discovery");
 });
 
+test("Hotwire Home records exact prefetch evidence and a bounded history address", async () => {
+  for (const enabled of [false, true]) {
+    const page = new EventEmitter();
+    page.send = async () => ({ targetInfo: { targetId: "page", type: "page" } });
+    const journal = new PlatformLifecycle(page, null, { javaScriptEnabled: true, ...(enabled ? { hotwireHome: true } : {}) });
+    await journal.enable();
+    page.emit("Page.frameNavigated", { frame: { id: "page", loaderId: "loader", url: "http://127.0.0.1:8080/marketplace/en-US/item_1" } });
+    page.emit("Page.navigatedWithinDocument", { frameId: "page", navigationType: "historyApi", url: "http://127.0.0.1:8080/?secret=never-store-this" });
+    page.emit("Page.navigatedWithinDocument", { frameId: "page", navigationType: "historyApi", url: "http://127.0.0.1:8080/" });
+    page.emit("Page.navigatedWithinDocument", { frameId: "foreign", navigationType: "historyApi", url: "http://127.0.0.1:8080/" });
+    for (const [requestId, headers] of [
+      ["first", { Accept: "text/html" }],
+      ["second", { "X-Sec-Purpose": "prefetch", Cookie: "never-store-this" }],
+      ["third", { "X-Sec-Purpose": "prefetch", "x-sec-purpose": "never-store-this" }],
+      ["fourth", { "x-sec-purpose": "never-store-this" }],
+      ["fifth", null],
+    ]) page.emit("Network.requestWillBeSentExtraInfo", { requestId, headers, connectTiming: { requestTime: 1 } });
+    const { events } = journal.snapshot();
+    const history = events.filter((e) => e.event === "Page.navigatedWithinDocument");
+    assert.deepEqual(history.map(({ frame, loader, path, urlSha256 }) => [frame, loader, path, urlSha256]), enabled ? [
+      ["page", "loader", null, null], ["page", "loader", "/", createHash("sha256").update("http://127.0.0.1:8080/").digest("hex")],
+    ] : []);
+    assert.deepEqual(events.filter((e) => e.event === "Network.requestWillBeSentExtraInfo").map((e) => e.turboPurpose), enabled
+      ? ["absent", "prefetch", "unavailable", "unavailable", "unavailable"] : Array(5).fill(undefined));
+    assert.ok(!JSON.stringify(events).includes("never-store-this"));
+  }
+});
+
 for (const [description, intermediate] of [
   ["history receipt retains the original native loader without inventing a GET", null],
   ["refuses an intervening pathname change", "/marketplace/en-US/item_2"],
