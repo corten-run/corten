@@ -267,10 +267,24 @@ export function leptosWriteEndpoint(row, request, action, evidence, journal = ev
   };
   const exchange = finished(post, request.status, end);
   if (!exchange) return null;
+  const byPhase = (phase) => events.filter((e) => e.event === "native-clock-sample" && e.phase === phase + "-native-clock");
+  const initialClocks = byPhase("initial"), terminalClocks = byPhase("terminal"), bounds = journal.boundaries;
+  const live = journal !== evidence.platformLifecycle && bounds?.endedAt === undefined;
+  const [firstClock] = initialClocks, [lastClock] = terminalClocks;
+  const sample = (clock) => clock && Number.isFinite(clock.at) && within(clock.startedAt, 0, clock.receivedAt);
+  if (initialClocks.length !== 1 || !sample(firstClock) || !within(bounds?.startedAt, firstClock.receivedAt, start) || post.at < firstClock.at) return null;
+  if (live ? terminalClocks.length !== 0 : terminalClocks.length !== 1 || !sample(lastClock)
+    || !within(bounds.terminalStartedAt, end, lastClock.startedAt) || !within(lastClock.receivedAt, lastClock.startedAt, bounds.endedAt)
+    || !within(post.at, firstClock.at, lastClock.at)) return null;
+  const clocks = live ? initialClocks : [...initialClocks, lastClock];
+  const low = Math.max(...clocks.map((s) => s.at * 1000 - s.receivedAt));
+  const high = Math.min(...clocks.map((s) => s.at * 1000 - s.startedAt));
+  const dispatchEpoch = origin + post.at * 1000;
   const requestTime = exchange.response.timing.requestTime;
   // Convert Chromium's resource clock to the epoch used by Playwright, allowing
   // only for their timestamp rounding. This is not an action timing budget.
-  if (!Number.isFinite(requestTime)
+  if (low > high || dispatchEpoch - low < submit.at || !within(post.wall, dispatchEpoch - high - 2, dispatchEpoch - low + 2)
+    || !Number.isFinite(requestTime)
     || Math.abs(post.wall + (requestTime - post.at) * 1000 - request.leptos.at) > 2
     || post.wall > origin + post.receivedAt + 2
     || post.wall + (exchange.terminal.at - post.at) * 1000 > origin + exchange.terminal.receivedAt + 2) return null;
@@ -301,6 +315,12 @@ export function leptosWriteEndpoint(row, request, action, evidence, journal = ev
     || !within(postBody.startedAt, postBody.queuedAt, postBody.receivedAt) || !within(postBody.receivedAt, postBody.startedAt, end)
     || !hash(request.bodySha256) || postBody.bodySha256 !== request.bodySha256
     || !Number.isSafeInteger(decodedBytes) || decodedBytes < 0 || decodedBytes > 16 * 1024 ** 2 || postBody.bytes !== decodedBytes) return null;
+  const read = row.readback;
+  // The independent read follows this action's settled DOM and ends before the
+  // post-read resource checkpoint. Date.now records whole milliseconds.
+  if (read?.outcome !== "read" || !Number.isSafeInteger(read.startedAt) || !Number.isSafeInteger(read.finishedAt)
+    || !within(read.startedAt, Math.floor(origin + row.resourcesAtDOM.at), read.finishedAt)
+    || !within(read.finishedAt, read.startedAt, Math.ceil(origin + row.resources?.at))) return null;
   for (const [asset, script] of [[leptosClient, glue], [leptosWasm, wasm]]) {
     const loads = events.filter((e) => e.event === post.event && e.frame === post.frame && e.loader === post.loader
       && e.method === "GET" && e.redirectStatus === null && e.urlSha256 === urlHash(asset) && e.receivedAt < start);

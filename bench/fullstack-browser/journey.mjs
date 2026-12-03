@@ -312,7 +312,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
         evidence.gaps.push(`${step.id}: typed native DOM extraction incomplete`);
       if (step.input) {
         try {
-          row.readback = await readStore(base, readback, context.request, observation, step.id);
+          row.readback = await readStore(base, readback, context.request, observation, step.id, leptosWrites);
           if (row.readback.outcome === "read") assert.deepEqual(row.readback.alerts, [{ item_id: step.itemId, email: profile.steps.find((s) => s.kind === "accepted-write").input.email, target_minor: 125 }], "write/rejected-write state differs, duplicate or false success");
           else row.failures.push(row.readback.reason);
         } catch (e) { row.readback = e.readback ?? { outcome: "failed", reason: e.message, alerts: null }; row.failures.push(e.message); }

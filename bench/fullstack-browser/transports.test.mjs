@@ -42,7 +42,8 @@ test("Leptos enhanced writes require an observed submit, exact endpoint, and all
   const fields = "item_id=item_2&target_price=1%2C25&tag=fr-FR&email=a%40b.test";
   const submitReceipt = { formNode, formActionSha256, method: "POST", endpoint: path,
     documentSha256: observed.enhancement.documentSha256, at: 2000, prevented: true, preventionBasis: "window-bubble" };
-  const row = { formBefore: observed, leptosSubmit: submitReceipt, at: 70, dispatchStartedAt: 99, timing: { settledObservedMs: 20 }, resourcesAtDOM: { at: 120 } };
+  const row = { formBefore: observed, leptosSubmit: submitReceipt, at: 70, dispatchStartedAt: 99, timing: { settledObservedMs: 20 },
+    resourcesAtDOM: { at: 120 }, resources: { at: 145 }, readback: { outcome: "read", startedAt: 2023, finishedAt: 2032 } };
   const answer = '{"message":"Alerte cr\u00e9\u00e9e"}';
   const posted = { method: "POST", path, query: {}, transport, resource: "fetch", urlSha256: digest(origin + path), status: 200, completed: true, failure: null,
     bodySha256: digest(answer), bytes: { decodedBody: Buffer.byteLength(answer), encodedBody: 42 },
@@ -96,15 +97,46 @@ test("Leptos enhanced writes require an observed submit, exact endpoint, and all
   const postExchange = exchange("post", "POST", posted.urlSha256, 101, dispatch);
   const postBody = bodyReceipt(postExchange, posted.bodySha256, posted.bytes.decodedBody);
   const bodies = assets.map((load, index) => bodyReceipt(load, scriptRows[index].code.sha256, scriptRows[index].code.bytes));
-  const journal = { target: { target: "f" }, documents: [{ observer: previous.dom.observer, frame: "f", loader: "l", path: base.action, observedAt: 95,
+  const journal = { target: { target: "f" }, boundaries: { startedAt: 7, terminalStartedAt: 150, endedAt: 153 },
+    documents: [{ observer: previous.dom.observer, frame: "f", loader: "l", path: base.action, observedAt: 95,
     identityObservation: { uniqueId: context.uniqueId, documentSha256: submitReceipt.documentSha256, finishedAt: 96 } }],
   events: [...assets.flat(), ...postExchange,
-    ...scriptRows, { event: "Runtime.executionContextCreated", ...context, receivedAt: 25 }, ns, postBody, ...bodies] };
+    ...scriptRows, { event: "Runtime.executionContextCreated", ...context, receivedAt: 25 }, ns,
+    { event: "native-clock-sample", phase: "initial-native-clock", startedAt: 4.9, receivedAt: 5.1, at: .914 },
+    { event: "native-clock-sample", phase: "terminal-native-clock", startedAt: 150.9, receivedAt: 151.1, at: 1.060 }, postBody, ...bodies] };
   const read = (current = row, request = posted, firstStep = initial, platformLifecycle = journal) => leptosWriteEndpoint(current, request, step,
     { steps: [firstStep, previous, current], clock: { timeOrigin: 1900, startedAt: 20 }, platformLifecycle });
   assert.equal(path, base.leptosAction);
   assert.equal(read(), base.leptosAction);
   assert.equal(read({ ...row, leptosSubmit: { ...submitReceipt, preventionBasis: undefined } }), null);
+  await t.test("refuses a POST the independent clock places before the submit", () => {
+    const shifted = structuredClone(journal);
+    for (const e of shifted.events.filter((e) => e.request === "post")) {
+      if (e.at !== undefined) e.at -= .020;
+      if (e.dispatchAt !== undefined) e.dispatchAt -= .020;
+      if (e.timing) e.timing.requestTime -= .020;
+    }
+    shifted.events.find((e) => e.event === "native-response-body" && e.request === "post").originId =
+      nativeOriginId(ns, shifted.events.find((e) => e.event === "Network.requestWillBeSent" && e.request === "post"), 0);
+    assert.equal(read(row, posted, initial, shifted), null);
+  });
+  await t.test("replay requires the terminal clock and agreement with the opening sample", () => {
+    const open = { ...journal, boundaries: { startedAt: journal.boundaries.startedAt },
+      events: journal.events.filter((e) => e.phase !== "terminal-native-clock") };
+    assert.equal(read(row, posted, initial, open), null, "sealed replay cannot use only the opening clock");
+    assert.equal(leptosWriteEndpoint(row, posted, step, { steps: [initial, previous, row], clock: {
+      timeOrigin: 1900, startedAt: 20 },
+    }, open), path, "capture checks with the live opening clock");
+    const conflict = structuredClone(journal);
+    conflict.events.find((e) => e.phase === "terminal-native-clock").at += .030;
+    assert.equal(read(row, posted, initial, conflict), null);
+  });
+  await t.test("refuses a readback outside its own completed write", () => {
+    for (const [startedAt, finishedAt] of [[1975, 1981], [2002, 2010], [2032, 2023], [2023, 2046]]) {
+      const readback = { ...row.readback, startedAt, finishedAt };
+      assert.equal(read({ ...row, readback }), null, `${startedAt}..${finishedAt}`);
+    }
+  });
   const withPostBody = (patch) => ({ ...journal, events: journal.events.map((e) => e === postBody ? { ...e, ...patch } : e) });
   await t.test("binds the POST response digest independently of the request payload", () => {
     assert.equal(read(row, posted, initial, withPostBody({ bodySha256: posted.leptos.payloadSha256 })), null, "request payload is not the response");
