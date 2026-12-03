@@ -137,34 +137,54 @@ export function observeNetwork(page) {
 
 export async function observeLeptosSubmit(page, formReceipt) {
   const expected = formReceipt?.enhancement?.documentSha256;
-  if (!expected) return async () => null;
+  if (!expected) return null;
   let observer;
   try {
     observer = await page.locator(".marketplace__alert form").evaluateHandle((form) => {
       const url = location.href;
-      const buttons = form.querySelectorAll('[type="submit"]');
+      const current = () => form.isConnected && location.href === url && document.querySelector(".marketplace__alert form") === form;
+      const declaration = () => {
+        const action = new URL(form.action);
+        return current() && action.origin === location.origin
+          ? { method: form.method.toUpperCase(), path: action.pathname, action: action.href,
+            endpoint: form.getAttribute("data-leptos-alert-action"), url } : null;
+      };
+      const observed = declaration();
+      if (!observed) return null;
       let count = 0, submit = null;
       const read = (event) => {
         count = Math.min(count + 1, 2);
+        const declared = declaration(), buttons = form.querySelectorAll('[type="submit"]');
         if (event instanceof SubmitEvent && event.isTrusted && event.target === form
-          && buttons.length === 1 && event.submitter === buttons[0] && form.isConnected && location.href === url) submit = event;
+          && buttons.length === 1 && event.submitter === buttons[0] && buttons[0].form === form
+          && declared?.method === observed.method && declared.action === observed.action
+          && declared.endpoint === observed.endpoint) submit = { event, declared };
       };
       form.addEventListener("submit", read, { capture: true, passive: true });
-      return () => {
+      return { observed, finish: () => {
         form.removeEventListener("submit", read, true);
-        return count === 1 && submit && form.isConnected && location.href === url
-          ? { url, at: performance.timeOrigin + submit.timeStamp, prevented: submit.defaultPrevented } : null;
-      };
+        return count === 1 && submit && current()
+          ? { ...submit.declared, at: performance.timeOrigin + submit.event.timeStamp, prevented: submit.event.defaultPrevented } : null;
+      } };
     });
-  } catch { return async () => null; }
-  return async () => {
-    try {
-      const receipt = await observer.evaluate((finish) => finish());
-      const documentSha256 = receipt && sha256(receipt.url);
-      return documentSha256 === expected ? { documentSha256, at: receipt.at, prevented: receipt.prevented } : null;
-    } catch { return null; }
-    finally { await observer.dispose().catch(() => {}); }
-  };
+    const observed = await observer.evaluate((binding) => binding?.observed ?? null);
+    if (observed && sha256(observed.url) === expected && observed.method === formReceipt.method
+      && observed.path === formReceipt.action && observed.endpoint === formReceipt.leptosAction) {
+      const formNode = randomUUID(), formActionSha256 = sha256(observed.action);
+      return { form: { ...formReceipt, enhancement: { ...formReceipt.enhancement, formNode, formActionSha256 } },
+        finish: async () => {
+          try {
+            const receipt = await observer.evaluate((binding) => binding.finish());
+            return receipt && { formNode, formActionSha256: sha256(receipt.action), method: receipt.method,
+              endpoint: receipt.endpoint, documentSha256: sha256(receipt.url), at: receipt.at, prevented: receipt.prevented };
+          } catch { return null; }
+          finally { await observer.dispose().catch(() => {}); }
+        } };
+    }
+  } catch { /* No mounted form binding. */ }
+  await observer?.evaluate((binding) => { binding?.finish(); }).catch(() => {});
+  await observer?.dispose().catch(() => {});
+  return null;
 }
 
 // Read native bindings, never install a common navigation/form implementation.

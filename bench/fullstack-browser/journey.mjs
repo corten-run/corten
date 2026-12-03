@@ -230,8 +230,10 @@ export async function runJourney({ browser, app, base, profile, records, readbac
         { instance: evidence.bindingInstance, case: profile.key, action: step.id });
       row.formBefore = await nativeForm(page, nativeBefore, app, profile.js, cdp, Boolean(step.input), row.bindingWindow); row.componentsBefore = nativeBefore.components;
       if (row.bindingWindow) await finishBindingWindow(lifecycle, row.bindingWindow, row.formBefore?.enhancement);
+      const leptosForm = leptosWrites && step.input ? await observeLeptosSubmit(page, row.formBefore) : null;
+      if (leptosForm) row.formBefore = leptosForm.form;
+      if (leptosForm) await lifecycle.drainLeptosScripts();
       network.bindForm(row.formBefore);
-      const readLeptosSubmit = app === "leptos" && profile.js && step.input ? await observeLeptosSubmit(page, row.formBefore) : null;
       const at = performance.now();
       row.dispatchStartedAt = at;
       const deadline = at + settings.actionTimeoutMs;
@@ -245,15 +247,10 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       try {
         if (profile.js && evidence.architecture === "astro" && astroRouteActions.has(step.kind))
           astroBefore = await readAstroAnnouncement(page, deadline);
-        let response;
-        try {
-          response = step.kind === "initial" ? await page.goto(base + step.path, { waitUntil: "load" })
-            : await dispatch(page, step, astroBefore ? deadline : undefined);
-          row.timing.dispatchMs = performance.now() - at;
-        } finally {
-          if (readLeptosSubmit) row.leptosSubmit = await readLeptosSubmit();
-        }
+        const response = step.kind === "initial" ? await page.goto(base + step.path, { waitUntil: "load" })
+          : await dispatch(page, step, astroBefore ? deadline : undefined);
         if (response?.status) row.navigationResponse = { status: response.status(), path: new URL(response.url()).pathname };
+        row.timing.dispatchMs = performance.now() - at;
         if (step.kind !== "initial") await waitForSemanticChange(page, before, row.observerTransitions, deadline);
         row.timing.visibleChangeObservedMs = performance.now() - at;
         await page.waitForLoadState("load");
@@ -297,6 +294,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
           row.failurePage = observation ? { captureFailure: "native-dom-extraction-unavailable" }
             : { native: sanitizeNative(await page.evaluate(nativeDOM)), text: (await page.locator("body").innerText()).slice(0, 4096) };
         } catch (error) { row.failurePage = { error: error.message }; }
+      } finally {
+        if (leptosForm) row.leptosSubmit = await leptosForm.finish();
       }
       if (observation && (row.dom?.extractionComplete !== true || row.document && row.document.extractionComplete !== true))
         evidence.gaps.push(`${step.id}: typed native DOM extraction incomplete`);

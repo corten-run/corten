@@ -19,6 +19,7 @@ test("the real hydrated Leptos writes pass capture and saved replay", {
   const folder = join(scratch, "leptos-proof");
   const summary = await run(["w1", "--build", "--out", folder, "--apps", "leptos", "--cases", cases.join(",")]);
   assert.equal(summary.code.dirty, false);
+  assert.equal(summary.builds.leptos?.passed, true, "Native Leptos image did not build");
   assert.deepEqual(summary.cleanupFailures, []);
   const saved = await validateSaved({ folder, round: "w1", commit: summary.code.commit });
   assert.deepEqual(saved.invalid, []);
@@ -35,7 +36,11 @@ test("the real hydrated Leptos writes pass capture and saved replay", {
     for (const row of rows) {
       const posts = row.requests.filter((r) => r.method === "POST");
       assert.equal(posts.length, 1);
+      assert.equal(row.leptosSubmit?.formNode, row.formBefore.enhancement?.formNode);
       assert.equal(leptosWriteEndpoint(row, posts[0], row.action, e), "/api/marketplace-alert");
     }
+    for (const kind of ["glue", "wasm"])
+      assert.ok(e.platformLifecycle.events.some((r) => r.event === "leptos-asset-script" && r.kind === kind && r.code?.bytes > 0),
+        `No parsed ${kind} bytes observed for ${key}`);
   }
 });

@@ -65,12 +65,18 @@ export class PlatformLifecycle {
     const record = (event, fields) => { const row = { event, receivedAt: performance.now(), ...fields }; this.events.push(row); return row; };
     if (this.contextConfiguration.leptosWrites) {
       this.leptosScripts = new Map();
+      this.leptosScriptReads = new Set();
+      let observedScripts = 0;
       cdp.on("Debugger.scriptParsed", (script) => {
         const parsed = leptosAssetScript(script, this.contexts.get(script.executionContextId));
-        if (!parsed || parsed.frame !== this.target?.target || this.leptosScripts.size >= 64) return;
+        if (!parsed || parsed.frame !== this.target?.target || observedScripts >= 64) return;
+        observedScripts++;
         const { url, ...binding } = parsed;
         const row = record("leptos-asset-script", { ...binding, urlSha256: urlHash(url) });
         this.leptosScripts.set(row.script, row);
+        const read = this.readLeptosScript(row);
+        this.leptosScriptReads.add(read);
+        void read.finally(() => this.leptosScriptReads.delete(read));
       });
     }
     cdp.on("Runtime.executionContextCreated", ({ context: c }) => {
@@ -112,6 +118,23 @@ export class PlatformLifecycle {
     cdp.on("Network.loadingFailed", (e) => record("Network.loadingFailed", { request: e.requestId, at: e.timestamp, canceled: e.canceled === true, errorText: e.errorText, blockedReason: e.blockedReason ?? null }));
     for (const event of ["Target.targetCreated", "Target.targetInfoChanged"]) targets?.on(event, ({ targetInfo: t }) => record(event, targetInfo(t)));
     targets?.on("Target.targetDestroyed", (e) => record("Target.targetDestroyed", { target: e.targetId }));
+  }
+  async readLeptosScript(row) {
+    const startedAt = performance.now(), max = 16 * 1024 ** 2;
+    try {
+      const { scriptSource, bytecode } = await boundedSend(this.cdp, "Debugger.getScriptSource", { scriptId: row.script });
+      const context = this.contexts.get(row.context);
+      if (!context?.live || context.uniqueId !== row.uniqueId || this.leptosScripts.get(row.script) !== row) return;
+      const raw = row.kind === "wasm" ? bytecode : scriptSource;
+      if (typeof raw !== "string" || !raw.length || raw.length > max) return;
+      const code = Buffer.from(raw, row.kind === "wasm" ? "base64" : "utf8");
+      if (!code.length || code.length > max || row.kind === "wasm" && code.toString("base64") !== raw) return;
+      const sha256 = createHash("sha256").update(code).digest("hex");
+      row.code = { startedAt, finishedAt: performance.now(), sha256, bytes: code.length };
+    } catch { /* Unsupported or expired source observation cannot prove this script. */ }
+  }
+  async drainLeptosScripts() {
+    await Promise.all(this.leptosScriptReads);
   }
   async enable() {
     const { targetInfo: t } = await this.cdp.send("Target.getTargetInfo");

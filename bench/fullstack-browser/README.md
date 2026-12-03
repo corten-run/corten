@@ -721,8 +721,11 @@ Leptos enhanced writes also require the existing Chromium request journal to
 show the loaded Leptos module and WebAssembly on the POST's initiating stack,
 in the mounted document and action window. Replay matches both script IDs to
 Chromium's independent language and main-world context observations, and each
-script URL digest to one completed, unredirected asset request. The journal
-does not keep script bodies or stack text. The ordinary HTML fallback is unchanged.
+parse to one unredirected asset request with headers observed before the parse
+and a completed body before the action. A bounded Debugger read of the parsed
+JavaScript source or Wasm bytecode must match the independently hashed Network
+response bytes. The journal keeps hashes and lengths, not code or stack text.
+The ordinary HTML fallback is unchanged.
 With the pinned tools and Docker available, set `CORTEN_NATIVE_LEPTOS=1` and
 run `node --test bench/fullstack-browser/leptos-native.test.mjs` to build the
 production image and check the saved writes in a fixture and an API case.
@@ -746,10 +749,12 @@ still needs complete native dependencies, attributable retirement/probe evidence
 complete matrix. `readyForLoad` remains false; this workstation run never certifies load.
 
 Leptos retains the item form's ordinary HTML action for JavaScript-disabled writes.
-For enhanced writes, the native form declares its typed server-function path. Capture and
-replay confirm the port against the initial document request. The clicked form must produce
-a trusted submit whose default navigation was prevented, followed by a same-document fetch
-to the exact, query-free action URL. The URL-encoded action must send the action's locale,
+For enhanced writes, the native form declares its typed server-function path. The observer
+reads that declaration on the same mounted node it listens to and rechecks the method and
+full action on the trusted submit. Capture and replay confirm the port against the initial
+document request. The prevented submit must precede a same-document fetch to the exact,
+query-free action URL from the matched code. This establishes the observed order and code
+provenance, not that the submit handler caused the fetch. The URL-encoded action must send the action's locale,
 item, email and price exactly once each. Only a digest of those four fields is added to the
 receipt, not the raw body. DOM, store readback and cleanup checks still apply.
 

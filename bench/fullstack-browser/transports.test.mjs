@@ -11,7 +11,7 @@ import { nativeForm, observeLeptosSubmit, observeNetwork, sanitizeNative } from 
 import { leptosAssetScript, leptosPayloadSha256, leptosWasmInitiator, leptosWriteEndpoint, singleFetchData, writeDestination, navigationDestination, normalizeReactRouterCase } from "./navigation.mjs";
 import { PlatformLifecycle } from "./lifecycle.mjs";
 import { parseNativeFunction, resolveNativeURL, scopedDestination } from "./scopes.mjs";
-import { classifyCancellation, NativeNetworkAudit } from "./cancellations.mjs";
+import { classifyCancellation, nativeOriginId, NativeNetworkAudit } from "./cancellations.mjs";
 
 const action = Buffer.from(JSON.stringify([{ _1: 2 }, "data", { _3: 4 }, "message", "Observed"]));
 const loader = Buffer.from(JSON.stringify([{ _1: 2 }, "routes/marketplace", { _3: 4 }, "data", {}]));
@@ -29,13 +29,16 @@ test("Leptos enhanced writes require an observed submit, exact endpoint, and all
   const page = { url: () => origin + base.action + "?offers=all" };
   const inspect = (form, js = true, app = "leptos") => nativeForm(page, { form: { ...form }, markers: { leptos: true } }, app, js);
   const observed = await inspect(base);
+  const formNode = "6191f181-2fb0-4a0c-8aad-83ac8e65aec3", formActionSha256 = digest(page.url());
+  Object.assign(observed.enhancement, { formNode, formActionSha256 });
   const { path, transport } = observed.enhancement;
   const step = { path: base.action, input: { email: "a@b.test", target_price: "1,25" } };
   const payload = (body, type = "application/x-www-form-urlencoded") => leptosPayloadSha256({
     method: () => "POST", headers: () => ({ "content-type": type }), postData: () => body,
   });
   const fields = "item_id=item_2&target_price=1%2C25&tag=fr-FR&email=a%40b.test";
-  const submitReceipt = { documentSha256: observed.enhancement.documentSha256, at: 2000, prevented: true };
+  const submitReceipt = { formNode, formActionSha256, method: "POST", endpoint: path,
+    documentSha256: observed.enhancement.documentSha256, at: 2000, prevented: true };
   const row = { formBefore: observed, leptosSubmit: submitReceipt, at: 70, dispatchStartedAt: 99, timing: { settledObservedMs: 20 }, resourcesAtDOM: { at: 120 } };
   const posted = { method: "POST", path, query: {}, transport, resource: "fetch", urlSha256: digest(origin + path), status: 200, completed: true, failure: null,
     leptos: { documentSha256: submitReceipt.documentSha256, at: 2001, payloadSha256: payload(fields) } };
@@ -55,7 +58,9 @@ test("Leptos enhanced writes require an observed submit, exact endpoint, and all
     leptosAssetScript({ scriptId, url, scriptLanguage, isModule, hasSourceURL: false, executionContextId: 7 }, context);
   const scriptRecord = (parsed, receivedAt) => {
     const { url, ...fields } = parsed;
-    return { event: "leptos-asset-script", ...fields, urlSha256: digest(url), receivedAt };
+    const bytes = fields.kind === "glue" ? "export const glue = 1;" : Buffer.from("0061736d01000000", "hex");
+    return { event: "leptos-asset-script", ...fields, urlSha256: digest(url), receivedAt,
+      code: { startedAt: receivedAt + 0.1, finishedAt: receivedAt + 0.2, sha256: digest(bytes), bytes: bytes.length } };
   };
   const scriptRows = [scriptRecord(parse("1", glue, "JavaScript", true), 34), scriptRecord(parse("2", wasm, "WebAssembly", false), 38)];
   const scripts = new Map(scriptRows.map((r) => [r.script, r]));
@@ -72,19 +77,45 @@ test("Leptos enhanced writes require an observed submit, exact endpoint, and all
     [frames[0], { ...frames[1], scriptId: "1" }, ...frames.slice(2)], [frames[0], frames[1], { ...frames[2], functionName: "ordinary_fetch" }, frames[3]]])
     assert.equal(leptosWasmInitiator(stack(callFrames), scripts), null);
   const exchange = (request, method, urlSha256, at, fields = {}) => [
-    { event: "Network.requestWillBeSent", request, method, urlSha256, frame: "f", loader: "l", receivedAt: at, redirectStatus: null, ...fields },
+    { event: "Network.requestWillBeSent", request, method, urlSha256, frame: "f", loader: "l", receivedAt: at, at: at / 1000, redirectStatus: null, ...fields },
     { event: "Network.responseReceived", request, frame: "f", loader: "l", status: 200, receivedAt: at + 1, timing: { requestTime: 1.01 } },
     { event: "Network.loadingFinished", request, receivedAt: at + 2 },
   ];
   const dispatch = { type: "Fetch", sameDocumentOrigin: true, document: { urlSha256: submitReceipt.documentSha256 }, initiator: { type: "script" }, wall: 2001, at: 1.01, leptosInitiator: receipt };
+  const ns = { event: "native-network-observer", namespaceKind: "observer-assigned", targetId: "f", observerSession: "test-session" };
+  const assets = [exchange("js", "GET", digest(glue), 31), exchange("wasm", "GET", digest(wasm), 35)];
+  const bodies = assets.map(([load, , terminal], index) => ({ event: "native-response-body", request: load.request, frame: load.frame,
+    loader: load.loader, method: load.method, urlSha256: load.urlSha256, status: 200, targetId: ns.targetId, observerSession: ns.observerSession,
+    originId: nativeOriginId(ns, load, 0), hop: 0, dispatchAt: load.at, receivedAt: terminal.receivedAt + 0.5,
+    bodySha256: scriptRows[index].code.sha256, bytes: scriptRows[index].code.bytes }));
   const journal = { target: { target: "f" }, documents: [{ observer: previous.dom.observer, frame: "f", loader: "l", path: base.action, observedAt: 95,
     identityObservation: { uniqueId: context.uniqueId, documentSha256: submitReceipt.documentSha256, finishedAt: 96 } }],
-  events: [...exchange("js", "GET", digest(glue), 31), ...exchange("wasm", "GET", digest(wasm), 35), ...exchange("post", "POST", posted.urlSha256, 101, dispatch),
-    ...scriptRows, { event: "Runtime.executionContextCreated", ...context, receivedAt: 25 }] };
+  events: [...assets.flat(), ...exchange("post", "POST", posted.urlSha256, 101, dispatch),
+    ...scriptRows, { event: "Runtime.executionContextCreated", ...context, receivedAt: 25 }, ns, ...bodies] };
   const read = (current = row, request = posted, firstStep = initial, platformLifecycle = journal) => leptosWriteEndpoint(current, request, step,
     { steps: [firstStep, previous, current], clock: { timeOrigin: 1900, startedAt: 20 }, platformLifecycle });
   assert.equal(path, base.leptosAction);
   assert.equal(read(), base.leptosAction);
+  const earlyParse = structuredClone(journal);
+  earlyParse.events[10].receivedAt = 35.5; // GET dispatched, no response headers yet.
+  assert.equal(read(row, posted, initial, earlyParse), null);
+  const streaming = structuredClone(journal);
+  streaming.events[10].receivedAt = 36.5; // Headers arrived; body may still be streaming.
+  assert.equal(read(row, posted, initial, streaming), path);
+  for (const mutate of [
+    (j) => { j.events[10].code.sha256 = digest("a different compiled module"); },
+    (j) => { j.events[9].code.bytes++; },
+    (j) => { j.events[9].code.startedAt = 33; },
+    (j) => { j.events[10].code.finishedAt = 100; },
+    (j) => { delete j.events[10].code; },
+    (j) => { j.events.pop(); },
+    (j) => { j.events.at(-1).receivedAt = 36.5; },
+    (j) => { j.events.at(-1).observerSession = "different-session"; },
+    (j) => { j.events.at(-1).dispatchAt += 0.001; },
+    (j) => { j.events.push({ ...j.events.at(-1) }); },
+  ]) {
+    const changed = structuredClone(journal); mutate(changed); assert.equal(read(row, posted, initial, changed), null);
+  }
   // Chromium can report the same compiled Wasm script ID again in a new
   // document. An earlier parse cannot replace the current context's parse.
   const previousWasm = { ...scriptRows[1], context: 6, uniqueId: "old-world", receivedAt: 12 };
@@ -93,7 +124,9 @@ test("Leptos enhanced writes require an observed submit, exact endpoint, and all
   for (const patch of [{ path: base.action }, { method: "GET" }, { resource: "document" }, { transport: "document" },
     { query: { sort: "desc" } }, { query: [] }, { query: null }, { urlSha256: "a".repeat(64) }, { completed: false }, { failure: "aborted" }, { captureError: "unreadable" }])
     assert.equal(read(row, { ...posted, ...patch }), null);
-  for (const submit of [null, { ...submitReceipt, prevented: false }, { ...submitReceipt, at: 2002 }, { ...submitReceipt, documentSha256: "b".repeat(64) }])
+  for (const submit of [null, { ...submitReceipt, prevented: false }, { ...submitReceipt, at: 2002 }, { ...submitReceipt, documentSha256: "b".repeat(64) },
+    { ...submitReceipt, formNode: "other-form" }, { ...submitReceipt, formActionSha256: digest(origin + base.action) },
+    { ...submitReceipt, method: "GET" }, { ...submitReceipt, endpoint: "/api/different" }])
     assert.equal(read({ ...row, leptosSubmit: submit }), null);
   for (const body of [fields.replace("item_2", "item_9"), fields.replace("fr-FR", "en-US"), fields + "&tag=fr-FR", fields + "&unknown=CANARY",
     fields.replace("&tag=fr-FR", ""), fields + "&target_price=1%2C25"])
@@ -114,7 +147,7 @@ test("Leptos enhanced writes require an observed submit, exact endpoint, and all
     assert.equal(read({ ...row, formBefore: other }), null);
   }
   for (const edit of [j => { delete j.events[6].leptosInitiator; }, j => { j.events[6].loader = "other"; },
-    j => { j.events[6].wall = 1800; }, j => { j.events[6].wall = 1999.5; },
+    j => { j.events[6].wall = 1800; }, j => { j.events[6].wall = 1999.5; }, j => { j.events[6].wall = submitReceipt.at; },
     j => { j.events[7].timing.requestTime += 0.010; }, j => { j.events[8].receivedAt = 120; },
     j => { j.events[5].event = "Network.loadingFailed"; }, j => { j.documents[0].identityObservation.finishedAt = 102; },
     j => { j.events[6].initiator.type = "parser"; },
@@ -174,18 +207,69 @@ test("a real submit-shaped or click-only JavaScript fetch cannot stand in for th
         await page.goto(origin + path + query);
         const formBefore = await nativeForm(page, { form: { method: "POST", action: path, leptosAction: endpoint }, markers: { leptos: true } }, "leptos", true);
         network.bindForm(formBefore);
-        const stop = await observeLeptosSubmit(page, formBefore), offset = network.rows.length;
+        const binding = await observeLeptosSubmit(page, formBefore), offset = network.rows.length;
+        assert.ok(binding);
         await page.locator('button[type="submit"]').click();
-        const leptosSubmit = await stop();
+        const leptosSubmit = await binding.finish();
         await network.settle(offset, performance.now() + 5000, true);
         const posts = network.rows.slice(offset).filter((r) => r.method === "POST");
         assert.equal(posts.length, 1);
         assert.deepEqual(posts[0].input, step.input);
         assert.equal(posts[0].leptos.documentSha256, formBefore.enhancement.documentSha256);
         assert.equal(Boolean(leptosSubmit), shouldSubmit);
+        if (shouldSubmit) assert.equal(leptosSubmit.formNode, binding.form.enhancement.formNode);
         assert.equal(requests.length, 1);
         assert.equal(leptosWasmInitiator(requests[0]), null);
       } finally { await page.close(); }
+    }
+  } finally {
+    await browser?.close(); server.closeAllConnections(); await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("only the observed Leptos form node with its unchanged declaration can supply the submit receipt", { timeout: 30000 }, async () => {
+  const path = "/marketplace/fr-FR/item_2", endpoint = "/api/marketplace-alert";
+  const server = createServer((_req, res) => {
+    res.setHeader("content-type", "text/html");
+    res.end(`<!doctype html><section class="marketplace__alert">
+      <form method="post" action="${path}?sort=asc" data-leptos-alert-action="${endpoint}">
+        <button type="submit">Notify me</button>
+      </form></section><script>
+        document.addEventListener("submit", event => event.preventDefault());
+      </script>`);
+  });
+  server.listen(0, "127.0.0.1"); await once(server, "listening");
+  let browser;
+  try {
+    browser = await chromium.launch();
+    const page = await browser.newPage();
+    const url = `http://127.0.0.1:${server.address().port}${path}`;
+    for (const change of [null, "replace", "move", "method", "action", "query", "endpoint"]) {
+      await page.goto(url);
+      const form = page.locator(".marketplace__alert form");
+      const formBefore = await nativeForm(page, { form: { method: "POST", action: path, leptosAction: endpoint }, markers: { leptos: true } }, "leptos", true);
+      const binding = await observeLeptosSubmit(page, formBefore);
+      assert.ok(binding);
+      await form.evaluate((node, change) => {
+        if (change === "replace") node.replaceWith(node.cloneNode(true));
+        if (change === "move") {
+          node.before(node.cloneNode(true));
+          // Exercise the still-connected but no-longer-mounted node.
+          node.querySelector("button").id = "old";
+        }
+        if (change === "method") node.method = "get";
+        if (change === "action") node.action = "/marketplace/fr-FR/item_3";
+        if (change === "query") node.action = "?sort=desc";
+        if (change === "endpoint") node.removeAttribute("data-leptos-alert-action");
+      }, change);
+      await page.locator(change === "move" ? "#old" : ".marketplace__alert button").click();
+      const receipt = await binding.finish();
+      if (change) assert.equal(receipt, null, change);
+      else {
+        assert.equal(receipt?.prevented, true);
+        assert.equal(receipt.formNode, binding.form.enhancement.formNode);
+        assert.equal(receipt.formActionSha256, binding.form.enhancement.formActionSha256);
+      }
     }
   } finally {
     await browser?.close(); server.closeAllConnections(); await new Promise((resolve) => server.close(resolve));

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { nativeOriginId } from "./cancellations.mjs";
 
 // Physical URLs remain in the ledger. Only observed native router requests get
 // a logical destination; this never turns a document/fetch into a router request.
@@ -82,6 +83,7 @@ const leptosFields = ["tag", "item_id", "email", "target_price"];
 const leptosFieldsHash = (values) => createHash("sha256").update(JSON.stringify(values)).digest("hex");
 const leptosClient = "/pkg/item_page.js", leptosWasm = "/pkg/item_page.wasm";
 const scriptId = (id) => typeof id === "string" && /^\d{1,16}$/.test(id);
+const hash = (value) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 
 // These are Debugger.scriptParsed rows from the page's main-world context,
 // not labels obtained from an initiator's stack.
@@ -104,7 +106,7 @@ function distinctLeptosScripts(glue, wasm) {
 const urlDigest = (url) => createHash("sha256").update(url).digest("hex");
 
 // The native Network event already carries the synchronous initiator stack.
-// Keep only the two digests, never script IDs, names or URLs from the stack.
+// Keep only the two script IDs and URL digests, not names or URLs from the stack.
 export function leptosWasmInitiator(event, scripts) {
   try {
     if (event.request.method !== "POST" || event.type !== "Fetch" || event.initiator?.type !== "script") return null;
@@ -167,9 +169,12 @@ export function leptosWriteEndpoint(row, request, action, evidence, journal = ev
     || request.path !== path || request.transport !== "fetch" || request.resource !== "fetch"
     || !request.query || typeof request.query !== "object" || Array.isArray(request.query) || Object.keys(request.query).length
     || request.completed !== true || request.failure !== null || request.captureError !== undefined) return null;
-  const { documentSha256 } = form.enhancement;
+  const { documentSha256, formNode, formActionSha256 } = form.enhancement;
   const input = action.input;
-  if (typeof documentSha256 !== "string" || !/^[a-f0-9]{64}$/.test(documentSha256)
+  if (!hash(documentSha256) || !hash(formActionSha256)
+    || typeof formNode !== "string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(formNode)
+    || submit?.formNode !== formNode || submit.formActionSha256 !== formActionSha256
+    || submit.method !== form.method || submit.endpoint !== path
     || submit?.documentSha256 !== documentSha256 || submit.prevented !== true
     || request.leptos?.documentSha256 !== documentSha256
     || !Number.isFinite(submit.at) || submit.at <= 0 || !Number.isFinite(request.leptos.at) || request.leptos.at < submit.at
@@ -186,6 +191,7 @@ export function leptosWriteEndpoint(row, request, action, evidence, journal = ev
   if (documents.length !== 1 || document.status !== 200 || document.completed !== true || document.failure !== null
     || document.captureError !== undefined || document.urlSha256 !== urlHash(firstPath)) return null;
   if (request.urlSha256 !== urlHash(path)) return null;
+  if (evidence.steps.filter((step) => step.formBefore?.enhancement?.formNode === formNode).length !== 1) return null;
   const before = evidence.steps[evidence.steps.indexOf(row) - 1];
   const { dispatchStartedAt: start, timing } = row, end = start + timing?.settledObservedMs;
   const origin = evidence.clock?.timeOrigin, caseStart = evidence.clock?.startedAt;
@@ -205,7 +211,7 @@ export function leptosWriteEndpoint(row, request, action, evidence, journal = ev
     || post.frame !== d.frame || post.loader !== d.loader || post.type !== "Fetch" || post.redirectStatus !== null
     || post.sameDocumentOrigin !== true || post.document?.urlSha256 !== documentSha256 || post.urlSha256 !== request.urlSha256
     || post.initiator?.type !== "script"
-    || !within(post.wall, submit.at, origin + end)
+    || !within(post.wall, submit.at, origin + end) || post.wall === submit.at
     || post.leptosInitiator?.glueSha256 !== urlHash(leptosClient) || post.leptosInitiator.wasmSha256 !== urlHash(leptosWasm)) return null;
   // Both stack assets must actually have loaded in this document, not just be
   // source labels on unrelated JavaScript. The POST must also finish there.
@@ -217,9 +223,9 @@ export function leptosWriteEndpoint(row, request, action, evidence, journal = ev
     const [response] = responses, [terminal] = terminals;
     return responses.length === 1 && response.status === status && response.frame === r.frame && response.loader === r.loader
       && terminals.length === 1 && terminal.event === "Network.loadingFinished"
-      && within(response.receivedAt, r.receivedAt, terminal.receivedAt) && within(terminal.receivedAt, response.receivedAt, deadline) ? response : null;
+      && within(response.receivedAt, r.receivedAt, terminal.receivedAt) && within(terminal.receivedAt, response.receivedAt, deadline) ? { response, terminal } : null;
   };
-  const response = finished(post, request.status, end), requestTime = response?.timing?.requestTime;
+  const requestTime = finished(post, request.status, end)?.response.timing?.requestTime;
   // Convert Chromium's resource clock to the epoch used by Playwright, allowing
   // only for their timestamp rounding. This is not an action timing budget.
   if (!Number.isFinite(post.at) || !Number.isFinite(requestTime) || requestTime < post.at
@@ -235,11 +241,28 @@ export function leptosWriteEndpoint(row, request, action, evidence, journal = ev
   if (contexts.length !== 1 || context.default !== true || context.frame !== d.frame || !within(context.receivedAt, 0, d.observedAt)
     || events.some((e) => within(e.receivedAt, context.receivedAt, post.receivedAt)
       && (e.event === "Runtime.executionContextsCleared" || e.event === "Runtime.executionContextDestroyed" && e.context === context.context))) return null;
+  const namespaces = events.filter((e) => e.event === "native-network-observer");
+  const [ns] = namespaces;
+  if (namespaces.length !== 1 || ns.namespaceKind !== "observer-assigned" || ns.targetId !== d.frame
+    || typeof ns.observerSession !== "string" || !ns.observerSession.length) return null;
   for (const [asset, script] of [[leptosClient, glue], [leptosWasm, wasm]]) {
     const loads = events.filter((e) => e.event === post.event && e.frame === post.frame && e.loader === post.loader
       && e.method === "GET" && e.redirectStatus === null && e.urlSha256 === urlHash(asset) && e.receivedAt < start);
-    if (loads.length !== 1 || script.urlSha256 !== loads[0].urlSha256 || !within(script.receivedAt, loads[0].receivedAt, start)
-      || !within(script.receivedAt, context.receivedAt, start) || !finished(loads[0], 200, start)) return null;
+    const [load] = loads;
+    if (loads.length !== 1 || script.urlSha256 !== load.urlSha256) return null;
+    const served = finished(load, 200, start), code = script.code;
+    // Streaming compilation may parse before loadingFinished, but not before headers.
+    if (!served || !within(script.receivedAt, served.response.receivedAt, start)
+      || !within(script.receivedAt, context.receivedAt, start)
+      || !within(code?.startedAt, script.receivedAt, code?.finishedAt) || !within(code.finishedAt, code.startedAt, start)
+      || !hash(code.sha256) || !Number.isSafeInteger(code.bytes) || code.bytes < 1 || code.bytes > 16 * 1024 ** 2) return null;
+    const bodies = events.filter((e) => e.event === "native-response-body" && e.request === load.request);
+    const [body] = bodies;
+    if (bodies.length !== 1 || body.observerSession !== ns.observerSession || body.targetId !== ns.targetId
+      || body.originId !== nativeOriginId(ns, load, 0) || body.hop !== 0 || body.dispatchAt !== load.at
+      || body.frame !== load.frame || body.loader !== load.loader || body.method !== "GET" || body.status !== 200
+      || body.urlSha256 !== load.urlSha256 || !within(body.receivedAt, served.terminal.receivedAt, start)
+      || body.bodySha256 !== code.sha256 || body.bytes !== code.bytes) return null;
   }
   return path;
 }
