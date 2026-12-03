@@ -49,7 +49,7 @@ export function projectCase(cell, profile, app, settings, bindingArtifact = null
   }
   if (app === "leptos" && profile.js) for (const row of e.steps.filter((r) => r.action.input)) {
     const posts = row.requests.filter((request) => request.method === "POST");
-    assert.ok(posts.length === 1 && leptosWriteEndpoint(row.formBefore, posts[0], row.action.path, e.steps[0]), leptosWriteMissing);
+    assert.ok(posts.length === 1 && leptosWriteEndpoint(row, posts[0], row.action, e.steps[0]), leptosWriteMissing);
   }
   const navigation = e?.documentNavigationProof === undefined ? null : replayDocumentNavigation(e, profile, {
     observationMs: settings.cleanupObservationMs, maxCleanupMs: settings.maxCleanupMs,

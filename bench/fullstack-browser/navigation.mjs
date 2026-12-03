@@ -75,11 +75,25 @@ export function nuxtWriteEndpoint(form, request, action) {
   return bounded(enhancement.trace) && bounded(bindingObservation.trace) ? path : null;
 }
 
-export const leptosWriteMissing = "Leptos JavaScript write lacks a matching declared server action and fetch";
+export const leptosWriteMissing = "Leptos JavaScript write lacks a matching native form submit and server-action fetch";
+
+const leptosItemPath = /^\/marketplace\/(en-US|fr-FR|de-DE)\/(item_[1-9]\d*)$/;
+const leptosFields = ["tag", "item_id", "email", "target_price"];
+const leptosFieldsHash = (values) => createHash("sha256").update(JSON.stringify(values)).digest("hex");
+
+export function leptosPayloadSha256(request) {
+  const type = request.headers()["content-type"] ?? "";
+  const body = request.postData();
+  if (request.method() !== "POST" || !/^application\/x-www-form-urlencoded\s*(?:;|$)/i.test(type)
+    || typeof body !== "string" || Buffer.byteLength(body) > 4096) return null;
+  const fields = new URLSearchParams(body);
+  if (fields.size !== leptosFields.length || !leptosFields.every((name) => fields.getAll(name).length === 1)) return null;
+  return leptosFieldsHash(leptosFields.map((name) => fields.get(name)));
+}
 
 function leptosFormPath(form) {
   if (form?.method !== "POST" || typeof form.action !== "string"
-    || !/^\/marketplace\/(?:en-US|fr-FR|de-DE)\/item_[1-9]\d*$/.test(form.action)
+    || !leptosItemPath.test(form.action)
     || form.leptosAction !== "/api/marketplace-alert") return null;
   return form.leptosAction;
 }
@@ -88,20 +102,31 @@ export function leptosFormEnhancement(form, pageURL) {
   const path = leptosFormPath(form), page = URL.parse(pageURL);
   if (!path || !page || page.protocol !== "http:" || page.hostname !== "127.0.0.1" || page.username || page.password
     || page.pathname !== form.action) return null;
-  return { path, transport: "fetch", port: Number(page.port || "80") };
+  return { path, transport: "fetch", port: Number(page.port || "80"),
+    documentSha256: createHash("sha256").update(page.href).digest("hex") };
 }
 
-export function leptosWriteEndpoint(form, request, action, initial) {
+export function leptosWriteEndpoint({ formBefore: form, leptosSubmit: submit }, request, action, initial) {
   const path = leptosFormPath(form), port = form?.enhancement?.port;
-  if (!path || form.action !== action || form.enhancement?.path !== path
+  const item = typeof action?.path === "string" && leptosItemPath.exec(action.path);
+  if (!path || !item || form.action !== action.path || form.enhancement?.path !== path
     || !Number.isInteger(port) || port < 1 || port > 65535
     || form.enhancement.transport !== "fetch" || request?.method !== "POST"
     || request.path !== path || request.transport !== "fetch" || request.resource !== "fetch"
+    || !request.query || typeof request.query !== "object" || Array.isArray(request.query) || Object.keys(request.query).length
     || request.completed !== true || request.failure !== null || request.captureError !== undefined) return null;
+  const { documentSha256 } = form.enhancement;
+  const input = action.input;
+  if (typeof documentSha256 !== "string" || !/^[a-f0-9]{64}$/.test(documentSha256)
+    || submit?.documentSha256 !== documentSha256 || submit.prevented !== true
+    || request.leptos?.documentSha256 !== documentSha256
+    || !Number.isFinite(submit.at) || submit.at <= 0 || !Number.isFinite(request.leptos.at) || request.leptos.at < submit.at
+    || typeof input?.email !== "string" || typeof input?.target_price !== "string"
+    || request.leptos.payloadSha256 !== leptosFieldsHash([item[1], item[2], input.email, input.target_price])) return null;
   // The form's port is only a candidate until the earlier, independent document GET confirms it.
   const firstPath = initial?.action?.path;
   if (initial?.action?.kind !== "initial" || typeof firstPath !== "string" || !Array.isArray(initial.requests)
-    || !/^\/marketplace\/(?:en-US|fr-FR|de-DE)\/item_[1-9]\d*$/.test(firstPath)) return null;
+    || !leptosItemPath.test(firstPath)) return null;
   const base = `http://127.0.0.1:${port}`;
   const urlHash = (pathname) => createHash("sha256").update(new URL(pathname, base).href).digest("hex");
   const documents = initial.requests.filter((r) => r && r.method === "GET" && r.resource === "document" && r.path === firstPath);

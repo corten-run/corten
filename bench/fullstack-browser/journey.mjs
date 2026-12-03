@@ -3,7 +3,7 @@ import { performance } from "node:perf_hooks";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { settings, alertsFromReadback, nativeFailures, sha256 } from "./contract.mjs";
-import { architecture, classifyDisabledPreloads, nativeDOM, nativeForm, observeNetwork, responseDocument, sanitizeNative, visibleDOM, observedContext, closeObservedContext } from "./observe.mjs";
+import { architecture, classifyDisabledPreloads, nativeDOM, nativeForm, observeLeptosSubmit, observeNetwork, responseDocument, sanitizeNative, visibleDOM, observedContext, closeObservedContext } from "./observe.mjs";
 import { UpstreamAudit, reconcileUpstream, upstreamReadFailures } from "./upstream.mjs";
 import { reconcileRequests } from "./ledger.mjs";
 import { accountsForActionResources, cleanupObserved, cortenHoverReleaseAt, replayDocumentNavigation, replayJSReplacement } from "./document-navigation.mjs";
@@ -230,6 +230,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       row.formBefore = await nativeForm(page, nativeBefore, app, profile.js, cdp, Boolean(step.input), row.bindingWindow); row.componentsBefore = nativeBefore.components;
       if (row.bindingWindow) await finishBindingWindow(lifecycle, row.bindingWindow, row.formBefore?.enhancement);
       network.bindForm(row.formBefore);
+      const readLeptosSubmit = app === "leptos" && profile.js && step.input ? await observeLeptosSubmit(page, row.formBefore) : null;
       const at = performance.now();
       row.dispatchStartedAt = at;
       const deadline = at + settings.actionTimeoutMs;
@@ -243,10 +244,15 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       try {
         if (profile.js && evidence.architecture === "astro" && astroRouteActions.has(step.kind))
           astroBefore = await readAstroAnnouncement(page, deadline);
-        const response = step.kind === "initial" ? await page.goto(base + step.path, { waitUntil: "load" })
-          : await dispatch(page, step, astroBefore ? deadline : undefined);
+        let response;
+        try {
+          response = step.kind === "initial" ? await page.goto(base + step.path, { waitUntil: "load" })
+            : await dispatch(page, step, astroBefore ? deadline : undefined);
+          row.timing.dispatchMs = performance.now() - at;
+        } finally {
+          if (readLeptosSubmit) row.leptosSubmit = await readLeptosSubmit();
+        }
         if (response?.status) row.navigationResponse = { status: response.status(), path: new URL(response.url()).pathname };
-        row.timing.dispatchMs = performance.now() - at;
         if (step.kind !== "initial") await waitForSemanticChange(page, before, row.observerTransitions, deadline);
         row.timing.visibleChangeObservedMs = performance.now() - at;
         await page.waitForLoadState("load");
@@ -338,7 +344,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
         if (app === "nuxt" && profile.js) {
           if (!nuxtWriteEndpoint(row.formBefore, posts[0], step.path)) row.failures.push(nuxtSubmitMissing);
         } else if (app === "leptos" && profile.js) {
-          if (!leptosWriteEndpoint(row.formBefore, posts[0], step.path, evidence.steps[0])) row.failures.push(leptosWriteMissing);
+          if (!leptosWriteEndpoint(row, posts[0], step, evidence.steps[0])) row.failures.push(leptosWriteMissing);
         } else {
           const endpoint = profile.js && posts[0]?.transport === "livewire" ? row.formBefore?.updatePath : enhancement?.path ?? row.formBefore?.action;
           if (!endpoint || !posts[0] || writeDestination(posts[0], { app, architecture: evidence.architecture, js: profile.js, form: row.formBefore }) !== endpoint) row.failures.push("Write did not use the independently discovered native form/update endpoint");

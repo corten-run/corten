@@ -737,8 +737,11 @@ complete matrix. `readyForLoad` remains false; this workstation run never certif
 
 Leptos retains the item form's ordinary HTML action for JavaScript-disabled writes.
 For enhanced writes, the native form declares its typed server-function path. Capture and
-replay confirm the loopback port against the initial document request, then require the fetch
-to match the exact, query-free action URL. Input, DOM, store readback and cleanup checks still apply.
+replay confirm the port against the initial document request. The clicked form must produce
+a trusted submit whose default navigation was prevented, followed by a same-document fetch
+to the exact, query-free action URL. The URL-encoded action must send the action's locale,
+item, email and price exactly once each. Only a digest of those four fields is added to the
+receipt, not the raw body. DOM, store readback and cleanup checks still apply.
 
 Other limits: Chromium only; no repeated/rotated timing passes, changed-input output-cache
 probes, load or production-HTTP qualification. React Router's intermittent historical native

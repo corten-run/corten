@@ -5,7 +5,7 @@ import { intentionalDisabledPreload, isScriptPreload } from "../catalog/check.mj
 import { discoverReactEndpoint } from "./bindings.mjs";
 import { observeBindingLinks } from "./binding-links.mjs";
 import { inspectScopedBinding } from "./scopes.mjs";
-import { leptosFormEnhancement, singleFetchData } from "./navigation.mjs";
+import { leptosFormEnhancement, leptosPayloadSha256, singleFetchData } from "./navigation.mjs";
 import { NativeNetworkAudit, responseDateHash } from "./cancellations.mjs";
 import { performance } from "node:perf_hooks";
 import { installResourceObserver, ResourceAudit } from "./resources.mjs";
@@ -51,6 +51,13 @@ export function observeNetwork(page) {
     const row = { id: randomUUID(), ...publicURL(request.url()), scheme: new URL(request.url()).protocol, urlSha256: sha256(request.url()), method: request.method(), transport: transportOf(request),
       resource: request.resourceType(), status: null, completed: false, input: null, components: [], failure: null, bytes: null, bodySha256: null, type: null, encoding: null, hasCsp: false };
     rows.push(row); byRequest.set(request, row); byId.set(row.id, request); bindings.set(request, formBinding);
+    if (row.method === "POST" && row.resource === "fetch" && formBinding?.leptosAction === row.path
+      && formBinding.enhancement?.path === row.path) {
+      try {
+        const frame = request.frame();
+        if (frame === page.mainFrame()) row.leptos = { documentSha256: sha256(frame.url()), at: null, payloadSha256: leptosPayloadSha256(request) };
+      } catch { /* An unavailable native frame leaves the write unproved. */ }
+    }
     notify();
     track((async () => {
       let input = publicInput(request, formBinding);
@@ -74,6 +81,7 @@ export function observeNetwork(page) {
     const row = byRequest.get(request), response = await request.response();
     if (!row || !response) return;
     row.completed = true;
+    if (row.leptos) row.leptos.at = request.timing().startTime;
     const size = await request.sizes();
     // responseBodySize is the encoded body, not the decoded body. Header sizes
     // are Playwright's HTTP size estimate, not TLS/link-layer traffic.
@@ -125,6 +133,38 @@ export function observeNetwork(page) {
       }
       throw new Error("Native request completion not observed within the action deadline");
     } };
+}
+
+export async function observeLeptosSubmit(page, formReceipt) {
+  const expected = formReceipt?.enhancement?.documentSha256;
+  if (!expected) return async () => null;
+  let observer;
+  try {
+    observer = await page.locator(".marketplace__alert form").evaluateHandle((form) => {
+      const url = location.href;
+      const buttons = form.querySelectorAll('[type="submit"]');
+      let count = 0, submit = null;
+      const read = (event) => {
+        count = Math.min(count + 1, 2);
+        if (event instanceof SubmitEvent && event.isTrusted && event.target === form
+          && buttons.length === 1 && event.submitter === buttons[0] && form.isConnected && location.href === url) submit = event;
+      };
+      form.addEventListener("submit", read, { capture: true, passive: true });
+      return () => {
+        form.removeEventListener("submit", read, true);
+        return count === 1 && submit && form.isConnected && location.href === url
+          ? { url, at: performance.timeOrigin + submit.timeStamp, prevented: submit.defaultPrevented } : null;
+      };
+    });
+  } catch { return async () => null; }
+  return async () => {
+    try {
+      const receipt = await observer.evaluate((finish) => finish());
+      const documentSha256 = receipt && sha256(receipt.url);
+      return documentSha256 === expected ? { documentSha256, at: receipt.at, prevented: receipt.prevented } : null;
+    } catch { return null; }
+    finally { await observer.dispose().catch(() => {}); }
+  };
 }
 
 // Read native bindings, never install a common navigation/form implementation.
