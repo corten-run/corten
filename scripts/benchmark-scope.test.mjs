@@ -1357,6 +1357,28 @@ test("Rust reuse for standalone Node adapters requires one audited app and a ver
   }
 });
 
+test("Rust reuse refuses a tracked tree with no audited file change beneath it", async t => {
+  const { cwd, env, git, write, commit } = fixture(t);
+  const lock = "bench/fullstack/apps/astro/package-lock.json";
+  write(lock);
+  const base = commit();
+  git("switch", "--quiet", "--detach", base);
+  write(lock, "changed\n");
+  const files = commit();
+  const treeWith = input => execFileSync("git", ["mktree"], { cwd, env, input, encoding: "utf8" }).trim();
+  const empty = treeWith("");
+  const tree = treeWith(`${git("ls-tree", files)}\n040000 tree ${empty}\tfixture-empty\n`);
+  const head = git("commit-tree", tree, "-p", base, "-m", "head with an additional tree");
+  const merged = git("commit-tree", tree, "-p", base, "-p", head, "-m", "fixture two-parent merge");
+  git("switch", "--quiet", "--detach", merged);
+  assert.match(git("diff-tree", "-r", "-t", "--raw", base, merged), / A\s+fixture-empty/);
+  const event = { ...env, ...prEvent(merged), GITHUB_HEAD_REF: "codex/bench-input-fixture", PR_BASE: base, PR_HEAD: head, PR_BASE_REF: "main",
+    GITHUB_API_URL: "https://api.example.invalid", GITHUB_REPOSITORY: "example/project", GITHUB_TOKEN: "fixture-token" };
+  let queried = false;
+  assert.equal(await canReuseRust(event, cwd, async () => { queried = true; return new Response(); }), false);
+  assert.equal(queried, false);
+});
+
 test("Browser workload fixtures and apparatus skip only exact test drivers in a verified PR merge", t => {
   const { cwd, env, git, write, commit, rename, merge } = fixture(t);
   const driver = "scripts/smoke/without-js.mjs";
