@@ -14,7 +14,7 @@ import { lateHomeFailure, replayCanceledHomeClose, replayLateHomeTail } from "./
 import { accountsForActionResources, cleanupObserved, oldHomeCancellation, replayDocumentNavigation, replayJSReplacement } from "./document-navigation.mjs";
 import { reconcileUpstream } from "./upstream.mjs";
 import { classifyNoJSRequests, replacedRealm, validatePlatformRetirement } from "./lifecycle.mjs";
-import { fallbackProbeKinds, leptosActionProbesProved, leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, writeDestination } from "./navigation.mjs";
+import { expectedMutationBaseline, fallbackProbeKinds, leptosActionProbesProved, leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, writeDestination } from "./navigation.mjs";
 import { records as fixtureRecords } from "../marketplace/fixtures.mjs";
 import { comparePage } from "../marketplace/check.mjs";
 import { labels } from "../marketplace/records.mjs";
@@ -599,8 +599,7 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
       if (enhanced) need(leptosActionProbesProved(m, profile), "Missing or invalid Leptos server-action rejection probes");
       else same(m.attempts.map((a) => a.kind), fallbackProbeKinds, "Missing/duplicate mutation rejection probes");
       for (const read of [m.otherContext?.before, m.otherContext?.after]) if (read?.outcome === "read" && Array.isArray(read.alerts)) same(read.alerts, [], "Other context starts nonempty or mutation state crossed contexts");
-      const accepted = profile.steps.find((s) => s.kind === "accepted-write");
-      if (m.before?.outcome === "read" && Array.isArray(m.before.alerts)) same(m.before.alerts, [{ item_id: accepted.itemId, email: accepted.input.email, target_minor: 125 }], "Mutation baseline differs from independently observed accepted store");
+      if (!enhanced && m.before?.outcome === "read" && Array.isArray(m.before.alerts)) same(m.before.alerts, expectedMutationBaseline(profile), "Mutation baseline differs from independently observed accepted store");
       for (const row of m.attempts) {
         need(!row.failure && row.method === "POST" && (row.kind === "no-record" ? [404] : [400, 403, 419, 422]).includes(row.status), "Mutation probe did not reject");
         if (row.readback?.outcome === "read" && Array.isArray(row.readback.alerts) && Array.isArray(m.before?.alerts)) same(row.readback.alerts, m.before.alerts, "Rejected mutation changed store");

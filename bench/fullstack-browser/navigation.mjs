@@ -86,13 +86,17 @@ export const mutationProbeInput = (profile) => ({ email: `rejected-${profile.key
 export const leptosActionProbeBody = (profile, input) => new URLSearchParams({
   tag: profile.locale, item_id: profile.steps.at(-1).itemId, ...input,
 }).toString();
+export function expectedMutationBaseline(profile) {
+  const accepted = profile.steps.find((step) => step.kind === "accepted-write");
+  return [{ item_id: accepted.itemId, email: accepted.input.email, target_minor: 125 }];
+}
 
 export function leptosActionProbesProved(evidence, profile) {
   const attempts = evidence?.attempts;
   if (!Array.isArray(evidence?.failures) || evidence.failures.length || !Array.isArray(attempts)
     || attempts.length !== fallbackProbeKinds.length + leptosActionProbeKinds.length
     || !fallbackProbeKinds.every((kind, i) => attempts[i]?.kind === kind)
-    || !Array.isArray(evidence.before?.alerts) || evidence.before.outcome !== "read") return false;
+    || evidence.before?.outcome !== "read" || !isDeepStrictEqual(evidence.before.alerts, expectedMutationBaseline(profile))) return false;
   const input = mutationProbeInput(profile), payloadSha256 = urlDigest(leptosActionProbeBody(profile, input));
   return leptosActionProbeKinds.every((kind, i) => {
     const row = attempts[fallbackProbeKinds.length + i];
