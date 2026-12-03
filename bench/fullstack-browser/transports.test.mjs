@@ -8,9 +8,9 @@ import ts from "../typescript.mjs";
 import { EventEmitter, once } from "node:events";
 import { performance } from "node:perf_hooks";
 import { nativeForm, observeLeptosSubmit, observeNetwork, sanitizeNative } from "./observe.mjs";
-import { leptosAssetScript, leptosPayloadSha256, leptosWasmInitiator, leptosWriteEndpoint, singleFetchData, writeDestination, navigationDestination, normalizeReactRouterCase } from "./navigation.mjs";
+import { leptosActionProbesProved, leptosAssetScript, leptosPayloadSha256, leptosWasmInitiator, leptosWriteEndpoint, singleFetchData, writeDestination, navigationDestination, normalizeReactRouterCase } from "./navigation.mjs";
 import { PlatformLifecycle } from "./lifecycle.mjs";
-import { leptosActionProbesProved, mutationProbes } from "./probes.mjs";
+import { mutationProbes } from "./probes.mjs";
 import { parseNativeFunction, resolveNativeURL, scopedDestination } from "./scopes.mjs";
 import { classifyCancellation, nativeOriginId, NativeNetworkAudit } from "./cancellations.mjs";
 

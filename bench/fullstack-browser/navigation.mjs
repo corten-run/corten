@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { nativeOriginId } from "./cancellations.mjs";
 
 // Physical URLs remain in the ledger. Only observed native router requests get
@@ -78,6 +79,26 @@ export function nuxtWriteEndpoint(form, request, action) {
 
 export const leptosWriteMissing = "Leptos JavaScript write lacks a matching native form submit and server-action fetch";
 export const leptosActionPath = "/api/marketplace-alert";
+export const fallbackProbeKinds = ["cross-site-origin", "cross-site-fetch-metadata", "no-record"];
+export const leptosActionProbeKinds = ["leptos-action-cross-site-origin", "leptos-action-cross-site-fetch-metadata"];
+export const mutationProbeInput = (profile) => ({ email: `rejected-${profile.key}@example.test`,
+  target_price: profile.steps.find((step) => step.kind === "accepted-write").input.target_price });
+export const leptosActionProbeBody = (profile, input) => new URLSearchParams({
+  tag: profile.locale, item_id: profile.steps.at(-1).itemId, ...input,
+}).toString();
+
+export function leptosActionProbesProved(evidence, profile) {
+  const attempts = evidence?.attempts;
+  if (!Array.isArray(attempts) || attempts.length !== fallbackProbeKinds.length + leptosActionProbeKinds.length
+    || !Array.isArray(evidence.before?.alerts) || evidence.before.outcome !== "read") return false;
+  const input = mutationProbeInput(profile), payloadSha256 = urlDigest(leptosActionProbeBody(profile, input));
+  return leptosActionProbeKinds.every((kind, i) => {
+    const row = attempts[fallbackProbeKinds.length + i];
+    return row?.kind === kind && row.path === leptosActionPath && row.method === "POST" && row.status === 403 && row.failure === null
+      && row.payloadSha256 === payloadSha256 && row.input?.email === input.email && row.input.target_price === input.target_price
+      && row.readback?.outcome === "read" && isDeepStrictEqual(row.readback.alerts, evidence.before.alerts);
+  });
+}
 
 const leptosItemPath = /^\/marketplace\/(en-US|fr-FR|de-DE)\/(item_[1-9]\d*)$/;
 const leptosFields = ["tag", "item_id", "email", "target_price"];
