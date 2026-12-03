@@ -717,6 +717,10 @@ For a retained same-realm root, `retired.mjs` freshly extracts text, rows, forms
 IDs from that actual detached node. It never reattaches the root or copies the previous page
 model. Its route/locale metadata identifies the original observed document. Unavailable fresh
 enhancement bindings are explicit and cannot become a passing strict capture.
+Leptos enhanced writes also require the existing Chromium request journal to
+show the loaded Leptos module and WebAssembly on the POST's initiating stack,
+in the mounted document and action window. The journal keeps only the two
+script URL digests from that stack. The ordinary HTML fallback is unchanged.
 
 Every invocation also writes `captures/<app>.json` (`browser-journey-capture/v1`) and
 `captures/manifest.json` (`native-browser-strict-export/v1`). `capture.mjs` projects only

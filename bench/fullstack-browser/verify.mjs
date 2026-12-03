@@ -566,7 +566,7 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
           }
         }
         if (app === "nuxt" && profile.js) need(nuxtWriteEndpoint(row.formBefore, posts[0], step.path), nuxtSubmitMissing);
-        else if (app === "leptos" && profile.js) need(leptosWriteEndpoint(row, posts[0], step, e.steps[0]), leptosWriteMissing);
+        else if (app === "leptos" && profile.js) need(leptosWriteEndpoint(row, posts[0], step, e), leptosWriteMissing);
         else {
           const endpoint = profile.js && posts[0].transport === "livewire" ? row.formBefore?.updatePath : enhancement?.path ?? row.formBefore?.action;
           need(endpoint && writeDestination(posts[0], { app, architecture: e.architecture, js: profile.js, form: row.formBefore }) === endpoint, "Native write lacks independent form binding");

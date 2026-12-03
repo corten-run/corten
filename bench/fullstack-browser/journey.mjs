@@ -177,7 +177,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
   let network, lifecycle, resources, bindings;
   const runtimeErrors = [];
   const started = performance.now();
-  evidence.clock = { origin: "node.performance.now", startedAt: started, ...(observation ? { timeOrigin: performance.timeOrigin } : {}) };
+  const leptosWrites = app === "leptos" && profile.js;
+  evidence.clock = { origin: "node.performance.now", startedAt: started, ...(observation || leptosWrites ? { timeOrigin: performance.timeOrigin } : {}) };
   const upstream = new UpstreamAudit(counters);
   evidence.upstreamLedger = upstream.ledger;
   try {
@@ -191,7 +192,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       bindings = new BindingLinkObserver(cdp, bindingArtifact); await bindings.enable();
       evidence.bindingArtifact = bindingArtifact ? { sha256: bindingArtifact.sha256, imageId: bindingArtifact.imageId, sourceCommit: bindingArtifact.sourceCommit } : null;
     }
-    lifecycle = new PlatformLifecycle(cdp, await browser.newBrowserCDPSession(), { javaScriptEnabled: profile.js }); await lifecycle.enable();
+    lifecycle = new PlatformLifecycle(cdp, await browser.newBrowserCDPSession(), { javaScriptEnabled: profile.js, ...(leptosWrites ? { leptosWrites } : {}) }); await lifecycle.enable();
     network.attachCDP(cdp, lifecycle);
     resources = new ResourceAudit(page, cdp, profile.js, lifecycle);
     await lifecycle.enableDomains(); await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
@@ -344,7 +345,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
         if (app === "nuxt" && profile.js) {
           if (!nuxtWriteEndpoint(row.formBefore, posts[0], step.path)) row.failures.push(nuxtSubmitMissing);
         } else if (app === "leptos" && profile.js) {
-          if (!leptosWriteEndpoint(row, posts[0], step, evidence.steps[0])) row.failures.push(leptosWriteMissing);
+          if (!leptosWriteEndpoint(row, posts[0], step, evidence, lifecycle)) row.failures.push(leptosWriteMissing);
         } else {
           const endpoint = profile.js && posts[0]?.transport === "livewire" ? row.formBefore?.updatePath : enhancement?.path ?? row.formBefore?.action;
           if (!endpoint || !posts[0] || writeDestination(posts[0], { app, architecture: evidence.architecture, js: profile.js, form: row.formBefore }) !== endpoint) row.failures.push("Write did not use the independently discovered native form/update endpoint");

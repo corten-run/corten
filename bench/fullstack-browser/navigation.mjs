@@ -80,6 +80,29 @@ export const leptosWriteMissing = "Leptos JavaScript write lacks a matching nati
 const leptosItemPath = /^\/marketplace\/(en-US|fr-FR|de-DE)\/(item_[1-9]\d*)$/;
 const leptosFields = ["tag", "item_id", "email", "target_price"];
 const leptosFieldsHash = (values) => createHash("sha256").update(JSON.stringify(values)).digest("hex");
+const leptosClient = "/pkg/item_page.js", leptosWasm = "/pkg/item_page.wasm";
+const urlDigest = (url) => createHash("sha256").update(url).digest("hex");
+
+// The native Network event already carries the synchronous initiator stack.
+// Keep only the two digests, never script IDs, names or URLs from the stack.
+export function leptosWasmInitiator(event) {
+  try {
+    if (event.request.method !== "POST" || event.type !== "Fetch" || event.initiator?.type !== "script") return null;
+    const endpoint = new URL(event.request.url), document = new URL(event.documentURL);
+    if (endpoint.pathname !== "/api/marketplace-alert" || endpoint.origin !== document.origin) return null;
+    const frames = event.initiator.stack?.callFrames;
+    if (!Array.isArray(frames) || frames.length < 4 || frames.length > 64) return null;
+    const [glue, wasm] = frames;
+    const expected = (path) => new URL(path, document).href;
+    if (glue.url !== expected(leptosClient) || !/^__wbg_fetch_[a-f0-9]{16}$/.test(glue.functionName)
+      || wasm.url !== expected(leptosWasm) || !/^\$func\d+$/.test(wasm.functionName)
+      || !glue.scriptId || !wasm.scriptId || glue.scriptId === wasm.scriptId) return null;
+    const back = frames.findIndex((frame, i) => i > 1 && (frame.scriptId !== wasm.scriptId || frame.url !== wasm.url));
+    if (back < 3 || frames[back].scriptId !== glue.scriptId || frames[back].url !== glue.url
+      || !/^\$wasm_bindgen_.*___convert__closures_____invoke_/.test(frames[back - 1].functionName)) return null;
+    return { glueSha256: urlDigest(glue.url), wasmSha256: urlDigest(wasm.url) };
+  } catch { return null; }
+}
 
 export function leptosPayloadSha256(request) {
   const type = request.headers()["content-type"] ?? "";
@@ -106,7 +129,8 @@ export function leptosFormEnhancement(form, pageURL) {
     documentSha256: createHash("sha256").update(page.href).digest("hex") };
 }
 
-export function leptosWriteEndpoint({ formBefore: form, leptosSubmit: submit }, request, action, initial) {
+export function leptosWriteEndpoint(row, request, action, evidence, journal = evidence?.platformLifecycle) {
+  const { formBefore: form, leptosSubmit: submit } = row;
   const path = leptosFormPath(form), port = form?.enhancement?.port;
   const item = typeof action?.path === "string" && leptosItemPath.exec(action.path);
   if (!path || !item || form.action !== action.path || form.enhancement?.path !== path
@@ -124,16 +148,52 @@ export function leptosWriteEndpoint({ formBefore: form, leptosSubmit: submit }, 
     || typeof input?.email !== "string" || typeof input?.target_price !== "string"
     || request.leptos.payloadSha256 !== leptosFieldsHash([item[1], item[2], input.email, input.target_price])) return null;
   // The form's port is only a candidate until the earlier, independent document GET confirms it.
-  const firstPath = initial?.action?.path;
+  const initial = evidence?.steps?.[0], firstPath = initial?.action?.path;
   if (initial?.action?.kind !== "initial" || typeof firstPath !== "string" || !Array.isArray(initial.requests)
     || !leptosItemPath.test(firstPath)) return null;
   const base = `http://127.0.0.1:${port}`;
-  const urlHash = (pathname) => createHash("sha256").update(new URL(pathname, base).href).digest("hex");
+  const urlHash = (pathname) => urlDigest(new URL(pathname, base).href);
   const documents = initial.requests.filter((r) => r && r.method === "GET" && r.resource === "document" && r.path === firstPath);
   const [document] = documents;
   if (documents.length !== 1 || document.status !== 200 || document.completed !== true || document.failure !== null
     || document.captureError !== undefined || document.urlSha256 !== urlHash(firstPath)) return null;
-  return request.urlSha256 === urlHash(path) ? path : null;
+  if (request.urlSha256 !== urlHash(path)) return null;
+  const before = evidence.steps[evidence.steps.indexOf(row) - 1];
+  const { dispatchStartedAt: start, timing } = row, end = start + timing?.settledObservedMs;
+  const origin = evidence.clock?.timeOrigin;
+  const within = (at, from, to) => Number.isFinite(at) && Number.isFinite(from) && Number.isFinite(to) && from <= at && at <= to;
+  if (!before?.dom?.observer || ![origin, start, timing?.settledObservedMs].every(Number.isFinite)
+    || !Array.isArray(journal?.documents) || !Array.isArray(journal?.events)
+    || !within(submit.at, origin + start, origin + end) || !within(request.leptos.at, submit.at, origin + end)) return null;
+  const docs = journal.documents.filter((d) => d.observer === before.dom.observer);
+  const d = docs[0];
+  if (docs.length !== 1 || d.path !== action.path || d.frame !== journal.target?.target || !d.loader
+    || d.identityObservation?.documentSha256 !== documentSha256 || !within(d.identityObservation.finishedAt, d.observedAt, start)) return null;
+  const events = journal.events;
+  const dispatches = events.filter((e) => e.event === "Network.requestWillBeSent" && e.method === "POST" && within(e.receivedAt, start, end));
+  const [post] = dispatches;
+  if (dispatches.length !== 1 || events.filter((e) => e.request === post.request && e.event === post.event).length !== 1
+    || post.frame !== d.frame || post.loader !== d.loader || post.type !== "Fetch" || post.redirectStatus !== null
+    || post.sameDocumentOrigin !== true || post.document?.urlSha256 !== documentSha256 || post.urlSha256 !== request.urlSha256
+    || !within(post.wall, origin + start, origin + end)
+    || post.leptosInitiator?.glueSha256 !== urlHash(leptosClient) || post.leptosInitiator.wasmSha256 !== urlHash(leptosWasm)) return null;
+  // Both stack assets must actually have loaded in this document, not just be
+  // source labels on unrelated JavaScript. The POST must also finish there.
+  const finished = (r, status, deadline) => {
+    const responses = events.filter((e) => e.request === r.request && e.event === "Network.responseReceived");
+    const terminals = events.filter((e) => e.request === r.request && ["Network.loadingFinished", "Network.loadingFailed"].includes(e.event));
+    const [response] = responses, [terminal] = terminals;
+    return responses.length === 1 && response.status === status && response.frame === r.frame && response.loader === r.loader
+      && terminals.length === 1 && terminal.event === "Network.loadingFinished"
+      && within(response.receivedAt, r.receivedAt, terminal.receivedAt) && within(terminal.receivedAt, response.receivedAt, deadline);
+  };
+  if (!finished(post, request.status, end)) return null;
+  for (const asset of [leptosClient, leptosWasm]) {
+    const loads = events.filter((e) => e.event === post.event && e.frame === post.frame && e.loader === post.loader
+      && e.method === "GET" && e.redirectStatus === null && e.urlSha256 === urlHash(asset) && e.receivedAt < start);
+    if (loads.length !== 1 || !finished(loads[0], 200, start)) return null;
+  }
+  return path;
 }
 
 export function writeDestination(request, { app, architecture, js, form }) {
