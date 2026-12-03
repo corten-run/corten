@@ -147,6 +147,19 @@ function hotwireClock(sample, column, target) {
   return typeof caller === "string" && caller.replace(/\)$/, "").endsWith(`/assets/turbo.min-9fd88cd5.js:5:${column}`);
 }
 export const hotwireRenderFramePending = (sample) => hotwireClock(sample, 2670, undefined);
+export function hotwireProgressPending(sample, home = false) {
+  const timers = sample?.unattributedDetails?.filter(({ kind }) => kind === "timers");
+  if (!timers?.length || timers.length !== sample.unattributed?.timers) return false;
+  const sites = new Set();
+  for (const timer of timers) {
+    if (timer.documentTarget?.[2] !== undefined) return false;
+    const caller = timer.source?.[1];
+    const site = typeof caller === "string" && caller.match(/\/assets\/turbo\.min-9fd88cd5\.js:19:(1085|859|1288)\)?$/)?.[1];
+    if (!site || home && site !== "1288" || sites.has(site)) return false;
+    sites.add(site);
+  }
+  return true;
+}
 // The pinned Turbo PrefetchCache waits 100 ms before enqueuing the GET.
 export const hotwirePrefetchReleaseAt = (sample) => Number.isFinite(sample?.at)
   && hotwireClock(sample, 12070, "one-shot-clock") ? sample.at + 100 : null;

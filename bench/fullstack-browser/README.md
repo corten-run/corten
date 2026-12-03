@@ -567,11 +567,13 @@ Saved replay requires every registration to match one of those owners or an exac
 startup stack. It matches the scripts to the bodies Chromium received in the same loader and
 binds the final clean Home scope to the browser's terminal inventory. The request, retired-DOM,
 and worker checks still run independently.
-The runner keeps the first snapshot if it sees Turbo's one-shot render frame, then checks
-once more before reading DOM, outside the saved timing. On same-document Home it retains
+The runner keeps the first snapshot if it sees Turbo's one-shot render frame or progress
+bar timers, then checks for their release before reading DOM, outside the saved timing.
+Unknown timers do not qualify. On same-document Home it retains
 the first detached snapshot and waits for the observed requests within the existing cleanup
 deadline. If that snapshot shows the pinned Turbo prefetch timer, the runner first lets its
-100 ms scheduling window elapse. The settled observations must still name the same scope,
+100 ms scheduling window elapse; a remaining Turbo progress bar refresh must also clear.
+The settled observations must still name the same scope,
 and the original network and retired-DOM checks still apply.
 The independent SSR parse also retains native markers, including bootstrap scripts that
 hydration may remove; Astro's emitted ClientRouter module is an observed native marker.

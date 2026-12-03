@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { hotwireModulePaths, hotwireObserverSha256, hotwirePrefetchReleaseAt, hotwireRegistrationSet, hotwireRenderFramePending,
+import { hotwireModulePaths, hotwireObserverSha256, hotwirePrefetchReleaseAt, hotwireProgressPending, hotwireRegistrationSet, hotwireRenderFramePending,
   leptosObserverSha256, replacedRealm, validatePlatformRetirement } from "./lifecycle.mjs";
 import { readbackEntries, reconcileNativeNetwork, reconcileRequests, semanticRequestKey } from "./ledger.mjs";
 import { replayPeerApplicability, replayWorkerAbsence } from "./native-lifetimes.mjs";
@@ -259,8 +259,8 @@ export function replayHotwireDocumentResources(e, profile, { actionTimeoutMs, ob
     if (!isDeepStrictEqual(row.action, profile.steps[i]) || !first || !last || !sameScope(first, last) || last.scope !== row.dom?.scope
       || !checkpoint(first, row.hotwireRuntimeAtDOM, path, framePresent, start, last.at)
       || !checkpoint(last, row.hotwireRuntimeResources, path, framePresent, first.at, end)
-      || before !== undefined && !(early(before, first, path, start) && hotwireRenderFramePending(before)
-        && isDeepStrictEqual(before.unattributed, { ...first.unattributed, timers: 1 })))
+      || before !== undefined && !(early(before, first, path, start) && (hotwireRenderFramePending(before) || hotwireProgressPending(before))
+        && isDeepStrictEqual(before.unattributed, { ...first.unattributed, timers: before.unattributed.timers })))
       return { ...proof, reason: `Hotwire cannot replay action ${i + 1} resource ownership` };
     if (before) observers.add(before.observer);
   }
@@ -289,11 +289,12 @@ export function replayHotwireDocumentResources(e, profile, { actionTimeoutMs, ob
     && [after, c.released, p.resources, home, final].every((sample) => sameScope(sample, after)
       && sample.scopes.some((s) => s.scope === c.before.scope && s.connected === false && empty(s.owned))))) return proof;
   const possible = detached?.unattributed, release = hotwirePrefetchReleaseAt(detached);
+  const progress = hotwireProgressPending(detached, true);
   const tasks = detached?.unattributedDetails?.filter((r) => r.kind === "pendingTasks");
   if (!(early(detached, after, "/", c.navigation.at) && [0, 1].includes(possible?.pendingTasks)
     && tasks?.length === possible.pendingTasks
-    && (release === null ? possible.timers === 0 : release <= after.at)
-    && isDeepStrictEqual(possible, { ...after.unattributed, timers: Number(release !== null), pendingTasks: tasks.length })
+    && (release === null ? possible.timers === Number(progress) : release <= after.at)
+    && isDeepStrictEqual(possible, { ...after.unattributed, timers: Number(release !== null || progress), pendingTasks: tasks.length })
     && tasks.every((task) => /\/assets\/turbo\.min-9fd88cd5\.js:5:7238\)?$/.test(task.source?.[1] ?? "")))) return proof;
   return { ...proof, cleanup: true, reason: null };
 }

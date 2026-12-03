@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { readRetiredDOM } from "./retired.mjs";
-import { hotwirePrefetchReleaseAt, hotwireResourceOwners, replacedRealm } from "./lifecycle.mjs";
+import { hotwirePrefetchReleaseAt, hotwireProgressPending, hotwireResourceOwners, replacedRealm } from "./lifecycle.mjs";
 import { leptosCleanupAction, unattributedCleanup } from "./document-navigation.mjs";
 
 class DocumentRootNotReady extends Error {
@@ -508,12 +508,16 @@ export class ResourceAudit {
           const delay = Math.ceil(release - performance.now());
           if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
         }
-        await network.settle(offset, landingDeadline);
-        const settled = await this.checkpoint();
-        if (settled.at > landingDeadline || after.document.path !== "/" || settled.document.path !== "/"
-          || settled.realm !== after.realm || settled.scope !== after.scope
-          || this.retired(evidence.before, settled)?.connected !== false)
-          throw new Error("Hotwire Home scope changed or exceeded the cleanup deadline");
+        let settled;
+        do {
+          if (settled) await new Promise((resolve) => setTimeout(resolve, Math.min(25, Math.max(0, landingDeadline - performance.now()))));
+          await network.settle(offset, landingDeadline);
+          settled = await this.checkpoint();
+          if (settled.at > landingDeadline || after.document.path !== "/" || settled.document.path !== "/"
+            || settled.realm !== after.realm || settled.scope !== after.scope
+            || this.retired(evidence.before, settled)?.connected !== false)
+            throw new Error("Hotwire Home scope changed or exceeded the cleanup deadline");
+        } while (hotwireProgressPending(settled, true));
         evidence.after = settled;
         evidence.hotwireRuntimeAfter = await this.lifecycle.hotwireResourceReceipt(settled);
       }

@@ -293,6 +293,18 @@ test("Hotwire waits one real frame for the pinned render site without adopting a
   await assert.rejects(afterHotwireRenderFrame(page, resources, pending, performance.now() - 1), /exceeded the action deadline/);
 });
 
+test("Hotwire waits for pinned progress timers to clear, but never waits out another timer", async () => {
+  const timer = (site) => ({ kind: "timers", source: ["at test", `at progress (/assets/turbo.min-9fd88cd5.js:19:${site})`] });
+  const sample = (...sites) => ({ realm: "realm", scope: "scope", document: { path: "/marketplace/en-US/item_1" }, at: performance.now(),
+    unattributed: { timers: sites.length }, unattributedDetails: sites.map(timer) });
+  const page = { async evaluate() {} }, first = sample(1085, 859), released = sample(), unknown = sample(1288, 1289);
+  const snapshots = [sample(1288), released];
+  const resources = { async checkpoint() { assert.ok(snapshots.length); return snapshots.shift(); } };
+  assert.equal(await afterHotwireRenderFrame(page, resources, first, performance.now() + 1000), released);
+  assert.equal(snapshots.length, 0);
+  assert.equal(await afterHotwireRenderFrame(page, resources, unknown, performance.now() + 1000), unknown);
+});
+
 test("CDP reads TanStack's mounted lexical binding without submitting or saving scope contents", { timeout: 30000 }, async () => {
   const server = createServer((req, res) => {
     res.setHeader("content-type", "text/html");

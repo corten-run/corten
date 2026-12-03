@@ -14,7 +14,7 @@ import { labels } from "../marketplace/records.mjs";
 import { leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, writeDestination } from "./navigation.mjs";
 import { mutationProbes } from "./probes.mjs";
 import { hotwireResourceObserverSource, installResourceObserver, leptosResourceObserverSource, ResourceAudit } from "./resources.mjs";
-import { PlatformLifecycle, validatePlatformRetirement, classifyNoJSRequests, hotwireRenderFramePending } from "./lifecycle.mjs";
+import { PlatformLifecycle, validatePlatformRetirement, classifyNoJSRequests, hotwireProgressPending, hotwireRenderFramePending } from "./lifecycle.mjs";
 import { BindingLinkObserver } from "./binding-links.mjs";
 import { beginBindingWindow, finishBindingWindow, replayActionBinding } from "./binding-window.mjs";
 import { retainPublicJSON } from "./native-responses.mjs";
@@ -576,13 +576,16 @@ export async function observedFrame(page, deadline) {
 }
 
 export async function afterHotwireRenderFrame(page, resources, sample, deadline) {
-  // A single extra real frame for Turbo's known one-shot render callback. The
-  // original checkpoint remains evidence, not a reason to waive live work.
-  if (!hotwireRenderFramePending(sample)) return sample;
-  if (performance.now() >= deadline) throw new Error("Hotwire render checkpoint exceeded the action deadline");
-  await observedFrame(page, deadline);
-  const settled = await resources.checkpoint();
-  if (settled.at > deadline || settled.realm !== sample.realm || settled.scope !== sample.scope
-    || settled.document.path !== sample.document.path) throw new Error("Hotwire render scope changed or exceeded the action deadline");
+  // Keep the original checkpoint. Wait one frame for the known render callback,
+  // or observe the progress element's short-lived timers until none remain.
+  const frame = hotwireRenderFramePending(sample);
+  let settled = sample;
+  while ((frame && settled === sample) || hotwireProgressPending(settled)) {
+    if (performance.now() >= deadline) throw new Error("Hotwire render checkpoint exceeded the action deadline");
+    await observedFrame(page, deadline);
+    settled = await resources.checkpoint();
+    if (settled.at > deadline || settled.realm !== sample.realm || settled.scope !== sample.scope
+      || settled.document.path !== sample.document.path) throw new Error("Hotwire render scope changed or exceeded the action deadline");
+  }
   return settled;
 }
