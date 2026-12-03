@@ -537,7 +537,7 @@ test("replay after confirmed host absence is still bounded, but permits 25 minut
   await rejected;
 });
 
-test("an approved sealed replay stays live through the Windows replay interval and stops at three hours", async (t) => {
+test("an approved sealed replay stays live past three hours and stops at four hours", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   t.mock.method(performance, "now", () => 0);
   let stops = 0;
@@ -545,7 +545,7 @@ test("an approved sealed replay stays live through the Windows replay interval a
     result: new Promise(() => {}), stop: () => stops++,
   }) });
   const rejected = assert.rejects(pending, { controllerStage: "collect-native-replay-deadline" });
-  t.mock.timers.tick(180 * 60_000 - 1);
+  t.mock.timers.tick(4 * 60 * 60_000 - 1);
   try { assert.equal(stops, 0); }
   finally {
     t.mock.timers.tick(1);
@@ -555,7 +555,7 @@ test("an approved sealed replay stays live through the Windows replay interval a
   assert.equal(stops, 1);
 });
 
-test("a sealed replay with confirmed absence has the same three-hour limit", async (t) => {
+test("a sealed replay with confirmed absence has the same four-hour limit", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   t.mock.method(performance, "now", () => 0);
   let stops = 0, settle;
@@ -563,7 +563,7 @@ test("a sealed replay with confirmed absence has the same three-hour limit", asy
     result: new Promise((resolve) => { settle = resolve; }), stop: () => stops++,
   }) });
   const outcome = pending.then(() => null, (error) => error.controllerStage);
-  t.mock.timers.tick(180 * 60_000 - 1);
+  t.mock.timers.tick(4 * 60 * 60_000 - 1);
   const stopsBeforeCutoff = stops;
   t.mock.timers.tick(1);
   settle({});
