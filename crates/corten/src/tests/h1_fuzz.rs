@@ -2076,14 +2076,15 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
         // parser refusal it has not flushed when its connection ends, and how much that is
         // depends on the bytes of the answers before it, which `compress` changes (`vary:
         // accept-encoding`): so the fourth class's cuts, and the replays that hold some of them,
-        // differ with that feature alone. Alike, then listed: head at the limit, bare LF among
+        // differ with that feature. Writing Allow on the router's 405 also changes those preceding
+        // bytes; no parser comparison changed. Alike, then listed: head at the limit, bare LF among
         // trailers, length with chunks, a refusal behind an unused Upgrade and a refused
         // CONNECT; then the refusals and the limit refusals held by a replay. Account:
         // docs/design.md#choice-own-http1.
         let (features, expected) = if cfg!(feature = "compress") {
-            ("with `compress` (as `--all-features` builds it, and CI)", (257_077, 741, [230, 8, 59, 324, 120], 33, 1))
+            ("with `compress` (as `--all-features` builds it, and CI)", (257_077, 741, [230, 8, 59, 324, 120], 29, 1))
         } else {
-            ("without `compress` (as the default features build it)", (257_113, 705, [230, 8, 59, 288, 120], 40, 1))
+            ("without `compress` (as the default features build it)", (257_117, 701, [230, 8, 59, 284, 120], 40, 1))
         };
         let limit_or_grammar = all.listed - all.bare_lfs - all.both_framings - all.unused_upgrades - all.connects;
         let classes = [limit_or_grammar, all.bare_lfs, all.both_framings, all.unused_upgrades, all.connects];

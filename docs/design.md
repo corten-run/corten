@@ -12869,6 +12869,17 @@ rules something out.
     a refusal behind an unused Upgrade and the replays move with `compress`: 36 fewer streams in
     that class here, where `main` has 37 fewer.
 
+    [#2652 Only the router 405 supplies a route Allow header](https://github.com/corten-run/corten/pull/2652)
+    changes how many bytes of the next refusal are flushed without changing the comparison. In
+    paired numeric traces of the same 257,818 streams, the all-features build kept the same 741
+    listed streams and classifications. Four of those refusals now include the whole status in
+    their prefix, so 29 rather than 33 require a whole-refusal replay. In the default build, four
+    formerly listed refusals compared alike, leaving 257,117 alike and 701 listed (230, 8, 59,
+    284 and 120) with the same 40 whole-refusal replays. Both builds still have one limit replay,
+    973 alike committed switches and no unlisted result. Only the expected totals change; the
+    corpus, comparison and bounds stay the same. See the pull request for the exact trees and
+    the local trace profile.
+
     Hosted coverage starts at the merge that adds the long run to required CI. The required
     run tests the pull request's candidate merge as it stood when checked, and runs again on
     tested `main` tips. An older `rust` result does not cover the long run. If the base advances
