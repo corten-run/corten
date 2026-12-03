@@ -6,7 +6,8 @@ import { Answers, OWN, cases, countCases, masked, named, screenDocument, unexpec
 
 test("pipelined counts omit split, turnover and HTTP/1.0 cases and refuse them when named", () => {
   assert.deepEqual(countCases(undefined, 1), Object.keys(cases));
-  assert.deepEqual(countCases(undefined, 16), Object.keys(cases).filter((name) => !name.includes("-split") && !/^(?:(?:switch|close|get-10)(?:-own)?|get-10-log-own)$/.test(name)));
+  const notPipelined = /^(?:(?:switch|close|get-10|empty-leading-lines|(?:long|short)-method-head|many-request-fields)(?:-own)?|get-10-log-own)$/;
+  assert.deepEqual(countCases(undefined, 16), Object.keys(cases).filter((name) => !name.includes("-split") && !notPipelined.test(name)));
   for (const name of ["get-10", "get-10-own", "get-10-log-own"]) {
     assert.throws(() => countCases(`get,${name}`, 16), /does not pipeline HTTP\/1\.0/);
   }
@@ -109,6 +110,39 @@ test("masking replaces the date and the tag and nothing else", () => {
   assert.equal(String(masked(body)), String(body));
 });
 
+test("standalone head cases check exact status, body, framing and connection field", () => {
+  const close = "Connection: close\r\n";
+  const expected = [
+    ["empty-leading-lines", "200 OK", "3"],
+    ["empty-leading-lines-own", "400 Bad Request", ""],
+    ["long-method-head", "431 Request Header Fields Too Large", ""],
+    ["long-method-head-own", "501 Not Implemented", ""],
+    ["short-method-head", "431 Request Header Fields Too Large", ""],
+    ["short-method-head-own", "431 Request Header Fields Too Large", ""],
+    ["many-request-fields", "431 Request Header Fields Too Large", ""],
+    ["many-request-fields-own", "431 Request Header Fields Too Large", ""],
+  ];
+  for (const [name, status, body] of expected) {
+    const sent = answer(body, close, status);
+    const wrong = (/** @type {string} */ bytes) => unexpected(name, Buffer.from(bytes, "latin1"));
+    assert.equal(unexpected(name, sent), null, name);
+    assert.match(String(unexpected(name, answer(body, close, "404 Not Found"))), /not a \d+/, name);
+    assert.match(String(unexpected(name, answer(body + "x", close, status))), /not the body/, name);
+    assert.match(String(unexpected(name, answer(body, "", status))), /Connection: close/, name);
+    assert.match(String(wrong(sent.latin1Slice().replace(close, close + close))), /Connection: close/, name);
+    assert.match(String(wrong(sent.latin1Slice().replace(close, close + "Transfer-Encoding: chunked\r\n"))), /Content-Length/, name);
+    assert.match(String(wrong(sent.latin1Slice() + sent.latin1Slice())), /Content-Length/, name);
+    assert.throws(() => countCases(name, 16), /one request per connection/, name);
+  }
+  const fields = "Content-Type: text/plain; charset=utf-8\r\n";
+  for (const name of ["connect-portless", "connect-portless-own"]) {
+    assert.equal(unexpected(name, answer("Bad request.", fields, "400 Bad Request")), null);
+    assert.match(String(unexpected(name, answer("Bad request.", fields + "Connection: keep-alive, CLOSE\r\n", "400 Bad Request"))), /unexpected Connection: close/);
+    assert.match(String(unexpected(name, answer("Not implemented.", fields, "501 Not Implemented"))), /not a 400/);
+    assert.match(String(unexpected(name, answer("Bad request.", fields + "Content-Length: 12\r\n", "400 Bad Request"))), /Content-Length/);
+  }
+});
+
 test("each case is its request, byte for byte, to its configuration", () => {
   const host = "Host: localhost:8123\r\n";
   const browser =
@@ -153,13 +187,18 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "get-10": ["api", `GET /baseline11?a=1&b=2 HTTP/1.0\r\n${host}Connection: keep-alive\r\n\r\n`],
     "options-star": ["api", `OPTIONS * HTTP/1.1\r\n${host}\r\n`],
     "connect-tunnel": ["api", `CONNECT localhost:8123 HTTP/1.1\r\n${host}\r\n`],
+    "connect-portless": ["api", `CONNECT localhost HTTP/1.1\r\n${host}\r\n`],
+    "empty-leading-lines": ["api", `${"\r\n".repeat(34)}GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Connection: close\r\n\r\n`, "close"],
+    "long-method-head": ["short-head", "A".repeat(300), "close"],
+    "short-method-head": ["short-head", `${"A".repeat(20)} /${"x".repeat(278)}`, "close"],
+    "many-request-fields": ["api", `GET / HTTP/1.1\r\n${host}${Array.from({ length: 100 }, (_, i) => `x-${i}: 1\r\n`).join("")}\r\n`, "close"],
     "unstaged-any-long-split": ["api", `GET /unstaged11?a=1&b=2 HTTP/1.1\r\nHost: ${"a".repeat(4095)}_:8123\r\n\r\n`, "*"],
     close: ["switch", `GET /socket HTTP/1.1\r\n${host}Connection: close\r\n\r\n`, "close"],
     switch: ["switch", `GET /socket HTTP/1.1\r\n${host}Connection: upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`, "switch"],
     "get-log": ["api", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`, "log"],
   };
   // The cases with App::own_http1 on, last: each the request of its case with the switch off.
-  const own = ["get", "post", "unstaged", "pipeline", "get-browser", "page-browser", "unstaged-any-long", "unstaged-any-long-split", "post-chunked", "post-chunked-extensions", "close", "switch", "get-10", "options-star", "connect-tunnel"];
+  const own = ["get", "post", "unstaged", "pipeline", "get-browser", "page-browser", "unstaged-any-long", "unstaged-any-long-split", "post-chunked", "post-chunked-extensions", "close", "switch", "get-10", "options-star", "connect-tunnel", "connect-portless", "empty-leading-lines", "long-method-head", "short-method-head", "many-request-fields"];
   assert.deepEqual(OWN, own);
   const all = {
     ...expected,
@@ -177,7 +216,9 @@ test("each case is its request, byte for byte, to its configuration", () => {
   for (const name of own) {
     const { own: on, ...rest } = /** @type {typeof cases[string]} */ (cases[`${name}-own`]);
     assert.equal(on, true, name);
-    assert.deepEqual(rest, cases[name], name);
+    const changed = name === "empty-leading-lines" ? { status: 400, body: "" }
+      : name === "long-method-head" ? { status: 501, body: "" } : {};
+    assert.deepEqual(rest, { ...cases[name], ...changed }, name);
   }
   // The names other than `localhost`: 40 bytes, 4,096 whose last is the only one not a letter,
   // 4,096 whose last three are its only percent-encoded byte, 6, fewer than the 8 read in line,
