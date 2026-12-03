@@ -1443,16 +1443,16 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
     /// first, each time, as with hyper, which flushes before it reads on. So an answer whose
     /// body fails with its request's has begun by then, and is cut short.
     ///
-    /// At the request's body's end the client's end is looked for behind it, before the answer's
-    /// body is asked again, as hyper looks when it has read a body's last piece and before it
-    /// writes: a client that has closed its side by then has left, and is written no more of an
-    /// answer that waited for what it sent.
+    /// At the request body's end, look for a read error before polling the response body again.
+    /// This is where hyper looks after reading the last piece; for Corten only a read error
+    /// cancels the rest of the response. A clean end can arm a quiet timeout if the body still
+    /// has nothing to send.
     ///
     /// `late`: the request's body was found to have ended in this poll of the task, as its
     /// handler dropped it with its answer. hyper reads that end only once it has written and
     /// flushed what the answer gave in the turn it was made, and looks for the client's end
-    /// then; so what is written goes out here before the look, and a client that has left has
-    /// the beginning of the answer from both.
+    /// then; keep that ordering even though a clean EOF no longer cuts off the answer here.
+    /// A transport error still ends it.
     ///
     /// Apart from [`Conn::poll_body`], which a body that does not wait never leaves.
     #[inline(never)]
@@ -1493,13 +1493,13 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
     /// `ahead`: what the body gave while the piece before it waited to go, kept by the caller
     /// from one poll to the next.
     ///
-    /// Once the task has waited since the answer's head was written (`waited`), the client's end
-    /// is looked for each time the task is polled, before the body is asked for more or
-    /// anything is written: a piece that is ready by then is not written to a client that has
-    /// closed its side by then, as hyper, which reads before it writes each time its task is
-    /// woken, writes none. A body polled in the turn its handler answered is not looked for
-    /// here: its handler was ([`Conn::poll_answer`]), in that turn, and it pays for this the
-    /// read of the flag (3 instructions a request counted, 10 for a 12 KB page).
+    /// Once the task has waited since writing the answer's head (`waited`), the read comes first
+    /// on each poll, before asking the body for more or writing it. Keep hyper's order so that
+    /// a reset wins over a piece that is already ready. A clean end keeps the answer going.
+    /// A body polled in the turn its handler answered does not take another look here: its
+    /// handler already looked in [`Conn::poll_answer`]. The ordinary path pays for the flag
+    /// check (historically counted at 3 instructions a request, 10 for a 12 KB page) rather than
+    /// polling the read side twice.
     fn poll_body(
         &mut self,
         cx: &mut Context<'_>,
@@ -1508,11 +1508,11 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
         ahead: &mut Option<Option<Bytes>>,
     ) -> Poll<io::Result<bool>> {
         use http_body::Body;
-        // The request's body, if it is unfinished: read past or given up where the handler
-        // dropped it with its answer, before the client's end is looked for. Where that finds
-        // the body's end in the piece hyper reads ahead of the app, the client's end is looked
-        // for at once: hyper has looked since it read that piece, and a client that closed its
-        // side while its handler held a body that had ended is given no answer by either.
+        // If the handler dropped the request body with its answer, read past it or give it up
+        // before looking for a read failure. Where this finds the body's end in the piece
+        // hyper reads ahead, look at once, as hyper has looked since it read that piece. Look
+        // also if the upload was given up: its remaining bytes are no longer HTTP input and
+        // cannot require withholding an end-of-input check.
         let unfinished = self.feed.is_some();
         let ended_ahead = unfinished && self.poll_feed(cx, false)? == Fed::EndedAhead;
         if self.waited || ended_ahead || unfinished && self.ends {

@@ -391,7 +391,8 @@ answers any other ([below](#host-names)). What differs:
    deadline and the timeout for blocked writes and flushes still apply. An active upload owns
    the read side; once it is given up, the connection watches for the end without parsing more
    requests. When closing normally, the server shuts the write side and briefly drains unread
-   input so the last answer is not lost to a reset.
+   input to avoid resetting a completed answer. A peer still sending past that bound can
+   still see a reset.
 9. A chunked body with a line feed that has no carriage return before it among its trailers.
    Corten's connection fails the body there, so the handler's read fails and the connection is
    closed behind its answer. hyper takes that line feed for a byte of a trailer and goes on

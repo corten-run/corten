@@ -12046,8 +12046,9 @@ rules something out.
 
     After an orderly response and write-side shutdown, the connection discards unread input
     for up to 50 milliseconds, without dispatching it. This follows RFC 9112 section 9.6 and
-    avoids a reset from closing with pending input. The socket test requires a complete
-    answer followed by EOF rather than counting a reset as a close. In the locked
+    avoids closing immediately with pending input; a peer still sending past the bound can
+    still see a reset. The socket test requires a complete answer followed by EOF rather than
+    counting a reset as a close. In the locked
     `tokio-rustls` 0.26.6 and `rustls` 0.23.46 read path, a TCP EOF without `close_notify` is
     exposed as `UnexpectedEof` after buffered TLS data; it cancels when the reader observes
     it. With the alert, the read yields clean EOF and is treated as a half-close.
@@ -12060,12 +12061,12 @@ rules something out.
     The connection runs no more handlers than its buffer of answers lets run ahead of it
     (`handlers_run_ahead_of_a_client_that_reads_nothing_on_cortens_connection_and_not_on_hypers`).
     `a_client_that_closes_its_side_and_goes_or_reads_nothing_is_not_served_without_bound`
-    pipelines 2,000 requests for a 64 KiB page, closes its side, and then either drops the
-    socket with answers unread or reads nothing; under `max_connections(1)` and a send timeout
-    of one second, a second client is answered in both cases, within the timeout where the
-    first went, and fewer than a quarter of the 2,000 are handled. It passed before the change
-    too, as it is meant to: it is there so that taking the last look out is seen to take away
-    no bound.
+    pipelines 2,000 requests for a 64 KiB page, closes its side, and then either resets with
+    answers unread or reads nothing. With `max_connections(1)`, a second client is answered
+    within five seconds despite a 30-second send timeout in the reset case; a non-reading
+    client is held to its one-second send timeout. Fewer than a quarter of the 2,000 requests
+    are handled. A separate controlled transport test waits for a pending write and then
+    makes the reader return a reset, requiring the connection to end on the next poll.
 
     `a_client_that_closes_its_side_behind_whole_requests_is_answered_each` holds the rule on
     TCP: a request without a body, with a body of a length, with a chunked one, with one sent
@@ -12459,8 +12460,8 @@ rules something out.
     its reviews found one by one (one stream at `cf85a0cd5`, two at `5bdc15425`, one at
     `4887f7e42`, stream 40809 at `65961e2e9` and streams 59355, 180563 and 230152 at
     `c39d881dd`, each of seed 20261124 and each a client that closed its side behind a whole
-    body); those looks are gone with the rest, and with them the rule in `Conn::pass` that
-    made a read of this connection's stand for the piece hyper had read ahead.
+    body). The looks and the rule in `Conn::pass` that lets a read stand for the piece hyper
+    read ahead are retained; the difference is how a clean EOF is handled when a look finds it.
     `a_client_that_closes_its_side_by_its_bodys_end_is_answered_as_one_that_stays` sends six
     bodies, of each framing, with `Expect` and without, to ten handlers (two that read it whole,
     one that reads none, one that takes a piece, one that takes a piece and holds the body,
@@ -13093,8 +13094,10 @@ rules something out.
     999 of 257,818 streams, under its bound of one in 200. With the stricter replay check
     and the quiet timer released between requests (`f95a6754c`), the full debug runs with
     seed 20261124 passed with the same pins in both feature sets, including the 999 and
-    all replay counts, with no unlisted differences. The same 999 streams were the class
-    when the change was first run, on `main` at `06e60815c`, before the third, fourth and
+    all replay counts, with no unlisted differences. Restoring the original read order and
+    checking the final framing of a replay that already closed kept those pins in both
+    feature sets. The same 999 streams were the class when the change was first run, on
+    `main` at `06e60815c`, before the third, fourth and
     fifth stricter rules were merged. Stream 120458 sends a request the app answers 404,
     one with two `Host` lines that it answers 400 and an HTTP/1.0 CONNECT behind them over
     a pipe that holds 512 bytes, and closes its side: hyper sends the 404 and the 400 and is
@@ -13821,10 +13824,11 @@ rules something out.
     still bounds a blocked write or flush; the app's deadline and the quiet wait bound cover
     different intervals, as described above);
     measured (historical instruction, allocation and idle comparison from `main` at
-    `72b3003c3` to `a7651f3d7`, above. A separate `bench/request-cost` comparison from
-    `72b3003c35` to `f95a6754c`, with callgrind and jemalloc, took three instruction counts
-    per case on both builds and matched all 45 answers. Own-connection medians fell by 266 to
-    403 instructions per request at depth one and by 44 for `pipeline-own` at depth 16.
+    `72b3003c3` to `a7651f3d7`, above. An intermediate `bench/request-cost` comparison from
+    `72b3003c35` to `f95a6754c`, before restoring the original read order, took three
+    instruction counts per case on both builds and matched all 45 answers. Own-connection
+    medians fell by 266 to 403 instructions per request at depth one and by 44 for
+    `pipeline-own` at depth 16.
     No allocation count rose. The median idle live-byte reading before any byte with the
     switch on gained 2,048 bytes over 5,000 connections; the other five medians were unchanged.
     Both silent switch-on sets read the same two live-byte values with different frequencies,
@@ -13835,6 +13839,27 @@ rules something out.
     [CONTRIBUTING](../CONTRIBUTING.md) item 2.1(5): no kit case exercises a quiet wait after EOF
     or cancellation on a reset. The counts describe ordinary paths, not those waits or their
     cycle cost);
+    measured (the unchanged `bench/request-cost` kit compared `72b3003c35` and `cca2d12d9`
+    with the original read order restored. All 45 masked answers matched. The three-window
+    instruction medians rose by 31 to 90 per depth-one request on the ordinary `-own` rows
+    other than `post-chunked-own` (45,834 to 46,220, +0.842%) and `close-own` (25,294 to
+    29,410, +16.273%). Those two exceed the counted budget. `pipeline-own` at depth 16 rose
+    by 15, and the switch-off medians moved by -3 to +8. All 45 allocation counts were
+    unchanged. Across three runs of 5,000 connections per idle case and build, four live-byte
+    medians were unchanged; the silent switch-off median rose by 2,048 bytes and the silent
+    switch-on median fell by 2,048 bytes, both within the four-page rule. The own close case
+    includes normal teardown; the kit does not exercise a quiet wait after known EOF or a
+    reset racing resumed app work. These instruction and allocation counts do not show cycles
+    or decide the measured change);
+    measured (a separate Linux loopback TCP fixture compared `72b3003c35` and `cca2d12d9`,
+    with ten repetitions per case, no handler deadline, a 100 ms send timeout, and a delayed
+    handler released after 20 ms. The open delayed control returned all ten answers on both
+    builds, at medians of 21.71 and 21.69 ms from the start of the observation to EOF. After
+    FIN, the base returned no complete answer and reached EOF at a 0.26 ms median; the change
+    returned all ten complete answers at 21.77 ms. With a handler left quiet after FIN, the
+    medians to EOF were 0.19 and 101.71 ms, neither with an answer. The quiet open control
+    stayed open for all 175 ms observations on both builds and answered when released. These
+    are elapsed times measured after the handler started, not CPU cost or throughput);
     value (fast and proven fast, with a number behind the claim and none claimed that was not
     taken, Value 1; correctness before speed, which is why a body is read by hyper's rules,
     state for state, and more strictly only where RFC 9112 is and a proxy could disagree, why
@@ -14086,7 +14111,11 @@ rules something out.
     2026-12-03, the ten streams named in
     [#2406 Corten's own HTTP/1.1 connection drops a finished request unanswered when its client has only closed its sending side, as hyper does: decide whether to answer it once hyper is no longer the reference](https://github.com/corten-run/corten/issues/2406),
     each by its seed with 30,000 generated streams, on `72b3003c3` and with the change;
-    2026-12-03, `bench/request-cost` on `72b3003c3` against `a7651f3d7`, above.
+    2026-12-03, `bench/request-cost` on `72b3003c3` against `a7651f3d7`, above;
+    2026-12-03, the second-review socket and framing regressions on `c38895b38` and
+    `72b3003c35`, and focused checks, both full debug gate feature sets and the loopback
+    comparison with restored read order at `cca2d12d9`. The TLS EOF distinction was checked
+    against the locked `tokio-rustls` and `rustls` read paths.
 
 ## Rules
 
