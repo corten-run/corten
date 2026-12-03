@@ -12023,13 +12023,15 @@ rules something out.
     and before it read for a head where a send had stalled. None of those checks now cancels
     on a clean EOF. For a handler or an answer body that waits, the connection still polls
     the read side while it can, so a reset wakes and can cancel work with
-    `Abort::Disconnected`. It keeps any pipelined bytes in order and bounds that read-ahead
-    by the request-head limit; it does not prefetch a body the app has not asked to read.
+    `Abort::Disconnected`. It keeps at most one extra byte, and only with nothing already
+    buffered. A wider read-ahead changes when subsequent heads and bodies are parsed and gave
+    unlisted differences on the long gate even for clients that did not half-close. The probe
+    does not prefetch a body the app has not asked to read.
     A ready handler or body does not do that extra read. A FIN does not distinguish a client
     that is still reading from one that has left. After EOF, a quiet handler or answer body
     has a lazily started `send_timeout` (60 seconds by default); progress writing to the IO
-    starts the interval over. The same bound applies when the pipeline buffer fills because a
-    FIN may be behind unread input. A blocked write or flush uses its existing send timeout
+    starts the interval over. The same bound applies when pipelined bytes are already buffered,
+    because a FIN may be behind unread input. A blocked write or flush uses its existing send timeout
     instead. `send_timeout(None)` disables both bounds, and an open, readable connection with
     no EOF has no quiet-answer timer. No read looks ahead of an unfinished request body, so an
     app that holds one without reading should keep its deadline or give that work its own bound.
@@ -12091,9 +12093,9 @@ rules something out.
     `cf85a0cd5`, stream 40809 at `65961e2e9`, and three at `c39d881dd`). The look before a
     handler cost 285 to 287 instructions a request sent alone (`7076a0c95` against
     `8dbd3db5f`), the one where a write waits 14 or 15 with the rest of its round, and the one
-    before a body 3; this change takes all of them away, and the counts below say what that
-    gives back on the kit's cases. Every one of those findings is now a difference listed by
-    the ninth class or held by a fixed test the other way round.
+    before a body 3. The historical comparison above removed all six EOF checks. The new
+    check runs only while app work waits and distinguishes errors from EOF. The ninth class
+    or a fixed test holds the changed answers to the new rule.
 
     What stays different where nothing waits: a body that gives every piece at once, to a
     client that takes every write and closes its side partway, is cut by hyper where its task
@@ -13838,7 +13840,7 @@ rules something out.
     switch on is found, or its peak comes within what its runs vary by; the extra copy of a
     bodiless request's head returns or starting the body grows the serving future beyond its
     bound; a write or flush stalls past its send timeout, a quiet handler or stream waits past
-    that timeout with a known EOF or a full pipeline buffer, or the bound cuts off a useful
+    that timeout with a known EOF or buffered pipeline bytes, or the bound cuts off a useful
     half-closed answer often enough to change the policy; an unfinished upload hides a close
     often enough to warrant reopening the no-read-ahead rule; hyper changes what its
     `half_close` setting does, or

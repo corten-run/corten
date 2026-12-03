@@ -57,9 +57,8 @@
 //! to go leaves no part of it with the client. The read buffer ([`Inbox`]) holds one read:
 //! [`READ`] bytes or fewer, a head of the app's limit, or, while the app takes a body in pieces
 //! that large, up to [`READ_MOST`]. When an answer waits without a request body to read, the
-//! connection may also buffer pipelined input up to the app's head limit, without parsing it.
-//! The current head's bytes remain its request's (its header values share them). A client that
-//! sends without reading is held back by the socket after the buffer fills.
+//! connection may probe for EOF, keeping at most one extra byte if the inbox was empty.
+//! The current head's bytes remain its request's (its header values share them).
 //!
 //! Of a request's body the connection holds one read and nothing more of its own: a piece is
 //! the read's own bytes, shared and not copied, and is the app's from when it is given, one
@@ -95,8 +94,8 @@
 //! a half-close neither delimits a request nor says the client wants no answer. An unfinished
 //! head is not answered, and a body cut short fails the app's read. While the handler or its
 //! answer body waits, a read error ends the connection, but a clean EOF does not. If EOF is
-//! known, or pipelined input fills the read-ahead bound so EOF could be hidden behind it,
-//! `send_timeout` bounds a wait with no output progress, even when the app sets no deadline.
+//! known, or buffered pipeline input may hide EOF, `send_timeout` bounds a wait with no
+//! output progress, even when the app sets no deadline.
 //! A blocked write or flush has its existing timeout (`docs/design.md#own-http1-half-close`).
 //!
 //! **What a connection that waits for a request holds.** Its two buffers, each as large as its
@@ -329,9 +328,9 @@ impl Inbox {
         self.read::<false, _>(io, cx, limit)
     }
 
-    /// An ahead read also caps how much of an existing allocation it offers to the socket.
+    /// A wait probe reads at most one byte so it does not coalesce the next head with its body.
     #[inline(always)]
-    fn read<const AHEAD: bool, I: AsyncRead + Unpin>(
+    fn read<const PROBE: bool, I: AsyncRead + Unpin>(
         &mut self,
         io: &mut I,
         cx: &mut Context<'_>,
@@ -376,16 +375,19 @@ impl Inbox {
         #[cfg(test)]
         HELD.set(HELD.get().max(self.buf.capacity()));
         let offered = self.buf.capacity() - self.buf.len();
-        let (offered, count) = if AHEAD {
-            let offered = offered.min(limit - self.buf.len());
-            let mut room = (&mut self.buf).limit(offered);
+        let count = if PROBE {
+            let mut room = (&mut self.buf).limit(1);
             let mut read = pin!(tokio::io::AsyncReadExt::read_buf(io, &mut room));
-            (offered, ready!(read.as_mut().poll(cx))?)
+            ready!(read.as_mut().poll(cx))?
         } else {
             let mut read = pin!(tokio::io::AsyncReadExt::read_buf(io, &mut self.buf));
-            (offered, ready!(read.as_mut().poll(cx))?)
+            ready!(read.as_mut().poll(cx))?
         };
         self.eof = count == 0;
+        if PROBE {
+            self.filled = false;
+            return Poll::Ready(Ok(count));
+        }
         self.most = 0;
         self.filled = count == offered;
         if count == offered {
@@ -1039,30 +1041,18 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
     }
 
     /// While app work waits, keep the read side registered. A read error ends the connection;
-    /// a clean end does not. Keep pipelined bytes in the inbox, but leave request-body reads to
-    /// their app. At the inbox limit we cannot read far enough to see a close, so apply the same
-    /// quiet bound there as after EOF. There is no timer while the input is still open and can
-    /// be polled. The bound only runs on waits, and restarts after output progress.
+    /// a clean end does not. Keep at most one byte ahead of ordinary reads, and never read ahead
+    /// of a request body. Buffered pipeline bytes could hide EOF; do not keep reading for it,
+    /// but apply the same quiet bound. It restarts after output progress.
     #[inline(never)]
     fn waiting_for_app(&mut self, cx: &mut Context<'_>, flushed: bool) -> io::Result<()> {
         let can_read = self.feed.is_none() && !self.ends;
-        if can_read && !self.inbox.eof {
-            for turn in 1..=TURN {
-                if self.inbox.len() >= self.limit {
-                    break;
-                }
-                match self.inbox.read::<true, _>(&mut self.io, cx, self.limit) {
-                    Poll::Ready(Ok(0)) | Poll::Pending => break,
-                    Poll::Ready(Ok(_)) => {
-                        if turn == TURN {
-                            cx.waker().wake_by_ref();
-                        }
-                    }
-                    Poll::Ready(Err(error)) => return Err(error),
-                }
+        if can_read && self.inbox.is_empty() && !self.inbox.eof {
+            if let Poll::Ready(Err(error)) = self.inbox.read::<true, _>(&mut self.io, cx, self.limit) {
+                return Err(error);
             }
         }
-        let input_blocked = can_read && self.inbox.len() >= self.limit;
+        let input_blocked = can_read && !self.inbox.is_empty();
         // An outstanding write or flush has the transport's own progress timeout.
         if !flushed || !(self.inbox.eof || input_blocked) {
             self.quiet = None;

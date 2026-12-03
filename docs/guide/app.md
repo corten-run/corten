@@ -383,8 +383,8 @@ answers any other ([below](#host-names)). What differs:
    unfinished request head gets no answer; a body cut short fails the handler's read and can
    get a 400. hyper, as Corten runs it, stops answering as soon as it sees the client's end.
    With `own_http1`, a handler or streamed body still waiting is dropped on a detected read
-   error, not a clean FIN. After a FIN, or when pipelined input fills the head-size buffer and
-   hides any further read, a wait with no output progress is bounded by `send_timeout` (60 s
+   error, not a clean FIN. After a FIN, or when buffered pipelined input may hide a FIN, a wait
+   with no output progress is bounded by `send_timeout` (60 s
    by default), even with `deadline(None)`. `send_timeout(None)` disables that bound. The app's
    deadline still applies to the start of an answer and normally fires first (30 s by default).
    Request bodies are still read as the app asks for them: the server does not read ahead of an

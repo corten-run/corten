@@ -1240,8 +1240,8 @@ impl<M: Middleware> App<M> {
     /// written as it closes, is held to it too. `None` removes it, for a server that only a proxy
     /// which reads answers as they come reaches; with [`App::header_timeout`] also `None`, the
     /// clock and its per-request work are gone. With [`App::own_http1`] on, this also bounds
-    /// a quiet wait for the handler or response body after a read-side EOF or once buffered
-    /// pipelined input reaches the request-head limit. `None` disables that bound too.
+    /// a quiet wait for the handler or response body after a read-side EOF or while buffered
+    /// pipelined input prevents checking for EOF. `None` disables that bound too.
     pub fn send_timeout(mut self, timeout: impl Into<Option<Duration>>) -> Self {
         self.connections.send_timeout = timeout.into();
         self
