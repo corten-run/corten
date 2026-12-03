@@ -461,8 +461,6 @@ export class ResourceAudit {
       evidence.retired = this.retired(evidence.before, after);
       if (svelteKit && after?.realm === evidence.before.realm)
         evidence.svelteKitRuntimeAfter = await this.lifecycle.svelteKitResourceReceipt(after);
-      if (hotwire && after?.realm === evidence.before.realm)
-        evidence.hotwireRuntimeAfter = await this.lifecycle.hotwireResourceReceipt(after);
       if (!evidence.retired?.probeAvailable) {
         if (evidence.retired && evidence.before.realm !== after?.realm) {
           // Commit proves replacement, not completion of the landing document's parser work.
@@ -499,6 +497,19 @@ export class ResourceAudit {
           || settled.realm !== after.realm || settled.scope !== after.scope
           || this.retired(evidence.before, settled)?.connected !== false) throw new Error(notReady);
         evidence.after = settled;
+      }
+      if (hotwire && after.realm === evidence.before.realm) {
+        // Turbo can update Home before a second fetch has finished. A past
+        // Document networkidle state cannot settle that same-document work.
+        evidence.hotwireDetachedResources = after;
+        await network.settle(offset, landingDeadline);
+        const settled = await this.checkpoint();
+        if (settled.at > landingDeadline || after.document.path !== "/" || settled.document.path !== "/"
+          || settled.realm !== after.realm || settled.scope !== after.scope
+          || this.retired(evidence.before, settled)?.connected !== false)
+          throw new Error("Hotwire Home scope changed or exceeded the cleanup deadline");
+        evidence.after = settled;
+        evidence.hotwireRuntimeAfter = await this.lifecycle.hotwireResourceReceipt(settled);
       }
       evidence.detachedAt = performance.now();
       await this.page.waitForLoadState("networkidle"); await network.drain();

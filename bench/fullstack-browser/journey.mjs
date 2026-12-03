@@ -299,6 +299,13 @@ export async function runJourney({ browser, app, base, profile, records, readbac
           if (leptosForm) row.leptosSubmit = await leptosForm.finish();
         }
         row.resourcesAtDOM = await resources.checkpoint();
+        if (traceHotwire) {
+          const settled = await afterHotwireRenderFrame(page, resources, row.resourcesAtDOM, deadline);
+          if (settled !== row.resourcesAtDOM) {
+            row.hotwireRenderBefore = row.resourcesAtDOM;
+            row.resourcesAtDOM = settled;
+          }
+        }
         row.dom = await observeDOM();
         if (leptosForm) row.domObservedAt = performance.now();
         await nativeForm(page, row.dom.native, app, profile.js, cdp);
@@ -563,4 +570,18 @@ export async function observedFrame(page, deadline) {
       new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("Native render frame not observed within the action deadline")), Math.max(0, deadline - performance.now())); }),
     ]);
   } finally { clearTimeout(timer); }
+}
+
+export async function afterHotwireRenderFrame(page, resources, sample, deadline) {
+  const timers = sample.unattributedDetails?.filter(({ kind }) => kind === "timers");
+  // A single extra real frame for Turbo's known one-shot render callback. The
+  // original checkpoint remains evidence, not a reason to waive live work.
+  if (sample.unattributed?.timers !== 1 || timers?.length !== 1
+    || !/\/assets\/turbo\.min-9fd88cd5\.js:5:2670\)?$/.test(timers[0].source?.[1])) return sample;
+  if (performance.now() >= deadline) throw new Error("Hotwire render checkpoint exceeded the action deadline");
+  await observedFrame(page, deadline);
+  const settled = await resources.checkpoint();
+  if (settled.at > deadline || settled.realm !== sample.realm || settled.scope !== sample.scope
+    || settled.document.path !== sample.document.path) throw new Error("Hotwire render scope changed or exceeded the action deadline");
+  return settled;
 }

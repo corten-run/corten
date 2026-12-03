@@ -693,7 +693,9 @@ test("native cleanup samples a newly committed document only when its root is re
   } finally { await browser.close(); }
 });
 
-test("early root retirement cannot hide an unowned in-flight cleanup fetch", { timeout: 30000 }, async () => {
+for (const scenario of ["ordinary", "Hotwire settled", "Hotwire still in-flight"])
+test(`${scenario} cleanup stores the early in-flight fetch without accepting unfinished work`, { timeout: 30000 }, async () => {
+  const hotwire = scenario !== "ordinary";
   let release;
   const pending = new Promise((resolve) => { release = resolve; });
   const server = createServer(async (req, res) => {
@@ -701,7 +703,7 @@ test("early root retirement cannot hide an unowned in-flight cleanup fetch", { t
     res.setHeader("content-type", "text/html");
     res.end(`<!doctype html><header><a href="/">Away</a></header><article class="marketplace"></article><script>
       document.querySelector('header a').addEventListener('click', event => {
-        event.preventDefault(); document.querySelector('article').remove(); fetch('/cleanup');
+        event.preventDefault(); history.pushState({}, '', '/'); document.querySelector('article').remove(); fetch('/cleanup');
       }, { once: true });
     </script>`);
   });
@@ -711,21 +713,34 @@ test("early root retirement cannot hide an unowned in-flight cleanup fetch", { t
     browser = await chromium.launch({ headless: true });
     const context = await browser.newContext(); await context.addInitScript(installResourceObserver);
     const page = await context.newPage(), network = observeNetwork(page);
-    await page.goto(`http://127.0.0.1:${server.address().port}`);
-    const resources = new ResourceAudit(page, await context.newCDPSession(page), true);
+    await page.goto(`http://127.0.0.1:${server.address().port}/marketplace/en-US/item_1`);
+    const lifecycle = hotwire ? { async bindRealm() {}, async hotwireResourceReceipt() { return null; } } : null;
+    const resources = new ResourceAudit(page, await context.newCDPSession(page), true, lifecycle);
     // Release only after a snapshot actually observes detachment and pending work.
     // A later completion must not erase that first complete retirement receipt.
     const checkpoint = resources.checkpoint.bind(resources);
     resources.checkpoint = async () => {
       const snapshot = await checkpoint();
-      if (snapshot.scopes.some((s) => !s.connected)) release();
+      if (scenario !== "Hotwire still in-flight" && snapshot.scopes.some((s) => !s.connected)) release();
       return snapshot;
     };
-    const cleanup = await resources.cleanup({ timeoutMs: 5000, observationMs: 25, network, runtimeErrors: [] });
-    assert.equal(cleanup.outcome, "failed", JSON.stringify(cleanup));
-    assert.equal(cleanup.after.unattributed.pendingTasks, 1, JSON.stringify(cleanup));
-    assert.match(cleanup.failures.join("; "), /Unattributed native resources/);
-    assert.ok(cleanup.after.unattributedDetails.some((e) => e.kind === "pendingTasks" && e.source.some((s) => s.includes("fetch"))));
+    const cleanup = await resources.cleanup({ timeoutMs: scenario === "Hotwire still in-flight" ? 2000 : 5000,
+      observationMs: 25, network, runtimeErrors: [], hotwire });
+    const early = hotwire ? cleanup.hotwireDetachedResources : cleanup.after;
+    assert.equal(early.unattributed.pendingTasks, 1);
+    assert.ok(early.unattributedDetails.some((e) => e.kind === "pendingTasks" && e.source.some((s) => s.includes("fetch"))));
+    if (scenario === "Hotwire settled") {
+      assert.equal(cleanup.outcome, "observed", cleanup.failures.join("; "));
+      assert.equal(cleanup.after.unattributed.pendingTasks, 0);
+      assert.equal(cleanup.after.scope, early.scope);
+      assert.ok(cleanup.after.at > early.at);
+      assert.ok(cleanup.requests.some((r) => r.path === "/cleanup" && r.completed));
+    } else {
+      assert.equal(cleanup.outcome, "failed");
+      assert.equal(cleanup.after, early);
+      assert.match(cleanup.failures.join("; "), hotwire ? /Native request completion not observed/ : /Unattributed native resources/);
+    }
+    release();
     await context.close();
   } finally {
     release(); if (browser) await browser.close();
