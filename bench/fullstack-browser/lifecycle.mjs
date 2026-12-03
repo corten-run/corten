@@ -486,7 +486,7 @@ function networkCoverage(journal, requests, sockets = [], routeReads = [], histo
       const { clickedAt, seenAt } = doc.historyHome ?? {};
       const before = prior?.doc;
       const history = events.filter((e) => e.event === "Page.navigatedWithinDocument" && e.frame === doc.frame
-        && e.receivedAt >= clickedAt && e.receivedAt <= identity?.finishedAt);
+        && e.receivedAt >= before?.observedAt && e.receivedAt <= identity?.finishedAt);
       const [landing] = history;
       const created = bound ? events.filter((e) => e.event === "Runtime.executionContextCreated" && e.default === true
         && e.context === binding.context && e.uniqueId === binding.uniqueId && e.frame === doc.frame) : [];
@@ -499,7 +499,7 @@ function networkCoverage(journal, requests, sockets = [], routeReads = [], histo
         || created.length !== 1 || !Number.isInteger(binding.context) || !finite(created[0].receivedAt) || !finite(binding.observedAt)
         || created[0].receivedAt > binding.observedAt || binding.observedAt > before.observedAt
         || ![clickedAt, seenAt].every(finite) || before.identityObservation.finishedAt > clickedAt
-        || seenAt > doc.observedAt || !landing || history.length !== 1 || landing.receivedAt > seenAt
+        || seenAt > doc.observedAt || !landing || history.length !== 1 || landing.receivedAt < clickedAt || landing.receivedAt > seenAt
         || landing.navigationType !== "historyApi" || landing.loader !== doc.loader || landing.scheme !== "http:"
         || landing.path !== "/" || landing.urlSha256 !== identity.documentSha256 || matched.length || documents.length
         || landing.urlSha256 !== prior.document.dispatch.homeUrlSha256

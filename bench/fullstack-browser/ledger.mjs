@@ -199,6 +199,7 @@ export function reconcileNativeNetwork(evidence, documentNavigation = evidence.d
       need(replacement || home && network.historyHomes.length === 1 && before.realm === target.realm
         && opening.observer === lastAction.dom?.observer && opening.scope === lastAction.dom?.scope
         && opening.scope === before.scope && opening.realm === before.realm
+        && opening.path === before.document?.path && opening.observedAt <= before.at
         && j.documents.filter((d) => d.observer === opening.observer).length === 1
         && doc.realm === target.realm && doc.scope === target.scope
         && scopes.length === 1 && scopes[0].connected === true

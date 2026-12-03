@@ -32,7 +32,11 @@ test("target discovery records only its acknowledged native command boundary", a
   assert.equal(failed.snapshot().observationFailures.at(-1)?.phase, "target-discovery");
 });
 
-test("Leptos Home history receipt retains the original native loader without inventing a GET", { timeout: 15000 }, async () => {
+for (const [description, intermediate] of [
+  ["history receipt retains the original native loader without inventing a GET", null],
+  ["refuses an intervening pathname change", "/marketplace/en-US/item_2"],
+  ["refuses an intervening query change", "/marketplace/en-US/item_1?extra=1"],
+]) test(`Leptos Home ${description}`, { timeout: 15000 }, async () => {
   const server = createServer((req, res) => {
     res.setHeader("content-type", "text/html");
     res.end(`<!doctype html><header><a href="/">Home</a></header><article class="marketplace" id="old">Item</article><script>
@@ -61,39 +65,55 @@ test("Leptos Home history receipt retains the original native loader without inv
       url: { path: new URL(page.url()).pathname }, native: await page.evaluate(nativeDOM) });
     const old = await audit.checkpoint(), openingDOM = await parser(old);
     await journal.recordDocument(openingDOM, old);
+    if (intermediate) {
+      const intervening = once(cdp, "Page.navigatedWithinDocument");
+      await page.evaluate((to) => history.pushState({}, "", to), intermediate);
+      const [change] = await intervening;
+      assert.equal(change.url, origin + intermediate);
+      assert.equal(change.navigationType, "historyApi");
+      assert.equal(await page.locator("#old").count(), 1);
+    }
     const before = journal.frames.get(journal.target.target), observed = once(cdp, "Page.navigatedWithinDocument");
-    const clickedAt = performance.now();
-    await page.getByRole("link", { name: "Home", exact: true }).click();
+    const cleanup = await audit.cleanup({ timeoutMs: 5000, observationMs: 25, network, runtimeErrors: [] });
+    assert.equal(cleanup.outcome, "observed", cleanup.failures.join("; "));
+    const { before: preClick, after: home, navigation: { at: clickedAt } } = cleanup;
+    assert.equal(preClick.scope, old.scope);
+    assert.equal(preClick.document.path, new URL(intermediate ?? old.document.path, origin).pathname);
     const [row] = await observed;
     assert.equal(row.navigationType, "historyApi");
     assert.equal(await page.locator("#old").count(), 0);
     assert.equal(journal.frames.get(journal.target.target), before);
     assert.equal(journal.events.some((r) => r.event === "Network.requestWillBeSent" && r.path === "/"), false);
     const receipts = journal.events.filter((r) => r.event === "Page.navigatedWithinDocument");
-    assert.equal(receipts.length, 1);
-    const { receivedAt, ...receipt } = receipts[0];
+    assert.equal(receipts.length, intermediate ? 2 : 1);
+    const { receivedAt, ...receipt } = receipts.at(-1);
     assert.ok(receivedAt > before.receivedAt);
     assert.deepEqual(receipt, { event: "Page.navigatedWithinDocument", path: "/", scheme: "http:",
       urlSha256: createHash("sha256").update(origin + "/").digest("hex"), frame: before.frame, loader: before.loader,
       navigationType: "historyApi" });
-    const home = await audit.checkpoint();
     assert.equal(home.realm, old.realm); assert.notEqual(home.scope, old.scope);
-    const released = await audit.checkpoint();
-    await journal.recordDocument(await parser(released), released, { clickedAt, seenAt: home.at });
+    const terminal = await audit.checkpoint();
+    await journal.recordDocument(await parser(terminal), terminal, { clickedAt, seenAt: home.at });
     await network.drain();
     const snapshot = await journal.finishObservation({ observationMs: 25 });
-    assert.deepEqual(nativeNetworkRequests(snapshot).reasons, []);
     const evidence = { architecture: "leptos", environment: { js: true }, platformLifecycle: snapshot,
       steps: [{ dom: openingDOM, resources: old }],
-      harnessClosedLifecycle: structuredClone(snapshot), requestLedger: network.rows,
-      nativeCleanup: { outcome: "observed", before: old, after: home, released, navigation: { via: "native-header-link", path: "/", at: clickedAt } } };
+      harnessClosedLifecycle: structuredClone(snapshot), requestLedger: network.rows, nativeCleanup: cleanup };
     const replay = reconcileNativeNetwork(evidence);
-    assert.equal(replay.outcome, "reconciled", replay.reasons.join("; "));
-    const openingDispatch = replay.requests.find(({ dispatch }) => dispatch.type === "Document" && dispatch.loader === before.loader).dispatch;
-    assert.equal(openingDispatch.homeUrlSha256, receipt.urlSha256);
     const workers = replayWorkerAbsence(snapshot);
     assert.equal(workers.status, "verified", workers.blocked.join("; "));
     const peer = replayPeerApplicability(snapshot, workers, replay);
+    if (intermediate) {
+      assert.ok(snapshot.documents[0].observedAt < receipts[0].receivedAt && receipts[0].receivedAt < clickedAt);
+      assert.deepEqual({ native: nativeNetworkRequests(snapshot).historyHomes.length, network: replay.outcome, peer: peer.status },
+        { native: 0, network: "unknown", peer: "blocked" });
+      assert.deepEqual(replay.reasons, ["Leptos Home has no bound same-document history observation"]);
+      return;
+    }
+    assert.deepEqual(nativeNetworkRequests(snapshot).reasons, []);
+    assert.equal(replay.outcome, "reconciled", replay.reasons.join("; "));
+    const openingDispatch = replay.requests.find(({ dispatch }) => dispatch.type === "Document" && dispatch.loader === before.loader).dispatch;
+    assert.equal(openingDispatch.homeUrlSha256, receipt.urlSha256);
     assert.equal(peer.status, "verified", peer.blocked.join("; "));
     assert.ok(replayPeerApplicability(snapshot, workers, { ...replay }).blocked.includes("native-parser-document-network-unmatched"));
     const stripped = structuredClone(snapshot);
@@ -127,6 +147,8 @@ test("Leptos Home history receipt retains the original native loader without inv
     withRelease.nativeCleanup.released.scope = "forged-home-scope";
     const disconnected = structuredClone(evidence);
     disconnected.nativeCleanup.after.scopes.find((s) => s.scope === home.scope).connected = false;
+    const wrongBeforePath = structuredClone(evidence);
+    wrongBeforePath.nativeCleanup.before.document.path = "/marketplace/en-US/item_2";
     const realmMutations = [undefined, "forged-home-realm"].map((realm) => {
       const after = { ...home, realm };
       if (realm === undefined) delete after.realm;
@@ -163,7 +185,7 @@ test("Leptos Home history receipt retains the original native loader without inv
     const missingOrigin = mutateJournals((j) => {
       delete j.events.find((e) => e.event === "Network.requestWillBeSent" && e.request === openingDispatch.request).homeUrlSha256;
     });
-    const cases = { forgedScope, withInventory, withRelease, disconnected, missingRealm: realmMutations[0], renamedRealm: realmMutations[1],
+    const cases = { forgedScope, withInventory, withRelease, disconnected, wrongBeforePath, missingRealm: realmMutations[0], renamedRealm: realmMutations[1],
       extraOpening, wrongOpeningObserver, wrongOpeningScope, missingCreation, earlyDestruction, otherPort, missingOrigin };
     assert.deepEqual(Object.fromEntries(Object.entries(cases).map(([key, e]) => [key, reconcileNativeNetwork(e).outcome])),
       Object.fromEntries(Object.keys(cases).map((key) => [key, "unknown"])));
