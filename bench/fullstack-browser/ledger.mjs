@@ -159,13 +159,13 @@ export function reconcileNativeNetwork(evidence, documentNavigation = evidence.d
       .map((r) => r.dispatch.request));
     const c = evidence.nativeCleanup, last = evidence.steps?.at(-1), target = c?.after;
     const needsHistoryHome = evidence.architecture === "leptos" && evidence.environment?.js === true
-      && c?.navigation?.via === "native-header-link" && c.navigation.path === "/"
-      && text(c.before?.realm) && c.before.realm === target?.realm
+      && text(c?.before?.realm) && c.before.realm === target?.realm
       && text(c.before.scope) && text(target.scope) && c.before.scope !== target.scope;
     const historyHomes = j.documents?.filter((d) => d.historyHome !== undefined) ?? [];
     if (needsHistoryHome || historyHomes.length) {
       const [doc] = historyHomes;
-      need(needsHistoryHome && historyHomes.length === 1 && target.document?.path === "/"
+      need(needsHistoryHome && historyHomes.length === 1
+        && c.navigation?.via === "native-header-link" && c.navigation.path === "/" && target.document?.path === "/"
         && doc.realm === target.realm && doc.scope === target.scope
         && c.before.scope === last?.resources?.scope && c.before.realm === last.resources.realm
         && [c.before.at, c.navigation.at, target.at].every(finite) && c.before.at <= c.navigation.at && c.navigation.at <= target.at

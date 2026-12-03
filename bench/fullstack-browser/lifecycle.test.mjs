@@ -96,6 +96,13 @@ test("Leptos Home history receipt retains the original native loader without inv
     const missingHome = reconcileNativeNetwork({ ...evidence, platformLifecycle: stripped });
     assert.equal(missingHome.outcome, "unknown");
     assert.deepEqual(missingHome.reasons, ["Same-document Home parser observation does not match the Leptos cleanup"]);
+    for (const navigation of [{ ...evidence.nativeCleanup.navigation, via: "other" },
+      { ...evidence.nativeCleanup.navigation, path: "/elsewhere" }]) {
+      const relabelled = reconcileNativeNetwork({ ...evidence, platformLifecycle: stripped,
+        nativeCleanup: { ...evidence.nativeCleanup, navigation } });
+      assert.equal(relabelled.outcome, "unknown");
+      assert.deepEqual(relabelled.reasons, missingHome.reasons);
+    }
     assert.equal(reconcileNativeNetwork({ ...evidence, architecture: "next-pages" }).outcome, "unknown");
     assert.equal(reconcileNativeNetwork({ ...evidence, nativeCleanup: { ...evidence.nativeCleanup,
       after: { ...home, scope: old.scope } } }).outcome, "unknown");
