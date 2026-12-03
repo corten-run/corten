@@ -59,6 +59,21 @@ const LONG = `${"a".repeat(4095)}_`;
 const ENCODED = `${"a".repeat(4093)}%4a`;
 const SHORT = "a.test";
 const SUBDOMAIN = "seller-desk.localhost";
+const POST_BODY = " ".repeat(398) + "20";
+
+/** The separate HTTP head and body of the kit's fixed-width post-body fixture. @param {Buffer} request */
+export function postReadBounds(request) {
+  const head = request.indexOf("\r\n\r\n") + 4;
+  if (head < 4 || head + POST_BODY.length >= request.length) throw new Error("not a complete post-body fixture");
+  return { head, bodyEnd: head + POST_BODY.length, end: request.length };
+}
+
+/** The second head's suffix starts past the limit after a leading empty line and a method.
+ * @param {(port: number) => string} tail */
+const postThenLong = (tail) => (/** @type {number} */ port) => Buffer.concat([
+  post("/baseline11?a=1&b=2", "text/plain", POST_BODY)(port),
+  Buffer.from(`\r\n${"A".repeat(298)}${tail(port)}`),
+]);
 
 /** The probe's page: from its doctype to its last row, 119 and 7 times 119. */
 const PAGE = /^<!DOCTYPE html>.*<td>119<\/td><td>A row of the page, about as long as a row of a listing is<\/td><td>833<\/td><\/tr><\/table><\/main><\/body><\/html>$/s;
@@ -84,9 +99,10 @@ const prefill = (/** @type {RegExp} */ input) => new RegExp(PREFILL_START.source
  * `App::own_http1(true)` (`PROBE_OWN_HTTP1=1`); without it the switch is off, as an app has it.
  * `before` names a request sent once and checked on the same connection before the case's requests.
  * `turnover` opens a connection per request and reads it through the server's EOF: ordinary close or a 101.
+ * `afterPost` requires the kept `post` answer before the closing answer, on each connection.
  * `keep10` sends one request at a time on a kept HTTP/1.0 connection and requires that mode in the answer.
  * `accessLog` enables `App::access_log` and the probe's access event sink (`PROBE_ACCESS_LOG=1`).
- * @typedef {{ configuration: "api" | "pages" | "public-page" | "screen" | "switch" | "answers" | "rebuilt" | "prefills" | "short-head", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch", request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string, status?: 204 | 400 | 431 | 501, allow?: string }} Case
+ * @typedef {{ configuration: "api" | "pages" | "public-page" | "screen" | "switch" | "answers" | "rebuilt" | "prefills" | "short-head", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch", afterPost?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string, status?: 204 | 400 | 431 | 501, allow?: string }} Case
  * @type {Record<string, Case>}
  */
 const off = {
@@ -176,6 +192,14 @@ const off = {
     configuration: "short-head", turnover: "close", status: 431, body: "",
     request: () => Buffer.from(`${"A".repeat(20)} /${"x".repeat(278)}`),
   },
+  "post-long-many-fields": {
+    configuration: "short-head", turnover: "close", afterPost: true, status: 431, body: "",
+    request: postThenLong((port) => ` / HTTP/1.1\r\nHost: localhost:${port}\r\n${Array.from({ length: 101 }, (_, i) => `x-${i}: 1\r\n`).join("")}\r\n`),
+  },
+  "post-long-method-byte": {
+    configuration: "short-head", turnover: "close", afterPost: true, status: 400, body: "",
+    request: postThenLong(() => "\x01 / HTTP/1.1\r\n\r\n"),
+  },
   "many-request-fields": {
     configuration: "api", turnover: "close", status: 431, body: "",
     request: get("/", Array.from({ length: 100 }, (_, i) => `x-${i}: 1`)),
@@ -199,13 +223,15 @@ off["get-log"] = { .../** @type {Case} */ (off.get), accessLog: true };
  */
 export const OWN = ["get", "post", "unstaged", "pipeline", "get-browser", "page-browser", "unstaged-any-long", "unstaged-any-long-split",
   "post-chunked", "post-chunked-extensions", "close", "switch", "get-10", "options-star", "connect-tunnel", "connect-portless",
-  "empty-leading-lines", "long-method-head", "short-method-head", "many-request-fields"];
+  "empty-leading-lines", "long-method-head", "short-method-head", "post-long-many-fields", "post-long-method-byte", "many-request-fields"];
 
 /** The two connections intentionally differ before a request line (docs/design.md#choice-own-http1).
  * @type {Readonly<Record<string, Pick<Case, "status" | "body">>>} */
 const ownAnswer = {
   "empty-leading-lines": { status: 400, body: "" },
   "long-method-head": { status: 501, body: "" },
+  "post-long-many-fields": { status: 501, body: "" },
+  "post-long-method-byte": { status: 501, body: "" },
 };
 
 /** Every case: switch-off first, then switch-on. @type {Record<string, Case>} */
@@ -268,12 +294,12 @@ const hasFraming = (head) => fieldValues(head, "content-length:").length > 0 || 
 const hasValidFields = (head) => head.split("\r\n").slice(1).every((line) => /^[!#$%&'*+.^_`|~0-9A-Za-z-]+:/.test(line));
 
 /** @param {string} name @param {Pick<Case, "body" | "encoding" | "type" | "keep10" | "turnover" | "status" | "allow">} expected @param {Buffer} answer */
-function checkAnswer(name, { body, encoding, type, keep10, turnover, status = turnover === "switch" ? 101 : 200, allow }, answer) {
+function checkAnswer(name, { body, encoding, type, keep10, turnover, status = turnover === "switch" ? 101 : 200, allow }, answer, kept = false) {
   const end = answer.indexOf("\r\n\r\n");
   if (end === -1) return "not a whole answer head";
   const head = answer.latin1Slice(0, end);
   if (!head.startsWith(`HTTP/${keep10 ? "1.0" : "1.1"} ${status} `)) return `not a ${status}: ${head.split("\r\n")[0]}`;
-  if (status !== 200 && status !== 101 && !hasValidFields(head)) return "invalid response header field name";
+  if ((kept || (status !== 200 && status !== 101)) && !hasValidFields(head)) return "invalid response header field name";
   const one = (/** @type {string} */ field, /** @type {string} */ value, insensitive = false) => {
     const values = fieldValues(head, field);
     return values.length === 1 && (insensitive ? values[0]?.toLowerCase() : values[0]) === value;
@@ -289,7 +315,7 @@ function checkAnswer(name, { body, encoding, type, keep10, turnover, status = tu
     if (hasFraming(head) || answer.length !== end + 4) return "a 204 cannot frame or carry HTTP content";
     const methods = fieldValues(head, "allow:");
     if (methods.length !== 1 || methods[0]?.split(",").map((method) => method.trim()).join(",") !== allow) return `expected a single Allow with ${allow}`;
-  } else if (keep10 || turnover === "close" || status >= 400) {
+  } else if (kept || keep10 || turnover === "close" || status >= 400) {
     if (keep10 || turnover === "close") {
       const connection = keep10 ? "keep-alive" : "close";
       if (!one("connection:", connection, true)) return `expected a single Connection: ${connection}`;
@@ -360,6 +386,28 @@ export class Answers {
       this.#unread = this.#unread.subarray(size);
     }
   }
+}
+
+/** Verify an entire capture before masking each HTTP head independently.
+ * @param {string} name @param {Buffer} bytes */
+export function recorded(name, bytes) {
+  const expected = cases[name];
+  if (expected?.turnover === "switch") {
+    const why = unexpected(name, bytes);
+    return { why, bytes: why ? bytes : masked(bytes) };
+  }
+  const reader = new Answers();
+  const frames = reader.push(bytes);
+  const count = expected?.afterPost ? 2 : 1;
+  if (frames.length !== count || reader.pending) {
+    return { bytes, why: count === 2 ? "expected two complete answers and no more" : "not one whole answer and no more" };
+  }
+  if (expected?.afterPost) {
+    const wrong = checkAnswer("post", /** @type {Case} */ (cases.post), /** @type {Buffer} */ (frames[0]), true);
+    if (wrong) return { bytes, why: `the first answer: ${wrong}` };
+  }
+  const why = unexpected(name, /** @type {Buffer} */ (frames[count - 1]));
+  return { why, bytes: why ? bytes : Buffer.concat(frames.map(masked)) };
 }
 
 /**

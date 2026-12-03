@@ -34,7 +34,8 @@ item 2 asks for cycles under load as well, which this kit does not give.
 
 ## The cases
 
-Each case measures one request. The `api` and `pages` configurations keep every `App` default
+Each case measures one request unless the table names a request pair. The `api` and `pages`
+configurations keep every `App` default
 unless a case asks for Corten's own connection or access logging. The former has an API and no
 pages; the latter has pages and no API. The `public-page` configuration serves the same document as `pages` at the
 same address, but the handler returns `Public<HtmlResult>` and `kept_answers(0)` disables the
@@ -59,6 +60,8 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `empty-leading-lines`, `empty-leading-lines-own` | Same as `options-star` | 34 CRLFs before a `get` that asks for close | Hyper: length-framed 200 with `3`; Corten: empty 400. Both close |
 | `long-method-head`, `long-method-head-own` | `short-head`: `api` with a 300-byte request head limit | Exactly 300 method bytes, with no request-line suffix | Hyper: empty 431; Corten: empty 501. Both close |
 | `short-method-head`, `short-method-head-own` | Same as `long-method-head` | A 20-byte method and an unfinished target, stopping at the 300-byte head limit | An empty 431 followed by close |
+| `post-long-many-fields`, `post-long-many-fields-own` | Same as `long-method-head` | A staged POST with a 400-byte body, followed on the same socket by an over-limit method and too many fields | The kept POST's 200 and `23`, then Hyper's empty 431 or Corten's empty 501, then clean EOF |
+| `post-long-method-byte`, `post-long-method-byte-own` | Same as `long-method-head` | The same POST, then the over-limit method with a control byte beyond the head limit | The same 200, then Hyper's empty 400 or Corten's empty 501, then clean EOF |
 | `many-request-fields`, `many-request-fields-own` | Same as `options-star` | A GET with 101 fields, including `Host` | An empty 431 followed by close |
 | `switch`, `switch-own` | `switch`, with `App::own_http1` off and on | `GET /socket` with a WebSocket handshake, once per connection | 101, `Connection: upgrade`, `Upgrade: websocket`, the expected `Sec-WebSocket-Accept`, `88 00` (an empty WebSocket close frame, hexadecimal), then EOF |
 | `close`, `close-own` | `switch`, with `App::own_http1` off and on | `GET /socket` with `Connection: close`, once per connection | 200, `Connection: close`, length-framed `ok`, then EOF |
@@ -130,6 +133,18 @@ fields of one sample are not an atomic snapshot. Under Valgrind the client inste
 actual reads of the accepted socket in Valgrind's syscall log. After the run it checks the
 whole log against the planned cuts, including every request's end. A piece may take several
 reads, but a read across a cut gives no figure. Neither check adds code to the serving thread.
+
+The post-body turnover cases send the POST head first, wait for that head to be read, then
+writes the body and the following request together. The count includes **both requests and one
+socket's full life**, not the cost of an isolated refusal. In each counted run the syscall trace
+must establish, separately for every accepted socket, that a read beginning in the POST body
+also brought in the complete following request. Sending the bytes together is not proof of that
+read. Each saved count window carries the case, port, verified head and final offsets, and one
+body-relative start offset for that last read on every warm-up and counted socket, in order.
+The reader refuses missing or out-of-range proof. In these figures the JSON field `requests`
+counts the pairs, one pair per socket. The answer capture requires exactly two strictly framed
+responses in order and clean EOF;
+an absent, partial, or extra reply is not an answer for the case. The row does not measure latency.
 
 [`build.sh`](build.sh) first builds the probe with the `own-http1` feature that calls
 `App::own_http1`. Unrelated stdout, including JSON with a non-Cargo `reason`, does not invalidate
@@ -622,14 +637,15 @@ On one runner it does what [Running it](#running-it) says, the first three by
    all, whatever it left, and the table is written without its figures. A successful build
    leaves its probe's SHA-256, which the log prints (`the probe built against base: sha256 ...`).
 2. Clears prior answers, figures, refusals and capability records in both readings directories
-   before either build can be skipped, then takes kept-case answers on base and head
+   before either build can be skipped, verifies both executable checksums on the hosted path,
+   then takes kept-case answers on the retained probe or on base and head
    (`count.mjs --answers`). A failed capture fails the batch but leaves later cases eligible for
    capture. A kept answer is saved only after the socket closes with no bytes left over.
 3. Takes each run [`compare.mjs`](compare.mjs) names (`node compare.mjs --readings`) with
-   `--json`, a case a run, base then head for each: kept instructions (three windows each),
+   `--json`, a case a run, base then head for each case with distinct probes: kept instructions (three windows each),
    five kept rows at depth 16, kept allocations, and the six idle readings (three with the
    switch off and three with it on, each repeated three times a build). Only after these
-   does it take turnover answers on both sides, then turnover instructions and allocations.
+   does it take turnover answers, then turnover instructions and allocations.
    The cases with the switch
    on took the readings from 297 seconds to 452 on an 8-CPU host (`job.sh read`, one run
    each, with the kit at `2f8984ddc` and at `8c4957bea`), about half as long again; the hosted
@@ -637,11 +653,16 @@ On one runner it does what [Running it](#running-it) says, the first three by
    request that adds the switch (on `17aa12549`, `69bfdbebf`, `554e0c57f` and `2f8984ddc`),
    so the estimate is 236 to 438 seconds of readings, not total job time. Just before starting
    `timeout`, the job samples the clock. It skips starting a reading if the sample is at or
-   past `STOP_AT`, 24 minutes from the first step. Otherwise it gives the reading the
+   past `STOP_AT`, 36 minutes from the first step. A prior hosted run reached the old 24-minute
+   cutoff while collecting turnover allocations; on that runner a standalone turnover
+   instruction row took about 13 seconds per build and a paced allocation row about 12.
+   A later identical-binary run still ran out of time at the 36-minute cutoff with three
+   allocation rows incomplete ([hosted Request Cost job](https://github.com/corten-run/corten/actions/runs/47187298928/job/144542733187)).
+   Otherwise the job gives the reading the
    remaining time at that sample, at most 120 seconds. A launch can cross the cutoff after
    the sample, and a stopped run can take 10 more seconds to end. The six minutes left for
    the table are a reserve, not a guarantee. The checkout, the toolchain and the builds are
-   not held to those 24 minutes: the workflow's 30-minute job limit bounds everything, and
+   not held to those 36 minutes: the workflow's 42-minute job limit bounds everything, and
    if setup or builds spend it there is no table. Turnover runs last inside those limits.
    A failed reading, including a turnover allocation window with a non-multiple, gets one
    retry (at most two attempts) in the same job if time remains. The job keeps the status
@@ -684,7 +705,8 @@ the paced window described under [Allocations](#how-a-number-is-read). Both kind
 reading must carry the sweep proof.
 
 An ordinary answer capture contains one whole answer by its `Content-Length`, with nothing
-after it, and must match the case. A switch capture instead contains the 101 head and exactly
+after it, and must match the case. The post-body pair instead has two length-framed answers in
+order, each checked against its request. A switch capture contains the 101 head and exactly
 the expected WebSocket close frame. There is no `Content-Length` or `Transfer-Encoding` on
 that 101: the client reads through EOF, and the comparator bypasses the length parser and checks
 the complete saved bytes with the case oracle. Anything else is no figure or no answer, and a
@@ -729,15 +751,19 @@ line, or how many there are and at which lines. When two different binaries answ
 those cases are named above the table and fail nothing: a change may be meant to change an
 answer, and the review weighs a count of two different jobs.
 
-**One binary.** When both builds built and their probes have one SHA-256, base and head are the
-same binary, byte for byte, and the kit that runs them is the checkout's for both, so nothing
-the job reads can differ by the change. The verdict is then
-`One binary: nothing compared.`, with the checksum, and the job passes whatever the
-description declares. The tables show the available readings from two runs of one binary. The
-verdict says what the rule would have read of them as two builds: they are an A/A of the
-runner and decide nothing. [Design Choice 76](../../docs/design.md#choice-counted-or-measured)
-records the maintainer's ruling and why these readings are kept as evidence for the idle
-floor. Builds that are two binaries are compared as above, whatever the change is: a change
+**One binary.** Hosted `job.sh read --reuse-identical` rehashes both probes. If their
+checked SHA-256 and exact HTTP/1 capability records match, the checkout's kit and runner use
+only head's probe. The verdict is `One binary: nothing compared.`, with the checksum; a
+complete single observation passes regardless of the description, and missing or refused
+evidence is reported and fails the single-observation run. There are no synthetic base
+readings, deltas or A/A claims. The hosted report requires the read job's collection receipt
+for either path. It binds both probe hashes (or a failed build) and, for the single set,
+both saved capability records. A rebuild removes the receipt. A missing or conflicting
+receipt cannot select the legacy report.
+To study runner spread explicitly, use `job.sh read` without
+`--reuse-identical`: the earlier two-set report still reads those A/A figures without applying
+the comparison thresholds. [Design Choice 76](../../docs/design.md#choice-counted-or-measured)
+records the reason. Builds that are two binaries are compared as above, whatever the change is: a change
 that is not to rendering, the runtime or the request path but changes the probe's binary
 (a comment can: built as `build.sh` builds it, with Corten's crates as at `4fd6fd348`, the
 probe differed from the unedited build when a comment was added at the top of
@@ -812,6 +838,8 @@ check is not independent evidence that base lacked the method or that its switch
 The same comparison of two builds counted on a host of one's own: put the `--json` outputs
 in files as `--readings` names them, `--answers` captures under `answers/`, and copy each
 binary's `.own-http1` file to `own-http1` in its readings directory, as `job.sh read` does.
+Keep the kit revision with saved readings. Reopen older results with the kit that produced
+them; a newer kit can require cases the older kit never ran.
 
 ```sh
 node bench/request-cost/compare.mjs --readings

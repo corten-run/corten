@@ -11,7 +11,7 @@ const prefills = {
 
 /** The answer a case must get, as `count.mjs --answers` writes it. @param {string} name */
 export function answer(name) {
-  const { body, encoding, keep10, turnover, type, status, allow } = /** @type {typeof cases[string]} */ (cases[name]);
+  const { body, encoding, keep10, turnover, type, status, allow, afterPost } = /** @type {typeof cases[string]} */ (cases[name]);
   if (turnover === "switch") return Buffer.from("HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: websocket\r\nsec-websocket-accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\ndate: -\r\n\r\n\x88\x00", "latin1");
   if (status === 204) return Buffer.from(`HTTP/1.1 204 No Content\r\nallow: ${allow}\r\ndate: -\r\n\r\n`);
   const input = prefills[/** @type {keyof typeof prefills} */ (name)];
@@ -20,5 +20,6 @@ export function answer(name) {
   const policy = name === "page-public" ? "cache-control: public, max-age=60\r\n" : type ? `content-type: ${type}\r\n` : turnover === "close" ? "connection: close\r\n" : keep10 ? "connection: keep-alive\r\n" : "";
   const reason = status === 400 ? "400 Bad Request" : status === 431 ? "431 Request Header Fields Too Large"
     : status === 501 ? "501 Not Implemented" : "200 OK";
-  return Buffer.concat([Buffer.from(`HTTP/${keep10 ? "1.0" : "1.1"} ${reason}\r\ncontent-length: ${sent.length}\r\n${encoding ? `content-encoding: ${encoding}\r\n` : ""}${policy}date: -\r\n\r\n`), sent]);
+  const reply = Buffer.concat([Buffer.from(`HTTP/${keep10 ? "1.0" : "1.1"} ${reason}\r\ncontent-length: ${sent.length}\r\n${encoding ? `content-encoding: ${encoding}\r\n` : ""}${policy}date: -\r\n\r\n`), sent]);
+  return afterPost ? Buffer.concat([answer("post"), reply]) : reply;
 }
