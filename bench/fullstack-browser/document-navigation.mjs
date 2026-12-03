@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
-import { replacedRealm, validatePlatformRetirement } from "./lifecycle.mjs";
+import { leptosObserverSha256, replacedRealm, validatePlatformRetirement } from "./lifecycle.mjs";
 import { readbackEntries, reconcileNativeNetwork, reconcileRequests, semanticRequestKey } from "./ledger.mjs";
 import { replayPeerApplicability, replayWorkerAbsence } from "./native-lifetimes.mjs";
 import { reconcileUpstream } from "./upstream.mjs";
@@ -42,9 +42,11 @@ export function replayLeptosDocumentResources(e, profile, { actionTimeoutMs, obs
       && j.coverage?.runtime === true && j.coverage.pageFrames === true && j.coverage.pageNetwork === true
       && j.observationFailures?.length === 0 && Array.isArray(events)
       && ordered(b.startedAt, b.applicationStartedAt, b.terminalStartedAt, b.endedAt, e.requestLedgerEndedAt)
-      && b.endedAt - b.terminalStartedAt >= observationMs, "Incomplete Leptos listener observation");
+      && b.endedAt - b.terminalStartedAt >= observationMs
+      && events.every((r) => ordered(r.receivedAt, b.endedAt)
+        && (r.finishedAt === undefined || ordered(r.receivedAt, r.finishedAt, b.endedAt))), "Incomplete Leptos listener observation");
     const observer = exactly(events.filter((v) => v.event === "leptos-window-observer"));
-    need(hash(observer?.sha256) && ordered(observer.receivedAt, b.startedAt), "Missing Leptos document-start observer");
+    need(observer?.sha256 === leptosObserverSha256 && ordered(observer.receivedAt, b.startedAt), "Missing Leptos document-start observer");
     const namespace = exactly(events.filter((v) => v.event === "native-network-observer"));
     need(namespace?.namespaceKind === "observer-assigned" && id(namespace.observerSession)
       && id(namespace.targetId) && namespace.targetId === j.target?.target
@@ -58,7 +60,7 @@ export function replayLeptosDocumentResources(e, profile, { actionTimeoutMs, obs
       && Math.max(...clocks.map((r) => r.at - r.receivedAt / 1000)) <= Math.min(...clocks.map((r) => r.at - r.startedAt / 1000)),
     "Unresolved Leptos native clock");
     const latestOffset = Math.min(...clocks.map((r) => r.at - r.startedAt / 1000));
-    function asset(path, type, script, realm, commit, firstSample) {
+    function asset(path, type, script, realm, commit, firstSample, start) {
       const match = exactly(events.filter((r) => r.event === "Network.requestWillBeSent" && r.frame === realm.frame && r.loader === realm.loader && r.path === path));
       need(match && match.type === type && match.sameDocumentOrigin === true && match.method === "GET" && match.redirectStatus === null
         && match.urlSha256 === script.urlSha256 && hash(script.urlSha256) && id(match.request)
@@ -72,6 +74,8 @@ export function replayLeptosDocumentResources(e, profile, { actionTimeoutMs, obs
         && events.every((r) => r.event !== "Network.loadingFailed" || r.request !== match.request)
         && terminal && stack && stack.at === response.timing?.requestTime
         && ordered(firstClock.at, match.at, stack.at, headers, terminal.at, lastClock.at) && ordered(match.at, response.at)
+        // The highest feasible offset gives the earliest possible host dispatch.
+        && match.at >= start / 1000 + latestOffset
         && [match, stack, response, terminal].every((r) => ordered(firstClock.at, r.at, Math.min(lastClock.at, r.receivedAt / 1000 + latestOffset)))
         && (type !== "Other" || response.mime === "application/wasm"), "Unproved Leptos bootstrap response");
       need(body && body.originId === nativeOriginId(namespace, match, 0) && body.observerSession === namespace.observerSession
@@ -100,8 +104,8 @@ export function replayLeptosDocumentResources(e, profile, { actionTimeoutMs, obs
         && init.scriptLanguage === "JavaScript" && init.isModule === false && init.urlSha256 === null && init.sha256 === observer.sha256
         && glue.scriptLanguage === "JavaScript" && glue.isModule === true && glue.sha256 === leptosBootstrap.glue
         && wasm.scriptLanguage === "WebAssembly" && wasm.isModule === false && wasm.sha256 === leptosBootstrap.wasm, "Unexpected Leptos caller code");
-      asset("/pkg/item_page.js", "Script", glue, realm, commit, sample);
-      asset("/pkg/item_page.wasm", "Other", wasm, realm, commit, sample);
+      asset("/pkg/item_page.js", "Script", glue, realm, commit, sample, start);
+      asset("/pkg/item_page.wasm", "Other", wasm, realm, commit, sample, start);
       const registrations = events.filter((r) => r.event === "leptos-window-registration" && (r.realm === sample.realm || r.uniqueId === realm.uniqueId));
       need(registrations.length === 2 && registrations[0].target === registrations[1].target
         && registrations[0].registration < registrations[1].registration, "Changed Leptos listener registrations");
@@ -167,12 +171,14 @@ export function replayLeptosDocumentResources(e, profile, { actionTimeoutMs, obs
       && hash(probe.beforeSha256) && probe.beforeSha256 === probe.immediateSha256 && probe.beforeSha256 === probe.afterSha256
       && probe.dispatched?.length === 0 && probe.requests?.length === 0 && probe.errors?.length === 0
       && ordered(last.at, c.before.at, c.navigation.at, c.after.at, c.detachedAt, c.released.at, probe.at, probe.afterAt, probe.resources.at,
-        b.terminalStartedAt, b.endedAt, c.terminalResources.at, e.requestLedgerEndedAt)
+        b.terminalStartedAt, c.terminalResources.at, lastClock.startedAt, b.endedAt)
+      && c.terminalResources.at - b.terminalStartedAt >= observationMs
       && probe.afterAt - probe.at >= observationMs, "Unclean Leptos cleanup probe");
     same(probe.windowEvents, ["click", "popstate"], "Leptos Window callbacks were not probed");
     checkpoint(c.before, last.document.path, last.at, c.navigation.at);
     for (const s of [c.after, c.released, probe.resources, c.terminalResources])
-      checkpoint(s, "/", c.navigation.at, e.requestLedgerEndedAt);
+      checkpoint(s, "/", c.navigation.at, b.endedAt);
+    need(liveAt(realms.get(last.realm), b.endedAt), "Leptos Home document was replaced before the terminal seal");
     proof.cleanup = true;
   } catch { /* Missing or contradictory evidence leaves the resources unattributed. */ }
   return proof;

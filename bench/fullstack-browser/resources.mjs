@@ -307,6 +307,8 @@ export function installResourceObserver(mode = false) {
   }, configurable: false, writable: false });
 }
 
+export const leptosResourceObserverSource = `(${installResourceObserver.toString().replaceAll("\r\n", "\n")})("leptos");`;
+
 export class ResourceAudit {
   constructor(page, cdp, javaScriptEnabled, lifecycle = null) {
     this.page = page; this.cdp = cdp; this.javaScriptEnabled = javaScriptEnabled; this.events = [];

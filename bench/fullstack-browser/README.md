@@ -671,11 +671,13 @@ The JS-enabled Leptos adapter can separately account for its two Window registra
 from hydration, one `click` and one `popstate`. The resource ledger and Chromium's native
 registration stacks must identify the same registrations and Window in each observed
 document, including both action checkpoints and the same-document Home cleanup through
-the terminal sample. Replay checks the exact glue and Wasm body digests and call sites,
-CDP script language and context, and matching successful body receipts on that document's
-loader. A new document must supply its own proof. Missing witnesses in historical evidence
-do not gain credit. A changed build needs its own review and pin; a matching path or a
-Wasm-looking stack alone proves nothing.
+the terminal sample, taken before the lifecycle journal seals. Replay binds the observer
+to the document-start source, and checks the exact glue and Wasm body digests, call sites,
+native script languages and contexts. Successful body receipts must follow a native
+dispatch after the observing action on that document's loader. A new document must
+supply its own proof.
+Missing witnesses in historical evidence do not gain credit. A changed build needs its own
+review and pin; a matching path or a Wasm-looking stack alone proves nothing.
 
 Cleanup clicks the app's real header link away, without forcing unmount, deleting native DOM,
 clearing timers/listeners, or closing connections. For a same-realm retired root it dispatches

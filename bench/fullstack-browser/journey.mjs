@@ -12,7 +12,7 @@ import { comparePage } from "../marketplace/check.mjs";
 import { labels } from "../marketplace/records.mjs";
 import { navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, writeDestination } from "./navigation.mjs";
 import { mutationProbes } from "./probes.mjs";
-import { installResourceObserver, ResourceAudit } from "./resources.mjs";
+import { installResourceObserver, leptosResourceObserverSource, ResourceAudit } from "./resources.mjs";
 import { PlatformLifecycle, validatePlatformRetirement, classifyNoJSRequests } from "./lifecycle.mjs";
 import { BindingLinkObserver } from "./binding-links.mjs";
 import { beginBindingWindow, finishBindingWindow, replayActionBinding } from "./binding-window.mjs";
@@ -198,7 +198,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     resources = new ResourceAudit(page, cdp, profile.js, lifecycle);
     await lifecycle.enableDomains(); await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
     if (traceCortenLanding) await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})(true);`);
-    if (traceLeptos) await lifecycle.observeLeptosRegistrations(`(${installResourceObserver.toString()})("leptos");`);
+    if (traceLeptos) await lifecycle.observeLeptosRegistrations(leptosResourceObserverSource);
     if (environment.network) await cdp.send("Network.emulateNetworkConditions", environment.network);
     await cdp.send("Emulation.setCPUThrottlingRate", { rate: environment.cpu });
     await lifecycle.startObservation();
@@ -382,12 +382,11 @@ export async function runJourney({ browser, app, base, profile, records, readbac
   } catch (e) { evidence.failures.push(e.message); }
   finally {
     if (lifecycle) try {
-      evidence.platformLifecycle = await lifecycle.finishObservation({ observationMs: settings.observationMs, realms: [...lifecycle.realms.keys()] });
-      if (evidence.nativeCleanup?.landingResources) evidence.nativeCleanup.terminalResources = await resources.checkpoint();
-      else if (traceLeptos && evidence.nativeCleanup?.probe) {
+      const beforeSeal = traceLeptos && evidence.nativeCleanup?.probe ? async () => {
         evidence.nativeCleanup.terminalResources = await resources.checkpoint();
-        evidence.platformLifecycle = lifecycle.snapshot();
-      }
+      } : undefined;
+      evidence.platformLifecycle = await lifecycle.finishObservation({ observationMs: settings.observationMs, realms: [...lifecycle.realms.keys()] }, beforeSeal);
+      if (evidence.nativeCleanup?.landingResources) evidence.nativeCleanup.terminalResources = await resources.checkpoint();
     }
     catch (error) { evidence.failures.push(`Platform terminal observation: ${error.message}`); }
     evidence.platformLifecycle ??= lifecycle?.snapshot() ?? null;

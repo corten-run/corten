@@ -12,6 +12,9 @@ const targetInfo = (t) => ({ target: t.targetId, context: t.browserContextId ?? 
 const notFound = (message) => /Protocol error \(Runtime\.evaluate\): (?:uniqueContextId not found|Cannot find context with specified (?:unique )?id)$/.test(message ?? "");
 const sameOrigin = (a, b) => { try { return new URL(a).origin === new URL(b).origin; } catch { return false; } };
 const urlHash = (value) => typeof value === "string" ? createHash("sha256").update(value).digest("hex") : null;
+// The frozen replay source set excludes resources.mjs. Capture checks this
+// pin against the exact source it sends, and replay checks the saved receipt.
+export const leptosObserverSha256 = "a2b462c6cc6ea1316e2c4aacf75c996afdcd8e353d2d3c8401278caa765d7934";
 const relationTokens = (rel) => rel.toLowerCase().split(/[\t\n\f\r ]+/);
 const wasmDeclaration = (p) => p.as === "fetch" && p.unconditional === true
   && /\.wasm$/.test(p.path) && relationTokens(p.rel).includes("preload");
@@ -177,10 +180,12 @@ export class PlatformLifecycle {
   }
   markApplicationStart() { this.boundaries.applicationStartedAt = performance.now(); }
   async observeLeptosRegistrations(source) {
+    const observerSha256 = urlHash(source);
+    if (observerSha256 !== leptosObserverSha256) throw new Error("Leptos document-start observer source differs from replay pin");
     const registrations = this.leptosRegistrations = new Map(), scripts = new Map();
     this.leptosScripts = scripts;
     this.leptosObservedRealms = new Set();
-    this.leptosObserverHash = urlHash(source);
+    this.leptosObserverHash = observerSha256;
     const clear = () => { registrations.clear(); scripts.clear(); };
     this.cdp.on("Runtime.executionContextsCleared", clear);
     this.cdp.on("Runtime.executionContextDestroyed", ({ executionContextId: id }) => { registrations.delete(id); scripts.delete(id); });
@@ -314,11 +319,18 @@ export class PlatformLifecycle {
     }).catch(() => { this.observationFailures.push({ phase: "parser-url-identity", at: performance.now(), error: "Native parser URL identity observation unavailable or changed" }); });
     this.pendingDocuments.push(pending); return pending;
   }
-  async finishObservation({ observationMs = 250, realms = [] } = {}) {
+  async finishObservation({ observationMs = 250, realms = [] } = {}, beforeSeal) {
     await Promise.all(this.pendingDocuments);
     this.boundaries.terminalStartedAt = performance.now();
     await new Promise((resolve) => setTimeout(resolve, observationMs));
     for (const realm of new Set(realms)) await this.probeRealm(realm);
+    if (beforeSeal) {
+      // A Node timer can wake before the entire observation interval elapsed.
+      const deadline = this.boundaries.terminalStartedAt + observationMs;
+      for (let remaining; (remaining = deadline - performance.now()) > 0;)
+        await new Promise((resolve) => setTimeout(resolve, Math.ceil(remaining)));
+      await beforeSeal();
+    }
     await this.sampleNativeClock("terminal");
     await this.inventory("terminal"); this.boundaries.endedAt = performance.now();
     return this.snapshot();

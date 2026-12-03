@@ -1,11 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
+import { performance } from "node:perf_hooks";
 import { nativeOriginId } from "./cancellations.mjs";
 import { projectCase } from "./capture.mjs";
 import { replayLeptosDocumentResources } from "./document-navigation.mjs";
+import { leptosObserverSha256, PlatformLifecycle } from "./lifecycle.mjs";
+import { leptosResourceObserverSource } from "./resources.mjs";
 
 const zero = { subscriptions: 0, connections: 0, listeners: 0, timers: 0, pendingTasks: 0 };
-const observerHash = "a".repeat(64), glueURL = "b".repeat(64), wasmURL = "c".repeat(64);
+const observerHash = createHash("sha256").update(leptosResourceObserverSource).digest("hex");
+const glueURL = "b".repeat(64), wasmURL = "c".repeat(64);
 const glue = "fa8ee094351a26a476ee1fd20e3bb8d1d11f421a41472d57396204c3c99cdced";
 const wasm = "a5e88f6c30e9c557126aa4d4437fa52d078f5b434851ecb390235d3ca80acc3a";
 const sites = [1497, 20476, 1475, 797615, 530380, 469253, 469602, 1071261, 1676];
@@ -86,12 +92,44 @@ function saved() {
       probe: { kind: "retired-page-event", scope, at: 350, afterAt: 610, owned: { ...zero }, afterResources: { ...zero },
         beforeSha256: observerHash, immediateSha256: observerHash, afterSha256: observerHash, dispatched: [], requests: [], errors: [],
         windowEvents: ["click", "popstate"], resources: sample("after-probe", 620, true) },
-      terminalResources: sample("terminal", 930, true),
+      terminalResources: sample("terminal", 921, true),
     } };
 }
 
 const replay = (e) => replayLeptosDocumentResources(JSON.parse(JSON.stringify(e)), profile, settings, "leptos");
 const event = (e, type) => e.platformLifecycle.events.find((r) => r.event === type);
+
+test("Leptos capture sends the exact pinned document-start observer", async () => {
+  const cdp = new EventEmitter(), calls = [];
+  cdp.send = async (...args) => { calls.push(args); };
+  const lifecycle = new PlatformLifecycle(cdp);
+  assert.equal(observerHash, leptosObserverSha256);
+  await assert.rejects(lifecycle.observeLeptosRegistrations(leptosResourceObserverSource + " "), /differs from replay pin/);
+  assert.deepEqual(calls, []);
+  await lifecycle.observeLeptosRegistrations(leptosResourceObserverSource);
+  assert.deepEqual(calls, [["Debugger.enable", undefined], ["Page.addScriptToEvaluateOnNewDocument", { source: leptosResourceObserverSource }]]);
+  assert.equal(lifecycle.snapshot().events[0].sha256, observerHash);
+});
+
+test("Leptos terminal checkpoint runs after the observation starts and before the native journal seals", async () => {
+  const cdp = new EventEmitter(), targets = new EventEmitter();
+  cdp.send = async (method) => method === "Target.getTargetInfo" ? { targetInfo: { targetId: "page", type: "page" } }
+    : { metrics: [{ name: "Timestamp", value: performance.now() / 1000 }] };
+  targets.send = async () => ({ targetInfos: [] });
+  const lifecycle = new PlatformLifecycle(cdp, targets);
+  await lifecycle.enable();
+  const observationMs = 5;
+  const journal = await lifecycle.finishObservation({ observationMs }, async () => {
+    assert.equal(lifecycle.boundaries.endedAt, undefined);
+    await Promise.resolve();
+    cdp.emit("Runtime.executionContextsCleared");
+  });
+  const checkpointEvent = journal.events.find((r) => r.event === "Runtime.executionContextsCleared");
+  const clock = journal.events.find((r) => r.phase === "terminal-native-clock");
+  assert.ok(journal.boundaries.terminalStartedAt + observationMs <= checkpointEvent.receivedAt
+    && checkpointEvent.receivedAt <= clock.startedAt && clock.receivedAt <= journal.boundaries.endedAt);
+});
+
 test("Leptos listener proof replays two independent native documents and one same-document Home", () => {
   assert.deepEqual(replay(saved()), { actions: ["initial", "return"], cleanup: true });
 });
@@ -107,6 +145,48 @@ test("strict JS Leptos projection requires the proof even with no marker and rep
   }
   assert.throws(() => projectCase({ evidence: e }, profile, "leptos", { cleanupObservationMs: 250 }),
     /Leptos Window listener proof unavailable/);
+});
+
+test("Leptos refuses an asset dispatched before the action even if delivered during it", () => {
+  const e = saved();
+  const dispatch = event(e, "Network.requestWillBeSent"), body = event(e, "native-response-body");
+  dispatch.at = 10.090;
+  body.dispatchAt = dispatch.at;
+  body.originId = nativeOriginId(event(e, "native-network-observer"), dispatch, 0);
+  assert.deepEqual(replay(e), { actions: [], cleanup: false });
+});
+
+test("Leptos refuses a terminal resource checkpoint after the journal seal", () => {
+  const e = saved();
+  e.nativeCleanup.terminalResources.at = e.platformLifecycle.boundaries.endedAt + 1;
+  assert.deepEqual(replay(e), { actions: ["initial", "return"], cleanup: false });
+});
+
+test("Leptos refuses a terminal resource checkpoint before the settle interval elapsed", () => {
+  const e = saved();
+  e.nativeCleanup.terminalResources.at = e.platformLifecycle.boundaries.terminalStartedAt + settings.observationMs - 1;
+  assert.deepEqual(replay(e), { actions: ["initial", "return"], cleanup: false });
+});
+
+test("Leptos refuses observations appended after the journal seal", () => {
+  const e = saved();
+  e.platformLifecycle.events.push({ event: "Runtime.executionContextsCleared", receivedAt: e.requestLedgerEndedAt - 1 });
+  assert.deepEqual(replay(e), { actions: [], cleanup: false });
+});
+
+test("Leptos refuses cleanup if its Home realm disappears between the checkpoint and the seal", () => {
+  const e = saved();
+  e.platformLifecycle.events.push({ event: "Runtime.executionContextsCleared", receivedAt: e.platformLifecycle.boundaries.endedAt - 1 });
+  assert.deepEqual(replay(e), { actions: ["initial", "return"], cleanup: false });
+});
+
+test("Leptos refuses mutually consistent but unrelated observer hashes", () => {
+  const e = saved(), unrelated = "d".repeat(64);
+  for (const row of e.platformLifecycle.events) {
+    if (row.event === "leptos-window-observer") row.sha256 = unrelated;
+    if (row.event === "leptos-window-bootstrap") row.scripts[0].sha256 = unrelated;
+  }
+  assert.deepEqual(replay(e), { actions: [], cleanup: false });
 });
 
 for (const [name, change] of [
