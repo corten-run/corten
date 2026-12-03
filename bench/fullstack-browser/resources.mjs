@@ -341,14 +341,16 @@ export class ResourceAudit {
     const found = after.scopes.find((s) => s.scope === before.scope);
     return { scope: before.scope, owned: found?.owned ?? null, connected: found?.connected ?? null, basis: "Document-start native primitive ledger", probeAvailable: Boolean(found) };
   }
-  async cleanup({ timeoutMs, observationMs, network, runtimeErrors, leptosHome = false }) {
+  async cleanup({ timeoutMs, observationMs, network, runtimeErrors, leptosHome = false, svelteKit = false }) {
     const evidence = { outcome: "failed", before: null, navigation: null, retired: null, probe: null, after: null, failures: [] };
     let handle;
     const offset = network.rows.length;
     let probeOffset = null;
     const hash = (value) => createHash("sha256").update(value).digest("hex");
     try {
-      evidence.before = await this.checkpoint(); handle = await this.retain(evidence.before);
+      evidence.before = await this.checkpoint();
+      if (svelteKit) evidence.svelteKitRuntimeBefore = await this.lifecycle.svelteKitResourceReceipt(evidence.before);
+      handle = await this.retain(evidence.before);
       if (!handle) throw new Error("No native marketplace scope remains to retire");
       const anchor = this.page.locator('header a[href="/"]').first();
       if (!await anchor.count()) throw new Error("No native navigation-away link is available for cleanup");
@@ -395,6 +397,8 @@ export class ResourceAudit {
       if (pendingRealm && !after) throw new Error("Cleanup landing document root unavailable before deadline");
       evidence.after = after;
       evidence.retired = this.retired(evidence.before, after);
+      if (svelteKit && after?.realm === evidence.before.realm)
+        evidence.svelteKitRuntimeAfter = await this.lifecycle.svelteKitResourceReceipt(after);
       if (!evidence.retired?.probeAvailable) {
         if (evidence.retired && evidence.before.realm !== after?.realm) {
           // Commit proves replacement, not completion of the landing document's parser work.
@@ -435,6 +439,7 @@ export class ResourceAudit {
       evidence.detachedAt = performance.now();
       await this.page.waitForLoadState("networkidle"); await network.drain();
       evidence.released = await this.checkpoint();
+      if (svelteKit) evidence.svelteKitRuntimeReleased = await this.lifecycle.svelteKitResourceReceipt(evidence.released);
       evidence.retired = this.retired(evidence.before, evidence.released);
       probeOffset = network.rows.length;
       const errorsAt = runtimeErrors.length;

@@ -17,15 +17,15 @@ export function svelteKitDataDestination(value) {
   const url = URL.parse(value);
   if (url?.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.username || url.password || url.hash
     || !/^\/(?:marketplace\/(?:en-US|fr-FR|de-DE)\/item_[1-9]\d*\/)?__data\.json$/.test(url.pathname)) return null;
-  // Retain a digest of the destination, never the URL or its query. Only the
-  // transport's invalidation mask is not part of the destination identity.
+  // Retain a digest of the destination, never the URL or its query.
   const mask = /^x-sveltekit-invalidated=[01]{1,16}$/;
-  const fields = url.search.slice(1).split("&").filter(Boolean);
-  if (fields.filter((field) => mask.test(field)).length > 1
-    || fields.some((field) => !mask.test(field) && !/^(?:seller|sort|offers)=[^&]+$/.test(field))) return null;
   const path = url.pathname.slice(0, -"/__data.json".length) || "/";
-  const query = fields.filter((field) => !mask.test(field)).join("&");
-  return { path, urlSha256: urlHash(url.origin + path + (query ? "?" + query : "")) };
+  const trailing = "x-sveltekit-trailing-slash=1", fields = url.search.slice(1).split("&").filter(Boolean);
+  const query = fields.filter((field) => !mask.test(field) && field !== trailing);
+  if (fields.filter((field) => mask.test(field)).length > 1
+    || fields.filter((field) => field === trailing).length !== (path === "/" ? 1 : 0)
+    || (path === "/" ? query.length > 0 : query.some((field) => !/^(?:seller|sort|offers)=[^&]+$/.test(field)))) return null;
+  return { path, urlSha256: urlHash(url.origin + path + (query.length ? "?" + query.join("&") : "")) };
 }
 // The frozen replay source set excludes resources.mjs. Capture checks this
 // pin against the exact source it sends, and replay checks the saved receipt.

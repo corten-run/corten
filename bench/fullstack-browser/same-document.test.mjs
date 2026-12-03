@@ -5,17 +5,36 @@ import { nativeOriginId } from "./cancellations.mjs";
 import { replayJSReplacement } from "./document-navigation.mjs";
 import { reconciledRouteOrigins, reconcileNativeNetwork } from "./ledger.mjs";
 import { encodedSha256 } from "./json-records.mjs";
-import { classifyNoJSRequests, replacedRealm, validatePlatformRetirement } from "./lifecycle.mjs";
+import { classifyNoJSRequests, replacedRealm, svelteKitDataDestination, validatePlatformRetirement } from "./lifecycle.mjs";
 import { replayPeerApplicability, replayWorkerAbsence } from "./native-lifetimes.mjs";
 
 const hash = (s) => createHash("sha256").update(s).digest("hex");
 const origin = "http://example.test";
 const first = "/marketplace/en-US/item_1", second = "/marketplace/en-US/item_2";
 
+test("SvelteKit data URLs name only the measured item routes and the trailing-slash Home", () => {
+  const base = "http://127.0.0.1:8080";
+  assert.deepEqual(svelteKitDataDestination(base + second + "/__data.json?seller=Shop&sort=asc&x-sveltekit-invalidated=01"),
+    { path: second, urlSha256: hash(base + second + "?seller=Shop&sort=asc") });
+  assert.deepEqual(svelteKitDataDestination(base + "/__data.json?x-sveltekit-trailing-slash=1&x-sveltekit-invalidated=01"),
+    { path: "/", urlSha256: hash(base + "/") });
+  for (const suffix of [
+    "/__data.json?x-sveltekit-invalidated=01",
+    "/__data.json?x-sveltekit-trailing-slash=0&x-sveltekit-invalidated=01",
+    "/__data.json?x-sveltekit-trailing-slash=1&x-sveltekit-trailing-slash=1",
+    "/__data.json?x-sveltekit-trailing-slash=1&seller=Shop",
+    "/other/__data.json?x-sveltekit-invalidated=01",
+    second + "/__data.json?unrecognized=1",
+    second + "/__data.json?x-sveltekit-trailing-slash=1",
+    second + "/__data.json?x-sveltekit-invalidated=01&x-sveltekit-invalidated=10",
+  ]) assert.equal(svelteKitDataDestination(base + suffix), null, suffix);
+});
+
 function fixture({ sameDocument = true, js = true, architecture = "corten" } = {}) {
   const target = { target: "page", context: "browser-context", type: "page", scheme: "about:", path: null };
   const namespace = { event: "native-network-observer", namespaceKind: "observer-assigned", observerSession: "network", targetId: "page", receivedAt: 7 };
-  const journal = { schema: "native-browser-platform-lifetimes/v2", target, contextConfiguration: { javaScriptEnabled: js },
+  const svelteKit = architecture === "sveltekit";
+  const journal = { schema: "native-browser-platform-lifetimes/v2", target, contextConfiguration: { javaScriptEnabled: js, ...(svelteKit ? { svelteKitData: true } : {}) },
     boundaries: { startedAt: 10, applicationStartedAt: 11, terminalStartedAt: 500, endedAt: 800 }, observationFailures: [],
     coverage: { runtime: true, pageFrames: true, pageNetwork: true, browserTargetDiscovery: true }, realms: [], documents: [], events: [] };
   const { documents, events } = journal;
@@ -31,18 +50,22 @@ function fixture({ sameDocument = true, js = true, architecture = "corten" } = {
   let binding, documentOrigin, previousURL, index = 0;
   function action(start, kind, route, query = {}, type = "Document") {
     const url = new URL(route, origin), num = ++index, request = `request-${num}`;
-    const path = url.pathname, scheme = url.protocol, urlSha256 = hash(url.href);
+    const path = url.pathname, scheme = url.protocol, pageHash = hash(url.href);
     const commit = type === "Document";
+    const data = svelteKit && !commit, requestPath = data ? path + "/__data.json" : path;
+    const urlSha256 = data ? hash(new URL(requestPath + url.search, origin).href) : pageHash;
+    const mime = data ? "application/json" : "text/html";
     if (commit) binding = { realm: `realm-${num}`, uniqueId: `unique-${num}`, context: num, frame: "page", loader: `loader-${num}`, observedAt: start + 8 };
     const { frame, loader, realm, uniqueId, context } = binding;
     const docURL = commit ? url : previousURL;
     const at = clock(start + 2), requestTime = clock(start + 3);
-    const dispatch = { request, frame, loader, type, method: "GET", scheme, path, urlSha256, at,
+    const dispatch = { request, frame, loader, type, method: "GET", scheme, path: requestPath, urlSha256, at,
+      ...(data ? { svelteKitDestination: { path, urlSha256: pageHash } } : {}),
       document: { path: docURL.pathname, scheme, urlSha256: hash(docURL.href) }, sameDocumentOrigin: true,
       initiator: { type: type === "Fetch" ? "script" : "other", sameDocumentOrigin: false }, redirectStatus: null };
     add("Network.requestWillBeSent", start + 2, dispatch);
     add("Network.requestWillBeSentExtraInfo", start + 3, { request, at: requestTime });
-    add("Network.responseReceived", start + 4, { request, frame, loader, type, status: 200, mime: "text/html",
+    add("Network.responseReceived", start + 4, { request, frame, loader, type, status: 200, mime,
       hasCsp: false, at: clock(start + 4), timing: { requestTime, receiveHeadersEnd: 0.5 } });
     if (commit) {
       add("Page.frameNavigated", start + 5, { frame, loader, scheme, path, parent: null, navigationType: "Navigation" });
@@ -54,11 +77,13 @@ function fixture({ sameDocument = true, js = true, architecture = "corten" } = {
     add(commit ? "native-document-body" : "native-response-body", start + 12,
       { observerSession: namespace.observerSession, targetId: namespace.targetId, originId, hop: 0, request, dispatchAt: at, frame, loader, urlSha256,
         method: "GET", status: 200, dateSha256: null, bodySha256, bytes: 6, queuedAt: start + 9, startedAt: start + 10 });
+    if (data) add("Page.navigatedWithinDocument", start + 13, { frame, loader, navigationType: "historyApi", path, scheme, urlSha256: pageHash });
     if (commit) documentOrigin = { requestId: originId, sha256: bodySha256 };
     const observer = `dom-${num}`, scope = `scope-${num}`, publicURL = { path, query: Object.fromEntries(url.searchParams) };
-    const transport = commit ? "document" : architecture === "hotwire" ? "turbo" : "fetch";
-    const semantic = { id: `browser-${num}`, ...publicURL, urlSha256, scheme, method: "GET", transport,
-      resource: type.toLowerCase(), status: 200, completed: true, failure: null, type: "text/html; charset=utf-8", bodySha256, bytes: { decodedBody: 6 } };
+    const transport = commit ? "document" : architecture === "hotwire" ? "turbo" : data ? "router" : "fetch";
+    const semantic = { id: `browser-${num}`, ...publicURL, path: requestPath, urlSha256, scheme, method: "GET", transport,
+      resource: type.toLowerCase(), status: 200, completed: true, failure: null, type: data ? mime : mime + "; charset=utf-8", bodySha256, bytes: { decodedBody: 6 },
+      ...(data ? { nativeData: { framework: "sveltekit", type: "data", nodes: ["skip", "data"] } } : {}) };
     const resourcesAtDOM = { at: start + 15, realm, scope, scriptExecutionEnabled: js };
     ledger.push(semantic);
     steps.push({ action: { id: kind, kind, path, query }, dispatchStartedAt: start, requests: [structuredClone(semantic)], resourcesAtDOM,
@@ -66,7 +91,7 @@ function fixture({ sameDocument = true, js = true, architecture = "corten" } = {
         ...(kind === "initial" && architecture === "hotwire" ? { native: { turbo: true, turboDisabled: false } } : {}) },
       resources: { ...resourcesAtDOM, at: start + 17 } });
     documents.push({ observer, scope, realm, frame, loader, path, observedAt: start + 18, hasMetaCsp: false, preloads: [], assets: [],
-      identityObservation: { uniqueId, documentSha256: urlSha256, startedAt: start + 19, finishedAt: start + 20 } });
+      identityObservation: { uniqueId, documentSha256: pageHash, startedAt: start + 19, finishedAt: start + 20 } });
     previousURL = url;
   }
   action(20, "initial", first);
@@ -84,7 +109,7 @@ function fixture({ sameDocument = true, js = true, architecture = "corten" } = {
   add("native-clock-sample", 782, { phase: "terminal-native-clock", startedAt: 780, at: 1.77 });
   add("Target.getTargets", 785, { phase: "terminal", startedAt: 783, targets: [target],
     observedContexts: [{ context: binding.context, uniqueId: binding.uniqueId, frame: binding.frame, default: true }] });
-  return { evidence: { architecture, platformLifecycle: journal, requestLedger: ledger, steps }, journal,
+  return { evidence: { architecture, ...(svelteKit ? { environment: { js } } : {}), platformLifecycle: journal, requestLedger: ledger, steps }, journal,
     retirement: { realm: oldBinding.realm, retiredAt } };
 }
 
@@ -249,6 +274,29 @@ test("Rails Turbo HTML GETs keep their Fetch type, Turbo transport and original 
   assert.equal(proof.outcome, "proved", proof.reason);
   assert.deepEqual(proof.actions, ["reset"]);
   assert.equal(proof.cleanup, false);
+});
+
+test("SvelteKit changing the live URL needs both the data response and the native history event", async (t) => {
+  const options = { architecture: "sveltekit" };
+  const fresh = fixture(options);
+  const network = reconcileNativeNetwork(fresh.evidence, false);
+  assert.equal(network.outcome, "reconciled", network.reasons.join("; "));
+  assert.deepEqual(reconciledRouteOrigins(network, fresh.journal, encodedSha256(fresh.journal)),
+    new Map(fresh.journal.documents.slice(1, 5).map((doc) => [doc, network.requests[0].dispatch])));
+  for (const [name, change] of [
+    ["missing history event", ({ journal }) => { journal.events = journal.events.filter((e) => e.event !== "Page.navigatedWithinDocument"); }],
+    ["history with different URL", ({ journal }) => { journal.events.find((e) => e.event === "Page.navigatedWithinDocument").urlSha256 = hash("other"); }],
+    ["history with different loader", ({ journal }) => { journal.events.find((e) => e.event === "Page.navigatedWithinDocument").loader = "other"; }],
+    ["different projected destination", ({ journal }) => { journal.events.find((e) => e.svelteKitDestination).svelteKitDestination.path = first; }],
+    ["different data payload kind", ({ evidence }) => { evidence.steps[1].requests[0].nativeData.type = "redirect"; }],
+    ["no assigned response", ({ evidence }) => { evidence.steps[1].requests = []; }],
+  ]) await t.test(name, () => {
+    const run = fixture(options);
+    change(run);
+    const replayed = reconcileNativeNetwork(run.evidence, false);
+    assert.equal(replayed.outcome, "unknown");
+    assert.equal(reconciledRouteOrigins(replayed, run.journal, encodedSha256(run.journal)), null);
+  });
 });
 
 test("Rails Turbo route attribution requires the same unique action, body and Document binding", async (t) => {

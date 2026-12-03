@@ -50,7 +50,7 @@ function bindSameDocumentReads(evidence, network) {
   need(Array.isArray(steps), "Same-document parser URL requires an action ledger");
   const initial = steps[0]?.dom?.native;
   const svelteKit = evidence.architecture === "sveltekit" && evidence.environment?.js === true;
-  // The native request is a Fetch in both cases; the semantic transport is not interchangeable.
+  // The native requests are Fetches; the semantic transports are not interchangeable.
   const transport = evidence.architecture === "corten" ? "fetch"
     : evidence.architecture === "hotwire" && initial?.turbo === true && initial.turboDisabled === false ? "turbo" : svelteKit ? "router" : null;
   need(transport, "Same-document parser URL requires a supported action ledger architecture");
@@ -99,7 +99,8 @@ function bindSameDocumentReads(evidence, network) {
     const rows = Array.isArray(row.requests) ? row.requests.filter(svelteKit ? data : html) : [];
     const assigned = rows[0];
     const final = rows.length === 1 && ledger.find((r) => r.id === assigned.id);
-    need(final && !used.has(assigned.id) && final.transport === transport && !assigned.intentionallyDisabledPreload && !final.intentionallyDisabledPreload
+    need(final && !used.has(assigned.id) && final.transport === transport && (!svelteKit || data(final))
+      && !assigned.intentionallyDisabledPreload && !final.intentionallyDisabledPreload
       && isDeepStrictEqual(final.query, query) && isDeepStrictEqual(semanticRequestKey(final), request.phaseKey)
       && steps.filter((s) => Array.isArray(s.requests) && s.requests.some((r) => r.id === final.id)).length === 1,
     "Same-document parser URL lacks one matching action and final HTML response");

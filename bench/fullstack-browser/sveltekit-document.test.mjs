@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { nativeOriginId } from "./cancellations.mjs";
-import { replaySvelteKitDocumentSample } from "./sveltekit-document.mjs";
+import { replaySvelteKitDocumentSample } from "./document-navigation.mjs";
 
 const router = "748a0f4c42b5912e327aa017433eaac254441d9ea3f55b45bd57a679017f2e75", url = "a".repeat(64);
 
