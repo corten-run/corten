@@ -1125,7 +1125,10 @@ mod tests {
             let line = sent.iter().position(|&byte| byte == b'\n').unwrap();
             let marks: Vec<usize> = (0..=line).filter(|&at| matches!(sent[at], b';' | b'=' | b'"' | b'\\' | b'\r')).collect();
             let cuts = (1..sent.len()).filter(|&cut| {
-                cut.abs_diff(start) < 64 || cut.abs_diff(end) < 64 || marks.iter().any(|&mark| cut.abs_diff(mark) <= 8) || cut % 97 == 0
+                cut.abs_diff(start) < 64
+                    || cut.abs_diff(end) < 64
+                    || marks.iter().any(|&mark| cut.abs_diff(mark) <= 8)
+                    || cut % 97 == 0
             });
             for cut in cuts {
                 assert_eq!(read_in(sent, &[cut]), expected, "{zeros} zeros, cut at {cut}");
