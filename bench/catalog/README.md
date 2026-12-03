@@ -739,17 +739,19 @@ parity, which imports it. Benchmark Evidence and the kernel checks still run for
 three paths. Other Fullstack Browser files use the shared-input rule.
 
 The Leptos and Topcoat `Cargo.lock` files, Rails `Gemfile.lock` and `README.md`, and
-Laravel `composer.lock` under `bench/live/apps` belong to separate Live builds.
+Laravel `composer.lock`, `Dockerfile`, `README.md` and `test/inputs.mjs` under
+`bench/live/apps` belong to separate Live builds and their checks.
 They do not select the Catalog harness, parity or JSON jobs; the scope job still runs.
 The corresponding locks under `bench/fullstack/apps` still select their adapters.
 Benchmark Evidence and the kernel checks still see these files. Other files under
 `bench/live` use the shared-input rule except the Corten lock listed above.
 
-The workload-only `bench/workloads/cloud-account-settlement.test.mjs` and its
+The workload-only `bench/workloads/deployments.test.mjs`,
+`bench/workloads/cloud-account-settlement.test.mjs` and the settlement test's
 `cloud-account-settlement-fixture.mjs` do not select Catalog harness, parity or JSON
-jobs. The test still runs in `npm run check:workloads`; both paths still select
-Benchmark Evidence and the kernel checks. The production account code still uses
-the shared-input rule.
+jobs. The tests still run in `npm run check:workloads`; all three paths still select
+Benchmark Evidence and the kernel checks. The production deployment and account
+code still use the shared-input rule.
 
 The runner creates the shared upstream container with `--pull=missing`. Docker reuses
 the pinned Node image for the requested platform or downloads it within the ten-minute

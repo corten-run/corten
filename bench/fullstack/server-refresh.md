@@ -336,3 +336,25 @@ before measuring it.
 These dependencies are inputs to future builds. Saved results and reservations
 keep the inputs they recorded; the Proa 0.4.1 admission pilot is still a 0.4.1
 result. Do not infer a speedup from this refresh.
+
+## Django, FrankenPHP, and Nuxt security patches (2026-12-03)
+
+Django moves from 6.1.3 to [6.1.4](https://www.djangoproject.com/weblog/2026/dec/02/security-releases/)
+in the shared requirements used by the default, matched, and matched-ASGI
+images. Both Laravel recipes take the same digest-pinned
+[FrankenPHP 1.14.1](https://github.com/php/frankenphp/releases/tag/v1.14.1)
+image, retaining PHP 8.6.0 ZTS and the explicit `mbstring` install.
+
+Nuxt's lock takes `node-forge` 1.4.4, `terser` 5.51.4, and `tar` 7.5.24
+within the existing dependency ranges. The first two take the fixes in
+[node-forge's advisory](https://github.com/advisories/GHSA-w73w-hhm4-q25p) and
+[terser's advisory](https://github.com/advisories/GHSA-6jpm-p5cq-9q44).
+`tar` 7.5.24 addresses [one advisory](https://github.com/advisories/GHSA-ph3c-p786-j4rp);
+it does not resolve the advisories that require `tar` 8. The benchmark's
+`@mapbox/node-pre-gyp` 2.0.3 still declares `tar` `^7.4.0`, so taking `tar` 8
+requires a compatible upstream update. No version-range override is used. See
+[#2686 Nuxt benchmarks still resolve tar 7 through node-pre-gyp after the compatible security refresh](https://github.com/corten-run/corten/issues/2686).
+
+These are inputs to future builds, not changes to saved results or reservations.
+They do not establish deployed exposure or a performance change. Run the existing
+adapter and browser correctness checks on the new images before measuring them.
