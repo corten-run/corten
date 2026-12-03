@@ -2293,11 +2293,13 @@ are all too small to keep, or streams or files at URLs that name their content, 
 pays for no count by path: writes are counted by path from the first answer the app may keep,
 and until then all together, so a write that was under way when that first answer was made drops
 every answer kept by the time it ends, and so does work it left (`signal.finish`) each time
-some ends. An app's tests keep pages as a deploy does (`App::test`,
-`App::router`): a test that changes what a `Public` page shows other than by a write through the
-app sets `.kept_answers(0)`. Each process keeps its own: two instances behind a load balancer can
-show versions of a page up to a lifetime apart, as two edges of a CDN do, a write drops the page
-only in the instance that answered it, and a restart starts empty.
+some ends. An app's tests keep pages as a deploy does (`App::test`, `App::router`).
+To test that `KeptAnswers::changed` drops a copy, leave caching on and check that the copy was
+kept before the change. A test not about caching can use `.kept_answers(0)` when it changes the
+underlying data without a write or an explicit invalidation. Each process keeps its own: two
+instances behind a load balancer can show versions of a page up to a lifetime apart, as two
+edges of a CDN do. A write drops the page only in the instance that answered it, and a restart
+starts empty.
 
 A `Public` route that answers JSON (`Public<JsonResult<T>>`) or text is kept the same way from
 a size: its whole body, when that is 1,024 bytes or more, whatever its type and whether or not the

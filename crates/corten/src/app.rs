@@ -732,8 +732,8 @@ impl<M: Middleware> App<M> {
     ///     pub struct Edit;
     /// }
     ///
-    /// async fn items() -> Public<&'static str> {
-    ///     Public::new(std::time::Duration::from_secs(60), "items")
+    /// async fn items() -> Public<String> {
+    ///     Public::new(std::time::Duration::from_secs(60), "item\n".repeat(256))
     /// }
     ///
     /// async fn edit(State(kept): State<KeptAnswers>) -> corten::http::StatusCode {

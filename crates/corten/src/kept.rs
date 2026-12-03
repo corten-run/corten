@@ -85,9 +85,9 @@
 //! the app's middleware (another site's, one for another host) is not counted.
 //! A write that went through also drops what is kept at the place on this site its
 //! answer names (`Location`, `Content-Location`; RFC 9111 section 4.4). A page whose handler
-//! was reading while a write went through is not kept. Nothing else drops a page before its
-//! lifetime ends, but a write from before the app counted writes by path (below): the lifetime
-//! is how stale the app said the page may be. Off in an app with no route that keeps a page,
+//! was reading while a write went through is not kept. [`KeptAnswers::changed`] counts an explicit
+//! local change even without a write. If a change is not counted, the lifetime is how stale the
+//! app said the page may be. Off in an app with no route that keeps a page,
 //! whose writes are then not counted. Under `corten dev` the store stands and counts writes, so
 //! the code that decides what it keeps runs, but it keeps nothing and gives nothing: each
 //! `Public` route says in the log instead whether a release build would keep its answer while
