@@ -3,6 +3,14 @@ import { isDeepStrictEqual } from "node:util";
 import { nativeOriginId } from "./cancellations.mjs";
 
 export const svelteKitDataType = (type) => typeof type === "string" && /^application\/json(?:\s*;|$)/i.test(type);
+export const svelteKitDataLimit = 512 * 1024;
+export function svelteKitDataProof(data, bytes) {
+  return Number.isSafeInteger(bytes) && bytes > 0 && bytes <= svelteKitDataLimit
+    && data?.framework === "sveltekit" && data.type === "data"
+    && Object.keys(data).length === 3 && ["framework", "type", "nodes"].every((key) => Object.hasOwn(data, key))
+    && Array.isArray(data.nodes) && data.nodes.length <= 16 && data.nodes.includes("data")
+    && data.nodes.every((node) => node === null || node === "data" || node === "skip");
+}
 
 // Physical URLs remain in the ledger. Only observed native router requests get
 // a logical destination; this never turns a document/fetch into a router request.
@@ -15,8 +23,7 @@ export function navigationDestination(request, { app, architecture, js, form }) 
   if (app === "sveltekit" && architecture === "sveltekit" && request.resource === "fetch"
     && svelteKitDataType(request.type)) {
     const match = /^(\/marketplace\/(?:en-US|fr-FR|de-DE)\/item_[1-9]\d*)\/__data\.json$/.exec(request.path);
-    if (match && request.nativeData?.framework === "sveltekit" && request.nativeData.type === "data"
-      && Array.isArray(request.nativeData.nodes) && request.nativeData.nodes.includes("data")) return match[1];
+    if (match && svelteKitDataProof(request.nativeData, request.bytes?.decodedBody)) return match[1];
   }
   if (app === "react-router" && architecture === "react-router" && routerProof(request, form, "loader")) {
     const match = /^(\/marketplace\/(?:en-US|fr-FR|de-DE)\/item_[1-9]\d*)\.data$/.exec(request.path);

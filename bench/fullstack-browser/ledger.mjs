@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
-import { classifyNoJSRequests, nativeNetworkRequests, svelteKitHomeDataProof } from "./lifecycle.mjs";
-import { svelteKitDataType } from "./navigation.mjs";
+import { classifyNoJSRequests, nativeNetworkRequests } from "./lifecycle.mjs";
+import { svelteKitDataProof, svelteKitDataType } from "./navigation.mjs";
 import { nativeOriginId } from "./cancellations.mjs";
 import { encodedSha256 } from "./json-records.mjs";
 
@@ -45,26 +45,32 @@ function sameDocumentQuery(action) {
   return null;
 }
 
-// This exact compiled Home route module is the only additional request proved
-// by the production control, not a general allowance for SvelteKit scripts.
-function svelteKitHomeNetwork(c, before, history, data, requests, events) {
-  const click = c.navigation.at;
+function svelteKitRequestClock(events) {
   // nativeNetworkRequests has already verified the two clock brackets.
   // An event delivered after the click can still have happened before it.
   const clocks = events.filter((r) => r.event === "native-clock-sample" && ["initial-native-clock", "terminal-native-clock"].includes(r.phase));
   const earliest = Math.max(...clocks.map((r) => r.startedAt - r.at * 1000));
   const latest = Math.min(...clocks.map((r) => r.receivedAt - r.at * 1000));
-  if (clocks.length !== 2 || !(earliest <= latest)) return false;
+  if (clocks.length !== 2 || !(earliest <= latest)) return null;
   const earliestHost = (row) => earliest + row.at * 1000;
   const latestHost = (row) => Math.min(row.receivedAt, latest + row.at * 1000);
-  if (events.some((row) => row.event.startsWith("Network.") && Object.hasOwn(row, "at")
-    && (!finite(row.at) || !(earliestHost(row) <= row.receivedAt)))) return false;
+  const observedAfterNativeStart = (row) => finite(row.at) && earliestHost(row) <= row.receivedAt;
   // The response clock was matched to its independent network-stack receipt.
-  const startedAfterClick = ({ dispatch, response }) => {
+  const startedAfter = ({ dispatch, response }, actionAt) => {
     const at = response?.timing?.requestTime;
-    return finite(at) && earliestHost({ at }) > click && earliestHost(dispatch) > click;
+    return finite(at) && earliestHost({ at }) > actionAt && earliestHost(dispatch) > actionAt
+      && observedAfterNativeStart(dispatch);
   };
-  if (!startedAfterClick(data)) return false;
+  return { startedAfter, latestHost, observedAfterNativeStart };
+}
+
+// This exact compiled Home route module is the only additional request proved
+// by the production control, not a general allowance for SvelteKit scripts.
+function svelteKitHomeNetwork(c, before, history, data, requests, clock, events) {
+  const click = c.navigation.at;
+  if (!clock?.startedAfter(data, click) || events.some((row) => row.event.startsWith("Network.") && Object.hasOwn(row, "at")
+    && !clock.observedAfterNativeStart(row))) return false;
+  const { startedAfter, latestHost } = clock;
   const rows = requests.filter((r) => r !== data && (r.dispatch.receivedAt >= c.before.at || latestHost(r.terminal) >= click));
   if (rows.length > 1 || c.requests.length !== rows.length + 1) return false;
   return rows.every((row) => {
@@ -73,7 +79,7 @@ function svelteKitHomeNetwork(c, before, history, data, requests, events) {
       && d.document?.urlSha256 === before.identityObservation.documentSha256 && d.redirectStatus === null
       && d.method === "GET" && d.type === "Script" && d.path === "/_app/immutable/nodes/2.zP343s41.js"
       && response?.status === 200 && response.mime === "text/javascript" && terminal?.event === "Network.loadingFinished"
-      && startedAfterClick(row) && terminal.receivedAt <= history.receivedAt
+      && startedAfter(row, click) && terminal.receivedAt <= history.receivedAt
       && c.requests.filter((request) => request.bodySha256 === "90fef162076ab058c2c51d42048cf79d1f59e7803e9cfff8fafa17033efa92d4"
         && isDeepStrictEqual(semanticRequestKey(request), phaseKey)).length === 1;
   });
@@ -89,6 +95,7 @@ function bindSameDocumentReads(evidence, network) {
   }
   if (!network.routeReads.length) return;
   const { steps, requestLedger: ledger } = evidence;
+  const clock = svelteKit ? svelteKitRequestClock(evidence.platformLifecycle.events) : null;
   need(Array.isArray(steps), "Same-document parser URL requires an action ledger");
   const initial = steps[0]?.dom?.native;
   // The native requests are Fetches; the semantic transports are not interchangeable.
@@ -100,10 +107,9 @@ function bindSameDocumentReads(evidence, network) {
   for (const { before, doc, document, request, svelteKitHistory } of network.routeReads) {
     need(Boolean(svelteKitHistory) === svelteKit, "Same-document route kind differs from the observed architecture");
     const data = (r) => r?.method === "GET" && r.resource === "fetch" && svelteKitDataType(r.type)
+      && svelteKitDataProof(r.nativeData, r.bytes?.decodedBody)
       && (doc.path === "/" ? r.path === "/__data.json" && r.transport === "fetch"
-        && svelteKitHomeDataProof(r.nativeData, r.bytes?.decodedBody)
-        : r.transport === "router" && r.path === doc.path + "/__data.json" && r.nativeData?.framework === "sveltekit"
-          && r.nativeData.type === "data" && Array.isArray(r.nativeData.nodes) && r.nativeData.nodes.includes("data"));
+        : r.transport === "router" && r.path === doc.path + "/__data.json");
     const origin = document.body && { requestId: document.body.originId, sha256: document.body.bodySha256 };
     if (svelteKit && doc.path === "/") {
       const c = evidence.nativeCleanup, terminal = c?.svelteKitTerminalResources, last = steps.at(-1);
@@ -124,7 +130,7 @@ function bindSameDocumentReads(evidence, network) {
         && isDeepStrictEqual(final.query, {}) && isDeepStrictEqual(semanticRequestKey(final), request.phaseKey)
         && !steps.some((r) => r.requests?.some(({ id }) => id === final.id)),
       "SvelteKit Home data response does not bind to the observed cleanup");
-      need(svelteKitHomeNetwork(c, before, svelteKitHistory, request, network.requests, j.events), "Unproved request in SvelteKit Home cleanup");
+      need(svelteKitHomeNetwork(c, before, svelteKitHistory, request, network.requests, clock, j.events), "Unproved request in SvelteKit Home cleanup");
       used.add(assigned.id);
       continue;
     }
@@ -142,6 +148,7 @@ function bindSameDocumentReads(evidence, network) {
       && ordered(prior.resources.at, before.observedAt, before.identityObservation.finishedAt, row.dispatchStartedAt,
         request.dispatch.receivedAt, request.terminal.receivedAt, request.body?.receivedAt, row.resourcesAtDOM.at, row.resources.at, doc.observedAt),
     "Same-document parser URL does not bind to the action, original Document or observation window");
+    need(!svelteKit || clock?.startedAfter(request, row.dispatchStartedAt), "SvelteKit item request did not start after the action");
     const html = (r) => r?.method === "GET" && r.resource === "fetch" && typeof r.type === "string" && /^text\/html(?:\s*;|$)/i.test(r.type);
     const rows = Array.isArray(row.requests) ? row.requests.filter(svelteKit ? data : html) : [];
     const assigned = rows[0];

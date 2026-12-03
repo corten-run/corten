@@ -189,7 +189,7 @@ export function replaySvelteKitDocumentResources(e, profile, { actionTimeoutMs, 
     && p.kind === "retired-page-event" && p.scope === c.before.scope && c.dom.scope === c.before.scope
     && empty(c.retired.owned) && empty(p.owned) && empty(p.afterResources)
     && digest(p.beforeSha256) && p.beforeSha256 === p.immediateSha256 && p.beforeSha256 === p.afterSha256
-    && p.requests?.length === 0 && p.errors?.length === 0
+    && Array.isArray(p.dispatched) && p.dispatched.length === 0 && p.requests?.length === 0 && p.errors?.length === 0
     && ordered(last.resources.at, c.before.at, c.navigation.at, c.after.at, c.released.at, p.at, p.afterAt, b.terminalStartedAt, final.at, b.endedAt)
     && p.afterAt - p.at >= observationMs && final.at - b.terminalStartedAt >= observationMs
     && c.released.at - c.navigation.at <= maxCleanupMs

@@ -592,11 +592,13 @@ The physical path and body hash remain in the raw ledger. Its exported
 gate or document fallback.
 
 For these SvelteKit cases, a changed URL in the same document requires both the matching
-data response and a Chromium history event in the original loader. Home must also bind to
-the native header click and retiring scope. The cleanup check recognizes the pinned router
+data response and a Chromium history event in the original loader. Both native request
+clocks must place the request after its action. Home also binds to the native header click
+and retiring scope. The cleanup check recognizes the pinned router
 and form modules' document registrations only when their call sites and delivered response
 bodies match. Short navigation timers must be gone at the settled observation; a retained
-page callback, request, or unknown resource still refuses the case.
+page callback, request, or unknown resource still refuses the case, even when a one-shot
+retired listener unregisters itself during the cleanup probe.
 
 React Router Single Fetch is recognized from the mounted native `Form`, its owning React
 fiber, the native route manifest and the observed `text/x-script` pooled envelope. Action

@@ -111,10 +111,15 @@ test("SvelteKit Home cleanup needs a live realm and a unique empty retired scope
     svelteKitSettledResources, svelteKitRuntimeSettled, navigation: { via: "native-header-link", path: "/", at: 46 },
     retired: { probeAvailable: true, scope: "item", connected: false, owned: zero }, dom: { scope: "item" },
     probe: { kind: "retired-page-event", scope: "item", owned: zero, afterResources: zero, beforeSha256: sha256,
-      immediateSha256: sha256, afterSha256: sha256, requests: [], errors: [], at: 53, afterAt: 58 } };
+      immediateSha256: sha256, afterSha256: sha256, dispatched: [], requests: [], errors: [], at: 53, afterAt: 58 } };
   const replay = () => replaySvelteKitDocumentResources({ architecture: "sveltekit", platformLifecycle: j, nativeCleanup, steps },
     { js: true, steps: [action] }, { actionTimeoutMs: 15, observationMs: 5, maxCleanupMs: 15 }, "sveltekit");
   assert.deepEqual(replay(), { actions: ["initial"], cleanup: true });
+  for (const dispatched of [["submit"], undefined, ""]) {
+    nativeCleanup.probe.dispatched = dispatched;
+    assert.deepEqual(replay(), { actions: ["initial"], cleanup: false });
+  }
+  nativeCleanup.probe.dispatched = [];
   inventory.targets[0].scheme = "https:";
   assert.deepEqual(replay(), { actions: ["initial"], cleanup: false });
   inventory.targets[0].scheme = "http:";
