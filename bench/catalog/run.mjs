@@ -12,8 +12,9 @@ import { commandRunner, failureReceipt, ownedContainer } from "./output.mjs";
 import { readFailedCheck } from "./check-result.mjs";
 import { describeK6, k6Image } from "../load-tool.mjs";
 import { collectTimedPhase, verifyTimedPhase } from "./timed.mjs";
-import { apparatus, digest, sourceProof, workerCommand, workerRawSchema } from "./apparatus.mjs";
+import { apparatus, digest, runtimeAware, runtimeRawSchema, runtimeReceiptFile, sourceProof, workerCommand, workerRawSchema } from "./apparatus.mjs";
 import { admission, preflightArtifacts, preflightBinding, preflightCases, preflightSchema, requiredRoundArtifacts } from "./preflight.mjs";
+import { collectRuntimeReceipt, observeRuntime } from "./runtime-version.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, "../..");
@@ -37,7 +38,6 @@ const { aggregate, cpuSettings, imageBuildTimeoutMs, probeCpu, leanApps, leanPro
 const { groupDescriptor, groupResultSchema, qualificationIdentity, timingPlan } = grouping;
 const { containerEvidence, rawSchema, verifyFailedCheck, verifyCheckBoundary, checkBoundaryEvidence, imageCommandEvidence } = observations;
 const options = parseArgs(process.argv.slice(2), inventory, catalogPeers);
-const observeRuntime = options.runtimeVersions ? (await import("./runtime-version.mjs")).observeRuntime : undefined;
 const group = options.group === undefined ? null : groupDescriptor(options.group);
 const effectiveLeanApps = contract.recordedLeanApps({ group, options });
 const plan = timingPlan(options, sources, targets);
@@ -407,9 +407,9 @@ try {
   const generated = (await import("./fixtures.mjs")).records();
   assert.deepEqual(catalog, generated, "generated fixture is stale: run node bench/catalog/fixtures.mjs");
   summary.fixtureSha256 = createHash("sha256").update(fixture).digest("hex");
-  summary.savedEvidence = { schema: group ? workerRawSchema : rawSchema, fixtureSha256: summary.fixtureSha256 };
+  summary.savedEvidence = { schema: group ? (options.checkOnly ? workerRawSchema : runtimeRawSchema) : rawSchema, fixtureSha256: summary.fixtureSha256 };
   if (group) {
-    const proof = JSON.stringify(sourceProof(summary.commit), null, 2);
+    const proof = JSON.stringify(sourceProof(summary.commit, summary.savedEvidence.schema), null, 2);
     writeFileSync(join(folder, "apparatus-source.json"), proof);
     summary.savedEvidence.apparatusSourceSha256 = digest(proof);
   }
@@ -417,7 +417,7 @@ try {
   writeFileSync(join(folder, "fixture.json"), fixture);
   for (const app of options.apps) {
     const entry = summary.apps[app] = { label: (inventory[app] ?? catalogPeers[app]).label, image: `cb-catalog-${app}`, checks: {}, runs: {}, phases: {} };
-    if (observeRuntime) entry.runtimeObservation = { status: "unavailable", reason: "fixture-parity-not-complete" };
+    if (options.runtimeVersions) entry.runtimeObservation = { status: "unavailable", reason: "fixture-parity-not-complete" };
     try {
       if (options.build) {
         log(`building ${app}`);
@@ -516,7 +516,7 @@ try {
         if (!checked.failure) {
           assert.equal(checked.jsonRecords, 500, "incomplete JSON checks");
           assert.equal(checked.profiles.length, 8, "incomplete browser profiles");
-          if (observeRuntime && source === "fixture") {
+          if (options.runtimeVersions && source === "fixture") {
             entry.runtimeObservation = await observeRuntime(
               (probe) => probeRuntimeImage(`${name}-version`, join(out, ".runtime-version.cid"), probe), { app, image: entry.imageId });
           }
@@ -605,6 +605,12 @@ try {
       }
       save();
     }
+  }
+  if (runtimeAware(summary) && summary.failures.length === 0) {
+    suiteStage = "runtime observations";
+    const receipt = await collectRuntimeReceipt(summary, (app, probe) =>
+      probeRuntimeImage(`${runId}-${app}-version`, join(folder, ".runtime-version.cid"), probe));
+    writeFileSync(join(folder, runtimeReceiptFile), JSON.stringify(receipt, null, 2));
   }
   summary.complete = summary.checksPassed && summary.failures.length === 0 && !(summary.targetFailures?.length);
   if (group && summary.checksPassed && !options.checkOnly) summary.attemptComplete = summary.failures.length === 0

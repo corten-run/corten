@@ -1,5 +1,6 @@
-// A standalone parity diagnostic, not an app's declared deployment or a timed sample.
+// Image observations, not an app's declared deployment or a timed sample.
 // Only normalized version fields are saved, never paths, warnings, or Docker errors.
+import { runtimeEngine, runtimeImageId, runtimeReceiptSchema, validRuntimeObservation, verifyRuntimeReceipt } from "./apparatus.mjs";
 const triplet = /^(\d{1,4}\.\d{1,4}\.\d{1,4})$/;
 const simple = (engine, argv, prefix = "") => ({
   argv,
@@ -66,18 +67,24 @@ const elixir = {
     return { engine: "elixir", version, otpMajor, erts, ...(otpBuild ? { otpBuild } : {}) };
   },
 };
-const probes = new Map([
-  ...["astro", "express", "nextjs", "nuxt", "react-router", "sveltekit", "tanstack-start"].map(app => [app, node]),
-  ["aspnet", dotnet], ["django", python], ["fastapi", python], ["laravel", php], ["phoenix", elixir],
-  ["rails", simple("ruby", ["ruby", "-e", "puts RUBY_VERSION"])], ["spring", jvm],
-]);
-const imageId = /^sha256:[a-f0-9]{64}$/;
+const probes = { node, dotnet, python, php, elixir, ruby: simple("ruby", ["ruby", "-e", "puts RUBY_VERSION"]), java: jvm };
 const unavailable = (reason) => ({ status: "unavailable", reason });
 
+export async function collectRuntimeReceipt(summary, runImage) {
+  const rows = [];
+  for (const app of summary.group.apps) {
+    const image = summary.apps[app].imageId;
+    rows.push([app, { imageId: image, observation: await observeRuntime((probe) => runImage(app, probe), { app, image }) }]);
+  }
+  const receipt = { schema: runtimeReceiptSchema, commit: summary.commit, apps: Object.fromEntries(rows) };
+  verifyRuntimeReceipt(receipt, summary);
+  return receipt;
+}
+
 export async function observeRuntime(runImage, { app, image }) {
-  const probe = probes.get(app);
+  const probe = probes[runtimeEngine(app)];
   if (!probe) return unavailable("no-runtime-probe");
-  if (typeof image !== "string" || !imageId.test(image)) return unavailable("unbound-image");
+  if (!runtimeImageId(image)) return unavailable("unbound-image");
   let output;
   try {
     output = await runImage({ image, argv: probe.argv, timeout: 10_000, maxStdoutBytes: 4096 });
@@ -87,5 +94,6 @@ export async function observeRuntime(runImage, { app, image }) {
     return unavailable(error?.exit?.expired === true ? "probe-deadline" : "probe-failed");
   }
   const observed = typeof output === "string" ? probe.parse(output) : null;
-  return observed ? { status: "observed", imageId: image, ...observed } : unavailable("unrecognized-version");
+  const row = { status: "observed", imageId: image, ...observed };
+  return validRuntimeObservation(row, app, image) ? row : unavailable("unrecognized-version");
 }
