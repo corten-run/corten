@@ -115,7 +115,11 @@ export class PlatformLifecycle {
     cdp.on("Network.webSocketClosed", (e) => record("Network.webSocketClosed", { request: e.requestId, at: e.timestamp }));
     cdp.on("Network.requestWillBeSent", (e) => {
       const leptosInitiator = this.leptosScripts && e.request.method === "POST" ? leptosWasmInitiator(e, this.leptosScripts) : null;
+      const opening = this.contextConfiguration.leptosHome && e.type === "Document" && e.frameId === this.target?.target
+        ? URL.parse(e.request.url) : null;
       record("Network.requestWillBeSent", { request: e.requestId, frame: e.frameId ?? null, loader: e.loaderId, type: e.type, method: e.request.method, at: e.timestamp, wall: e.wallTime * 1000, ...address(e.request.url), urlSha256: urlHash(e.request.url),
+        ...(opening?.protocol === "http:" && opening.hostname === "127.0.0.1" && opening.pathname !== "/"
+          ? { homeUrlSha256: urlHash(opening.origin + "/") } : {}),
         document: { ...address(e.documentURL), urlSha256: urlHash(e.documentURL) }, sameDocumentOrigin: sameOrigin(e.request.url, e.documentURL), initiator: { type: e.initiator?.type ?? null, ...address(e.initiator?.url), urlSha256: urlHash(e.initiator?.url), sameDocumentOrigin: sameOrigin(e.initiator?.url, e.documentURL), line: e.initiator?.lineNumber ?? null,
           request: e.initiator?.requestId ?? null }, redirectStatus: e.redirectResponse?.status ?? null,
         redirectHasExtraInfo: e.redirectHasExtraInfo,
@@ -593,23 +597,31 @@ function networkCoverage(journal, requests, sockets = [], routeReads = [], histo
       const { clickedAt, seenAt } = doc.historyHome ?? {};
       const before = prior?.doc;
       const history = events.filter((e) => e.event === "Page.navigatedWithinDocument" && e.frame === doc.frame
-        && e.receivedAt >= clickedAt && e.receivedAt <= identity?.finishedAt);
+        && e.receivedAt >= before?.observedAt && e.receivedAt <= identity?.finishedAt);
       const [landing] = history;
+      const created = bound ? events.filter((e) => e.event === "Runtime.executionContextCreated" && e.default === true
+        && e.context === binding.context && e.uniqueId === binding.uniqueId && e.frame === doc.frame) : [];
       if (!bound || journal.contextConfiguration?.leptosHome !== true || journal.contextConfiguration.javaScriptEnabled !== true
+        || journal.coverage?.runtime !== true
+        || !events.some((e) => e.event === "domain-enabled" && e.domain === "Runtime" && e.receivedAt <= b.startedAt)
         || doc !== journal.documents.at(-1) || doc.path !== "/" || doc.frame !== journal.target?.target
         || !before || before.path === "/" || before.loader !== doc.loader || before.realm !== doc.realm || before.scope === doc.scope
         || before.identityObservation?.uniqueId !== identity.uniqueId || !inventories.has(prior.document)
+        || created.length !== 1 || !Number.isInteger(binding.context) || !finite(created[0].receivedAt) || !finite(binding.observedAt)
+        || created[0].receivedAt > binding.observedAt || binding.observedAt > before.observedAt
         || ![clickedAt, seenAt].every(finite) || before.identityObservation.finishedAt > clickedAt
-        || seenAt > doc.observedAt || !landing || history.length !== 1 || landing.receivedAt > seenAt
+        || seenAt > doc.observedAt || !landing || history.length !== 1 || landing.receivedAt < clickedAt || landing.receivedAt > seenAt
         || landing.navigationType !== "historyApi" || landing.loader !== doc.loader || landing.scheme !== "http:"
         || landing.path !== "/" || landing.urlSha256 !== identity.documentSha256 || matched.length || documents.length
-        || events.some((e) => e.receivedAt >= before.observedAt && e.receivedAt <= identity.finishedAt
+        || landing.urlSha256 !== prior.document.dispatch.homeUrlSha256
+        || events.some((e) => e !== created[0] && e.receivedAt >= created[0].receivedAt && e.receivedAt <= identity.finishedAt
           && (["Page.frameNavigated", "Page.frameDetached"].includes(e.event) && e.frame === doc.frame
             || e.event === "Runtime.executionContextsCleared"
-            || e.event === "Runtime.executionContextCreated" && e.frame === doc.frame && e.default === true
+            || e.event === "Runtime.executionContextCreated" && (e.context === binding.context || e.uniqueId === binding.uniqueId
+              || e.frame === doc.frame && e.default === true)
             || e.event === "Runtime.executionContextDestroyed" && (e.context === binding.context || e.uniqueId === binding.uniqueId))))
         reasons.push("Leptos Home has no bound same-document history observation");
-      else historyHomes.push({ doc, document: prior.document });
+      else historyHomes.push({ before, doc, document: prior.document });
     } else if (matched.length === 1 && documents.length === 1
       && (!prior || prior.document !== document || prior.doc.identityObservation.documentSha256 === identity.documentSha256)) {
       inventories.add(document);
