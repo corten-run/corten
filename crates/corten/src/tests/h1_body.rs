@@ -1137,7 +1137,9 @@ async fn a_client_that_closes_its_side_by_its_bodys_end_is_answered_as_one_that_
             wrong.unless(stays == theirs, || format!("to a client that stays, {path}, {lines:?}, {body:?}"));
             let ours = left_at_once(&pair.own, &whole).await;
             let answered = String::from_utf8_lossy(&stays.before.0);
-            wrong.unless(ours == answered, || format!("{path}, {lines:?}, {body:?}:\n  to one that stays: {answered:?}\n  own:   {ours:?}"));
+            wrong.unless(ours == answered, || {
+                format!("{path}, {lines:?}, {body:?}:\n  to one that stays: {answered:?}\n  own:   {ours:?}")
+            });
         }
     }
     wrong.none();

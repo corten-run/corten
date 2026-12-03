@@ -1041,7 +1041,8 @@ fn stops_behind_a_half_close(hyper: &Outcome, own: &Outcome) -> bool {
 /// an answer to that. Everything before the refusal is held exact, as [`switch_difference`]
 /// requires of the fifth class.
 fn half_close_held_behind_a_refused_connect(sent: &[u8], hyper: &Outcome, replay: &Outcome, own: &Outcome) -> bool {
-    stops_behind_a_half_close(hyper, own) && matches!(switch_difference(sent, replay, own), Some(SwitchDifference::ConnectRefused))
+    stops_behind_a_half_close(hyper, own)
+        && matches!(switch_difference(sent, replay, own), Some(SwitchDifference::ConnectRefused))
 }
 
 /// The final response to a generated stream. No generated app body contains a status line.
@@ -2378,9 +2379,15 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
         // and the half-closes whose replay differs by a refused CONNECT. Account:
         // docs/design.md#choice-own-http1.
         let (features, expected) = if cfg!(feature = "compress") {
-            ("with `compress` (as `--all-features` builds it, and CI)", (256_048, 1_770, [230, 8, 59, 323, 120, 28, 0, 3, 999], 33, 1, 1))
+            (
+                "with `compress` (as `--all-features` builds it, and CI)",
+                (256_048, 1_770, [230, 8, 59, 323, 120, 28, 0, 3, 999], 33, 1, 1),
+            )
         } else {
-            ("without `compress` (as the default features build it)", (256_083, 1_735, [230, 8, 59, 288, 120, 28, 0, 3, 999], 40, 1, 1))
+            (
+                "without `compress` (as the default features build it)",
+                (256_083, 1_735, [230, 8, 59, 288, 120, 28, 0, 3, 999], 40, 1, 1),
+            )
         };
         let limit_or_grammar = all.listed
             - all.bare_lfs
@@ -2767,7 +2774,7 @@ fn the_gate_lists_only_the_exact_switch_differences() {
     // Behind a half-close: hyper silent past the answers before the `CONNECT`, its replay without
     // the half-close tunnelling it, own refusing it. Not where the replay differs otherwise, or
     // where hyper sent as much as own.
-    let silent = outcome(&format!("{prior}"));
+    let silent = outcome(prior);
     assert!(half_close_held_behind_a_refused_connect(stream.as_bytes(), &silent, &tunnel_sent, &refused));
     assert!(!half_close_held_behind_a_refused_connect(stream.as_bytes(), &silent, &changed, &refused));
     assert!(!half_close_held_behind_a_refused_connect(stream.as_bytes(), &refused, &tunnel_sent, &refused));
