@@ -17,7 +17,7 @@ import { failedNativePolicy, failedNativeRoots, groupedPreplanFailure, handoffCa
 import { mixedWait, ownedMixedWait, verifyMixedSignal } from "./cloud-cancellation.mjs";
 import { captureValidation, localCompiler, localCompilerMissing } from "./cloud-validation-snapshot.mjs";
 import { inspectCampaign } from "./cloud-validation.mjs";
-import { ownedR21, r21Validator } from "./cloud-sealed-collection.mjs";
+import { loadSealedCollectionMonitor, ownedR21, r21Validator } from "./cloud-sealed-collection.mjs";
 import { checkQuarantineCensus, continuationIndexSha256, outside, readFleet, readGroup, readLaunchIntent, readRemainingIntent,
   recheckContinuationPeers, recheckCreateErroredAttempt, recheckCreateQuarantine, recheckExitOneRetirement, recheckIndexedLaunchCustody, recheckPostedCreate, recheckRetainedRetryHistory,
   recheckExternalFailedHost, recheckSetupAttempt, recheckSetupRetirement, replacementQuarantine } from "./fleet-verify.mjs";
@@ -238,7 +238,7 @@ export async function productionPlan(options, { repo = checkout, run, compiler =
           archiveSha256: saved.archiveSha256, evidenceSha256: saved.evidenceSha256 };
         if (sealed) {
           const local = join(physicalRequest, `groups-${options.round}`);
-          const { sealedCollectionMonitor } = await import("./cloud-control-stream.mjs");
+          const sealedCollectionMonitor = await loadSealedCollectionMonitor();
           const { terminal, pendingArchiveReadSha256 } = sealedCollectionMonitor(local, saved);
           assert.ok(regular(join(local, saved.evidence, "exit-code"), 16).equals(Buffer.from("0\n")), "sealed recovery requires a successful exit marker");
           Object.assign(recovery, { campaign: terminal.campaign, sealSha256: terminal.sealSha256,

@@ -10,8 +10,6 @@ import { streamLimits, verifyApparatus } from "./isolated/control-stream.mjs";
 import { auditDelivery, replayAuditDelivery } from "./cloud-audit.mjs";
 import { deploymentSha256 } from "./deployments.mjs";
 import { jsonPreparationRound } from "./registry.mjs";
-import { idleArchiveScript } from "./cloud-sealed-collection.mjs";
-import { remoteFiles } from "./cloud-remote.mjs";
 
 function monitorRegistration(local, state) {
   const value = JSON.parse(regular(join(local, "monitor-registration.json"))), monitor = state.control.monitor;
@@ -308,7 +306,7 @@ export function withoutPinnedArchiveRead(ledger, sequence, requestSha256) {
 
 // Only the original r173 final archive hash (not a pack, upload, download or
 // acknowledgement) may be set aside in the explicit measured recovery paths.
-export function sealedCollectionMonitor(local, state) {
+export function sealedMonitorForCollection(local, state, archiveReadDigest) {
   if (state.round !== "r173" || state.group !== "mixed-production"
     || state.commit !== "c610af4f6090bad7ba3b38aa206f15ff0ef9bd57"
     || state.archiveSha256 !== "c387f0a6c4712a7a3dc61249f2ab761b7d7b1f1bc514e513815bbf1cb3ee0049"
@@ -320,8 +318,7 @@ export function sealedCollectionMonitor(local, state) {
     && !state.fleet.single.offlineHandoff, "verified pinned archive required");
   const result = sealedMonitorWithLedger(local, state, ledger);
   assert.equal(result.registration.host.hostname, state.name, "monitor hostname differs");
-  const query = idleArchiveScript(state, result.registration.host.bootId, digest(remoteFiles(state)[state.unit]));
-  assert.equal(state.control.ledger[36].request.invocation.requestSha256, digest(`set -euo pipefail\n${query}\n`),
+  assert.equal(state.control.ledger[36].request.invocation.requestSha256, archiveReadDigest(result.registration.host.bootId),
     "pinned archive read payload differs");
   return { ...result, pendingArchiveReadSha256 };
 }

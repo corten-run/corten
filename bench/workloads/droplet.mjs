@@ -15,7 +15,7 @@ import { absentCollectionCandidate, absentCollectionPolicy, campaignOutcome, con
 import { auditDelivery, auditProtocol, auditScript } from "./cloud-audit.mjs";
 import { collectRefusal, inspectCampaign } from "./cloud-validation.mjs";
 import { captureValidation, validationTask } from "./cloud-validation-snapshot.mjs";
-import { idleArchiveScript, ownedR21, r21Validator, sealedUnit } from "./cloud-sealed-collection.mjs";
+import { idleArchiveScript, loadSealedCollectionMonitor, ownedR21, r21Validator, sealedUnit } from "./cloud-sealed-collection.mjs";
 import { mixedCancelScript, mixedSignalObservation, mixedWait, ownedMixedWait, verifyMixedCancellation, verifyMixedSignal } from "./cloud-cancellation.mjs";
 import { failedNativeArchive, failedNativeObservation, failedNativeScript, groupedFailure, groupedFailureCandidate, groupedPreplanFailure, launchHostKey, retainedInvalidOwner, setupEvidence,
   handoffLocks, handoffRetirementPolicy, pinHandoffRetirement, verifyHandoffCustody,
@@ -1857,7 +1857,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
         assert.ok(absentCollectionCandidate(options, state), "verified absence reconciliation required");
         assert.equal(state.commit, recoveryApproval.measuredCommit);
         assert.equal(state.id, recoveryApproval.hostId);
-        const { sealedCollectionMonitor } = await import("./cloud-control-stream.mjs");
+        const sealedCollectionMonitor = await loadSealedCollectionMonitor();
         sealedCollectionMonitor(local, state);
         await confirmDeleted(false);
         verifyArchive();
@@ -1946,7 +1946,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
           assert.equal(state.id, recoveryApproval.hostId);
           assert.equal(state.archiveSha256, recoveryApproval.archiveSha256);
           assert.equal(state.evidenceSha256, recoveryApproval.evidenceSha256);
-          const { sealedCollectionMonitor } = await import("./cloud-control-stream.mjs");
+          const sealedCollectionMonitor = await loadSealedCollectionMonitor();
           requireApprovedSeal = () => {
             const seal = sealedCollectionMonitor(local, state), { terminal } = seal;
             assert.ok(terminal.campaign === recoveryApproval.campaign && terminal.sealSha256 === recoveryApproval.sealSha256,
@@ -2050,7 +2050,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
           // No longer replay budget until this exact host is proved absent.
           if (absentCollectionCandidate(options, state)) {
             const before = regular(statePath), beforeReplay = JSON.stringify(state);
-            const { sealedCollectionMonitor } = await import("./cloud-control-stream.mjs");
+            const sealedCollectionMonitor = await loadSealedCollectionMonitor();
             await confirmDeleted();
             verifyArchive(); const report = await validateEvidence(true);
             assert.ok(JSON.stringify(state) === beforeReplay, "replay disagrees with saved verification");
