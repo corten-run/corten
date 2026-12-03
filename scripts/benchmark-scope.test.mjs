@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { globSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, globSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
 import test from "node:test";
@@ -597,7 +597,7 @@ function rustWorkflow() {
   return parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8")).jobs;
 }
 
-test("required rust includes the long release gate unless a verified prose-only PR omits both lanes", () => {
+test("required rust includes the long release gate unless verified scope omits both lanes", () => {
   const { rust, "rust-release": release } = rustWorkflow();
   assert.ok(rust.needs.includes("rust-release"));
   assert.ok(rust.needs.includes("rust-pr-scope"));
@@ -606,7 +606,7 @@ test("required rust includes the long release gate unless a verified prose-only 
   assert.equal(rust.steps[0].env.DECISION, "${{ needs.rust-pr-scope.outputs.rust }}");
   const jobs = rustWorkflow();
   assert.equal(jobs["rust-pr-scope"].if, "github.event_name == 'pull_request' && " +
-    "startsWith(github.head_ref, 'codex/prose-') && " +
+    "(startsWith(github.head_ref, 'codex/prose-') || startsWith(github.head_ref, 'codex/bench-input-')) && " +
     "github.workflow_ref == format('{0}/.github/workflows/ci.yml@{1}', github.repository, github.ref)");
   const scope = jobs["rust-pr-scope"].steps;
   assert.equal(scope[2].if, "steps.base.outputs.ready == 'true'");
@@ -615,7 +615,7 @@ test("required rust includes the long release gate unless a verified prose-only 
   assert.match(scope[3].run, /node "\$RUNNER_TEMP\/corten-rust-scope\.mjs"/);
   for (const lane of [jobs["rust-checks"], release]) {
     assert.ok(lane.needs.includes("rust-pr-scope"));
-    assert.match(lane.if, /!\(github.event_name == 'pull_request' && needs.rust-pr-scope.result == 'success' && needs.rust-pr-scope.outputs.rust == 'prose-only'\)/);
+    assert.match(lane.if, /!\(github.event_name == 'pull_request' && needs.rust-pr-scope.result == 'success' && \(needs.rust-pr-scope.outputs.rust == 'prose-only' \|\| needs.rust-pr-scope.outputs.rust == 'bench-inputs-only'\)\)/);
   }
   assert.equal(release["continue-on-error"], undefined);
   const index = release.steps.findIndex(step => step.name === longGateName);
@@ -627,6 +627,27 @@ test("required rust includes the long release gate unless a verified prose-only 
   assert.equal(step.shell, "bash");
   for (const word of [longTestName, "--exact", "--ignored"]) {
     assert.ok(step.run.split(/\s+/).includes(word), word);
+  }
+});
+
+test("the required Rust check accepts two skipped lanes only with verified PR reuse", {
+  skip: process.platform === "win32" && "requires Linux Bash",
+}, () => {
+  const { rust } = rustWorkflow();
+  for (const [EVENT, SCOPE, DECISION, CHECKS, RELEASE, status] of [
+    ["pull_request", "success", "bench-inputs-only", "skipped", "skipped", 0],
+    ["pull_request", "success", "prose-only", "skipped", "skipped", 0],
+    ["pull_request", "success", "bench-inputs-only", "skipped", "failure", 1],
+    ["pull_request", "success", "bench-inputs-only", "success", "skipped", 1],
+    ["pull_request", "failure", "bench-inputs-only", "skipped", "skipped", 1],
+    ["pull_request", "success", "run", "skipped", "skipped", 1],
+    ["pull_request", "success", "run", "success", "success", 0],
+    ["push", "success", "bench-inputs-only", "skipped", "skipped", 1],
+  ]) {
+    const run = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", rust.steps[0].run], {
+      env: { ...process.env, EVENT, SCOPE, DECISION, CHECKS, RELEASE }, encoding: "utf8", timeout: 10_000,
+    });
+    assert.equal(run.status, status, run.error ?? `${EVENT}:${SCOPE}:${DECISION}:${CHECKS}:${RELEASE}: ${run.stdout}${run.stderr}`);
   }
 });
 
@@ -1210,7 +1231,7 @@ test("Rust CI's actual scope steps do not execute a candidate's selector or read
   const out = join(cwd, "out");
   const run = (script, PR_BASE) => {
     const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script], {
-      cwd, env: { ...env, ...prEvent(merged), PR_BASE, PR_HEAD: head, PR_BASE_REF: "main", GITHUB_TOKEN: "fixture",
+      cwd, env: { ...env, ...prEvent(merged), GITHUB_HEAD_REF: "codex/prose-fixture", PR_BASE, PR_HEAD: head, PR_BASE_REF: "main", GITHUB_TOKEN: "fixture",
         RUNNER_TEMP: cwd, GITHUB_OUTPUT: out },
       encoding: "utf8", timeout: 10_000,
     });
@@ -1243,7 +1264,7 @@ test("Rust CI reuses only a green exact main base for an audited prose diff", as
     git("switch", "--quiet", "--detach", merged);
     git("branch", "-f", "main", base);
     return fixtureGitEnv({
-      ...prEvent(merged), PR_BASE: base, PR_HEAD: head, PR_BASE_REF: "main",
+      ...prEvent(merged), GITHUB_HEAD_REF: "codex/prose-fixture", PR_BASE: base, PR_HEAD: head, PR_BASE_REF: "main",
       GITHUB_API_URL: "https://api.example.invalid", GITHUB_REPOSITORY: "example/project",
       GITHUB_TOKEN: "fixture-token",
     });
@@ -1281,6 +1302,89 @@ test("Rust CI reuses only a green exact main base for an audited prose diff", as
     }), false);
     assert.equal(called, false);
   }
+});
+
+test("Rust reuse for standalone Node adapters requires one audited app and a verified base", async t => {
+  const { cwd, git, write, commit, merge } = fixture(t);
+  const astro = "bench/fullstack/apps/astro/";
+  const nuxt = "bench/fullstack/apps/nuxt/";
+  const svelte = "bench/fullstack/apps/sveltekit/";
+  const manifest = astro + "package.json";
+  const lock = astro + "package-lock.json";
+  const guide = "bench/fullstack/README.md";
+  const refresh = "bench/fullstack/server-refresh.md";
+  for (const app of [astro, nuxt, svelte]) for (const name of ["package.json", "package-lock.json"]) write(app + name);
+  for (const path of [guide, refresh, "package.json", "package-lock.json", "bench/package-lock.json", "Cargo.lock", ".node-version"]) write(path);
+  const base = commit();
+  const plan = (paths, applyMode, branch = "codex/bench-input-fixture") => {
+    git("switch", "--quiet", "--detach", base);
+    for (const path of paths) write(path, "changed\n");
+    git("add", ".");
+    if (applyMode) applyMode();
+    git("commit", "-qm", "candidate");
+    const head = git("rev-parse", "HEAD");
+    const merged = merge(head);
+    git("switch", "--quiet", "--detach", merged);
+    git("branch", "-f", "main", base);
+    return fixtureGitEnv({ ...prEvent(merged), GITHUB_HEAD_REF: branch, PR_BASE: base, PR_HEAD: head, PR_BASE_REF: "main",
+      GITHUB_API_URL: "https://api.example.invalid", GITHUB_REPOSITORY: "example/project", GITHUB_TOKEN: "fixture-token" });
+  };
+  const verified = { head_sha: base, head_branch: "main", event: "push", status: "completed", conclusion: "success" };
+  const green = async (/** @type {URL} */ url) => {
+    assert.equal(url.searchParams.get("head_sha"), base);
+    return Response.json({ workflow_runs: [verified] });
+  };
+  for (const paths of [[manifest, lock, refresh, "changelog.d/pr-123-1.md"], [nuxt + "package-lock.json", refresh],
+    [svelte + "package.json", svelte + "package-lock.json", guide]]) {
+    assert.equal(await canReuseRust(plan(paths), cwd, green), true, paths.join(", "));
+  }
+  const pure = plan([lock]);
+  assert.equal(await canReuseRust(pure, cwd, async () => Response.json({ workflow_runs: [] })), false);
+  for (const [paths, change, branch] of [
+    [[manifest, nuxt + "package-lock.json"]], [[refresh]], [[manifest, "bench/fullstack/other.md"]],
+    [[manifest, "bench/workloads/multicore/README.md"]], [[manifest, astro + "src/App.astro"]], [[manifest, guide]],
+    [[manifest, "bench/fullstack/apps/nextjs/package.json"]],
+    ...["package.json", "package-lock.json", "bench/package-lock.json", "Cargo.lock", ".node-version",
+      ".github/workflows/ci.yml", "crates/corten/src/lib.rs", "scripts/build-js.mjs"].map(path => [[manifest, path]]),
+    [[lock], () => { chmodSync(join(cwd, lock), 0o755); git("update-index", "--chmod=+x", lock); }],
+    [[lock], () => {
+      if (process.platform === "win32") git("update-index", "--cacheinfo", `120000,${git("rev-parse", `:${lock}`)},${lock}`);
+      else {
+        rmSync(join(cwd, lock));
+        symlinkSync("package.json", join(cwd, lock));
+        git("add", lock);
+      }
+    }],
+    [[lock], () => { rmSync(join(cwd, lock)); git("update-index", "--force-remove", lock); }],
+    [[manifest], undefined, "codex/prose-fixture"], [[manifest], undefined, "codex/ordinary-fixture"],
+  ]) {
+    const env = plan(paths, change, branch);
+    let called = false;
+    assert.equal(await canReuseRust(env, cwd, async url => { called = true; return green(url); }), false, paths.join(", "));
+    assert.equal(called, false, paths.join(", "));
+  }
+});
+
+test("Rust reuse refuses a tracked tree with no audited file change beneath it", async t => {
+  const { cwd, env, git, write, commit } = fixture(t);
+  const lock = "bench/fullstack/apps/astro/package-lock.json";
+  write(lock);
+  const base = commit();
+  git("switch", "--quiet", "--detach", base);
+  write(lock, "changed\n");
+  const files = commit();
+  const treeWith = input => execFileSync("git", ["mktree"], { cwd, env, input, encoding: "utf8" }).trim();
+  const empty = treeWith("");
+  const tree = treeWith(`${git("ls-tree", files)}\n040000 tree ${empty}\tfixture-empty\n`);
+  const head = git("commit-tree", tree, "-p", base, "-m", "head with an additional tree");
+  const merged = git("commit-tree", tree, "-p", base, "-p", head, "-m", "fixture two-parent merge");
+  git("switch", "--quiet", "--detach", merged);
+  assert.match(git("diff-tree", "-r", "-t", "--raw", base, merged), / A\s+fixture-empty/);
+  const event = { ...env, ...prEvent(merged), GITHUB_HEAD_REF: "codex/bench-input-fixture", PR_BASE: base, PR_HEAD: head, PR_BASE_REF: "main",
+    GITHUB_API_URL: "https://api.example.invalid", GITHUB_REPOSITORY: "example/project", GITHUB_TOKEN: "fixture-token" };
+  let queried = false;
+  assert.equal(await canReuseRust(event, cwd, async () => { queried = true; return new Response(); }), false);
+  assert.equal(queried, false);
 });
 
 test("Browser workload fixtures and apparatus skip only exact test drivers in a verified PR merge", t => {
