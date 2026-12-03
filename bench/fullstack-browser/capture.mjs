@@ -4,7 +4,7 @@ import { candidates, settings as nativeSettings, sha256 } from "./contract.mjs";
 import { leptosActionProbesProved, leptosWriteEndpoint, leptosWriteMissing, navigationDestination, writeDestination } from "./navigation.mjs";
 import { reconcileRequests } from "./ledger.mjs";
 import { accountsForActionResources, replayDocumentNavigation, replayJSReplacement,
-  replayLeptosDocumentResources } from "./document-navigation.mjs";
+  replayLeptosDocumentResources, replaySvelteKitDocumentResources } from "./document-navigation.mjs";
 import { reconcileUpstream } from "./upstream.mjs";
 import { replayActionBinding } from "./binding-window.mjs";
 import { validateBindingArtifact } from "./binding-artifact.mjs";
@@ -73,6 +73,8 @@ export function projectCase(cell, profile, app, settings, bindingArtifact = null
     ? replayLeptosDocumentResources(e, profile, { observationMs: settings.cleanupObservationMs, maxCleanupMs: settings.maxCleanupMs,
       actionTimeoutMs: nativeSettings.actionTimeoutMs }, app) : null;
   if (leptos) assert.equal(leptos.actions.length, profile.steps.length, "Leptos Window listener proof unavailable");
+  const svelteKit = app === "sveltekit" && profile.js ? replaySvelteKitDocumentResources(e, profile, nativeSettings, app) : null;
+  if (svelteKit) assert.equal(svelteKit.actions.length, profile.steps.length, "SvelteKit document registration proof unavailable");
   const classes = new Map(navigation?.requests.map((r) => [r.request, r.classification]));
   const request = (r, env) => {
     const classification = classes.get(r.id);
@@ -101,7 +103,7 @@ export function projectCase(cell, profile, app, settings, bindingArtifact = null
   const steps = e.steps.map((row) => {
     assert.deepEqual(row.failures, []); assert.deepEqual(row.lifecycleFailures, []);
     assert.equal(row.resourcesAtDOM?.scope, row.dom?.scope, "DOM and resource scope differ");
-    if (!leptos && !accountsForActionResources(jsNavigation, row.action.id)) empty(row.resources.unattributed);
+    if (!leptos && !svelteKit && !accountsForActionResources(jsNavigation, row.action.id)) empty(row.resources.unattributed);
     assert.deepEqual(row.resources.unsupported, []);
     const env = { app, architecture: e.architecture, js: profile.js, form: row.formBefore };
     let retired = [];
@@ -125,6 +127,7 @@ export function projectCase(cell, profile, app, settings, bindingArtifact = null
     replacementAt: cleanup.after.at, observationStartedAt: e.platformLifecycle.boundaries.terminalStartedAt, afterAt: e.platformLifecycle.boundaries.endedAt,
     detached: null, afterProbe: null, probe: null, dom: null, network: cleanup.requests.map((r) => request(r, { app, js: profile.js })), errors: [] } };
   if (leptos) assert.ok(leptos.cleanup, "Leptos Window cleanup proof unavailable");
+  if (svelteKit) assert.ok(svelteKit.cleanup, "SvelteKit document cleanup proof unavailable");
   assert.ok(d && !d.enhancementUnavailable, cleanup.domError ?? "Fresh retired DOM/native binding unavailable");
   if (leptos) {
     const last = e.steps.at(-1).dom.native.form;

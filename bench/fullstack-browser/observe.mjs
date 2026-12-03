@@ -5,11 +5,11 @@ import { intentionalDisabledPreload, isScriptPreload } from "../catalog/check.mj
 import { discoverReactEndpoint } from "./bindings.mjs";
 import { observeBindingLinks } from "./binding-links.mjs";
 import { inspectScopedBinding } from "./scopes.mjs";
-import { leptosFormEnhancement, leptosPayloadSha256, singleFetchData } from "./navigation.mjs";
+import { leptosFormEnhancement, leptosPayloadSha256, singleFetchData, svelteKitDataLimit, svelteKitDataProof, svelteKitDataType } from "./navigation.mjs";
 import { NativeNetworkAudit, responseDateHash } from "./cancellations.mjs";
 import { performance } from "node:perf_hooks";
 import { installResourceObserver, ResourceAudit } from "./resources.mjs";
-import { boundedSend, PlatformLifecycle } from "./lifecycle.mjs";
+import { boundedSend, PlatformLifecycle, svelteKitDataDestination } from "./lifecycle.mjs";
 import { collectBrowserDOM } from "./native-browser-dom.mjs";
 import { retainBrowserDOMProjection } from "./native-responses.mjs";
 
@@ -100,10 +100,15 @@ export function observeNetwork(page) {
         row.transport = "router";
       }
     }
-    if (row.transport === "router" && /\/__data\.json$/.test(row.path) && /^application\/json\b/.test(row.type ?? "")) {
+    const destination = row.method === "GET" && row.status === 200 && row.resource === "fetch" && svelteKitDataType(row.type)
+      && svelteKitDataDestination(request.url());
+    if (destination && row.transport === (destination.path === "/" ? "fetch" : "router") && body.length <= svelteKitDataLimit) {
       try {
         const value = JSON.parse(body.toString("utf8"));
-        if (value.type === "data" && Array.isArray(value.nodes)) row.nativeData = { framework: "sveltekit", type: value.type, nodes: value.nodes.map((node) => node?.type ?? null) };
+        if (value?.type !== "data" || !Array.isArray(value.nodes) || value.nodes.length > 16) return;
+        const nodes = value.nodes.map((node) => node === null ? null : node?.type ?? undefined);
+        const data = { framework: "sveltekit", type: value.type, nodes };
+        if (svelteKitDataProof(data, body.length)) row.nativeData = data;
       } catch { /* A malformed native payload is retained, never normalized. */ }
     }
   })().finally(notify)); });
