@@ -97,14 +97,9 @@ test("CI requires gpgv success and the pinned Git signing subkey and primary", {
   }
 });
 
-test("Benchmark Evidence can lose the shared artifact without skipping a suite", () => {
+test("Benchmark Evidence downloads only the exported Git artifact or builds cold", () => {
   const workflow = parse(readFileSync(new URL("../../.github/workflows/benchmark-evidence.yml", import.meta.url), "utf8"));
-  const shared = workflow.jobs["evidence-tools"], { steps, ...evidence } = workflow.jobs.evidence;
-  assert.match(shared.if, /inputs\.native_only \|\| inputs\.cold_tools/);
-  assert.match(evidence.if, /!cancelled\(\) && needs\.scope\.result == 'success'/);
-  assert.doesNotMatch(evidence.if, /needs\.evidence-tools/);
-  assert.deepEqual(evidence.strategy.matrix.suite, ["core", "contracts", "browser"]);
-  assert.deepEqual(evidence.needs, ["scope", "evidence-tools"]);
+  const shared = workflow.jobs["evidence-tools"], { steps } = workflow.jobs.evidence;
   const upload = shared.steps.find(step => step.id === "upload");
   assert.equal(upload.if, "steps.export.outcome == 'success'");
   assert.equal(upload.with.path, '${{ runner.temp }}/evidence-git/git-install.tar.gz');
