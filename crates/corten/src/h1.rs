@@ -771,9 +771,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
     /// has closed its side, or the server is shutting down and the connection is between requests
     /// (`first`: no request has been read yet, so the one arriving is read and answered).
     ///
-    /// This is where the connection learns that its client has closed its side, behind the
-    /// requests it sent whole, every one of which has been answered by then: what is unsent of
-    /// those answers is the client's, and goes out before the connection closes ([`serve`]).
+    /// At EOF, no more input can complete this head. Any replies still queued for complete
+    /// requests go out before the connection closes ([`serve`]).
     fn poll_head(&mut self, cx: &mut Context<'_>, closing: &AtomicBool, first: bool) -> Poll<io::Result<usize>> {
         if let Poll::Ready(Err(error)) = self.poll_send(cx) {
             return Poll::Ready(Err(error));
@@ -794,7 +793,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
     /// The connection waits for a request: what holds nothing and has more room than a waiting
     /// connection keeps is freed ([`KEPT_READ`], [`OUT_KEPT`], [`LINES_KEPT`]). (While part of a
     /// head waits for the rest, or an answer for its client to take it, that buffer stays.)
+    /// The quiet-answer timer is no longer needed while waiting for a head.
     fn rest(&mut self) {
+        self.quiet = None;
         self.inbox.settle();
         if self.indices.capacity() > LINES_KEPT {
             self.indices = Vec::new();
@@ -1604,6 +1605,22 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_connection_waiting_for_its_next_head_drops_the_quiet_answer_timer() {
+        use tokio::io::AsyncWriteExt;
+        let (io, mut client) = tokio::io::duplex(64);
+        let mut conn = Conn::new(io, 64 * 1024, Some(Duration::from_secs(60)));
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        // While answering, the waiting probe keeps the first byte of the pipelined head.
+        client.write_all(b"G").await.unwrap();
+        conn.waiting_for_app(&mut cx, true).unwrap();
+        assert!(conn.quiet.is_some());
+        // The answer has finished. The client has not sent the rest of its next head.
+        assert!(conn.poll_head(&mut cx, &AtomicBool::new(false), false).is_pending());
+        assert!(conn.quiet.is_none());
+        assert_eq!(conn.inbox.data(), b"G");
+    }
 
     #[test]
     fn connections_reuse_only_the_starting_answer_buffer() {

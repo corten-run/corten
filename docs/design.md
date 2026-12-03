@@ -12031,9 +12031,10 @@ rules something out.
     that is still reading from one that has left. After EOF, a quiet handler or answer body
     has a lazily started `send_timeout` (60 seconds by default); progress writing to the IO
     starts the interval over. The same bound applies when pipelined bytes are already buffered,
-    because a FIN may be behind unread input. A blocked write or flush uses its existing send timeout
-    instead. `send_timeout(None)` disables both bounds, and an open, readable connection with
-    no EOF has no quiet-answer timer. No read looks ahead of an unfinished request body, so an
+    because a FIN may be behind unread input. A blocked write or flush uses its existing send
+    timeout instead. The boxed quiet timer is dropped before the connection waits for a head
+    again. `send_timeout(None)` disables both bounds, and an open, readable connection with no
+    EOF has no quiet-answer timer. No read looks ahead of an unfinished request body, so an
     app that holds one without reading should keep its deadline or give that work its own bound.
     The app's deadline still applies until the answer starts and fires first with both defaults
     (30 seconds against 60). The handler or stream is dropped at the quiet bound even if the
@@ -13808,10 +13809,19 @@ rules something out.
     still bounds a blocked write or flush; the app's deadline and the quiet wait bound cover
     different intervals, as described above);
     measured (historical instruction, allocation and idle comparison from `main` at
-    `72b3003c3` to `a7651f3d7`, above, with callgrind and jemalloc. The new quiet-answer path
-    has no half-close case in the kit and is measured under [CONTRIBUTING](../CONTRIBUTING.md)
-    item 2.1. The kit's own-connection cases read the ordinary paths, not a quiet wait after
-    EOF, and do not establish its cycle cost);
+    `72b3003c3` to `a7651f3d7`, above. A separate `bench/request-cost` comparison from
+    `72b3003c35` to `cf9358f84`, with callgrind and jemalloc, took three instruction counts
+    per case on both builds and matched all 45 answers. Own-connection medians fell by 292 to
+    427 instructions per request at depth one and by 45 for `pipeline-own` at depth 16.
+    No allocation count rose. Of the idle live-byte medians, the reading before any byte gained
+    2,048 bytes with the switch on and lost 2,048 with it off, over 5,000 connections; the other
+    four were unchanged. Both switch-on silent sets read the same two live-byte values in a
+    different order of frequency, with the same active page growth in all six runs. The kit's
+    [same-binary control](../bench/request-cost/README.md#the-idle-floor) also spans 2,048 bytes
+    for this reading. No quiet timer is allocated before a request; these figures do not
+    identify an allocation that grew. The new quiet-answer path is measured under
+    [CONTRIBUTING](../CONTRIBUTING.md) item 2.1: no kit case exercises a quiet wait after EOF or
+    reset detection. The counts describe ordinary paths, not those waits or their cycle cost);
     value (fast and proven fast, with a number behind the claim and none claimed that was not
     taken, Value 1; correctness before speed, which is why a body is read by hyper's rules,
     state for state, and more strictly only where RFC 9112 is and a proxy could disagree, why
