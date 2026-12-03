@@ -46,8 +46,9 @@ bounded by `send_timeout`, or 60 seconds when it is `None`, including with `dead
 the handler is dropped with `Disconnected`, and a client whose answer had not started gets a
 503. The same bound starts when the client keeps sending an upload its handler gave up on and
 the connection has read and dropped 24 KiB of it, even with no FIN seen. Until then, unread
-input can hide a FIN (a client that sent more than the handler read, then left), and such a
-handler runs to its deadline. A shorter app deadline still reports `Deadline` if it fires
+input can hide a FIN (a client that sent more than the handler read, then left, which a client
+can do on purpose with one byte), and such a handler runs to its deadline, or without bound under
+`deadline(None)`. A shorter app deadline still reports `Deadline` if it fires
 first ([connection behavior](app.md#cortens-own-connection)). The deadline's timer starts only when a
 handler waits, so a page rendered from memory registers none.
 

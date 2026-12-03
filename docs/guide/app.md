@@ -393,9 +393,11 @@ answers any other ([below](#host-names)). What differs:
    error. A clean FIN does not cancel waiting work. Once the server has read it and flushed
    its output, `send_timeout` (60 s by default, and 60 s when set to `None`) bounds a wait in
    which nothing is written, even with `deadline(None)`. When that bound ends a wait whose
-   answer has not started, the client gets a `503` with no body and `connection: close`;
-   an answer already started is cut, and like a blocked write's timeout, that can make a
-   close-delimited response look complete (HTTP/1.0 without a length). A proxy tells the app
+   answer has not started, the client gets a `503` with no body, with `connection: close` on
+   HTTP/1.1 (an HTTP/1.0 request, whose connection closes by default, gets `HTTP/1.0 503` with
+   no connection field); an answer already started is cut. The client may still be reading,
+   and to it a cut answer that its close ends (HTTP/1.0 without a length, or a stream with
+   neither a length nor chunks) looks complete. A proxy tells the app
    its client left by closing its upstream connection cleanly, which looks the same
    ([Deploying](deploy.md#cortens-own-connection)): keep a handler deadline, and bound any
    stream that must end. Corten's own live streams and feeds write a keep-alive every
@@ -404,13 +406,18 @@ answers any other ([below](#host-names)). What differs:
    An upload its handler gave up on is read past only as hyper would (item 5); if it does
    not end there, nothing more is parsed, and while the answer waits the connection reads
    and drops at most 24 KiB more as it comes, to see the client's end. That is 55,808 bytes
-   read in all for a short head and a large body sent at once. Past that limit it stops
-   reading and starts the same bound, with no FIN seen, since a FIN behind that input could
-   not be seen otherwise. So a client still sending such an upload, whose answer takes
+   read in all for a short head and a large body sent at once. On reaching that limit it
+   stops reading and starts the same bound, with no FIN seen, since a FIN behind that input
+   could not be seen otherwise. So a client still sending such an upload, whose answer takes
    longer than the bound after that, gets the `503` (or a cut answer) rather than the
-   handler's answer, even though it is still there. Short of
+   handler's answer, even though it is still there. That `503` is a best effort: the
+   connection closes right behind it with the rest of the upload unread, which can turn the
+   close into a reset the client sees in its place. Short of
    both, unread input can hide a FIN or reset, behind an active upload too; the handler
-   deadline and the timeout for blocked writes or flushes still apply. When closing
+   deadline and the timeout for blocked writes or flushes still apply. A client can choose
+   that hold: one byte sent behind its request, then its FIN, keeps the FIN unseen while the
+   handler waits, until the handler's deadline, and with `deadline(None)` or an answer that
+   streams and then goes quiet, without bound. hyper's connection holds the same. When closing
    normally, the server shuts its write side and checks once for unread input (on TCP by
    asking the kernel). If any was read or already buffered, it briefly drains without
    dispatching requests. Input arriving after that check or the drain's bound can still

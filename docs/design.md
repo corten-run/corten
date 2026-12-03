@@ -11235,7 +11235,7 @@ rules something out.
        (read in tokio 1.54.1), so a deadline on the kept timer does that pair once where it did
        it twice, and the check would make it twice again: no better than before on that count,
        for a case no app is known to have. And `Handle::id` is behind `tokio_unstable` at the
-       crate's minimum tokio, 1.44.
+       crate's minimum tokio, 1.47 (1.44 when this was written).
     7. A test on tokio's paused clock that leaves a served connection open sees the clock move to
        the kept timer's time when nothing else is due, once three requests of the connection
        have waited: after three requests of 40 ms under a 300 ms deadline the clock stood at
@@ -11394,7 +11394,7 @@ rules something out.
     requests a second in the same passes, and 20,599 instructions for the staged request that
     does not wait where the kept timer's first form took 20,655 and the base 20,607; but a timer
     must go back to a thread of the runtime it was made on, which needs `Handle::id`, unstable
-    before tokio 1.49 with the crate at 1.44, and up to 4,096 timers a thread outlive their
+    before tokio 1.49 with the crate at 1.47, and up to 4,096 timers a thread outlive their
     connections). A clock the watch thread sweeps instead of tokio's timer (19.6% and 20.7% more,
     the most of any, since no deadline touches the wheel at all; but a deadline then fires up to
     two of the clock's ticks late, a second each at the default header timeout, tokio's paused
@@ -11480,10 +11480,11 @@ rules something out.
     driver moving the entry when it reaches the old time; while the wheel holds any timer the
     driver reads the clock at each park and parks with a timeout, and with none it does
     neither, and no public call takes a set timer out of the wheel short of dropping it; at
-    tokio 1.44.0, the least the crate
-    allows, `reset` is the same but the wheel is in shards, each with its own lock under a shared
-    read lock, so threads queue there less and the gain measured here is 1.54.1's, not measured
-    at 1.44); bet (connections that serve handlers that wait mostly serve more than two such
+    tokio 1.47.0, the least the crate allows since its own connection's close read took
+    `socket2` 0.6 ([Choice 78](#own-http1-half-close)), the wheel has the same one lock and `reset` the same
+    compare-and-swap, so the gain measured here is 1.54.1's and not measured at 1.47; at 1.44.0,
+    the least before that, `reset` is the same but the wheel is in shards, each with its own
+    lock under a shared read lock, where threads queue less); bet (connections that serve handlers that wait mostly serve more than two such
     requests, so the timer a connection makes is used; a runtime that serves requests that
     wait, on any of its connections, mostly either has a timer waiting already (a handler's own
     sleep or timeout, an interval of the app's), so that cost 1's parks are not new to it, or
@@ -11559,7 +11560,7 @@ rules something out.
     is found whose handlers serve requests on a runtime of their own under a server it shuts
     down first, which asks for the check cost 6 leaves out; a second build or host does not
     show the gain measured on this form, or shows the larger one the earlier forms read; or a
-    run at tokio 1.44, or built without `tokio_unstable`, shows no gain where apps run.
+    run at tokio 1.47, or built without `tokio_unstable`, shows no gain where apps run.
 
     Last checked: 2026-11-24, requests a second, p99 and lateness on `be1192a7b`, `69663386e` and
     `4c6cdf4ad`, the thread pool's instructions on `be1192a7b` and on `69663386e` with the
@@ -11593,7 +11594,8 @@ rules something out.
     and `Cargo.toml`, `Cargo.lock` and the crate's own manifest read as the same git objects
     in `cbca34579` and `49e9a3a1f`, with `app.rs` differing in one line, of the request's
     layer; 2026-11-27, for cost 6, `Keeps::poll` and the inner-request shutdown test read on
-    `aff499aa7`, and tokio 1.54.1 read for a timer's shutdown error.
+    `aff499aa7`, and tokio 1.54.1 read for a timer's shutdown error; 2026-12-03, tokio 1.47.0,
+    the crate's new minimum, read for the wheel's lock, `Sleep::reset` and `Handle::id`.
 
 78. <a id="choice-own-http1"></a>**An app may ask for an HTTP/1.1 connection of Corten's own
     (`App::own_http1`, off unless set). It reads requests and their bodies, including on a
@@ -12049,17 +12051,26 @@ rules something out.
     not bound a quiet stream with no detectable EOF. After EOF is latched no further reads
     look for a later reset; it can be found by a write, or the quiet bound can end the wait.
     In the loopback fixture below, a 100 ms bound gave a 101.71 ms median EOF for a quiet
-    half-closed handler. As with the send timeout, cutting a close-delimited response can
-    look like a completed response, notably with HTTP/1.0. That consequence is accepted.
+    half-closed handler. A cut is not like the send timeout's, whose reader has stopped taking
+    the answer: a half-closed client may still be reading, and to it a close-delimited answer
+    (HTTP/1.0 without a length, or a stream with neither a length nor chunks) cut by the bound
+    looks complete, since the close is what ends such a message
+    ([RFC 9112 section 8](https://www.rfc-editor.org/rfc/rfc9112.html#section-8)); a
+    length-framed or chunked answer cut there is seen to be incomplete. That consequence is
+    accepted: the bound fires only after a whole interval in which the answer wrote nothing.
 
     *Decision: a visible answer when the quiet bound fires first.* When the bound ends a wait
     whose answer has not started, at a known EOF or at the discard cap below, the connection
     writes a 503, the status the deadline answers with, then closes; an answer already
     started is cut (`a_half_close_keeps_a_quiet_bound_without_a_send_timeout` holds both). The
-    handler has been dropped by then, so the 503 is the connection's own: no body,
-    `cache-control: private, no-store` and `connection: close`, not the app's error page.
-    A client still there (the discard cap) is told the server gave up instead of seeing a
-    bare close. Reversal: close silently, as before this round.
+    handler has been dropped by then, so the 503 is the connection's own, not the app's error
+    page: no body, `cache-control: private, no-store`, and on HTTP/1.1 `connection: close`; an
+    HTTP/1.0 request, whose connection closes unless it asks otherwise, gets `HTTP/1.0 503`
+    with no connection field. A client still there (the discard cap) is told the server gave
+    up instead of seeing a bare close, as a best effort: the connection closes right behind
+    the 503 without the closing drain, since the cap has spent its allowance, so a client still
+    sending its upload has unread bytes at the close, which can turn it into a reset that takes
+    the 503 with it (RFC 9112 section 9.6). Reversal: close silently, as before this round.
 
     An active upload owns the read side. A read error is given to its waiting body reader,
     so the handler can observe the failure before the connection ends. Clean EOF during an
@@ -12100,6 +12111,17 @@ rules something out.
     missing fixed-length and chunked bodies, the floor with no send timeout, and that live
     pipelining does not start the bound.
 
+    *What the cap and the floor do not bound: a hold the client chooses.* Both are argued
+    above as security, but a client that means to hold a handler has a cheaper way, which
+    neither reaches: one byte sent behind its request, before its FIN. The connection reads no
+    further while that byte is unread and the handler waits, so it never sees the FIN, and no
+    quiet bound starts. That hold ends at the handler's deadline; with `deadline(None)`, or for
+    an answer that streams and then goes quiet, it has no bound at all. This is not new:
+    `main` at `72b3003c35` and hyper hold the same. What the cap and the floor do bound is a
+    wait the server cannot see the end of when the client has not chosen it: an upload its
+    handler gave up on, and a proxy's clean close. Reading ahead past unread input to see a
+    FIN would end the chosen hold too, and is under Revisit when.
+
     After an orderly response and write-side shutdown, the connection tries to read one byte
     without waiting, unless its reader has already ended or spent the allowance. It drains
     without dispatching only if there is a byte to read or the inbox already held unread input.
@@ -12110,18 +12132,34 @@ rules something out.
     while the handler answered `Connection: close`) could be missed, and the socket closed
     unread, which resets the answer
     (`a_closing_tcp_probe_sees_queued_bytes_before_tokio_is_notified` queues them before Tokio
-    is told and failed with `try_read`). `socket2` is already in Tokio's tree through its
-    `net` feature, at the same version; the alternatives are `unsafe` code on the raw
-    descriptor or a duplicated descriptor on every close. TLS and other wrappers are polled
-    once through their own reader, and for wrapped IO a first `Pending` is not proof that the
-    kernel holds nothing: the wrapper may answer from its own readiness or buffer, as Tokio's
-    does, so a byte queued behind it can still be missed and reset the answer. Wrappers use
-    the same drain rule on the bytes their reader returns: for TLS, those are plaintext
-    bytes, not the presence of an incomplete record. This follows the staged close in RFC
+    is told and failed with `try_read`). `socket2` 0.6 is the one in Tokio's tree through its
+    `net` feature from Tokio 1.47.0 on, and the crate's minimum Tokio is raised from 1.44 to
+    1.47 so that holds in every build (the crates.io index: 1.44.0 to 1.46.1 take `socket2`
+    0.5, 1.47.0 and later 0.6); the alternatives are `unsafe` code on the raw descriptor or a
+    duplicated descriptor on every close. Every other transport (TLS, a Unix socket listener,
+    an IO of the app's own) is polled once through its own reader, and there a first
+    `Pending` is not proof that the kernel holds nothing: the reader may answer from its own
+    readiness or buffer, as Tokio's does, so a byte queued behind it can still be missed and
+    reset the answer. Those transports use the same drain rule on the bytes their reader
+    returns: for TLS, those are plaintext bytes, not the presence of an incomplete record. This follows the staged close in RFC
     9112 section 9.6 without holding a quiet connection for a timer on every close. Bytes that
     arrive after the first read on the no-wait path, or after the limit, can still cause a
     reset. The socket test requires a complete answer followed by EOF rather than counting a
     reset as a close.
+
+    On a runtime with no clock (built with `enable_io()` alone) the connection makes neither
+    timer: it tries inside a catch, as a deadline does ([Choice 77](#choice-deadline-timer),
+    item 8), once a connection, and goes on without. There is then no quiet bound: after a
+    known FIN or at the discard cap, a handler or stream that waits holds the connection until
+    it answers or ends (a handler with a deadline is answered 500 there, as that item says,
+    and one with `deadline(None)` is held without bound), and only a write that stalls past
+    the send timeout, which keeps its own clock, ends it. The closing drain reads only what
+    has come: a turn of reads at the most, until one would wait, and the socket is closed
+    then. Each catch writes the panic's report once, as a deadline's does. Before this
+    round making either timer panicked the connection's task: a waiting handler behind a FIN
+    left its client an empty close, and a request pipelined behind `Connection: close` had
+    its 200 followed by a reset
+    (`a_runtime_with_no_clock_has_no_quiet_bound_and_no_timed_drain`, through `app::run`).
 
     A full close without a reset may take two writes to detect: the first write after a FIN
     can be accepted and draw the reset that makes the next fail. Corten's own SSE and feed
@@ -13973,9 +14011,11 @@ rules something out.
     that timeout after a known EOF or the discard cap, a live pipeline is cut by the quiet
     timer, or the bound cuts off useful half-closed answers often enough to change policy;
     a FIN still hidden by buffered input or an active upload leaves abandoned work often
-    enough to reopen the read-ahead rule; the 60-second floor under `send_timeout(None)` cuts
-    useful answers to clients that half-close and wait longer; a live client past the discard
-    cap gets the 503 often enough to reopen the cap's bound; a 503 from the quiet bound is
+    enough, or clients are found holding handlers with a byte sent behind their requests, to
+    reopen the read-ahead rule; the 60-second floor under `send_timeout(None)` cuts
+    useful answers to clients that half-close and wait longer; a live client that reaches the
+    discard cap gets the 503 often enough to reopen the cap's bound, or a reset in its place
+    often enough to drain behind it; a 503 from the quiet bound is
     found to mislead a client or cache more than a bare close; the closing drain drops a
     complete reply or holds connections too long; a Tokio release reads the socket in
     `try_read` whatever its cached readiness, or the close read can be made without
