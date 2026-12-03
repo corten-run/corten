@@ -3717,6 +3717,7 @@ async fn a_half_close_keeps_a_quiet_bound_without_a_send_timeout() {
         } else {
             assert_eq!(statuses(&got), [503], "{got}");
             assert!(got.contains("connection: close\r\n"), "{got}");
+            assert!(got.contains("cache-control: private, no-store\r\n"), "no cache keeps it: {got}");
         }
     }
 }
