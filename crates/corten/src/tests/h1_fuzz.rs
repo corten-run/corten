@@ -1216,11 +1216,15 @@ fn switch_difference(sent: &[u8], hyper: &Outcome, own: &Outcome) -> Option<Swit
     }
     let (hyper_sent, own_sent) = (hyper.wire(), own.wire());
     let (prior, last) = final_head(&own_sent)?;
+    // The answers before the last are walked by their framing, which says how many requests
+    // they answer: a body cut short of its length, or a status line inside a body, is not
+    // taken for answers that end where the last begins. Every count below is this one.
+    let answered = framed_replies(sent, prior, false)?;
     // hyper keeps an upgrade ready from a `CONNECT` of any version, or an HTTP/1.1 request with
     // an `Upgrade` line whatever it says (`role.rs`, `Server::parse`), until one is taken.
     let mut offered = false;
     let mut previous_http10 = false;
-    after_requests(sent, answers(prior).len(), |req| {
+    after_requests(sent, answered, |req| {
         previous_http10 = req.version == Some(0);
         offered |= req.method == Some("CONNECT")
             || (req.version == Some(1) && req.headers.iter().any(|line| line.name.eq_ignore_ascii_case("upgrade")));
@@ -1251,10 +1255,7 @@ fn switch_difference(sent: &[u8], hyper: &Outcome, own: &Outcome) -> Option<Swit
         }
     }
 
-    // The answers before the `CONNECT`'s are walked by their framing, which says how many
-    // requests they answer: a body cut short of its length, or a status line inside a body,
-    // is not taken for answers that end where the refusal begins.
-    let connect = unanswered_from(sent, framed_replies(sent, prior, false)?)?;
+    let connect = unanswered_from(sent, answered)?;
     let mut request_fields = [httparse::EMPTY_HEADER; 100];
     let mut request = httparse::Request::new(&mut request_fields);
     if !request.parse(&sent[connect..]).ok()?.is_complete() || request.method != Some("CONNECT") {
@@ -2832,8 +2833,12 @@ fn the_gate_lists_only_the_exact_switch_differences() {
     assert!(self::switch_difference(offer.as_bytes(), &cut_other, &whole_long).is_none());
     assert_eq!(switch_difference(get.as_bytes(), &short, &whole), None);
     assert_eq!(switch_difference(offer.as_bytes(), &whole, &short), None);
-    // A refused `CONNECT` leaves hyper an upgrade ready as well.
-    assert_eq!(switch_difference(connect.as_bytes(), &short, &whole), Some(UNUSED_UPGRADE));
+    // A refused `CONNECT` leaves hyper an upgrade ready as well. Refused: a `2xx` would open a
+    // tunnel, behind which the answers' framing ends.
+    let not_found = "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n";
+    let behind_refused = |last: &str| outcome(&format!("{not_found}{last}"));
+    let (short_refused, whole_refused) = (behind_refused("HTTP/1.1 400 Bad Request\r\nconnection: clo"), behind_refused(refused));
+    assert_eq!(switch_difference(connect.as_bytes(), &short_refused, &whole_refused), Some(UNUSED_UPGRADE));
     let connect10 = "CONNECT localhost:443 HTTP/1.0\r\nhost: localhost\r\nconnection: keep-alive\r\n\r\n";
     let bad = "GET / HTTP/1.2\r\n\r\n";
     let sent = format!("{connect10}{bad}");
@@ -2906,6 +2911,18 @@ fn the_gate_lists_only_the_exact_switch_differences() {
     let behind_one = format!("{get}{connect}");
     assert_eq!(switch_difference(behind_one.as_bytes(), &tunnel_echo, &refused_echo), Some(CONNECT_REFUSED));
     assert!(half_close_held_behind_a_refused_connect(behind_one.as_bytes(), &silent_echo, &tunnel_echo, &refused_echo));
+    // And a body that holds two: every count the composition makes is by framing, so an exact
+    // replay behind it is held. Before, the requests were first counted by status lines, three
+    // here for two requests, and the composition gave up.
+    let echoed_twice = "HTTP/1.1 200 OK\r\ncontent-length: 34\r\n\r\nHTTP/1.1 200 OK\r\nHTTP/1.1 200 OK\r\n";
+    let (silent_twice, tunnel_twice, refused_twice) =
+        (outcome(echoed_twice), at(echoed_twice, tunnel), at(echoed_twice, refusal));
+    assert_eq!(
+        switch_difference(behind_one.as_bytes(), &tunnel_twice, &refused_twice),
+        Some(CONNECT_REFUSED),
+        "two status lines in a body"
+    );
+    assert!(half_close_held_behind_a_refused_connect(behind_one.as_bytes(), &silent_twice, &tunnel_twice, &refused_twice));
     // Nor is a successful CONNECT held as an answer the half-close class compares: what follows
     // its head is the tunnel's, not a body its close ends (RFC 9112 6.3), even where own and the
     // replay sent the same. The same bytes behind a GET are a body the close ends.

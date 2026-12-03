@@ -1451,6 +1451,10 @@ struct PipelineWrites {
     flush_credit: usize,
     blocked: Option<std::task::Waker>,
     block_write: bool,
+    /// The next write waits once, and the writer takes bytes from then on.
+    waits_once: bool,
+    /// How many times a write was asked for, whether it took bytes or waited.
+    write_calls: usize,
     write_waiting: bool,
     reset: bool,
     reset_on_progress: bool,
@@ -1511,7 +1515,8 @@ impl AsyncWrite for PipelineIo {
     ) -> std::task::Poll<std::io::Result<usize>> {
         {
             let mut writes = self.writes.lock().unwrap();
-            if writes.block_write {
+            writes.write_calls += 1;
+            if writes.block_write || std::mem::take(&mut writes.waits_once) {
                 writes.write_waiting = true;
                 return std::task::Poll::Pending;
             }
@@ -1718,6 +1723,35 @@ async fn a_partial_next_head_with_a_read_error_does_not_hold_a_blocked_writer() 
     assert!(writes.lock().unwrap().write_waiting);
     writes.lock().unwrap().read_error = Some(std::io::ErrorKind::ConnectionReset);
     assert!(matches!(poll_once(serving.as_mut()).await, std::task::Poll::Ready(None)));
+}
+
+/// A read error behind part of the next head, where the send before it waited: the answers
+/// made are offered to the writer once (`docs/design.md#own-http1-half-close`). A writer that
+/// answers that offer `Pending`, and would take the bytes if it were asked again in the same
+/// poll, is not asked again. Before, the read for the head asked the writer once, and the
+/// delivery behind it asked again and took the answer.
+#[tokio::test]
+async fn a_read_error_behind_part_of_a_head_offers_the_answers_once() {
+    let (io, mut client) = PipelineIo::new(1, usize::MAX).await;
+    let writes = io.writes.clone();
+    writes.lock().unwrap().block_write = true;
+    client.write_all(b"GET /next HTTP/1.1\r\n").await.unwrap();
+    let ending = AtomicBool::new(false);
+    let mut serving =
+        std::pin::pin!(crate::h1::serve(io, Does(|_| Response::new(Body::from("first"))), 32 * 1024, None, true, &ending));
+    assert!(poll_once(serving.as_mut()).await.is_pending());
+    {
+        let mut writes = writes.lock().unwrap();
+        assert!(writes.write_waiting, "the first answer waits to go");
+        writes.block_write = false;
+        writes.waits_once = true;
+        writes.write_calls = 0;
+        writes.read_error = Some(std::io::ErrorKind::ConnectionReset);
+    }
+    assert!(matches!(poll_once(serving.as_mut()).await, std::task::Poll::Ready(None)));
+    let writes = writes.lock().unwrap();
+    assert_eq!(writes.write_calls, 1, "the writer is asked once after the read error");
+    assert!(writes.writes.is_empty(), "an offer the writer did not take is not made again");
 }
 
 #[tokio::test]
@@ -3757,24 +3791,30 @@ fn served_without_a_clock(app: App) -> (std::net::SocketAddr, tokio::sync::onesh
 /// starts, and no client can make it look again (`docs/design.md#own-http1-half-close`): two
 /// connections whose handlers wait behind their clients' half-close, where the quiet bound would
 /// begin, are each answered when the handler answers, and the runtime was found clockless once.
-/// Each client's FIN is known to have been read while its handler still waits: the handler, polled
-/// by the connection right behind the look that read it, says so. Before, each connection made
-/// its first timer inside a catch, so each such connection had the panic, and its report, again.
+/// Each client sends its FIN only once its handler is waiting, and the FIN is known to have been
+/// read while the handler still waits: the handler, polled by the connection right behind the
+/// look that read it, says so. Before, each connection made its first timer inside a catch, so
+/// each such connection had the panic, and its report, again.
 #[test]
 fn a_runtime_with_no_clock_is_found_once_a_server_and_each_connection_is_answered() {
     use std::io::{Read, Write};
-    /// What a request's handler is given: where it says its client's end was read, and what
-    /// releases it.
-    type Gate = (std::sync::mpsc::Sender<()>, tokio::sync::oneshot::Receiver<()>);
+    /// What a request's handler is given: where it says it is waiting, where it says its
+    /// client's end was read, and what releases it.
+    type Gate = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Sender<()>, tokio::sync::oneshot::Receiver<()>);
     let gates: Arc<std::sync::Mutex<std::collections::VecDeque<Gate>>> = Arc::default();
     let wait = {
         let gates = gates.clone();
         move || {
-            let (seen, mut released) = gates.lock().unwrap().pop_front().unwrap();
-            let before = crate::h1::ENDS_SEEN.get();
+            let (entered, seen, mut released) = gates.lock().unwrap().pop_front().unwrap();
             async move {
-                let mut told = false;
+                let (mut before, mut told) = (None, false);
                 std::future::poll_fn(|cx| {
+                    // The ends read so far, counted before the client is told to send its own.
+                    let before = *before.get_or_insert_with(|| {
+                        let ends = crate::h1::ENDS_SEEN.get();
+                        entered.send(()).unwrap();
+                        ends
+                    });
                     if !told && crate::h1::ENDS_SEEN.get() > before {
                         told = true;
                         seen.send(()).unwrap();
@@ -3789,11 +3829,13 @@ fn a_runtime_with_no_clock_is_found_once_a_server_and_each_connection_is_answere
     let table = Table::new().route("/wait", get(wait));
     let (addr, stop, thread) = served_without_a_clock(App::new(Routes::from(table)).deadline(None));
     for client in 0..2 {
+        let (entered, waiting) = std::sync::mpsc::channel();
         let (seen, fin_read) = std::sync::mpsc::channel();
         let (release, released) = tokio::sync::oneshot::channel::<()>();
-        gates.lock().unwrap().push_back((seen, released));
+        gates.lock().unwrap().push_back((entered, seen, released));
         let mut stream = std::net::TcpStream::connect(addr).unwrap();
         stream.write_all(format!("GET /wait HTTP/1.1\r\n{HOST}\r\n").as_bytes()).unwrap();
+        waiting.recv_timeout(SOON).expect("the handler waits");
         stream.shutdown(std::net::Shutdown::Write).unwrap();
         fin_read.recv_timeout(SOON).expect("the server read the FIN while the handler waited");
         release.send(()).unwrap();
@@ -4056,7 +4098,11 @@ async fn a_batch_behind_a_stalled_write_goes_when_the_writer_is_ready_with_a_rea
     let writes = io.writes.clone();
     writes.lock().unwrap().block_write = true;
     let ending = AtomicBool::new(false);
-    let service = Does(|_| Response::new(Body::from("n")));
+    let mut answered = 0;
+    let service = Does(|_| {
+        answered += 1;
+        Response::new(Body::from(format!("answer {answered}")))
+    });
     let mut serving = std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, None, true, &ending));
     assert!(poll_once(serving.as_mut()).await.is_pending());
     {
@@ -4069,7 +4115,71 @@ async fn a_batch_behind_a_stalled_write_goes_when_the_writer_is_ready_with_a_rea
     assert!(matches!(poll_once(serving.as_mut()).await, std::task::Poll::Ready(None)));
     let mut got = String::new();
     tokio::time::timeout(SOON, client.read_to_string(&mut got)).await.unwrap().unwrap();
-    assert_eq!(statuses(&got), [200; 16], "{got}");
+    // Each answer whole, in the order its request came, and nothing else.
+    let expected: String = (1..=16)
+        .map(|answer| {
+            let body = format!("answer {answer}");
+            format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\ndate: -\r\n\r\n{body}", body.len())
+        })
+        .collect();
+    assert_eq!(dateless(&got), expected);
+}
+
+/// An IO whose reads wait for good, and whose shutdown waits `waits` times, waking its task each
+/// time, before it is done: over TLS, a `close_notify` that takes a while to go.
+struct ShutsLate {
+    waits: usize,
+    shutdowns: Arc<AtomicUsize>,
+}
+
+impl AsyncRead for ShutsLate {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        _: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Pending
+    }
+}
+
+impl AsyncWrite for ShutsLate {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::task::Poll::Ready(Ok(buf.len()))
+    }
+
+    fn poll_flush(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        if self.shutdowns.fetch_add(1, SeqCst) < self.waits {
+            cx.waker().wake_by_ref();
+            return std::task::Poll::Pending;
+        }
+        std::task::Poll::Ready(Ok(()))
+    }
+}
+
+/// A connection that waits for a request past the header timeout closes as one whose client is
+/// done does, as on `main`: its shutdown (over TLS, the `close_notify`) is waited for, under the
+/// send timeout. The header timeout is the server's own limit, not a read that failed, which ends
+/// the connection without waiting. Before, the timeout's error was taken for a failed read, and
+/// the shutdown was tried once and given up.
+#[tokio::test]
+async fn a_connection_idle_past_the_header_timeout_waits_for_its_shutdown() {
+    let clock = crate::watch::Clock::start(Some(Duration::from_millis(50)), None).unwrap();
+    let shutdowns = Arc::new(AtomicUsize::new(0));
+    let io = ShutsLate { waits: 2, shutdowns: shutdowns.clone() };
+    let io = crate::watch::Watched { io, watch: Some(clock.watch()), _open: None };
+    let ending = AtomicBool::new(false);
+    let service = Does(|_: Request<Body>| -> Response { unreachable!("no request is sent") });
+    let serving = crate::h1::serve(io, service, 32 * 1024, None, true, &ending);
+    assert!(tokio::time::timeout(SOON, serving).await.expect("the header timeout ends the connection").is_none());
+    assert_eq!(shutdowns.load(SeqCst), 3, "the shutdown is asked until it is done");
 }
 
 /// After a read error the answers already made are offered once, and the write side is shut

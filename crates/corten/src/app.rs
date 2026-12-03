@@ -1250,7 +1250,9 @@ impl<M: Middleware> App<M> {
     /// half-close, and without it such work would run unbounded. On a runtime with no clock
     /// (tokio's `enable_io()` alone), which the server finds out once as it starts, there is no
     /// such bound, and the connection closes without draining unread input, which can turn the
-    /// close into a reset.
+    /// close into a reset. Built with `panic = "abort"`, such a server now exits as it starts,
+    /// from that check, where it served before with [`App::deadline`] `None`: a compatibility
+    /// change.
     pub fn send_timeout(mut self, timeout: impl Into<Option<Duration>>) -> Self {
         self.connections.send_timeout = timeout.into();
         self

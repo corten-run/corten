@@ -46,6 +46,8 @@ bounded by `send_timeout`, or 60 seconds when it is `None`, including with `dead
 the handler is dropped with `Disconnected`, and a client whose answer had not started gets a
 503. On a runtime with no clock (tokio's `enable_io()` alone), which the server finds out once
 as it starts, there is no such bound, and the connection closes without its closing drain.
+Built with `panic = "abort"`, such a server now exits as it starts, from that check, where it
+served before with `deadline(None)`: a compatibility change.
 The same bound starts when the client keeps sending an upload its handler gave up on and
 the connection has read and dropped 24 KiB of it, even with no FIN seen. Until then, unread
 input can hide a FIN (a client that sent more than the handler read, then left, which a client

@@ -396,7 +396,9 @@ answers any other ([below](#host-names)). What differs:
    with tokio's `enable_io()` alone), which the server finds out once as it starts, there is
    no such bound: a waiting handler holds its connection until it answers, and the connection
    closes without the brief drain below, so input left unread can turn the close into a
-   reset. When that bound ends a wait whose
+   reset. That check makes a timer, which panics on such a runtime: the server catches it,
+   but built with `panic = "abort"` it now exits as it starts, where it served before with
+   `deadline(None)`, a compatibility change. When that bound ends a wait whose
    answer has not started, the client gets a `503` with no body, with `connection: close` on
    HTTP/1.1 (an HTTP/1.0 request, whose connection closes by default, gets `HTTP/1.0 503` with
    no connection field); an answer already started is cut. The client may still be reading,

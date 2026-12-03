@@ -12033,10 +12033,17 @@ rules something out.
     given the error first (`Broken::Reading`), so the app can see it, but nothing the app
     returns after that is polled for an answer or written. Answers already made are sent
     first if the transport takes them without waiting, as `main` did before a handler: every
-    way a read error ends delivery offers the queued answers once, whatever an earlier send
-    found, and, if they all went, tries the write side's shutdown once (over TLS, its
-    `close_notify`), also without waiting. A writer that takes neither does not hold the
-    connection, and the socket is dropped without the closing drain. Before this round a look
+    way a read error ends delivery offers the whole answers then queued once, whatever an
+    earlier send found, and, if they all went, tries the write side's shutdown once (over TLS,
+    its `close_notify`), also without waiting. An answer still being written when the error
+    comes is taken back where none of it has gone, and is cut where it is otherwise, as with
+    hyper. One whole answer is taken back too: an answer with no body whose request's body is
+    still being read past (`finish_empty`) when the error comes is taken back unwritten, and
+    only the answers before it are offered. A writer that takes neither does not hold the
+    connection, and the socket is dropped without the closing drain. Only a read the transport
+    failed is such an error: the header timeout, which the connection's watch reports as a
+    read's `TimedOut`, and a send that fails while the connection reads a head, end it as the
+    client's end does, below. Before this round a look
     before a handler returned the error before any send, so three pipelined `GET`s ahead of
     an `UnexpectedEof` ran three handlers and wrote no answer; a handler that caught an upload's reset could have its stream
     written to a stalled writer; and a read error behind part of the next head was taken for
@@ -12063,6 +12070,24 @@ rules something out.
     `close-own` about 35 instructions a request more in nine counts (a delivery's poll was no
     longer inlined), and this one costs nothing those counts see. Reversal: wait for the answers and the
     shutdown under the send timeout, as an orderly close does.
+
+    *Decision: only a read the transport failed is a read error, and its offer is the only
+    one.* The seventh review found that the read for a head took every error it met for a
+    failed read: a send's failure there, and the header timeout's expiry. So a connection
+    idle past the header timeout closed as after a reset, with one try at its shutdown and no
+    wait, where `main` waited for it under the send timeout, and over TLS a `close_notify`
+    that did not go at once was dropped. The header timeout's error now has a type of its
+    own, which the read for a head tells apart, and a send that fails there ends the
+    connection as the client's end does; both close as on `main`, waiting for the answers and
+    the shutdown under the send timeout
+    (`a_connection_idle_past_the_header_timeout_waits_for_its_shutdown`). The same review
+    found that where the send before that read had waited, the read asked the writer once
+    more after it failed, and the delivery behind it asked again in the same poll, so a
+    writer that waited the first time and was ready the second was offered the answers
+    twice; a failed read there now goes straight to the close's one offer
+    (`a_read_error_behind_part_of_a_head_offers_the_answers_once`, with a writer that counts
+    its calls). Each test failed before its fix. Reversal: take every error the read for a
+    head meets for a failed read, as the sixth round did.
 
     A known EOF arms a quiet `send_timeout` (60 seconds by default) after output has flushed;
     output progress restarts the interval and a blocked write or flush has its own timeout.
@@ -12190,8 +12215,12 @@ rules something out.
     On a runtime with no clock (built with `enable_io()` alone) making a timer panics. A server
     of the own connection asks once, as it starts, whether its runtime has one, by making a
     timer inside a catch as a deadline does ([Choice 77](#choice-deadline-timer), item 8), and
-    gives each connection the answer; the panic's report is written once a server, and no
-    client can make it be written again. Without a clock the connection makes no timer. There
+    gives each connection the answer; while the server serves, the panic's report is written
+    once, as it starts, and no client can make it be written again. Graceful shutdown is not
+    covered: there each connection still open, of either kind, and `app::run` itself make a
+    timer for the shutdown's grace period, which panics on such a runtime and ends that task
+    with its report, once for each such connection and once for the server. That was so before
+    this change, which leaves it as it was. Without a clock the connection makes no timer. There
     is no quiet bound: after a known FIN or at the discard cap, a handler or stream that waits
     holds the connection until it answers or ends (a handler with a deadline is answered 500
     there, as that item says, and one with `deadline(None)` is held without bound), and only a
@@ -12199,7 +12228,9 @@ rules something out.
     closing drain: the connection closes with what is unread, so a request pipelined behind
     `Connection: close` can turn the close into a reset that takes the answer before it
     (RFC 9112 section 9.6). Where panics abort (`panic = "abort"`) the catch cannot hold the
-    panic, and such a server ends as it starts, before any request. Before the fifth round
+    panic, and such a server ends as it starts, before any request. That is a compatibility
+    change, decided in the sixth round: on `main` such a server, with `deadline(None)`, made
+    no timer on these paths and served. Before the fifth round
     making either timer panicked the connection's task, and a waiting handler behind a FIN
     left its client an empty close.
 
@@ -12208,10 +12239,13 @@ rules something out.
     connection a client opened wrote the panic's report again, and its drain without a timer
     read only what had come, which bounds nothing a timed drain would.
     `a_runtime_with_no_clock_is_found_once_a_server_and_each_connection_is_answered`, through
-    `app::run`, has two clients each close their side while their handler waits, knows the
-    server read each FIN before the handler is released (the handler sees the connection's
+    `app::run`, has two clients each close their side once their handler says it waits, knows
+    the server read each FIN before the handler is released (the handler sees the connection's
     look find the end, not a sleep), and requires both answers and one finding; it found two
-    before the fix. Reversal: probe once a connection.
+    before the fix. (Until the seventh round the client closed its side without waiting for
+    the handler, whose count of the ends read could then begin after the look that read its
+    FIN, and the test could time out on a correct connection.) Reversal: probe once a
+    connection.
 
     A full close without a reset may take two writes to detect: the first write after a FIN
     can be accepted and draw the reset that makes the next fail. Corten's own SSE and feed

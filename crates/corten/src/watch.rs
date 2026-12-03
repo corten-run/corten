@@ -268,8 +268,29 @@ pub(crate) struct Watched<I> {
     pub _open: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 
+/// What a read is failed with once the connection has waited for a head past the header timeout:
+/// the server's own limit, not a read the transport failed ([`header_timed_out`]).
+#[derive(Debug)]
+struct HeaderTimedOut;
+
+impl std::fmt::Display for HeaderTimedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("corten: no request head within the header timeout")
+    }
+}
+
+impl std::error::Error for HeaderTimedOut {}
+
 fn timed_out() -> io::Error {
-    io::Error::new(io::ErrorKind::TimedOut, "corten: no request head within the header timeout")
+    io::Error::new(io::ErrorKind::TimedOut, HeaderTimedOut)
+}
+
+/// Whether `error` is the header timeout's, which [`Watched`] makes, and not the client's: a
+/// connection that waited past it closes as it does when its client is done, where a read that
+/// failed ends it at once (`crate::h1`).
+#[cold]
+pub(crate) fn header_timed_out(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|inner| inner.is::<HeaderTimedOut>())
 }
 
 fn stalled() -> io::Error {

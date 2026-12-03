@@ -862,15 +862,20 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
 
     /// Waits for more of a head: what has been written goes out first. `Ok(0)` when the client
     /// has closed its side, or the server is shutting down and the connection is between requests
-    /// (`first`: no request has been read yet, so the one arriving is read and answered).
+    /// (`first`: no request has been read yet, so the one arriving is read and answered). A send
+    /// that failed ends it as these do (`Ok(0)`), as it did before a read error had a way of its
+    /// own: the delivery behind it ([`Conn::deliver`]) finds the failure again. `Err` is the read's
+    /// alone, a failed read's or the header timeout's ([`serve`] tells them apart).
     ///
     /// Where the send before this one waited, the read comes first. A clean end leaves every
-    /// complete answer in the queue; unlike a reset, it does not end a pending delivery.
+    /// complete answer in the queue; unlike a reset, it does not end a pending delivery. A read
+    /// that fails there is not followed by a send: the answers are offered once, by what ends the
+    /// connection ([`Conn::offer`]).
     fn poll_head(&mut self, cx: &mut Context<'_>, closing: &AtomicBool, first: bool) -> Poll<io::Result<usize>> {
         let waited = self.stalled;
         if !waited {
-            if let Poll::Ready(Err(error)) = self.poll_send(cx) {
-                return Poll::Ready(Err(error));
+            if let Poll::Ready(Err(_)) = self.poll_send(cx) {
+                return Poll::Ready(Ok(0));
             }
         }
         if closing.load(Relaxed) && (!first || self.nothing_unread()) {
@@ -882,8 +887,11 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             self.eof = true;
         }
         if waited {
-            if let Poll::Ready(Err(error)) = self.poll_send(cx) {
-                return Poll::Ready(Err(error));
+            if let Poll::Ready(Err(_)) = read {
+                return read;
+            }
+            if let Poll::Ready(Err(_)) = self.poll_send(cx) {
+                return Poll::Ready(Ok(0));
             }
         }
         if read.is_pending() {
@@ -2040,16 +2048,23 @@ where
                 // would then have room for.
                 let ended = match read.await {
                     Ok(count) => count == 0,
+                    // A read that failed is the connection's end, behind unread bytes too (part of
+                    // the next head): the answers made are offered once, in the first poll of the
+                    // close, and nothing waits for more. The header timeout is the server's own
+                    // limit, not a failed read, and ends the connection as below.
                     Err(error) => {
-                        conn.fail_read(error);
+                        if !crate::watch::header_timed_out(&error) {
+                            conn.fail_read(error);
+                            conn.end_with(End::Failed).await;
+                            return None;
+                        }
                         true
                     }
                 };
-                // The client is done, the header timeout has passed, or the server is shutting
-                // down. The complete answers still go out. If delivery waits, keep looking for a
-                // read error as for any other blocked delivery. A read that failed is that error
-                // already, behind unread bytes too (part of the next head): what the transport
-                // takes without waiting goes, and nothing waits for more.
+                // The client is done, the header timeout has passed, a send failed, or the server
+                // is shutting down. The complete answers still go out, and the close waits for
+                // them and for its shutdown under the send timeout. If delivery waits, keep
+                // looking for a read error as for any other blocked delivery.
                 if ended {
                     if conn.deliver().await {
                         conn.close().await;
