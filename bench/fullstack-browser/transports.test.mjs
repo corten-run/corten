@@ -99,6 +99,15 @@ test("Leptos enhanced writes require an observed submit, exact endpoint, and all
   assert.equal(path, base.leptosAction);
   assert.equal(read(), base.leptosAction);
   assert.equal(read({ ...row, leptosSubmit: { ...submitReceipt, preventionBasis: undefined } }), null);
+  await t.test("a shifted browser epoch cannot move the submit after the received terminal", () => {
+    const shifted = structuredClone(journal);
+    shifted.events[6].wall = 2018;
+    assert.equal(read({ ...row, leptosSubmit: { ...submitReceipt, at: 2017 } },
+      { ...posted, leptos: { ...posted.leptos, at: 2018 } }, initial, shifted), null);
+    const futureTerminal = structuredClone(journal);
+    futureTerminal.events[8].at += .010;
+    assert.equal(read(row, posted, initial, futureTerminal), null);
+  });
   await t.test("requires ordered native response and terminal clocks", () => {
     for (const request of ["js", "wasm", "post"]) for (const [event, invalid] of [
       ["Network.responseReceived", undefined], ["Network.loadingFinished", undefined],
@@ -402,6 +411,9 @@ test("Leptos probes refuse a vulnerable server action or parser error even when 
         (m) => { m.attempts.pop(); },
         (m) => { m.attempts[3].path = path; },
         (m) => { m.attempts[3].payloadSha256 = "a".repeat(64); },
+        (m) => { m.attempts[3].readback.startedAt = m.attempts[3].response.startedAt - 1; },
+        (m) => { m.attempts[4].response.finishedAt = m.attempts[4].readback.startedAt + 1; },
+        (m) => { m.attempts[4].response.startedAt = m.attempts[3].readback.finishedAt - 1; },
         (m) => { m.attempts[3].readback.alerts.push({ item_id: "item_2", email: "rejected-action-control@example.test", target_minor: 125 }); },
       ]) {
         const saved = structuredClone(probes); mutate(saved);

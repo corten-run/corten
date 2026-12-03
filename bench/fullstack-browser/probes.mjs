@@ -27,7 +27,7 @@ export async function mutationProbes({ app, browser, context, page, base, profil
       fields: [...new FormData(f)].filter(([, value]) => typeof value === "string") }));
     assert.equal(native.method, "POST");
     const input = mutationProbeInput(profile), fields = { ...Object.fromEntries(native.fields), ...input };
-    evidence.before = await readStore(base, readback, context.request, observation, "mutation-baseline");
+    evidence.before = await readStore(base, readback, context.request, observation, "mutation-baseline", enhanced);
     assert.equal(evidence.before.outcome, "read", "independent readback required for mutation probes");
     if (enhanced) assert.ok(isDeepStrictEqual(evidence.before.alerts, expectedMutationBaseline(profile)), "Mutation baseline differs from independently observed accepted store");
     other = await observedContext(browser, { javaScriptEnabled: false, serviceWorkers: "block" }, observation, "mutation-other");
@@ -56,11 +56,13 @@ export async function mutationProbes({ app, browser, context, page, base, profil
       evidence.attempts.push(row);
       try {
         const body = spec.data === undefined ? { form: fields } : { data: spec.data };
+        const startedAt = spec.data === undefined ? null : Date.now();
         const response = await context.request.post(base + spec.path, { ...body, headers: { ...spec.headers, ...(native.csrf ? { "x-csrf-token": native.csrf } : {}) }, maxRedirects: 0, timeout: 15000 });
         row.status = response.status(); await response.body();
+        if (startedAt !== null) row.response = { startedAt, finishedAt: Date.now() };
         // Read even if the rejection status is wrong, so a mutated store survives
         // in the evidence rather than being hidden behind the status assertion.
-        row.readback = await readStore(base, readback, context.request, observation, `rejection-${spec.kind}`);
+        row.readback = await readStore(base, readback, context.request, observation, `rejection-${spec.kind}`, startedAt !== null);
         assert.deepEqual(row.readback.alerts, evidence.before.alerts, "rejected native POST mutated the store");
         assert.ok(spec.statuses.includes(row.status), `native ${spec.kind} returned HTTP ${row.status}`);
       } catch (e) { row.readback ??= e.readback ?? null; row.failure = e.message; evidence.failures.push(`${spec.kind}: ${e.message}`); }

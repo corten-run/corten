@@ -112,12 +112,13 @@ function message(step, locale, record) {
     price: new Intl.NumberFormat(locale, { style: "currency", currency: "USD" }).format(1.25) };
   return labels[locale].alert_set.replace(/\{(email|title|price)\}/g, (_, key) => values[key]);
 }
-export async function readStore(base, specification, request, observation = null, phase = null) {
+export async function readStore(base, specification, request, observation = null, phase = null, withClock = false) {
   if (!specification) return { outcome: "unsupported", reason: "No independent native alert-store readback configured", alerts: null };
   assert.ok(request?.get, "readback requires the browser context's API cookie jar");
   const observed = { observer: randomUUID(), outcome: "failed", via: "independent-read", path: specification.path, status: null, alerts: null };
   if (observation) Object.assign(observed, { requestId: randomUUID(), context: observation.byRequest.get(request)?.id ?? null,
     app: observation.app, case: observation.case, round: observation.round, source: observation.source, phase, startedAt: Date.now(), finishedAt: null, responseEvidence: null });
+  else if (withClock) Object.assign(observed, { startedAt: Date.now(), finishedAt: null });
   try {
     const response = await request.get(base + specification.path, { maxRedirects: 0, headers: { accept: "application/json", "cache-control": "no-cache" }, timeout: 5000 });
     observed.status = response.status();
@@ -130,8 +131,8 @@ export async function readStore(base, specification, request, observation = null
       try { observed.responseEvidence = retainPublicJSON(observation.store, body, "state",
         { requestId: observed.requestId, responseSha256: observed.responseSha256, path: observed.path, status: observed.status }); }
       catch { observed.captureFailure = "public-readback-unproved"; }
-      observed.finishedAt = Date.now();
     }
+    if (observation || withClock) observed.finishedAt = Date.now();
     return { ...observed, outcome: "read" };
   } catch (e) { e.readback = { ...observed, reason: e.message }; throw e; }
 }

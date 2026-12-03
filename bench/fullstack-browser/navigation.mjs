@@ -98,11 +98,14 @@ export function leptosActionProbesProved(evidence, profile) {
     || !fallbackProbeKinds.every((kind, i) => attempts[i]?.kind === kind)
     || evidence.before?.outcome !== "read" || !isDeepStrictEqual(evidence.before.alerts, expectedMutationBaseline(profile))) return false;
   const input = mutationProbeInput(profile), payloadSha256 = urlDigest(leptosActionProbeBody(profile, input));
+  const ordered = (...times) => times.every((at, i) => Number.isSafeInteger(at) && at > 0 && (!i || times[i - 1] <= at));
   return leptosActionProbeKinds.every((kind, i) => {
     const row = attempts[fallbackProbeKinds.length + i];
+    const previousRead = i === 0 ? evidence.before : attempts[fallbackProbeKinds.length + i - 1].readback;
     return row?.kind === kind && row.path === leptosActionPath && row.method === "POST" && row.status === 403 && row.failure === null
       && row.payloadSha256 === payloadSha256 && row.input?.email === input.email && row.input.target_price === input.target_price
-      && row.readback?.outcome === "read" && isDeepStrictEqual(row.readback.alerts, evidence.before.alerts);
+      && row.readback?.outcome === "read" && isDeepStrictEqual(row.readback.alerts, evidence.before.alerts)
+      && ordered(previousRead.startedAt, previousRead.finishedAt, row.response?.startedAt, row.response?.finishedAt, row.readback.startedAt, row.readback.finishedAt);
   });
 }
 
@@ -262,11 +265,15 @@ export function leptosWriteEndpoint(row, request, action, evidence, journal = ev
       && within(headersAt, requestTime, response.at) && within(headersAt, requestTime, terminal.at)
       && within(response.receivedAt, r.receivedAt, terminal.receivedAt) && within(terminal.receivedAt, response.receivedAt, deadline) ? { response, terminal } : null;
   };
-  const requestTime = finished(post, request.status, end)?.response.timing?.requestTime;
+  const exchange = finished(post, request.status, end);
+  if (!exchange) return null;
+  const requestTime = exchange.response.timing.requestTime;
   // Convert Chromium's resource clock to the epoch used by Playwright, allowing
   // only for their timestamp rounding. This is not an action timing budget.
   if (!Number.isFinite(requestTime)
-    || Math.abs(post.wall + (requestTime - post.at) * 1000 - request.leptos.at) > 2) return null;
+    || Math.abs(post.wall + (requestTime - post.at) * 1000 - request.leptos.at) > 2
+    || post.wall > origin + post.receivedAt + 2
+    || post.wall + (exchange.terminal.at - post.at) * 1000 > origin + exchange.terminal.receivedAt + 2) return null;
   const receivedScripts = [post.leptosInitiator.glue, post.leptosInitiator.wasm].map((id) =>
     events.filter((e) => e.event === "leptos-asset-script" && e.script === id && e.uniqueId === d.identityObservation.uniqueId
       && e.frame === d.frame));
