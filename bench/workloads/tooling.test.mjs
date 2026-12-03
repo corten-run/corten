@@ -135,6 +135,10 @@ test("Benchmark Evidence binds the exact build inputs before letting Docker read
     mkdirSync(dirname(dest), { recursive: true });
     copyFileSync(new URL(path, root), dest);
   }
+  // The cross-run name binds the workflow too; the existing run receipt does not.
+  const workflowPath = ".github/workflows/benchmark-evidence.yml";
+  mkdirSync(dirname(join(cwd, workflowPath)), { recursive: true });
+  copyFileSync(new URL(workflowPath, root), join(cwd, workflowPath));
   const script = inputs[2], artifact = join(cwd, "artifact"), archive = join(artifact, "git-install.tar.gz");
   const calls = join(cwd, "calls"), output = join(cwd, "output");
   const base = "mcr.microsoft.com/playwright@sha256:" + "a".repeat(64);
@@ -158,6 +162,7 @@ esac
   assert.equal(exported.status, 0, exported.stderr);
   const row = Object.fromEntries(readFileSync(output, "utf8").trimEnd().split("\n").map(line => line.split("=")));
   assert.equal(row.base, base);
+  assert.match(row.input_key, /^[0-9a-f]{64}$/);
   assert.match(readFileSync(calls, "utf8"), /buildx build --platform linux\/amd64 [^\n]+ --target git-export /);
   const reuse = ["reuse", artifact, base, row.binding, row.sha256];
   const valid = call(reuse);
