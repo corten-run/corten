@@ -385,6 +385,16 @@ test("Hotwire claims the exact current owner, not another callback from the same
     assert.deepEqual(names(replaced), [[observer[1], "stimulus.router.scopeObserver.valueListObserver.tokenListObserver.attributeObserver.elementObserver.mutationObserver"]]);
     assert.ok(replaced.unattributedDetails.some(({ documentTarget }) => documentTarget?.[0] === frame[1]),
       "The removed frame listener must remain visible as unclassified work");
+    await page.route("**/clock.mjs", (route) => route.fulfill({
+      contentType: "text/javascript", body: "setTimeout(() => {}, 3600000);",
+    }));
+    await page.evaluate(async () => { await import("/clock.mjs"); });
+    const timed = await resources.checkpoint();
+    const active = timed.unattributedDetails.filter(({ kind }) => kind === "timers");
+    assert.equal(active.length, 1);
+    const clock = await lifecycle.hotwireResourceReceipt({ ...timed, unattributedDetails: active });
+    assert.deepEqual(clock?.registrations, [["timers", ...active[0].documentTarget, 0, 0,
+      digest("http://127.0.0.1/clock.mjs"), digest("setTimeout(() => {}, 3600000);")]]);
     await page.evaluate(() => window.addEventListener("click", () => {}));
     assert.equal(await lifecycle.hotwireResourceReceipt(await resources.checkpoint()), null);
   } finally { await browser.close(); }
@@ -693,7 +703,7 @@ test("native cleanup samples a newly committed document only when its root is re
   } finally { await browser.close(); }
 });
 
-for (const scenario of ["ordinary", "Hotwire settled", "Hotwire still in-flight"])
+for (const scenario of ["ordinary", "Hotwire settled", "Hotwire still in-flight", "Hotwire transient contradiction"])
 test(`${scenario} cleanup stores the early in-flight fetch without accepting unfinished work`, { timeout: 30000 }, async () => {
   const hotwire = scenario !== "ordinary";
   let release;
@@ -719,9 +729,20 @@ test(`${scenario} cleanup stores the early in-flight fetch without accepting unf
     // Release only after a snapshot actually observes detachment and pending work.
     // A later completion must not erase that first complete retirement receipt.
     const checkpoint = resources.checkpoint.bind(resources);
+    let detached = 0, contradicted;
     resources.checkpoint = async () => {
       const snapshot = await checkpoint();
-      if (scenario !== "Hotwire still in-flight" && snapshot.scopes.some((s) => !s.connected)) release();
+      const retired = snapshot.scopes.find((s) => !s.connected);
+      if (retired) {
+        if (scenario !== "Hotwire still in-flight") release();
+        if (++detached === 2 && scenario === "Hotwire transient contradiction") {
+          retired.owned.listeners = 1;
+          snapshot.unattributed.timers = 1;
+          snapshot.unattributedDetails.push({ kind: "timers", source: ["at Window.<anonymous>",
+            "at Re.refresh (/assets/turbo.min-9fd88cd5.js:19:1288)"] });
+          contradicted = snapshot;
+        }
+      }
       return snapshot;
     };
     const cleanup = await resources.cleanup({ timeoutMs: scenario === "Hotwire still in-flight" ? 2000 : 5000,
@@ -735,6 +756,11 @@ test(`${scenario} cleanup stores the early in-flight fetch without accepting unf
       assert.equal(cleanup.after.scope, early.scope);
       assert.ok(cleanup.after.at > early.at);
       assert.ok(cleanup.requests.some((r) => r.path === "/cleanup" && r.completed));
+    } else if (scenario === "Hotwire transient contradiction") {
+      assert.ok(contradicted, "Expected to observe the retired listener at the single settle");
+      assert.equal(cleanup.after, contradicted);
+      assert.equal(cleanup.outcome, "failed");
+      assert.match(cleanup.failures.join("; "), /Unattributed native resources/);
     } else {
       assert.equal(cleanup.outcome, "failed");
       assert.equal(cleanup.after, early);

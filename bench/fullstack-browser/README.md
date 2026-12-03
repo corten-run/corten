@@ -573,11 +573,11 @@ bar timers, then checks for their release before reading DOM, outside the saved 
 Unknown timers do not qualify. On same-document Home it retains
 the first detached snapshot and waits for the observed requests within the existing cleanup
 deadline. If that snapshot shows the pinned Turbo prefetch timer, the runner first lets its
-100 ms scheduling window elapse; a remaining Turbo progress bar refresh or the exact
-zero-delay render fallback for a hidden document must also clear.
-The early and settled observations must retain the same scope inventory and account for each
-transient detail in their resource counts,
-and the original network and retired-DOM checks still apply.
+100 ms scheduling window elapse. The hidden-document render timer must bind to the
+native registration at the delivered Turbo module's literal zero-delay call site.
+That timer and any Turbo progress refresh must be gone in the single settled check.
+Both observations must retain the same scope inventory and account for each transient
+detail. The original network and retired-DOM checks still apply.
 The independent SSR parse also retains native markers, including bootstrap scripts that
 hydration may remove; Astro's emitted ClientRouter module is an observed native marker.
 Unrecognized markers stay explicitly unverified.

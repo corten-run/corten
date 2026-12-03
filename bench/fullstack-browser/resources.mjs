@@ -502,22 +502,22 @@ export class ResourceAudit {
         // Turbo can update Home before a second fetch has finished. A past
         // Document networkidle state cannot settle that same-document work.
         evidence.hotwireDetachedResources = after;
-        const release = hotwireHomeTimers(after)?.prefetchReleaseAt ?? null;
+        const clocks = hotwireHomeTimers(after);
+        if (clocks?.hidden) evidence.hotwireRuntimeHidden = await this.lifecycle.hotwireResourceReceipt({
+          ...after, unattributedDetails: [clocks.hidden],
+        });
+        const release = clocks?.prefetchReleaseAt ?? null;
         if (release !== null) {
           if (release >= landingDeadline) throw new Error("Hotwire prefetch clock exceeded the cleanup deadline");
           const delay = Math.ceil(release - performance.now());
           if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
         }
-        let settled;
-        do {
-          if (settled) await new Promise((resolve) => setTimeout(resolve, Math.min(25, Math.max(0, landingDeadline - performance.now()))));
-          await network.settle(offset, landingDeadline);
-          settled = await this.checkpoint();
-          if (settled.at > landingDeadline || after.document.path !== "/" || settled.document.path !== "/"
-            || settled.realm !== after.realm || settled.scope !== after.scope
-            || this.retired(evidence.before, settled)?.connected !== false)
-            throw new Error("Hotwire Home scope changed or exceeded the cleanup deadline");
-        } while (hotwireHomeTimers(settled)?.count);
+        await network.settle(offset, landingDeadline);
+        const settled = await this.checkpoint();
+        if (settled.at > landingDeadline || after.document.path !== "/" || settled.document.path !== "/"
+          || settled.realm !== after.realm || settled.scope !== after.scope
+          || this.retired(evidence.before, settled)?.connected !== false)
+          throw new Error("Hotwire Home scope changed or exceeded the cleanup deadline");
         evidence.after = settled;
         evidence.hotwireRuntimeAfter = await this.lifecycle.hotwireResourceReceipt(settled);
       }

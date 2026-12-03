@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { hotwireModulePaths, hotwireObserverSha256, hotwireHomeTimers, hotwireProgressPending, hotwireRegistrationSet, hotwireRenderFramePending,
+import { hotwireModulePaths, hotwireObserverSha256, hotwireHiddenClockRegistration, hotwireHomeTimers, hotwireProgressPending, hotwireRegistrationSet, hotwireRenderFramePending,
   leptosObserverSha256, replacedRealm, validatePlatformRetirement } from "./lifecycle.mjs";
 import { readbackEntries, reconcileNativeNetwork, reconcileRequests, semanticRequestKey } from "./ledger.mjs";
 import { replayPeerApplicability, replayWorkerAbsence } from "./native-lifetimes.mjs";
@@ -297,10 +297,13 @@ export function replayHotwireDocumentResources(e, profile, { actionTimeoutMs, ob
     && [after, c.released, p.resources, home, final].every((sample) => sameScope(sample, after)
       && sample.scopes.some((s) => s.scope === c.before.scope && s.connected === false && empty(s.owned))))) return proof;
   const possible = detached?.unattributed, knownTimers = hotwireHomeTimers(detached);
+  const hidden = c.hotwireRuntimeHidden;
   const tasks = detached?.unattributedDetails?.filter((r) => r.kind === "pendingTasks");
   if (!(early(detached, after, "/", c.navigation.at) && [0, 1].includes(possible?.pendingTasks)
     && tasks?.length === possible.pendingTasks
     && knownTimers && (knownTimers.prefetchReleaseAt === null || knownTimers.prefetchReleaseAt <= after.at)
+    && (knownTimers.hidden ? moduleDocumentBinding(j, detached, hidden, c.navigation.at, after.at, false)
+      && hotwireHiddenClockRegistration(knownTimers.hidden, hidden, realms.get(detached.realm)?.modules) : hidden === undefined)
     && hotwireTransientInventory(detached, after, knownTimers.count, tasks.length)
     && tasks.every((task) => /\/assets\/turbo\.min-9fd88cd5\.js:5:7238\)?$/.test(task.source?.[1] ?? "")))) return proof;
   return { ...proof, cleanup: true, reason: null };

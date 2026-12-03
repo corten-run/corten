@@ -1,5 +1,6 @@
 import { performance } from "node:perf_hooks";
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { intentionalDisabledPreload, isScriptPreload } from "../catalog/check.mjs";
 import { nativeOriginId, responseDateHash } from "./cancellations.mjs";
 import { leptosAssetScript, leptosWasmInitiator, svelteKitDataType } from "./navigation.mjs";
@@ -167,14 +168,27 @@ export function hotwireProgressPending(sample) {
 export function hotwireHomeTimers(sample) {
   const timers = hotwireTimers(sample), sites = new Set();
   if (!timers || !Number.isFinite(sample.at)) return null;
+  let hidden = null;
   for (const timer of timers) {
     const site = hotwireTimerSite(timer, "one-shot-clock") ?? hotwireTimerSite(timer);
     // Prefetch, hidden-document next frame, or progress refresh respectively.
     if (!(timer.documentTarget?.[2] === "one-shot-clock" ? ["5:12070", "5:2741"] : ["19:1288"]).includes(site)
       || sites.has(site)) return null;
+    if (site === "5:2741") {
+      const target = timer.documentTarget;
+      if (!Array.isArray(target) || target.length !== 3 || !target.slice(0, 2).every((n) => Number.isSafeInteger(n) && n > 0)
+        || !/^\s*at \/assets\/turbo\.min-9fd88cd5\.js:5:2741$/.test(timer.source[1])) return null;
+      hidden = timer;
+    }
     sites.add(site);
   }
-  return { count: sites.size, prefetchReleaseAt: sites.has("5:12070") ? sample.at + 100 : null };
+  return { count: sites.size, hidden, prefetchReleaseAt: sites.has("5:12070") ? sample.at + 100 : null };
+}
+export function hotwireHiddenClockRegistration(hidden, receipt, verifiedModules) {
+  // This exact Turbo module location calls setTimeout with a literal zero.
+  const url = verifiedModules?.get(hotwireTurboSha256);
+  return Boolean(url && receipt?.observerSha256 === hotwireObserverSha256 && receipt.startup === undefined
+    && isDeepStrictEqual(receipt.registrations, [["timers", ...hidden.documentTarget, 4, 2740, url, hotwireTurboSha256]]));
 }
 const relationTokens = (rel) => rel.toLowerCase().split(/[\t\n\f\r ]+/);
 const wasmDeclaration = (p) => p.as === "fetch" && p.unconditional === true
@@ -519,8 +533,9 @@ export class PlatformLifecycle {
       || active.some((row) => !Array.isArray(row.documentTarget))) return null;
     const wanted = active.map(({ documentTarget }) => traces.filter(({ target }) => target.every((v, i) => v === documentTarget[i])));
     const hotwire = this.moduleRegistrationMode === "hotwire";
-    const observerFrames = hotwire ? 4 : 2;
-    if (wanted.some((rows) => rows.length !== 1 || rows[0].frames.length <= observerFrames)) return null;
+    // Hotwire wraps listener/observer registration once more, but not setTimeout.
+    const depth = active.map(({ kind }) => hotwire ? (kind === "timers" ? 3 : 4) : 2);
+    if (wanted.some((rows, i) => rows.length !== 1 || rows[0].frames.length <= depth[i])) return null;
     const frames = wanted.map(([row]) => row.frames);
     try {
       // Enumerates existing scripts, including the init script and the module
@@ -529,24 +544,24 @@ export class PlatformLifecycle {
       await this.cortenDebugger;
       const scripts = this.cortenScripts.get(binding.context);
       if (!scripts || scripts.size > 128) return null;
-      const runtimes = frames.map((calls) => scripts.get(calls[observerFrames].scriptId));
+      const runtimes = frames.map((calls, i) => scripts.get(calls[depth[i]].scriptId));
       const [runtime] = runtimes;
       if (runtimes.some((script) => !script?.isModule || script.hasSourceURL || script.executionContextId !== binding.context || !script.url
         || !this.moduleRegistrationMode && script !== runtime)
-        || frames.some((calls) => calls.slice(0, observerFrames).some((call) => call.scriptId !== calls[0].scriptId)
+        || frames.some((calls, i) => calls.slice(0, depth[i]).some((call) => call.scriptId !== calls[0].scriptId)
           || scripts.get(calls[0].scriptId)?.executionContextId !== binding.context
           || scripts.get(calls[0].scriptId)?.hash !== this.cortenObserverHash)) return null;
       const context = this.contexts.get(binding.context);
       if (!context?.live || context.uniqueId !== binding.uniqueId || this.frames.get(binding.frame)?.loader !== binding.loader) return null;
       if (this.moduleRegistrationMode) {
         const startup = hotwire ? active.flatMap(({ kind, documentTarget }, i) => {
-          const sites = kind === "listeners" && hotwireTurboStartupFrames(runtimes[i], frames[i].slice(observerFrames), documentTarget[2]);
+          const sites = kind === "listeners" && hotwireTurboStartupFrames(runtimes[i], frames[i].slice(depth[i]), documentTarget[2]);
           return sites ? [[documentTarget[0], sites]] : [];
         }) : [];
         return { ...binding, observedAt: performance.now(), observer: sample.observer, scope: sample.scope,
           ...(hotwire ? { observerSha256: this.cortenObserverHash } : {}),
-          registrations: active.map(({ kind, documentTarget }, i) => [kind, ...documentTarget, frames[i][observerFrames].lineNumber,
-            frames[i][observerFrames].columnNumber, urlHash(runtimes[i].url), runtimes[i].hash]), ...(startup.length ? { startup } : {}) };
+          registrations: active.map(({ kind, documentTarget }, i) => [kind, ...documentTarget, frames[i][depth[i]].lineNumber,
+            frames[i][depth[i]].columnNumber, urlHash(runtimes[i].url), runtimes[i].hash]), ...(startup.length ? { startup } : {}) };
       }
       return { ...binding, observedAt: performance.now(), observer: sample.observer, scope: sample.scope, scriptSha256: runtime.hash,
         urlSha256: urlHash(runtime.url), registrations: active.map(({ kind, documentTarget }, i) => [kind, ...documentTarget, frames[i][2].lineNumber, frames[i][2].columnNumber]) };
