@@ -523,24 +523,27 @@ impl sealed::Sealed for f32 {
         let spacing = hint(out, "\" step=\"", step);
         out.push('"');
         let (from, gap) = (&out[lo], &out[spacing]);
-        let places = fraction_places(from).max(fraction_places(gap));
+        let (min_places, step_places) = (fraction_places(from), fraction_places(gap));
+        let places = min_places.max(step_places);
         if !(min < self && step > 0.0 && places <= NATIVE_DECIMAL_PLACES && f32_cap_needs_check(min, self, step, places)) {
             return;
         }
-        if places > 12 && drawn_cap_covers_step(self, step, &out[hi.clone()]) {
-            return;
-        }
         let adjusted = || {
+            let cap = &out[hi.clone()];
+            let cap = Decimal::from_f32_hint(cap, fraction_places(cap))?;
+            if places > 12 && drawn_cap_covers_step(self, step, cap) {
+                return None;
+            }
             let e = -(places as i32);
-            let from = Decimal::from_display(from)?;
-            let gap = Decimal::from_display(gap)?;
+            let from = Decimal::from_f32_hint(from, min_places)?;
+            let gap = Decimal::from_f32_hint(gap, step_places)?;
             let limit = 10u128.pow(f32::DIGITS - 1);
             f32_native_max(
                 Bounds::new(min, self).step(step),
                 e,
                 from.at(e)?,
                 gap.at(e)?,
-                Decimal::from_display(&out[hi.clone()])?,
+                cap,
                 short_grid_coefficients(from, gap, limit),
             )
         };
@@ -823,16 +826,17 @@ fn f32_cap_needs_check(min: f32, max: f32, step: f32, places: usize) -> bool {
 
 // Called with the cap's Display spelling and a positive step. The grid point
 // at or below the drawn cap is less than one drawn step away, for any origin.
-fn drawn_cap_covers_step(max: f32, step: f32, cap: &str) -> bool {
-    if !max.is_normal() || max.fract() == 0.0 {
+fn drawn_cap_covers_step(max: f32, step: f32, cap: Decimal) -> bool {
+    if !max.is_normal() || max.fract() == 0.0 || cap.exponent < -(NATIVE_DECIMAL_PLACES as i32) {
         return false;
     }
     let lower = (f64::from(max.next_down()) + f64::from(max)) * 0.5;
     // The lower midpoint is exact in f64. The drawn step rounds to step, so it
-    // is below its successor. Both the sum and the parsed cap round once: a
-    // strict comparison proves the grid point lies above the midpoint and no
-    // higher than the drawn cap, which already rounds to max. Equality defers.
-    cap.parse::<f64>().is_ok_and(|drawn| drawn > lower + f64::from(step.next_up()))
+    // is below its successor. Round the sum outward before scaling by the
+    // exact power of ten. A strict comparison after both coefficients round
+    // to f64 proves the same ordering before rounding; equality defers.
+    let threshold = (lower + f64::from(step.next_up())).next_up();
+    cap.digits as f64 > threshold * 10_u64.pow(cap.exponent.unsigned_abs()) as f64
 }
 
 // With a spare decimal digit there is no shortest-spelling tie with the
@@ -960,6 +964,26 @@ fn estimate_step_index(value: f64, places: usize, from: i64, step: i64) -> Optio
 }
 
 impl Decimal {
+    // Only called on f32 Display output, with its already counted fractional
+    // places. Its finite spellings are fixed ASCII decimals; the rest end in
+    // a letter. Up to 18 digits need neither HTML parsing nor checked i128
+    // arithmetic. Keep the full decimal reader for longer hints.
+    fn from_f32_hint(text: &str, places: usize) -> Option<Self> {
+        let magnitude = text.strip_prefix('-').unwrap_or(text);
+        if magnitude.len() > i64::MAX.ilog10() as usize + usize::from(places != 0) {
+            return Self::from_display(text);
+        }
+        let bytes = magnitude.as_bytes();
+        if !bytes.last()?.is_ascii_digit() {
+            return None;
+        }
+        let (before, fraction) = bytes.split_at(bytes.len() - places);
+        let whole = &before[..before.len() - usize::from(places != 0)];
+        let digits = whole.iter().chain(fraction).fold(0_i64, |n, &b| n * 10 + i64::from(b - b'0'));
+        let digits = if magnitude.len() == text.len() { digits } else { -digits };
+        Some(Self { digits: i128::from(digits), exponent: -(places as i32) })
+    }
+
     fn from_display(text: &str) -> Option<Self> {
         let written = super::number::written(text)?;
         if written.exponent != 0 {
@@ -1643,6 +1667,26 @@ mod tests {
     }
 
     #[test]
+    fn the_counted_f32_hints_match_the_full_decimal_reader() {
+        let check = |v: f32| {
+            for v in [v, -v] {
+                let hint = v.to_string();
+                assert_eq!(Decimal::from_f32_hint(&hint, fraction_places(&hint)), Decimal::from_display(&hint), "{hint}");
+            }
+        };
+        for biased in 0..=255 {
+            for fraction in [0, 1, 0x345678, 0x7fffff] {
+                check(f32::from_bits((biased << 23) | fraction));
+            }
+        }
+    }
+
+    fn cap_covers_step(cap: f32, step: f32) -> bool {
+        let hint = cap.to_string();
+        Decimal::from_f32_hint(&hint, fraction_places(&hint)).is_some_and(|drawn| drawn_cap_covers_step(cap, step, drawn))
+    }
+
+    #[test]
     fn a_fine_grid_keeps_the_nonwhole_cap_without_parsing_either_neighbor() {
         let bounds = Bounds::new(1e-13_f32, 1000.00006).step(1e-6);
         let mut out = String::new();
@@ -1650,7 +1694,7 @@ mod tests {
         bounds.render_attrs(&mut out);
         assert_eq!(out, r#" value="5.0000000000001" min="0.0000000000001" max="1000.00006" step="0.000001""#);
         assert!(f32_cap_needs_check(bounds.min(), bounds.max(), bounds.step_size(), 13));
-        assert!(drawn_cap_covers_step(bounds.max(), bounds.step_size(), &bounds.max().to_string()));
+        assert!(cap_covers_step(bounds.max(), bounds.step_size()));
         for text in ["1000.0000600000001", "1000.0000590000001"] {
             assert_eq!(text.parse::<f32>().unwrap().to_bits(), bounds.max().to_bits());
             let digits = Decimal::from_display(text).unwrap().at(-13).unwrap();
@@ -1665,7 +1709,7 @@ mod tests {
         let cap = 1000.00006_f32;
         let bounds = Bounds::new(1e-13_f32, cap).step(0.0000298);
         assert!(f32_cap_needs_check(bounds.min(), cap, bounds.step_size(), 13));
-        assert!(!drawn_cap_covers_step(cap, bounds.step_size(), &cap.to_string()));
+        assert!(!cap_covers_step(cap, bounds.step_size()));
         assert_eq!("1000.0000304000001".parse::<f32>(), Ok(cap.next_down()));
         assert_eq!("1000.0000602000001".parse::<f32>(), Ok(cap));
         let min = Decimal::from_display(&bounds.min().to_string()).unwrap();
@@ -1679,15 +1723,22 @@ mod tests {
         bounds.render_attrs(&mut out);
         assert_eq!(out, r#" min="0.0000000000001" max="1000.0000602000001" step="0.0000298""#);
 
+        // The width proof also defers here, but the actual lower neighbor fits.
+        let step = 0.00003;
+        assert!(!cap_covers_step(cap, step));
+        assert_eq!("1000.0000500000001".parse::<f32>(), Ok(cap));
+        out.clear();
+        Bounds::new(bounds.min(), cap).step(step).render_attrs(&mut out);
+        assert_eq!(out, r#" min="0.0000000000001" max="1000.00006" step="0.00003""#);
+
         for cap in [-2048.25_f32, 2048.25] {
             let half = (cap - cap.next_down()) * 0.5;
-            let drawn = cap.to_string();
-            // With step.next_up() == half, the threshold equals the drawn cap.
-            assert!(!drawn_cap_covers_step(cap, half.next_down(), &drawn));
-            assert!(drawn_cap_covers_step(cap, half.next_down().next_down(), &drawn));
+            // With step.next_up() == half, the exact sum equals the drawn cap.
+            assert!(!cap_covers_step(cap, half.next_down()));
+            assert!(cap_covers_step(cap, half.next_down().next_down()));
         }
         for cap in [0.0_f32, -0.0, f32::from_bits(1), f32::MIN, f32::MAX] {
-            assert!(!drawn_cap_covers_step(cap, 1e-18, &cap.to_string()));
+            assert!(!cap_covers_step(cap, 1e-18));
         }
     }
 
