@@ -1,7 +1,19 @@
+// The terminal return is to a bare item URL, but its native Leptos POST
+// declaration includes both default controls. No other query is admitted here.
+export function leptosCleanupAction(documentURL, { path, locale }) {
+  const url = URL.parse(documentURL);
+  const item = /^\/marketplace\/(en-US|fr-FR|de-DE)\/item_[1-9]\d*$/.exec(path);
+  if (!item || item[1] !== locale || !url || url.pathname !== path || url.protocol !== "http:" || url.hostname !== "127.0.0.1"
+    || url.username || url.password || url.href !== url.origin + path) return null;
+  return url.href + "?seller=&sort=asc";
+}
+
 // Reads the retained native node, never reattaches it or builds oracle markup.
 // Visibility checks belong to the connected-page reader; detached nodes are not visible.
 export function readRetiredDOM(root, metadata) {
-  if (root.isConnected || !root.matches("article.marketplace")) throw new Error("Expected the actual detached marketplace root");
+  const connected = metadata.leptos?.connected === true;
+  if (root.isConnected !== connected || !root.matches("article.marketplace"))
+    throw new Error(connected ? "Expected the actual connected marketplace root" : "Expected the actual detached marketplace root");
   const norm = (s) => s.replace(/[\u00a0\u202f]/g, " ").replace(/[\t\n\r\f ]+/g, " ").trim();
   const q = (selector) => { const nodes = root.querySelectorAll(selector); if (nodes.length !== 1) throw new Error(`Retired ${selector}: expected one, got ${nodes.length}`); return nodes[0]; };
   const texts = (selector) => [...root.querySelectorAll(selector)].map((node) => norm(node.textContent));
@@ -19,13 +31,16 @@ export function readRetiredDOM(root, metadata) {
   const action = new URL(form.action), method = form.method.toUpperCase();
   if (action.pathname !== metadata.path) throw new Error("Retired native form action changed");
   let enhancement = null;
-  if (metadata.leptosDocument !== undefined) {
-    const original = new URL(metadata.leptosDocument);
+  if (metadata.leptos) {
+    const { document, action: expectedAction } = metadata.leptos;
+    const original = new URL(document), owner = root.ownerDocument;
     const marker = form.getAttribute("data-leptos-alert-action");
     // This records the form's declaration, not a listener or a dispatched write.
-    if (original.origin !== root.ownerDocument.location.origin || original.username || original.password
-      || !form.hasAttribute("action") || action.href !== original.href || method !== "POST" || marker !== "/api/marketplace-alert")
+    if (owner.location.origin !== original.origin || action.origin !== original.origin || owner.documentElement.lang !== metadata.locale
+      || connected && owner.location.href !== original.href
+      || !form.hasAttribute("action") || action.href !== expectedAction || method !== "POST" || marker !== "/api/marketplace-alert")
       throw new Error("Retired Leptos form declaration changed");
+    if (connected) return action.href;
     enhancement = { path: marker, transport: "fetch" };
   }
   const react = Object.keys(form).find((key) => key.startsWith("__reactProps$"));
@@ -37,6 +52,7 @@ export function readRetiredDOM(root, metadata) {
   const fields = q(".marketplace__details dl"), names = [...fields.querySelectorAll("dt")], values = [...fields.querySelectorAll("dd")];
   if (names.length !== values.length) throw new Error("Retired details are unpaired");
   return { path: metadata.path, error: null, components: [...new Set(wire.map((node) => node.getAttribute("wire:id")))],
+    ...(metadata.leptos ? { leptosActionHref: action.href } : {}),
     enhancementUnavailable: enhanced,
     form: { method, action: action.pathname, fields: [...form.elements].map((node) => node.name).filter(Boolean), enhancement },
     page: { locale: metadata.locale, title: norm(q("h1").textContent), subtitle: root.querySelector(".marketplace__subtitle") ? norm(q(".marketplace__subtitle").textContent) : null,

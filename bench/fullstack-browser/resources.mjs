@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
-import { readRetiredDOM } from "./retired.mjs";
+import { leptosCleanupAction, readRetiredDOM } from "./retired.mjs";
 import { replacedRealm } from "./lifecycle.mjs";
 import { unattributedCleanup } from "./document-navigation.mjs";
 
@@ -351,6 +351,17 @@ export class ResourceAudit {
       const anchor = this.page.locator('header a[href="/"]').first();
       if (!await anchor.count()) throw new Error("No native navigation-away link is available for cleanup");
       const from = this.page.url();
+      const document = evidence.before.document;
+      let leptosAction;
+      if (leptosHome) {
+        const action = leptosCleanupAction(from, document);
+        // Missing form evidence must refuse same-document cleanup but does not
+        // replace an independently proved document destruction.
+        if (action) try {
+          leptosAction = await handle.evaluate(readRetiredDOM, { ...document, leptos: { document: from, action, connected: true } });
+          evidence.leptosBeforeActionSha256 = hash(leptosAction);
+        } catch { /* The detached read below requires the connected observation. */ }
+      }
       evidence.navigation = { via: "native-header-link", path: "/", at: performance.now() };
       await anchor.click(this.javaScriptEnabled ? {} : { timeout: timeoutMs });
       const deadline = (this.javaScriptEnabled ? performance.now() : evidence.navigation.at) + timeoutMs;
@@ -432,9 +443,12 @@ export class ResourceAudit {
       await new Promise((r) => setTimeout(r, observationMs)); await network.drain();
       const html = await handle.evaluate((root) => root.outerHTML);
       try {
-        const metadata = leptosHome && evidence.released.realm === evidence.before.realm
-          ? { ...evidence.before.document, leptosDocument: from } : evidence.before.document;
-        evidence.dom = { observer: randomUUID(), scope: evidence.before.scope, ...await handle.evaluate(readRetiredDOM, metadata) };
+        const sameDocumentLeptos = leptosHome && evidence.released.realm === evidence.before.realm;
+        if (sameDocumentLeptos && !leptosAction) throw new Error("Connected Leptos form declaration unavailable");
+        const metadata = sameDocumentLeptos ? { ...document, leptos: { document: from, action: leptosAction } } : document;
+        const { leptosActionHref, ...dom } = await handle.evaluate(readRetiredDOM, metadata);
+        evidence.dom = { observer: randomUUID(), scope: evidence.before.scope, ...dom,
+          ...(sameDocumentLeptos ? { leptosActionSha256: hash(leptosActionHref) } : {}) };
       } catch (error) { evidence.domError = error.message; }
       evidence.probe.afterSha256 = hash(html); evidence.probe.afterAt = performance.now();
       const final = await this.checkpoint();

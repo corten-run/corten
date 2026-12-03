@@ -23,7 +23,7 @@ const actions = [
   { id: "initial", kind: "initial", path: "/marketplace/en-US/item_1" },
   { id: "return", kind: "return", path: "/marketplace/en-US/item_2" },
 ];
-const profile = { js: true, steps: actions };
+const profile = { js: true, locale: "en-US", steps: actions };
 
 function saved() {
   const events = [], realms = [];
@@ -67,7 +67,7 @@ function saved() {
     });
     function sample(observer, at, home = false) {
       const currentScope = home ? realm + ":2" : scope;
-      return { observer, at, realm, scope: currentScope, scriptExecutionEnabled: true, document: { path: home ? "/" : action.path },
+      return { observer, at, realm, scope: currentScope, scriptExecutionEnabled: true, document: { path: home ? "/" : action.path, locale: "en-US" },
         unattributed: { ...zero, listeners: 2 }, unattributedDetails: structuredClone(active), unsupported: [],
         scopes: [{ scope: currentScope, connected: true, owned: { ...zero } },
           ...(home ? [{ scope, connected: false, owned: { ...zero } }] : [])] };
@@ -83,15 +83,22 @@ function saved() {
   const first = action(actions[0], 0), last = action(actions[1], 1);
   event("native-clock-sample", 924, { phase: "terminal-native-clock", startedAt: 922, at: 10.923 });
   const { scope, sample } = last;
+  const path = last.row.action.path, document = `http://127.0.0.1:8000${path}`;
+  const digest = (value) => createHash("sha256").update(value).digest("hex");
+  const documentSha256 = digest(document), actionSha256 = digest(document + "?seller=&sort=asc");
+  last.row.dom.observer = "last-dom";
+  last.row.dom.native = { form: { action: path, method: "POST", leptosAction: "/api/marketplace-alert",
+    enhancement: { port: 8000, documentSha256 } } };
   return { architecture: "leptos", steps: [first.row, last.row], requestLedgerEndedAt: 940,
     platformLifecycle: { schema: "native-browser-platform-lifetimes/v2", contextConfiguration: { javaScriptEnabled: true }, observationFailures: [],
       coverage: { runtime: true, pageFrames: true, pageNetwork: true }, target: { target: "frame" }, realms, events,
+      documents: [{ observer: "last-dom", scope, realm: realms.at(-1).realm, observedAt: 279, path, identityObservation: { documentSha256 } }],
       boundaries: { startedAt: 5, applicationStartedAt: 6, terminalStartedAt: 670, endedAt: 925 } },
     nativeCleanup: {
       before: sample("before", 300), navigation: { path: "/", via: "native-header-link", at: 310 },
       after: sample("after", 320, true), detachedAt: 330, released: sample("released", 340, true),
       retired: { scope, connected: false, probeAvailable: true, owned: { ...zero } },
-      dom: { scope },
+      leptosBeforeActionSha256: actionSha256, dom: { scope, leptosActionSha256: actionSha256 },
       probe: { kind: "retired-page-event", scope, at: 350, afterAt: 610, owned: { ...zero }, afterResources: { ...zero },
         beforeSha256: observerHash, immediateSha256: observerHash, afterSha256: observerHash, dispatched: [], requests: [], errors: [],
         windowEvents: ["click", "popstate"], resources: sample("after-probe", 620, true) },
@@ -275,6 +282,9 @@ for (const [name, change] of [
 
 for (const [name, change] of [
   ["API pending task", (c) => { c.after.unattributed.pendingTasks = 1; }],
+  ["a changed detached form action", (c) => { c.dom.leptosActionSha256 = wasm; }],
+  ["matching unrelated action digests", (c) => { c.dom.leptosActionSha256 = c.leptosBeforeActionSha256 = wasm; }],
+  ["a missing connected form action", (c) => { delete c.leptosBeforeActionSha256; }],
   ["unattributed extra Window listener", (c) => { c.terminalResources.unattributed.listeners = 3; }],
   ["post-probe resource observation missing", (c) => { delete c.probe.resources; }],
   ["detached root mutated", (c) => { c.probe.immediateSha256 = wasm; }],

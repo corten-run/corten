@@ -746,9 +746,11 @@ IDs from that actual detached node. It never reattaches the root or copies the p
 model. Its route/locale metadata identifies the original observed document. Unavailable fresh
 enhancement bindings are explicit and cannot become a passing strict capture.
 On JavaScript Leptos same-document Home, the retained form must still declare the exact
-server-function path and have a POST action resolving to the original same-origin item URL.
-The detached read does not establish a listener or a fetch; the strict comparison still
-requires the same declaration on the live form, and native writes are proved separately.
+server-function path and the same POST action observed on its connected root before the click.
+The terminal item URL is bare, but its native form action includes `?seller=&sort=asc`.
+Both full action digests must match that same-origin item action, bound to the last native
+document receipt. The detached read does not establish a listener or a fetch; native writes
+are proved separately.
 Leptos enhanced writes also require the existing Chromium request journal to
 show the loaded Leptos module and WebAssembly on the POST's initiating stack,
 in the mounted document and action window. Replay matches both script IDs to

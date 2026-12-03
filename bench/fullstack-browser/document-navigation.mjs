@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { leptosObserverSha256, replacedRealm, validatePlatformRetirement } from "./lifecycle.mjs";
 import { readbackEntries, reconcileNativeNetwork, reconcileRequests, semanticRequestKey } from "./ledger.mjs";
 import { replayPeerApplicability, replayWorkerAbsence } from "./native-lifetimes.mjs";
 import { reconcileUpstream } from "./upstream.mjs";
 import { nativeOriginId } from "./cancellations.mjs";
+import { leptosCleanupAction } from "./retired.mjs";
 
 const keys = ["subscriptions", "connections", "listeners", "timers", "pendingTasks"];
 const empty = (counts) => counts && Object.keys(counts).length === keys.length && keys.every((key) => counts[key] === 0);
@@ -158,7 +160,7 @@ export function replayLeptosDocumentResources(e, profile, { actionTimeoutMs, obs
     proof.actions = rows.map((r) => r.action.id);
     // Full replacement must pass its existing retirement and landing checks.
     // This only accounts for Window registrations while Home is in the same document.
-    const last = rows.at(-1).resources, probe = c?.probe;
+    const lastRow = rows.at(-1), last = lastRow.resources, probe = c?.probe;
     need(sameScope(last, c?.before) && c?.after?.realm === last.realm && c.after.scope !== last.scope
       && sameScope(c.after, c.released) && sameScope(c.after, probe?.resources) && sameScope(c.after, c.terminalResources)
       && c.navigation?.path === "/" && c.navigation.via === "native-header-link" && c.retired?.scope === last.scope
@@ -167,6 +169,19 @@ export function replayLeptosDocumentResources(e, profile, { actionTimeoutMs, obs
       && [c.after, c.released, probe.resources, c.terminalResources].every((s) =>
         s.scopes.some((row) => row.scope === last.scope && row.connected === false && empty(row.owned))
         && s.scopes.some((row) => row.scope === s.scope && empty(row.owned))), "Leptos Home cannot prove same-document retirement");
+    const form = lastRow.dom.native?.form, port = form?.enhancement?.port;
+    const document = Number.isInteger(port) && port >= 1 && port <= 65535
+      ? new URL(lastRow.action.path, `http://127.0.0.1:${port}`).href : null;
+    const action = document && leptosCleanupAction(document, c.before.document);
+    const parser = exactly(j.documents?.filter((row) => row.observer === lastRow.dom.observer) ?? []);
+    const digest = (value) => createHash("sha256").update(value).digest("hex");
+    need(action && lastRow.action.kind === "return" && profile.locale === c.before.document.locale
+      && form.action === lastRow.action.path && form.method === "POST" && form.leptosAction === "/api/marketplace-alert"
+      && parser?.scope === last.scope && parser.realm === last.realm && parser.path === lastRow.action.path
+      && ordered(parser.observedAt, c.before.at, c.navigation.at)
+      && digest(document) === parser.identityObservation?.documentSha256 && digest(document) === form.enhancement.documentSha256
+      && c.leptosBeforeActionSha256 === digest(action) && c.dom.leptosActionSha256 === c.leptosBeforeActionSha256,
+    "Leptos retired form action differs from the connected native declaration");
     need(probe.kind === "retired-page-event" && probe.scope === last.scope && empty(probe.owned) && empty(probe.afterResources)
       && hash(probe.beforeSha256) && probe.beforeSha256 === probe.immediateSha256 && probe.beforeSha256 === probe.afterSha256
       && probe.dispatched?.length === 0 && probe.requests?.length === 0 && probe.errors?.length === 0

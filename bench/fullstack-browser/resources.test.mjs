@@ -26,7 +26,7 @@ test("same-document Leptos Home waits for the shelf and reads the declaration fr
       <section class="marketplace__offers"><table><tbody></tbody></table></section>
       <section class="marketplace__details"><dl></dl><p>Description</p></section>
       <section class="marketplace__contents"></section><section class="marketplace__included"></section>
-      <section class="marketplace__alert"><form method="post" action="${path}" ${marker}="${endpoint}">
+      <section class="marketplace__alert"><form method="post" action="${path}?seller=&amp;sort=asc" ${marker}="${endpoint}">
         <label>Email<input name="email"></label><label>Target<input name="target_price"></label><button type="submit">Submit</button>
       </form></section><p class="marketplace__message"></p></article></main>
       <script>
@@ -51,6 +51,7 @@ test("same-document Leptos Home waits for the shelf and reads the declaration fr
     const page = await context.newPage(), cdp = await context.newCDPSession(page);
     const network = observeNetwork(page);
     const url = `http://127.0.0.1:${server.address().port}${path}`;
+    const action = url + "?seller=&sort=asc";
     await page.goto(url);
     await page.waitForLoadState("networkidle");
     const root = await page.locator("article.marketplace").elementHandle();
@@ -71,7 +72,10 @@ test("same-document Leptos Home waits for the shelf and reads the declaration fr
       enhancement: { path: live.enhancement.path, transport: live.enhancement.transport },
     });
     assert.equal(cleanup.dom.enhancementUnavailable, false);
-    const metadata = { path, locale: "en-US", leptosDocument: url };
+    const actionSha256 = createHash("sha256").update(action).digest("hex");
+    assert.equal(cleanup.leptosBeforeActionSha256, actionSha256);
+    assert.equal(cleanup.dom.leptosActionSha256, actionSha256);
+    const metadata = { path, locale: "en-US", leptos: { document: url, action } };
     const read = (data = metadata) => root.evaluate(readRetiredDOM, data);
     assert.equal((await read({ path, locale: "en-US" })).form.enhancement, null, "no JS or another adapter must not interpret the marker");
     const update = (name, value) => root.evaluate((article, [key, next]) => {
@@ -87,11 +91,11 @@ test("same-document Leptos Home waits for the shelf and reads the declaration fr
       await assert.rejects(read(), /Retired Leptos form declaration changed/);
     }
     await update(marker, endpoint);
-    for (const changed of [null, "https://other.invalid" + path, path + "?sort=asc", "/marketplace/en-US/item_2"]) {
+    for (const changed of [null, "https://other.invalid" + path, path, path + "?seller=changed&sort=asc", "/marketplace/en-US/item_2"]) {
       await update("action", changed);
       await assert.rejects(read(), /Retired (?:native form action|Leptos form declaration) changed/);
     }
-    await update("action", path);
+    await update("action", action);
     await update("method", "get");
     await assert.rejects(read(), /Retired Leptos form declaration changed/);
     await root.dispose();
