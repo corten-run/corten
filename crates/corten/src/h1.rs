@@ -524,7 +524,8 @@ struct Conn<I> {
     discard_left: usize,
     send_timeout: Option<Duration>,
     /// A quiet wait after EOF or the discard cap, allocated only when needed: bytes written
-    /// at its last start and the deadline for more progress.
+    /// at its last start and the deadline for more progress. Once the connection closes, the
+    /// closing drain's deadline ([`Conn::start_drain`]).
     quiet: Option<(u64, Pin<Box<tokio::time::Sleep>>)>,
     /// The task has waited since the last answer's head was written: the date is brought up to
     /// date before the next is, and a body asked for more is asked after a look for its
@@ -564,6 +565,16 @@ const PASSED: usize = 8_192 + 16_384;
 /// [`crate::App::send_timeout`] is `None`: its default. Behind a proxy, the proxy's clean close of
 /// its connection is how its client's abort arrives, and a half-close looks the same.
 const QUIET: Duration = Duration::from_secs(60);
+/// The longest a closing connection reads past what its client sent behind the last answer.
+const DRAIN: Duration = Duration::from_millis(50);
+
+/// Why an answer cannot go on, for [`Conn::end_with`].
+enum End {
+    /// Its handler or the body behind it failed: only a failed read leaves anything to send.
+    Failed,
+    /// It was taken back unwritten, cut short, or replaced by the quiet bound's 503.
+    Cut,
+}
 
 /// What [`Conn::poll_feed`] did for the request's body.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -993,19 +1004,47 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         self.quiet.as_ref().is_some_and(|(_, timer)| timer.is_elapsed())
     }
 
+    /// How [`serve`] ends a connection whose answer cannot go on ([`End`]). Answers already made
+    /// go out after a failed read only as far as the transport takes them without waiting, and
+    /// the socket is then closed without the closing drain. Out of line and boxed, so these rare
+    /// endings add no states or code of their own to the serving future's ordinary path.
+    #[cold]
+    #[inline(never)]
+    fn end_with(&mut self, how: End) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>
+    where
+        I: Send,
+    {
+        Box::pin(async move {
+            if matches!(how, End::Failed) && !self.read_failed {
+                return;
+            }
+            if !self.read_failed || self.deliver().await {
+                self.close().await;
+            }
+        })
+    }
+
     /// Where the quiet bound ended a handler before its answer began: the 503 the deadline
     /// answers with, behind the answers before it, and the connection closes. The app's error
-    /// page is not made here, as the handler that would have answered has been dropped: the
+    /// page is not made here, as the handler that would have answered is given up: the
     /// answer has no body, and is no cache's ([`crate::cache::PRIVATE_NO_STORE`]).
     #[cold]
     fn unavailable(&mut self, asked: Asked) {
-        head::tick();
-        self.lend();
         let mut headers = HeaderMap::new();
         headers.insert(header::CACHE_CONTROL, crate::cache::PRIVATE_NO_STORE);
-        let asked = Asked { keep_alive: false, ..asked };
-        let _ =
-            head::write(&mut self.out, StatusCode::SERVICE_UNAVAILABLE, Version::HTTP_11, &mut headers, Known::Nothing, asked);
+        self.write_last(StatusCode::SERVICE_UNAVAILABLE, asked.http11, &mut headers);
+    }
+
+    /// Writes the connection's last answer, which has no body, behind the answers before it: a
+    /// refusal of a head ([`Conn::refuse`]) or the quiet bound's 503 ([`Conn::unavailable`]). One
+    /// call out of line for both, so neither adds a place where the `Date` is brought up to date
+    /// or a head is written to those every other answer goes through.
+    #[cold]
+    #[inline(never)]
+    fn write_last(&mut self, status: StatusCode, http11: bool, headers: &mut HeaderMap) {
+        head::tick();
+        self.lend();
+        head::refuse(&mut self.out, status, http11, headers);
     }
 
     /// Gives the app what came with the head at once. A complete fixed-length body needs no feed;
@@ -1354,8 +1393,18 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         self.poll_left(cx)?;
         let mut turns = 0;
         let mut running = answering.as_mut().as_pin_mut().expect("the handler is still running");
+        // Its body's read failed in this poll, and it is polled once more to see the error. That
+        // read ended the body, so the loop ends at the next look at the body, and only then is
+        // this looked at, not on each turn.
+        let mut failed = false;
         loop {
+            // One place polls the handler, so its future's poll is inlined here, and its answer is
+            // taken where it was made.
             if let Poll::Ready(Ok(mut answer)) = running.as_mut().poll(cx) {
+                if failed {
+                    // It has been given its body's failed read: what it answers is not written.
+                    return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()));
+                }
                 if self.switch.is_some() || answer.status() == StatusCode::SWITCHING_PROTOCOLS && asked.http11 {
                     self.final_switch(cx, &mut answer, &mut asked)?;
                 } else if answer.status() == StatusCode::SWITCHING_PROTOCOLS {
@@ -1370,13 +1419,15 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 return Poll::Ready(Ok(self.write_head(answer, asked, closing, turn)));
             }
             match self.poll_feed(cx, true) {
-                Fed::Again if self.read_failed => {
-                    let _ = running.as_mut().poll(cx);
-                    return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()));
-                }
                 Fed::Again => {
-                    // At the body's end look before polling the handler again.
+                    // At the body's end look before polling the handler again; where a failed
+                    // read ended it, the handler is polled once more to see the error, whatever
+                    // the turn.
                     if self.feed.is_none() {
+                        if self.read_failed {
+                            failed = true;
+                            continue;
+                        }
                         self.poll_left(cx)?;
                     }
                 }
@@ -1395,10 +1446,25 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 break;
             }
         }
+        if failed {
+            return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()));
+        }
         // While the handler waits, everything written so far goes out: the answers before this
         // one.
-        self.send_while_waiting(cx)?;
+        if let Err(error) = self.send_while_waiting(cx) {
+            return Poll::Ready(Err(self.gave_up(error, asked)));
+        }
         Poll::Pending
+    }
+
+    /// The handler is given up while it waits. Where the quiet bound did it, the 503 goes in the
+    /// place of its answer, behind the answers before it ([`Conn::unavailable`]).
+    #[cold]
+    fn gave_up(&mut self, error: io::Error, asked: Asked) -> io::Error {
+        if self.quiet_ran_out() {
+            self.unavailable(asked);
+        }
+        error
     }
 
     /// Write the completed answer where it was polled. Only its body and framing travel back
@@ -1761,9 +1827,18 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             Poll::Pending if !self.inbox.is_empty() => 0,
             _ => return,
         };
-        // Never dispatch these bytes. Hold neither the socket nor the serving task indefinitely.
-        let mut remaining = self.discard_left - initial;
-        let _ = tokio::time::timeout(Duration::from_millis(50), poll_fn(|cx| self.poll_drain(cx, &mut remaining))).await;
+        let mut remaining = self.start_drain(initial);
+        poll_fn(|cx| self.poll_drain(cx, &mut remaining)).await;
+    }
+
+    /// What may still be read and dropped once the client is found to have sent more behind the
+    /// last answer: these bytes are never dispatched, and neither the socket nor the serving task
+    /// is held for more than [`DRAIN`]. Its timer is the quiet bound's, done with by now, so the
+    /// closing future holds nothing of its own to drop, and nothing is allocated where no drain is.
+    #[cold]
+    fn start_drain(&mut self, initial: usize) -> usize {
+        self.quiet = Some((self.gone, Box::pin(tokio::time::sleep(DRAIN))));
+        self.discard_left - initial
     }
 
     /// A plain TCP socket is asked directly, with one non-blocking `recv` that registers no
@@ -1771,18 +1846,31 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// readiness without asking the kernel, which can hold bytes Tokio has not been told of yet
     /// (a request pipelined behind one that asked to close). Wrapped IO, including TLS, must look
     /// through its own reader, whose first `Pending` can come from the same cached readiness.
+    /// A socket with nothing queued is `Pending` only where something is unread already: with
+    /// nothing unread its error is returned as it is, as the close goes no further either way.
     fn try_close_read(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<usize>> {
         let io = &mut self.io as &mut dyn std::any::Any;
         if let Some(tcp) = io.downcast_mut::<crate::watch::Watched<Apart<tokio::net::TcpStream>>>() {
             return match socket2::SockRef::from(&tcp.io.0).recv(&mut [std::mem::MaybeUninit::uninit()]) {
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => Poll::Pending,
+                Err(error) if !self.inbox.is_empty() && error.kind() == io::ErrorKind::WouldBlock => Poll::Pending,
                 read => Poll::Ready(read),
             };
         }
         self.poll_discard_up_to(cx, 1)
     }
 
+    /// Reads past [`Conn::start_drain`]'s bytes until they end, run out or its time does.
     fn poll_drain(&mut self, cx: &mut Context<'_>, remaining: &mut usize) -> Poll<()> {
+        if self.poll_drain_turn(cx, remaining).is_ready() {
+            return Poll::Ready(());
+        }
+        match &mut self.quiet {
+            Some((_, timer)) => timer.as_mut().poll(cx),
+            None => Poll::Ready(()),
+        }
+    }
+
+    fn poll_drain_turn(&mut self, cx: &mut Context<'_>, remaining: &mut usize) -> Poll<()> {
         for _ in 0..TURN {
             if *remaining == 0 {
                 return Poll::Ready(());
@@ -1804,9 +1892,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// it, and those lines are not walked again to look ([`Refusal::of_lines`]).
     async fn refuse(&mut self, refusal: Refusal) {
         if refusal.of_lines() || !head::speaks_h2(self.inbox.data()) {
-            head::tick();
-            self.lend();
-            head::refuse(&mut self.out, refusal.status(), self.http11);
+            self.write_last(refusal.status(), self.http11, &mut HeaderMap::new());
         }
         self.close().await;
     }
@@ -1862,49 +1948,45 @@ where
                     conn.waited |= read.is_pending();
                     read
                 });
-                match read.await {
-                    Ok(count) if count > 0 => {}
-                    // The client is done, the header timeout has passed, or the server is shutting
-                    // down. The complete answers still go out. If delivery waits, keep looking
-                    // for a read error as for any other blocked delivery. A read that failed is
-                    // that error already, behind unread bytes too (part of the next head): what
-                    // the transport takes without waiting goes, and nothing waits for more.
-                    read => {
-                        if let Err(error) = read {
-                            conn.fail_read(error);
-                        }
-                        if conn.deliver().await {
-                            conn.close().await;
-                        }
-                        return None;
+                // Nothing the match binds is held across the waits below it, which every connection
+                // would then have room for.
+                let ended = match read.await {
+                    Ok(count) => count == 0,
+                    Err(error) => {
+                        conn.fail_read(error);
+                        true
                     }
+                };
+                // The client is done, the header timeout has passed, or the server is shutting
+                // down. The complete answers still go out. If delivery waits, keep looking for a
+                // read error as for any other blocked delivery. A read that failed is that error
+                // already, behind unread bytes too (part of the next head): what the transport
+                // takes without waiting goes, and nothing waits for more.
+                if ended {
+                    if conn.deliver().await {
+                        conn.close().await;
+                    }
+                    return None;
                 }
             };
             first = false;
-            let (mut body, written) = {
+            // The handler's future ends with this block, before any wait behind it: held across two
+            // waits, it would have room of its own in every connection's future.
+            let answered = {
                 let mut answering = pin!(Some(answering));
                 let answer = poll_fn(|cx| {
                     let answer = conn.poll_answer(cx, answering.as_mut(), asked, closing, &mut turn);
                     conn.waited |= answer.is_pending();
                     answer
                 });
-                match answer.await {
-                    Ok(written) => written,
-                    // The handler did not answer before the quiet bound: the 503 goes in its place.
-                    Err(_) if conn.quiet_ran_out() => {
-                        conn.unavailable(asked);
-                        conn.close().await;
-                        return None;
-                    }
-                    // A read failed (a reset, or a TLS stream's end without `close_notify`): the
-                    // answers already made go out if the transport takes them without waiting.
-                    Err(_) => {
-                        if conn.read_failed && conn.deliver().await {
-                            conn.close().await;
-                        }
-                        return None;
-                    }
-                }
+                answer.await
+            };
+            let Ok((mut body, written)) = answered else {
+                // The handler did not answer before the quiet bound, and the 503 goes in its place;
+                // or a read failed (a reset, or a TLS stream's end without `close_notify`), and the
+                // answers already made go out if the transport takes them without waiting.
+                conn.end_with(if conn.quiet_ran_out() { End::Cut } else { End::Failed }).await;
+                return None;
             };
             let Some((mut coding, mut last)) = written else {
                 conn.close().await;
@@ -1936,9 +2018,7 @@ where
                     // otherwise what it has is cut short. After a failed read those answers go
                     // only as far as the transport takes them without waiting.
                     Err(_) if conn.unwrite() => {
-                        if !conn.read_failed || conn.deliver().await {
-                            conn.close().await;
-                        }
+                        conn.end_with(End::Cut).await;
                         return None;
                     }
                     Err(_) => return None,
@@ -1946,8 +2026,8 @@ where
             } else if conn.feed.is_some() && conn.finish_empty().await.is_err() {
                 // As for a response with a body, a reset can cancel an empty answer while the
                 // connection finishes a request whose reader the app dropped.
-                if conn.unwrite() && (!conn.read_failed || conn.deliver().await) {
-                    conn.close().await;
+                if conn.unwrite() {
+                    conn.end_with(End::Cut).await;
                 }
                 return None;
             }
@@ -1966,13 +2046,12 @@ where
                     let read = conn.poll_behind(cx);
                     conn.waited |= read.is_pending();
                     read
-                });
-                if read.await.is_err() {
+                })
+                .await;
+                if read.is_err() {
                     // The answer is whole; after a failed read of the body it and those before it
                     // go out only as far as the transport takes them without waiting.
-                    if conn.read_failed && conn.deliver().await {
-                        conn.close().await;
-                    }
+                    conn.end_with(End::Failed).await;
                     return None;
                 }
             }

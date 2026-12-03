@@ -9396,7 +9396,7 @@ fn corten_makes_its_failures_through_the_constructors_that_mark_them() {
         ),
         (
             "h1.rs",
-            "head::write(&mut self.out, StatusCode::SERVICE_UNAVAILABLE",
+            "self.write_last(StatusCode::SERVICE_UNAVAILABLE",
             1,
             "the own connection's 503 where its quiet bound ended a dropped handler: a head it writes \
              itself with `cache-control: private, no-store` beside it, as no response is made \
