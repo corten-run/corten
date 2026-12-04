@@ -703,9 +703,10 @@ test("local round files do not mark the uploaded source tree dirty", (t) => {
     "-c", "commit.gpgsign=false", "commit", "-qm", "source inputs");
   const inputs = { ...env, GIT_ICASE_PATHSPECS: "1" };
   const roundFiles = ["bench/fullstack/results-r1.progress", "bench/fullstack/results-.log",
-    "bench/fullstack/results-nested/output.log", "bench/live/results-l1.log", "bench/live/results-l1.progress"];
+    "bench/fullstack/results-nested/output.log", "bench/fullstack/results-r1.log/other.txt",
+    "bench/live/results-l1.log", "bench/live/results-l1.progress"];
   const otherFiles = ["bench/fullstack/results-r1.progress.bak", "bench/fullstack/results-r2.LOG",
-    "bench/live/Results-r3.progress", "bench/fullstack/fixtures/results-r1.log"];
+    "bench/live/Results-r3.progress", "bench/fullstack/fixtures/results-r1.log", "bench/live/source fixture.log"];
   const put = (/** @type {string} */ path) => {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), "local output\n");

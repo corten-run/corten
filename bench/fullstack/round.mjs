@@ -508,9 +508,15 @@ export const launchLock = (round) => `/var/lib/corten-bench/launch-${round}.lock
  */
 export const hostOnlyFile = (member) => /^(?:\.\/)?bench\/(?:fullstack|live)\/results-[^/]+\.(?:progress|log)$/.test(member.trim());
 
-// Use the same case-sensitive patterns in tar and Git; in this mode * can cross a slash.
-const roundOutput = ["fullstack", "live"].flatMap(suite => ["progress", "log"].map(kind => `bench/${suite}/results-*.${kind}`));
-export const roundOutputTarArgs = roundOutput.map(path => `--exclude=./${path}`);
+// Tar's exclusion wildcards can cross a slash and can also match a parent directory.
+const roundOutputRoots = ["bench/fullstack/results-", "bench/live/results-"];
+const roundOutputEnds = [".progress", ".log"];
+export const roundOutputTarArgs = roundOutputRoots.flatMap(root => roundOutputEnds.map(end => `--exclude=./${root}*${end}`));
+const excludedRoundOutput = (/** @type {string} */ path) => roundOutputRoots.some(root => {
+  if (!path.startsWith(root)) return false;
+  const tail = path.slice(root.length);
+  return roundOutputEnds.some(end => tail.endsWith(end) || tail.includes(`${end}/`));
+});
 
 /** @param {string} cwd @param {NodeJS.ProcessEnv} [env] */
 export function uploadedSourceDirty(cwd, env = process.env) {
@@ -519,15 +525,11 @@ export function uploadedSourceDirty(cwd, env = process.env) {
   // An operator's tar options can override wildcard matching. Keep the old,
   // conservative status check when we cannot rely on the upload exclusions.
   const customTar = Object.entries(env).some(([key, value]) => key.toUpperCase() === "TAR_OPTIONS" && value);
-  const scope = [".", ":!bench/fullstack/results"];
-  const dirty = (/** @type {string[]} */ args) => {
-    const result = spawnSync("git", args, { cwd, env: gitEnv, encoding: "utf8" });
-    return result.status !== 0 || result.stdout.trim() !== "";
-  };
-  if (customTar) return dirty(["status", "--porcelain", "--untracked-files=normal", "--", ...scope]);
-  // An excluded staged name may have a different case on disk and be uploaded.
-  return dirty(["status", "--porcelain", "--untracked-files=no", "--", ...scope])
-    || dirty(["ls-files", "--others", "--exclude-standard", "--", ...scope, ...roundOutput.map(path => `:(exclude)${path}`)]);
+  const result = spawnSync("git", ["status", "--porcelain", "-z", "--untracked-files=all", "--", ".", ":!bench/fullstack/results"],
+    { cwd, env: gitEnv, encoding: "utf8" });
+  if (result.status !== 0) return true;
+  // A tracked record makes the tree dirty before any second path of a rename is read.
+  return result.stdout.split("\0").some(row => row !== "" && (customTar || !row.startsWith("?? ") || !excludedRoundOutput(row.slice(3))));
 }
 
 /**
