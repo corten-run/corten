@@ -153,7 +153,7 @@ jobs:
           node scripts/ci-apparatus-tools.mjs "$key" leptos
       - name: Download the exact Leptos tools cache
         id: leptos-download
-        if: steps.leptos-tools.outputs.artifact != ''
+        if: matrix.app == 'leptos' && steps.leptos-tools.outputs.artifact != ''
         continue-on-error: true
         timeout-minutes: 3
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -166,7 +166,7 @@ jobs:
           digest-mismatch: warn
       - name: Verify the downloaded Leptos tools archive
         id: leptos-verify
-        if: steps.leptos-download.outcome == 'success'
+        if: matrix.app == 'leptos' && steps.leptos-download.outcome == 'success'
         timeout-minutes: 2
         env:
           EXPECTED: ${{ steps.leptos-tools.outputs.sha256 }}
@@ -176,14 +176,14 @@ jobs:
       - name: Prepare a private Leptos builder
         id: leptos-builder
         if: >-
-          steps.leptos-verify.outcome == 'success' ||
-          (steps.leptos-tools.outputs.key != '' && github.event_name == 'push' && github.ref == 'refs/heads/main')
+          matrix.app == 'leptos' && (steps.leptos-verify.outcome == 'success' ||
+          (steps.leptos-tools.outputs.key != '' && github.event_name == 'push' && github.ref == 'refs/heads/main'))
         continue-on-error: true
         timeout-minutes: 2
         run: bash scripts/catalog-leptos-tools.sh create "catalog-leptos-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
       - name: Seed the verified Leptos tools stage
         id: leptos-seed
-        if: steps.leptos-verify.outcome == 'success' && steps.leptos-builder.outcome == 'success'
+        if: matrix.app == 'leptos' && steps.leptos-verify.outcome == 'success' && steps.leptos-builder.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 2
         run: |
@@ -194,7 +194,7 @@ jobs:
       - name: Select the private Leptos builder
         id: leptos-use
         if: >-
-          steps.leptos-builder.outcome == 'success' &&
+          matrix.app == 'leptos' && steps.leptos-builder.outcome == 'success' &&
           (steps.leptos-download.outcome != 'success' || steps.leptos-seed.outcome == 'success')
         run: printf 'BUILDX_BUILDER=catalog-leptos-%s-%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
       # check-only still launches BOTH fixture and API sources and fails on any
@@ -444,14 +444,14 @@ jobs:
       - name: Export only the Leptos tools stage on main
         id: leptos-export
         if: >-
-          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          matrix.app == 'leptos' && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
           steps.leptos-use.outcome == 'success' && steps.leptos-seed.outputs.cache != 'hit'
         continue-on-error: true
         timeout-minutes: 4
         run: bash scripts/catalog-leptos-tools.sh export "$BUILDX_BUILDER" "$RUNNER_TEMP/catalog-leptos-export"
       - name: Upload the Leptos tools cache
         id: leptos-upload
-        if: steps.leptos-export.outcome == 'success'
+        if: matrix.app == 'leptos' && steps.leptos-export.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 3
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -462,7 +462,7 @@ jobs:
           retention-days: 2
           if-no-files-found: error
       - name: Remove the private Leptos builder
-        if: always() && steps.leptos-builder.outcome != 'skipped' && steps.leptos-builder.outcome != ''
+        if: always() && matrix.app == 'leptos' && steps.leptos-builder.outcome != 'skipped' && steps.leptos-builder.outcome != ''
         timeout-minutes: 2
         run: bash scripts/catalog-leptos-tools.sh remove "catalog-leptos-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
       - name: Upload scoped Spring socket test reports
