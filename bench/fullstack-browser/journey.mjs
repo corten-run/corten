@@ -552,7 +552,10 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       && isDeepStrictEqual(evidence.requestLedger, evidence.harnessClosedRequestLedger)) evidence.lateHomeTail = lateHomeTail;
     if (lifecycle) try { await lifecycle.close(); } catch (error) { evidence.failures.push(`Platform observer detach: ${error.message}`); }
   }
-  if (evidence.steps.some((row) => row.resources && Object.values(row.resources.unattributed).some(Boolean)
+  if (app === "tanstack-start" && profile.js) {
+    if (evidence.jsDocumentNavigationProof?.replacementDocumentResources?.length !== profile.steps.length)
+      evidence.gaps.push("TanStack document resource proof unavailable");
+  } else if (evidence.steps.some((row) => row.resources && Object.values(row.resources.unattributed).some(Boolean)
     && !(traceLeptos || traceSvelteKit || traceHotwire ? documentResources?.actions.includes(row.action.id)
       : accountsForActionResources(evidence.jsDocumentNavigationProof, row.action.id))))
     evidence.gaps.push("Native resources without provable marketplace ownership remain in the document-start ledger");

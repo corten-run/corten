@@ -69,6 +69,8 @@ export function projectCase(cell, profile, app, settings, bindingArtifact = null
     assert.deepEqual(jsNavigation, e.jsDocumentNavigationProof, "Stored JS document replacement proof differs from native receipts");
     assert.equal(jsNavigation.outcome, "proved", jsNavigation.reason);
   }
+  if (app === "tanstack-start" && profile.js)
+    assert.equal(jsNavigation?.replacementDocumentResources?.length, profile.steps.length, "TanStack document resource proof unavailable");
   const leptos = app === "leptos" && profile.js
     ? replayLeptosDocumentResources(e, profile, { observationMs: settings.cleanupObservationMs, maxCleanupMs: settings.maxCleanupMs,
       actionTimeoutMs: nativeSettings.actionTimeoutMs }, app) : null;

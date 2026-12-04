@@ -27,7 +27,7 @@ export function leptosCleanupAction(documentURL, { path, locale }) {
 
 export const oldHomeCancellation = "Chromium canceled the retired Corten document's Home GET during cleanup";
 export const accountsForActionResources = (proof, action) => proof?.initialDocumentResources?.includes(action)
-  || proof?.cortenDocumentResources?.includes(action);
+  || proof?.cortenDocumentResources?.includes(action) || proof?.replacementDocumentResources?.includes(action);
 
 // Only these two hydration call paths in reviewed emitted bodies are known.
 // CDP uses byte offsets for Wasm and zero-based line/column for JavaScript.
@@ -663,8 +663,14 @@ function initialDocumentResources(rows, actions) {
     || rows.slice(replaced).some((row) => [row.resources, row.resourcesAtDOM].some((sample) => sample?.realm === initial.realm))) return;
   const prefix = rows.slice(0, replaced);
   if (prefix.some((row) => row.retired)) return;
-  const samples = prefix.flatMap((row) => [row.resourcesAtDOM, row.resources]);
-  const kinds = ["document", "window", "navigation", "document-element", "connected-element"];
+  return documentResources(prefix);
+}
+
+function documentResources(rows, exact = false, finalSample) {
+  const first = rows[0], initial = first.resources;
+  const samples = rows.flatMap((row) => [row.resourcesAtDOM, row.resources]);
+  if (finalSample) samples.push(finalSample);
+  const kinds = exact ? ["document", "window"] : ["document", "window", "navigation", "document-element", "connected-element"];
   const positiveId = (n) => Number.isSafeInteger(n) && n > 0;
   const observers = new Set(), targets = new Map();
   let active, previousAt = first.dispatchStartedAt;
@@ -685,20 +691,48 @@ function initialDocumentResources(rows, actions) {
       if (!Array.isArray(detail?.documentTarget) || detail.documentTarget.length !== 3) return;
       const [registration, target, type] = detail.documentTarget;
       if (!positiveId(registration) || !positiveId(target) || registrations.has(registration)
+        || exact && (typeof detail.type !== "string" || !detail.type || !Array.isArray(detail.source)
+          || !detail.source.length || detail.source.some((source) => typeof source !== "string" || !source))
         || !kinds.includes(type) || (detail.kind !== "listeners" && !(detail.kind === "subscriptions" && type === "document-element"))
         || (targets.has(target) && targets.get(target) !== type)) return;
       if (type !== "connected-element" && !targets.has(target) && [...targets.values()].includes(type)) return;
       targets.set(target, type);
-      const identity = [detail.kind, target, type];
+      const identity = exact ? [detail.kind, target, type, detail.type, detail.source] : [detail.kind, target, type];
       if (active && !isDeepStrictEqual(active.get(registration), identity)) return;
       registrations.set(registration, identity);
       if (detail.kind === "listeners") listeners++;
     }
-    if (listeners !== counts.listeners) return;
+    if (listeners !== counts.listeners || exact && active && active.size !== registrations.size) return;
     active = registrations;
   }
-  const accepted = prefix.filter((row) => !empty(row.resources.unattributed)).map((row) => row.action.id);
+  const accepted = rows.filter((row) => exact || !empty(row.resources.unattributed)).map((row) => row.action.id);
   if (accepted.length) return accepted;
+}
+
+// TanStack Start uses independent Documents for item reads.
+// A segment is bounded by proved replacement (or native entry) and by exact
+// destruction, not by dropping a Marketplace scope or losing its references.
+export function replacementDocumentResources(rows, actions, cleanup) {
+  if (rows[0]?.action.kind !== "initial" || !cleanup?.before) return;
+  const seen = new Set(), covered = [];
+  for (let start = 0; start < rows.length;) {
+    const first = rows[start], realm = first.resources?.realm;
+    if (!realm || seen.has(realm) || start && !actions.includes(first.action.id)) return;
+    seen.add(realm);
+    let end = start + 1;
+    while (end < rows.length && rows[end].resources?.realm === realm) end++;
+    const next = rows[end], segment = rows.slice(start, end);
+    if (next && !actions.includes(next.action.id) || segment.slice(1).some((row) => row.retired)
+      || segment.some((row) => row.dom?.scope !== first.resources.scope
+        || !ordered(row.dispatchStartedAt, row.resourcesAtDOM?.at, row.resources?.at))) return;
+    // Require identical registrations at both action samples and again just
+    // before Home. For intermediate Documents the last action is the final sample.
+    const checked = documentResources(segment, true, next ? undefined : cleanup.before);
+    if (!checked) return;
+    covered.push(...checked);
+    start = end;
+  }
+  return covered.length ? covered : undefined;
 }
 
 // Each snapshot must agree with a CDP runtime call site on its exact live
@@ -906,7 +940,7 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
       need(lateHome || network.requests.every((r) => r.dispatch.receivedAt <= c.landingSettledAt),
         "Native request dispatched after JS cleanup landing settled");
       const cortenLanding = e.architecture === "corten" && Object.hasOwn(c, "cortenRuntimeLanding");
-      const firstAfter = observedLandingCancellation || lateHome ? c.after : null;
+      const firstAfter = e.architecture === "tanstack-start" || observedLandingCancellation || lateHome ? c.after : null;
       if (firstAfter) {
         const otherCheckpoints = [e.resourceBaseline, ...rows.flatMap((row) => [row.dom, row.document, row.resourcesAtDOM, row.resources]),
           ...readbackEntries(e).map(([sample]) => sample), c.before, c.landingResources, c.terminalResources, ...(j.documents ?? [])];
@@ -934,8 +968,12 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
     need(upstream.outcome === "reconciled", upstream.reasons.join("; "));
     need(ordered(b.endedAt, e.upstreamLedger.terminal.startedAt, e.upstreamLedger.terminal.finishedAt, e.requestLedgerEndedAt),
       "Final upstream observation does not cover JS replacement");
-    const initial = initialDocumentResources(rows, actions);
+    const initial = e.architecture === "tanstack-start" ? null : initialDocumentResources(rows, actions);
     if (initial) proof.initialDocumentResources = initial;
+    if (cleanup && e.architecture === "tanstack-start") {
+      const covered = replacementDocumentResources(rows, actions, c);
+      if (covered) proof.replacementDocumentResources = covered;
+    }
     if (cleanup && e.architecture === "corten" && c.cortenRuntimeLanding) {
       const covered = replayCortenActionResources(j, c, rows, network.requests, actions, actionTimeoutMs);
       if (covered) proof.cortenDocumentResources = covered;

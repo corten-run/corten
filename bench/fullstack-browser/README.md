@@ -748,6 +748,13 @@ resource or framework transport checks. An eligible full-document cleanup still 
 settled, clean live landing through the terminal window; the dead DOM and counts are not
 invented. See [the JS replacement proof and its limits](LIFECYCLE.md#js-enabled-document-replacement).
 
+TanStack Start serves Home as a fresh document without Marketplace scripts. In its JS cases,
+the exact global listener registrations on Window and Document must stay stable at both
+checkpoints of each action within one proved document, and again just before Home. The
+Marketplace scope must stay live and unchanged within that document. The separate native
+proof must confirm the old document was destroyed and Home is clean. This does not excuse
+new registrations, timers, subscriptions, or retained resources on a replaced Marketplace scope.
+
 `lifecycle.mjs` correlates observed instrumentation realms with native default execution
 contexts, frame/loader commits, target discovery and page WebSocket/EventSource receipts.
 The native journal is frozen before harness context closure; the post-harness journal is

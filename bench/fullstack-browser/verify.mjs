@@ -641,6 +641,8 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
   if (cell.outcome === "captured") {
     if (leptos) need(leptos.actions.length === profile.steps.length, "Leptos Window listener proof unavailable");
     else if (svelteKit) need(svelteKit.actions.length === profile.steps.length, "SvelteKit document registration proof unavailable");
+    else if (app === "tanstack-start" && profile.js)
+      need(jsNavigation?.replacementDocumentResources?.length === profile.steps.length, "TanStack document resource proof unavailable");
     else if (hotwire) {
       need(hotwire.actions.length === profile.steps.length && hotwire.cleanup, hotwire.reason ?? "Hotwire resource proof unavailable");
       need(jsNavigation?.outcome === "proved", "Hotwire document replacement proof unavailable");
