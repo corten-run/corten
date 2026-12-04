@@ -137,19 +137,26 @@ async fn a_range_through_the_app_is_answered_as_the_file_server_answers_it() {
 }
 
 #[cfg(feature = "compress")]
+struct Captions;
+
+#[cfg(feature = "compress")]
+impl crate::assets::Embed for Captions {
+    const DIR: &'static str = "";
+    const OWNER: &'static str = "tests::assets::Captions";
+    const FILES: &'static [(&'static str, &'static [u8])] = &[("captions.vtt", &[b'x'; 2048])];
+}
+
+#[cfg(feature = "compress")]
+const CAPTIONS_URL: &str = "/assets/000000000000/captions.vtt";
+
+#[cfg(feature = "compress")]
 #[tokio::test]
 async fn if_match_uses_the_static_representation_the_app_will_send() {
     use ::http::Method;
 
-    struct Captions;
-    impl crate::assets::Embed for Captions {
-        const DIR: &'static str = "";
-        const OWNER: &'static str = "tests::assets::Captions";
-        const FILES: &'static [(&'static str, &'static [u8])] = &[("captions.vtt", &[b'x'; 2048])];
-    }
     let app = App::new(policy_url::router()).assets(Captions).error_page(asset_error_page, ()).router();
     let ask = |method, headers: &[(http::HeaderName, &str)]| {
-        let mut req = Request::builder().method(method).uri("/assets/000000000000/captions.vtt");
+        let mut req = Request::builder().method(method).uri(CAPTIONS_URL);
         for (name, value) in headers {
             req = req.header(name, *value);
         }
@@ -198,6 +205,81 @@ async fn if_match_uses_the_static_representation_the_app_will_send() {
     assert!(!range.headers().contains_key(header::CONTENT_ENCODING));
     assert_eq!(range.headers()[header::ETAG], identity_tag);
     assert_eq!(range.into_body().collect().await.unwrap().to_bytes().as_ref(), &[b'x'; 1024]);
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn a_wildcard_revalidation_uses_the_selected_files_tag() {
+    let app = App::new(Routes::new()).assets(Captions).router();
+    let request = || Request::get(CAPTIONS_URL).header(header::ACCEPT_ENCODING, "zstd");
+    let whole = app.clone().oneshot(request().body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(whole.headers()[header::CONTENT_ENCODING], "zstd");
+    let tag = &whole.headers()[header::ETAG];
+    let revalidate = request().header(header::IF_MATCH, "*").header(header::IF_NONE_MATCH, tag).body(Body::empty()).unwrap();
+    let res = app.oneshot(revalidate).await.unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(&res.headers()[header::ETAG], tag);
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn if_match_respects_the_assets_actual_coding_after_middleware() {
+    struct AdjustCoding {
+        strip_request: bool,
+    }
+    impl crate::Middleware for AdjustCoding {
+        async fn call(&self, mut req: crate::http::Request, next: impl crate::Next) -> Response {
+            if self.strip_request {
+                req.headers_mut().remove(header::ACCEPT_ENCODING);
+            }
+            let mut res = next.run(req).await;
+            if !self.strip_request {
+                res.headers_mut().insert(header::CACHE_CONTROL, "no-cache, no-transform".parse().unwrap());
+            }
+            res
+        }
+    }
+
+    let mut outcomes = Vec::new();
+    for strip_request in [true, false] {
+        let app = App::new(Routes::new()).assets(Captions).middleware(AdjustCoding { strip_request }).router();
+        let identity = app.clone().oneshot(Request::get(CAPTIONS_URL).body(Body::empty()).unwrap()).await.unwrap();
+        let identity = &identity.headers()[header::ETAG];
+        let request = || Request::get(CAPTIONS_URL).header(header::ACCEPT_ENCODING, "zstd");
+        let ordinary = app.clone().oneshot(request().body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(ordinary.headers().contains_key(header::CONTENT_ENCODING), strip_request);
+        let ask = request().header(header::IF_MATCH, identity).body(Body::empty()).unwrap();
+        let res = app.oneshot(ask).await.unwrap();
+        outcomes.push((res.status(), res.headers()[header::ETAG] == ordinary.headers()[header::ETAG]));
+    }
+    assert_eq!(
+        outcomes,
+        [(StatusCode::PRECONDITION_FAILED, true), (StatusCode::OK, true)],
+        "the identity tag holds only when the response keeps its identity coding and tag",
+    );
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn middleware_content_does_not_inherit_an_asset_precondition() {
+    struct ReplaceBody;
+    impl crate::Middleware for ReplaceBody {
+        async fn call(&self, req: crate::http::Request, next: impl crate::Next) -> Response {
+            let mut res = next.run(req).await;
+            *res.body_mut() = Body::from("middleware answer");
+            res
+        }
+    }
+
+    let app = App::new(Routes::new()).assets(Captions).middleware(ReplaceBody).router();
+    let req = Request::get(CAPTIONS_URL)
+        .header(header::ACCEPT_ENCODING, "zstd")
+        .header(header::IF_MATCH, "\"other-file\"")
+        .body(Body::empty())
+        .unwrap();
+    let res = app.oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), "middleware answer");
 }
 
 /// An API at `/` leaves `/favicon.ico` to Corten, the icon or the empty 404 whatever the client

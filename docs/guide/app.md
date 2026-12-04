@@ -1826,7 +1826,7 @@ instead, whatever its methods: one written as that path, or one with a parameter
 (`/{*rest}`) that the router would pick for it. Every static file's ETag is compared as
 `If-None-Match` is (weakly, a list or `*`), so a proxy that marks it weak still gets a 304.
 The fixed icon uses a weak content tag that stays the same when its background-compressed
-forms become ready; versioned files retain their encoding-specific tags.
+forms become ready. A versioned file's stored Brotli or gzip tag hashes the encoded bytes.
 `If-Match` is checked first, before `If-None-Match` or a range: `*` matches an existing file,
 and a list must include its selected encoding's strong tag. A mismatch is a bare `412` with the
 selected ETag and `Cache-Control: private, no-store`, not the app's error page. The fixed icon
@@ -1851,9 +1851,9 @@ file with a `412`. A file sent compressed is sent whole, since the
 compressed bytes' offsets are not the file's, and so is the favicon, whose URL outlives every
 deploy. No answer sends `Accept-Ranges`: browsers ask for a range without it
 ([design Choice 37](../design.md#choice-asset-ranges)). The PWA's service worker leaves a range,
-and the video or audio a player loads, to the network (its captions and poster are cached like
-any versioned file), since its cache holds whole
-files and a player does not read a video back from it, so a video does not play offline. A video is
+an `If-Match` request, and the video or audio a player loads to the network. The worker caches
+whole files (including captions and posters), not ranges, and a player does not read a video
+back from it, so a video does not play offline. A video is
 compiled into the program like every static file
 ([design Choice 8](../design.md#choice-compiled-static-files)), so a short clip fits; serve long
 or many videos from storage of their own.

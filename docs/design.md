@@ -3995,7 +3995,8 @@ rules something out.
     `412` carries the selected tag and `private, no-store` without sending those bytes or running
     the error page. The fixed favicon and a whole file compressed as it is sent have weak tags,
     so only `*` can satisfy their `If-Match`; an unencoded range keeps the unencoded file's strong
-    tag. An old version's URL is answered
+    tag. A stored Brotli or gzip tag hashes the encoded bytes, since an encoder update can change
+    them without changing the URL. An old version's URL is answered
     from this version's file, `no-cache`, under that file's strong tag, so a page still holding an
     old version's URLs after a deploy (a tab left open, a page a cache kept) still plays and seeks
     its clip: every deploy renames every file, so refusing those ranges would stop the clip for
@@ -4011,8 +4012,9 @@ rules something out.
     that, and was traded for Safari playing them; a file whose bytes did not change has the same
     tag and bytes in both. No answer advertises ranges: the header is optional and browsers send
     `Range` without it. The PWA's worker leaves a range to the network, since its cache holds whole
-    files and cannot hold a `206`, and the video or audio a player loads too (a request whose
-    destination is `video` or `audio`): one without a range (Playwright's Linux WebKit sends one
+    files and cannot hold a `206`, and an `If-Match` request so the origin can check it. It also
+    leaves the video or audio a player loads (a request whose destination is `video` or `audio`):
+    one without a range (Playwright's Linux WebKit sends one
     first) would otherwise be stored whole, downloading the whole video, which a player does not
     read back from the cache; its captions and poster are cached like any versioned file. Not
     chosen: `Accept-Ranges: bytes` on every file (optional, above); an old version's URL sent whole

@@ -864,12 +864,13 @@ self.addEventListener("fetch", (event) => {
   }
   if (networkOnly) return;
   // Only versioned files are cached; everything else is left to the browser. A range (a video
-  // seeking) is too: the cache holds whole files and cannot hold a 206. So is a media element's
-  // request without one: storing it would download the whole video, which a player does not
-  // read back from the cache.
+  // seeking) is too: the cache holds whole files and cannot hold a 206. An If-Match must reach
+  // the server, even if the cache already holds the URL. So must a media element's request:
+  // storing it would download the whole video, which a player does not read back from the cache.
   if (
     !CACHED.some((prefix) => url.pathname.startsWith(prefix)) ||
     request.headers.has("range") ||
+    request.headers.has("if-match") ||
     request.destination === "video" ||
     request.destination === "audio"
   ) return;

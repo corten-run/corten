@@ -1554,7 +1554,7 @@ impl<M: Middleware> App<M> {
         }
         if let Some(assets) = &assets {
             own.prefixes.push(assets.mount_prefix());
-            routes = routes.merge(assets.routes());
+            routes = routes.merge(assets.app_routes());
         }
         // The icon browsers ask for on their own, unless a route of the app's matches the path
         // (a catch-all or a parameter one too, whatever its methods), as the router would pick it.
@@ -2910,7 +2910,7 @@ impl<S: Steps> Layer<S> {
         let accepts_coding = cache::accepts_a_coding(pending.get().headers());
         let res = self.secure(pending, route, accepts_coding, scope).await;
         #[cfg(feature = "compress")]
-        let res = crate::compress::finish(res, coding).await;
+        let res = crate::compress::finish(res, coding, scope.is_none_or(|scope| scope.own)).await;
         res
     }
 

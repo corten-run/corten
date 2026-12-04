@@ -289,7 +289,7 @@ pub(crate) fn negotiate(headers: &HeaderMap) -> Accepts {
 
 /// `res` compressed for what the request accepts when it is worth it: a body compressed before
 /// ([`Stored`]) is sent in the form made for it, anything else is compressed now.
-pub(crate) async fn finish(res: Response, accepts: Accepts) -> Response {
+pub(crate) async fn finish(mut res: Response, accepts: Accepts, check_asset: bool) -> Response {
     let coding = accepts.now();
     // Another server's answer goes on as it came: its encoding is the upstream's (#205).
     if res.extensions().get::<crate::answer::Relayed>().is_some() {
@@ -322,14 +322,18 @@ pub(crate) async fn finish(res: Response, accepts: Accepts) -> Response {
         || headers.contains_key(header::CONTENT_RANGE)
         || matches!(res.status(), StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED)
     {
+        if check_asset {
+            crate::assets::finish_match(&mut res, false);
+        }
         return res;
     }
+    vary(res.headers_mut());
+    let coding = coding.filter(|_| res.body().size_hint().exact().is_some_and(|n| n >= MIN_SIZE));
+    if check_asset && crate::assets::finish_match(&mut res, coding.is_some()) {
+        return res;
+    }
+    let Some(coding) = coding else { return res };
     let (mut parts, mut body) = res.into_parts();
-    vary(&mut parts.headers);
-    let size = body.size_hint().exact();
-    let Some(coding) = coding.filter(|_| size.is_some_and(|n| n >= MIN_SIZE)) else {
-        return Response::from_parts(parts, body);
-    };
     let (body, coding) = if let Some(bytes) = body.held_mut() {
         let (encoded, coding) = encode_buffered(&parts.extensions, bytes, accepts, coding);
         *bytes = encoded;
@@ -345,13 +349,17 @@ pub(crate) async fn finish(res: Response, accepts: Accepts) -> Response {
     parts.headers.insert(header::CONTENT_ENCODING, coding.header());
     parts.headers.remove(header::CONTENT_LENGTH);
     parts.headers.remove(header::ACCEPT_RANGES);
-    if let Some(tag) = parts.headers.get(header::ETAG).and_then(|v| v.to_str().ok()).filter(|t| !t.starts_with("W/")) {
+    weaken_etag(&mut parts.headers);
+    Response::from_parts(parts, body)
+}
+
+pub(crate) fn weaken_etag(headers: &mut HeaderMap) {
+    if let Some(tag) = headers.get(header::ETAG).and_then(|v| v.to_str().ok()).filter(|t| !t.starts_with("W/")) {
         // The encoded bytes differ from the identity ones, so the tag can only be weak.
         if let Ok(weak) = HeaderValue::try_from(format!("W/{tag}")) {
-            parts.headers.insert(header::ETAG, weak);
+            headers.insert(header::ETAG, weak);
         }
     }
-    Response::from_parts(parts, body)
 }
 
 fn encode_buffered(extensions: &http::Extensions, bytes: &Bytes, accepts: Accepts, coding: Coding) -> (Bytes, Coding) {
@@ -636,12 +644,6 @@ impl Precompressed {
         compressible(crate::api::media_type(self.content_type)) && (self.identity.len() as u64) >= MIN_SIZE
     }
 
-    /// Whether a whole identity file of these bytes would be encoded by the app's final pass.
-    /// Its stored form, if picked, and a range both bypass that pass.
-    pub(crate) fn compresses_on_send(&self, headers: &HeaderMap) -> bool {
-        self.worth_coding() && negotiate(headers).any()
-    }
-
     /// The form made for `coding` (brotli, or gzip for anything else), or `None` until it is
     /// made; asking starts making them (a file's first time).
     pub fn stored(&self, coding: Coding) -> Option<(Bytes, Coding)> {
@@ -762,7 +764,7 @@ mod tests {
         async fn oneshot(self, req: Request) -> Result<Response, std::convert::Infallible> {
             let coding = negotiate(req.headers());
             let res = tower::ServiceExt::oneshot(self.0, req).await?;
-            Ok(finish(res, coding).await)
+            Ok(finish(res, coding, false).await)
         }
     }
 
