@@ -27,7 +27,7 @@ export const watchlistSource = "examples/watchlist/src/home.rs";
 
 /** @param {string} root @param {string} [path] */
 export function probeSourcePath(root, path = watchlistSource) {
-  if (!path.split("/").every((part) => /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/.test(part))) {
+  if (path !== ".node-version" && !path.split("/").every((part) => /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/.test(part))) {
     throw new Error("Use a repository-relative probe input path");
   }
   const file = join(realpathSync(root), path);

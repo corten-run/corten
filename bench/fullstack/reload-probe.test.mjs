@@ -51,6 +51,7 @@ function pairedGitFixture(t) {
   const other = "next.config.ts";
   const files = {
     [nextConfig]: "{}\n", [other]: "export default {};\n", [fixturePath]: "{}\n", "Cargo.lock": "version = 4\n",
+    ".node-version": "26.13.1\n",
     "bench/fullstack/apps/nextjs/package-lock.json": "{}\n",
     ...Object.fromEntries(pair.map((input) => [input.path, `${input.anchor}\n`])),
   };
@@ -100,6 +101,14 @@ test("paired reload checks its version pin and installed tool manifests before r
   writeFileSync(manifest, JSON.stringify({ name: "next", version: next }));
   delete harness.packages["node_modules/playwright-core"];
   assert.throws(capture, /installed playwright-core manifest does not match/);
+});
+
+test("paired reload reads the exact root Node pin through linked-checkout source checks", async (t) => {
+  const { linked, checkout, files } = pairedGitFixture(t);
+  await withPairedCheckout(linked, checkout, async ({ tracked }) => {
+    assert.equal(tracked(".node-version").bytes.toString("utf8"), files[".node-version"]);
+    assert.throws(() => tracked(".git/config"), /repository-relative probe input path/);
+  });
 });
 
 test("paired reload admits only an unstaged Next config rewrite in the linked checkout", (t) => {
