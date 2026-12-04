@@ -15,13 +15,19 @@ export async function captureRuntimeObservations(summary, docker, {
 } = {}) {
   const { commit, runId, options, apps } = summary;
   const startedAt = stamp();
-  let owned;
+  let owned, needsTeardown = false;
+  async function settleProbes() {
+    if (!needsTeardown) return;
+    needsTeardown = false;
+    if (!(await owned.teardown()).complete) throw cleanupUnconfirmed();
+  }
   async function probe(app, { image, argv: [entrypoint, ...args], timeout, maxStdoutBytes }, created) {
     // Use a separate label from the timed runner's resources, including for the attempt scan.
     owned ??= ownedResources({ docker, runId, owner: runtimeOwner, clock, timeout: 5000,
       labels: ["--label", "agent.owner=codex", "--label", `agent.task=${runId}`],
       // Preserve the original thrown command for observeRuntime's classification, not its text.
       describe: () => "runtime probe cleanup unconfirmed" });
+    needsTeardown = true;
     const id = await owned.container([
       "--pull=never", "--network=none", "--no-healthcheck", "--log-driver=none", "--cap-drop=ALL",
       // FrankenPHP carries this capability on the executable, including its version command.
@@ -44,12 +50,13 @@ export async function captureRuntimeObservations(summary, docker, {
       const observation = await observeRuntime((spec) => probe(app, spec, (id) => { container = id; }), { app, image });
       // An ordinary probe failure allows the next app; a probe not confirmed removed does not.
       if (container && !(await owned.remove(container))) throw cleanupUnconfirmed();
+      // A create with no ID may still have made a container. Reconcile it by its attempt label
+      // before allowing the next probe, using the same bounded cleanup as the final sweep.
+      if (owned?.record.unacknowledged.some(({ outcome }) => outcome !== "removed")) await settleProbes();
       rows.push([app, { imageId: image, observation }]);
     }
   } finally {
-    if (owned && !(await owned.teardown()).complete) {
-      throw cleanupUnconfirmed();
-    }
+    await settleProbes();
   }
   return { schema: runtimeObservationsSchema, commit, runId, startedAt, finishedAt: stamp(), apps: Object.fromEntries(rows) };
 }

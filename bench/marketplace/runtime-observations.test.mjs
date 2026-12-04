@@ -54,41 +54,44 @@ test("requires canonical observation times between the last load and final clean
 
 function probeDocker({ otherImage = false, lateCreate = false, missingCreate = false, failedRemoval = false, attachError } = {}) {
   const containerId = "c".repeat(64), calls = [];
-  let resource, waiting, now = 0;
+  let resource, waiting, now = 0, creates = 0;
   const docker = async (args, options) => {
     calls.push({ args, options }); now += 10;
     const [cmd, command] = args;
     if (cmd === "create") {
+      const first = ++creates === 1;
       const labels = Object.fromEntries(args.flatMap((arg, index) =>
         args[index - 1] === "--label" ? [arg.split("=")] : []));
-      const row = { Id: containerId, Image: otherImage ? id("3") : id("1"), Config: { Labels: labels }, State: { Status: "created" } };
-      if (lateCreate) { waiting = row; throw new Error("PrivateCanary lost response"); }
-      if (missingCreate) throw new Error("PrivateCanary no response");
+      const row = { Id: first ? containerId : "d".repeat(64), Image: otherImage ? id("3") : args.at(-2),
+        Config: { Labels: labels }, State: { Status: "created" } };
+      if (first && lateCreate) { waiting = row; throw new Error("PrivateCanary lost response"); }
+      if (first && missingCreate) throw new Error("PrivateCanary no response");
       resource = row;
-      return containerId;
+      return row.Id;
     }
     if (cmd === "ps") {
       if (waiting) { resource = waiting; waiting = undefined; }
       const filter = args[args.indexOf("--filter") + 1];
-      const matches = filter === `id=${containerId}` || Object.entries(resource?.Config.Labels ?? {}).some(([k, v]) => filter === `label=${k}=${v}`);
-      return resource && matches ? containerId : "";
+      const matches = filter === `id=${resource?.Id}` || Object.entries(resource?.Config.Labels ?? {}).some(([k, v]) => filter === `label=${k}=${v}`);
+      return resource && matches ? resource.Id : "";
     }
     if (cmd === "network" && command === "ls") return "";
     if (cmd === "container" && command === "inspect") {
-      assert.equal(args[2], containerId);
+      assert.equal(args[2], resource.Id);
       return JSON.stringify([resource]);
     }
     if (cmd === "start" && command === "-a") {
-      assert.equal(args[2], containerId);
+      assert.equal(args[2], resource.Id);
       resource.State = { Status: "exited", ExitCode: attachError ? 1 : 0 };
       if (attachError) throw attachError;
       return "v26.13.1";
     }
     if (cmd === "rm") {
-      assert.deepEqual(args, ["rm", "-f", "-v", containerId]);
+      assert.deepEqual(args, ["rm", "-f", "-v", resource.Id]);
       if (failedRemoval) throw new Error("PrivateCanary removal denied");
+      const gone = resource.Id;
       resource = undefined;
-      return containerId;
+      return gone;
     }
     assert.fail("unexpected runtime probe command");
   };
@@ -152,4 +155,23 @@ test("an unconfirmed probe removal stops before another app starts, and teardown
   assert.equal(p.calls.filter(({ args }) => args[0] === "create").length, 1);
   assert.equal(p.calls.filter(({ args }) => args[0] === "start").length, 1);
   assert.ok(p.calls.filter(({ args }) => args[0] === "rm").length > 1, "teardown retries owned removal");
+});
+
+test("the next probe waits for an unacknowledged create to be reconciled", async () => {
+  const input = { ...summary, options: { apps: ["nextjs", "nuxt"] }, apps: {
+    nextjs: summary.apps.nextjs, nuxt: { imageId: id("3") },
+  } };
+  const late = probeDocker({ lateCreate: true });
+  const receipt = await late.capture(input);
+  const operations = late.calls.filter(({ args }) => ["create", "start", "rm"].includes(args[0]));
+  assert.deepEqual(operations.map(({ args }) => args[0]), ["create", "rm", "create", "start", "rm"]);
+  assert.equal(operations[1].args[3], late.containerId);
+  assert.equal(receipt.apps.nextjs.observation.reason, "probe-failed");
+  assert.equal(receipt.apps.nuxt.observation.status, "observed");
+  assert.equal(late.exists(), false);
+
+  const missing = probeDocker({ missingCreate: true });
+  await assert.rejects(missing.capture(input), { message: "Marketplace runtime probe cleanup unconfirmed" });
+  assert.equal(missing.calls.filter(({ args }) => args[0] === "create").length, 1);
+  assert.equal(missing.calls.some(({ args }) => args[0] === "start"), false);
 });
