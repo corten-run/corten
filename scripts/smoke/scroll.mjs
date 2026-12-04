@@ -1,5 +1,9 @@
 import { base, swapped, engine, skip, check, within, steps, pollFor, cleanUp, driverStep, withCleanup, withContext, withPage, openPage, reportChecksAfter } from "./helpers.mjs";
 
+// Playwright invokes route callbacks independently of the case that installed them.
+/** @param {string} name @param {import("@playwright/test").Route} route */
+const abortFixture = (name, route) => driverStep(name, route.abort().catch(() => {})).catch(() => {});
+
 export async function scroll(swaps, page, errors, browser, noSwaps) {
   // A filter applied on change (data-keep-place): the page changes under the user, who stays
   // where they were, on the box they checked.
@@ -57,14 +61,12 @@ export async function scroll(swaps, page, errors, browser, noSwaps) {
         let loads = 0;
         const onNews = (/** @type {import("@playwright/test").Request} */ r) => r.method() === "GET" && new URL(r.url()).pathname === "/news" && loads++;
         const back = () =>
-          page
-            .waitForFunction(() => {
+          driverStep("scroll write: wait for the briefing", page.waitForFunction(() => {
               const form = document.getElementById("briefing");
               const top = form?.getBoundingClientRect().top ?? -1;
               // Layout in fractions of a pixel can leave the top a fraction above the scroll position.
               return location.hash === "#briefing" && !document.querySelector("main[aria-busy]") && scrollY > 0 && top > -1 && top < innerHeight;
-            }, null, { timeout: 5000 })
-            .then(() => true, () => false);
+            }, null, { timeout: 5000 }).then(() => true, () => false), 5500);
         const thank = () =>
           driverStep("scroll write: submit the briefing form", page.evaluate(() => {
             /** @type {HTMLInputElement} */ (document.querySelector("#briefing [name=email]")).value = "ada@example.com";
@@ -96,16 +98,18 @@ export async function scroll(swaps, page, errors, browser, noSwaps) {
         /** @type {string[]} */
         const probed = [];
         const onProbe = (/** @type {import("@playwright/test").Request} */ r) => void (r.url().endsWith("?swap-preload") && probed.push(r.url()));
+        /** @type {{ error: unknown } | undefined} */
+        let newsFailure;
         /** @param {import("@playwright/test").Route} route */
-        const drawNews = async (route) => {
+        const newsResponse = async (route) => {
           const nav = swapped(route.request());
           if (route.request().method() !== "GET" || nav) return route.fallback();
           // Fetched uncompressed: Playwright does not decode zstd, which Firefox asks for.
-          const res = await route.fetch({ headers: { ...route.request().headers(), "accept-encoding": "identity" } });
+          const res = await driverStep("scroll write: fetch the News response", route.fetch({ headers: { ...route.request().headers(), "accept-encoding": "identity" }, timeout: 5000 }));
           const headers = res.headers();
           delete headers["content-encoding"];
           delete headers["content-length"];
-          let body = await res.text();
+          let body = await driverStep("scroll write: read the News response", res.text());
           if (readAgain) body = body.replace("</title>", `</title>${readAgainTag}`);
           if (undrawn && headers["corten-notice"]) {
             const notice = new URLSearchParams(headers["corten-notice"]);
@@ -125,7 +129,16 @@ export async function scroll(swaps, page, errors, browser, noSwaps) {
             if (late) body = body.replace(/<link\b[^>]*\bdata-corten-style\b[^>]*>/, (tag) => tag.replace(/href="([^"]+)"/, 'href="$1?late=1"'));
             if (slow) await slow;
           }
-          await route.fulfill({ status: res.status(), headers, body }).catch(() => {});
+          await driverStep("scroll write: deliver the News response", route.fulfill({ status: res.status(), headers, body }).catch(() => {}));
+        };
+        /** @param {import("@playwright/test").Route} route */
+        const drawNews = async (route) => {
+          try {
+            await newsResponse(route);
+          } catch (error) {
+            newsFailure ??= { error };
+            await abortFixture("scroll write: abort the refused News response", route);
+          }
         };
         await withCleanup(async () => {
           page.on("request", onNews);
@@ -138,73 +151,77 @@ export async function scroll(swaps, page, errors, browser, noSwaps) {
           }));
           await driverStep("scroll write: install the News route", page.route(news, drawNews));
           // Something a script put beside <main> is not the layout's, and stays.
-          await page.evaluate(() => document.body.append(Object.assign(document.createElement("div"), { id: "extension" })));
+          await driverStep("scroll write: add the extension fixture", page.evaluate(() => document.body.append(Object.assign(document.createElement("div"), { id: "extension" }))));
           await thank();
           const first = await back();
-          check("a redirect to a place keeps its #id and scrolls to it", first && loads === 1, `${await page.evaluate(() => [location.href, scrollY])} loads ${loads}`);
+          check("a redirect to a place keeps its #id and scrolls to it", first && loads === 1, `${await driverStep("scroll write: read the redirect position", page.evaluate(() => [location.href, scrollY]))} loads ${loads}`);
           // Scrolled by the browser's scroll to the fragment, which makes the place the page's target.
-          const target = () => page.evaluate(() => document.querySelector(":target")?.id ?? null);
+          const target = () => driverStep("scroll write: read the fragment target", page.evaluate(() => document.querySelector(":target")?.id ?? null));
           check("the place a write's redirect names matches :target", (await target()) === "briefing", `${await target()}`);
-          const brand = await page.evaluate(() => document.querySelector("header span")?.textContent);
-          check("a write's page draws the layout again, in the same document", brand === "Watchlist, again" && (await page.evaluate(() => (/** @type {any} */ (window)).__marker === 1)), brand ?? "");
+          const heading = () => driverStep("scroll write: read the layout header", page.evaluate(() => document.querySelector("header span")?.textContent));
+          const sameDocument = () => driverStep("scroll write: read the document mark", page.evaluate(() => (/** @type {any} */ (window)).__marker === 1));
+          const notice = () => driverStep("scroll write: read the notice", page.evaluate(() => document.querySelector("#briefing [role=status]")?.textContent ?? ""));
+          const noticeEvents = () => driverStep("scroll write: read the notice count", page.evaluate(() => (/** @type {any} */ (window)).__notices));
+          const brand = await heading();
+          check("a write's page draws the layout again, in the same document", brand === "Watchlist, again" && (await sameDocument()), brand ?? "");
           check("a write's page fetches the module preloads in its head", probed.length > 0, probed.join());
-          check("what a script put beside <main> stays", await page.evaluate(() => !!document.getElementById("extension")));
+          check("what a script put beside <main> stays", await driverStep("scroll write: check the extension fixture", page.evaluate(() => !!document.getElementById("extension"))));
           // The write's notice (`req.redirect_with_notice`): the page draws it, so the runtime does
           // not hand it on too, the address carries nothing for it, and it is gone once read.
           const notices = ["the page it redirected to says what the write did", "a notice the page drew is not dispatched as well", "the notice is said once"];
           if (engine !== "webkit") {
-            const said = await page.evaluate(() => document.querySelector("#briefing [role=status]")?.textContent ?? "");
+            const said = await notice();
             check(notices[0], said === "You're on the list for the morning briefing." && new URL(page.url()).search === "", `${said} ${page.url()}`);
-            check(notices[1], (await page.evaluate(() => (/** @type {any} */ (window)).__notices)) === 0);
+            check(notices[1], (await noticeEvents()) === 0);
           } else for (const name of notices) skip(name, "Playwright's WebKit never sends a Secure cookie back over http");
           // The same header again: the element stays as it is, not replaced.
-          await page.evaluate(() => {
+          await driverStep("scroll write: mark the existing header", page.evaluate(() => {
             scrollTo(0, 0);
             (/** @type {any} */ (document.querySelector("header"))).__same = 1;
-          });
+          }));
           await thank();
           const second = await back();
           check("the same place again fetches the page again", second && loads === 2, `loads ${loads}`);
           // Firefox's scroll to the fragment sets `:target` only the first time in a document.
           if (engine === "firefox") skip("the same place again matches :target", "Firefox's NavigateEvent.scroll() sets it only for a document's first #fragment");
           else check("the same place again matches :target", (await target()) === "briefing", `${await target()}`);
-          check("both kept the document", await page.evaluate(() => (/** @type {any} */ (window)).__marker === 1));
-          check("a layout element the write did not change stays the same element", await page.evaluate(() => (/** @type {any} */ (document.querySelector("header"))).__same === 1));
+          check("both kept the document", await sameDocument());
+          check("a layout element the write did not change stays the same element", await driverStep("scroll write: read the header mark", page.evaluate(() => (/** @type {any} */ (document.querySelector("header"))).__same === 1)));
           // A patch inside the header (a cart count) changes it from what the server drew, so the next
           // write's page draws it again even when that page's header is the one drawn before.
-          await page.evaluate(async () => {
+          await driverStep("scroll write: patch the header before submitting", page.evaluate(async () => {
             scrollTo(0, 0);
             const brand = /** @type {HTMLElement} */ (document.querySelector("header span"));
             brand.id = "smoke-brand";
             const corten = /** @type {typeof import("../crates/corten/js/corten.js")} */ (await import(/** @type {string} */ ("corten")));
             await corten.patch(__html('<span id="smoke-brand">Patched</span>'));
-          });
+          }));
           await thank();
           const patchedHeading = await back();
-          const redrawn = await page.evaluate(() => document.querySelector("header span")?.textContent);
+          const redrawn = await heading();
           check("a layout element a patch changed is drawn again by the next write", patchedHeading && redrawn === "Watchlist, again", redrawn ?? "");
           // A notice the page did not draw is the runtime's `corten:notice` on the document, which an
           // element's on:document:corten:notice hears (here one beside <main>, which stays).
           const heardName = "on:document:corten:notice runs for a notice the page did not draw";
           if (engine !== "webkit") {
-            await page.evaluate(() => {
+            await driverStep("scroll write: install the undrawn-notice fixture", page.evaluate(() => {
               scrollTo(0, 0);
               const host = document.createElement("div");
               host.id = "notice-heard";
               host.innerHTML = __html('<p hidden data-on="document.corten:notice:watch_form.failed($t)"></p>');
               document.body.append(host);
-            });
+            }));
             undrawn = true;
             await thank();
             const reachedNotice = await back();
             undrawn = false;
-            const heard = await page.evaluate(() => {
+            const heard = await driverStep("scroll write: read the undrawn notice", page.evaluate(() => {
               const shown = document.querySelector("#notice-heard p")?.hasAttribute("hidden") === false;
               document.getElementById("notice-heard")?.remove();
               // Counted from here on by the checks that a drawn notice is not dispatched.
               (/** @type {any} */ (window)).__notices = 0;
               return shown;
-            });
+            }));
             check(heardName, reachedNotice && heard);
           } else skip(heardName, "Playwright's WebKit never sends a Secure cookie back over http");
           // Pages require Trusted Types, so markup a script builds from a string is refused, by the
@@ -212,8 +229,8 @@ export async function scroll(swaps, page, errors, browser, noSwaps) {
           {
             const logged = errors.length;
             // Firefox logs the refusal after the call has thrown: wait for it before leaving it out.
-            const said = page.waitForEvent("console", { predicate: (m) => /trusted/i.test(m.text()), timeout: 3000 }).catch(() => {});
-            const refused = await page.evaluate(async () => {
+            const said = driverStep("scroll write: wait for the Trusted Types console report", page.waitForEvent("console", { predicate: (m) => /trusted/i.test(m.text()), timeout: 3000 }).catch(() => {}), 3500);
+            const refused = await Promise.all([driverStep("scroll write: test the refused patch", page.evaluate(async () => {
               // Deliberately bypass patch's TrustedHTML type to exercise the browser's refusal too.
               const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {string} */ ("corten")));
               const brand = /** @type {HTMLElement} */ (document.querySelector("header span"));
@@ -221,25 +238,31 @@ export async function scroll(swaps, page, errors, browser, noSwaps) {
               const outcome = await corten.patch('<span id="smoke-brand">From a string</span>').then(() => "applied", (/** @type {unknown} */ e) => (e instanceof TypeError ? "refused" : String(e)));
               brand.removeAttribute("id");
               return [outcome, brand.textContent];
-            });
+            })), said]).then(([answer]) => answer);
             check("a script's string is refused by the runtime's patch", refused[0] === "refused" && refused[1] === "Watchlist, again", refused.join(", "));
-            await said;
             errors.splice(logged, errors.length, ...errors.slice(logged).filter((e) => !/TrustedHTML|Trusted Type|trusted-types/i.test(e)));
           }
           // A patch that lands after the write's page came and before it is drawn (here while the
           // stylesheet it links loads) is newer than the page: the element keeps it.
           {
             const lateStyle = (/** @type {URL} */ url) => url.searchParams.has("late");
-            let patchedLate = false;
+            /** @type {PromiseWithResolvers<{ ok: true } | { ok: false, error: unknown }>} */
+            const style = Promise.withResolvers();
             const holdStyle = async (/** @type {import("@playwright/test").Route} */ route) => {
-              await driverStep("scroll write: patch while the stylesheet is held", page.evaluate(async () => {
-                const corten = /** @type {typeof import("../crates/corten/js/corten.js")} */ (await import(/** @type {string} */ ("corten")));
-                await corten.patch(__html('<span id="smoke-brand">Late</span>'));
-              }));
-              patchedLate = true;
-              const url = new URL(route.request().url());
-              url.searchParams.delete("late");
-              await route.fulfill({ response: await route.fetch({ url: url.href }) });
+              try {
+                await driverStep("scroll write: patch while the stylesheet is held", page.evaluate(async () => {
+                  const corten = /** @type {typeof import("../crates/corten/js/corten.js")} */ (await import(/** @type {string} */ ("corten")));
+                  await corten.patch(__html('<span id="smoke-brand">Late</span>'));
+                }));
+                const url = new URL(route.request().url());
+                url.searchParams.delete("late");
+                const response = await driverStep("scroll write: fetch the held stylesheet", route.fetch({ url: url.href, timeout: 5000 }));
+                await driverStep("scroll write: deliver the held stylesheet", route.fulfill({ response }));
+                style.resolve({ ok: true });
+              } catch (error) {
+                await abortFixture("scroll write: abort the held stylesheet", route);
+                style.resolve({ ok: false, error });
+              }
             };
             await withCleanup(async () => {
               await driverStep("scroll write: install the held stylesheet route", page.route(lateStyle, holdStyle));
@@ -250,9 +273,13 @@ export async function scroll(swaps, page, errors, browser, noSwaps) {
               // The write's page draws another header, which the patch is newer than.
               [late, brandNow] = [true, "Watchlist, late"];
               await thank();
-              const reached = await back();
-              const kept = await driverStep("scroll write: read the patched header", page.evaluate(() => document.querySelector("header span")?.textContent));
-              check("a patch that lands while the write's page is drawn is kept", reached && patchedLate && kept === "Late", `back ${reached}, patched ${patchedLate}, ${kept}`);
+              const [reached, servedStyle] = await Promise.all([
+                back(),
+                driverStep("scroll write: wait for the held stylesheet fixture", style.promise, 25_000),
+              ]);
+              if (!servedStyle.ok) throw servedStyle.error;
+              const kept = await heading();
+              check("a patch that lands while the write's page is drawn is kept", reached && kept === "Late", `back ${reached}, patched true, ${kept}`);
             }, async () => {
               [late, brandNow] = [false, "Watchlist, again"];
               await driverStep("scroll write: remove the held stylesheet route", page.unroute(lateStyle, holdStyle));
@@ -274,47 +301,47 @@ export async function scroll(swaps, page, errors, browser, noSwaps) {
             };
             page.on("request", onRead);
             readAgain = true;
-            await page.evaluate(() => scrollTo(0, 0));
+            await driverStep("scroll write: reset scroll before the read-again submit", page.evaluate(() => scrollTo(0, 0)));
             await thank();
             const reachedRead = await back();
             if (!reachedRead) throw new Error("scroll write: the read-again redirect did not reach the briefing");
-            await page.evaluate(() => {
+            await driverStep("scroll write: type while the page will be read again", page.evaluate(() => {
               (/** @type {any} */ (document.querySelector("main")?.firstElementChild)).__same = 1;
               /** @type {HTMLInputElement} */ (document.querySelector("#briefing [name=email]")).value = "typed@example.com";
-            });
-            await page.waitForFunction(() => document.head.querySelector("noscript[data-corten-read-again]"), null, { timeout: 5000 }).catch(() => {});
-            const read = await page.waitForEvent("requestfinished", { predicate: wholeRead, timeout: 5000 }).then(() => true, () => false);
-            await page.waitForTimeout(300);
-            const stayed = await page.evaluate(() => ({
+            }));
+            await driverStep("scroll write: wait for the read-again tag", page.waitForFunction(() => document.head.querySelector("noscript[data-corten-read-again]"), null, { timeout: 5000 }), 5500);
+            const read = await driverStep("scroll write: wait for a full read-again response", page.waitForEvent("requestfinished", { predicate: wholeRead, timeout: 5000 }).then(() => true, () => false), 5500);
+            await driverStep("scroll write: let the read-again paint settle", page.waitForTimeout(300));
+            const stayed = await driverStep("scroll write: read preserved input and layout", page.evaluate(() => ({
               same: (/** @type {any} */ (document.querySelector("main")?.firstElementChild))?.__same === 1,
               typed: /** @type {HTMLInputElement | null} */ (document.querySelector("#briefing [name=email]"))?.value,
-            }));
+            })));
             check("a write's page read again with nothing new stays as it is", read && stayed.same && stayed.typed === "typed@example.com", `read ${read} ${JSON.stringify(stayed)}`);
             // The write's notice the page drew is sent back with the read, which draws it again, so it
             // stays on the page (#641).
             const keptNotice = "a write's page read again keeps the notice it drew";
             if (engine !== "webkit") {
-              const said = await page.evaluate(() => document.querySelector("#briefing [role=status]")?.textContent ?? "");
+              const said = await notice();
               const text = "You're on the list for the morning briefing.";
               const asked = sentBack.at(-1) === new URLSearchParams({ p: "/news", m: text }).toString();
-              check(keptNotice, said === text && asked && (await page.evaluate(() => (/** @type {any} */ (window)).__notices)) === 0, `${said} ${JSON.stringify(sentBack)}`);
+              check(keptNotice, said === text && asked && (await noticeEvents()) === 0, `${said} ${JSON.stringify(sentBack)}`);
             } else skip(keptNotice, "Playwright's WebKit never sends a Secure cookie back over http");
             // What the layout could not read yet when the write's page came (a cart count) is drawn
             // when a read again finds it, keeping what the user typed.
             brandNow = "Watchlist, read";
-            const counted = await page
+            const counted = await driverStep("scroll write: wait for the layout from read-again", page
               .waitForFunction(() => document.querySelector("header span")?.textContent === "Watchlist, read", null, { timeout: 5000 })
-              .then(() => true, () => false);
-            const typed = await page.evaluate(() => /** @type {HTMLInputElement | null} */ (document.querySelector("#briefing [name=email]"))?.value);
-            check("a write's page read again draws what changed in its layout", counted && typed === "typed@example.com" && (await page.evaluate(() => (/** @type {any} */ (window)).__marker === 1)), `${counted} ${typed}`);
+              .then(() => true, () => false), 5500);
+            const typed = await driverStep("scroll write: read the input after the layout changed", page.evaluate(() => /** @type {HTMLInputElement | null} */ (document.querySelector("#briefing [name=email]"))?.value));
+            check("a write's page read again draws what changed in its layout", counted && typed === "typed@example.com" && (await sameDocument()), `${counted} ${typed}`);
             brandNow = "Watchlist, again";
             // The next answer has no read-again tag: it differs, is swapped in, and the reads stop.
             readAgain = false;
-            const gone = await page
+            const gone = await driverStep("scroll write: wait for the read-again tag to go", page
               .waitForFunction(() => !document.head.querySelector("noscript[data-corten-read-again]"), null, { timeout: 5000 })
-              .then(() => true, () => false);
+              .then(() => true, () => false), 5500);
             const settled = reads;
-            await page.waitForTimeout(1500);
+            await driverStep("scroll write: check for an unexpected extra read", page.waitForTimeout(1500));
             page.off("request", onRead);
             onRead = undefined;
             check("reading again stops once the page no longer asks", gone && reads === settled, `tag gone ${gone}, ${reads - settled} more reads`);
@@ -459,19 +486,20 @@ export async function scroll(swaps, page, errors, browser, noSwaps) {
             ["a write's page whose <html> differs loads in full", () => (frame = ' data-theme="dark"')],
           ])) {
             change();
-            await page.evaluate(() => {
+            await driverStep("scroll write: mark the document before the full load", page.evaluate(() => {
               scrollTo(0, 0);
               (/** @type {any} */ (window)).__marker = 4;
-            });
+            }));
             await thank();
-            await page.waitForFunction(() => (/** @type {any} */ (window)).__marker === undefined && document.getElementById("briefing"), null, { timeout: 10000 }).catch(() => {});
+            await driverStep("scroll write: wait for a new document", page.waitForFunction(() => (/** @type {any} */ (window)).__marker === undefined && document.getElementById("briefing"), null, { timeout: 10_000 }), 10_500);
             // The full load's runtime listens only once the document has loaded: a form sent before
             // that posts natively, and the page its redirect lands on is not the one this route draws.
-            await page.waitForLoadState("load");
-            const drawnNow = await page.evaluate(() => ({ marker: (/** @type {any} */ (window)).__marker, banner: !!document.getElementById("banner"), theme: document.documentElement.getAttribute("data-theme") }));
+            await driverStep("scroll write: wait for the new document to load", page.waitForLoadState("load", { timeout: 10_000 }), 10_500);
+            const drawnNow = await driverStep("scroll write: read the newly loaded document", page.evaluate(() => ({ marker: (/** @type {any} */ (window)).__marker, banner: !!document.getElementById("banner"), theme: document.documentElement.getAttribute("data-theme") })));
             check(name, drawnNow.marker === undefined && drawnNow.banner && (frame === "" || drawnNow.theme === "dark"), JSON.stringify(drawnNow));
           }
         }, () => cleanUp(
+          () => { if (newsFailure) throw newsFailure.error; },
           () => page.off("request", onNews),
           () => page.off("request", onProbe),
           () => { if (onRead) page.off("request", onRead); },
@@ -485,7 +513,7 @@ export async function scroll(swaps, page, errors, browser, noSwaps) {
           })),
         ));
         // After the loads are counted: the page that drew the notice removed it.
-        if (engine !== "webkit") check("the notice is said once", !(await page.evaluate(async () => (await (await fetch("/news")).text()).includes("on the list"))));
+        if (engine !== "webkit") check("the notice is said once", !(await driverStep("scroll write: read the page after consuming the notice", page.evaluate(async () => (await (await fetch("/news")).text()).includes("on the list")))));
         // A browser extension that marks <html> and adds to <head> before the runtime starts (a
         // dark-mode extension) is in the frame the first write's page is compared with: the write
         // still swaps its page into the same document, with one request.
@@ -532,9 +560,12 @@ export async function scroll(swaps, page, errors, browser, noSwaps) {
     await history.step(() => page.evaluate((key) => {
       const { committed, finished } = navigation.traverseTo(key);
       committed.catch(() => {});
-      finished.catch(() => {});
-    }, entry));
-    await history.poll(() => page.evaluate((key) => navigation.currentEntry.key === key && !document.querySelector("main[aria-busy]"), entry));
+      return finished.catch(() => {});
+    }, entry).catch((error) => {
+      // A cross-document traversal can destroy the JS context before it reports finished.
+      if (!(error instanceof Error && error.message.includes("Execution context was destroyed"))) throw error;
+    }));
+    await history.poll(() => page.evaluate((key) => document.readyState === "complete" && navigation.currentEntry.key === key && !document.querySelector("main[aria-busy]"), entry).catch(() => false));
   } else {
     for (const name of [
       "a data-keep-place form swaps the page in place",
