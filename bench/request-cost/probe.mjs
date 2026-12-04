@@ -5,6 +5,7 @@ import { createReadStream, existsSync, mkdtempSync, readdirSync, readFileSync } 
 import { createInterface } from "node:readline";
 import { abandonedUpload, checkDiscardReads, discardPlan, expectContinue } from "./abandoned-upload.mjs";
 import { checkClosingDrains, closingDrainPlan } from "./closing-drain.mjs";
+import { checkBodyResets, resetPlan, resetUpload } from "./body-reset.mjs";
 import { checkFinReplies } from "./fin-reply.mjs";
 import { checkPostReads, checkSplitReads, followReads } from "./split-reads.mjs";
 import net from "node:net";
@@ -333,12 +334,12 @@ export async function send(connection, name, count, depth = 1, reads) {
   return /** @type {Buffer} */ (first);
 }
 
-/** Each request opens a socket and must receive its complete answer through server EOF.
+/** Each request opens a socket: receive the complete answer through server EOF, or reset after the upload prefix.
  * @param {string} name @param {number} port @param {number} count @param {number} [patience]
  * @param {{ deadline?: AbortSignal, pace?: typeof TURNOVER_ALLOCATION_PACE, headRead?: (socket: net.Socket) => Promise<void>, firstRead?: (socket: net.Socket) => Promise<void> }} [how] */
 export async function sendEach(name, port, count, patience = 30_000, { deadline, pace, headRead, firstRead } = {}) {
-  const { request: wire, afterPost, quiet, replyAfterFin, discardUpload, closingDrain } = /** @type {typeof cases[string]} */ (cases[name]);
-  const upload = discardUpload ? abandonedUpload(port, true) : undefined;
+  const { request: wire, afterPost, quiet, replyAfterFin, discardUpload, closingDrain, bodyReset } = /** @type {typeof cases[string]} */ (cases[name]);
+  const upload = discardUpload ? abandonedUpload(port, true) : bodyReset ? resetUpload(port) : undefined;
   const request = upload ? Buffer.alloc(0) : wire(port);
   const bounds = afterPost && postReadBounds(request);
   /** @type {Buffer | undefined} */
@@ -361,7 +362,11 @@ export async function sendEach(name, port, count, patience = 30_000, { deadline,
         if (firstRead) await firstRead(socket);
         else await waitForSocketRead(socket, patience, signal);
         if (socket.errored) throw socket.errored;
-        socket.write(upload.tail);
+        if ("tail" in upload) socket.write(upload.tail);
+        else {
+          if (socket.readableEnded || socket.readableLength || socket.destroyed) throw new Error(`${name}: the peer answered or closed before the reset`);
+          socket.resetAndDestroy();
+        }
       } else if (bounds) {
         // The read witness checks the head was consumed before the rest is sent, not just written first.
         socket.on("error", () => {});
@@ -373,7 +378,7 @@ export async function sendEach(name, port, count, patience = 30_000, { deadline,
         socket.write(request.subarray(bounds.head));
       } else if (quiet || replyAfterFin || closingDrain) socket.end(request);
       else socket.write(request);
-      for await (const chunk of stream ?? socket) {
+      if (!bodyReset) for await (const chunk of stream ?? socket) {
         size += chunk.length;
         if (size > 64 * 1024) throw new Error(`${name}: answer exceeds 64 KiB`);
         chunks.push(chunk);
@@ -416,12 +421,12 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   const directory = mkdtempSync(join(scratch, "run-"));
   const out = join(directory, "callgrind");
   const options = ["--separate-threads=yes", "--compress-strings=no", "--compress-pos=no"];
-  const { configuration, hosts, own, accessLog, turnover, afterPost, replyAfterFin, discardUpload, closingDrain, request } = /** @type {typeof cases[string]} */ (cases[name]);
+  const { configuration, hosts, own, accessLog, turnover, afterPost, replyAfterFin, discardUpload, closingDrain, bodyReset, request } = /** @type {typeof cases[string]} */ (cases[name]);
   if (turnover && depth !== 1) throw new Error(`${name} sends one request per connection`);
   const pace = turnover && allocations ? TURNOVER_ALLOCATION_PACE : undefined;
   const split = cases[name]?.split;
   const trace = join(directory, "syscalls");
-  if (split || afterPost || replyAfterFin || discardUpload || closingDrain) options.push("--trace-syscalls=yes", `--log-file=${trace}`);
+  if (split || afterPost || replyAfterFin || discardUpload || closingDrain || bodyReset) options.push("--trace-syscalls=yes", `--log-file=${trace}`);
   const probe = await start(binary, configuration, { cpu, port, hosts, own, accessLog, callgrind: { out, options } });
   /** The files of a dump, one a thread: `callgrind.<part>-<thread>`. */
   const written = (/** @type {number} */ part) => readdirSync(directory).filter((file) => new RegExp(`^callgrind\\.${part}-\\d+$`).test(file));
@@ -434,7 +439,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   };
   let seconds = 0;
   let reads;
-  const uploadPlan = discardUpload ? discardPlan(port) : undefined;
+  const uploadPlan = discardUpload ? discardPlan(port) : bodyReset ? { ...resetPlan(port), tail: 0 } : undefined;
   try {
     const observed = split || afterPost || uploadPlan ? followReads(trace, Boolean(afterPost || uploadPlan)) : undefined;
     reads = observed;
@@ -469,11 +474,13 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   let finReply;
   let discardReads;
   let drainReads;
+  let resetReads;
   if (split || afterPost || replyAfterFin || uploadPlan || closingDrain) {
     const bytes = request(port);
     const lines = createInterface({ input: createReadStream(trace), crlfDelay: Infinity });
     if (afterPost) postReads = { case: name, port, ...await checkPostReads(lines, { ...postReadBounds(bytes), connections: WARM + COUNTED }) };
     else if (replyAfterFin) finReply = { case: name, port, ...await checkFinReplies(lines, { requestBytes: bytes.length, connections: WARM + COUNTED }) };
+    else if (bodyReset) resetReads = { case: name, port, ...await checkBodyResets(lines, { ...resetPlan(port), connections: WARM + COUNTED }) };
     else if (uploadPlan) discardReads = { case: name, port, ...await checkDiscardReads(lines, { ...uploadPlan, connections: WARM + COUNTED }) };
     else if (closingDrain) drainReads = { case: name, port, ...await checkClosingDrains(lines, { ...closingDrainPlan(port), connections: WARM + COUNTED }) };
     else await checkSplitReads(lines, [...splitCuts(bytes.length), bytes.length], WARM + COUNTED);
@@ -486,7 +493,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   alone(window, depth, Boolean(turnover));
   const watchProfiles = turnover ? { warm: otherProfiles(1).map(watchProfile), counted: rest.map(watchProfile) } : undefined;
   const watchFrees = watchProfiles && verifyWatchFrees(watchProfiles);
-  return { profile, otherProfiles: turnover ? rest : [], ...window, watchFrees, watchProfiles, pace, postReads, finReply, discardReads, drainReads };
+  return { profile, otherProfiles: turnover ? rest : [], ...window, watchFrees, watchProfiles, pace, postReads, finReply, discardReads, drainReads, resetReads };
 }
 
 /** @param {{ warm: ReturnType<typeof watchProfile>[], counted: ReturnType<typeof watchProfile>[] }} profiles */

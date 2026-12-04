@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { Connection, send, sendEach } from "./probe.mjs";
 import { abandonedUpload, checkDiscardReads, CONTINUE, expectContinue } from "./abandoned-upload.mjs";
 import { checkClosingDrains } from "./closing-drain.mjs";
+import { checkBodyResets, resetUpload } from "./body-reset.mjs";
 import { checkFinReplies } from "./fin-reply.mjs";
 import { cases, postReadBounds } from "./requests.mjs";
 import { checkPostReads, checkSplitReads, followReads } from "./split-reads.mjs";
@@ -44,6 +45,33 @@ const data = read("[sync] --> Success(0x25)");
 const eof = read("[sync] --> Success(0x0)");
 const write = (result = "[sync] --> Success(0x2)", fd = 4) => `SYSCALL[7,1](20) sys_writev ( ${fd}, 0x123, 1 ) ${result}`;
 const plan = { requestBytes: 37, connections: 1 };
+
+test("an incomplete body reset is proved by a same-socket read error after the interim and prefix", async () => {
+  const plan = { head: 37, first: 1, connections: 1 };
+  const continued = write(`[sync] --> Success(${CONTINUE.length})`);
+  const first = read("[sync] --> Success(1)");
+  const reset = read("[sync] --> Failure(0x68)");
+  const asyncReset = [read("--> [async] ..."), "SYSCALL[7,2](45) ... [async] --> Failure(0xb)", "SYSCALL[7,1](45) ... [async] --> Failure(0x68)"];
+  const prefix = [accept, data, continued, first];
+  const complete = [...prefix, ...asyncReset, close];
+  assert.deepEqual(await checkBodyResets(complete, plan), plan);
+  const two = { ...plan, connections: 2 };
+  const other = [accept.replace("Success(0x4)", "Success(0x5)"), ...[data, continued, first, reset, close].map(line => line.replace("( 4", "( 5"))];
+  assert.deepEqual(await checkBodyResets([...prefix, ...other.slice(0, -1), reset, close, other.at(-1)], two), two);
+  for (const [lines, why] of [
+    [[...prefix, eof, close], /saw EOF instead of a reset/],
+    [[...prefix, read("[sync] --> Failure(0x6e)"), close], /did not read ECONNRESET/],
+    [[...prefix, read("[sync] --> Failure(0x68)", 5), close], /closed without reading the reset/],
+    [[...prefix, read("[sync] --> Failure(0x68)", 4, 4096, 2), close], /closed without reading the reset/],
+    [[...prefix.slice(0, -1), reset, close], /did not read ECONNRESET after the first upload byte/],
+    [[...prefix, write("[sync] --> Failure(0xb)"), reset, close], /attempted a write outside the interim/],
+    [[...prefix, reset, write(), close], /wrote more than the interim reply/],
+    [[...prefix, reset], /lacks a completed socket close/],
+  ]) {
+    assert.ok(why instanceof RegExp && Array.isArray(lines));
+    await assert.rejects(checkBodyResets(lines, plan), why);
+  }
+});
 
 test("a closing drain proves the direct kernel read after writing and shutting the same socket", async () => {
   const plan = { head: 37, tail: 4099, connections: 1 };
@@ -246,6 +274,40 @@ test("the live discard case keeps its writing side open, sending the tail only a
   });
   assert.equal(complete, 3);
   assert.equal(got.latin1Slice(), CONTINUE + final.replace("date: now", "date: -"));
+});
+
+test("an unfinished upload sends a real reset only after the server reads the prefix", { skip: process.platform !== "linux" }, async (t) => {
+  const sockets = new Set();
+  const finishes = [];
+  const server = net.createServer({ allowHalfOpen: true }, (socket) => {
+    sockets.add(socket);
+    const { head, first } = resetUpload(/** @type {number} */ (socket.localPort));
+    let received = Buffer.alloc(0);
+    let code;
+    finishes.push(new Promise((resolve) => socket.once("close", (hadError) => {
+      sockets.delete(socket);
+      resolve({ received, code, hadError });
+    })));
+    socket.on("error", (error) => { code = /** @type {NodeJS.ErrnoException} */ (error).code; });
+    socket.on("data", (chunk) => {
+      received = Buffer.concat([received, chunk]);
+      if (received.equals(head)) socket.write(CONTINUE);
+      if (received.equals(Buffer.concat([head, first]))) server.emit("first");
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise((resolve) => { for (const socket of sockets) socket.destroy(); server.close(resolve); }));
+  const { port } = /** @type {net.AddressInfo} */ (server.address());
+  const name = "body-reset-own";
+  const answer = await sendEach(name, port, 3, 2000, {
+    async firstRead() { await once(server, "first", { signal: AbortSignal.timeout(1800) }); },
+  });
+  assert.deepEqual(answer, Buffer.from(CONTINUE));
+  assert.deepEqual(await Promise.race([
+    Promise.all(finishes),
+    once(server, "unexpected", { signal: AbortSignal.timeout(2000) }),
+  ]), Array(3).fill({ received: cases[name]?.request(port), code: "ECONNRESET", hadError: true }));
 });
 
 test("half-close and closing-drain cases send the complete request and FIN, and check the whole reply", async (t) => {

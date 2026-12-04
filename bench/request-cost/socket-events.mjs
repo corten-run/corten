@@ -34,8 +34,11 @@ export async function* socketEvents(lines, { overlapping = false } = {}) {
     if (!result) continue;
     const { event, limit, fd = Number(result[2]) } = pending;
     pending = undefined;
-    if (result[1] !== "Success") continue;
     const size = Number(result[2]);
+    if (result[1] !== "Success") {
+      if (event === "receive") yield { event: "receiveError", fd, size, limit };
+      continue;
+    }
     if (event === "accept") {
       if (!overlapping) sockets.clear();
       sockets.add(fd);
