@@ -569,7 +569,7 @@ test(gatedRemovalTest, { skip: process.platform !== "linux", timeout: 65000 }, a
 
 for (const [stage, runtimeObservations] of [
   ["scenario", false], ["fanout", false], ["fanout-lag", false],
-  ["scenario", true], ["fanout", true], ["empty", true],
+  ["scenario", true], ["fanout", true], ["fanout-final-teardown", true], ["empty", true],
 ]) test(runtimeObservations ? `Live runtime replay refuses observations after cancellation at ${stage}`
   : `production cancellation retains completed ${stage} prefix and never retries`, async (t) => {
   const { out, history, spawn } = await runnerFixture(t);
@@ -577,6 +577,9 @@ for (const [stage, runtimeObservations] of [
   const publisherLag = { sequence: 2, lagMs: 500.25, previousSendMs: 500.25 };
   let closed = 0;
   if (stage === "empty") stop.abort(new Error("controlled stop"));
+  if (stage === "fanout-final-teardown") {
+    t.mock.method(globalThis, "fetch", async () => Response.json({ connections: 0, subscriptions: 0 }));
+  }
   await assert.rejects(runLiveAdapters({ ...options, out, measure: stage.startsWith("fanout"), runtimeObservations }, {
     spawn, signal: stop.signal, chromium: { async launch() { return { async close() { closed++; }, isConnected: () => closed === 0 }; } },
     async journey(_browser, _base, _input, settings, port) {
@@ -587,13 +590,17 @@ for (const [stage, runtimeObservations] of [
       if (stage === "scenario") stop.abort(new Error("controlled stop"));
       return observed;
     },
-    fanout(_browser, _base, _settings, clients) {
+    fanout(_browser, _base, _settings, clients, _port, _kernel, _renderer, teardown) {
       attempts.push(clients);
+      if (stage === "fanout-final-teardown") {
+        if (clients === 4) teardown.failure = "context-close";
+        throw new Error("synthetic fanout failure");
+      }
       stop.abort(new Error("controlled stop"));
       if (stage === "fanout-lag") throw Object.assign(new Error("native publisher behind offered rate"), { evidence: { publisherLag } });
       throw new Error("synthetic in-flight fanout failed");
     },
-  }), /controlled stop/);
+  }), stage === "fanout-final-teardown" ? /native fanout teardown refused/ : /controlled stop/);
   const replay = await verifyRound(out);
   assert.equal(replay.cancelled, true); assert.equal(replay.readyForLoad, false);
   if (runtimeObservations) {
@@ -618,6 +625,14 @@ for (const [stage, runtimeObservations] of [
     await writeFile(file, JSON.stringify(receipt));
     await assert.rejects(verifyRound(out), /Live runtime observation (round or inventory differs|differs from the retained work)/);
     if (stage === "empty") return;
+    if (stage === "fanout-final-teardown") {
+      assert.deepEqual(history, ["start:aspnet", "remove:aspnet"]); assert.equal(closed, 1);
+      assert.deepEqual(attempts, ["normal", "slow-reader", 1, 2, 4]);
+      assert.equal((await readArtifact(out, "aspnet-fanout-4.json.gz")).teardownFailure, "context-close");
+      assert.equal(replay.inspected.length, 5);
+      assert.equal(replay.notAttempted.aspnet, undefined);
+      return;
+    }
   }
   assert.deepEqual(history, ["start:aspnet", "remove:aspnet"]); assert.equal(closed, 1);
   assert.deepEqual(attempts, stage === "scenario" ? ["normal"] : ["normal", "slow-reader", 1]);
