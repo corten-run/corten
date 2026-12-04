@@ -28,8 +28,8 @@ test("TanStack document resources require an exact live registration set until r
   const emptySample = (at) => ({ ...sample("home", "/", at), unattributedDetails: [] });
   const cleanup = { before: sample("b", second, 10), after: emptySample(11), landingResources: emptySample(12), terminalResources: emptySample(13) };
   const replacements = ["navigate"];
-  assert.deepEqual(replacementDocumentResources(rows, replacements, cleanup), ["initial", "navigate", "accepted"]);
-  assert.equal(replacementDocumentResources(rows, [], cleanup), undefined, "missing native replacement");
+  assert.deepEqual(replacementDocumentResources(rows, replacements, cleanup, "tanstack-start"), ["initial", "navigate", "accepted"]);
+  assert.equal(replacementDocumentResources(rows, [], cleanup, "tanstack-start"), undefined, "missing native replacement");
   for (const [name, mutate] of [
     ["retired Marketplace scope between the two writes", (r) => { r[2].retired = { scope: "old" }; }],
     ["connected-element registration", (r) => { r[2].resourcesAtDOM.unattributedDetails[0].documentTarget[2] = "connected-element"; }],
@@ -46,8 +46,14 @@ test("TanStack document resources require an exact live registration set until r
   ]) {
     const [changed, end] = structuredClone([rows, cleanup]);
     mutate(changed, end);
-    assert.equal(replacementDocumentResources(changed, replacements, end), undefined, name);
+    assert.equal(replacementDocumentResources(changed, replacements, end, "tanstack-start"), undefined, name);
   }
+  for (const s of [rows[1].resourcesAtDOM, rows[1].resources, rows[2].resourcesAtDOM, rows[2].resources, cleanup.before])
+    s.unattributedDetails[0].documentTarget[2] = "connected-element";
+  assert.deepEqual(replacementDocumentResources(rows, replacements, cleanup, "react-router"), ["initial", "navigate", "accepted"]);
+  assert.equal(replacementDocumentResources(rows, replacements, cleanup, "tanstack-start"), undefined);
+  delete rows[2].resources.unattributedDetails[0].documentTarget;
+  assert.equal(replacementDocumentResources(rows, replacements, cleanup, "react-router"), undefined, "element is no longer bound to the live document");
 });
 
 test("SvelteKit data URLs name only the measured item routes and the trailing-slash Home", () => {

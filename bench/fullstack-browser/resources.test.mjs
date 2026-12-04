@@ -5,10 +5,30 @@ import { createServer } from "node:http";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { chromium } from "@playwright/test";
+import { waitForInitialReactHydration } from "./journey.mjs";
 import { hotwireResourceObserverSource, installResourceObserver, ResourceAudit } from "./resources.mjs";
 import { hotwireResourceOwners, PlatformLifecycle } from "./lifecycle.mjs";
 import { nativeDOM, nativeForm, observeNetwork } from "./observe.mjs";
 import { readRetiredDOM } from "./retired.mjs";
+
+test("initial React snapshot waits for the hydration commit within the action budget", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.setContent('<input value="before">');
+    await page.evaluate(() => {
+      globalThis.__hydratedAt = performance.now() + 60000;
+      setTimeout(() => {
+        document.querySelector("input").setAttribute("value", "committed");
+        globalThis.__hydratedAt = performance.now();
+      }, 100);
+    });
+    await waitForInitialReactHydration(page, performance.now() + 3000);
+    assert.equal(await page.locator("input").getAttribute("value"), "committed");
+    await page.evaluate(() => { delete globalThis.__hydratedAt; });
+    await assert.rejects(waitForInitialReactHydration(page, performance.now() + 150), /within the action deadline/);
+  } finally { await browser.close(); }
+});
 
 test("same-document Leptos Home waits for the shelf and reads the declaration from the retired form", { timeout: 15000 }, async () => {
   const path = "/marketplace/en-US/item_1", marker = "data-leptos-alert-action", endpoint = "/api/marketplace-alert";

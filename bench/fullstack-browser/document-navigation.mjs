@@ -28,6 +28,7 @@ export function leptosCleanupAction(documentURL, { path, locale }) {
 export const oldHomeCancellation = "Chromium canceled the retired Corten document's Home GET during cleanup";
 export const accountsForActionResources = (proof, action) => proof?.initialDocumentResources?.includes(action)
   || proof?.cortenDocumentResources?.includes(action) || proof?.replacementDocumentResources?.includes(action);
+export const usesReplacementDocumentResources = (app) => app === "tanstack-start" || app === "react-router";
 
 // Only these two hydration call paths in reviewed emitted bodies are known.
 // CDP uses byte offsets for Wasm and zero-based line/column for JavaScript.
@@ -666,11 +667,13 @@ function initialDocumentResources(rows, actions) {
   return documentResources(prefix);
 }
 
-function documentResources(rows, exact = false, finalSample, observers = new Set()) {
+function documentResources(rows, architecture = null, finalSample, observers = new Set()) {
   const first = rows[0], initial = first.resources;
   const samples = rows.flatMap((row) => [row.resourcesAtDOM, row.resources]);
   if (finalSample) samples.push(finalSample);
+  const exact = architecture !== null;
   const kinds = exact ? ["document", "window"] : ["document", "window", "navigation", "document-element", "connected-element"];
+  if (architecture === "react-router") kinds.push("connected-element");
   const positiveId = (n) => Number.isSafeInteger(n) && n > 0;
   const targets = new Map();
   let active, previousAt = first.dispatchStartedAt;
@@ -710,11 +713,11 @@ function documentResources(rows, exact = false, finalSample, observers = new Set
   if (accepted.length) return accepted;
 }
 
-// TanStack Start uses independent Documents for item reads.
+// These two adapters use independent Documents for item reads.
 // A segment is bounded by proved replacement (or native entry) and by exact
 // destruction, not by dropping a Marketplace scope or losing its references.
-export function replacementDocumentResources(rows, actions, cleanup) {
-  if (rows[0]?.action.kind !== "initial" || !cleanup?.before) return;
+export function replacementDocumentResources(rows, actions, cleanup, architecture) {
+  if (!usesReplacementDocumentResources(architecture) || rows[0]?.action.kind !== "initial" || !cleanup?.before) return;
   const seen = new Set(), observers = new Set(), covered = [];
   for (let start = 0; start < rows.length;) {
     const first = rows[start], realm = first.resources?.realm;
@@ -728,7 +731,7 @@ export function replacementDocumentResources(rows, actions, cleanup) {
         || !ordered(row.dispatchStartedAt, row.resourcesAtDOM?.at, row.resources?.at))) return;
     // Require identical registrations at both action samples and again just
     // before Home. For intermediate Documents the last action is the final sample.
-    const checked = documentResources(segment, true, next ? undefined : cleanup.before, observers);
+    const checked = documentResources(segment, architecture, next ? undefined : cleanup.before, observers);
     if (!checked) return;
     covered.push(...checked);
     start = end;
@@ -946,7 +949,7 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
       need(lateHome || network.requests.every((r) => r.dispatch.receivedAt <= c.landingSettledAt),
         "Native request dispatched after JS cleanup landing settled");
       const cortenLanding = e.architecture === "corten" && Object.hasOwn(c, "cortenRuntimeLanding");
-      const firstAfter = e.architecture === "tanstack-start" || observedLandingCancellation || lateHome ? c.after : null;
+      const firstAfter = usesReplacementDocumentResources(e.architecture) || observedLandingCancellation || lateHome ? c.after : null;
       if (firstAfter) {
         const otherCheckpoints = [e.resourceBaseline, ...rows.flatMap((row) => [row.dom, row.document, row.resourcesAtDOM, row.resources]),
           ...readbackEntries(e).map(([sample]) => sample), c.before, c.landingResources, c.terminalResources, ...(j.documents ?? [])];
@@ -974,10 +977,11 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
     need(upstream.outcome === "reconciled", upstream.reasons.join("; "));
     need(ordered(b.endedAt, e.upstreamLedger.terminal.startedAt, e.upstreamLedger.terminal.finishedAt, e.requestLedgerEndedAt),
       "Final upstream observation does not cover JS replacement");
-    const initial = e.architecture === "tanstack-start" ? null : initialDocumentResources(rows, actions);
+    const requiresDocumentResources = usesReplacementDocumentResources(e.architecture);
+    const initial = requiresDocumentResources ? null : initialDocumentResources(rows, actions);
     if (initial) proof.initialDocumentResources = initial;
-    if (cleanup && e.architecture === "tanstack-start") {
-      const covered = replacementDocumentResources(rows, actions, c);
+    if (cleanup && requiresDocumentResources) {
+      const covered = replacementDocumentResources(rows, actions, c, e.architecture);
       if (covered) proof.replacementDocumentResources = covered;
     }
     if (cleanup && e.architecture === "corten" && c.cortenRuntimeLanding) {

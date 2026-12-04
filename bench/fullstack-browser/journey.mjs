@@ -8,7 +8,8 @@ import { architecture, classifyDisabledPreloads, LeptosSubmitTeardownError, nati
 import { UpstreamAudit, reconcileUpstream, upstreamReadFailures } from "./upstream.mjs";
 import { reconcileRequests } from "./ledger.mjs";
 import { accountsForActionResources, cleanupObserved, cortenHoverReleaseAt, replayDocumentNavigation, replayJSReplacement,
-  replayHotwireDocumentResources, replayLeptosDocumentResources, replaySvelteKitDocumentResources, unattributedCleanup } from "./document-navigation.mjs";
+  replayHotwireDocumentResources, replayLeptosDocumentResources, replaySvelteKitDocumentResources, unattributedCleanup,
+  usesReplacementDocumentResources } from "./document-navigation.mjs";
 import { comparePage } from "../marketplace/check.mjs";
 import { labels } from "../marketplace/records.mjs";
 import { leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, writeDestination } from "./navigation.mjs";
@@ -103,6 +104,26 @@ export async function waitForAstroRoute(page, prior, deadline) {
     }
     const remaining = deadline - performance.now();
     if (remaining > 0) await new Promise((resolve) => setTimeout(resolve, Math.min(25, remaining)));
+  }
+  throw timeout;
+}
+
+export async function waitForInitialReactHydration(page, deadline) {
+  // Synchronize the initial read, not the readiness verdict. React can still
+  // mutate input attributes after the load and network-idle events.
+  const timeout = new Error("React initial hydration did not finish within the action deadline");
+  while (performance.now() < deadline) {
+    let timer;
+    try {
+      const ready = await Promise.race([
+        page.evaluate(() => Number.isFinite(globalThis.__hydratedAt)
+          && globalThis.__hydratedAt >= 0 && globalThis.__hydratedAt <= performance.now()),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(timeout), Math.max(0, deadline - performance.now())); }),
+      ]);
+      if (performance.now() >= deadline) throw timeout;
+      if (ready) return;
+    } finally { clearTimeout(timer); }
+    await new Promise((resolve) => setTimeout(resolve, Math.max(0, Math.min(25, deadline - performance.now()))));
   }
   throw timeout;
 }
@@ -292,6 +313,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
           await page.waitForLoadState("networkidle");
           await network.settle(offset, deadline, Boolean(step.input));
           if (astroBefore) await waitForAstroRoute(page, astroBefore, deadline);
+          if (profile.js && step.kind === "initial" && usesReplacementDocumentResources(app))
+            await waitForInitialReactHydration(page, deadline);
           if (profile.js) await observedFrame(page, deadline);
           await network.settle(offset, deadline, Boolean(step.input));
           row.timing.settledObservedMs = performance.now() - at;
@@ -552,9 +575,9 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       && isDeepStrictEqual(evidence.requestLedger, evidence.harnessClosedRequestLedger)) evidence.lateHomeTail = lateHomeTail;
     if (lifecycle) try { await lifecycle.close(); } catch (error) { evidence.failures.push(`Platform observer detach: ${error.message}`); }
   }
-  if (app === "tanstack-start" && profile.js) {
+  if (usesReplacementDocumentResources(app) && profile.js) {
     if (evidence.jsDocumentNavigationProof?.replacementDocumentResources?.length !== profile.steps.length)
-      evidence.gaps.push("TanStack document resource proof unavailable");
+      evidence.gaps.push("Document resource proof unavailable");
   } else if (evidence.steps.some((row) => row.resources && Object.values(row.resources.unattributed).some(Boolean)
     && !(traceLeptos || traceSvelteKit || traceHotwire ? documentResources?.actions.includes(row.action.id)
       : accountsForActionResources(evidence.jsDocumentNavigationProof, row.action.id))))
