@@ -1594,7 +1594,9 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
             " local git: " + existsSync(join(context, ".git")) + "\\n");
         }
         if (args[0] === "build" && args.includes("--target") && args.includes("bb-tools-gin")) {
-          appendFileSync(process.env.BUILD_TRACE, "tools stage Dockerfile: " + existsSync(join(args.at(-1), "Dockerfile")) + "\\n");
+          const context = args.at(-1);
+          appendFileSync(process.env.BUILD_TRACE, "tools stage: Dockerfile=" + existsSync(join(context, "Dockerfile")) +
+            " untracked=" + existsSync(join(context, "untracked-tool-note.txt")) + "\\n");
         }
         const info = { "{{.NCPU}}": "8", "{{.MemTotal}}": "17179869184", "{{.Driver}}": "overlayfs" };
         const stdout = args[0] === "info" ? info[args[2]] :
@@ -1611,12 +1613,14 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
       return spawnSync(process.execPath, ["--experimental-test-module-mocks", "--import", fakeDocker,
         join(directory, relative(checkout, source)), "local-test", app, "2"], {
         cwd: directory, encoding: "utf8", timeout: 15_000,
-        env: { ...gitEnv, GIT_CONFIG_GLOBAL: globalConfig, BENCH_TIER: "defaults", BENCH_EDGE: "", BENCH_APPS: "corten,fastapi,express",
+        env: { ...gitEnv, GIT_CONFIG_GLOBAL: globalConfig, GIT_ATTR_SOURCE: "HEAD",
+          BENCH_TIER: "defaults", BENCH_EDGE: "", BENCH_APPS: "corten,fastapi,express",
           BENCH_BUILD_CPUS: cores, BENCH_BUILD_SCALE: "", BENCH_DOCKER_REBUILD_APPS: "", BUILD_TRACE: trace,
           TAR_OPTIONS: "--exclude=item.html", BUILD_TAR_FAIL: failTar ? "1" : "" },
       });
     };
     writeFileSync(join(root, "bench/fullstack/apps/fastapi/templates/untracked-note.txt"), "local notes\n");
+    writeFileSync(join(root, "bench/fullstack/apps/gin/untracked-tool-note.txt"), "local stage notes\n");
     const first = run("fastapi");
     assert.equal(first.status, 0, first.stderr);
     assert.match(readFileSync(trace, "utf8"), /fastapi context: tracked=true untracked=false ignore=true/);
@@ -1652,7 +1656,7 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
     const staged = run("corten,gin");
     assert.equal(staged.status, 0, staged.stderr);
     assert.match(readFileSync(trace, "utf8"), /root context: true local git: false/);
-    assert.match(readFileSync(trace, "utf8"), /tools stage Dockerfile: true/);
+    assert.match(readFileSync(trace, "utf8"), /tools stage: Dockerfile=true untracked=false/);
     writeFileSync(result, initial);
     const compatible = run("express");
     assert.equal(compatible.status, 0, compatible.stderr);

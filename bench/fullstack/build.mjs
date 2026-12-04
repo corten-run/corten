@@ -148,8 +148,9 @@ function snapshot(/** @type {string[]} */ names) {
   // Give it a new repository with only the original object directory available to read.
   const archiveGit = join(scratch, "git"), empty = join(scratch, "empty");
   writeFileSync(empty, "");
+  const archiveBase = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== "GIT_ATTR_SOURCE"));
   const env = fixtureGitEnv({ GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: empty,
-    GIT_ATTR_NOSYSTEM: "1", GIT_NO_REPLACE_OBJECTS: "1" });
+    GIT_ATTR_NOSYSTEM: "1", GIT_NO_REPLACE_OBJECTS: "1" }, archiveBase);
   git(["init", "--bare", "--object-format=sha1", "--template=", archiveGit], { env });
   const objects = git(["rev-parse", "--path-format=absolute", "--git-path", "objects"]);
   const archiveEnv = { ...env, GIT_OBJECT_DIRECTORY: objects };
