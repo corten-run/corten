@@ -26,6 +26,11 @@ export async function verifyRound(directory) {
   const sourceDiff = gunzipSync(await readFile(join(directory, "source.diff.gz")), { maxOutputLength: 16 * 1024 * 1024 });
   assert.equal(createHash("sha256").update(sourceDiff).digest("hex"), plan.diffSha256, "saved source diff changed");
   assert.ok(["native-live-plan/v1", "native-live-plan/v2"].includes(plan.schema));
+  const observedRuntimes = Object.hasOwn(plan, "runtimeObservations") ? new Map() : null;
+  if (observedRuntimes) {
+    assert.ok(plan.runtimeObservations === true && plan.schema === "native-live-plan/v2", "invalid Live runtime observation option");
+    assert.ok(!plan.isolated, "Live runtime observations are standalone only");
+  }
   const inventoryVersion = plan.schema === "native-live-plan/v1" ? 1 : 2;
   assert.equal(plan.contractSha256, contractSha256(plan.group));
   assert.deepEqual(plan.apps, selectedApps(plan.group), "selected app disappeared");
@@ -99,6 +104,10 @@ export async function verifyRound(directory) {
         : capturedPasses === plan.scenarios.length ? "passed" : "not-run", "scenario coverage flag hides retained evidence");
       assert.equal(cell.reason, `${capturedPasses}/${scenarios(plan.group).length} bounded native browser journeys passed; no load qualification`);
       if (!startupFailure && qualified.length === plan.scenarios.length) passedApps.push(entry.app);
+      if (observedRuntimes && qualified.length) {
+        const { imageId, containerId } = qualified[0].provenance;
+        observedRuntimes.set(entry.app, { imageId, containerId, interrupted: cancelled || Boolean(startupFailure) });
+      }
     } else if (supported && (!cancelled || startupFailure)) {
       assert.ok(startupFailure, "missing native startup failure evidence");
       assert.equal(cell.parity, "failed");
@@ -182,11 +191,18 @@ export async function verifyRound(directory) {
   for (const name of names) if (/-(artifacts|measurements|failure)\.json$/.test(name)) {
     assert.ok(inspectedJson.has(name), `uninspected retained native manifest/failure: ${name}`);
   }
+  const runtimeFile = "runtime-observations.json";
+  let runtimeObservations;
+  if (observedRuntimes) {
+    assert.ok(names.has(runtimeFile), "missing Live runtime observations");
+    const { verifyLiveRuntimeReceipt } = await import("./runtime-observations.mjs");
+    runtimeObservations = verifyLiveRuntimeReceipt(await json(runtimeFile), plan, observedRuntimes);
+  } else assert.ok(!names.has(runtimeFile), "unrequested Live runtime observations");
   return { group: plan.group, passed: passedApps, measured: measuredApps, unqualified,
     inspected: [...inspected], missing: plan.apps.filter((a) => !passedApps.includes(a)),
     readyForLoad: !cancelled && capturedInventory.every((r) => r.implementation === "implemented" && passedApps.includes(r.app)
       && (!plan.measurement || measuredApps.includes(r.app))),
-    ...(cancelled ? { cancelled, notAttempted } : {}) };
+    ...(cancelled ? { cancelled, notAttempted } : {}), ...(observedRuntimes ? { runtimeObservations } : {}) };
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   assert.ok(process.argv[2], "usage: node bench/live/verify.mjs <artifact-directory>");

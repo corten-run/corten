@@ -5,13 +5,101 @@ import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { gzipSync, gunzipSync } from "node:zlib";
-import { verifyArtifact } from "./parity.mjs";
+import { runLiveAdapters, verifyArtifact } from "./parity.mjs";
+import { observeLiveRuntime } from "./runtime-observations.mjs";
 import { verifyRound } from "./verify.mjs";
 import { verifyFanout } from "./fanout.mjs";
 
 const retained = new URL("./evidence/native-fanout/", import.meta.url);
 const artifact = async (name, base = retained) => JSON.parse(gunzipSync(await readFile(new URL(`${name}.json.gz`, base))));
 const verify = (a) => verifyArtifact(a, { app: a.app, group: a.group, scenario: a.scenario });
+
+test("standalone Live replay binds version observations to the verified round and instance", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "live-runtime-"));
+  const save = (file, value) => writeFile(join(directory, file), JSON.stringify(value));
+  try {
+    await cp(new URL("./evidence/review-v3-express/", import.meta.url), directory, { recursive: true });
+    const plan = JSON.parse(await readFile(join(directory, "plan.json")));
+    const { provenance: { imageId, containerId } } = JSON.parse(gunzipSync(await readFile(join(directory, "express-normal.json.gz"))));
+    const original = await verifyRound(directory);
+    assert.deepEqual(original.passed, ["express"]);
+    assert.equal(Object.hasOwn(original, "runtimeObservations"), false);
+    const apps = { express: { imageId, containerId, observation: { status: "observed", imageId, engine: "node", version: "24.22.2" } } };
+    const file = "runtime-observations.json";
+    const receipt = { schema: "native-live-runtime-observations/v1", group: plan.group, round: plan.round, commit: plan.commit, apps };
+    await save(file, receipt);
+    await assert.rejects(verifyRound(directory), /unrequested Live runtime observations/);
+    await save("plan.json", { ...plan, runtimeObservations: true });
+    const { runtimeObservations, ...same } = await verifyRound(directory);
+    assert.deepEqual(runtimeObservations, apps);
+    assert.deepEqual(same, original);
+    for (const change of [
+      (bad) => { bad.round = "other"; },
+      (bad) => { bad.commit = "f".repeat(40); },
+      (bad) => { delete bad.apps.express; },
+      (bad) => { bad.apps.rails = bad.apps.express; },
+      (bad) => { bad.apps.express.containerId = "f".repeat(64); },
+      (bad) => { bad.apps.express.imageId = bad.apps.express.observation.imageId = `sha256:${"f".repeat(64)}`; },
+      (bad) => { bad.apps.express.observation.stdout = "must not be kept"; },
+      (bad) => { bad.apps.express.observation = { status: "unavailable", reason: "capture-not-completed" }; },
+    ]) {
+      const bad = structuredClone(receipt); change(bad);
+      await save(file, bad);
+      await assert.rejects(verifyRound(directory), /Live runtime observation/);
+    }
+    await rm(join(directory, file));
+    await assert.rejects(verifyRound(directory), /missing Live runtime observations/);
+    await save("plan.json", { ...plan, isolated: true, runtimeObservations: true });
+    await assert.rejects(verifyRound(directory), /runtime observations are standalone only/);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test("the isolated Live path refuses runtime observations before Docker or output", async () => {
+  await assert.rejects(runLiveAdapters({ group: "live-delivery", isolated: true, runtimeObservations: true },
+    { spawn() { assert.fail("must not start a command"); } }), /runtime observations are standalone only/);
+});
+
+const containerId = "a".repeat(64), imageId = `sha256:${"b".repeat(64)}`;
+const binding = { containerId, imageId };
+const running = { Id: containerId, Image: imageId, State: { Running: true } };
+
+test("observe Phoenix from the running Live release, not the Catalog release", async () => {
+  const stages = [];
+  const row = await observeLiveRuntime("phoenix", binding, {
+    inspect(id) { stages.push("inspect"); assert.equal(id, containerId); return running; },
+    exec(args, options) {
+      stages.push("exec");
+      assert.deepEqual(args.slice(0, 4), ["exec", containerId, "/app/bin/native_live", "eval"]);
+      assert.match(args[4], /\/app\/releases\/OTP_VERSION/);
+      assert.deepEqual(options, { timeout: 10_000, maxBuffer: 4096, killSignal: "SIGKILL" });
+      return { status: 0, signal: null, stdout: "unrecorded warning\ncorten-runtime: 1.20.5 29 17.1.1 29.1.3\n" };
+    },
+  });
+  assert.deepEqual(stages, ["inspect", "exec", "inspect"]);
+  assert.deepEqual(row, { ...binding, observation: { status: "observed", imageId,
+    engine: "elixir", version: "1.20.5", otpMajor: "29", erts: "17.1.1", otpBuild: "29.1.3" } });
+});
+
+test("bound probe failures keep only fixed reasons, and compiled apps need no probe", async () => {
+  const assertReason = async (app, inspect, exec, reason) =>
+    assert.deepEqual(await observeLiveRuntime(app, binding, { inspect, exec }), {
+      ...binding, observation: { status: "unavailable", reason },
+    });
+  const never = () => { assert.fail("must not inspect or exec"); };
+  const ok = { status: 0, signal: null, stdout: "v24.22.2\n" };
+  await assertReason("corten", never, never, "no-runtime-probe");
+  await assertReason("express", () => ({ ...running, State: { Running: false } }), never, "unbound-image");
+  await assertReason("express", () => running, () => ({ ...ok, error: { code: "ETIMEDOUT" } }), "probe-deadline");
+  await assertReason("express", () => running, () => ({ ...ok, error: { code: "ENOBUFS" } }), "probe-output-limit");
+  await assertReason("express", () => running, () => ({ ...ok, stdout: "x".repeat(4097) }), "probe-output-limit");
+  await assertReason("express", () => running, () => ({ ...ok, signal: "SIGKILL" }), "probe-failed");
+  await assertReason("express", () => running, () => ({ ...ok, stdout: "untrusted version" }), "unrecognized-version");
+  let checks = 0;
+  await assertReason("express", () => ++checks === 1 ? running : { ...running, Image: `sha256:${"c".repeat(64)}` },
+    () => ok, "unbound-image");
+  assert.equal(checks, 2);
+});
+
 async function measured() {
   const base = new URL("./evidence/review-v3-express/", import.meta.url);
   const a = await artifact("express-fanout-4", base), normal = await artifact("express-normal", base);

@@ -121,6 +121,7 @@ async function runnerFixture(t, measured) {
     const entry = containers.get(args[0] === "rm" ? args.at(-1) : args[1]);
     assert.ok(entry, "unexpected or unowned Docker ID");
     if (args[0] === "inspect") return ok(JSON.stringify([{ Id: entry.id, Image: entry.image,
+      State: { Running: true },
       Config: { Labels: { "agent.owner": "codex", "agent.task": "bench-parity-live" } },
       NetworkSettings: { Ports: { "8080/tcp": [{ HostPort: entry.port }] } },
       HostConfig: { NanoCpus: 1e9, Memory: 2 ** 30, MemorySwap: 2 ** 30 } }]));
@@ -135,6 +136,39 @@ async function runnerFixture(t, measured) {
 const readArtifact = async (out, name) => JSON.parse(gunzipSync(await readFile(join(out, name))));
 const savedExpress = async (name) => JSON.parse(gunzipSync(await readFile(new URL(
   `./evidence/review-v3-express/express-${name}.json.gz`, import.meta.url))));
+
+test("standalone runtime observations follow Live journeys and fanout before owned teardown", async (t) => {
+  const { app, provenance, host } = await savedExpress("fanout-1");
+  const { out, spawn, history } = await runnerFixture(t, { app, provenance, host });
+  t.mock.method(globalThis, "fetch", async () => Response.json({ connections: 0, subscriptions: 0 }));
+  const browser = { isConnected: () => true, async close() { history.push("close:browser"); } };
+  await runLiveAdapters({ ...options, requested: "express", out, measure: true, runtimeObservations: true }, {
+    chromium: { async launch() { return browser; } },
+    spawn(program, args, invocation) {
+      if (args[0] !== "exec") return spawn(program, args);
+      assert.equal(program, "docker");
+      assert.deepEqual(args, ["exec", provenance.containerId, "node", "--version"]);
+      assert.equal(invocation.timeout, 10_000); assert.equal(invocation.maxBuffer, 4096);
+      history.push("version:express"); return { status: 0, signal: null, stdout: "v24.22.2\n" };
+    },
+    async journey(_browser, _base, _input, { scenario }) {
+      const { app, group, scenario: _name, provenance, workload, settings, schema, profile, ...observed } = await savedExpress(scenario);
+      history.push(`journey:${scenario}`);
+      return observed;
+    },
+    async fanout(_browser, _base, _settings, clients) {
+      history.push(`fanout:${clients}`);
+      throw new Error("synthetic measured cell failure");
+    },
+  });
+  const plan = JSON.parse(await readFile(join(out, "plan.json"), "utf8"));
+  assert.deepEqual(history, ["start:express", ...plan.scenarios.map((s) => `journey:${s}`),
+    ...plan.measurement.clients.map((n) => `fanout:${n}`),
+    "version:express", "close:browser", "remove:express"]);
+  const { imageId, containerId } = provenance;
+  assert.deepEqual((await verifyRound(out)).runtimeObservations, { express: { imageId, containerId,
+    observation: { status: "observed", imageId, engine: "node", version: "24.22.2" } } });
+});
 
 test("live runner uses a fresh Chromium for the next adapter after a real disconnect", { timeout: 90000 }, async t => {
   // Existing hosted native-workload step sets this flag in the Playwright image.

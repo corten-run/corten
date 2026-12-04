@@ -294,14 +294,18 @@ export function verifyArtifact(artifact, expected) {
   return summary;
 }
 
-export async function run({ group, out, apps: requested, build = false, round, profile = "bounded", measure = false, isolated = false }) {
-  return runLiveAdapters({ group, out, requested, build, round, profile, measure, isolated });
+export async function run({ group, out, apps: requested, build = false, round, profile = "bounded",
+  measure = false, isolated = false, runtimeObservations = false }) {
+  return runLiveAdapters({ group, out, requested, build, round, profile, measure, isolated, runtimeObservations });
 }
 
 // Dependency overrides exercise this same loop in bounded tests. The CLI
 // always uses the real browser, Docker and capture code.
-export async function runLiveAdapters({ group, out, requested, build, round, profile, measure, isolated },
+export async function runLiveAdapters({ group, out, requested, build, round, profile, measure, isolated, runtimeObservations = false },
   { spawn = spawnSync, chromium, signal: testSignal, journey = browserJourney, fanout = fanoutJourney } = {}) {
+  assert.equal(typeof runtimeObservations, "boolean", "invalid Live runtime observation option");
+  assert.ok(!runtimeObservations || !isolated, "Live runtime observations are standalone only");
+  const runtime = runtimeObservations ? await import("./runtime-observations.mjs") : null;
   const identity = process.env[browserDockerGateEnv];
   const dockerGate = identity === undefined ? undefined : { fd: browserDockerGateChildFd, identity };
   if (dockerGate) {
@@ -327,6 +331,7 @@ export async function runLiveAdapters({ group, out, requested, build, round, pro
     nativeHttp: hash(await readFile(join(here, "native-http.mjs"))) };
   const plan = { schema: "native-live-plan/v2", group, round: round ?? basename(out), startedAt: new Date().toISOString(), apps: selectedApps(group), requested: apps,
     profile, measurement: measure ? fanoutProfile : null, ...(isolated ? { isolated: true } : {}),
+    ...(runtime ? { runtimeObservations: true } : {}),
     inventory: inventory(group, profile), workload, scenarios: scenarios(group), settings: scenarios(group).map((s) => settingsFor(group, s, profile)),
     commit, diffSha256: hash(diff), code, contractSha256: contractSha256(group),
     environment: { hostname: hostname(), platform: platform(), release: release(), arch: arch(), cpus: cpus().length, node: process.version },
@@ -336,7 +341,7 @@ export async function runLiveAdapters({ group, out, requested, build, round, pro
       "browser application delivery waits for the active publisher acknowledgement; receivedAt and raw CDP record actual native arrival separately"] };
   await writeFile(join(out, "plan.json"), JSON.stringify(plan, null, 2));
   await writeFile(join(out, "source.diff.gz"), gzipSync(diff));
-  const cells = [];
+  const cells = [], observedRuntimes = runtime ? {} : null;
   const retainWorkloadEnd = group === "live-delivery" && isolated && measure;
   const stop = new AbortController(), signal = testSignal ? AbortSignal.any([stop.signal, testSignal]) : stop.signal;
   const handlers = ["SIGINT", "SIGTERM", "SIGHUP"].map((name) => [name, () => stop.abort(new Error(`native live runner cancelled (${name})`))]);
@@ -485,6 +490,12 @@ export async function runLiveAdapters({ group, out, requested, build, round, pro
         }
         signal.throwIfAborted();
         assert.deepEqual(await appSources(), sourceHashes, "native source changed during measurement");
+        if (runtime && qualified.length) {
+          const inspect = (id) => inspectOwnedLiveContainer((args) => command("docker", args,
+            { timeout: 5000, maxBuffer: 256 * 1024, killSignal: "SIGKILL" }, spawn, true), id);
+          const exec = (args, options) => spawn("docker", args, { cwd: root, encoding: "utf8", ...options });
+          observedRuntimes[app] = await runtime.observeLiveRuntime(app, provenance, { inspect, exec });
+        }
       } catch (error) {
         if (!signal.aborted || error !== signal.reason) adapterError = error;
       } finally {
@@ -496,6 +507,10 @@ export async function runLiveAdapters({ group, out, requested, build, round, pro
           if (artifact && !wroteScenarios) await saveScenarios();
           if (measurementArtifact) await writeFile(join(out, measurementArtifact),
             JSON.stringify({ app, group, profile: fanoutProfile, files: measurementFiles }, null, 2));
+          if (runtime && qualified.length && !observedRuntimes[app]) {
+            const { imageId, containerId } = qualified[0].provenance;
+            observedRuntimes[app] = { imageId, containerId, observation: { status: "unavailable", reason: "capture-not-completed" } };
+          }
           if (adapterError) await writeFile(join(out, `${app}-failure.json`), JSON.stringify({ app, error: adapterError.message, receipt: adapterError.receipt }, null, 2));
           const parity = scenarioFailures || adapterError ? "failed" : qualified.length === scenarios(group).length ? "passed" : "not-run";
           const measurement = measurementFailures || (adapterError && measurementFiles.length) ? "failed"
@@ -540,41 +555,45 @@ export async function runLiveAdapters({ group, out, requested, build, round, pro
     ledger.readyForLoad = !signal.aborted && rows.every((r) => r.implementation === "implemented" && r.parity === "passed"
       && (!measure || r.measurement === "complete"));
     await writeFile(join(out, "coverage.json"), JSON.stringify(ledger, null, 2));
+    if (runtime) await writeFile(join(out, "runtime-observations.json"),
+      JSON.stringify(runtime.liveRuntimeReceipt(plan, observedRuntimes), null, 2), { flag: "wx" });
   }
   return cells.length === selectedApps(group).length && cells.every((c) => c.parity === "passed" && (!measure || c.measurement === "complete"));
 }
 
 export async function main(group, argv = process.argv.slice(2)) {
   const [out, ...args] = argv;
-  let apps, build = false, profile = "bounded", measure = false;
+  let apps, build = false, profile = "bounded", measure = false, runtimeObservations = false;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--apps") { assert.ok(args[i + 1], "--apps needs a value"); apps = args[++i]; }
     else if (args[i] === "--build") build = true;
     else if (args[i] === "--measure") measure = true;
+    else if (args[i] === "--runtime-observations") runtimeObservations = true;
     else if (args[i] === "--profile") { assert.ok(args[i + 1], "--profile needs a value"); profile = args[++i]; }
     else assert.fail(`unknown argument: ${args[i]}`);
   }
-  const passed = await run({ group, out: out && resolve(out), apps, build, profile, measure });
+  const passed = await run({ group, out: out && resolve(out), apps, build, profile, measure, runtimeObservations });
   if (!passed) process.exitCode = 1; // A passing subset is not a passing group.
 }
 export async function runRound(group, args) {
-  let round, apps, build = false, out, profile = "bounded", measure = false, isolated = false;
+  let round, apps, build = false, out, profile = "bounded", measure = false, isolated = false, runtimeObservations = false;
   if (Array.isArray(args)) {
     [round, ...args] = args;
     for (let i = 0; i < args.length; i++) {
       if (args[i] === "--apps") { assert.ok(args[i + 1], "--apps needs a value"); apps = args[++i]; }
       else if (args[i] === "--build") build = true;
       else if (args[i] === "--measure") measure = true;
+      else if (args[i] === "--runtime-observations") runtimeObservations = true;
       else if (args[i] === "--isolated") { assert.equal(isolated, false, "duplicate isolation flag"); isolated = true; }
       else if (args[i] === "--profile") { assert.ok(args[i + 1], "--profile needs a value"); profile = args[++i]; }
       else assert.fail(`unknown argument: ${args[i]}`);
     }
   } else {
     assert.ok(args && typeof args === "object", "run requires round arguments");
-    ({ round, apps, build = false, out, profile = "bounded", measure = false, isolated = false } = args);
+    ({ round, apps, build = false, out, profile = "bounded", measure = false, isolated = false, runtimeObservations = false } = args);
   }
   assert.ok(typeof round === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(round), "explicit safe round name required");
   const destination = out ?? resolve(here, group === "live-delivery" ? "results/parity" : "../recoverable-live/results", round);
-  return run({ group, out: destination, apps, build, round, profile, measure, isolated });
+  return run({ group, out: destination, apps, build, round, profile, measure, isolated, runtimeObservations });
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) await main("live-delivery");
