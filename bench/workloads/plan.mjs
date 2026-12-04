@@ -55,9 +55,9 @@ export function plan(name, evidence = []) {
       status: "native-apparatus-requires-complete-qualification", scope: nativeScope[name],
       settings: "Discover the native runner's effective options and save them with raw evidence; no settings or passing results are inferred here.",
       cloud: "not-integrated; this native runner does not launch or collect droplets" },
-    retainedFamilies: retainedFamilies.map((family) => family.id === "save-to-reload" ? {
-      ...family, reason: "No grouped save-to-reload harness is implemented. The standalone diagnostics do not supply group evidence.",
-    } : family),
+    retainedFamiliesNote: "retainedFamilies and deploymentIntent.retainedFamilies preserve historical wording. " +
+      "No grouped save-to-reload harness is implemented. Standalone diagnostics do not supply group evidence.",
+    retainedFamilies,
     standaloneDiagnostics,
   };
 }

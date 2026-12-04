@@ -53,14 +53,15 @@ test("documented group and retained evidence matrices are generated from the reg
 
 test("planning lists the paired reload probe separately from official inventory and coverage", () => {
   for (const name of groupNames) {
-    const p = plan(name);
+    const p = JSON.parse(JSON.stringify(plan(name)));
     assert.deepEqual(p.standaloneDiagnostics, [
       { id: "paired-save-to-reload", entry: "bench/fullstack/paired-reload.mjs", apps: ["corten", "nextjs"] },
     ]);
-    assert.deepEqual(p.retainedFamilies.find(({ id }) => id === "save-to-reload"), {
-      id: "save-to-reload", status: "not-implemented",
-      reason: "No grouped save-to-reload harness is implemented. The standalone diagnostics do not supply group evidence.",
-    });
+    assert.match(p.retainedFamiliesNote, /retainedFamilies and deploymentIntent\.retainedFamilies preserve historical wording/);
+    assert.match(p.retainedFamiliesNote, /No grouped save-to-reload harness is implemented/);
+    assert.match(p.retainedFamiliesNote, /Standalone diagnostics do not supply group evidence/);
+    assert.deepEqual(p.retainedFamilies, p.deploymentIntent.retainedFamilies);
+    assert.equal(p.retainedFamilies.find(({ id }) => id === "save-to-reload").status, "not-implemented");
     assert.ok(!p.retainedFamilies.some(({ id }) => id === "paired-save-to-reload"));
   }
 });
