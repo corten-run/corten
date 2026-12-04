@@ -516,8 +516,11 @@ export const roundOutputTarArgs = roundOutput.map(path => `--exclude=./${path}`)
 export function uploadedSourceDirty(cwd, env = process.env) {
   const pathspecMode = /^GIT_(?:LITERAL|GLOB|NOGLOB|ICASE)_PATHSPECS$/i;
   const gitEnv = Object.fromEntries(Object.entries(env).filter(([key]) => !pathspecMode.test(key)));
+  // An operator's tar options can override wildcard matching. Keep the old,
+  // conservative status check when we cannot rely on the upload exclusions.
+  const customTar = Object.entries(env).some(([key, value]) => key.toUpperCase() === "TAR_OPTIONS" && value);
   const result = spawnSync("git", ["status", "--porcelain", "--untracked-files=normal", "--", ".", ":!bench/fullstack/results",
-    ...roundOutput.map(path => `:(exclude)${path}`)], { cwd, env: gitEnv, encoding: "utf8" });
+    ...(customTar ? [] : roundOutput.map(path => `:(exclude)${path}`))], { cwd, env: gitEnv, encoding: "utf8" });
   return result.status !== 0 || result.stdout.trim() !== "";
 }
 

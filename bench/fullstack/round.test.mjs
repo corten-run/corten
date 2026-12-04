@@ -680,7 +680,7 @@ test("local round files do not mark the uploaded source tree dirty", (t) => {
   const scratch = mkdtempSync(join(tmpdir(), "round-local-status-"));
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
   const root = join(scratch, "tree");
-  const env = fixtureGitEnv({ GIT_CONFIG_GLOBAL: join(scratch, "global-config"), GIT_CONFIG_NOSYSTEM: "1" });
+  const env = fixtureGitEnv({ GIT_CONFIG_GLOBAL: join(scratch, "global-config"), GIT_CONFIG_NOSYSTEM: "1", TAR_OPTIONS: "" });
   const run = (/** @type {string} */ program, /** @type {string[]} */ ...args) => {
     const result = spawnSync(program, args, {
       cwd: root, env, encoding: "utf8", timeout: 10_000,
@@ -712,13 +712,14 @@ test("local round files do not mark the uploaded source tree dirty", (t) => {
   };
   for (const path of roundFiles) put(path);
   assert.equal(uploadedSourceDirty(root, inputs), false);
+  assert.equal(uploadedSourceDirty(root, { ...inputs, TAR_OPTIONS: "--no-wildcards" }), true);
   for (const path of otherFiles) {
     put(path);
     assert.equal(uploadedSourceDirty(root, inputs), true, path);
     rmSync(join(root, path));
   }
   for (const path of otherFiles) put(path);
-  const archive = join(scratch, "upload.tar");
+  const archive = "../upload.tar";
   run("tar", "-cf", archive, ...roundOutputTarArgs, "--exclude=./.git", ".");
   const members = run("tar", "-tf", archive).split(/\r?\n/).map(path => path.replace(/^\.\//, ""));
   for (const path of roundFiles) assert.ok(!members.includes(path), path);
