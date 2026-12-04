@@ -1,2 +1,2 @@
-- `own_http1` on a runtime with no clock (tokio's `enable_io()` alone): the server finds this once as it starts, a quiet wait has no bound, and a connection closes without draining unread input. Compatibility change: built with `panic = "abort"`, such a server now exits as it starts, where it served before with `deadline(None)`.
+- `own_http1` without a clock (`enable_io()` alone): no quiet bound, no closing drain. Under `panic = "abort"` such a server now exits at startup, a compatibility change.
   See [#2406 Corten's own HTTP/1.1 connection drops a finished request unanswered when its client has only closed its sending side, as hyper does: decide whether to answer it once hyper is no longer the reference](https://github.com/corten-run/corten/issues/2406).

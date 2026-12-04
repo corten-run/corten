@@ -14058,6 +14058,13 @@ rules something out.
     `post-chunked-own` 45,990 to 45,991 against 45,959 to 45,960 (each a range of three
     medians). The kit does not exercise a quiet wait after a known end, a read error or a
     runtime with no clock, and these counts do not show cycles);
+    measured (the same kit on `72b3003c35` against the seventh round's code, `e32a7f296e`,
+    three counts of each case on each build, medians compared: it passes as counted. All 45
+    masked answers matched, no allocation count rose and no idle reading rose. The ordinary
+    `-own` rows at depth one counted 7 to 9 more instructions a request, `switch-own` 51 more
+    (40,484 to 40,535), `post-chunked-own` 161 more (45,794 to 45,955), `close-own` 120 more
+    (25,259 to 25,379, +0.475%) and `pipeline-own` at depth 16 9 more: each no more than at
+    the sixth round's head. The switch-off rows moved by -11 to +3);
     measured (a focused Linux request-cost comparison used a median of three counts per
     case. For `close-own` the base `72b3003c35` took 25,299 instructions per request. Waiting
     to drain only on evidence brought the previous 29,380 down to 25,592 (`30bea8d68`). With
@@ -14374,6 +14381,14 @@ rules something out.
     counts of `close-own`, `switch-own` and `post-chunked-own` on `941960ec17` and the sixth
     round's code;
     2026-12-03, both canonical release gates at `68b98ad4e2`, each sending 257,818 streams with
+    seed 20261124, with the same totals as at `dec943c25b` and no failures (both builds without
+    link-time optimization), and the library tests with the default features, with all
+    features and with the own connection forced;
+    2026-12-03, the regressions for a connection idle past the header timeout, one offer after
+    a read error behind part of a head, and the gate's framed count behind a refused `CONNECT`
+    with two status lines in a body, each failing before its fix, at `e32a7f296e`;
+    2026-12-03, `bench/request-cost` on `72b3003c35` against `e32a7f296e`, above;
+    2026-12-03, both canonical release gates at `e32a7f296e`, each sending 257,818 streams with
     seed 20261124, with the same totals as at `dec943c25b` and no failures (both builds without
     link-time optimization), and the library tests with the default features, with all
     features and with the own connection forced.
