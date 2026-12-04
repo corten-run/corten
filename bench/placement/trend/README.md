@@ -10,9 +10,9 @@ means no run's row has been published here, not that nobody has made a run.
 
 A row gates nothing: no pull request waits on it and no release is refused by it. For a workload
 it reads, it compares the two trees it names, every difference between them together, and
-attributes a cost to none of them. When the release is not an ancestor of the head, as `v0.3.1`
-(made on `patch/0.3.1`) is not of the 2026-12-03 row's head, the difference is not only what
-`main` merged after the release.
+attributes a cost to none of them. `v0.3.1` (made on `patch/0.3.1`) is not an ancestor of the
+2026-12-03 row's head, so that row's difference need not be only what `main` merged after the
+release.
 
 | Column | What it is |
 | --- | --- |

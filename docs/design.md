@@ -10366,9 +10366,9 @@ rules something out.
     2026-12-03 row reads only `unstaged`. It gates no pull request, for the reason
     [design Choice 72](#choice-placement-runs) gives against gating a release: for each workload
     it compares the two trees it names, every difference between them together, and cannot
-    attribute a cost to one. When the release is not an ancestor of the head, as `v0.3.1`
-    (made on `patch/0.3.1`) is not of `380ead3e1`, the head of the 2026-12-03 row, the
-    difference is not only what `main` merged after the release.
+    attribute a cost to one. `v0.3.1` (made on `patch/0.3.1`) is not an ancestor of
+    `380ead3e1`, the head of the 2026-12-03 row, so that row's difference need not be only what
+    `main` merged after the release.
 
     The performance verdict and the decision to ship a necessary fix answer different
     questions. Under the [correctness-cost policy](../CONTRIBUTING.md#accepting-a-correctness-cost),
