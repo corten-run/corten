@@ -43,7 +43,6 @@ use std::{
 
 use bytes::Bytes;
 use http::{header, HeaderMap, HeaderValue, StatusCode};
-use http_body::Body as HttpBody;
 
 use crate::{body::Body, response::Response};
 
@@ -288,9 +287,9 @@ pub(crate) fn negotiate(headers: &HeaderMap) -> Accepts {
 }
 
 /// `res` compressed for what the request accepts when it is worth it: a body compressed before
-/// ([`Stored`]) is sent in the form made for it, anything else is compressed now.
-pub(crate) async fn finish(res: Response, accepts: Accepts) -> Response {
-    let coding = accepts.now();
+/// ([`Stored`]) is sent in the form made for it; a held body is compressed now, and a stream
+/// explicitly supported by the compressor is encoded as its bytes arrive.
+pub(crate) fn finish(res: Response, accepts: Accepts) -> Response {
     // Another server's answer goes on as it came: its encoding is the upstream's (#205).
     if res.extensions().get::<crate::answer::Relayed>().is_some() {
         return res;
@@ -326,22 +325,18 @@ pub(crate) async fn finish(res: Response, accepts: Accepts) -> Response {
     }
     let (mut parts, mut body) = res.into_parts();
     vary(&mut parts.headers);
-    let size = body.size_hint().exact();
-    let Some(coding) = coding.filter(|_| size.is_some_and(|n| n >= MIN_SIZE)) else {
+    let Some(coding) = accepts.now() else {
         return Response::from_parts(parts, body);
     };
-    let (body, coding) = if let Some(bytes) = body.held_mut() {
-        let (encoded, coding) = encode_buffered(&parts.extensions, bytes, accepts, coding);
-        *bytes = encoded;
-        (body, coding)
-    } else {
-        // A body may say its size without holding its bytes whole.
-        let Ok(bytes) = crate::body::to_bytes(body, usize::MAX).await else {
-            return crate::cache::unread(parts);
-        };
-        let (encoded, coding) = encode_buffered(&parts.extensions, &bytes, accepts, coding);
-        (Body::from(encoded), coding)
+    // A size hint promises neither held bytes nor the absence of trailers.
+    let Some(bytes) = body.held_mut() else {
+        return Response::from_parts(parts, body);
     };
+    if bytes.len() < MIN_SIZE as usize || parts.headers.contains_key(header::TRANSFER_ENCODING) {
+        return Response::from_parts(parts, body);
+    }
+    let (encoded, coding) = encode_buffered(&parts.extensions, bytes, accepts, coding);
+    *bytes = encoded;
     parts.headers.insert(header::CONTENT_ENCODING, coding.header());
     parts.headers.remove(header::CONTENT_LENGTH);
     parts.headers.remove(header::ACCEPT_RANGES);
@@ -383,6 +378,9 @@ fn stream(res: Response, coding: Option<Coding>) -> Response {
     }
     let (mut parts, body) = res.into_parts();
     vary(&mut parts.headers);
+    if parts.headers.contains_key(header::TRANSFER_ENCODING) {
+        return Response::from_parts(parts, body);
+    }
     let Some(coder) = coding.and_then(StreamCoder::new) else {
         return Response::from_parts(parts, body);
     };
@@ -752,7 +750,7 @@ mod tests {
         async fn oneshot(self, req: Request) -> Result<Response, std::convert::Infallible> {
             let coding = negotiate(req.headers());
             let res = tower::ServiceExt::oneshot(self.0, req).await?;
-            Ok(finish(res, coding).await)
+            Ok(finish(res, coding))
         }
     }
 
@@ -766,6 +764,105 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_str(value).unwrap());
         headers
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn compression_ownership_does_not_collect_a_custom_body_of_known_size() {
+        use http_body::{Frame, SizeHint};
+        use std::{
+            convert::Infallible,
+            pin::Pin,
+            task::{Context, Poll},
+            time::Duration,
+        };
+
+        struct Exact {
+            data: Option<Bytes>,
+            trailers: bool,
+            pending: bool,
+        }
+
+        impl http_body::Body for Exact {
+            type Data = Bytes;
+            type Error = Infallible;
+
+            fn poll_frame(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+                if self.pending {
+                    return Poll::Pending;
+                }
+                let frame = if let Some(bytes) = self.data.take() {
+                    Some(Frame::data(bytes))
+                } else if std::mem::take(&mut self.trailers) {
+                    let mut headers = HeaderMap::new();
+                    headers.insert("x-result", HeaderValue::from_static("complete"));
+                    Some(Frame::trailers(headers))
+                } else {
+                    None
+                };
+                Poll::Ready(frame.map(Ok))
+            }
+
+            fn size_hint(&self) -> SizeHint {
+                SizeHint::with_exact(self.data.as_ref().map_or(0, |bytes| bytes.len() as u64))
+            }
+        }
+
+        for pending in [true, false] {
+            let router = apply(Table::new().route(
+                "/",
+                get(move || async move {
+                    Response::builder()
+                        .header(HTML.0, HTML.1)
+                        .body(Body::new(Exact { data: Some(Bytes::from(vec![b'x'; 2048])), trailers: true, pending }))
+                        .unwrap()
+                }),
+            ));
+            for accept in ["identity", "gzip"] {
+                let req = Request::get("/").header(header::ACCEPT_ENCODING, accept).body(Body::empty()).unwrap();
+                let res = tokio::time::timeout(Duration::from_millis(1), router.clone().oneshot(req))
+                    .await
+                    .expect("the response does not wait for body data")
+                    .unwrap();
+                assert_eq!(res.status(), StatusCode::OK);
+                assert!(!res.headers().contains_key(header::CONTENT_ENCODING));
+                if !pending {
+                    let mut body = res.into_body();
+                    assert_eq!(body.frame().await.unwrap().unwrap().into_data().unwrap(), &b"x".repeat(2048)[..]);
+                    assert_eq!(body.frame().await.unwrap().unwrap().into_trailers().unwrap()["x-result"], "complete");
+                    assert!(body.frame().await.is_none());
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn compression_ownership_applies_to_stream_coders_too() {
+        for (content_type, media) in [("text/event-stream", false), ("text/csv", true)] {
+            for transfer in [None, Some("gzip, chunked")] {
+                let mut res = Response::builder().header(header::CONTENT_TYPE, content_type);
+                if media {
+                    res = res.extension(crate::answer::Streamed);
+                }
+                if let Some(transfer) = transfer {
+                    res = res.header(header::TRANSFER_ENCODING, transfer);
+                }
+                let bytes = if transfer.is_some() {
+                    Bytes::from(encode(Coding::Gzip, b"sample", Level::Fast))
+                } else {
+                    Bytes::from_static(b"sample")
+                };
+                let chunk = bytes.clone();
+                let body = Body::from_stream(futures_util::stream::once(async move { Ok::<_, std::io::Error>(chunk) }));
+                let res = finish(res.body(body).unwrap(), negotiate(&accept("gzip")));
+                if let Some(transfer) = transfer {
+                    assert_eq!(res.headers()[header::TRANSFER_ENCODING], transfer);
+                    assert!(!res.headers().contains_key(header::CONTENT_ENCODING));
+                    assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), bytes);
+                } else {
+                    assert_eq!(res.headers()[header::CONTENT_ENCODING], "gzip");
+                }
+            }
+        }
     }
 
     #[test]

@@ -8010,7 +8010,7 @@ async fn tag_agrees_for_held_bytes_and_several_frames_with_an_exact_size() {
 
 #[cfg(feature = "compress")]
 #[tokio::test]
-async fn compression_keeps_the_bytes_and_headers_for_whole_and_exact_frame_bodies() {
+async fn compression_distinguishes_held_bytes_from_exact_frame_bodies() {
     use crate::compress::{encode, finish, negotiate, Coding, Level};
     use bytes::Bytes;
     use http_body::Body as _;
@@ -8036,21 +8036,31 @@ async fn compression_keeps_the_bytes_and_headers_for_whole_and_exact_frame_bodie
     let mut frames = Frames::new(&[], None);
     frames.length = length;
     frames.frames.extend([left, right].map(|bytes| Ok(http_body::Frame::data(bytes))));
-    let whole = finish(make(Body::from(original)), accepts).await;
-    let split = finish(make(Body::new(frames)), accepts).await;
-    for res in [whole, split] {
-        let (parts, body) = res.into_parts();
-        assert_eq!(parts.status, StatusCode::OK);
-        assert_eq!(parts.headers[header::CONTENT_TYPE], "text/plain");
-        assert_eq!(parts.headers[header::CONTENT_ENCODING], "gzip");
-        assert_eq!(parts.headers[header::ETAG], "W/\"example\"");
-        assert!(!parts.headers.contains_key(header::CONTENT_LENGTH));
-        assert!(!parts.headers.contains_key(header::ACCEPT_RANGES));
-        let vary: Vec<_> = parts.headers.get_all(header::VARY).iter().map(|line| line.to_str().unwrap()).collect();
+    let whole = finish(make(Body::from(original.clone())), accepts);
+    let split = finish(make(Body::new(frames)), accepts);
+    for res in [&whole, &split] {
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.headers()[header::CONTENT_TYPE], "text/plain");
+        let vary: Vec<_> = res.headers().get_all(header::VARY).iter().map(|line| line.to_str().unwrap()).collect();
         assert_eq!(vary, ["accept-language", "accept-encoding"]);
-        assert_eq!(body.size_hint().exact(), Some(expected.len() as u64), "the compressed body must advertise its exact length");
-        assert_eq!(body.collect().await.unwrap().to_bytes().as_ref(), expected.as_slice(), "the compressed bytes changed");
     }
+    let (parts, body) = whole.into_parts();
+    assert_eq!(parts.headers[header::CONTENT_ENCODING], "gzip");
+    assert_eq!(parts.headers[header::ETAG], "W/\"example\"");
+    assert!(!parts.headers.contains_key(header::CONTENT_LENGTH));
+    assert!(!parts.headers.contains_key(header::ACCEPT_RANGES));
+    assert_eq!(body.size_hint().exact(), Some(expected.len() as u64), "the compressed body must advertise its exact length");
+    assert_eq!(body.collect().await.unwrap().to_bytes().as_ref(), expected.as_slice(), "the compressed bytes changed");
+    let (parts, mut body) = split.into_parts();
+    assert!(!parts.headers.contains_key(header::CONTENT_ENCODING));
+    assert_eq!(parts.headers[header::ETAG], "\"example\"");
+    assert_eq!(parts.headers[header::CONTENT_LENGTH], length.to_string());
+    assert_eq!(parts.headers[header::ACCEPT_RANGES], "bytes");
+    assert_eq!(body.size_hint().exact(), Some(length));
+    let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
+    let second = body.frame().await.unwrap().unwrap().into_data().unwrap();
+    assert_eq!([first.as_ref(), second.as_ref()].concat(), original);
+    assert!(body.frame().await.is_none());
 }
 
 #[cfg(feature = "compress")]
@@ -8066,7 +8076,7 @@ async fn compression_leaves_empty_and_drained_bodies_uncoded() {
     assert_eq!(drained.frame().await.unwrap().unwrap().into_data().unwrap(), "held");
     for body in [Body::empty(), drained] {
         let res = Response::builder().header(header::CONTENT_TYPE, "text/plain").body(body).unwrap();
-        let answer = finish(res, accepts).await;
+        let answer = finish(res, accepts);
         assert_eq!(answer.status(), StatusCode::OK);
         assert_eq!(answer.headers()[header::VARY], "accept-encoding");
         assert!(!answer.headers().contains_key(header::CONTENT_ENCODING));
@@ -8087,17 +8097,17 @@ async fn tag_leaves_a_held_values_stored_form_available_to_compression() {
     let mut request = http::HeaderMap::new();
     request.insert(header::ACCEPT_ENCODING, http::HeaderValue::from_static("br, zstd"));
     let accepts = negotiate(&request);
-    assert_eq!(finish(fresh(), accepts).await.headers()[header::CONTENT_ENCODING], "zstd");
-    finish(fresh(), accepts).await;
+    assert_eq!(finish(fresh(), accepts).headers()[header::CONTENT_ENCODING], "zstd");
+    finish(fresh(), accepts);
     raw.wait_stored();
-    let stored = finish(fresh(), accepts).await;
+    let stored = finish(fresh(), accepts);
     assert_eq!(stored.headers()[header::CONTENT_ENCODING], "br");
     let stored = stored.into_body().collect().await.unwrap().to_bytes();
 
     let tagged = crate::cache::tag(fresh(), &[], None).await;
     assert_eq!(tagged.body().held().unwrap().as_ptr(), raw.as_bytes().as_ptr());
     let tag = tagged.headers()[header::ETAG].clone();
-    let sent = finish(tagged, accepts).await;
+    let sent = finish(tagged, accepts);
     assert_eq!(sent.headers()[header::CONTENT_ENCODING], "br");
     assert_eq!(sent.headers()[header::ETAG], tag);
     assert_eq!(sent.into_body().collect().await.unwrap().to_bytes(), stored);
@@ -8108,7 +8118,7 @@ async fn tag_leaves_a_held_values_stored_form_available_to_compression() {
     let shortened = original.slice(..original.len() - 1);
     assert_eq!(shortened.as_ptr(), original.as_ptr());
     *changed.body_mut() = Body::from(shortened.clone());
-    let sent = finish(changed, accepts).await;
+    let sent = finish(changed, accepts);
     assert_eq!(sent.headers()[header::CONTENT_ENCODING], "zstd");
     let coded = sent.into_body().collect().await.unwrap().to_bytes();
     assert_eq!(zstd::bulk::decompress(&coded, shortened.len()).unwrap(), shortened.as_ref());
@@ -8133,16 +8143,12 @@ impl http_body::Body for CutOff {
     }
 }
 
-/// An exact-size answer whose body fails as Corten reads it after the cache rules ran, to tag it
-/// for an `If-None-Match` or to compress it, goes out empty in its place. That empty answer is
-/// Corten's, not the handler's, so no cache keeps it: `private, no-store`, with none of the caching
-/// headers a CDN reads first that a staged middleware wrote, no validator and no stated length,
-/// though the handler's answer was one a CDN could keep. Asked for with a tag (a page), and as an
-/// API answer worth compressing (it has a tag of its own, so it is not tagged first), directly and
-/// from another app whose staged middleware relays it inline and rewrites its `Cache-Control`,
-/// which still sends it `private, no-store`: it is a `NoStore` answer, not one that only says so.
+/// A body that fails while Corten reads it to make an ETag becomes an empty no-store answer,
+/// directly and through an inline relay that rewrites Cache-Control. A custom body Corten does
+/// not need to tag keeps its own headers and reports the error when the body is read, even if
+/// the client accepts compression.
 #[tokio::test]
-async fn an_answer_whose_body_fails_after_the_cache_rules_is_never_kept() {
+async fn a_failed_tag_read_is_not_cached_but_compression_does_not_read_a_custom_body() {
     let cut = |kind: &'static str, tag: Option<&'static str>| {
         move || async move {
             let mut res = crate::response::Response::builder().header(header::CONTENT_TYPE, kind);
@@ -8165,26 +8171,34 @@ async fn an_answer_whose_body_fails_after_the_cache_rules_is_never_kept() {
         .api::<ApiItems>(|items| items.route::<ApiItem>(crate::Methods::reads(get(|| async { "item" }))))
         .middleware((CdnRecaches(Some("public, max-age=60")), RelaysAnotherApp(other)))
         .router();
-    #[cfg_attr(not(feature = "compress"), allow(unused_mut))]
-    let mut cases = vec![("tagged", "/page", &[("if-none-match", "W/\"0000000000000000\"")][..])];
-    #[cfg(feature = "compress")]
-    cases.push(("compressed", "/api/items/7", &[("accept-encoding", "gzip"), ("accept", "application/json")][..]));
     let mut wrong = Vec::new();
     for (router, how) in [(&router, "direct"), (&relaying, "relayed inline")] {
-        for &(item, uri, asked) in &cases {
-            let item = format!("{item}, {how}");
-            let (status, headers, body) = sent_by_ann(router, "GET", uri, asked, b"").await;
-            if status != StatusCode::OK || !body.is_empty() {
-                wrong.push(format!("{item}: {status}, {body:?}"));
-            }
-            wrong.extend(kept_from_cdns(&headers, "private, no-store").into_iter().map(|what| format!("{item}: {what}")));
-            for name in [header::ETAG, header::CONTENT_LENGTH, header::CONTENT_ENCODING] {
-                if let Some(value) = headers.get(&name) {
-                    if !(name == header::CONTENT_LENGTH && value == "0") {
-                        wrong.push(format!("{item}: {name} {value:?}"));
-                    }
+        let asked = &[("if-none-match", "W/\"0000000000000000\"")];
+        let (status, headers, body) = sent_by_ann(router, "GET", "/page", asked, b"").await;
+        if status != StatusCode::OK || !body.is_empty() {
+            wrong.push(format!("tagged, {how}: {status}, {body:?}"));
+        }
+        wrong.extend(kept_from_cdns(&headers, "private, no-store").into_iter().map(|what| format!("tagged, {how}: {what}")));
+        for name in [header::ETAG, header::CONTENT_LENGTH, header::CONTENT_ENCODING] {
+            if let Some(value) = headers.get(&name) {
+                if !(name == header::CONTENT_LENGTH && value == "0") {
+                    wrong.push(format!("tagged, {how}: {name} {value:?}"));
                 }
             }
+        }
+        for coding in ["identity", "gzip"] {
+            let req = Request::get("/api/items/7")
+                .header(header::ACCEPT, "application/json")
+                .header(header::ACCEPT_ENCODING, coding)
+                .header(header::COOKIE, "name=ann")
+                .body(Body::empty())
+                .unwrap();
+            let res = router.clone().oneshot(req).await.unwrap();
+            assert_eq!(res.status(), StatusCode::OK, "{how}, {coding}");
+            assert_eq!(res.headers()[header::ETAG], "\"v1\"", "{how}, {coding}");
+            assert!(!res.headers().contains_key(header::CONTENT_ENCODING), "{how}, {coding}");
+            let error = res.into_body().collect().await.expect_err("the body's error must reach its reader");
+            assert_eq!(error.to_string(), "cut off", "{how}, {coding}");
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
