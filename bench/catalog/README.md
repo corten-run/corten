@@ -394,11 +394,15 @@ The hosted Leptos cell has an opt-in tools cache (`CATALOG_LEPTOS_TOOLS_CACHE=tr
 in Actions variables). It reuses only the Dockerfile's `tools` stage, from a completed,
 successful Catalog run on this repository's `main`. It checks the downloaded archive's
 digest before importing it into a private builder. A missing cache or unavailable download
-uses the normal build; an archive whose bytes do not match is refused. The key binds the
-Dockerfile, platform and BuildKit image. Catalog and Marketplace still build their production
-images, and both sets of parity checks still run. The export, upload, lookup and import
-steps are separate in the hosted log so the transfer can be compared with the tools build
-it replaces. The option does not apply to benchmark runs or change saved evidence.
+uses the normal build. An archive with a mismatched digest or invalid OCI layout is refused;
+if the verified archive cannot seed the private builder within 90 seconds, both parity checks
+use the ordinary builder. The key binds the Dockerfile, platform and BuildKit image. Catalog
+and Marketplace still build their production images and run both sources. Only a completed
+cached `cargo install cargo-leptos` build vertex counts as a hit. Before enabling reuse broadly,
+compare cold and warm job durations excluding queue time: use the separate lookup, download,
+verification, seed, export and upload steps, the tools and app compilation entries in
+`build-leptos.log`, and the source check timestamps in `run.log`. The option does not apply to
+benchmark runs or change saved evidence.
 
 The generator explicitly gives only its public synthetic `fixtures/catalog.json` mode 0644
 and its `fixtures/` directory mode 0755, including when regenerating under umask 0077.

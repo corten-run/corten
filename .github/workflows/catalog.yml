@@ -164,29 +164,39 @@ jobs:
           path: ${{ runner.temp }}/catalog-leptos-download
           skip-decompress: true
           digest-mismatch: warn
+      - name: Verify the downloaded Leptos tools archive
+        id: leptos-verify
+        if: steps.leptos-download.outcome == 'success'
+        timeout-minutes: 2
+        env:
+          EXPECTED: ${{ steps.leptos-tools.outputs.sha256 }}
+        run: >-
+          bash scripts/catalog-leptos-tools.sh verify "$RUNNER_TEMP/catalog-leptos-download"
+          "$EXPECTED" "$RUNNER_TEMP/catalog-leptos-import"
       - name: Prepare a private Leptos builder
         id: leptos-builder
         if: >-
-          steps.leptos-download.outcome == 'success' ||
+          steps.leptos-verify.outcome == 'success' ||
           (steps.leptos-tools.outputs.key != '' && github.event_name == 'push' && github.ref == 'refs/heads/main')
         continue-on-error: true
         timeout-minutes: 2
         run: bash scripts/catalog-leptos-tools.sh create "catalog-leptos-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-      - name: Verify and seed the Leptos tools stage
-        if: steps.leptos-builder.outcome == 'success'
-        timeout-minutes: 20
-        env:
-          DOWNLOAD: ${{ steps.leptos-download.outcome }}
-          EXPECTED: ${{ steps.leptos-tools.outputs.sha256 }}
+      - name: Seed the verified Leptos tools stage
+        id: leptos-seed
+        if: steps.leptos-verify.outcome == 'success' && steps.leptos-builder.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 2
         run: |
           builder="catalog-leptos-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          if [[ "$DOWNLOAD" == success ]]; then
-            bash scripts/catalog-leptos-tools.sh import "$builder" "$RUNNER_TEMP/catalog-leptos-download" \
-              "$EXPECTED" "$RUNNER_TEMP/catalog-leptos-import"
-          else
-            echo 'No verified Leptos tools download; building from the unchanged recipe.'
-          fi
-          printf 'BUILDX_BUILDER=%s\n' "$builder" >> "$GITHUB_ENV"
+          result=$(bash scripts/catalog-leptos-tools.sh seed "$builder" "$RUNNER_TEMP/catalog-leptos-import" \
+            "$RUNNER_TEMP/catalog-leptos-seed.jsonl")
+          printf 'cache=%s\n' "$result" >> "$GITHUB_OUTPUT"
+      - name: Select the private Leptos builder
+        id: leptos-use
+        if: >-
+          steps.leptos-builder.outcome == 'success' &&
+          (steps.leptos-download.outcome != 'success' || steps.leptos-seed.outcome == 'success')
+        run: printf 'BUILDX_BUILDER=catalog-leptos-%s-%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
       # check-only still launches BOTH fixture and API sources and fails on any
       # structural, styling, escaping, navigation, schema, or upstream-read error.
       # This workflow does not measure/publish performance or touch nightly state.
@@ -435,7 +445,7 @@ jobs:
         id: leptos-export
         if: >-
           github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-          steps.leptos-builder.outcome == 'success' && steps.leptos-download.outcome != 'success'
+          steps.leptos-use.outcome == 'success' && steps.leptos-seed.outputs.cache != 'hit'
         continue-on-error: true
         timeout-minutes: 4
         run: bash scripts/catalog-leptos-tools.sh export "$BUILDX_BUILDER" "$RUNNER_TEMP/catalog-leptos-export"

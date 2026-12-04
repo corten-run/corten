@@ -1025,7 +1025,7 @@ test("the React Router alert probe diagnoses a failed gate without hiding it, an
   assert.equal(workflow.jobs.parity["continue-on-error"], undefined);
   assert.deepEqual(steps.filter(step => step["continue-on-error"] !== undefined)
     .map(step => [step.id, step["continue-on-error"]]), ["leptos-tools", "leptos-download", "leptos-builder",
-    "leptos-export", "leptos-upload"].map(id => [id, true]));
+    "leptos-seed", "leptos-export", "leptos-upload"].map(id => [id, true]));
   // It runs for React Router after the gate passed or failed, and not after cancellation or a skip.
   for (const app of allApps) for (const outcome of ["success", "failure", "cancelled", "skipped"])
     assert.equal(probeRuns(condition, app, outcome), app === "react-router" && ["success", "failure"].includes(outcome), `${app} ${outcome}`);
@@ -1627,8 +1627,10 @@ test("Leptos tools reuse remains an optional prelude to both production image bu
   const { steps } = workflow.jobs.parity;
   const lookup = steps.find(step => step.id === "leptos-tools");
   const download = steps.find(step => step.id === "leptos-download");
+  const verify = steps.find(step => step.id === "leptos-verify");
   const builder = steps.find(step => step.id === "leptos-builder");
-  const seed = steps.find(step => step.name === "Verify and seed the Leptos tools stage");
+  const seed = steps.find(step => step.id === "leptos-seed");
+  const use = steps.find(step => step.id === "leptos-use");
   const catalog = steps.find(step => step.name === "Build and verify both catalog sources");
   const marketplace = steps.find(step => step.id === "marketplace");
   const exportTools = steps.find(step => step.id === "leptos-export");
@@ -1636,20 +1638,35 @@ test("Leptos tools reuse remains an optional prelude to both production image bu
   assert.equal(download.with["artifact-ids"], "${{ steps.leptos-tools.outputs.artifact }}");
   assert.equal(download.with["run-id"], "${{ steps.leptos-tools.outputs.run }}");
   assert.equal(download.with["skip-decompress"], true);
-  assert.match(builder.if, /steps\.leptos-download\.outcome == 'success'/);
-  assert.match(seed.run, /\bimport \"\$builder\"[^\n]*\n +\"\$EXPECTED\"/);
-  assert.equal(seed["continue-on-error"], undefined);
+  assert.equal(verify.if, "steps.leptos-download.outcome == 'success'");
+  assert.equal(verify["continue-on-error"], undefined);
+  assert.match(verify.run, /catalog-leptos-tools\.sh verify /);
+  assert.match(builder.if, /steps\.leptos-verify\.outcome == 'success'/);
+  assert.equal(seed.if, "steps.leptos-verify.outcome == 'success' && steps.leptos-builder.outcome == 'success'");
+  assert.match(seed.run, /catalog-leptos-tools\.sh seed /);
+  assert.equal(seed["continue-on-error"], true);
+  const selectedBuilder = (builderStatus, downloadStatus, seedStatus) => {
+    const expression = use.if.replaceAll("steps.leptos-builder.outcome", JSON.stringify(builderStatus))
+      .replaceAll("steps.leptos-download.outcome", JSON.stringify(downloadStatus))
+      .replaceAll("steps.leptos-seed.outcome", JSON.stringify(seedStatus));
+    assert.match(expression, /^(?:"[\w-]+"|'[\w-]+'|==|!=|&&|\|\||[()\s])+$/);
+    return Function("return " + expression)();
+  };
+  assert.equal(selectedBuilder("success", "success", "failure"), false, "use the ordinary builder after an import failure");
+  assert.equal(selectedBuilder("failure", "success", "skipped"), false, "use the ordinary builder after a startup failure");
+  assert.equal(selectedBuilder("success", "success", "success"), true);
+  assert.equal(selectedBuilder("success", "skipped", "skipped"), true, "cold main can fill its private builder");
   assert.equal(catalog.if, undefined);
   assert.equal(marketplace.if, "matrix.app != 'proa'");
   for (const step of [catalog, marketplace]) assert.match(step.run, /--build --check-only/);
-  assert.ok(steps.indexOf(seed) < steps.indexOf(catalog));
+  assert.ok(steps.indexOf(verify) < steps.indexOf(seed) && steps.indexOf(seed) < steps.indexOf(catalog));
   assert.ok(steps.indexOf(marketplace) < steps.indexOf(exportTools));
   assert.match(exportTools.if, /github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/);
-  assert.match(exportTools.if, /steps\.leptos-download\.outcome != 'success'/);
+  assert.match(exportTools.if, /steps\.leptos-use\.outcome == 'success' && steps\.leptos-seed\.outputs\.cache != 'hit'/);
 });
 
-test("the Leptos importer verifies the retained archive before extraction or Docker", {
-  skip: process.platform !== "linux" && "requires Linux Bash and sha256sum",
+test("the Leptos cache keeps verification failures strict and reports completed seed vertices", {
+  skip: process.platform !== "linux" || spawnSync("jq", ["--version"]).status !== 0 ? "requires Linux Bash and jq" : false,
 }, t => {
   const temp = mkdtempSync(join(tmpdir(), "catalog-tools-"));
   t.after(() => rmSync(temp, { recursive: true, force: true }));
@@ -1658,26 +1675,57 @@ test("the Leptos importer verifies the retained archive before extraction or Doc
   const cache = join(temp, "import");
   const calls = join(temp, "calls");
   const script = fileURLToPath(new URL("./catalog-leptos-tools.sh", import.meta.url));
+  const manifest = "d".repeat(64);
+  const blob = "e".repeat(64);
   mkdirSync(bin);
   mkdirSync(download);
   writeFileSync(join(download, "fixture.zip"), "known fixture bytes");
   writeFileSync(join(bin, "unzip"), '#!/bin/bash\nset -eu\necho unzip >> "$CALLS"\n' +
-    'mkdir -p "$4/blobs/sha256"\necho index > "$4/index.json"\necho oci > "$4/oci-layout"\n', { mode: 0o755 });
-  writeFileSync(join(bin, "docker"), '#!/bin/bash\nprintf "%s\\n" "$*" >> "$CALLS"\n', { mode: 0o755 });
-  const invoke = hash => spawnSync("bash", [script, "import", "private", download, hash, cache], {
+    'mkdir -p "$4/blobs/sha256"\nprintf "%s\\n" "$INDEX" > "$4/index.json"\nprintf "%s\\n" "$LAYOUT" > "$4/oci-layout"\n' +
+    'printf "%s\\n" "$DESCRIPTORS" > "$4/blobs/sha256/$MANIFEST"\n' +
+    'if test "$OMIT_BLOB" = 0; then echo blob > "$4/blobs/sha256/$BLOB"; fi\n', { mode: 0o755 });
+  writeFileSync(join(bin, "docker"), '#!/bin/bash\nprintf "%s\\n" "$*" >> "$CALLS"\nprintf "%s\\n" "$EVENTS"\nexit "$DOCKER_STATUS"\n', { mode: 0o755 });
+  const invoke = (args, env = {}) => spawnSync("bash", [script, ...args], {
     cwd: fileURLToPath(root), encoding: "utf8", timeout: 5000,
-    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CALLS: calls },
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CALLS: calls, MANIFEST: manifest, BLOB: blob, OMIT_BLOB: "0",
+      INDEX: JSON.stringify({ schemaVersion: 2, manifests: [{ digest: "sha256:" + manifest }] }),
+      DESCRIPTORS: JSON.stringify({ schemaVersion: 2, config: { digest: "sha256:" + blob },
+        layers: [{ digest: "sha256:" + blob }] }),
+      LAYOUT: '{"imageLayoutVersion":"1.0.0"}', EVENTS: "", DOCKER_STATUS: "0", ...env },
   });
-  const refused = invoke("0".repeat(64));
+  const refused = invoke(["verify", download, "0".repeat(64), cache]);
   assert.equal(refused.status, 1, refused.stderr);
   assert.match(refused.stderr, /archive digest does not match/);
   assert.throws(() => readFileSync(calls), { code: "ENOENT" });
   const digest = createHash("sha256").update("known fixture bytes").digest("hex");
-  const accepted = invoke(digest);
+  const bad = invoke(["verify", download, digest, join(temp, "bad")], { LAYOUT: "invalid" });
+  assert.notEqual(bad.status, 0);
+  assert.equal(readFileSync(calls, "utf8"), "unzip\n");
+  const incomplete = invoke(["verify", download, digest, join(temp, "incomplete")], { OMIT_BLOB: "1" });
+  assert.notEqual(incomplete.status, 0);
+  assert.equal(readFileSync(calls, "utf8"), "unzip\nunzip\n");
+  const accepted = invoke(["verify", download, digest, cache]);
   assert.equal(accepted.status, 0, accepted.stderr);
-  assert.equal(readFileSync(calls, "utf8"), `unzip\nbuildx build --builder private --platform linux/amd64 --progress plain ` +
-    `--file bench/fullstack/apps/leptos/Dockerfile --target tools --cache-from type=local,src=${cache} ` +
+  assert.equal(readFileSync(calls, "utf8"), "unzip\nunzip\nunzip\n");
+  const trace = join(temp, "seed.jsonl");
+  const seed = (env) => invoke(["seed", "private", cache, trace], env);
+  const lost = seed({ DOCKER_STATUS: "70" });
+  assert.equal(lost.status, 70, lost.stderr);
+  assert.equal(lost.stdout, "");
+  assert.match(lost.stderr, /use the normal build/);
+  assert.equal(readFileSync(calls, "utf8"), "unzip\nunzip\nunzip\nbuildx build --builder private --platform linux/amd64 --progress rawjson " +
+    "--file bench/fullstack/apps/leptos/Dockerfile --target tools --cache-from type=local,src=" + cache + " " +
     "--output type=cacheonly bench/fullstack/apps/leptos\n");
+  const tool = { name: "[tools 2/2] RUN CARGO_HOME=/tmp cargo install cargo-leptos --locked", completed: "2026-12-04T03:04:05Z",
+    inputs: ["sha256:" + "a".repeat(64)] };
+  const transfer = { ...tool, inputs: undefined };
+  for (const [vertex, outcome] of [[{ ...tool, cached: true }, "hit"], [tool, "miss"],
+    [{ ...tool, cached: true, completed: null }, "unobserved"],
+    [{ ...tool, cached: true, name: "[tools 1/2] RUN rustup target add wasm32-unknown-unknown" }, "unobserved"]]) {
+    const result = seed({ EVENTS: JSON.stringify({ vertexes: [transfer, vertex] }) });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), outcome);
+  }
 });
 
 test("only a successful same-repository main push can supply the immutable artifact ID", async () => {
