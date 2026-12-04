@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { nativeOriginId } from "./cancellations.mjs";
 
+export const astroClientRouterPath = "/_astro/ClientRouter.astro_astro_type_script_index_0_lang.DEtyyQH2.js";
+export const astroClientRouterSha256 = "66a6c95bd79142c05edb86db0c10b4306d2e7549985150be120c005b47e41865";
 export const svelteKitDataType = (type) => typeof type === "string" && /^application\/json(?:\s*;|$)/i.test(type);
 export const svelteKitDataLimit = 512 * 1024;
 export function svelteKitDataProof(data, bytes) {

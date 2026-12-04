@@ -101,6 +101,8 @@ export function projectCase(cell, profile, app, settings, bindingArtifact = null
   }
   assert.ok(e && e.functionalChecksPassed && Array.isArray(e.failures) && !e.failures.length && Array.isArray(e.gaps) && !e.gaps.length, "Native failures or unresolved evidence gaps remain");
   assert.ok(e.clock?.origin === "node.performance.now" && Number.isFinite(e.clock.startedAt), "Native timestamp origin missing");
+  if (app === "astro" && profile.js)
+    assert.equal(jsNavigation?.astroDocumentResources?.length, profile.steps.length, "Astro document registration proof unavailable");
   assert.ok(e.provenance?.stillSameProcess, "Native process continuity not observed");
   assert.ok(navigation || jsNavigation?.cleanup || e.nativeCleanup?.outcome === "observed", "Retired native cleanup/probe not observed");
   const baseline = owned(e.resourceBaseline.unattributed);

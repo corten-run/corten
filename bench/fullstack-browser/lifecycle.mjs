@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { intentionalDisabledPreload, isScriptPreload } from "../catalog/check.mjs";
 import { nativeOriginId, responseDateHash } from "./cancellations.mjs";
-import { leptosAssetScript, leptosWasmInitiator, svelteKitDataType } from "./navigation.mjs";
+import { astroClientRouterPath, leptosAssetScript, leptosWasmInitiator, svelteKitDataType } from "./navigation.mjs";
 
 function address(value) {
   try { const url = new URL(value); return { scheme: url.protocol, path: ["http:", "https:", "ws:", "wss:"].includes(url.protocol) ? url.pathname : null }; }
@@ -278,18 +278,19 @@ export class PlatformLifecycle {
     cdp.on("Page.frameNavigated", ({ frame: f, type }) => {
       const row = record("Page.frameNavigated", { frame: f.id, parent: f.parentId ?? null, loader: f.loaderId, navigationType: type ?? null, ...address(f.url) }); this.frames.set(f.id, row);
     });
-    if (this.contextConfiguration.leptosHome || this.contextConfiguration.svelteKitData || this.contextConfiguration.hotwireHome === true)
+    const astroHistory = this.contextConfiguration.astroHistory === true;
+    if (this.contextConfiguration.leptosHome || this.contextConfiguration.svelteKitData || this.contextConfiguration.hotwireHome === true || astroHistory)
       cdp.on("Page.navigatedWithinDocument", ({ frameId, navigationType, url }) => {
       const destination = URL.parse(url), loader = this.frames.get(frameId)?.loader;
       if (frameId !== this.target?.target) return;
       const home = destination?.protocol === "http:" && destination.hostname === "127.0.0.1" && destination.href === destination.origin + "/";
-      const svelteKit = this.contextConfiguration.svelteKitData === true && destination?.protocol === "http:"
+      const itemHistory = (this.contextConfiguration.svelteKitData === true || astroHistory) && destination?.protocol === "http:"
         && destination.hostname === "127.0.0.1" && !destination.username && !destination.password && !destination.hash
         && /^\/(?:marketplace\/(?:en-US|fr-FR|de-DE)\/item_[1-9]\d*)?$/.test(destination.pathname);
       record("Page.navigatedWithinDocument", { frame: frameId, loader: loader ?? null,
         navigationType: ["historyApi", "fragment", "other"].includes(navigationType) ? navigationType : null,
-        path: home || svelteKit ? destination.pathname : null, scheme: home || svelteKit ? "http:" : null,
-        urlSha256: home || svelteKit ? urlHash(destination.href) : null });
+        path: home || itemHistory ? destination.pathname : null, scheme: home || itemHistory ? "http:" : null,
+        urlSha256: home || itemHistory ? urlHash(destination.href) : null });
     });
     cdp.on("Page.frameDetached", (e) => record("Page.frameDetached", { frame: e.frameId, reason: e.reason }));
     cdp.on("Network.webSocketCreated", (e) => record("Network.webSocketCreated", { request: e.requestId, ...address(e.url) }));
@@ -301,6 +302,7 @@ export class PlatformLifecycle {
         ? URL.parse(e.request.url) : null;
       const data = this.contextConfiguration.svelteKitData === true && e.frameId === this.target?.target && e.type === "Fetch" && e.request.method === "GET"
         && svelteKitDataDestination(e.request.url);
+      const astroInitiator = astroHistory ? this.astroFetchCaller(e) : null;
       record("Network.requestWillBeSent", { request: e.requestId, frame: e.frameId ?? null, loader: e.loaderId, type: e.type, method: e.request.method, at: e.timestamp, wall: e.wallTime * 1000, ...address(e.request.url), urlSha256: urlHash(e.request.url),
         ...(opening?.protocol === "http:" && opening.hostname === "127.0.0.1" && opening.pathname !== "/"
           ? { homeUrlSha256: urlHash(opening.origin + "/") } : {}),
@@ -308,6 +310,7 @@ export class PlatformLifecycle {
           request: e.initiator?.requestId ?? null }, redirectStatus: e.redirectResponse?.status ?? null,
         redirectHasExtraInfo: e.redirectHasExtraInfo,
         ...(data ? { svelteKitDestination: data } : {}),
+        ...(astroInitiator ? { astroInitiator } : {}),
         ...(leptosInitiator ? { leptosInitiator } : {}),
         redirectResponse: e.redirectResponse ? { ...address(e.redirectResponse.url), urlSha256: urlHash(e.redirectResponse.url), status: e.redirectResponse.status, timing: responseTiming(e.redirectResponse) } : null });
     });
@@ -482,6 +485,27 @@ export class PlatformLifecycle {
         scripts: [describe(observer, observer.hash), describe(glue, glue.hash), describe(wasm, createHash("sha256").update(bytes).digest("hex"))] });
     } catch { /* Incomplete native observations do not account for a registration. */ }
   }
+  astroFetchCaller(e) {
+    if (e.frameId !== this.target?.target || this.frames.get(e.frameId)?.loader !== e.loaderId
+      || e.type !== "Fetch" || e.request.method !== "GET" || e.initiator?.type !== "script") return null;
+    const frames = e.initiator.stack?.callFrames;
+    const first = frames?.[0];
+    const document = URL.parse(e.documentURL);
+    if (!first || !document || document.protocol !== "http:" || document.hostname !== "127.0.0.1") return null;
+    const live = [...this.contexts.values()].filter((c) => c.live && c.default && c.frame === e.frameId);
+    if (live.length !== 1) return null;
+    const [{ context, uniqueId }] = live, scripts = this.cortenScripts?.get(context);
+    // Skip the fetch wrapper only when its exact parsed script is our observer.
+    const wrapper = scripts?.get(first.scriptId);
+    const wrapped = wrapper && first.url === "" && first.functionName === "globalThis.fetch"
+      && wrapper.hash === this.cortenObserverHash;
+    const caller = frames[wrapped ? 1 : 0], script = scripts?.get(caller?.scriptId);
+    const expected = document.origin + astroClientRouterPath;
+    if (!script || typeof script.scriptId !== "string" || !/^\d{1,16}$/.test(script.scriptId)
+      || script.executionContextId !== context || script.isModule !== true || script.hasSourceURL !== false
+      || script.url !== expected || caller.url !== expected || typeof script.hash !== "string" || !/^[a-f0-9]{64}$/.test(script.hash)) return null;
+    return { scriptId: script.scriptId, context, uniqueId, urlSha256: urlHash(script.url), scriptSha256: script.hash };
+  }
   async observeCortenRegistrations(source, mode) {
     this.moduleRegistrationMode = mode === "sveltekit" || mode === "hotwire" ? mode : null;
     const registrationEvent = this.moduleRegistrationMode ? "sveltekit-document-registration" : "corten-resource-registration";
@@ -498,7 +522,7 @@ export class PlatformLifecycle {
       const id = script.executionContextId, context = this.contexts.get(id);
       if (!context?.live || !context.default || context.frame !== this.target.target) return;
       // Transient harness evaluations cannot be the observer or a native module caller.
-      if (this.moduleRegistrationMode && (script.hasSourceURL
+      if ((this.moduleRegistrationMode || mode === "astro") && (script.hasSourceURL
         || !(script.isModule && script.url || script.hash === this.cortenObserverHash))) return;
       if (!this.cortenScripts.has(id)) this.cortenScripts.set(id, new Map());
       const scripts = this.cortenScripts.get(id);
@@ -517,6 +541,10 @@ export class PlatformLifecycle {
         ?.slice(0, this.moduleRegistrationMode === "hotwire" ? 10 : 3)
         .map(({ scriptId, lineNumber, columnNumber }) => ({ scriptId, lineNumber, columnNumber })) ?? [] });
     });
+    if (this.contextConfiguration.astroHistory === true && mode === "astro") {
+      this.cortenDebugger ??= boundedSend(this.cdp, "Debugger.enable");
+      await this.cortenDebugger;
+    }
     await boundedSend(this.cdp, "Page.addScriptToEvaluateOnNewDocument", { source });
   }
   async cortenResourceReceipt(sample) {
@@ -567,6 +595,7 @@ export class PlatformLifecycle {
             frames[i][depth[i]].columnNumber, urlHash(runtimes[i].url), runtimes[i].hash]), ...(startup.length ? { startup } : {}) };
       }
       return { ...binding, observedAt: performance.now(), observer: sample.observer, scope: sample.scope, scriptSha256: runtime.hash,
+        ...(this.contextConfiguration.astroHistory === true ? { scriptId: runtime.scriptId } : {}),
         urlSha256: urlHash(runtime.url), registrations: active.map(({ kind, documentTarget }, i) => [kind, ...documentTarget, frames[i][2].lineNumber, frames[i][2].columnNumber]) };
     } catch { return null; }
   }
