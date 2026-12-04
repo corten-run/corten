@@ -1910,6 +1910,34 @@ async fn a_closing_connection_waits_only_when_input_has_arrived() {
     }
 }
 
+/// On a runtime with no clock a close with input unread behind its answer has no drain: it shuts
+/// its write side, makes its one read, which finds a byte, and ends in the same poll, without
+/// making the drain's timer, which would panic there.
+#[test]
+fn a_close_with_unread_input_does_not_drain_where_the_runtime_has_no_clock() {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_io().build().unwrap();
+    runtime.block_on(async {
+        let (io, mut client) = PipelineIo::new(0, usize::MAX).await;
+        let writes = io.writes.clone();
+        let request = format!("GET / HTTP/1.1\r\n{HOST}connection: close\r\n\r\n{}", GET.repeat(180));
+        assert!((crate::h1::FIRST + 1..=8 * 1024).contains(&request.len()));
+        client.write_all(request.as_bytes()).await.unwrap();
+        let service = Does(|_| Response::new(Body::from("closing")));
+        let ending = AtomicBool::new(false);
+        let mut serving = std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, None, false, &ending));
+        assert!(matches!(poll_once(serving.as_mut()).await, std::task::Poll::Ready(None)), "nothing holds the close");
+        {
+            let io = writes.lock().unwrap();
+            assert!(io.shut, "the write side was shut");
+            assert_eq!((io.drain_reads, io.drained), (1, 1), "the one read that looks, and no drain");
+        }
+        let mut got = String::new();
+        client.read_to_string(&mut got).await.unwrap();
+        assert_eq!(statuses(&got), [200], "{got}");
+        assert!(got.ends_with("closing"), "{got}");
+    });
+}
+
 #[tokio::test]
 async fn a_pipeline_resumes_only_after_the_blocked_flush_completes() {
     use crate::h1::PARSED;
