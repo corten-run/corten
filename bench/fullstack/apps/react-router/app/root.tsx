@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { Link, Links, Meta, Outlet, Scripts, useLocation, type HeadersFunction } from "react-router";
+import { Links, Meta, Outlet, Scripts, useLocation, type HeadersFunction } from "react-router";
 import components from "./components.css?url";
 import styles from "./style.css?url";
 
@@ -17,7 +17,8 @@ export const headers: HeadersFunction = ({ parentHeaders, errorHeaders }) => {
 };
 
 export function Layout({ children }: { children: React.ReactNode }) {
-  const locale = useLocation().pathname.match(/^\/marketplace\/(en-US|fr-FR|de-DE)\//)?.[1] ?? "en";
+  const { pathname } = useLocation();
+  const locale = pathname.match(/^\/marketplace\/(en-US|fr-FR|de-DE)\//)?.[1] ?? "en";
   return (
     <html lang={locale}>
       <head>
@@ -28,10 +29,10 @@ export function Layout({ children }: { children: React.ReactNode }) {
       </head>
       <body>
         <header className="site-header__bar">
-          <Link to="/">Card Market</Link>
+          <a href="/">Card Market</a>
         </header>
         <main>{children}</main>
-        <Scripts />
+        {pathname !== "/" && <Scripts />}
       </body>
     </html>
   );

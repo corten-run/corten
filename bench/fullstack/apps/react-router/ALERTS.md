@@ -8,6 +8,9 @@ An accepted marketplace POST appends exactly one row after checking the locale,
 item, email and localized target. Invalid fields, missing items and cross-site
 requests do not append. The original localized messages remain the form result.
 React Router's Form calls the native route action and revalidates its loader. Without JavaScript it posts a document.
+The app sends its fixed route manifest up front; it does not observe document
+mutations to discover more routes after hydration. Home is an ordinary link
+to a document that does not load the client router.
 Only POST reaches form parsing or storage. Its validated source record is passed
 to the loader through the native request context, so a plain POST does not fetch
 again after committing. Enhanced submissions still perform native GET
