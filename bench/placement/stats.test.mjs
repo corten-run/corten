@@ -216,6 +216,14 @@ test("the sizing check gives the counts the Choice quotes from the fourth run's 
   const none = sizeByRule(pilot, e.models, { from: 70, to: 70 });
   assert.equal(none.K, null);
   assert.deepEqual(none.tried, [{ K: 70, counts: [{ model: "smoothed", failing: 12134, rank: 43 }] }]);
+  // Use the admission path across enough draws to exceed its cache and still accept the
+  // first passing width, with its exact historical failure count.
+  const bounded = sizeByRule(pilot, e.models, { from: 68, to: 70, stopAfter: LIMIT });
+  assert.equal(bounded.K, 69);
+  assert.deepEqual(bounded.tried, [
+    { K: 68, counts: [{ model: "smoothed", failing: LIMIT + 1, rank: upperRank(68) }] },
+    { K: 69, counts: [{ model: "smoothed", failing: 9996, rank: 42 }] },
+  ]);
   // Under each model kept: at 69 the smoothed resample passes and the normal model does not, so
   // were both kept 69 would not be a K. Each K tried is handed on as the scan goes.
   const seen = [], both = sizeByRule(pilot, ["normal", "smoothed"], { from: 69, to: 69, each: (t) => seen.push(t.K) });
