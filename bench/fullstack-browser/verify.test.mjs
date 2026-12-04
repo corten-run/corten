@@ -1650,6 +1650,11 @@ test("sealed Chromium TanStack capture requires the exact document registration 
   assert.equal(e.platformLifecycle.events.filter((event) => event.event === "Network.requestWillBeSent"
     && event.type === "Document" && event.path === "/" && event.replacementHome === true).length, 1);
   assert.ok(e.nativeCleanup.requests.every((r) => r.resource !== "script"), "Home must be script-free");
+  const wrongOrigin = structuredClone(e);
+  const originReads = wrongOrigin.platformLifecycle.events.filter((event) => event.replacementHomeSha256);
+  assert.ok(originReads.length > 0);
+  for (const event of originReads) event.replacementHomeSha256 = "0".repeat(64);
+  assert.equal(replayJSReplacement(wrongOrigin, profile, settings).reason, "Exact Marketplace cleanup landing not observed");
   const result = await check();
   assert.deepEqual(result.invalid, []);
   assert.equal(result.selectedComplete, true, JSON.stringify({ blocked: result.blocked, cell: selected(result) }));
