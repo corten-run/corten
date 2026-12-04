@@ -7,7 +7,7 @@ import { gunzipSync } from "node:zlib";
 import { coverage } from "../workloads/evidence.mjs";
 import { contractSha256, selectedApps } from "../workloads/registry.mjs";
 import { recordedInventory, portFor, scenarios, settingsFor, workloadFor } from "./native.mjs";
-import { verifyArtifact } from "./parity.mjs";
+import { liveRuntimeSources, verifyArtifact } from "./parity.mjs";
 import { fanoutProfile, fanoutTeardownRefusals, verifyFanout } from "./fanout.mjs";
 
 // A stopped run can retain a non-empty prefix, never a reordered/substituted
@@ -196,7 +196,7 @@ export async function verifyRound(directory) {
   if (observedRuntimes) {
     assert.ok(names.has(runtimeFile), "missing Live runtime observations");
     const { verifyLiveRuntimeReceipt } = await import("./runtime-observations.mjs");
-    runtimeObservations = verifyLiveRuntimeReceipt(await json(runtimeFile), plan, observedRuntimes);
+    runtimeObservations = verifyLiveRuntimeReceipt(await json(runtimeFile), plan, observedRuntimes, liveRuntimeSources);
   } else assert.ok(!names.has(runtimeFile), "unrequested Live runtime observations");
   return { group: plan.group, passed: passedApps, measured: measuredApps, unqualified,
     inspected: [...inspected], missing: plan.apps.filter((a) => !passedApps.includes(a)),

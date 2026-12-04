@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { runtimeImageId, validRuntimeObservation } from "../catalog/apparatus.mjs";
 import { observeRuntime } from "../catalog/runtime-version.mjs";
-import { liveRuntimeSources } from "./parity.mjs";
 
 const schema = "native-live-runtime-observations/v1";
 const exact = (value, keys) => value && typeof value === "object" && !Array.isArray(value)
@@ -31,11 +30,7 @@ export async function observeLiveRuntime(app, { imageId, containerId }, { inspec
   return { imageId, containerId, observation };
 }
 
-export function liveRuntimeReceipt({ group, round, commit, runtimeObservationSources: sources }, apps) {
-  return { schema, group, round, commit, sources, apps };
-}
-
-export function verifyLiveRuntimeReceipt(receipt, plan, expected) {
+export function verifyLiveRuntimeReceipt(receipt, plan, expected, liveRuntimeSources) {
   assert.ok(exact(receipt, ["schema", "group", "round", "commit", "sources", "apps"]) && receipt.schema === schema
     && receipt.group === plan.group && receipt.round === plan.round && receipt.commit === plan.commit
     && exact(receipt.apps, [...expected.keys()]), "Live runtime observation round or inventory differs");

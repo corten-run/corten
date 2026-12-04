@@ -27,45 +27,21 @@ const here = dirname(fileURLToPath(import.meta.url)), root = resolve(here, "../.
 const nativeInstanceFormat = '{"Id":{{json .Id}},"Image":{{json .Image}},"NetworkSettings":{"Ports":{{json .NetworkSettings.Ports}}}}';
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 export const liveRuntimeSources = Object.freeze([
-  "bench/live/runtime-observations.mjs", "bench/catalog/runtime-version.mjs", "bench/catalog/apparatus.mjs",
+  "bench/live/runtime-probe.mjs", "bench/live/runtime-observations.mjs",
+  "bench/catalog/runtime-version.mjs", "bench/catalog/apparatus.mjs",
 ]);
 const runtimeSourceHashes = async () => Object.fromEntries(await Promise.all(liveRuntimeSources.map(async (path) =>
   [path, hash(await readFile(join(root, path)))])));
-let runtimePreparation;
-async function loadRuntimeObservations() {
-  const { registerHooks } = await import("node:module");
-  const suffix = `?corten-live-runtime=${randomUUID()}`;
-  const urls = new Map(liveRuntimeSources.map((path) => {
-    const url = pathToFileURL(join(root, path)).href;
-    return [url, url + suffix];
-  }));
-  const paths = new Map([...urls.values()].map((url, i) => [url, liveRuntimeSources[i]]));
-  const loaded = new Map();
-  // Use distinct module identities so an ordinary Catalog import cannot supply a cached parser.
-  // Hash the source handed to Node, not a later read of the file.
-  const hooks = registerHooks({
-    resolve(specifier, context, next) {
-      const result = next(specifier, context);
-      const url = paths.has(context.parentURL) && urls.get(result.url);
-      return url ? { ...result, url } : result;
-    },
-    load(url, context, next) {
-      const result = next(url, context), path = paths.get(url);
-      if (path) {
-        assert.equal(result.format, "module", "Live runtime observation source must be a module");
-        const source = result.source;
-        assert.ok(typeof source === "string" || ArrayBuffer.isView(source) || source instanceof ArrayBuffer,
-          "Live runtime observation module source is unavailable");
-        loaded.set(path, hash(source instanceof ArrayBuffer ? Buffer.from(source) : source));
-      }
-      return result;
-    },
-  });
-  try {
-    const runtime = await import(paths.keys().next().value);
-    assert.ok(liveRuntimeSources.every((path) => loaded.has(path)), "Live runtime observation import did not load the complete source");
-    return { runtime, sources: Object.fromEntries(liveRuntimeSources.map((path) => [path, loaded.get(path)])) };
-  } finally { hooks.deregister(); }
+export function runRuntimeProbe(app, { imageId, containerId }, { entry, sources }, spawn = spawnSync) {
+  // Parser code runs in a fresh process, not under the runner's loader hooks or module cache.
+  const env = Object.fromEntries(Object.entries(process.env)
+    .filter(([key]) => !["NODE_OPTIONS", "NODE_DISABLE_COMPILE_CACHE"].includes(key.toUpperCase())));
+  env.NODE_DISABLE_COMPILE_CACHE = "1";
+  const result = spawn(process.execPath, ["--input-type=module", "-", app, imageId, containerId, JSON.stringify(sources)],
+    { input: entry, cwd: root, env, encoding: "utf8", timeout: 25_000, maxBuffer: 8192, killSignal: "SIGKILL" });
+  assert.ok(!result.error && result.signal === null && result.status === 0, "Live runtime probe could not run with the recorded source");
+  try { return JSON.parse(result.stdout); }
+  catch { assert.fail("Live runtime probe did not return a receipt"); }
 }
 async function executableHash(path) {
   const digest = createHash("sha256");
@@ -346,9 +322,10 @@ export async function runLiveAdapters({ group, out, requested, build, round, pro
   { spawn = spawnSync, chromium, signal: testSignal, journey = browserJourney, fanout = fanoutJourney } = {}) {
   assert.equal(typeof runtimeObservations, "boolean", "invalid Live runtime observation option");
   assert.ok(!runtimeObservations || !isolated, "Live runtime observations are standalone only");
-  const prepared = runtimeObservations ? await (runtimePreparation ??= loadRuntimeObservations()) : null;
-  const runtime = prepared?.runtime;
-  if (prepared) assert.deepEqual(await runtimeSourceHashes(), prepared.sources, "Live runtime observation source differs from the loaded module");
+  const prepared = runtimeObservations ? {
+    entry: await readFile(join(root, liveRuntimeSources[0])), sources: await runtimeSourceHashes(),
+  } : null;
+  if (prepared) assert.ok(hash(prepared.entry) === prepared.sources[liveRuntimeSources[0]], "Live runtime probe source changed");
   const identity = process.env[browserDockerGateEnv];
   const dockerGate = identity === undefined ? undefined : { fd: browserDockerGateChildFd, identity };
   if (dockerGate) {
@@ -385,7 +362,7 @@ export async function runLiveAdapters({ group, out, requested, build, round, pro
       "browser application delivery waits for the active publisher acknowledgement; receivedAt and raw CDP record actual native arrival separately"] };
   await writeFile(join(out, "plan.json"), JSON.stringify(plan, null, 2));
   await writeFile(join(out, "source.diff.gz"), gzipSync(diff));
-  const cells = [], observedRuntimes = runtime ? {} : null;
+  const cells = [], observedRuntimes = prepared ? {} : null;
   const retainWorkloadEnd = group === "live-delivery" && isolated && measure;
   const stop = new AbortController(), signal = testSignal ? AbortSignal.any([stop.signal, testSignal]) : stop.signal;
   const handlers = ["SIGINT", "SIGTERM", "SIGHUP"].map((name) => [name, () => stop.abort(new Error(`native live runner cancelled (${name})`))]);
@@ -534,12 +511,9 @@ export async function runLiveAdapters({ group, out, requested, build, round, pro
         }
         signal.throwIfAborted();
         assert.deepEqual(await appSources(), sourceHashes, "native source changed during measurement");
-        if (runtime && qualified.length) {
+        if (prepared && qualified.length) {
           signal.throwIfAborted();
-          const inspect = (id) => inspectOwnedLiveContainer((args) => command("docker", args,
-            { timeout: 5000, maxBuffer: 256 * 1024, killSignal: "SIGKILL" }, spawn, true), id);
-          const exec = (args, options) => spawn("docker", args, { cwd: root, encoding: "utf8", ...options });
-          observedRuntimes[app] = await runtime.observeLiveRuntime(app, provenance, { inspect, exec });
+          observedRuntimes[app] = runRuntimeProbe(app, provenance, prepared, spawn);
         }
       } catch (error) {
         if (!signal.aborted || error !== signal.reason) adapterError = error;
@@ -552,7 +526,7 @@ export async function runLiveAdapters({ group, out, requested, build, round, pro
           if (artifact && !wroteScenarios) await saveScenarios();
           if (measurementArtifact) await writeFile(join(out, measurementArtifact),
             JSON.stringify({ app, group, profile: fanoutProfile, files: measurementFiles }, null, 2));
-          if (runtime && qualified.length && !observedRuntimes[app]) {
+          if (prepared && qualified.length && !observedRuntimes[app]) {
             const { imageId, containerId } = qualified[0].provenance;
             observedRuntimes[app] = { imageId, containerId, observation: { status: "unavailable", reason: "capture-not-completed" } };
           }
@@ -600,10 +574,11 @@ export async function runLiveAdapters({ group, out, requested, build, round, pro
     ledger.readyForLoad = !signal.aborted && rows.every((r) => r.implementation === "implemented" && r.parity === "passed"
       && (!measure || r.measurement === "complete"));
     await writeFile(join(out, "coverage.json"), JSON.stringify(ledger, null, 2));
-    if (runtime) {
+    if (prepared) {
       assert.deepEqual(await runtimeSourceHashes(), plan.runtimeObservationSources, "Live runtime observation source changed during capture");
       await writeFile(join(out, "runtime-observations.json"),
-        JSON.stringify(runtime.liveRuntimeReceipt(plan, observedRuntimes), null, 2), { flag: "wx" });
+        JSON.stringify({ schema: "native-live-runtime-observations/v1", group, round: plan.round, commit: plan.commit,
+          sources: prepared.sources, apps: observedRuntimes }, null, 2), { flag: "wx" });
     }
   }
   return cells.length === selectedApps(group).length && cells.every((c) => c.parity === "passed" && (!measure || c.measurement === "complete"));

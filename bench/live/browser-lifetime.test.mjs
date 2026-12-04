@@ -15,7 +15,7 @@ import { isDeepStrictEqual } from "node:util";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { fanoutJourney, waitForFanoutDrain } from "./fanout.mjs";
 import { portFor, settingsFor, workloadFor } from "./native.mjs";
-import { browserJourney, runLiveAdapters } from "./parity.mjs";
+import { browserJourney, liveRuntimeSources, runLiveAdapters } from "./parity.mjs";
 import { verifyRound } from "./verify.mjs";
 import { browserDockerGateChildFd, browserDockerGateEnv, browserDockerGateIdentity } from "../workloads/isolated/host-lifetime.mjs";
 import { liveActorCpus } from "../workloads/isolated/native-roles.mjs";
@@ -161,11 +161,16 @@ for (const cancel of [false, true]) test(cancel ? "cancellation during the final
     signal: stop.signal,
     chromium: { async launch() { return browser; } },
     spawn(program, args, invocation) {
-      if (args[0] !== "exec") return spawn(program, args);
-      assert.equal(program, "docker");
-      assert.deepEqual(args, ["exec", provenance.containerId, "node", "--version"]);
-      assert.equal(invocation.timeout, 10_000); assert.equal(invocation.maxBuffer, 4096);
-      history.push("version:express"); return { status: 0, signal: null, stdout: "v24.22.2\n" };
+      if (program !== process.execPath) return spawn(program, args);
+      const { imageId, containerId } = provenance;
+      assert.deepEqual(args.slice(0, -1), ["--input-type=module", "-", "express", imageId, containerId]);
+      assert.equal(invocation.timeout, 25_000); assert.equal(invocation.maxBuffer, 8192);
+      assert.equal(invocation.env.NODE_DISABLE_COMPILE_CACHE, "1");
+      assert.equal(Object.keys(invocation.env).some((key) => key.toUpperCase() === "NODE_OPTIONS"), false);
+      assert.equal(JSON.parse(args.at(-1))[liveRuntimeSources[0]], createHash("sha256").update(invocation.input).digest("hex"));
+      history.push("version:express");
+      return { status: 0, signal: null, stdout: JSON.stringify({ imageId, containerId,
+        observation: { status: "observed", imageId, engine: "node", version: "24.22.2" } }) };
     },
     async journey(_browser, _base, _input, { scenario }) {
       const { app, group, scenario: _name, provenance, workload, settings, schema, profile, ...observed } = await savedExpress(scenario);
@@ -181,7 +186,7 @@ for (const cancel of [false, true]) test(cancel ? "cancellation during the final
   if (cancel) await assert.rejects(run, /stopped during source scan/);
   else await run;
   const plan = JSON.parse(await readFile(join(out, "plan.json"), "utf8"));
-  for (const path of ["bench/live/runtime-observations.mjs", "bench/catalog/runtime-version.mjs", "bench/catalog/apparatus.mjs"]) {
+  for (const path of liveRuntimeSources) {
     const bytes = await readFile(new URL(`../../${path}`, import.meta.url));
     assert.equal(plan.runtimeObservationSources[path], createHash("sha256").update(bytes).digest("hex"));
   }

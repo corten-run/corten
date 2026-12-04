@@ -6,7 +6,7 @@ import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { gzipSync, gunzipSync } from "node:zlib";
-import { liveRuntimeSources, runLiveAdapters, verifyArtifact } from "./parity.mjs";
+import { liveRuntimeSources, runLiveAdapters, runRuntimeProbe, verifyArtifact } from "./parity.mjs";
 import { observeLiveRuntime } from "./runtime-observations.mjs";
 import { verifyRound } from "./verify.mjs";
 import { verifyFanout } from "./fanout.mjs";
@@ -63,17 +63,30 @@ test("the isolated Live path refuses runtime observations before Docker or outpu
     { spawn() { assert.fail("must not start a command"); } }), /runtime observations are standalone only/);
 });
 
-test("the standalone capture refuses parser bytes that differ from the file it records", async () => {
-  // The ordinary parser is already cached. Change only the bytes served to the new capture.
+test("the standalone runtime child ignores ambient loaders and refuses a changed source digest", async () => {
+  const bytes = await Promise.all(liveRuntimeSources.map((path) => readFile(new URL(`../../${path}`, import.meta.url))));
+  const sources = Object.fromEntries(liveRuntimeSources.map((path, i) => [path, createHash("sha256").update(bytes[i]).digest("hex")]));
+  let parentLoads = 0;
   const hooks = registerHooks({ load(url, context, next) {
-    const result = next(url, context);
-    return url.includes("/bench/catalog/runtime-version.mjs?corten-live-runtime=")
-      ? { ...result, source: Buffer.concat([Buffer.from(result.source), Buffer.from("\n// changed during load\n")]) } : result;
+    if (url.includes("/bench/catalog/runtime-version.mjs")) { parentLoads++; assert.fail("unexpected parent parser load"); }
+    return next(url, context);
   } });
+  const before = process.env.NODE_OPTIONS;
   try {
-    await assert.rejects(runLiveAdapters({ group: "live-delivery", runtimeObservations: true },
-      { spawn() { assert.fail("must not start a command"); } }), /source differs from the loaded module/);
-  } finally { hooks.deregister(); }
+    process.env.NODE_OPTIONS = "--import=data:text/javascript,throw%20new%20Error('unexpected%20runtime%20preload')";
+    const probe = { entry: bytes[0], sources };
+    assert.throws(() => runRuntimeProbe("corten", binding, { ...probe,
+      sources: { ...sources, "bench/catalog/runtime-version.mjs": "0".repeat(64) },
+    }), /could not run with the recorded source/);
+    assert.deepEqual(runRuntimeProbe("corten", binding, probe), {
+      ...binding, observation: { status: "unavailable", reason: "no-runtime-probe" },
+    });
+    assert.equal(parentLoads, 0);
+  } finally {
+    hooks.deregister();
+    if (before === undefined) delete process.env.NODE_OPTIONS;
+    else process.env.NODE_OPTIONS = before;
+  }
 });
 
 const containerId = "a".repeat(64), imageId = `sha256:${"b".repeat(64)}`;
