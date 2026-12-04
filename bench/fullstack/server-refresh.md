@@ -377,3 +377,9 @@ npm resolved their updated build and runtime dependencies in this app's own lock
 The standalone adapter mode, middleware preload, Node image and workload definitions are unchanged.
 These dependencies change future build inputs; replay saved runs with their measured checkout.
 This refresh does not establish a speedup or qualify a new result.
+
+The Astro app's build also takes the
+[`@types/node` 24.19.4 patch](https://www.npmjs.com/package/@types/node/v/24.19.4),
+keeping the 24.x declaration line. Only that lock entry changes; the `undici-types`,
+TypeScript, Astro, and Node adapter pins are unchanged. This updates a future
+build input, not a timing result or an existing reservation.
