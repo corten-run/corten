@@ -14092,6 +14092,17 @@ rules something out.
     (40,484 to 40,535), `post-chunked-own` 161 more (45,794 to 45,955), `close-own` 120 more
     (25,259 to 25,379, +0.475%) and `pipeline-own` at depth 16 9 more: each no more than at
     the sixth round's head. The switch-off rows moved by -11 to +3);
+    measured (the same kit on `72b3003c35` against the eighth round's code, `1d2f5d63ad`: it
+    passes as counted. All 45 masked answers matched and no allocation count rose; one idle
+    reading, before any byte with `own_http1` on, rose 2,048 bytes, under its 16,384 allowed.
+    The ordinary `-own` rows at depth one counted 7 to 9 more instructions a request,
+    `switch-own` 33 more (40,482 to 40,515), `post-chunked-own` 122 more (45,793 to 45,915),
+    `close-own` 93 more (25,271 to 25,364, +0.368%) and `pipeline-own` at depth 16 9 more:
+    each no more than at the seventh round's code. The switch-off rows moved by -11 to +13.
+    Before it, nine counts each of `close-own` on the first form of the round, which told the
+    header timeout apart in the look before a request, and on a second form that did so in the
+    look's read, gave about 20 more than the seventh round's code, and that look was left as
+    it was);
     measured (a focused Linux request-cost comparison used a median of three counts per
     case. For `close-own` the base `72b3003c35` took 25,299 instructions per request. Waiting
     to drain only on evidence brought the previous 29,380 down to 25,592 (`30bea8d68`). With
@@ -14418,7 +14429,14 @@ rules something out.
     2026-12-03, both canonical release gates at `e32a7f296e`, each sending 257,818 streams with
     seed 20261124, with the same totals as at `dec943c25b` and no failures (both builds without
     link-time optimization), and the library tests with the default features, with all
-    features and with the own connection forced.
+    features and with the own connection forced;
+    2026-12-03, the regressions for an upload read or dropped past the header timeout, with and
+    without a send timeout, the look past an upload given up, and a send that fails while a
+    head is read, each failing before its fix (the last with either arm returning the error),
+    at `ba9060635d`;
+    2026-12-03, `bench/request-cost` on `72b3003c35` against `1d2f5d63ad`, above, and the
+    library tests with the default features, with all features and with the own connection
+    forced at `1d2f5d63ad`.
 
 ## Rules
 
