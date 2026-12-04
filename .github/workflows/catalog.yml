@@ -1,10 +1,14 @@
 name: Catalog Contract
 
 on:
-  pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
+    inputs:
+      pilot-cold-run:
+        description: Successful cold pilot run ID (omit both inputs for cold)
+        type: string
+      pilot-artifact:
+        description: Immutable tools artifact ID from that run
+        type: string
 
 # Only PRs share a ref group. Main pushes must not cancel one another when admitted out of order.
 concurrency:
@@ -53,8 +57,13 @@ jobs:
           node-version-file: .node-version
       - id: scope
         env:
-          GITHUB_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
-        run: node scripts/benchmark-scope.mjs catalog-cumulative-v1
+          PILOT_RUN: ${{ inputs.pilot-cold-run }}
+          PILOT_ARTIFACT: ${{ inputs.pilot-artifact }}
+        run: |
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/codex/i2735-leptos-pilot ]]
+          [[ ( -z "$PILOT_RUN" && -z "$PILOT_ARTIFACT" ) ||
+            ( "$PILOT_RUN" =~ ^[1-9][0-9]*$ && "$PILOT_ARTIFACT" =~ ^[1-9][0-9]*$ ) ]]
+          printf 'apps=["leptos"]\njson=false\n' >> "$GITHUB_OUTPUT"
 
   harness:
     needs: scope
@@ -139,22 +148,34 @@ jobs:
       - name: Test the localized Corten app
         if: matrix.app == 'corten'
         run: cargo test --manifest-path bench/marketplace/corten/Cargo.toml --locked
-      - name: Find a matching Leptos tools cache on main
+      - name: Admit the same-commit cold pilot artifact
         id: leptos-tools
-        if: >-
-          matrix.app == 'leptos' && vars.CATALOG_LEPTOS_TOOLS_CACHE == 'true' &&
-          (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
-        continue-on-error: true
+        if: matrix.app == 'leptos'
+        timeout-minutes: 1
         env:
           GH_TOKEN: ${{ github.token }}
+          PILOT_RUN: ${{ inputs.pilot-cold-run }}
+          PILOT_ARTIFACT: ${{ inputs.pilot-artifact }}
         run: |
           key=$(bash scripts/catalog-leptos-tools.sh key)
           printf 'key=%s\n' "$key" >> "$GITHUB_OUTPUT"
-          node scripts/ci-apparatus-tools.mjs "$key" leptos
+          if [[ -z "$PILOT_RUN" && -z "$PILOT_ARTIFACT" ]]; then exit 0; fi
+          [[ "$PILOT_RUN" =~ ^[1-9][0-9]*$ && "$PILOT_ARTIFACT" =~ ^[1-9][0-9]*$ && "$PILOT_RUN" != "$GITHUB_RUN_ID" ]]
+          cold=$(timeout -k 2s 15s gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PILOT_RUN")
+          jq -e --arg sha "$GITHUB_SHA" --arg branch "$GITHUB_REF_NAME" '
+            .head_sha == $sha and .head_branch == $branch and .event == "workflow_dispatch" and
+            .path == ".github/workflows/catalog.yml" and .status == "completed" and .conclusion == "success"
+          ' <<< "$cold" >/dev/null
+          artifact=$(timeout -k 2s 15s gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$PILOT_ARTIFACT")
+          digest=$(jq -er --arg sha "$GITHUB_SHA" --arg run "$PILOT_RUN" --arg key "$key" '
+            select(.expired == false and .workflow_run.head_sha == $sha and (.workflow_run.id | tostring) == $run and
+              .name == ("leptos-cache-pilot-" + $key) and .size_in_bytes > 0) |
+            .digest | select(type == "string" and test("^sha256:[a-f0-9]{64}$")) | sub("^sha256:"; "")
+          ' <<< "$artifact")
+          printf 'run=%s\nartifact=%s\nsha256=%s\n' "$PILOT_RUN" "$PILOT_ARTIFACT" "$digest" >> "$GITHUB_OUTPUT"
       - name: Download the exact Leptos tools cache
         id: leptos-download
         if: matrix.app == 'leptos' && steps.leptos-tools.outputs.artifact != ''
-        continue-on-error: true
         timeout-minutes: 3
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -177,19 +198,18 @@ jobs:
         id: leptos-builder
         if: >-
           matrix.app == 'leptos' && (steps.leptos-verify.outcome == 'success' ||
-          (steps.leptos-tools.outputs.key != '' && github.event_name == 'push' && github.ref == 'refs/heads/main'))
-        continue-on-error: true
+          (steps.leptos-tools.outputs.key != '' && inputs.pilot-cold-run == ''))
         timeout-minutes: 2
         run: bash scripts/catalog-leptos-tools.sh create "catalog-leptos-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
       - name: Seed the verified Leptos tools stage
         id: leptos-seed
         if: matrix.app == 'leptos' && steps.leptos-verify.outcome == 'success' && steps.leptos-builder.outcome == 'success'
-        continue-on-error: true
         timeout-minutes: 2
         run: |
           builder="catalog-leptos-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           result=$(bash scripts/catalog-leptos-tools.sh seed "$builder" "$RUNNER_TEMP/catalog-leptos-import" \
             "$RUNNER_TEMP/catalog-leptos-seed.jsonl")
+          [[ "$result" == hit ]]
           printf 'cache=%s\n' "$result" >> "$GITHUB_OUTPUT"
       - name: Select the private Leptos builder
         id: leptos-use
@@ -441,25 +461,24 @@ jobs:
             bench/fullstack/apps/nextjs/work/bounded-qualification-api.json
           if-no-files-found: warn
           retention-days: 14
-      - name: Export only the Leptos tools stage on main
+      - name: Export only the Leptos tools stage for this cold pilot
         id: leptos-export
         if: >-
-          matrix.app == 'leptos' && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-          steps.leptos-use.outcome == 'success' && steps.leptos-seed.outputs.cache != 'hit'
-        continue-on-error: true
+          matrix.app == 'leptos' && github.event_name == 'workflow_dispatch' &&
+          github.ref == 'refs/heads/codex/i2735-leptos-pilot' && inputs.pilot-cold-run == '' &&
+          steps.leptos-use.outcome == 'success'
         timeout-minutes: 4
         run: bash scripts/catalog-leptos-tools.sh export "$BUILDX_BUILDER" "$RUNNER_TEMP/catalog-leptos-export"
       - name: Upload the Leptos tools cache
         id: leptos-upload
         if: matrix.app == 'leptos' && steps.leptos-export.outcome == 'success'
-        continue-on-error: true
         timeout-minutes: 3
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: catalog-leptos-tools-v1-${{ steps.leptos-tools.outputs.key }}-${{ github.run_attempt }}
+          name: leptos-cache-pilot-${{ steps.leptos-tools.outputs.key }}
           path: ${{ runner.temp }}/catalog-leptos-export/
           compression-level: 0
-          retention-days: 2
+          retention-days: 1
           if-no-files-found: error
       - name: Remove the private Leptos builder
         if: always() && matrix.app == 'leptos' && steps.leptos-builder.outcome != 'skipped' && steps.leptos-builder.outcome != ''
