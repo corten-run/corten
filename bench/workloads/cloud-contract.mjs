@@ -45,15 +45,7 @@ export function fleetCreateMode(group, fleet, remainingRegion) {
   if (json) return json.loadLayout;
   return createMode(stagedFleet(fleet) && !fleet.single ? fleetHost(remainingRegion).region : fleet.host.region);
 }
-export function fleetProviderCreateMode(group, fleet, remainingRegion) {
-  const mode = fleetCreateMode(group, fleet, remainingRegion);
-  return fleet.single?.sshKeepalive ? mode + "+ssh-keepalive" : mode;
-}
 export function providerCreateHost(mode) {
-  if (typeof mode === "string" && mode.endsWith("+ssh-keepalive")) {
-    mode = mode.slice(0, -"+ssh-keepalive".length);
-    assert.ok(mode !== "legacy" && !mode.includes("+"), "SSH keepalive requires a dedicated allocation");
-  }
   if (mode === "legacy" || mode === alternateFleetMode) return legacyHost;
   if (mode === "dedicated") return host;
   if (mode === catalogFleetPlacement.loadLayout) return catalogFleetPlacement.host;
@@ -134,10 +126,8 @@ function fleetHost(region, regions = fleetRegions) {
 function fleetSelection(single) {
   const current = selection();
   if (!single) return current;
-  exact(single, ["group", "indexSha256", "checkout", ...["offlineHandoff", "loadLayout", "replacesQuarantineSha256", "sshKeepalive"].filter((key) => single[key] !== undefined)]);
+  exact(single, ["group", "indexSha256", "checkout", ...["offlineHandoff", "loadLayout", "replacesQuarantineSha256"].filter((key) => single[key] !== undefined)]);
   if (single.offlineHandoff !== undefined) assert.equal(single.offlineHandoff, true, "offline handoff marker");
-  if (single.sshKeepalive !== undefined)
-    assert.ok(single.sshKeepalive === true && single.offlineHandoff === undefined, "SSH keepalive requires a monitored reservation");
   assert.ok(groupNames.includes(single.group), "unknown independent group");
   if (single.loadLayout !== undefined) assert.ok(jsonFleetPlacementFor(single.group, single.loadLayout), "unknown independent group load layout");
   if (single.replacesQuarantineSha256 !== undefined) full(single.replacesQuarantineSha256, /[a-f0-9]{64}/, "create quarantine replacement digest");
@@ -668,36 +658,6 @@ bootcmd:
     ( set -C; printf '%s\\n' '[Unit]' 'ConditionPathExists=!${rootManagerDropIn}' > "$dropin" )
     systemctl daemon-reload
 `;
-const keepaliveUserData = preloginUserData + `    ssh_dir=/etc/ssh/sshd_config.d
-    test -d "$ssh_dir"
-    test ! -L "$ssh_dir"
-    ssh_dropin="$ssh_dir/00-corten-benchmark-keepalive.conf"
-    keepalive() { printf '%s\\n' 'ClientAliveInterval 10' 'ClientAliveCountMax 2'; }
-    test ! -L "$ssh_dropin"
-    if test -e "$ssh_dropin"; then
-      test -f "$ssh_dropin"
-      keepalive | cmp -s -- "$ssh_dropin" -
-    else
-      ( set -C; keepalive > "$ssh_dropin" )
-    fi
-    if systemctl is-active --quiet ssh.service; then
-      /usr/sbin/sshd -t
-      systemctl reload ssh.service
-    fi
-`;
-export const preloginUserDataFor = (sshKeepalive) => sshKeepalive === true ? keepaliveUserData : preloginUserData;
-export const providerUserData = (mode) => mode === "legacy"
-  ? undefined : preloginUserDataFor(mode.endsWith("+ssh-keepalive"));
-// Host keys and the sshd runtime directory exist by the first pinned login.
-// Check the effective root settings there, before creating the workspace.
-export const bootstrapSshProbe = (s) => s.fleet?.single?.sshKeepalive ? String.raw`if [[ -v SSH_CONNECTION ]] && read -r peer port local server_port <<< "$SSH_CONNECTION" &&
-   effective=$(/usr/sbin/sshd -T -C "user=root,addr=$peer,host=$peer,laddr=$local,lport=$server_port" 2>/dev/null) &&
-   printf '%s\n' "$effective" | grep -Fx 'clientaliveinterval 10' >/dev/null &&
-   printf '%s\n' "$effective" | grep -Fx 'clientalivecountmax 2' >/dev/null; then
-  exit 0
-fi
-printf '%s\n' 'benchmark SSH keepalive policy not effective' >&2
-exit 1` : "true";
 const rootManagerBinding = (s) => s.group && s.control && (s.control.monitor || s.fleet?.single?.offlineHandoff)
   ? `/run/corten-bench-control-${s.token}/binding.json` : null;
 const rootManagerPolicy = (marker, prelogin = false) => `test -f '${marker}'

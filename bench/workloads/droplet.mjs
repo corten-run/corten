@@ -6,12 +6,12 @@ import { closeSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdt
   renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { assertFleetCensus, bootstrapSshProbe, bootstrapWorkspaceScript, canSkipHostChromium, fleetCatalogCommand, fleetRegion, installBenchmarkUnit, ownedDroplet, reservation, rootManagerCheckSeconds, rootManagerDrainSeconds, stagedFleet, tags, terminalUnit, validateLaunchFleet } from "./cloud-contract.mjs";
+import { assertFleetCensus, bootstrapWorkspaceScript, canSkipHostChromium, fleetCatalogCommand, fleetRegion, installBenchmarkUnit, ownedDroplet, reservation, rootManagerCheckSeconds, rootManagerDrainSeconds, stagedFleet, tags, terminalUnit, validateLaunchFleet } from "./cloud-contract.mjs";
 import { bootstrapMarker, bootstrapReadScript, remoteFiles } from "./cloud-remote.mjs";
 import { archiveLimit, archiveMembers, digest, discardPublicationStage, durable, durableCopy, durableNew, evidenceFileIdentity, extractArchive, fileHash, physical, regular, resolveStateRoot, syncDirectory,
   pinEvidenceTree, treeHash, verifyArchiveTree, withReservedDownload, withVerifiedArchive } from "./cloud-local.mjs";
 import { absentCollectionCandidate, absentCollectionPolicy, campaignOutcome, controllerFailure, controllerState, erroredCreate, fleetCatalogResult, full,
-  pendingCreate, providerAccount, providerFailure, sealedCollectionCandidate, sealedCollectionPolicy, unitQuery, unsentCreate, unsentDelete, validateOptions } from "./cloud-options.mjs";
+  pendingCreate, providerAccount, providerFailure, sealedCollectionCandidate, sealedCollectionPolicy, unitQuery, unsentCreate, unsentDelete, useBootstrapSshKeepalive, validateOptions } from "./cloud-options.mjs";
 import { auditDelivery, auditProtocol, auditScript } from "./cloud-audit.mjs";
 import { collectRefusal, inspectCampaign } from "./cloud-validation.mjs";
 import { captureValidation, validationTask } from "./cloud-validation-snapshot.mjs";
@@ -1695,6 +1695,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
           provider: { accountId: options.accountId, context: options.context }, fullGroupQualified: false, benchPackage: true, gitSource: true, trixieUpstream: true,
           ...(fleet && canSkipHostChromium(options.group) ? { skipHostChromium: true } : {}),
           ...(fleet ? { quietBootstrap: "prelogin" } : {}),
+          ...(useBootstrapSshKeepalive(fleet) ? { sshKeepalive: true } : {}),
           ...(stagedFleet(fleet) ? { boundedBootstrapApt: true } : {}),
           ...(stagedFleet(fleet) && !fleet.single?.offlineHandoff && fleet.host.image === "ubuntu-24-04-x64"
             ? { nobleSecurityMirror: true } : {}),
@@ -1795,9 +1796,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
             && completed[0].id > 0 && String(completed[0].id) === state.id,
           "completed create and owned host differ; preserve reservation without provisioning");
           await waitForSsh();
-          const readiness = await ssh(bootstrapSshProbe(state), 30000, true);
-          assert.equal(readiness.status, 0, state.fleet?.single?.sshKeepalive
-            ? "SSH keepalive readiness unconfirmed; never retry or relaunch" : "SSH unavailable; never retry or relaunch");
+          assert.equal((await ssh("true", 30000, true)).status, 0, "SSH unavailable; never retry or relaunch");
           await ssh(bootstrapWorkspaceScript(state, { launch: true }));
           for (const [name, content] of Object.entries(remoteFiles(state))) {
             durable(join(local, name), content); await scp(join(local, name), `root@${state.ip}:/bench/${name}`);

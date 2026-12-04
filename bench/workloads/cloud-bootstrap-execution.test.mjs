@@ -4,9 +4,10 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { bootstrapSshProbe, bootstrapWorkspaceScript, fleetPlan, installBenchmarkUnit, preloginUserData, preloginUserDataFor, remoteFiles, reservation } from "./cloud-contract.mjs";
+import { bootstrapWorkspaceScript, fleetPlan, installBenchmarkUnit, preloginUserData, remoteFiles, reservation } from "./cloud-contract.mjs";
 import { controlRequest, guardianSha256 } from "./cloud-control-runtime.mjs";
 import { digest } from "./cloud-local.mjs";
+import { preloginUserDataFor } from "./cloud-options.mjs";
 import { remoteFiles as productionFiles } from "./cloud-remote.mjs";
 import { settledBootstrap } from "./cloud-retirement.mjs";
 import { groupNames } from "./registry.mjs";
@@ -304,27 +305,6 @@ test("the marked boot command installs and reloads only its fixed SSH drop-in", 
   assert.equal(collision.status, 1);
   assert.doesNotMatch(collision.stdout, /reload ssh/);
   assert.equal(readFileSync(dropIn, "utf8"), "ClientAliveInterval 0\n");
-});
-
-test("the first pinned SSH probe refuses an overridden or unreadable keepalive policy", {
-  skip: process.platform !== "linux",
-}, () => {
-  assert.equal(bootstrapSshProbe({}), "true");
-  const check = bootstrapSshProbe({ fleet: { single: { sshKeepalive: true } } }).replace("/usr/sbin/sshd", "sshd");
-  for (const [interval, count, status] of [[10, 2, 0], [0, 2, 0], [10, 3, 0], [10, 2, 1]]) {
-    const result = spawnSync("/bin/bash", [], { input: `set -euo pipefail
-      SSH_CONNECTION='192.0.2.1 12345 192.0.2.2 22'
-      sshd() {
-        test "$*" = '-T -C user=root,addr=192.0.2.1,host=192.0.2.1,laddr=192.0.2.2,lport=22' || return 9
-        printf 'clientaliveinterval %s\\nclientalivecountmax %s\\n' ${interval} ${count}
-        return ${status}
-      }
-      ${check}`, encoding: "utf8", timeout: 3000 });
-    const accepted = interval === 10 && count === 2 && status === 0;
-    assert.equal(result.status, accepted ? 0 : 1, result.stderr);
-    assert.equal(result.stdout, "");
-    assert.equal(result.stderr, accepted ? "" : "benchmark SSH keepalive policy not effective\n");
-  }
 });
 
 function executeRootManager(t, script, { mode = "drain", marker = true, prior, quiet } = {}) {

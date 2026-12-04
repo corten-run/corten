@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import * as contract from "./cloud-contract.mjs";
 import { digest } from "./cloud-local.mjs";
+import { bootstrapProviderMode, providerBaseMode } from "./cloud-options.mjs";
 import { accountId, commit, context, harness, syntheticCatalogProvider, syntheticPlacement } from "./cloud-fixtures.mjs";
 import { productionPlan } from "./cloud-production.mjs";
 import { bootstrapMarker, bootstrapReadScript, remoteFiles } from "./cloud-remote.mjs";
@@ -31,6 +32,26 @@ const resign = (fleet, change) => {
 const catalog = (c16Available = true) => ({
   sizes: [{ slug: "c-8", available: true, regions: ["sfo3", "sfo2"] }, { slug: "c-16", available: c16Available, regions: ["sfo2"] }],
   regions: [{ slug: "sfo3", available: true, sizes: ["c-8"] }, { slug: "sfo2", available: true, sizes: ["c-8", "c-16"] }] });
+
+test("fresh monitored JSON API and Browser keepalives do not change placement or generated workload files", () => {
+  for (const group of groupNames) {
+    for (const offlineHandoff of [undefined, true]) {
+      const fleet = single(group, offlineHandoff ? { offlineHandoff } : {});
+      const base = contract.fleetCreateMode(group, fleet);
+      const mode = bootstrapProviderMode(base, fleet);
+      const enabled = !offlineHandoff && ["json-api", "fullstack-browser"].includes(group);
+      assert.equal(mode, enabled ? `${base}+ssh-keepalive` : base);
+      assert.equal(providerBaseMode(mode), base);
+      if (!enabled) continue;
+      const original = state(fleet), marked = { ...original, sshKeepalive: true };
+      assert.deepEqual(contract.remoteFiles(marked), contract.remoteFiles(original));
+      assert.deepEqual(remoteFiles(marked), remoteFiles(original));
+    }
+  }
+  const full = contract.fleetPlan({ ...input("json-api"), tokens }, at, contract.host.region, { stagedPlacement: true });
+  assert.equal(bootstrapProviderMode("dedicated", full), "dedicated");
+  assert.throws(() => providerBaseMode("legacy+ssh-keepalive"), /dedicated allocation/);
+});
 
 test("an independent json-api fleet saved with the marker reserves c-16/sfo2 and passes the layout to its campaign", () => {
   for (const extra of [{ loadLayout: layout }, { loadLayout: layout, offlineHandoff: true }]) {
@@ -71,25 +92,6 @@ test("without the marker the json-api fleet, reservation and job keep the defaul
   // The full roster still binds only catalog to c-16, and never with the JSON API layout.
   const full = contract.fleetPlan({ ...input("json-api"), tokens }, at);
   for (const row of full.jobs) assert.equal(row.loadLayout, row.group === "catalog-page" ? "c16-generator-v1" : undefined);
-});
-
-test("the keepalive opt-in is only for a saved monitored single and leaves the workload files alone", () => {
-  const args = ["r90", "--continuation-root", resolve("state"), "--group", "json-api"];
-  const prepare = ["--prepare", "--commit", "a".repeat(40), "--ssh-key", "42", "--account-id", "team:synthetic", "--context", "synthetic"];
-  assert.equal(parseFleetArgs([...args, ...prepare, "--bootstrap-ssh-keepalive"])["bootstrap-ssh-keepalive"], true);
-  assert.throws(() => parseFleetArgs([...args, "--detach", "--print-approval", "--bootstrap-ssh-keepalive"]), /monitored single-group preparation/);
-  assert.throws(() => parseFleetArgs([...args, ...prepare, "--offline-handoff", "--bootstrap-ssh-keepalive"]), /monitored single-group preparation/);
-  assert.throws(() => single("json-api", { sshKeepalive: true, offlineHandoff: true }), /monitored reservation/);
-  assert.throws(() => single("json-api", { sshKeepalive: false }), /monitored reservation/);
-  assert.throws(() => contract.providerCreateHost("legacy+ssh-keepalive"), /dedicated allocation/);
-  const original = single("json-api", { loadLayout: c32Layout });
-  const marked = single("json-api", { loadLayout: c32Layout, sshKeepalive: true });
-  assert.equal(contract.fleetProviderCreateMode("json-api", original), c32Layout);
-  assert.equal(contract.fleetProviderCreateMode("json-api", marked), c32Layout + "+ssh-keepalive");
-  assert.deepEqual(contract.providerCreateHost(contract.fleetProviderCreateMode("json-api", marked)), c32);
-  assert.notEqual(original.fleetSha256, marked.fleetSha256);
-  assert.deepEqual(contract.remoteFiles(state(marked)), contract.remoteFiles(state(original)));
-  assert.deepEqual(remoteFiles(state(marked)), remoteFiles(state(original)));
 });
 
 test("a saved fleet cannot drop, add or change the marker apart from its job placement", () => {
@@ -192,7 +194,7 @@ test("an opted-in json-api launch refuses before any create intent or POST when 
 // placement recheck before the launch intent, against a fake provider catalog. The child is stubbed, so
 // nothing can be created; the catalog the fleet reads at detach is the only thing a case changes.
 const fleetSources = new Map(fleetWorkerPaths.map((file) => [file, readFileSync(resolve(file), "utf8").replaceAll("\r\n", "\n")]));
-function fleetDetach(t, { loadLayout, sshKeepalive, placement = syntheticPlacement() } = {}) {
+function fleetDetach(t, { loadLayout, placement = syntheticPlacement() } = {}) {
   const h = harness(t), output = [], children = [], catalogReads = [];
   let offered = placement;
   writeFileSync(join(h.base, "index.json"), "[]");
@@ -207,7 +209,7 @@ function fleetDetach(t, { loadLayout, sshKeepalive, placement = syntheticPlaceme
     main: async (args) => { children.push(args); return 2; } };
   const args = ["r21", "--continuation-root", h.base, "--group", "json-api"], root = join(h.base, "json-api");
   const prepare = () => fleetMain([...args, "--prepare", "--commit", commit, "--ssh-key", "42", "--account-id", accountId,
-    "--context", context, ...(loadLayout ? ["--load-layout", loadLayout] : []), ...(sshKeepalive ? ["--bootstrap-ssh-keepalive"] : [])], deps);
+    "--context", context, ...(loadLayout ? ["--load-layout", loadLayout] : [])], deps);
   const preview = (listing = offered) => {
     offered = listing;
     return fleetMain([...args, "--detach", "--print-approval"], deps);
@@ -226,24 +228,6 @@ function fleetDetach(t, { loadLayout, sshKeepalive, placement = syntheticPlaceme
 }
 const c8Nowhere = () => syntheticPlacement([]);
 const c16Withdrawn = () => { const catalog = syntheticPlacement(); catalog.sizes[1].available = false; return catalog; };
-
-test("an approved independent launch passes the saved keepalive choice and refuses a re-signed change", async (t) => {
-  for (const sshKeepalive of [undefined, true]) {
-    const f = fleetDetach(t, { sshKeepalive }), approval = await f.prepare();
-    assert.equal(await f.detach(approval, syntheticPlacement()), 2);
-    assert.equal(f.children.length, 1);
-    const fleet = JSON.parse(readFileSync(join(f.root, "launch-intent.json"), "utf8")).subject.fleet;
-    assert.equal(fleet.single.sshKeepalive, sshKeepalive);
-  }
-  const changed = fleetDetach(t, { sshKeepalive: true }), approval = await changed.prepare();
-  const path = join(changed.root, "fleet-r21.json"), marked = JSON.parse(readFileSync(path, "utf8"));
-  assert.equal(marked.single.sshKeepalive, true);
-  writeFileSync(path, `${JSON.stringify(resign(marked, (body) => { delete body.single.sshKeepalive; }), null, 2)}\n`);
-  await assert.rejects(changed.detach(approval, syntheticPlacement()), /fleet-exact-approval-required/);
-  assert.equal(changed.intent(), false);
-  assert.deepEqual(changed.children, []);
-  assert.equal(changed.h.creates, 0);
-});
 
 test("c-32 prepare, preview and detach use only the exact c-32/sfo2 offer for JSON API", async (t) => {
   const opts = { loadLayout: c32Layout, placement: c32Catalog(c8Nowhere()) };

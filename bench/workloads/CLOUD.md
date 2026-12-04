@@ -2930,16 +2930,14 @@ file's bytes, type, ownership and mode, atomically replaces it with the conditio
 on the binding, and reloads systemd. Neither condition stops an existing
 manager or changes SSH, PAM or session ownership.
 
-For a new monitored single-group continuation attempt, add
-`--bootstrap-ssh-keepalive` to `--prepare` to let OpenSSH close connections
-whose clients no longer answer. The opt-in saves `single.sshKeepalive: true`
-and selects fixed cloud-config with `ClientAliveInterval 10` and
-`ClientAliveCountMax 2`. This does not close a healthy idle connection or change
-the requirement for zero root sessions. The first pinned SSH check requires
-both settings for that root login before creating the workspace. This cannot
-be added at detach or used with `--offline-handoff`. Unmarked reservations keep
-their original create body; neither form changes the benchmark job, packer or
-unit. Retirement checks the exact cloud-config selected by the saved reservation.
+New monitored single-group continuation launches for JSON API and Fullstack
+Browser use fixed cloud-config with `ClientAliveInterval 10` and
+`ClientAliveCountMax 2` to help OpenSSH close connections whose clients no
+longer answer. This does not close healthy idle connections, and the job still
+requires zero root sessions. The operating system's running listener determines
+whether keepalives take effect. The new host state records `sshKeepalive: true`
+so retirement binds the exact create payload. There is no change to existing
+hosts, offline handoff, or benchmark job, packer or unit bytes.
 
 Both this handoff and the preceding `"after-start"` handoff keep the same
 quiet interval. The last login before the drain starts the

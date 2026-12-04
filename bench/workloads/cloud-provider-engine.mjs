@@ -10,8 +10,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { debuglog } from "node:util";
 import { url as inspectorUrl } from "node:inspector";
 import { controlCheckpoint, controlEnvironment } from "./cloud-transport.mjs";
-import { fleetCatalogCommand, fleetCatalogSlugs, providerCreateHost, providerUserData } from "./cloud-contract.mjs";
-import { catalogClosureDetails, providerDiagnostic, providerFailure, quarantineCensusTargets, unsentDelete } from "./cloud-options.mjs";
+import { fleetCatalogCommand, fleetCatalogSlugs, providerCreateHost } from "./cloud-contract.mjs";
+import { catalogClosureDetails, providerBaseMode, providerDiagnostic, providerFailure, providerUserData, quarantineCensusTargets, unsentDelete } from "./cloud-options.mjs";
 
 const origin = "https://api.digitalocean.com";
 const stopped = (uncertain = false, diagnostic) => Object.assign(new Error("provider control failed; preserve state/evidence/host"),
@@ -268,7 +268,7 @@ function restRequest({ method, path, credential, body, timeout, readDeadline = I
 // injection is for synthetic controls, never an IPC/CLI option.
 export function createProviderEngine({ repo, spawn = spawnSync, connect = httpsRequest,
   request, interrupted = () => false, sleep = delay, now: clock = Date.now, createMode = null } = {}) {
-  const host = providerCreateHost(createMode);
+  const host = providerCreateHost(providerBaseMode(createMode));
   const env = controlEnvironment("doctl");
   const resources = { live: new Set(), notify: new Set() };
   let unsafe = false, mutationPending = false, mutationStarted = false;
