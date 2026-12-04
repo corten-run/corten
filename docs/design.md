@@ -13017,7 +13017,12 @@ rules something out.
     must agree. A cut Date masks only bytes shaped like the value the servers write; its CR and
     any bytes behind it remain in the prefix. Corten's refusal is judged on the whole capture,
     and both connections must close in the snapshot in which its end arrived. Hyper's tunnel
-    head must be complete, with CRLF line ends. A refusal hyper cut there of a head that reaches the
+    head must be complete, with CRLF line ends. A `100 Continue` both sent the `CONNECT`, when
+    the route asked for a body its head framed, is among the bytes before the replacement that
+    must agree; the 501 replaces only the route's 2xx, which no look at the method, target and
+    headers alone could tell (a route may refuse a `CONNECT` with any other status), so
+    RFC 9110 10.1.1 lets the 100 go first. No cut refusal is taken behind such an interim answer.
+    A refusal hyper cut there of a head that reaches the
     limit, with the other of the first class's two statuses (stream 28203 of the long run
     below: 400 begun by hyper, 431 whole from Corten), is of the first class only where the
     same replay sent whole what the cut began and differs from Corten's outcome by that class
@@ -13150,6 +13155,15 @@ rules something out.
     their framing as behind a refused CONNECT, answer exactly the requests before it: none cut
     short of its length, and no tunnel opened (`half_close_held_behind_a_stricter_refusal`,
     `half_close_behind_a_stricter_refusal_walks_the_answers_before_it_by_their_framing`).
+    Where the last request this connection answers is one whose head came whole and whose body
+    the client's end cut, the body fails the app's read and this connection closes behind what
+    the app had begun (above), so the replay ends inside that answer and reads the gate's probe
+    into the body, unanswered. The stream is of the ninth class there only where the replay
+    sent this connection's bytes exactly and nothing behind, the answers before the last walk
+    by their framing to exactly the requests before the cut one, and the last is, byte for byte
+    but `Date`, what hyper sends that request alone, from its first byte to the stream's end,
+    with the same end behind it, closing behind (`half_close_held_behind_an_unfinished_body`,
+    `a_half_close_inside_the_last_body_is_listed_only_as_hyper_answers_that_request_alone`).
     Anything else fails as before: this connection answering
     anything hyper's own rules would not answer a client that stays, sending less than that,
     or keeping its connection. `a_half_close_is_listed_only_where_a_replay_without_it_holds_owns_bytes_exact`
