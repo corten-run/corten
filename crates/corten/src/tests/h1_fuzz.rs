@@ -2484,21 +2484,22 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
         // parser refusal it has not flushed when its connection ends, and how much that is
         // depends on the bytes of the answers before it, which `compress` changes (`vary:
         // accept-encoding`): so the fourth class's cuts, and the replays that hold some of them,
-        // differ with that feature alone. Alike, then listed: head at the limit, bare LF among
-        // trailers, length with chunks, a refusal behind an unused Upgrade, a refused CONNECT, a
-        // size line outside the grammar, empty lines past the cap, a method at the limit and an
-        // answer behind a half-close; then the refusals and the limit refusals held by a replay,
-        // and the half-closes whose replay differs by a refused CONNECT. Account:
-        // docs/design.md#choice-own-http1.
+        // differ with that feature and with the bytes written before a refusal. In particular,
+        // keeping Allow on the router's own 405 changes where the refusal is cut. Alike, then
+        // listed: head at the limit, bare LF among trailers, length with chunks, a refusal behind
+        // an unused Upgrade, a refused CONNECT, a size line outside the grammar, empty lines past
+        // the cap, a method at the limit and an answer behind a half-close; then the refusals and
+        // the limit refusals held by a replay, and the half-closes whose replay differs by a
+        // refused CONNECT. Account: docs/design.md#choice-own-http1.
         let (features, expected) = if cfg!(feature = "compress") {
             (
                 "with `compress` (as `--all-features` builds it, and CI)",
-                (256_048, 1_770, [230, 8, 59, 323, 120, 28, 0, 3, 999], 33, 1, 1),
+                (256_048, 1_770, [230, 8, 59, 323, 120, 28, 0, 3, 999], 29, 1, 1),
             )
         } else {
             (
                 "without `compress` (as the default features build it)",
-                (256_083, 1_735, [230, 8, 59, 288, 120, 28, 0, 3, 999], 40, 1, 1),
+                (256_087, 1_731, [230, 8, 59, 284, 120, 28, 0, 3, 999], 40, 1, 1),
             )
         };
         let limit_or_grammar = all.listed

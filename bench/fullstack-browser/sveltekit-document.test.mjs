@@ -1,0 +1,235 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { nativeOriginId } from "./cancellations.mjs";
+import { replayAstroActionResources, replayAstroDocumentSample, replaySvelteKitDocumentResources, replaySvelteKitDocumentSample } from "./document-navigation.mjs";
+
+const router = "a013bd32d197e2f76230fcf737ddfe497cdfeb5a0759aabffc8056ea511326a6", url = "a".repeat(64);
+
+function fixture(clock = false) {
+  const realm = { realm: "realm", context: 2, uniqueId: "unique", frame: "frame", loader: "loader", observedAt: 30 };
+  const ns = { event: "native-network-observer", namespaceKind: "observer-assigned", observerSession: "ns", targetId: "frame", receivedAt: 1 };
+  const d = { event: "Network.requestWillBeSent", frame: realm.frame, loader: realm.loader, request: "request", at: 3, receivedAt: 22,
+    path: "/_app/immutable/chunks/Cc7E-Fh2.js", type: "Script", method: "GET", redirectStatus: null, sameDocumentOrigin: true, urlSha256: url };
+  const body = { event: "native-response-body", observerSession: ns.observerSession, targetId: ns.targetId, originId: nativeOriginId(ns, d, 0),
+    hop: 0, request: d.request, dispatchAt: d.at, frame: d.frame, loader: d.loader, method: d.method, status: 200,
+    urlSha256: d.urlSha256, bodySha256: router, bytes: 26000, queuedAt: 26, startedAt: 27, receivedAt: 29 };
+  const registrations = [
+    ...[18407, 18637, 18731, 20568, 21486, 21751].map((col, i) => ["listeners", i + 1, 1, "window", 2, col, url, router]),
+    ...[15694, 16055, 16089, 18812, 20015].map((col, i) => ["listeners", i + 7, 2, "document-element", 2, col, url, router]),
+    ["timers", 12, 3, "one-shot-clock", 1, 18304, url, router],
+    ...(clock ? [["timers", 13, 4, "one-shot-clock", 2, 19872, url, router]] : []),
+  ];
+  const sample = { realm: realm.realm, scope: "scope", observer: "sample", at: 40, scriptExecutionEnabled: true, unsupported: [],
+    unattributed: { subscriptions: 0, connections: 0, listeners: 11, timers: clock ? 2 : 1, pendingTasks: 0 },
+    unattributedDetails: registrations.map(([kind, ...rest]) => ({ kind, documentTarget: rest.slice(0, 3) })) };
+  const receipt = { ...realm, observer: "sample", scope: "scope", observedAt: 41, registrations };
+  const j = { schema: "native-browser-platform-lifetimes/v2", target: { target: realm.frame }, realms: [realm],
+    coverage: { runtime: true, pageFrames: true, pageNetwork: true }, contextConfiguration: { javaScriptEnabled: true },
+    boundaries: { startedAt: 2, applicationStartedAt: 10, endedAt: 60 }, events: [ns,
+      { event: "Page.frameNavigated", frame: realm.frame, loader: realm.loader, parent: null, receivedAt: 20 },
+      { event: "Runtime.executionContextCreated", frame: realm.frame, context: realm.context, uniqueId: realm.uniqueId, default: true, receivedAt: 21 },
+      d, { event: "Network.responseReceived", request: d.request, frame: d.frame, loader: d.loader, type: "Script", status: 200, receivedAt: 23 },
+      { event: "Network.loadingFinished", request: d.request, receivedAt: 25 }, body] };
+  return { j, sample, receipt, body, dispatch: d, window: { start: 35, end: 50, settled: true } };
+}
+
+function check({ j, sample, receipt, window }) {
+  return replaySvelteKitDocumentSample(j, sample, receipt, window);
+}
+
+test("Astro admits only its seven exact live document registrations", () => {
+  const bodySha256 = "66a6c95bd79142c05edb86db0c10b4306d2e7549985150be120c005b47e41865";
+  function astro() {
+    const input = fixture();
+    input.dispatch.path = "/_astro/ClientRouter.astro_astro_type_script_index_0_lang.DEtyyQH2.js";
+    input.body.bodySha256 = bodySha256;
+    const sites = [
+      ["window", 12034], ["window", 12065], ["window", 12092], ["window", 12164], ["window", 12276],
+      ["document", 12976], ["document", 13581],
+    ];
+    input.receipt.registrations = sites.map(([target, column], i) => ["listeners", i + 1, target === "window" ? 1 : 2, target, 0, column]);
+    input.receipt.scriptSha256 = bodySha256;
+    input.receipt.urlSha256 = url;
+    input.sample.unattributed.listeners = 7;
+    input.sample.unattributed.timers = 0;
+    input.sample.unattributedDetails = input.receipt.registrations.map(([kind, ...rest]) => ({ kind, documentTarget: rest.slice(0, 3) }));
+    return input;
+  }
+  const read = ({ j, sample, receipt, window }) => replayAstroDocumentSample(j, sample, receipt, window);
+  assert.equal(read(astro()), true);
+  for (const change of [
+    ({ body }) => { body.bodySha256 = "b".repeat(64); },
+    ({ receipt }) => { receipt.registrations[0][5]++; },
+    ({ receipt }) => { receipt.registrations[0][2] = 2; },
+    ({ receipt }) => { receipt.registrations.pop(); },
+    ({ sample }) => { sample.unattributed.timers = 1; },
+    ({ sample }) => { sample.unattributedDetails.pop(); },
+    ({ receipt }) => { receipt.loader = "other"; },
+    ({ j }) => { j.events.push({ event: "Runtime.executionContextDestroyed", context: 2, uniqueId: "unique", receivedAt: 40 }); },
+  ]) {
+    const input = astro();
+    change(input);
+    assert.equal(read(input), false);
+  }
+  const { j, sample, receipt } = astro();
+  const docPath = "/marketplace/en-US/item_1";
+  const clean = { subscriptions: 0, connections: 0, listeners: 0, timers: 0, pendingTasks: 0 };
+  const row = (id, t, inventory) => {
+    const scope = inventory.at(-1);
+    const scopes = inventory.map((name) => ({ scope: name, connected: name === scope, owned: clean }));
+    const snapshot = (key, at) => ({ ...sample, scope, scopes, at, observer: id + key, document: { path: docPath } });
+    const a = snapshot("-dom", t + 1), b = snapshot("-settled", t + 3);
+    j.documents.push({ observer: id, path: docPath, scope, realm: receipt.realm, frame: receipt.frame, loader: receipt.loader,
+      identityObservation: { uniqueId: receipt.uniqueId } });
+    return { action: { id, path: docPath }, dom: { observer: id }, dispatchStartedAt: t, resourcesAtDOM: a, resources: b,
+      astroRuntimeAtDOM: { ...receipt, scope, observer: a.observer, observedAt: t + 2 },
+      astroRuntimeResources: { ...receipt, scope, observer: b.observer, observedAt: t + 4 } };
+  };
+  j.documents = [];
+  const rows = [row("a", 35, ["first"]), row("b", 40, ["first", "second"]), row("c", 45, ["first", "second", "third"])];
+  const before = structuredClone({ ...rows.at(-1).resources, at: 50, observer: "before-home" });
+  const cleanup = { before, navigation: { at: 55 } };
+  const replay = () => replayAstroActionResources(j, rows, cleanup, 7);
+  assert.deepEqual(replay(), ["a", "b", "c"]);
+  before.unattributed.timers = 1;
+  assert.deepEqual(replay(), [], "Home may not discard an unknown timer from the old document");
+  before.unattributed.timers = 0;
+  rows[2].astroRuntimeAtDOM.observedAt = 49.5;
+  assert.deepEqual(replay(), [], "the DOM receipt must precede the settled snapshot");
+  rows[2].astroRuntimeAtDOM.observedAt = 47;
+  for (const state of [rows[2].resourcesAtDOM, rows[2].resources]) state.scopes = state.scopes.slice(1);
+  assert.deepEqual(replay(), [], "a retained scope cannot disappear from both reads");
+});
+
+test("accepts reviewed document registrations from their exact delivered module", () => {
+  assert.equal(check(fixture()), true);
+});
+
+test("accepts a reviewed navigation timer while navigating, never at settle", () => {
+  const input = fixture(true);
+  assert.equal(check(input), false);
+  input.window.settled = false;
+  assert.equal(check(input), true);
+});
+
+test("a later navigation gets a fresh short timer without changing the document listeners", () => {
+  const { j } = fixture(true);
+  j.contextConfiguration.svelteKitData = true;
+  j.observationFailures = [];
+  const path = "/marketplace/en-US/item_1";
+  const zero = { subscriptions: 0, connections: 0, listeners: 0, timers: 0, pendingTasks: 0 };
+  function pair(at, id) {
+    const { sample, receipt } = fixture(id !== null);
+    sample.observer = receipt.observer = String(at);
+    sample.at = at; receipt.observedAt = at + 1;
+    sample.document = { path }; sample.scopes = [{ scope: sample.scope, connected: true, owned: { ...zero } }];
+    if (id !== null) receipt.registrations.at(-1)[1] = sample.unattributedDetails.at(-1).documentTarget[0] = id;
+    return [sample, receipt];
+  }
+  function step(dispatchStartedAt, id) {
+    const [resourcesAtDOM, svelteKitRuntimeAtDOM] = pair(dispatchStartedAt + 1, id);
+    const [resources, svelteKitRuntimeResources] = pair(dispatchStartedAt + 3, null);
+    return { action: { id: String(id), path }, dispatchStartedAt, dom: { scope: resources.scope },
+      resourcesAtDOM, svelteKitRuntimeAtDOM, resources, svelteKitRuntimeResources };
+  }
+  const steps = [step(35, 13), step(45, 14)], nativeCleanup = { before: { at: 50 } };
+  const profile = { js: true, steps: steps.map((r) => r.action) };
+  const replay = () => replaySvelteKitDocumentResources({ architecture: "sveltekit", platformLifecycle: j, steps, nativeCleanup },
+    profile, { actionTimeoutMs: 15 }, "sveltekit");
+  assert.deepEqual(replay(), { actions: ["13", "14"], cleanup: false });
+  steps[1].resourcesAtDOM.unattributedDetails[0].documentTarget[0] = steps[1].svelteKitRuntimeAtDOM.registrations[0][1] = 99;
+  assert.deepEqual(replay(), { actions: [], cleanup: false });
+});
+
+test("SvelteKit Home cleanup needs a live realm and a unique empty retired scope through the seal", () => {
+  const { j } = fixture();
+  j.contextConfiguration.svelteKitData = true;
+  j.observationFailures = [];
+  Object.assign(j.boundaries, { terminalStartedAt: 59, endedAt: 78 });
+  j.target.context = "browser-context";
+  const inventory = { event: "Target.getTargets", phase: "terminal", startedAt: 69, receivedAt: 70,
+    targets: [{ target: "frame", context: "browser-context", type: "page", path: "/", scheme: "http:", urlSha256: url }],
+    observedContexts: [{ context: 2, uniqueId: "unique", frame: "frame", default: true }] };
+  j.events.push(inventory);
+  const path = "/marketplace/en-US/item_1";
+  const zero = { subscriptions: 0, connections: 0, listeners: 0, timers: 0, pendingTasks: 0 };
+  function pair(at, home = false) {
+    const { sample, receipt } = fixture();
+    sample.observer = receipt.observer = String(at);
+    sample.at = at; receipt.observedAt = at + 1;
+    sample.scope = receipt.scope = home ? "home" : "item";
+    sample.document = { path: home ? "/" : path };
+    sample.scopes = [{ scope: sample.scope, connected: true, owned: zero }];
+    if (home) sample.scopes.push({ scope: "item", connected: false, owned: zero });
+    return [sample, receipt];
+  }
+  const [resourcesAtDOM, svelteKitRuntimeAtDOM] = pair(37), [resources, svelteKitRuntimeResources] = pair(40);
+  const action = { id: "initial", path };
+  const steps = [{ action, dispatchStartedAt: 35, dom: { scope: "item" }, resourcesAtDOM, svelteKitRuntimeAtDOM, resources, svelteKitRuntimeResources }];
+  const [before, svelteKitRuntimeBefore] = pair(43), [after, svelteKitRuntimeAfter] = pair(48, true);
+  const [released, svelteKitRuntimeReleased] = pair(50, true), [svelteKitSettledResources, svelteKitRuntimeSettled] = pair(66, true);
+  j.documents = [{ path: "/", observer: "earlier-parser-observer", scope: "home", realm: "realm", frame: "frame", loader: "loader", observedAt: 50,
+    identityObservation: { documentSha256: url, uniqueId: "unique", startedAt: 51, finishedAt: 52 } }];
+  const sha256 = "f".repeat(64);
+  const nativeCleanup = { before, svelteKitRuntimeBefore, after, svelteKitRuntimeAfter, released, svelteKitRuntimeReleased,
+    svelteKitSettledResources, svelteKitRuntimeSettled, navigation: { via: "native-header-link", path: "/", at: 46 },
+    retired: { probeAvailable: true, scope: "item", connected: false, owned: zero }, dom: { scope: "item" },
+    probe: { kind: "retired-page-event", scope: "item", owned: zero, afterResources: zero, beforeSha256: sha256,
+      immediateSha256: sha256, afterSha256: sha256, dispatched: [], requests: [], errors: [], at: 53, afterAt: 58 } };
+  const replay = () => replaySvelteKitDocumentResources({ architecture: "sveltekit", platformLifecycle: j, nativeCleanup, steps },
+    { js: true, steps: [action] }, { actionTimeoutMs: 15, observationMs: 5, maxCleanupMs: 15 }, "sveltekit");
+  assert.deepEqual(replay(), { actions: ["initial"], cleanup: true });
+  for (const dispatched of [["submit"], undefined, ""]) {
+    nativeCleanup.probe.dispatched = dispatched;
+    assert.deepEqual(replay(), { actions: ["initial"], cleanup: false });
+  }
+  nativeCleanup.probe.dispatched = [];
+  inventory.targets[0].scheme = "https:";
+  assert.deepEqual(replay(), { actions: ["initial"], cleanup: false });
+  inventory.targets[0].scheme = "http:";
+  inventory.targets[0].urlSha256 = "b".repeat(64);
+  assert.deepEqual(replay(), { actions: ["initial"], cleanup: false });
+  inventory.targets[0].urlSha256 = url;
+  const scopes = svelteKitSettledResources.scopes;
+  svelteKitSettledResources.scopes = scopes.slice(0, 1);
+  assert.deepEqual(replay(), { actions: ["initial"], cleanup: false });
+  svelteKitSettledResources.scopes = [...scopes, { scope: "home", connected: false, owned: { ...zero, listeners: 1 } }];
+  assert.deepEqual(replay(), { actions: ["initial"], cleanup: false });
+  svelteKitSettledResources.scopes = scopes;
+  j.events.pop();
+  assert.deepEqual(replay(), { actions: ["initial"], cleanup: false });
+  j.events.push(inventory);
+  inventory.observedContexts[0].uniqueId = "other";
+  assert.deepEqual(replay(), { actions: ["initial"], cleanup: false });
+  inventory.observedContexts[0].uniqueId = "unique";
+  j.events.push({ event: "Target.targetDestroyed", target: "frame", receivedAt: 72 });
+  assert.deepEqual(replay(), { actions: ["initial"], cleanup: false });
+  j.events.pop();
+  j.events.push({ event: "Runtime.executionContextDestroyed", context: 2, uniqueId: "unique", receivedAt: 74 });
+  assert.deepEqual(replay(), { actions: ["initial"], cleanup: false });
+});
+
+for (const [label, change] of [
+  ["unknown call site", ({ receipt }) => { receipt.registrations[0][5]++; }],
+  ["computed observer ID", ({ receipt }) => { receipt.observer = "another"; }],
+  ["a different realm", ({ receipt }) => { receipt.uniqueId = "other"; }],
+  ["a destroyed realm", ({ j }) => { j.events.push({ event: "Runtime.executionContextDestroyed", context: 2, receivedAt: 40.5 }); }],
+  ["a target substituted in one observation", ({ sample }) => { sample.unattributedDetails[0].documentTarget[1] = 99; }],
+  ["a split Window identity", ({ sample, receipt }) => { sample.unattributedDetails[0].documentTarget[1] = receipt.registrations[0][2] = 99; }],
+  ["a repeated registration", ({ sample, receipt }) => {
+    sample.unattributedDetails[1] = sample.unattributedDetails[0];
+    receipt.registrations[1] = receipt.registrations[0];
+  }],
+  ["an unrelated pending task", ({ sample }) => { sample.unattributed.pendingTasks++; }],
+  ["body from a different loader", ({ body }) => { body.loader = "other"; }],
+  ["module delivered after the sample", ({ body }) => { body.receivedAt = 41; }],
+  ["request for another URL", ({ dispatch }) => { dispatch.urlSha256 = "b".repeat(64); }],
+  ["unreviewed module bytes", ({ body }) => { body.bodySha256 = "c".repeat(64); }],
+  ["receipt outside its action", ({ receipt }) => { receipt.observedAt = 51; }],
+]) {
+  test(`refuses ${label}`, () => {
+    const input = fixture();
+    change(input);
+    assert.equal(check(input), false);
+  });
+}

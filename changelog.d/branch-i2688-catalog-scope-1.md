@@ -1,0 +1,1 @@
+- Live-only Laravel recipe and input-check changes and the workload deployment test no longer rebuild unrelated Catalog adapters. Shared benchmark code still selects the full matrix. See [#2688 Live-only Laravel recipe and a deployment test fan out to all 21 Catalog parity apps](https://github.com/corten-run/corten/issues/2688).

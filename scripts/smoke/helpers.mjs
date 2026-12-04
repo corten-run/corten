@@ -119,6 +119,46 @@ const within = (ms, what, work) => {
  * @template T @param {string} what @param {Promise<T>} work @param {number} [ms] */
 export const driverStep = (what, work, ms = 5000) => within(ms, `${what} timed out after ${ms} ms`, work);
 
+/** @param {string} name @param {import("@playwright/test").Route} route
+ * @param {Parameters<import("@playwright/test").Route["fulfill"]>[0]} options */
+export const deliverFixture = (name, route, options) => driverStep(name, route.fulfill(options).catch((cause) => {
+  throw new Error(`${name} failed`, { cause });
+}));
+
+/**
+ * A shared page stays open and keeps its other routes. Targeted unroute stops new dispatch but
+ * does not wait for callbacks already sent to this handler; observe their errors after draining.
+ * @param {import("@playwright/test").Page} page @param {string} name
+ * @param {Parameters<import("@playwright/test").Page["route"]>[0]} match
+ * @param {(route: import("@playwright/test").Route) => Promise<void>} respond
+ */
+export function watchRoute(page, name, match, respond) {
+  /** @type {Set<Promise<void>>} */
+  const active = new Set();
+  /** @type {{ error: unknown } | undefined} */
+  let failure;
+  /** @param {import("@playwright/test").Route} route */
+  const handler = (route) => {
+    const reply = Promise.resolve().then(() => respond(route)).catch(async (error) => {
+      failure ??= { error };
+      // The request may already be gone. A failed abort cannot replace the response error.
+      await driverStep(`${name}: abort the failed response`, Promise.resolve().then(() => route.abort())).catch(() => {});
+    }).finally(() => active.delete(reply));
+    active.add(reply);
+    return reply;
+  };
+  return {
+    install: () => driverStep(`${name}: install route`, page.route(match, handler)),
+    remove: () => cleanUp(
+      () => driverStep(`${name}: remove route`, page.unroute(match, handler)),
+      async () => {
+        await driverStep(`${name}: drain route callbacks`, Promise.all(active), 10_000);
+        if (failure) throw failure.error;
+      },
+    ),
+  };
+}
+
 /** Cleanup must not replace the error that caused it to run.
  * @template T @param {() => Promise<T>} run @param {() => Promise<void>} cleanup */
 export async function withCleanup(run, cleanup) {

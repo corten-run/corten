@@ -12,8 +12,8 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { RUNS, STOPPED, allocatorReport, compare, declared, figure, over, readings } from "./compare.mjs";
-import { median } from "./figures.mjs";
-import { cases } from "./requests.mjs";
+import { WARM, median } from "./figures.mjs";
+import { cases, postReadBounds } from "./requests.mjs";
 import { answer } from "./test-answer.mjs";
 
 const CASES = Object.keys(cases).length;
@@ -78,12 +78,16 @@ function printed(file, measured, page = 4_096) {
     warm: [{ thread: 2, instructions: 24_243, free: 244, watch: 240 }],
     counted: [{ thread: 2, instructions: 100_243, free: of.requests, watch: of.requests }],
   };
+  const scenario = cases[of.case];
+  const port = 8080;
+  const { head, end } = scenario?.afterPost ? postReadBounds(scenario.request(port)) : { head: 0, end: 0 };
+  const post = scenario?.afterPost ? { postReads: { case: of.case, port, head, end, starts: Array(WARM + of.requests).fill(0) } } : {};
   if (of.kind === "instructions") {
     const counts = /** @type {number[]} */ (measured);
     const others = turnover ? 100_243 : 243;
     const windows = counts.map((each) => {
       const instructions = each * of.requests;
-      return { instructions, seconds: turnover ? 2.2 : 0.9, others, threads: 1, ...(turnover && { serving: instructions - others, watchFrees, watchProfiles }) };
+      return { instructions, seconds: turnover ? 2.2 : 0.9, others, threads: 1, ...(turnover && { serving: instructions - others, watchFrees, watchProfiles }), ...post };
     });
     return JSON.stringify({ ...of, counts, median: median(counts), windows }) + "\n";
   }
@@ -94,7 +98,7 @@ function printed(file, measured, page = 4_096) {
       serving: { allocations, frees: frees - otherFrees, calls: { malloc: allocations, free: frees - otherFrees } },
       others: { allocations: 0, frees: otherFrees }, watchFrees, watchProfiles, pace: { batch: 160, pauseMs: 1250 },
     };
-    return JSON.stringify({ ...of, allocations, frees, calls: { free: frees, malloc: allocations }, ...split }) + "\n";
+    return JSON.stringify({ ...of, allocations, frees, calls: { free: frees, malloc: allocations }, ...split, ...post }) + "\n";
   }
   const grown = /** @type {number} */ (measured) * page;
   // Resident memory is whole pages, so the reading before is one too, in either page size.
@@ -170,6 +174,43 @@ test("the runs to take are every case's instructions, five at a depth of 16, eve
   const lines = spawnSync(process.execPath, [join(kit, "compare.mjs"), "--readings"], { encoding: "utf8" });
   assert.equal(lines.status, 0, lines.stderr);
   assert.deepEqual(lines.stdout.trimEnd().split("\n"), all.map(({ file, script, options }) => [file, script, ...options].join(" ")));
+});
+
+test("every retained post-body window proves the receive boundaries on all its own connections", () => {
+  const name = "post-long-many-fields";
+  const other = "post-long-many-fields-own";
+  const port = 8080;
+  const { head, end } = postReadBounds(cases[name].request(port));
+  for (const [file, measured] of [[`count-${name}.json`, [20_000, 20_000, 20_002]], [`allocations-${name}.json`, [16_000, 16_000]]]) {
+    const run = JSON.parse(printed(file, measured));
+    const windows = run.windows ?? [run];
+    const complete = windows.map((window) => window.postReads);
+    for (const window of windows) delete window.postReads;
+    assert.equal(figure(JSON.stringify(run), expect[file]), null, file + ": no proof");
+    for (const [i, window] of windows.entries()) window.postReads = complete[i];
+    assert.notEqual(figure(JSON.stringify(run), expect[file]), null, file + ": complete");
+    const last = windows.at(-1);
+    const original = last.postReads;
+    for (const wrong of [
+      null, { ...original, case: other }, { ...original, port: 0 }, { ...original, head: head + 1 },
+      { ...original, end: end - 1 }, { ...original, starts: original.starts.slice(1) },
+      { ...original, starts: [...original.starts.slice(1), 400] }, { ...original, starts: [...original.starts.slice(1), null] },
+    ]) {
+      last.postReads = wrong;
+      assert.equal(figure(JSON.stringify(run), expect[file]), null, file + ": incomplete or unbound");
+    }
+  }
+});
+
+test("post-body differences are reported per connection, not per one of its requests", (t) => {
+  const name = "post-long-many-fields";
+  const { base, head } = builds(t, (_, build) => {
+    build.count[name] = [30_000, 30_100, 30_200];
+    build.allocations[name] = [17_000, 17_000];
+  });
+  const report = compare(base, head, { description: counting });
+  assert.match(report.markdown, /\x60post-long-many-fields\x60 \(per connection\) runs [\d,]+ more instructions per connection/);
+  assert.match(report.markdown, /\x60post-long-many-fields\x60 makes 1,000 more allocations in 1,000 connections/);
 });
 
 test("a figure is a run's whole JSON, of the run asked for: cut short, of another run or with a number the kit could not have measured, it is none", () => {
@@ -300,8 +341,11 @@ test("a change inside the budget passes as counted, and the table gives every ru
   const { markdown, status, holds } = compare(base, head, { description: counting, names: { base: "a".repeat(40), head: "b".repeat(40) } });
   assert.deepEqual([status, holds], [0, true]);
   assert.match(markdown, /^## What a request costs: `bbbbbbbbb` against `aaaaaaaaa`$/m);
-  assert.equal(verdict(markdown), `**Passes as counted.** No case's instructions a request rise by more than +0.5% of base's, no case's allocations rise, idle memory does not rise, and both builds gave every case its answer. ${readCounted}`);
+  assert.equal(verdict(markdown), `**Passes as counted.** No case's instruction count rises by more than +0.5% of base's, no case's allocations rise, idle memory does not rise, and both builds gave every case its answer. ${readCounted}`);
+  assert.match(markdown, /^### Instructions per request or connection$/m);
+  assert.match(markdown, /^### Allocations per request or connection$/m);
   assert.ok(markdown.split("\n").includes(`Both builds give the same answer, byte for byte with its \`Date\` and \`ETag\` masked, in all ${CASES} cases.`), markdown);
+    assert.match(markdown, /For `post-long-many-fields`, `post-long-method-byte`, `post-long-many-fields-own`, `post-long-method-byte-own`, the instructions and allocations are per connection and include both requests/);
   // Each count, the longest window's seconds and the most the other threads ran in a window.
   assert.ok(markdown.includes("| `get` | 20,000 | 20,100 | +100 | +0.500% | 20000 20000 20001 (0.9 s; others 243 in 1) | 20100 20100 20101 (0.9 s; others 243 in 1) |  |"), markdown);
   assert.ok(markdown.includes("| `post` | 20,001 | 19,000 | -1,001 | -5.005% | 20001 20001 20002 (0.9 s; others 243 in 1) | 19000 19001 19000 (0.9 s; others 243 in 1) |  |"), markdown);
@@ -899,6 +943,17 @@ test("builds that answer differently are said to and fail nothing; a case either
   }
 });
 
+test("the comparison requires one OPTIONS answer and the declared CONNECT status", (t) => {
+  const { base, head } = builds(t);
+  assert.equal(compare(base, head, { description: counting }).status, 0);
+  writeFileSync(join(head, "answers", "options-star.http"), Buffer.concat([answer("options-star"), Buffer.from("extra")]));
+  writeFileSync(join(base, "answers", "connect-tunnel-own.http"), answer("connect-tunnel-own").latin1Slice().replace("501 Not Implemented", "400 Bad Request"), "latin1");
+  const { status, markdown } = compare(base, head, { description: counting });
+  assert.equal(status, 1);
+  assert.match(verdict(markdown), /`options-star` has no answer on head \(`not one whole answer and no more`\)/);
+  assert.match(verdict(markdown), /`connect-tunnel-own` has no answer on base \(`not a 501: HTTP\/1\.1 400 Bad Request`\)/);
+});
+
 test("matching public pages with Age on both builds are not unkept readings", (t) => {
   const { base, head } = builds(t);
   const kept = answer("page-public").latin1Slice().replace("date: -", "Age: 0\r\ndate: -");
@@ -906,6 +961,53 @@ test("matching public pages with Age on both builds are not unkept readings", (t
   const { markdown, status, holds } = compare(base, head, { description: counting });
   assert.deepEqual([status, holds], [1, false]);
   assert.ok(verdict(markdown).includes("`page-public` has no answer on base and head (`a kept public page (Age header)`)"));
+});
+
+test("matching off-grid prefills cannot qualify a counted comparison", (t) => {
+  const { base, head } = builds(t);
+  const wrong = answer("prefill-f32").latin1Slice().replace('value="335545.10"', 'value="335545.09"');
+  for (const side of [base, head]) writeFileSync(join(side, "answers", "prefill-f32.http"), wrong, "latin1");
+  const { markdown, status, holds } = compare(base, head, { description: counting });
+  assert.deepEqual([status, holds], [1, false]);
+  assert.match(verdict(markdown), /`prefill-f32` has no answer on base and head/);
+});
+
+/** A valid transport answer whose probe document is changed for a negative control.
+ * @param {(html: string) => string} change */
+function changedPrefill(change) {
+  const wire = answer("prefill-f32").latin1Slice();
+  const split = wire.indexOf("\r\n\r\n");
+  const body = change(wire.slice(split + 4));
+  const head = wire.slice(0, split).replace(/content-length: \d+/, `content-length: ${body.length}`);
+  return `${head}\r\n\r\n${body}`;
+}
+
+test("a correct-looking second main cannot qualify an off-grid prefill", (t) => {
+  const { base, head } = builds(t);
+  const decoy = changedPrefill((body) => {
+    const first = body.slice(body.indexOf("<main"), body.indexOf("</body>"));
+    return body.replace(first, first.replace('value="335545.10"', 'value="335545.09"') + first);
+  });
+  for (const side of [base, head]) {
+    writeFileSync(join(side, "answers", "prefill-f32.http"), decoy, "latin1");
+  }
+  const { markdown, status, holds } = compare(base, head, { description: counting });
+  assert.deepEqual([status, holds], [1, false]);
+  assert.match(verdict(markdown), /`prefill-f32` has no answer on base and head/);
+});
+
+test("input text inside an unterminated attribute cannot qualify a prefill", (t) => {
+  const { base, head } = builds(t);
+  for (const broken of [
+    changedPrefill((html) => html.replace("<main>", "<main data-x='>")),
+    changedPrefill((html) => html.replace("</title>", "</title><meta data-x='>")),
+    changedPrefill((html) => html.replace("</title>", "</title><script data-x='></script>")),
+  ]) {
+    for (const side of [base, head]) writeFileSync(join(side, "answers", "prefill-f32.http"), broken, "latin1");
+    const { markdown, status, holds } = compare(base, head, { description: counting });
+    assert.deepEqual([status, holds], [1, false]);
+    assert.match(verdict(markdown), /`prefill-f32` has no answer on base and head/);
+  }
 });
 
 test("equal screen captures with a non-JSON type cannot qualify a comparison", (t) => {
@@ -949,8 +1051,10 @@ function without(at) {
 test("turnover evidence cannot take away the waiver for kept connections on a legacy base", (t) => {
   const { base, head } = builds(t);
   without(base);
-  const keptRows = (/** @type {string} */ markdown) => markdown.split("\n").filter((row) =>
-    /^\| (?:`[^`]+-own`|[^|]+own_http1 on \|)/.test(row) && !/^\| `(?:close|switch)-own`/.test(row));
+  const keptRows = (/** @type {string} */ markdown) => markdown.split("\n").filter((row) => {
+    const name = /^\| `([^`]+-own)`/.exec(row)?.[1];
+    return name === undefined ? /^\| [^|]+own_http1 on \|/.test(row) : !cases[name]?.turnover;
+  });
   const both = compare(base, head, { description: counting });
   const kept = keptRows(both.markdown);
   assert.ok(kept.length > 0 && kept.every((row) => row.endsWith("| not compared |")));
@@ -979,7 +1083,7 @@ test("a case with own_http1 on that base's probe could not run is not compared, 
     assert.ok(verdict(markdown).endsWith(` Not compared, so neither passed nor failed: ${list}, which base's probe could not run (\`${WITHOUT}\`).`), markdown);
   }
   const { markdown } = compare(base, head, { description: counting });
-  assert.ok(verdict(markdown).startsWith(`**Passes as counted.** No case's instructions a request rise by more than +0.5% of base's, no case's allocations rise, idle memory does not rise, and both builds gave every case compared its answer. ${readCounted} Not compared`), markdown);
+  assert.ok(verdict(markdown).startsWith(`**Passes as counted.** No case's instruction count rises by more than +0.5% of base's, no case's allocations rise, idle memory does not rise, and both builds gave every case compared its answer. ${readCounted} Not compared`), markdown);
   assert.ok(markdown.includes("| `get-own` | none | 30,000 |  |  | none | 30000 30000 30000 (0.9 s; others 243 in 1) | not compared |"), markdown);
   assert.ok(markdown.includes("| `pipeline-own`, 16 at a time | none | 8,000 |  |  | none | 8000 8000 8000 (0.9 s; others 243 in 1) | not compared |"), markdown);
   assert.ok(markdown.includes("| `post-own` | none | 20.00 |  |  | none | 20,000 and 16,000 frees | not compared |"), markdown);
@@ -1172,6 +1276,95 @@ function sums(at, base, head) {
     else writeFileSync(join(at[side], "sha256"), text);
   }
 }
+
+test("a single verified observation reports only the head readings, and fails on missing evidence", (t) => {
+  const at = builds(t);
+  sums(at, `${SUM}\n`, `${SUM}\n`);
+  for (const side of [at.base, at.head]) writeFileSync(join(side, "own-http1"), "with\n");
+  // A base file must not be mistaken for a second observation or fill a missing head row.
+  rmSync(join(at.base, "answers", "get.http"));
+  const options = { description: measuring, collection: `single ${SUM} with\n` };
+  const single = compare(at.base, at.head, options);
+  assert.deepEqual([single.status, single.holds], [0, true]);
+  assert.match(single.markdown, /Only head's probe was run\. Its evidence is complete\./);
+  assert.match(single.markdown, /^\| Case \| Observed median \| Counts \|$/m);
+  assert.match(single.markdown, /^\| `get` \| 20,000 \|/m);
+  assert.doesNotMatch(single.markdown, /As two builds|Base's counts|Base's runs|^base,|Difference/mi);
+
+  rmSync(join(at.head, "allocations-get.json"));
+  rmSync(join(at.head, "idle-silent-1.json"));
+  rmSync(join(at.head, "answers", "get.http"));
+  const incomplete = compare(at.base, at.head, options);
+  assert.deepEqual([incomplete.status, incomplete.holds], [1, false]);
+  assert.match(incomplete.markdown, /Its evidence is incomplete: .*allocations has no figure on head.*idle memory .* has no figure on head.*`get` has no answer on head/);
+});
+
+test("a single-observation receipt cannot change the verdict for different, failed, or unverified builds", (t) => {
+  const at = builds(t);
+  const collection = `single ${SUM} with\n`;
+  for (const head of [`${OTHER}\n`, null, `${SUM}\n\n`]) {
+    sums(at, `${SUM}\n`, head);
+    assert.throws(() => compare(at.base, at.head, { collection }), /receipt does not match the builds/);
+  }
+  sums(at, `${SUM}\n`, `${SUM}\n`);
+  for (const side of [at.base, at.head]) writeFileSync(join(side, "own-http1"), "with\n");
+  assert.throws(() => compare(at.base, at.head, { collection: `${collection}\n` }), /receipt does not match/);
+  writeFileSync(join(at.head, "unbuilt"), "build failed\n");
+  assert.throws(() => compare(at.base, at.head, { collection }), /receipt does not match/);
+});
+
+test("a single receipt requires both valid saved capabilities, bound to the original reading", (t) => {
+  const at = builds(t);
+  sums(at, `${SUM}\n`, `${SUM}\n`);
+  const collection = `single ${SUM} with\n`;
+  const base = join(at.base, "own-http1");
+  const head = join(at.head, "own-http1");
+  writeFileSync(base, "with\n");
+  assert.throws(() => compare(at.base, at.head, { collection }), /matching valid HTTP\/1 capability records/);
+  writeFileSync(head, "without\n");
+  assert.throws(() => compare(at.base, at.head, { collection }), /matching valid HTTP\/1 capability records/);
+  writeFileSync(base, "without\n");
+  assert.throws(() => compare(at.base, at.head, { collection }), /receipt does not match/);
+  for (const file of [base, head]) writeFileSync(file, "with\n\n");
+  assert.throws(() => compare(at.base, at.head, { collection }), /matching valid HTTP\/1 capability records/);
+});
+
+test("the hosted report CLI refuses a missing or replaced collection receipt without a legacy verdict", (t) => {
+  const at = builds(t);
+  sums(at, `${SUM}\n`, `${SUM}\n`);
+  for (const side of [at.base, at.head]) writeFileSync(join(side, "own-http1"), "with\n");
+  const receipt = join(dirname(at.base), "collection");
+  const run = () => spawnSync(process.execPath, [join(kit, "compare.mjs"), at.base, at.head, "--collection", receipt], { encoding: "utf8" });
+  writeFileSync(receipt, `single ${SUM} with\n`);
+  assert.equal(run().status, 0);
+  rmSync(join(at.head, "allocations-get.json"));
+  const incomplete = run();
+  assert.equal(incomplete.status, 1);
+  assert.match(incomplete.stdout, /Its evidence is incomplete/);
+  rmSync(receipt);
+  const missing = run();
+  assert.deepEqual([missing.status, missing.stdout, missing.stderr], [1, "", "missing collection receipt\n"]);
+  writeFileSync(receipt, `pair ${SUM} ${SUM}\n`);
+  const replaced = run();
+  assert.equal(replaced.status, 1);
+  assert.equal(replaced.stdout, "");
+  assert.match(replaced.stderr, /collection receipt does not match/);
+});
+
+test("the pair receipt preserves a distinct-build regression and refuses changed or unverified hashes", (t) => {
+  const at = builds(t, (_, head) => { head.count.page = [30_000, 30_000, 30_000]; });
+  sums(at, `${SUM}\n`, `${OTHER}\n`);
+  const ordinary = compare(at.base, at.head);
+  assert.equal(ordinary.status, 1);
+  const collection = `pair ${SUM} ${OTHER}\n`;
+  assert.deepEqual(compare(at.base, at.head, { collection }), ordinary);
+  sums(at, `${SUM}\n`, `${"3".repeat(64)}\n`);
+  assert.throws(() => compare(at.base, at.head, { collection }), /receipt does not match/);
+  sums(at, `${SUM}\n`, null);
+  assert.throws(() => compare(at.base, at.head, { collection }), /receipt does not match/);
+  writeFileSync(join(at.head, "unbuilt"), "build failed\n");
+  assert.deepEqual(compare(at.base, at.head, { collection: `pair ${SUM} unbuilt\n` }), compare(at.base, at.head));
+});
 
 test("base and head that are one binary pass under any declaration, whatever their figures, and say nothing was compared", (t) => {
   const inside = builds(t);

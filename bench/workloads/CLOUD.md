@@ -2548,7 +2548,7 @@ for `CHECKOUT`. The preview checks that it can capture the measured replay
 sources. A closed terminal seal and a successful saved exit marker are
 required. The approval names `collect-saved-sealed-archive-with-measured-replay`
 and binds the measured commit, reservation, host, archive, extraction and
-terminal seal. Each replay under this approval may take up to three hours,
+terminal seal. Each replay under this approval may take up to four hours,
 including the final replay after confirmed deletion and a retry of a saved
 DELETE intent after confirmed absence. The measured source snapshot and all
 archive and native checks are unchanged. The ordinary ownership, remote idle
@@ -2569,8 +2569,17 @@ lock; a proof that appears after preview requires a new approval. A missing, par
 or mismatched proof, or a host that is already absent, keeps absence-only
 recovery. Uncertain dispatch never writes the withdrawal proof.
 This mode does not pack, download or start a job. Other replay budgets are unchanged.
+The verified Mixed Production r173 reservation has one pinned, unacknowledged
+read-only final archive hash in its local ledger. Only that reservation's exact
+request may remain pending during explicit measured collection or absence
+reconciliation. The original entry is not acknowledged or replaced; other
+unacknowledged requests still refuse. Collection still needs fresh replay,
+archive hash and idle-host checks before DELETE, and confirmed absence after
+it. Absence-only reconciliation still cannot send a DELETE.
 The original Mixed Production r173 saved archive verified in 57 minutes 30 seconds
-in an offline replay after the earlier 45-minute collection limit expired.
+in an offline Linux replay after the earlier 45-minute collection limit expired.
+A later standalone Windows native replay took 2 hours 46 minutes, and the official
+Windows collect reached its three-hour replay limit without qualifying the group.
 
 On the r21 catalog archive from `4225a2837`, one Windows scan of 9,131 campaign
 entries took 62 seconds. A complete replay also checks the journal, group results,
@@ -2920,6 +2929,24 @@ With the genuine guardian binding in place, guarded install checks the boot
 file's bytes, type, ownership and mode, atomically replaces it with the condition
 on the binding, and reloads systemd. Neither condition stops an existing
 manager or changes SSH, PAM or session ownership.
+
+New monitored single-group continuation launches for JSON API and Fullstack
+Browser use fixed cloud-config with `ClientAliveInterval 10` and
+`ClientAliveCountMax 2` to help OpenSSH close connections whose clients no
+longer answer. This does not close healthy idle connections, and the job still
+requires zero root sessions. The operating system's running listener determines
+whether keepalives take effect. The optional step follows the root-manager
+step in early `bootcmd`. Ubuntu orders that cloud-init service before `sshd.service`.
+The hook only runs while both the service and socket report inactive. It checks
+the two fixed directives in Noble's standard file layout without waiting for
+host keys. This checks the files, not any custom sshd startup arguments. It
+installs them without replacing an existing file only after that check. A
+different include layout, a `Match` block, an unsupported directive spelling,
+an earlier drop-in or an unsuccessful check warns but does not fail cloud-init.
+The hook does not reload SSH or remove a published drop-in.
+The new host state records `sshKeepalive: true` so retirement binds the create
+payload, not whether the listener applied it. Existing hosts, offline handoff,
+and benchmark job, packer and unit bytes are unchanged.
 
 Both this handoff and the preceding `"after-start"` handoff keep the same
 quiet interval. The last login before the drain starts the

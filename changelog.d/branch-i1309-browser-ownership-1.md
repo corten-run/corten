@@ -1,0 +1,1 @@
+- Fullstack Browser now checks Rails Turbo registrations and Home cleanup against native Chromium evidence, and checks SvelteKit against the files emitted by its updated build ([#1309 Benchmark parity: Rails + Hotwire in approved workload groups](https://github.com/corten-run/corten/issues/1309)).

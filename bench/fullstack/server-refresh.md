@@ -336,3 +336,70 @@ before measuring it.
 These dependencies are inputs to future builds. Saved results and reservations
 keep the inputs they recorded; the Proa 0.4.1 admission pilot is still a 0.4.1
 result. Do not infer a speedup from this refresh.
+
+## Django, FrankenPHP, and Nuxt security patches (2026-12-03)
+
+Django moves from 6.1.3 to [6.1.4](https://www.djangoproject.com/weblog/2026/dec/02/security-releases/)
+in the shared requirements used by the default, matched, and matched-ASGI
+images. Both Laravel recipes take the same digest-pinned
+[FrankenPHP 1.14.1](https://github.com/php/frankenphp/releases/tag/v1.14.1)
+image, retaining PHP 8.6.0 ZTS and the explicit `mbstring` install.
+
+Nuxt's lock takes `node-forge` 1.4.4, `terser` 5.51.4, and `tar` 7.5.24
+within the existing dependency ranges. The first two take the fixes in
+[node-forge's advisory](https://github.com/advisories/GHSA-w73w-hhm4-q25p) and
+[terser's advisory](https://github.com/advisories/GHSA-6jpm-p5cq-9q44).
+`tar` 7.5.24 addresses [one advisory](https://github.com/advisories/GHSA-ph3c-p786-j4rp);
+it does not resolve the advisories that require `tar` 8. The benchmark's
+`@mapbox/node-pre-gyp` 2.0.3 still declares `tar` `^7.4.0`, so taking `tar` 8
+requires a compatible upstream update. No version-range override is used. See
+[#2686 Nuxt benchmarks still resolve tar 7 through node-pre-gyp after the compatible security refresh](https://github.com/corten-run/corten/issues/2686).
+
+These are inputs to future builds, not changes to saved results or reservations.
+They do not establish deployed exposure or a performance change. Run the existing
+adapter and browser correctness checks on the new images before measuring them.
+
+## Livewire 4.4.11 security refresh (2026-12-03)
+
+Both Laravel benchmark locks take [Livewire 4.4.11](https://github.com/livewire/livewire/releases/tag/v4.4.11),
+whose release notes recommend upgrading for security fixes. The Browser DOM
+check accepts only the public script marker from that revision's asset manifest.
+The retired-form listener hook is unchanged; this does not resolve
+[#2634 Fullstack Browser Laravel retains a submit listener that changes detached Marketplace DOM](https://github.com/corten-run/corten/issues/2634).
+Future builds have a different dependency input; results and existing reservations
+stay pinned to their measured source. Replay each result with its measured checkout.
+
+## Astro and its Node adapter (2026-12-03)
+
+The Astro benchmark app moves from 7.4.11 to [Astro 7.4.14](https://www.npmjs.com/package/astro/v/7.4.14)
+and from 11.1.12 to [the Node adapter 11.1.15](https://www.npmjs.com/package/@astrojs/node/v/11.1.15).
+npm resolved their updated build and runtime dependencies in this app's own lock.
+The standalone adapter mode, middleware preload, Node image and workload definitions are unchanged.
+These dependencies change future build inputs; replay saved runs with their measured checkout.
+This refresh does not establish a speedup or qualify a new result.
+
+The Astro app's build also takes the
+[`@types/node` 24.19.4 patch](https://www.npmjs.com/package/@types/node/v/24.19.4),
+keeping the 24.x declaration line. Only that lock entry changes; the `undici-types`,
+TypeScript, Astro, and Node adapter pins are unchanged. This updates a future
+build input, not a timing result or an existing reservation.
+
+## React Router and TanStack Start build tools (2026-12-03)
+
+The two apps move from Vite 8.3.8 to [Vite 8.4.1](https://www.npmjs.com/package/vite/v/8.4.1).
+TanStack Start also takes the [Vite React plugin 6.3.1](https://www.npmjs.com/package/@vitejs/plugin-react/v/6.3.1),
+up from 6.3.0. Their framework pins, Node image, application code, and workload
+definitions are unchanged. The compiler and its lock dependencies are different
+inputs to future builds, so name the change when comparing build costs or compiled
+assets. Saved results and reservations retain their measured inputs. This refresh
+does not establish a performance change.
+
+## React Router framework patch (2026-12-04)
+
+The standalone React Router app takes [React Router 8.5.3](https://github.com/remix-run/react-router/blob/react-router%408.5.3/CHANGELOG.md#v853)
+for the router, Express and Node adapters, and build package. This includes the
+8.5.2 fixes; among the two releases are changes to discarded HEAD bodies, form
+submission, and navigation. React, Vite, the Node image, app code and workload
+definitions keep their existing pins or bytes. The framework and its resolved
+dependencies change future builds and compiled assets, not the inputs of saved
+results or pinned reservations. No performance effect was measured.

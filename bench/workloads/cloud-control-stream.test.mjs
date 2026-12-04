@@ -130,6 +130,31 @@ test("a closed monitor can identify one unacknowledged read-only download withou
   assert.throws(() => retainedTerminalDownload(f.local, state), /bounded regular/);
 });
 
+test("the pinned archive read stays pending and cannot mask any other missing acknowledgement", async () => {
+  const { withoutPinnedArchiveRead } = await import("./cloud-control-stream.mjs");
+  const read = { localTerminal: false, request: { sequence: 1, epoch: "collection",
+    invocation: { channel: "ssh", purpose: "collection", deadlineMs: 900000, requestSha256: digest("read-only archive query") } } };
+  const start = { localTerminal: true, request: { sequence: 0, epoch: "bootstrap" } };
+  const later = { localTerminal: true, request: { sequence: 2, epoch: "collection" } };
+  const digestRequest = digest(JSON.stringify(read.request)), ledger = [start, read, later];
+  const saved = JSON.stringify(ledger);
+  assert.deepEqual(withoutPinnedArchiveRead(ledger, 1, digestRequest), [start, later]);
+  assert.equal(JSON.stringify(ledger), saved, "do not acknowledge, remove or replace the retained row");
+  for (const rows of [[{ ...start, localTerminal: false }, read, later], [start, read, { ...later, localTerminal: false }],
+    [start, { ...read, code: 0 }, later], [start, { ...read, localTerminal: true }, later], [start, later]]) {
+    assert.throws(() => withoutPinnedArchiveRead(rows, 1, digestRequest), /pinned archive read/);
+  }
+  for (const change of [
+    q => { q.invocation.requestSha256 = digest("another command"); },
+    q => { q.invocation.channel = "sftp"; }, q => { q.epoch = "bootstrap"; },
+    q => { q.seal = []; }, q => { q.sequence = 2; },
+  ]) {
+    const wrong = structuredClone(read);
+    change(wrong.request);
+    assert.throws(() => withoutPinnedArchiveRead([start, wrong, later], 1, digestRequest), /pinned archive read/);
+  }
+});
+
 test("continuation peer keeps its lease across nonterminal journal records but not a terminal frame", async (t) => {
   const f = fixture(t, { peerLease: true }), { monitor } = await f.ready;
   const s = { ...binding, name: registration.host.hostname, control: { helperSha256: binding.helperSha256,

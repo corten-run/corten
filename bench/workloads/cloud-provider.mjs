@@ -6,7 +6,7 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { controlEnvironment } from "./cloud-transport.mjs";
-import { catalogClosureDetails, erroredCreate, pendingCreate, providerDiagnostic, unsentCreate, unsentDelete } from "./cloud-options.mjs";
+import { catalogClosureDetails, erroredCreate, pendingCreate, providerBaseMode, providerDiagnostic, unsentCreate, unsentDelete } from "./cloud-options.mjs";
 import { fleetCatalogCommand, providerCreateHost } from "./cloud-contract.mjs";
 
 const directory = dirname(fileURLToPath(import.meta.url));
@@ -32,7 +32,7 @@ const keys = (value, names) => value && typeof value === "object" && !Array.isAr
 // Entry dependency injection is for local tests, not a CLI/path/URL option.
 export function providerTransport({ repo, interrupted = () => false, launch = spawn, createMode = null } = {}) {
   assert.equal(resolve(repo), repo);
-  const host = providerCreateHost(createMode);
+  const host = providerCreateHost(providerBaseMode(createMode));
   const env = controlEnvironment("doctl");
   let child, pending, sequence = 0, closed = false, failed = false, exited = false, exitPromise, drainPromise, closing;
   let diagnostic, terminal, mutationStarted = false;

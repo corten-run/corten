@@ -17,6 +17,10 @@ on:
         description: For patch/X.Y.Z, exact full SHA of the merged patch candidate
         required: false
         type: string
+      cold_apparatus_tools:
+        description: Build the browser benchmark apparatus tools from signed Git source
+        type: boolean
+        default: false
   workflow_call:
 
 # Only direct PRs share a ref group, even on reruns. Main runs must not cancel one another:
@@ -136,20 +140,85 @@ jobs:
           PATCH_SHA: ${{ inputs.candidate }}
         run: bash scripts/ci-patch-tip.sh
 
-  # The required check `rust`: both lanes must run and pass. A failure, cancellation or skip
-  # in either lane is not a pass. The release lane includes the long HTTP/1.1 differential gate.
+  rust-pr-scope:
+    if: >-
+      github.event_name == 'pull_request'
+      && (startsWith(github.head_ref, 'codex/prose-') || startsWith(github.head_ref, 'codex/bench-input-'))
+      && github.workflow_ref == format('{0}/.github/workflows/ci.yml@{1}', github.repository, github.ref)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 2
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      rust: ${{ steps.reuse.outputs.rust }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+          sparse-checkout: /.node-version
+          sparse-checkout-cone-mode: false
+      - name: Read the Rust scope tool and Node pin from the PR base
+        id: base
+        shell: bash
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [[ "$PR_BASE" =~ ^[0-9a-f]{40}$ ]] &&
+             [ "$(git rev-parse HEAD^1)" = "$PR_BASE" ] &&
+             git show "$PR_BASE:scripts/ci-rust-scope.mjs" > "$RUNNER_TEMP/corten-rust-scope.mjs" &&
+             git show "$PR_BASE:.node-version" > "$RUNNER_TEMP/corten-rust-node-version"; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@v7
+        if: steps.base.outputs.ready == 'true'
+        with:
+          node-version-file: ${{ runner.temp }}/corten-rust-node-version
+          package-manager-cache: false
+      - name: Check whether the tested base covers both Rust lanes
+        id: reuse
+        if: steps.base.outputs.ready == 'true'
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          decision=$(node "$RUNNER_TEMP/corten-rust-scope.mjs") || decision=run
+          case "$decision" in
+            prose-only|bench-inputs-only)
+              echo "rust=$decision" >> "$GITHUB_OUTPUT"
+              echo "The verified main base covers both Rust lanes ($decision)." ;;
+          esac
+
+  # The required check includes the long HTTP/1.1 differential gate. It accepts skipped
+  # lanes only when both are omitted by the successful, PR-only scope job.
   rust:
-    needs: [main-tip, rust-checks, rust-release]
+    needs: [main-tip, rust-pr-scope, rust-checks, rust-release]
     if: always() && (needs.main-tip.result == 'success' || needs.main-tip.result == 'skipped')
     runs-on: ubuntu-26.04
     steps:
-      - run: |
-          echo "rust-checks: ${{ needs.rust-checks.result }}, rust-release: ${{ needs.rust-release.result }}"
-          test "${{ needs.rust-checks.result }}" = success && test "${{ needs.rust-release.result }}" = success
+      - env:
+          EVENT: ${{ github.event_name }}
+          SCOPE: ${{ needs.rust-pr-scope.result }}
+          DECISION: ${{ needs.rust-pr-scope.outputs.rust }}
+          CHECKS: ${{ needs.rust-checks.result }}
+          RELEASE: ${{ needs.rust-release.result }}
+        run: |
+          echo "rust-checks: $CHECKS, rust-release: $RELEASE"
+          case "$EVENT:$SCOPE:$DECISION" in
+            pull_request:success:prose-only|pull_request:success:bench-inputs-only)
+              test "$CHECKS:$RELEASE" = skipped:skipped ;;
+            *) test "$CHECKS:$RELEASE" = success:success ;;
+          esac
 
   rust-checks:
-    needs: main-tip
-    if: "!cancelled() && (needs.main-tip.result == 'success' || needs.main-tip.result == 'skipped')"
+    needs: [main-tip, rust-pr-scope]
+    if: >-
+      !cancelled() && (needs.main-tip.result == 'success' || needs.main-tip.result == 'skipped')
+      && !(github.event_name == 'pull_request' && needs.rust-pr-scope.result == 'success'
+      && (needs.rust-pr-scope.outputs.rust == 'prose-only' || needs.rust-pr-scope.outputs.rust == 'bench-inputs-only'))
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
@@ -177,6 +246,8 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/ts6" --no-save --package-lock=false typescript@6.0.3
           node "$RUNNER_TEMP/ts6/node_modules/typescript/bin/tsc" --version
           node "$RUNNER_TEMP/ts6/node_modules/typescript/bin/tsc" -p jsconfig.json
+      - name: Stub previews, appends and refuses duplicates without rewriting handlers
+        run: cargo test -p corten-cli preview_create_append_and_refuse_without_rewriting -- --ignored
       - name: Pinned compiler checks the template's scripts
         run: cargo test -p corten-cli the_pinned_repository_compiler_checks_template_scripts -- --ignored --nocapture
       # No cargo build between the commands: corten new and corten ui add write the lock the
@@ -205,8 +276,11 @@ jobs:
   # smokes (#947), and not after the checks above, where they made the job a release build longer
   # (#1086); `rust` above still requires them.
   rust-release:
-    needs: main-tip
-    if: "!cancelled() && (needs.main-tip.result == 'success' || needs.main-tip.result == 'skipped')"
+    needs: [main-tip, rust-pr-scope]
+    if: >-
+      !cancelled() && (needs.main-tip.result == 'success' || needs.main-tip.result == 'skipped')
+      && !(github.event_name == 'pull_request' && needs.rust-pr-scope.result == 'success'
+      && (needs.rust-pr-scope.outputs.rust == 'prose-only' || needs.rust-pr-scope.outputs.rust == 'bench-inputs-only'))
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
@@ -218,6 +292,8 @@ jobs:
       # Keep the workspace feature selection so Cargo reuses the release suite's library harness.
       - name: Run the full HTTP/1.1 differential gate
         shell: bash
+        env:
+          H1_FUZZ_TRACE: '1'
         run: |
           env -u H1_FUZZ_ONLY -u H1_FUZZ_SEED -u H1_FUZZ_STREAMS \
             cargo test --locked --release --workspace --all-features --lib -- \
@@ -328,7 +404,7 @@ jobs:
           - group: benchmark-checks
             parts: npm-check
           # The marketplace browser oracle and the native apparatus run in the Git-capable
-          # test-tools image, which only this group builds (in the step "Playwright's image").
+          # test-tools image, which only this group assembles.
           - group: benchmark-apparatus
             parts: marketplace-oracle group-apparatus
           - group: chromium-examples
@@ -453,15 +529,67 @@ jobs:
       # the Ubuntu mirror on every run, and when the mirror slowed to a few KB/s the step stalled
       # until it was cancelled. `--network host` reaches the example servers at localhost.
       # The group that runs only `npm-check` uses no browser, so it pulls no image.
+      - name: Pin the browser benchmark apparatus base
+        id: apparatus-base
+        if: contains(env.PARTS, ' group-apparatus ') && steps.apparatus-scope.outputs.decision != 'skip'
+        run: |
+          tag="mcr.microsoft.com/playwright:v$(node -p 'require("@playwright/test/package.json").version')-noble"
+          timeout -k 5s 150s docker pull --platform linux/amd64 "$tag"
+          base=$(timeout -k 5s 10s docker image inspect --format '{{index .RepoDigests 0}}' "$tag")
+          [[ "$base" =~ ^mcr\.microsoft\.com/playwright@sha256:[0-9a-f]{64}$ ]]
+          printf 'base=%s\n' "$base" >> "$GITHUB_OUTPUT"
+      - name: Find a matching Benchmark Evidence install on main
+        id: apparatus-install
+        if: >-
+          contains(env.PARTS, ' group-apparatus ') && steps.apparatus-base.outputs.base != '' &&
+          !(github.event_name == 'workflow_dispatch' && inputs.cold_apparatus_tools)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAYWRIGHT_BASE: ${{ steps.apparatus-base.outputs.base }}
+        run: |
+          if ! key=$(bash scripts/benchmark-evidence-tools.sh input-key "$PLAYWRIGHT_BASE"); then
+            echo 'Benchmark Evidence artifact key unavailable; using signed Git source'
+            exit 0
+          fi
+          node scripts/ci-apparatus-tools.mjs "$key"
+      - name: Download the verified main-run Git install
+        id: apparatus-download
+        if: contains(env.PARTS, ' group-apparatus ') && steps.apparatus-install.outputs.artifact != ''
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.apparatus-install.outputs.run }}
+          artifact-ids: ${{ steps.apparatus-install.outputs.artifact }}
+          path: ${{ runner.temp }}/apparatus-git
+          digest-mismatch: error
+      - name: Assemble the browser benchmark apparatus tools
+        if: contains(env.PARTS, ' group-apparatus ') && steps.apparatus-base.outputs.base != ''
+        env:
+          PLAYWRIGHT_BASE: ${{ steps.apparatus-base.outputs.base }}
+          INSTALL_DOWNLOAD: ${{ steps.apparatus-download.outcome }}
+          INSTALL_RUN: ${{ steps.apparatus-install.outputs.run }}
+        run: |
+          recipe=bench/workloads/test-tools.Dockerfile
+          flags=(--platform linux/amd64 --build-arg "PLAYWRIGHT_IMAGE=$PLAYWRIGHT_BASE" -f "$recipe" -t corten-playwright-tools)
+          if [ "$INSTALL_DOWNLOAD" = success ]; then
+            install="$RUNNER_TEMP/apparatus-git/git-install.tar.gz"
+            [[ -s "$install" && ! -L "$install" ]]
+            echo "Reusing the Git install from verified Benchmark Evidence run $INSTALL_RUN"
+            timeout -k 5s 2m docker build "${flags[@]}" --build-arg GIT_TOOLING=git-reused "$RUNNER_TEMP/apparatus-git"
+          else
+            echo 'Building apparatus tools from signed Git source'
+            docker build "${flags[@]}" .
+          fi
       - name: Playwright's image
         if: env.PARTS != ' npm-check ' && steps.apparatus-scope.outputs.decision != 'skip'
         run: |
-          image="mcr.microsoft.com/playwright:v$(node -p 'require("@playwright/test/package.json").version')-noble"
-          docker pull "$image"
-          # Only the apparatus checks replay immutable Git sources; the other groups use the base.
           if [[ "$PARTS" == *" group-apparatus "* ]]; then
-            docker build --build-arg PLAYWRIGHT_IMAGE="$image" -f bench/workloads/test-tools.Dockerfile -t corten-playwright-tools .
             image="corten-playwright-tools"
+          else
+            image="mcr.microsoft.com/playwright:v$(node -p 'require("@playwright/test/package.json").version')-noble"
+            docker pull "$image"
           fi
           run="docker run --rm --network host --ipc host -v $PWD:/src -w /src"
           echo "PLAYWRIGHT=$run $image" >> "$GITHUB_ENV"

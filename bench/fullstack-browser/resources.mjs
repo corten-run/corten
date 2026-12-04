@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { readRetiredDOM } from "./retired.mjs";
-import { replacedRealm } from "./lifecycle.mjs";
+import { hotwireHomeTimers, hotwireResourceOwners, replacedRealm } from "./lifecycle.mjs";
+import { leptosCleanupAction, unattributedCleanup } from "./document-navigation.mjs";
 
 class DocumentRootNotReady extends Error {
   constructor({ realm, url }) {
@@ -12,12 +13,14 @@ class DocumentRootNotReady extends Error {
 
 // Installed before native scripts. It observes browser primitives, never removes
 // a native listener, clears a native timer, or supplies framework cleanup.
-export function installResourceObserver(traceCortenLanding = false) {
+export function installResourceObserver(mode = false) {
   if (globalThis.__fullstackBrowserAudit) return;
   const entries = [], roots = new Map(), rootIds = new WeakMap(), callbacks = new WeakMap();
   const add = EventTarget.prototype.addEventListener, remove = EventTarget.prototype.removeEventListener;
   const targetIds = new WeakMap(), doc = document, win = window, nav = window.navigation;
-  const traceRegistration = traceCortenLanding && (location.pathname === "/" || location.pathname.startsWith("/marketplace/"))
+  const traceCortenLanding = mode === true, traceLeptos = mode === "leptos", traceSvelteKit = mode === "sveltekit";
+  const documentRegistration = traceSvelteKit ? "sveltekit-document-registration" : "corten-resource-registration";
+  const traceRegistration = (traceCortenLanding || traceLeptos || traceSvelteKit) && (location.pathname === "/" || location.pathname.startsWith("/marketplace/"))
     ? console.debug.bind(console) : null;
   const navigationEntries = traceCortenLanding && typeof nav?.entries === "function" ? nav.entries.bind(nav) : null;
   const includes = Array.prototype.includes;
@@ -98,9 +101,9 @@ export function installResourceObserver(traceCortenLanding = false) {
     const tooling = source.some((line) => /InjectedScript\._setup(?:GlobalListenersRemovalDetection|HitTargetInterceptors)/.test(line));
     const value = { kind, target: target ? new WeakRef(target) : null, scope: scopeOf(target), active: true, source, tooling };
     if (eventType !== null) value.type = eventType;
-    if (traceRegistration && oneShotClock && !tooling && !value.scope) {
+    if ((traceCortenLanding || traceSvelteKit) && traceRegistration && oneShotClock && !tooling && !value.scope) {
       value.documentTarget = [entries.length + 1, ++targetSequence, "one-shot-clock"];
-      traceRegistration("corten-resource-registration", ...value.documentTarget);
+      traceRegistration(documentRegistration, ...value.documentTarget);
     }
     if (!tooling && !value.scope && (kind === "listeners" || kind === "subscriptions")) {
       const type = documentTarget(target, kind, eventType);
@@ -109,8 +112,8 @@ export function installResourceObserver(traceCortenLanding = false) {
         if (!targetIds.has(target)) targetIds.set(target, ++targetSequence);
         value.documentTarget = [entries.length + 1, targetIds.get(target), type ?? "connected-element"];
         if (shadow) value.documentShadow = shadow.map((node) => new WeakRef(node));
-        if (traceRegistration && type && type !== "connected-element")
-          traceRegistration("corten-resource-registration", value.documentTarget[0], value.documentTarget[1], type);
+        if ((traceCortenLanding || traceSvelteKit) && traceRegistration && type && type !== "connected-element")
+          traceRegistration(documentRegistration, value.documentTarget[0], value.documentTarget[1], type);
       }
     }
     entries.push(value); return value;
@@ -128,8 +131,12 @@ export function installResourceObserver(traceCortenLanding = false) {
     // suppresses our event receipt. Do not reuse that removed registration.
     if (bindings.get(key)?.signal?.aborted) bindings.get(key).release();
     if (bindings.has(key)) return Reflect.apply(add, this, [type, bindings.get(key).wrapped, options]);
-    const owned = entry("listeners", this, String(type));
     const signal = options?.signal, once = Boolean(options?.once);
+    const owned = entry("listeners", this, String(type));
+    if (traceLeptos && traceRegistration && owned.documentTarget?.[2] === "window" && ["click", "popstate"].includes(type)) {
+      owned.leptosEvent = type;
+      traceRegistration("leptos-window-registration", realm, ...owned.documentTarget, type, capture(options), once, Boolean(signal));
+    }
     owned.signal = signal;
     const binding = { owned, signal, wrapped: null, release: null };
     const aborted = () => { if (signal.aborted) release(); };
@@ -161,7 +168,8 @@ export function installResourceObserver(traceCortenLanding = false) {
     if (!original) continue;
     const timers = timerFamilies[start.includes("Animation") ? "animation" : start.includes("Idle") ? "idle" : "clock"];
     globalThis[start] = function(callback, ...args) {
-      const owned = entry("timers", null, null, start === "setTimeout" && args[0] === 65 && typeof callback === "function"); let id;
+      const clock = traceSvelteKit ? args[0] === 0 || args[0] === 100 || args[0] === 3600000 : args[0] === 65;
+      const owned = entry("timers", null, null, start === "setTimeout" && clock && typeof callback === "function"); let id;
       const wrapped = typeof callback === "function" ? function(...values) {
         if (!repeat) { owned.active = false; timers.delete(id); }
         return invoke(owned, callback, this, values);
@@ -250,6 +258,7 @@ export function installResourceObserver(traceCortenLanding = false) {
       if (details) {
         const detail = { kind: owned.kind, source: owned.source };
         if (matchesDocumentTarget(owned)) detail.documentTarget = [...owned.documentTarget];
+        if (owned.leptosEvent) detail.leptosEvent = owned.leptosEvent;
         details.push(detail);
       }
     }
@@ -287,11 +296,81 @@ export function installResourceObserver(traceCortenLanding = false) {
         const event = new Event(owned.type, { cancelable: true }); event.preventDefault(); target.dispatchEvent(event); dispatched.push(owned.type);
       }
       root.dispatchEvent(new CustomEvent("retired-page-event"));
-      return { before, after: root.outerHTML, dispatched, owned: counts(scope) };
+      let windowEvents;
+      if (traceLeptos) {
+        const click = new MouseEvent("click", { cancelable: true }); click.preventDefault();
+        win.dispatchEvent(click);
+        win.dispatchEvent(new PopStateEvent("popstate", { state: history.state }));
+        windowEvents = ["click", "popstate"];
+      }
+      return { before, after: root.outerHTML, dispatched, owned: counts(scope), windowEvents };
     },
     root(scope) { return roots.get(scope)?.deref() ?? null; },
   }, configurable: false, writable: false });
 }
+
+export const leptosResourceObserverSource = `(${installResourceObserver.toString().replaceAll("\r\n", "\n")})("leptos");`;
+
+function installHotwireResourceObserver(install, roles) {
+  const registrations = new Map(), doc = document, win = window;
+  const get = Object.getOwnPropertyDescriptor;
+  const own = (object, key) => object == null ? undefined : get(object, key)?.value;
+  const read = (object, path) => path.reduce(own, object);
+  const paths = roles.map(([, , field]) => field.split("."));
+  const debug = console.debug;
+  let pending, turbo, stimulus;
+  // The ordinary observer binds this private trace sink during installation.
+  // Its synchronous debug row links a WeakRef to the native registration id.
+  console.debug = function (...args) {
+    const [event, registration, , target] = args;
+    if (pending && event === "sveltekit-document-registration" && target === pending.target
+      && Number.isSafeInteger(registration) && registration > 0 && registrations.size < 64)
+      registrations.set(registration, { target, type: pending.type, identity: new WeakRef(pending.identity) });
+    return Reflect.apply(debug, this, args);
+  };
+  try { install("sveltekit"); } finally { console.debug = debug; }
+  const targetKind = (target) => target === win ? "window" : target === doc ? "document"
+    : target === doc.documentElement ? "document-element" : null;
+  function begin(target, type, identity) {
+    const previous = pending, kind = targetKind(target);
+    pending = kind && identity && ["object", "function"].includes(typeof identity) ? { target: kind, type, identity } : null;
+    return previous;
+  }
+  const add = EventTarget.prototype.addEventListener;
+  EventTarget.prototype.addEventListener = function (...args) {
+    const previous = begin(this, args[0], args[1]);
+    try { return Reflect.apply(add, this, args); } finally { pending = previous; }
+  };
+  const watch = MutationObserver.prototype.observe;
+  MutationObserver.prototype.observe = function (...args) {
+    const previous = begin(args[0], null, this);
+    try { return Reflect.apply(watch, this, args); } finally { pending = previous; }
+  };
+  const audit = win.__fullstackBrowserAudit, checkpoint = audit.checkpoint;
+  Object.defineProperty(audit, "checkpoint", { configurable: false, writable: false, value: function (allowRootNotReady) {
+    const sample = checkpoint(allowRootNotReady);
+    if (!sample.scope || !sample.unattributedDetails.length) return sample;
+    const session = read(win, ["Turbo", "session"]), app = own(win, "Stimulus");
+    if (!turbo && session && typeof session === "object") turbo = new WeakRef(session);
+    if (!stimulus && app && typeof app === "object") stimulus = new WeakRef(app);
+    const root = audit.root(sample.scope);
+    const frames = root?.isConnected && root.matches("article.marketplace") ? root.querySelectorAll("turbo-frame#marketplace-alert") : [];
+    const owners = { turbo: session === turbo?.deref() ? session : null, stimulus: app === stimulus?.deref() ? app : null,
+      frame: frames.length === 1 && frames[0].isConnected ? own(frames[0], "delegate") : null };
+    const live = paths.map(([owner, ...path]) => read(owners[owner], path));
+    const claims = [];
+    for (const detail of sample.unattributedDetails) {
+      const registration = detail.documentTarget?.[0], saved = registrations.get(registration), identity = saved?.identity.deref();
+      if (!identity) continue;
+      const matches = roles.flatMap(([target, type], i) => saved.target === target && saved.type === type && identity === live[i] ? [i] : []);
+      if (matches.length === 1) claims.push([registration, matches[0]]);
+    }
+    return { ...sample, hotwireOwnerClaims: claims };
+  } });
+}
+
+export const hotwireResourceObserverSource = `(${installHotwireResourceObserver.toString().replaceAll("\r\n", "\n")})(`
+  + `${installResourceObserver.toString().replaceAll("\r\n", "\n")}, ${JSON.stringify(hotwireResourceOwners)});`;
 
 export class ResourceAudit {
   constructor(page, cdp, javaScriptEnabled, lifecycle = null) {
@@ -309,7 +388,9 @@ export class ResourceAudit {
     if (!observed) throw new Error("Document-start resource instrumentation absent");
     if (observed.rootNotReady) throw new DocumentRootNotReady(observed.rootNotReady);
     if (this.lifecycle) await this.lifecycle.bindRealm(observed.realm);
-    return { observer: randomUUID(), at: performance.now(), scriptExecutionEnabled: this.javaScriptEnabled, nativeContextEvents: [...this.events], ...observed };
+    const sample = { observer: randomUUID(), at: performance.now(), scriptExecutionEnabled: this.javaScriptEnabled, nativeContextEvents: [...this.events], ...observed };
+    if (this.lifecycle?.leptosRegistrations) await this.lifecycle.captureLeptosBootstrap(sample);
+    return sample;
   }
   async retain(observation) {
     if (!observation.scope) return null;
@@ -321,18 +402,32 @@ export class ResourceAudit {
     const found = after.scopes.find((s) => s.scope === before.scope);
     return { scope: before.scope, owned: found?.owned ?? null, connected: found?.connected ?? null, basis: "Document-start native primitive ledger", probeAvailable: Boolean(found) };
   }
-  async cleanup({ timeoutMs, observationMs, network, runtimeErrors }) {
+  async cleanup({ timeoutMs, observationMs, network, runtimeErrors, leptosHome = false, svelteKit = false, hotwire = false }) {
     const evidence = { outcome: "failed", before: null, navigation: null, retired: null, probe: null, after: null, failures: [] };
     let handle;
     const offset = network.rows.length;
     let probeOffset = null;
     const hash = (value) => createHash("sha256").update(value).digest("hex");
     try {
-      evidence.before = await this.checkpoint(); handle = await this.retain(evidence.before);
+      evidence.before = await this.checkpoint();
+      if (svelteKit) evidence.svelteKitRuntimeBefore = await this.lifecycle.svelteKitResourceReceipt(evidence.before);
+      if (hotwire) evidence.hotwireRuntimeBefore = await this.lifecycle.hotwireResourceReceipt(evidence.before);
+      handle = await this.retain(evidence.before);
       if (!handle) throw new Error("No native marketplace scope remains to retire");
       const anchor = this.page.locator('header a[href="/"]').first();
       if (!await anchor.count()) throw new Error("No native navigation-away link is available for cleanup");
       const from = this.page.url();
+      const document = evidence.before.document;
+      let leptosAction;
+      if (leptosHome) {
+        const action = leptosCleanupAction(from, document);
+        // Missing form evidence must refuse same-document cleanup but does not
+        // replace an independently proved document destruction.
+        if (action) try {
+          leptosAction = await handle.evaluate(readRetiredDOM, { ...document, leptos: { document: from, action, connected: true } });
+          evidence.leptosBeforeActionSha256 = hash(leptosAction);
+        } catch { /* The detached read below requires the connected observation. */ }
+      }
       evidence.navigation = { via: "native-header-link", path: "/", at: performance.now() };
       await anchor.click(this.javaScriptEnabled ? {} : { timeout: timeoutMs });
       const deadline = (this.javaScriptEnabled ? performance.now() : evidence.navigation.at) + timeoutMs;
@@ -364,6 +459,8 @@ export class ResourceAudit {
       if (pendingRealm && !after) throw new Error("Cleanup landing document root unavailable before deadline");
       evidence.after = after;
       evidence.retired = this.retired(evidence.before, after);
+      if (svelteKit && after?.realm === evidence.before.realm)
+        evidence.svelteKitRuntimeAfter = await this.lifecycle.svelteKitResourceReceipt(after);
       if (!evidence.retired?.probeAvailable) {
         if (evidence.retired && evidence.before.realm !== after?.realm) {
           // Commit proves replacement, not completion of the landing document's parser work.
@@ -387,27 +484,75 @@ export class ResourceAudit {
         evidence.outcome = "unsupported";
         throw new Error(evidence.retired?.reason ?? "Native navigation did not retire the marketplace scope");
       }
+      if (leptosHome && after.realm === evidence.before.realm) {
+        // A same-document navigation can inherit the previous document's
+        // networkidle state. Leptos renders the shelf after its own read.
+        const remaining = Math.floor(landingDeadline - performance.now());
+        const notReady = "Leptos Home scope changed or not ready before the cleanup deadline";
+        if (remaining < 1) throw new Error(notReady);
+        await this.page.locator("main ul.item-list__list").waitFor({ state: "visible", timeout: remaining });
+        await network.settle(offset, landingDeadline);
+        const settled = await this.checkpoint();
+        if (settled.at > landingDeadline || settled.document.path !== evidence.navigation.path
+          || settled.realm !== after.realm || settled.scope !== after.scope
+          || this.retired(evidence.before, settled)?.connected !== false) throw new Error(notReady);
+        evidence.after = settled;
+      }
+      if (hotwire && after.realm === evidence.before.realm) {
+        // Turbo can update Home before a second fetch has finished. A past
+        // Document networkidle state cannot settle that same-document work.
+        evidence.hotwireDetachedResources = after;
+        const clocks = hotwireHomeTimers(after);
+        if (clocks?.hidden) evidence.hotwireRuntimeHidden = await this.lifecycle.hotwireResourceReceipt({
+          ...after, unattributedDetails: [clocks.hidden],
+        });
+        const release = clocks?.prefetchReleaseAt ?? null;
+        if (release !== null) {
+          if (release >= landingDeadline) throw new Error("Hotwire prefetch clock exceeded the cleanup deadline");
+          const delay = Math.ceil(release - performance.now());
+          if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+        }
+        await network.settle(offset, landingDeadline);
+        const settled = await this.checkpoint();
+        if (settled.at > landingDeadline || after.document.path !== "/" || settled.document.path !== "/"
+          || settled.realm !== after.realm || settled.scope !== after.scope
+          || this.retired(evidence.before, settled)?.connected !== false)
+          throw new Error("Hotwire Home scope changed or exceeded the cleanup deadline");
+        evidence.after = settled;
+        evidence.hotwireRuntimeAfter = await this.lifecycle.hotwireResourceReceipt(settled);
+      }
       evidence.detachedAt = performance.now();
       await this.page.waitForLoadState("networkidle"); await network.drain();
       evidence.released = await this.checkpoint();
+      if (svelteKit) evidence.svelteKitRuntimeReleased = await this.lifecycle.svelteKitResourceReceipt(evidence.released);
+      if (hotwire) evidence.hotwireRuntimeReleased = await this.lifecycle.hotwireResourceReceipt(evidence.released);
       evidence.retired = this.retired(evidence.before, evidence.released);
       probeOffset = network.rows.length;
       const errorsAt = runtimeErrors.length;
       const probe = await this.page.evaluate((scope) => globalThis.__fullstackBrowserAudit.probe(scope), evidence.before.scope);
       evidence.probe = { observer: randomUUID(), scope: evidence.before.scope, kind: "retired-page-event", at: performance.now(),
         beforeSha256: hash(probe.before), immediateSha256: hash(probe.after), dispatched: probe.dispatched, owned: probe.owned };
+      if (probe.windowEvents) evidence.probe.windowEvents = probe.windowEvents;
       await new Promise((r) => setTimeout(r, observationMs)); await network.drain();
       const html = await handle.evaluate((root) => root.outerHTML);
       try {
-        evidence.dom = { observer: randomUUID(), scope: evidence.before.scope, ...await handle.evaluate(readRetiredDOM, evidence.before.document) };
+        const sameDocumentLeptos = leptosHome && evidence.released.realm === evidence.before.realm;
+        if (sameDocumentLeptos && !leptosAction) throw new Error("Connected Leptos form declaration unavailable");
+        const metadata = sameDocumentLeptos ? { ...document, leptos: { document: from, action: leptosAction } } : document;
+        const { leptosActionHref, ...dom } = await handle.evaluate(readRetiredDOM, metadata);
+        evidence.dom = { observer: randomUUID(), scope: evidence.before.scope, ...dom,
+          ...(sameDocumentLeptos ? { leptosActionSha256: hash(leptosActionHref) } : {}) };
       } catch (error) { evidence.domError = error.message; }
       evidence.probe.afterSha256 = hash(html); evidence.probe.afterAt = performance.now();
-      evidence.probe.afterResources = (await this.checkpoint()).scopes.find((s) => s.scope === evidence.before.scope)?.owned ?? null;
+      const final = await this.checkpoint();
+      if (probe.windowEvents || hotwire) evidence.probe.resources = final;
+      if (hotwire) evidence.probe.hotwireRuntime = await this.lifecycle.hotwireResourceReceipt(final);
+      evidence.probe.afterResources = final.scopes.find((s) => s.scope === evidence.before.scope)?.owned ?? null;
       evidence.probe.requests = structuredClone(network.rows.slice(probeOffset)); evidence.probe.errors = runtimeErrors.slice(errorsAt);
       if (!evidence.retired.owned || Object.values(evidence.retired.owned).some(Boolean) || Object.values(probe.owned).some(Boolean) || !evidence.probe.afterResources || Object.values(evidence.probe.afterResources).some(Boolean)) throw new Error("Retired native scope still owns browser resources");
       if (evidence.probe.beforeSha256 !== evidence.probe.immediateSha256 || evidence.probe.beforeSha256 !== evidence.probe.afterSha256) throw new Error("Retired native DOM changed after event probe");
       if (evidence.probe.requests.length || evidence.probe.errors.length) throw new Error("Retired native event probe produced network work/errors");
-      if (Object.values(evidence.after.unattributed).some(Boolean) || evidence.after.unsupported.length) throw new Error("Unattributed native resources prevent page-ownership qualification");
+      if (Object.values(evidence.after.unattributed).some(Boolean) || evidence.after.unsupported.length) throw new Error(unattributedCleanup);
       evidence.outcome = "observed";
     } catch (e) { evidence.failures.push(e.message); }
     finally {

@@ -5,7 +5,7 @@ import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { benchPackagePaths, controller, publicError, sealedWithdrawal } from "./droplet.mjs";
 import { digest, regular, resolveStateRoot } from "./cloud-local.mjs";
-import { absentCollectionCandidate, absentCollectionPolicy, controllerFailure, controllerState, full, parseDropletArgs, providerFailure, routeStages,
+import { absentCollectionCandidate, absentCollectionPolicy, bootstrapProviderMode, controllerFailure, controllerState, full, parseDropletArgs, providerFailure, routeStages,
   sealedCollectionCandidate, sealedCollectionPolicy, unsentCreate, unsentDelete } from "./cloud-options.mjs";
 import { controlCheckpoint, shellTransport } from "./cloud-transport.mjs";
 import { sourceUrl } from "./cloud-remote.mjs";
@@ -17,7 +17,7 @@ import { failedNativePolicy, failedNativeRoots, groupedPreplanFailure, handoffCa
 import { mixedWait, ownedMixedWait, verifyMixedSignal } from "./cloud-cancellation.mjs";
 import { captureValidation, localCompiler, localCompilerMissing } from "./cloud-validation-snapshot.mjs";
 import { inspectCampaign } from "./cloud-validation.mjs";
-import { ownedR21, r21Validator } from "./cloud-sealed-collection.mjs";
+import { loadSealedCollectionMonitor, ownedR21, r21Validator } from "./cloud-sealed-collection.mjs";
 import { checkQuarantineCensus, continuationIndexSha256, outside, readFleet, readGroup, readLaunchIntent, readRemainingIntent,
   recheckContinuationPeers, recheckCreateErroredAttempt, recheckCreateQuarantine, recheckExitOneRetirement, recheckIndexedLaunchCustody, recheckPostedCreate, recheckRetainedRetryHistory,
   recheckExternalFailedHost, recheckSetupAttempt, recheckSetupRetirement, replacementQuarantine } from "./fleet-verify.mjs";
@@ -238,11 +238,12 @@ export async function productionPlan(options, { repo = checkout, run, compiler =
           archiveSha256: saved.archiveSha256, evidenceSha256: saved.evidenceSha256 };
         if (sealed) {
           const local = join(physicalRequest, `groups-${options.round}`);
-          const { sealedMonitor } = await import("./cloud-control-stream.mjs");
-          const { terminal } = sealedMonitor(local, saved);
+          const sealedCollectionMonitor = await loadSealedCollectionMonitor();
+          const { terminal, pendingArchiveReadSha256 } = sealedCollectionMonitor(local, saved);
           assert.ok(regular(join(local, saved.evidence, "exit-code"), 16).equals(Buffer.from("0\n")), "sealed recovery requires a successful exit marker");
           Object.assign(recovery, { campaign: terminal.campaign, sealSha256: terminal.sealSha256,
-            withdrawalSha256: sealedWithdrawal(local, saved, bytes).sha256 });
+            withdrawalSha256: sealedWithdrawal(local, saved, bytes).sha256,
+            ...(pendingArchiveReadSha256 ? { pendingArchiveReadSha256 } : {}) });
         }
       } else assert.equal(saved.commit, head, "current native verifier needs the measured integrated checkout");
       if (options.collect && saved.launchHostKeySha256 !== undefined) {
@@ -539,8 +540,9 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
   if (options.group !== undefined) {
     const bytes = regular(resolve(options.fleet), 1024 * 1024);
     assert.equal(digest(bytes), plan.subject.fleetSha256, "approved fleet bytes changed");
-    providerRun = providerFactory({ repo, interrupted, createMode: fleetCreateMode(options.group,
-      requireStagedFleet(JSON.parse(bytes)), admission?.placement?.region) });
+    const fleet = requireStagedFleet(JSON.parse(bytes));
+    providerRun = providerFactory({ repo, interrupted,
+      createMode: bootstrapProviderMode(fleetCreateMode(options.group, fleet, admission?.placement?.region), fleet) });
   }
   let entered = false;
   const absenceOnly = plan.subject.recovery?.policy === absentCollectionPolicy ? plan.subject.recovery : undefined;

@@ -3,9 +3,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { records } from "../marketplace/fixtures.mjs";
 import { createBrowserPlan } from "../workloads/browser.mjs";
-import { candidates, emptyCells, settings } from "./contract.mjs";
+import { candidates, emptyCells, settings, sha256 } from "./contract.mjs";
 import { exportBrowserCaptures, projectRequest, projectCase } from "./capture.mjs";
 import { createBindingArtifact } from "./binding-artifact.mjs";
+import { fallbackProbeKinds, leptosActionPath, leptosActionProbeBody, leptosActionProbeKinds, mutationProbeInput } from "./navigation.mjs";
 
 const fixture = records(), plan = createBrowserPlan({ records: fixture });
 const summary = () => ({ effectivePlan: plan, settings, cells: emptyCells(plan), images: {}, code: { diagnostic: true }, browser: null });
@@ -35,6 +36,41 @@ test("projection recomputes final upstream coverage rather than trusting an earl
   evidence.upstreamReconciliation = { outcome: "reconciled" };
   evidence.upstreamLedger.terminal.snapshot.events.push({ request: "late", id: "item_1", status: 200, started: 1, completed: null, cancelled: null });
   assert.throws(() => projectCase({ evidence }, plan.cases[0], "nuxt", settings), /upstream/i);
+});
+
+test("Hotwire projection refuses a claimed pass without native resource ownership", () => {
+  const profile = plan.cases[0], evidence = { ...projectionEvidence(), architecture: "hotwire" };
+  assert.equal(profile.js, true);
+  assert.throws(() => projectCase({ evidence }, profile, "rails", settings), /Hotwire resource checkpoints unavailable/);
+});
+
+test("Leptos projection requires the same exact server-action refusals as saved replay", () => {
+  const profile = plan.cases.find((p) => p.js && p.source === "fixture"), evidence = projectionEvidence();
+  const project = () => projectCase({ evidence }, profile, "leptos", settings);
+  assert.throws(project, /Leptos server-action rejection probes/);
+  const input = mutationProbeInput(profile), payloadSha256 = sha256(leptosActionProbeBody(profile, input));
+  const accepted = profile.steps.find((step) => step.kind === "accepted-write");
+  const before = { outcome: "read", startedAt: 98, finishedAt: 99,
+    alerts: [{ item_id: accepted.itemId, email: accepted.input.email, target_minor: 125 }] };
+  const attempts = [...fallbackProbeKinds.map((kind) => ({ kind })), ...leptosActionProbeKinds.map((kind, i) => ({
+    kind, method: "POST", path: leptosActionPath, status: 403, failure: null, input, payloadSha256,
+    response: { startedAt: 100 + i * 4, finishedAt: 101 + i * 4 },
+    readback: { ...structuredClone(before), startedAt: 102 + i * 4, finishedAt: 103 + i * 4 },
+  }))];
+  evidence.mutationProbes = { failures: [], before, attempts };
+  // The exact probes clear the write gate, but this fixture has no listener proof.
+  assert.throws(project, /Leptos Window listener proof unavailable/);
+  attempts.at(-1).readback.startedAt = before.startedAt;
+  assert.throws(project, /Leptos server-action rejection probes/);
+  attempts.at(-1).readback.startedAt = 106;
+  attempts.at(-1).status = 200;
+  assert.throws(project, /Leptos server-action rejection probes/);
+  attempts.at(-1).status = 403;
+  attempts.at(-1).readback.alerts = [];
+  assert.throws(project, /Leptos server-action rejection probes/);
+  for (const row of attempts.slice(-2)) row.readback.alerts = [];
+  before.alerts = [];
+  assert.throws(project, /Leptos server-action rejection probes/);
 });
 
 test("Next projection cannot borrow a positive endpoint without linked emitted effects", () => {

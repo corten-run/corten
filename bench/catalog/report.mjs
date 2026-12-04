@@ -9,6 +9,7 @@ import { aggregate, cpuSettings, expectedPageChecks, phases, leanApps, leanProfi
 import { records } from "./fixtures.mjs";
 import { groupDescriptor, inspectGroupEvidence } from "./group.mjs";
 import { dirname } from "node:path";
+import { runtimeReceiptFile, workerAware } from "./apparatus.mjs";
 
 const inventory = Object.keys(allApps).filter((name) => allApps[name].pages !== false);
 const keys = ["fixture-page", "fixture-json", "api-page", "api-json"];
@@ -71,7 +72,7 @@ export function inspectCatalog(summary, expectedCommit) {
     assert.deepEqual(summary.measurement.leanProfile, { name: leanProfile, apps: recordedLeanApps(summary) }, "catalog lean configuration differs");
   }
   const group = inspectGroupEvidence(summary, phases, aggregate);
-  const workers = summary.savedEvidence?.schema === "catalog-saved-evidence/v4";
+  const workers = workerAware(summary);
   const timed = workers || summary.savedEvidence?.schema === "catalog-saved-evidence/v3";
   assert.ok(!timed || group?.descriptor.group === "catalog-page", "timed catalog reporting requires --group catalog-page");
   const expectedApps = group?.descriptor.apps ?? [...inventory, ...recordedLeanApps(summary).filter((app) => !inventory.includes(app))];
@@ -210,6 +211,10 @@ export function renderCatalog(report) {
   if (h) lines.push("", `Document header contract \`${h.contract}\` (${h.scope}): checked for ${h.checked.length ? h.checked.map((app) => `\`${app}\``).join(", ") : "no reported app"}; not checked for ${h.unchecked.length ? h.unchecked.map((app) => `\`${app}\``).join(", ") : "no reported app"}.`,
     ...(h.mixed ? ["This ungrouped run mixes correctness contracts. It is not a feature-parity comparison or a baseline; rows in the two tables below must not be ranked against each other."] : []));
   if (c.apparatus) lines.push("", `Upstream: \`${c.apparatus.schema}\`, exactly two request workers plus coordinator; unchanged 2-CPU/512-MiB budget. Raw replay: ${report.rawVerified === true ? "verified" : "not verified"}; first-host admission: ${report.apparatusPreflight ?? "not verified"}. Legacy evidence is not retroqualified.`);
+  if (report.runtimeObservations) {
+    const rows = Object.values(report.runtimeObservations);
+    lines.push("", `Runtime evidence: ${rows.filter((row) => row.observation.status === "observed").length}/${rows.length} observed in the built images. See \`${runtimeReceiptFile}\` for versions or unavailable reasons. This is not a running-process trace.`);
+  }
   if (report.group) lines.push("", `Group: \`${report.group.group}\`; registry: \`${report.group.registrySchema}\`; contract SHA-256: \`${report.group.contractSha256}\`.`,
     report.group.documentHeaders ? `Document header contract: \`${report.group.documentHeaders}\`.` : "Historical contract: the current document header floor was not checked.",
     `After-run commit: \`${c.commitAfter ?? "not recorded"}\`; tree dirty after run: ${c.dirtyAfter ?? "not recorded"}.`,
@@ -257,7 +262,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     assert.ok(file, "usage: node bench/catalog/report.mjs <summary.json> [--commit <full SHA>] [--require-complete]");
     const summary = JSON.parse(readFileSync(file, "utf8"));
     let report = inspectCatalog(summary, expectedCommit);
-    if (summary.savedEvidence?.schema === "catalog-saved-evidence/v4") {
+    if (workerAware(summary)) {
       const { validateSaved } = await import("./verify.mjs");
       const result = validateSaved({ folder: dirname(file), round: summary.round, commit: expectedCommit ?? summary.commit });
       if (result.status === "verified") report = result.report;

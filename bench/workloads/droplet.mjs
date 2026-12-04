@@ -11,11 +11,11 @@ import { bootstrapMarker, bootstrapReadScript, remoteFiles } from "./cloud-remot
 import { archiveLimit, archiveMembers, digest, discardPublicationStage, durable, durableCopy, durableNew, evidenceFileIdentity, extractArchive, fileHash, physical, regular, resolveStateRoot, syncDirectory,
   pinEvidenceTree, treeHash, verifyArchiveTree, withReservedDownload, withVerifiedArchive } from "./cloud-local.mjs";
 import { absentCollectionCandidate, absentCollectionPolicy, campaignOutcome, controllerFailure, controllerState, erroredCreate, fleetCatalogResult, full,
-  pendingCreate, providerAccount, providerFailure, sealedCollectionCandidate, sealedCollectionPolicy, unitQuery, unsentCreate, unsentDelete, validateOptions } from "./cloud-options.mjs";
+  pendingCreate, providerAccount, providerFailure, sealedCollectionCandidate, sealedCollectionPolicy, unitQuery, unsentCreate, unsentDelete, useBootstrapSshKeepalive, validateOptions } from "./cloud-options.mjs";
 import { auditDelivery, auditProtocol, auditScript } from "./cloud-audit.mjs";
 import { collectRefusal, inspectCampaign } from "./cloud-validation.mjs";
 import { captureValidation, validationTask } from "./cloud-validation-snapshot.mjs";
-import { idleArchiveScript, ownedR21, r21Validator, sealedUnit } from "./cloud-sealed-collection.mjs";
+import { idleArchiveScript, loadSealedCollectionMonitor, ownedR21, r21Validator, sealedUnit } from "./cloud-sealed-collection.mjs";
 import { mixedCancelScript, mixedSignalObservation, mixedWait, ownedMixedWait, verifyMixedCancellation, verifyMixedSignal } from "./cloud-cancellation.mjs";
 import { failedNativeArchive, failedNativeObservation, failedNativeScript, groupedFailure, groupedFailureCandidate, groupedPreplanFailure, launchHostKey, retainedInvalidOwner, setupEvidence,
   handoffLocks, handoffRetirementPolicy, pinHandoffRetirement, verifyHandoffCustody,
@@ -1695,6 +1695,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
           provider: { accountId: options.accountId, context: options.context }, fullGroupQualified: false, benchPackage: true, gitSource: true, trixieUpstream: true,
           ...(fleet && canSkipHostChromium(options.group) ? { skipHostChromium: true } : {}),
           ...(fleet ? { quietBootstrap: "prelogin" } : {}),
+          ...(useBootstrapSshKeepalive(fleet) ? { sshKeepalive: true } : {}),
           ...(stagedFleet(fleet) ? { boundedBootstrapApt: true } : {}),
           ...(stagedFleet(fleet) && !fleet.single?.offlineHandoff && fleet.host.image === "ubuntu-24-04-x64"
             ? { nobleSecurityMirror: true } : {}),
@@ -1857,8 +1858,8 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
         assert.ok(absentCollectionCandidate(options, state), "verified absence reconciliation required");
         assert.equal(state.commit, recoveryApproval.measuredCommit);
         assert.equal(state.id, recoveryApproval.hostId);
-        const { sealedMonitor } = await import("./cloud-control-stream.mjs");
-        sealedMonitor(local, state);
+        const sealedCollectionMonitor = await loadSealedCollectionMonitor();
+        sealedCollectionMonitor(local, state);
         await confirmDeleted(false);
         verifyArchive();
         const beforeReplay = JSON.stringify(state);
@@ -1869,7 +1870,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
         });
         assert.ok(JSON.stringify(state) === beforeReplay, "replay disagrees with saved verification");
         await confirmDeleted(false);
-        return recordVerifiedAbsence(report, sealedMonitor, original);
+        return recordVerifiedAbsence(report, sealedCollectionMonitor, original);
       });
       if (options.unusedBootstrapKnownHosts !== undefined) return locked(async () => {
         if (requireUnusedBootstrapCustody())
@@ -1946,11 +1947,13 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
           assert.equal(state.id, recoveryApproval.hostId);
           assert.equal(state.archiveSha256, recoveryApproval.archiveSha256);
           assert.equal(state.evidenceSha256, recoveryApproval.evidenceSha256);
-          const { sealedMonitor } = await import("./cloud-control-stream.mjs");
+          const sealedCollectionMonitor = await loadSealedCollectionMonitor();
           requireApprovedSeal = () => {
-            const { terminal } = sealedMonitor(local, state);
+            const seal = sealedCollectionMonitor(local, state), { terminal } = seal;
             assert.ok(terminal.campaign === recoveryApproval.campaign && terminal.sealSha256 === recoveryApproval.sealSha256,
               "approved terminal seal changed; preserve host");
+            assert.equal(seal.pendingArchiveReadSha256, recoveryApproval.pendingArchiveReadSha256, "approved pending archive read changed");
+            return seal;
           };
           requireApprovedSeal();
           assert.ok(regular(join(local, state.evidence, "exit-code"), 16).equals(Buffer.from("0\n")), "sealed recovery requires a successful exit marker");
@@ -1987,7 +1990,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
         if (sealed || grouped) {
           if (sealed) assert.ok(!existsSync(join(base, ".groups-launch.lock")), "child launch custody still held");
           const { terminal, registration } = offline ? {} :
-            grouped ?? (await import("./cloud-control-stream.mjs")).sealedMonitor(local, state);
+            grouped ?? (sealedRecovery ? requireApprovedSeal() : (await import("./cloud-control-stream.mjs")).sealedMonitor(local, state));
           if (options.r21MeasuredCheckout) {
             assert.equal(terminal.campaign, recoveryApproval.campaign); assert.equal(terminal.sealSha256, recoveryApproval.sealSha256);
           }
@@ -2048,12 +2051,12 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
           // No longer replay budget until this exact host is proved absent.
           if (absentCollectionCandidate(options, state)) {
             const before = regular(statePath), beforeReplay = JSON.stringify(state);
-            const { sealedMonitor } = await import("./cloud-control-stream.mjs");
+            const sealedCollectionMonitor = await loadSealedCollectionMonitor();
             await confirmDeleted();
             verifyArchive(); const report = await validateEvidence(true);
             assert.ok(JSON.stringify(state) === beforeReplay, "replay disagrees with saved verification");
             await confirmDeleted();
-            return recordVerifiedAbsence(report, sealedMonitor, () => {
+            return recordVerifiedAbsence(report, sealedRecovery ? requireApprovedSeal : sealedCollectionMonitor, () => {
               assert.ok(regular(statePath).equals(before), "locked absence reservation changed");
             });
           }

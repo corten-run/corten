@@ -53,8 +53,8 @@ await runSmoke(async (browser) => {
   const { zero } = await submitKeys(page, holdWatch, failWatch, errors, browser, bug, cut);
   await submitQueue(holdWatch, page, abandoned, errors, zero);
   await queuedPage(browser);
-  const { redirectName } = await busyForms(page);
-  const { sectors, styleLinks, noteBorder } = await sectionNavigation(feedSources, page, redirectName, openFeeds, holdWatch, abandoned, openStreams, swaps);
+  const busyRedirect = await busyForms(page, feedSources);
+  const { sectors, styleLinks, noteBorder } = await sectionNavigation(feedSources, page, busyRedirect, openFeeds, holdWatch, abandoned, openStreams, swaps);
   await scroll(swaps, page, errors, browser, noSwaps);
   await appendPatches(browser, swaps, noSwaps);
   await redirects(browser, bug, page, live, sectors, swaps, styleLinks, noteBorder, noSwaps);

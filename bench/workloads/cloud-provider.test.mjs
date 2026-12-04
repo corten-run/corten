@@ -12,6 +12,7 @@ import { createProviderEngine as providerTransport, isSettledAccountFailure, isS
 import { providerTransport as workerTransport } from "./cloud-provider.mjs";
 import { context, harness, syntheticPlacement } from "./cloud-fixtures.mjs";
 import { fleetCatalogCommand, fleetRegion, preloginUserData, tags } from "./cloud-contract.mjs";
+import { preloginUserDataFor } from "./cloud-options.mjs";
 
 const credential = "SYNTHETIC_ONLY_CREDENTIAL_A";
 const account = ["account", "get", "--output", "json", "--context", context];
@@ -43,7 +44,12 @@ test("provider engine refuses cross-mode or unbound create before consuming cred
 });
 
 test("only a dedicated create sends fixed prelogin data; no command supplies user data", async () => {
-  for (const [mode, args] of [["dedicated", create], ["legacy", create.with(7, "sfo2")]]) {
+  const marked = preloginUserDataFor(true);
+  assert.ok(marked.startsWith(preloginUserData));
+  assert.match(marked, /'ClientAliveInterval 10' 'ClientAliveCountMax 2'/);
+  assert.deepEqual(marked.split("\n").filter((line) => /^[^ #]/.test(line)), ["bootcmd:"]);
+  for (const [mode, args] of [["dedicated", create], ["legacy", create.with(7, "sfo2")],
+    ["dedicated+ssh-keepalive", create], ["json-c32-generator-v1+ssh-keepalive", create.with(5, "c-32").with(7, "sfo2")]]) {
     const posts = [];
     const run = providerTransport({ repo: resolve("."), createMode: mode, spawn, request({ method, body }) {
       if (method === "POST") { posts.push(body); return publishedCreate(); }
@@ -54,7 +60,7 @@ test("only a dedicated create sends fixed prelogin data; no command supplies use
     await run(args, 60000);
     assert.equal(posts.length, 1);
     if (mode === "legacy") assert.ok(!Object.hasOwn(posts[0], "user_data"));
-    else assert.equal(posts[0].user_data, preloginUserData);
+    else assert.equal(posts[0].user_data, mode.endsWith("+ssh-keepalive") ? marked : preloginUserData);
   }
 });
 
@@ -404,7 +410,7 @@ test("census retake deducts checkpoint time before the next native grant", async
   assert.equal(h.calls[1].timeout, 1500); assert.equal(h.state.clock, 1600);
 });
 
-function censusWorker(t, mode, host = null) {
+function censusWorker(t, mode, host = null, createMode = null) {
   const root = mkdtempSync(join(tmpdir(), "census-worker-test-")), entry = join(root, "entry.mjs"), output = join(root, "counts.json");
   const heapOptions = "--max-old-space-size=64 --max-semi-space-size=4";
   // Test-only bootstrap consumes an exact harmless heap limit at Node startup,
@@ -418,18 +424,23 @@ function censusWorker(t, mode, host = null) {
     assert.ok(state.heapLimit<=80*1024*1024); const mode=${JSON.stringify(mode)},host=${JSON.stringify(host)};
     const save=()=>writeFileSync(${JSON.stringify(output)},JSON.stringify(state)); save();
     serveProviderWorker({now:()=>0,sleep:async()=>{},spawn(){state.consumes++;save();return{status:0,stdout:Buffer.from('SYNTHETIC_CENSUS_IPC_CREDENTIAL\\n')};},
-      connect(){assert.fail('NO_NATIVE_HTTPS');},request({method,path}){
+      connect(){assert.fail('NO_NATIVE_HTTPS');},request({method,path,body}){
         if(path==='/v2/account')return{status:200,value:{account:{uuid:'synthetic-user-0001',droplet_limit:20}}};
         if(method==='GET'&&path==='/v2/droplets/123')return state.deletes?{status:503,value:null}:{status:200,value:{droplet:host}};
         if(method==='DELETE'){state.deletes++;save();return{status:204,value:null};}
-        if(method==='POST'){state.posts++;save();throw new Error('NO_FAKE_CREATE_ALLOWED');}
+        if(method==='POST'){
+          state.posts++;save();assert.equal(mode,'keepalive-create');
+          assert.equal(path,'/v2/droplets'); assert.equal(body.user_data,${JSON.stringify(preloginUserDataFor(true))});
+          return ${JSON.stringify(publishedCreate())};
+        }
+        if(mode==='keepalive-create'&&path==='/v2/actions/7515')return ${JSON.stringify(createAction())};
         assert.ok(method==='GET'&&path==='/v2/droplets?page=1&per_page=200');state.censuses++;save();
         const mismatch=mode==='persistent'||mode==='transient'&&state.censuses===1||mode==='post-delete'&&state.deletes>0;
         const droplets=state.deletes?[]:host?[host]:[];
         return{status:200,value:{droplets,meta:{total:droplets.length+(mismatch?1:0)},links:{}}};
       }});`);
   let child;
-  const run = workerTransport({ repo: realpathSync(resolve(".")), launch(binary, args, options) {
+  const run = workerTransport({ repo: realpathSync(resolve(".")), createMode, launch(binary, args, options) {
     assert.equal(binary, realpathSync(process.execPath)); assert.equal(args[0], "--input-type=module");
     assert.equal(args[1], "-"); assert.ok(args[2].endsWith("cloud-provider-worker.mjs"));
     child = fork(entry, [], { ...options, env: { ...options.env, NODE_OPTIONS: heapOptions } });
@@ -442,6 +453,16 @@ function censusWorker(t, mode, host = null) {
   });
   return { run, counts: () => JSON.parse(readFileSync(output)), settled: () => child?.exitCode !== null || child?.signalCode !== null };
 }
+
+test("the marked independent create reaches a real provider worker with only its reviewed boot payload", { timeout: 15000 }, async (t) => {
+  const h = censusWorker(t, "keepalive-create", null, "dedicated+ssh-keepalive");
+  const result = await h.run(create);
+  assert.equal(result.status, 0);
+  assert.equal(JSON.parse(result.stdout)[0].id, 3164444);
+  await h.run.close();
+  assert.equal(h.counts().posts, 1);
+  assert.equal(h.settled(), true);
+});
 
 test("census transient mismatch stays inside the actual worker IPC and closes normally", { timeout: 15000 }, async (t) => {
   const h = censusWorker(t, "transient");

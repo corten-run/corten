@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { runtimeEngine } from "../catalog/apparatus.mjs";
 import { summarizeSamples } from "../catalog/stats.mjs";
 import { locales, workload } from "./contract.mjs";
 import { records } from "./fixtures.mjs";
@@ -91,6 +92,22 @@ function stopRuns(a, key, pass, phase) {
   for (const p of phases) a.phases[key][p] = stageAggregate(runs, p, 3);
 }
 const merged = (n, options = {}) => validateSummary(mergeParts(options.round ?? "r17", Array.from({ length: n }, (_, i) => part(i + 1, n, i === 1 ? options : { round: options.round }))));
+
+test("the split runtime report counts distinct adapters and points to each part's image observations", () => {
+  const parts = [part(1, 2), part(2, 2)];
+  for (const p of parts) {
+    for (const [app, a] of Object.entries(p.apps)) {
+      a.runtimeObservation = { status: "unavailable", reason: runtimeEngine(app) ? "probe-failed" : "no-runtime-probe" };
+    }
+  }
+  const next = parts.find(({ apps }) => apps.nextjs).apps.nextjs;
+  next.runtimeObservation = { status: "observed", imageId: next.imageId, engine: "node", version: "26.13.1" };
+  const summary = validateSummary(mergeParts("r17", parts));
+  assert.match(report(summary), new RegExp(`Runtime evidence: 1/${groupApps(group).length} distinct candidate adapters`));
+  assert.match(report(summary), /runtime-observations\.json` in each native part/);
+  delete parts[1].apps.corten.runtimeObservation;
+  assert.throws(() => mergeParts("r17", parts), /split parts differ in runtime evidence/);
+});
 
 for (const schema of [v5Schema, resultSchema]) test(`${schema} split keeps a part's representable memory mean without claiming native receipts`, () => {
   const parts = [part(1, 2, { schema }), part(2, 2, { schema })];

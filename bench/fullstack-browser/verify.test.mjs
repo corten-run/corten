@@ -245,7 +245,7 @@ test("production saved replay closes sealed cell roots and unbound DOM transcrip
 
 async function documentFixture(profile, check, {
   app = "react-router", busyLanding = false, lateLanding = false, lateDetached = false, afterCutoff = false, closeRequest = false,
-  owner, observation, runtimeLanding = null, runtimeActions = false,
+  owner, observation, runtimeLanding = null, runtimeActions = false, leptosFault = null,
 } = {}) {
   const upstream = createUpstream({}), sessions = new Map(), locale = labels[profile.locale];
   const runtime = runtimeLanding && readFileSync(join(repo, "crates/corten/js/dist/corten.js"));
@@ -253,7 +253,7 @@ async function documentFixture(profile, check, {
   const assets = '<link rel="stylesheet" href="/fixture.css">'
     + (app === "nuxt" ? '<script type="application/json" id="__NUXT_DATA__">[]</script>'
       : app === "corten" ? '<script type="application/json">{"corten":{}}</script>' : '<script>window.__reactRouter = {};</script>')
-    + (profile.js ? '<script defer src="/fixture.js"></script>' : '<link rel="modulepreload" href="/disabled.mjs">');
+    + (profile.js ? `<script defer src="/${leptosFault ? "fixture-leptos" : "fixture"}.js"></script>` : '<link rel="modulepreload" href="/disabled.mjs">');
   let base, landingServed = false, lateSent = false, tailSent = false, tailPageErrors = 0;
   let finishCrossing, crossingArrived;
   const crossingRequest = new Promise((resolve) => { crossingArrived = resolve; });
@@ -283,7 +283,7 @@ async function documentFixture(profile, check, {
     if (url.pathname === "/close-cleanup") return send(200, "text/plain", "Closing work finished");
     if (url.pathname === "/probe-post" && ["GET", "POST"].includes(req.method)) return send(200, "text/plain", "Cleanup work finished");
     if (url.pathname === "/fixture.css") return send(200, "text/css", "body{color:black}");
-    if (url.pathname === "/fixture.js") return send(200, "text/javascript", `
+    if (url.pathname === "/fixture.js" || leptosFault && url.pathname === "/fixture-leptos.js") return send(200, "text/javascript", `
       if (${profile.fixtureMeasuredFinalCleanup === true}) {
         window.leaveWithListener = async () => {
           const method = ${JSON.stringify(profile.fixtureLandingMethod ?? null)};
@@ -343,6 +343,7 @@ async function documentFixture(profile, check, {
       html = html.replace('<article class="marketplace">', '<article class="marketplace" data-filter-result>');
     if (profile.js && req.method === "GET" && !query.has("seller") && !message)
       html = html.replace('method="get"', 'method="get" onsubmit="window.filter(this);return false"');
+    if (leptosFault) html = html.replace('method="post"', 'method="post" data-leptos-alert-action="/api/marketplace-alert"');
     const initial = profile.fixtureDocumentResources && !session.documentResources && req.method === "GET" && url.pathname === profile.steps[0].path && !url.search;
     if (initial) session.documentResources = true;
     const setup = initial ? `<script>
@@ -372,6 +373,30 @@ async function documentFixture(profile, check, {
     base = await listen(server);
     const source = await listen(upstream);
     browser = await chromium.launch({ headless: true });
+    let faultCount = 0;
+    if (leptosFault) {
+      const create = browser.newContext.bind(browser);
+      owner.mock.method(browser, "newContext", async (...args) => {
+        const context = await create(...args), attach = context.newCDPSession.bind(context);
+        owner.mock.method(context, "newCDPSession", async (...args) => {
+          const session = await attach(...args), send = session.send.bind(session);
+          let submit = false;
+          owner.mock.method(session, "send", async (method, params) => {
+            if (method === "Page.createIsolatedWorld" && params.worldName === "corten-leptos-submit") submit = true;
+            if (submit && leptosFault === "finish" && method === "Runtime.callFunctionOn" && params.functionDeclaration.includes(".finish(")) {
+              faultCount++; throw new Error("Injected lost Leptos finish command");
+            }
+            const reply = await send(method, params);
+            if (submit && leptosFault === "arm" && method === "Runtime.evaluate") {
+              faultCount++; throw new Error("Injected lost Leptos arm reply");
+            }
+            return reply;
+          });
+          return session;
+        });
+        return context;
+      });
+    }
     const requestDuringClose = (page) => {
       const context = page.context(), close = context.close.bind(context);
       context.close = async (...args) => {
@@ -485,6 +510,7 @@ async function documentFixture(profile, check, {
       } });
     if (observation) observation.caseEndedAt = Date.now();
     if (afterCutoff === "pageerror") assert.equal(tailPageErrors, 1);
+    if (leptosFault) { assert.equal(faultCount, 1); assert.equal(browser.contexts().length, 0); }
     await check(cell, app);
   } finally {
     if (browser) {
@@ -501,6 +527,25 @@ async function documentFixture(profile, check, {
     }));
   }
 }
+
+test("lost Leptos submit acknowledgements replay as interrupted writes, not contradictory results", { timeout: 60000 }, async (t) => {
+  const profile = plan.cases.find((c) => c.key === "fixture-en-US-desktop-js");
+  for (const fault of ["arm", "finish"]) await t.test(fault, async (t) => {
+    await documentFixture(profile, (cell, app) => {
+      const { evidence } = cell, last = evidence.steps.at(-1);
+      assert.equal(cell.outcome, "failed");
+      assert.equal(cell.qualificationPassed, false);
+      assert.equal(evidence.cleanup.contextClosed, true);
+      assert.equal(last.action.kind, "accepted-write");
+      assert.equal(last.dom, null);
+      assert.equal(last.readback, null);
+      const blocked = [];
+      replayCell(cell, profile, app, { options: { targets: null }, images: {} }, records, (reason) => blocked.push(reason), new Map());
+      assert.ok(blocked.includes("Functional checks interrupted before aggregate observation"));
+      assert.deepEqual(last.failures, ["Leptos submit observer teardown unconfirmed"]);
+    }, { app: "leptos", owner: t, leptosFault: fault });
+  });
+});
 
 function savedDocumentFixture(t, cell, app, profile) {
   const summary = unavailable();

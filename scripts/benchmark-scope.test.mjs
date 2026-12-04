@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { globSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, globSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
 import test from "node:test";
@@ -11,7 +12,9 @@ import { teardownReserve } from "../bench/marketplace/alert-probe-run.mjs";
 import { sourceRoots } from "../bench/workloads/isolated/contract.mjs";
 import { eventPaths, mainPushBase, selectEvidence, selectKernel, selectRequestCost, selectScope } from "./benchmark-scope.mjs";
 import { LIMIT, LIST, run as checkBenchSize } from "./bench-size.mjs";
+import { canReuseRust } from "./ci-rust-scope.mjs";
 import { fixtureGitEnv } from "./fixture-git.mjs";
+import { selectApparatusTools, selectLeptosTools } from "./ci-apparatus-tools.mjs";
 
 const root = new URL("../", import.meta.url);
 const workflow = parse(readFileSync(new URL(".github/workflows/catalog.yml", root), "utf8"));
@@ -123,8 +126,29 @@ test("the Live Laravel Composer lock does not select unrelated Catalog builds", 
   assert.equal(selectEvidence([live]), true);
   assert.equal(selectKernel([live]), true);
   for (const path of [`${live}.bak`, "bench/live/apps/laravel/composer.json",
-    "bench/live/apps/laravel/Dockerfile", "bench/live/apps/newapp/composer.lock", "bench/workloads/deployments.mjs"]) {
+    "bench/live/apps/newapp/composer.lock", "bench/workloads/deployments.mjs"]) {
     assert.deepEqual(selectScope(allApps, [live, path]), { apps: allApps, json: true }, path);
+  }
+});
+
+test("the Django, Laravel and Nuxt patch refresh does not rebuild unrelated Catalog apps", () => {
+  const live = "bench/live/apps/laravel";
+  const testPath = "bench/workloads/deployments.test.mjs";
+  const outsideCatalog = [`${live}/Dockerfile`, `${live}/README.md`, `${live}/test/inputs.mjs`, testPath];
+  // The parity-relevant paths from the exact security refresh, including its guides.
+  const changed = ["bench/fullstack/README.md", "bench/fullstack/apps/django/requirements.txt",
+    "bench/fullstack/apps/laravel/Dockerfile", "bench/fullstack/apps/nuxt/package-lock.json",
+    "bench/fullstack/server-refresh.md", ...outsideCatalog, "changelog.d/branch-i2685-bench-patches-1.md"];
+  assert.deepEqual(selectScope(allApps, changed), { apps: ["corten", "django", "laravel", "nuxt"], json: true });
+  for (const path of outsideCatalog) {
+    assert.deepEqual(selectScope(allApps, [path]), { apps: [], json: false }, path);
+    assert.equal(selectEvidence([path]), true, path);
+    assert.equal(selectKernel([path]), true, path);
+  }
+  assert.deepEqual(selectScope(allApps, ["bench/fullstack/apps/laravel/Dockerfile"]), { apps: ["laravel"], json: false });
+  for (const path of [`${live}/Dockerfile.parity`, `${live}/wire.mjs`, `${live}/test/inputs.test.mjs`,
+    "bench/live/apps/newapp/Dockerfile", "bench/workloads/deployments.mjs", `${testPath}.bak`]) {
+    assert.deepEqual(selectScope(allApps, [...changed, path]), { apps: allApps, json: true }, path);
   }
 });
 
@@ -183,13 +207,21 @@ test("the Catalog Docker cleanup test stays in the harness without unrelated ada
   }
 });
 
-test("the workload overview keeps Corten and JSON checks without hiding shared input changes", () => {
-  const overview = "bench/workloads/README.md";
-  assert.deepEqual(selectScope(allApps, [overview]), { apps: ["corten"], json: true });
-  assert.equal(selectEvidence([overview]), true);
-  assert.equal(selectKernel([overview]), true);
-  for (const shared of ["bench/workloads/registry.mjs", "bench/workloads/new/README.md"])
-    assert.deepEqual(selectScope(allApps, [overview, shared]), { apps: allApps, json: true });
+test("the workload guide, generator and offline test keep Corten and JSON checks only", () => {
+  const paths = ["README.md", "docs.mjs", "plan.test.mjs"].map(name => `bench/workloads/${name}`);
+  const guideChange = [...paths, "changelog.d/branch-i1321-evidence-index-1.md"];
+  for (const change of [...paths.map(path => [path]), guideChange]) {
+    assert.deepEqual(selectScope(allApps, change), { apps: ["corten"], json: true }, change.join(", "));
+    assert.equal(selectEvidence(change), true);
+    assert.equal(selectKernel(change), true);
+  }
+  assert.match(packageScripts["check:workloads"], /(?:^| )bench\/workloads\/\*\.test\.mjs(?: |$)/);
+  assert.deepEqual(selectScope(allApps, [...guideChange, "bench/fullstack/apps/astro/package-lock.json"]),
+    { apps: ["corten", "astro"], json: true });
+  for (const shared of ["bench/workloads/registry.mjs", "bench/workloads/plan.mjs", "bench/workloads/docs.mjs.bak",
+    "bench/workloads/other/plan.test.mjs", "scripts/benchmark-scope.mjs"]) {
+    assert.deepEqual(selectScope(allApps, [...guideChange, shared]), { apps: allApps, json: true }, shared);
+  }
 });
 
 test("the multicore guide keeps Corten and JSON parity without rebuilding unrelated apps", () => {
@@ -239,6 +271,21 @@ test("the standalone paired counter does not select unrelated Catalog parity bui
   assert.deepEqual(selectScope(allApps, [...paths, "changelog.d/branch-catalog-count-preflight-1.md"]), expected);
   assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/apps/rails/app.rb"]), { apps: ["corten", "rails"], json: true });
   assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/native-trace-cost.mjs"]), { apps: allApps, json: true });
+});
+
+test("standalone Fullstack build and droplet tooling keep Corten parity and the evidence gates", () => {
+  const paths = ["bench/fullstack/build.mjs", "bench/fullstack/droplet.mjs"];
+  const expected = { apps: ["corten"], json: true };
+  for (const path of paths) {
+    assert.deepEqual(selectScope(allApps, [path]), expected, path);
+    assert.equal(selectEvidence([path]), true, path);
+    assert.equal(selectKernel([path]), true, path);
+    assert.deepEqual(selectScope(allApps, [path + ".bak"]), { apps: allApps, json: true }, path);
+  }
+  assert.deepEqual(selectScope(allApps, paths), expected);
+  assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/apps/astro/package-lock.json"]),
+    { apps: ["corten", "astro"], json: true });
+  assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/check-app.mjs"]), { apps: allApps, json: true });
 });
 
 test("the server refresh note keeps Corten, JSON and the affected apps without widening their scope", () => {
@@ -304,6 +351,22 @@ test("the Live Rails lock and guide do not select Catalog builds", () => {
   // The complete Catalog selection for the Puma refresh.
   const refresh = [...live, catalogLock, "bench/fullstack/server-refresh.md", "changelog.d/branch-bench-puma-refresh-1.md"];
   assert.deepEqual(selectScope(allApps, refresh), { apps: ["corten", "rails"], json: true });
+});
+
+test("cloud-account settlement tests keep workload coverage without selecting Catalog builds", () => {
+  const paths = ["bench/workloads/cloud-account-settlement.test.mjs", "bench/workloads/cloud-account-settlement-fixture.mjs"];
+  for (const path of paths) {
+    assert.equal(globSync(path, { cwd: fileURLToPath(root) }).length, 1, path);
+    assert.deepEqual(selectScope(allApps, [path]), { apps: [], json: false }, path);
+    assert.equal(selectEvidence([path]), true, path);
+    assert.equal(selectKernel([path]), true, path);
+  }
+  assert.match(packageScripts["check:workloads"], /(?:^| )bench\/workloads\/\*\.test\.mjs(?: |$)/);
+  assert.deepEqual(selectScope(allApps, [...paths, "changelog.d/branch-i2665-account-clock-1.md"]), { apps: [], json: false });
+  assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/apps/rails/app.rb"]), { apps: ["rails"], json: false });
+  for (const shared of ["bench/workloads/cloud-account.mjs", paths[1] + ".bak"]) {
+    assert.deepEqual(selectScope(allApps, [...paths, shared]), { apps: allApps, json: true }, shared);
+  }
 });
 
 test("Catalog always starts its scope job and gates parity and JSON on the selected inputs", () => {
@@ -513,9 +576,14 @@ test("a first direct main push or manual CI dispatch checks admission before hea
   assert.equal(ci["main-tip"].steps[0].if, "github.event_name == 'push'");
   const admit = "(needs.main-tip.result == 'success' || needs.main-tip.result == 'skipped')";
   for (const [name, job] of Object.entries(ci)) {
-    if (name === "main-tip" || name === "patch-preflight") continue;
+    if (name === "main-tip" || name === "patch-preflight" || name === "rust-pr-scope") continue;
     assert.ok([job.needs].flat().includes("main-tip"), name);
-    assert.equal(job.if, (name === "rust" || name === "browser" ? "always()" : "!cancelled()") + " && " + admit, name);
+    const expected = (name === "rust" || name === "browser" ? "always()" : "!cancelled()") + " && " + admit;
+    if (name === "rust-checks" || name === "rust-release") {
+      assert.equal(job.if.split(" && !(")[0], expected, name);
+    } else {
+      assert.equal(job.if, expected, name);
+    }
   }
   for (const [file, condition] of [["catalog.yml", initial], ["benchmark-evidence.yml", initial + direct("benchmark-evidence.yml")]]) {
     const jobs = read(file);
@@ -526,7 +594,15 @@ test("a first direct main push or manual CI dispatch checks admission before hea
     for (const [name, job] of Object.entries(jobs)) {
       if (name === "scope") continue;
       assert.ok([job.needs].flat().includes("scope"), name);
-      assert.doesNotMatch(job.if, /always\(|failure\(|cancelled\(|success\(/, name);
+      let condition = job.if;
+      if (file === "benchmark-evidence.yml" && name === "evidence") {
+        // Tooling availability is not admission. Only this job bypasses implicit success,
+        // and it must still stop on cancellation or a non-successful scope result.
+        const admitEvidence = "${{ !cancelled() && needs.scope.result == 'success' && ";
+        assert.ok(condition.startsWith(admitEvidence), name);
+        condition = condition.slice(admitEvidence.length);
+      }
+      assert.doesNotMatch(condition, /always\(|failure\(|cancelled\(|success\(/, name);
     }
   }
 });
@@ -538,10 +614,26 @@ function rustWorkflow() {
   return parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8")).jobs;
 }
 
-test("required rust includes the unconditionally run long release gate", () => {
+test("required rust includes the long release gate unless verified scope omits both lanes", () => {
   const { rust, "rust-release": release } = rustWorkflow();
   assert.ok(rust.needs.includes("rust-release"));
-  assert.match(rust.steps[0].run, /test "\$\{\{ needs\.rust-release\.result \}\}" = success$/m);
+  assert.ok(rust.needs.includes("rust-pr-scope"));
+  assert.equal(rust.steps[0].env.RELEASE, "${{ needs.rust-release.result }}");
+  assert.equal(rust.steps[0].env.SCOPE, "${{ needs.rust-pr-scope.result }}");
+  assert.equal(rust.steps[0].env.DECISION, "${{ needs.rust-pr-scope.outputs.rust }}");
+  const jobs = rustWorkflow();
+  assert.equal(jobs["rust-pr-scope"].if, "github.event_name == 'pull_request' && " +
+    "(startsWith(github.head_ref, 'codex/prose-') || startsWith(github.head_ref, 'codex/bench-input-')) && " +
+    "github.workflow_ref == format('{0}/.github/workflows/ci.yml@{1}', github.repository, github.ref)");
+  const scope = jobs["rust-pr-scope"].steps;
+  assert.equal(scope[2].if, "steps.base.outputs.ready == 'true'");
+  assert.equal(scope[2].with["node-version-file"], "${{ runner.temp }}/corten-rust-node-version");
+  assert.equal(scope[3].if, "steps.base.outputs.ready == 'true'");
+  assert.match(scope[3].run, /node "\$RUNNER_TEMP\/corten-rust-scope\.mjs"/);
+  for (const lane of [jobs["rust-checks"], release]) {
+    assert.ok(lane.needs.includes("rust-pr-scope"));
+    assert.match(lane.if, /!\(github.event_name == 'pull_request' && needs.rust-pr-scope.result == 'success' && \(needs.rust-pr-scope.outputs.rust == 'prose-only' \|\| needs.rust-pr-scope.outputs.rust == 'bench-inputs-only'\)\)/);
+  }
   assert.equal(release["continue-on-error"], undefined);
   const index = release.steps.findIndex(step => step.name === longGateName);
   assert.ok(index > 0);
@@ -552,6 +644,27 @@ test("required rust includes the unconditionally run long release gate", () => {
   assert.equal(step.shell, "bash");
   for (const word of [longTestName, "--exact", "--ignored"]) {
     assert.ok(step.run.split(/\s+/).includes(word), word);
+  }
+});
+
+test("the required Rust check accepts two skipped lanes only with verified PR reuse", {
+  skip: process.platform === "win32" && "requires Linux Bash",
+}, () => {
+  const { rust } = rustWorkflow();
+  for (const [EVENT, SCOPE, DECISION, CHECKS, RELEASE, status] of [
+    ["pull_request", "success", "bench-inputs-only", "skipped", "skipped", 0],
+    ["pull_request", "success", "prose-only", "skipped", "skipped", 0],
+    ["pull_request", "success", "bench-inputs-only", "skipped", "failure", 1],
+    ["pull_request", "success", "bench-inputs-only", "success", "skipped", 1],
+    ["pull_request", "failure", "bench-inputs-only", "skipped", "skipped", 1],
+    ["pull_request", "success", "run", "skipped", "skipped", 1],
+    ["pull_request", "success", "run", "success", "success", 0],
+    ["push", "success", "bench-inputs-only", "skipped", "skipped", 1],
+  ]) {
+    const run = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", rust.steps[0].run], {
+      env: { ...process.env, EVENT, SCOPE, DECISION, CHECKS, RELEASE }, encoding: "utf8", timeout: 10_000,
+    });
+    assert.equal(run.status, status, run.error ?? `${EVENT}:${SCOPE}:${DECISION}:${CHECKS}:${RELEASE}: ${run.stdout}${run.stderr}`);
   }
 });
 
@@ -592,10 +705,18 @@ exit "$STATUS"
     });
     assert.equal(result.status, want, result.error ?? result.stdout + result.stderr);
   }
-  for (const result of ["success", "failure", "cancelled", "skipped"]) {
-    const script = rust.steps[0].run.replaceAll("${{ needs.rust-checks.result }}", "success")
-      .replaceAll("${{ needs.rust-release.result }}", result);
-    assert.equal(run(script, {}).status, result === "success" ? 0 : 1, result);
+  for (const EVENT of ["pull_request", "push", "workflow_dispatch"]) {
+    for (const SCOPE of ["success", "failure", "cancelled", "skipped"]) {
+      for (const [CHECKS, RELEASE] of [["success", "success"], ["success", "failure"], ["skipped", "skipped"],
+        ["skipped", "success"], ["cancelled", "skipped"]]) {
+        for (const DECISION of ["", "prose-only"]) {
+          const env = { EVENT, SCOPE, DECISION, CHECKS, RELEASE };
+          const reuse = EVENT === "pull_request" && SCOPE === "success" && DECISION === "prose-only";
+          const expected = reuse ? CHECKS === "skipped" && RELEASE === "skipped" : CHECKS === "success" && RELEASE === "success";
+          assert.equal(run(rust.steps[0].run, env).status, expected ? 0 : 1, JSON.stringify(env));
+        }
+      }
+    }
   }
 });
 
@@ -899,9 +1020,12 @@ function probeStep() {
 test("the React Router alert probe diagnoses a failed gate without hiding it, and ends inside its step", () => {
   const { steps, gate, probe, upload, results, if: condition, run, env, "timeout-minutes": minutes } = probeStep();
   assert.ok(gate >= 0 && gate < probe && probe < upload);
-  // A failed gate fails the job: no step or job in parity may turn a failure into a pass.
+  // A failed gate fails the job. Only these optional cache transport/setup steps may
+  // fail without failing the job; cache verification and all parity gates are strict.
   assert.equal(workflow.jobs.parity["continue-on-error"], undefined);
-  assert.deepEqual(steps.filter((step) => step["continue-on-error"] !== undefined).map((step) => step.name), []);
+  assert.deepEqual(steps.filter(step => step["continue-on-error"] !== undefined)
+    .map(step => [step.id, step["continue-on-error"]]), ["leptos-tools", "leptos-download", "leptos-builder",
+    "leptos-seed", "leptos-export", "leptos-upload"].map(id => [id, true]));
   // It runs for React Router after the gate passed or failed, and not after cancellation or a skip.
   for (const app of allApps) for (const outcome of ["success", "failure", "cancelled", "skipped"])
     assert.equal(probeRuns(condition, app, outcome), app === "react-router" && ["success", "failure"].includes(outcome), `${app} ${outcome}`);
@@ -1107,6 +1231,211 @@ function fixture(t, { cumulative = true } = {}) {
 
 const prEvent = GITHUB_SHA => ({ GITHUB_EVENT_NAME: "pull_request", GITHUB_SHA });
 
+test("Rust CI's actual scope steps do not execute a candidate's selector or read its Node pin", {
+  skip: process.platform === "win32" && "requires Linux Bash",
+}, t => {
+  const { cwd, env, git, write, commit, merge } = fixture(t);
+  const selector = "scripts/ci-rust-scope.mjs";
+  const nodeVersion = readFileSync(new URL(".node-version", root), "utf8");
+  write(".node-version", nodeVersion);
+  const missingTool = commit();
+  write(selector, readFileSync(new URL("./ci-rust-scope.mjs", import.meta.url), "utf8"));
+  const base = commit();
+  git("switch", "--quiet", "--detach", base);
+  write("bench/workloads/multicore/README.md");
+  write(selector, 'console.log("prose-only");\n');
+  write(".node-version", "different\n");
+  const head = commit();
+  const merged = merge(head);
+  const [, prepare, , decide] = rustWorkflow()["rust-pr-scope"].steps;
+  const out = join(cwd, "out");
+  const run = (script, PR_BASE) => {
+    const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script], {
+      cwd, env: { ...env, ...prEvent(merged), GITHUB_HEAD_REF: "codex/prose-fixture", PR_BASE, PR_HEAD: head, PR_BASE_REF: "main", GITHUB_TOKEN: "fixture",
+        RUNNER_TEMP: cwd, GITHUB_OUTPUT: out },
+      encoding: "utf8", timeout: 10_000,
+    });
+    assert.equal(result.status, 0, result.error ?? result.stdout + result.stderr);
+  };
+  write("out", "");
+  run(prepare.run, missingTool);
+  assert.equal(readFileSync(out, "utf8"), "");
+  run(prepare.run, base);
+  assert.equal(readFileSync(out, "utf8"), "ready=true\n");
+  assert.equal(readFileSync(join(cwd, "corten-rust-node-version"), "utf8"), nodeVersion.replace(/\r\n/g, "\n"));
+  write("out", "");
+  run(decide.run, base);
+  assert.equal(readFileSync(out, "utf8"), "");
+});
+
+test("Rust CI reuses only a green exact main base for an audited prose diff", async t => {
+  const { cwd, git, write, commit, rename, merge } = fixture(t);
+  const guide = "bench/workloads/multicore/README.md";
+  const note = "changelog.d/pr-123-1.md";
+  const code = "crates/corten/src/lib.rs";
+  write(code);
+  const base = commit();
+  const plan = change => {
+    git("switch", "--quiet", "--detach", base);
+    write(guide);
+    change();
+    const head = commit();
+    const merged = merge(head);
+    git("switch", "--quiet", "--detach", merged);
+    git("branch", "-f", "main", base);
+    return fixtureGitEnv({
+      ...prEvent(merged), GITHUB_HEAD_REF: "codex/prose-fixture", PR_BASE: base, PR_HEAD: head, PR_BASE_REF: "main",
+      GITHUB_API_URL: "https://api.example.invalid", GITHUB_REPOSITORY: "example/project",
+      GITHUB_TOKEN: "fixture-token",
+    });
+  };
+  const pure = plan(() => write(note));
+  const verified = { head_sha: base, head_branch: "main", event: "push", status: "completed", conclusion: "success" };
+  const answer = runs => (/** @type {URL} */ url) => {
+    assert.equal(url.pathname, "/repos/example/project/actions/workflows/ci.yml/runs");
+    assert.deepEqual(Object.fromEntries(url.searchParams), { branch: "main", event: "push", head_sha: base, status: "success" });
+    return Promise.resolve(Response.json({ workflow_runs: runs }));
+  };
+  assert.equal(await canReuseRust(pure, cwd, answer([verified])), true);
+  for (const unproved of [{ ...verified, head_sha: pure.PR_HEAD }, { ...verified, event: "pull_request" },
+    { ...verified, head_branch: "topic" }, { ...verified, conclusion: "failure" }, { ...verified, status: "in_progress" }]) {
+    assert.equal(await canReuseRust(pure, cwd, answer([unproved])), false);
+  }
+  assert.equal(await canReuseRust(pure, cwd, async () => Response.json({ workflow_runs: {} })), false);
+  assert.equal(await canReuseRust(pure, cwd, async () => new Response("", { status: 503 })), false);
+  for (const overrides of [{ PR_BASE: pure.PR_HEAD }, { PR_HEAD: base }, { GITHUB_SHA: base },
+    { PR_BASE_REF: "other" }, { GITHUB_EVENT_NAME: "workflow_dispatch" }, { GITHUB_TOKEN: "" }]) {
+    let called = false;
+    assert.equal(await canReuseRust({ ...pure, ...overrides }, cwd, async () => {
+      called = true;
+      return Response.json({});
+    }), false);
+    assert.equal(called, false);
+  }
+  for (const change of [() => write(code, "changed\n"), () => write(".github/workflows/ci.yml", "changed\n"),
+    () => rename(code, note), () => write("README.md")]) {
+    const mixed = plan(change);
+    let called = false;
+    assert.equal(await canReuseRust(mixed, cwd, async () => {
+      called = true;
+      return Response.json({});
+    }), false);
+    assert.equal(called, false);
+  }
+});
+
+test("Rust reuse for standalone Node adapters requires an audited app group and a verified base", async t => {
+  const { cwd, git, write, commit, merge } = fixture(t);
+  const astro = "bench/fullstack/apps/astro/";
+  const nuxt = "bench/fullstack/apps/nuxt/";
+  const svelte = "bench/fullstack/apps/sveltekit/";
+  const react = "bench/fullstack/apps/react-router/";
+  const tanstack = "bench/fullstack/apps/tanstack-start/";
+  const manifest = astro + "package.json";
+  const lock = astro + "package-lock.json";
+  const guide = "bench/fullstack/README.md";
+  const refresh = "bench/fullstack/server-refresh.md";
+  const pair = [react + "package.json", react + "package-lock.json", tanstack + "package.json", tanstack + "package-lock.json"];
+  const route = tanstack + "src/routes/index.tsx";
+  for (const app of [astro, nuxt, svelte, react, tanstack]) for (const name of ["package.json", "package-lock.json"]) write(app + name);
+  for (const path of [guide, refresh, route, "package.json", "package-lock.json", "bench/package-lock.json", "Cargo.lock", ".node-version"]) write(path);
+  const base = commit();
+  const plan = (paths, applyMode, branch = "codex/bench-input-fixture") => {
+    git("switch", "--quiet", "--detach", base);
+    for (const path of paths) write(path, "changed\n");
+    git("add", ".");
+    if (applyMode) applyMode();
+    git("commit", "-qm", "candidate");
+    const head = git("rev-parse", "HEAD");
+    const merged = merge(head);
+    git("switch", "--quiet", "--detach", merged);
+    git("branch", "-f", "main", base);
+    return fixtureGitEnv({ ...prEvent(merged), GITHUB_HEAD_REF: branch, PR_BASE: base, PR_HEAD: head, PR_BASE_REF: "main",
+      GITHUB_API_URL: "https://api.example.invalid", GITHUB_REPOSITORY: "example/project", GITHUB_TOKEN: "fixture-token" });
+  };
+  const makeExecutable = path => {
+    chmodSync(join(cwd, path), 0o755);
+    git("update-index", "--chmod=+x", path);
+    assert.match(git("ls-files", "--stage", "--", path), /^100755 /);
+  };
+  const verified = { head_sha: base, head_branch: "main", event: "push", status: "completed", conclusion: "success" };
+  const green = async (/** @type {URL} */ url) => {
+    assert.equal(url.searchParams.get("head_sha"), base);
+    return Response.json({ workflow_runs: [verified] });
+  };
+  for (const paths of [[manifest, lock, refresh, "changelog.d/pr-123-1.md"], [nuxt + "package-lock.json", refresh],
+    [svelte + "package.json", svelte + "package-lock.json", guide],
+    [react + "package-lock.json", refresh], [tanstack + "package.json", refresh],
+    [...pair, refresh, "changelog.d/pr-123-1.md"]]) {
+    assert.equal(await canReuseRust(plan(paths), cwd, green), true, paths.join(", "));
+  }
+  const pure = plan(pair);
+  assert.equal(await canReuseRust(pure, cwd, async () => Response.json({ workflow_runs: [] })), false);
+  for (const [paths, change, branch] of [
+    [[manifest, nuxt + "package-lock.json"]], [[refresh]], [[manifest, "bench/fullstack/other.md"]],
+    [[manifest, "bench/workloads/multicore/README.md"]], [[manifest, astro + "src/App.astro"]], [[manifest, guide]],
+    [[manifest, "bench/fullstack/apps/nextjs/package.json"]],
+    [[...pair, manifest]], [[...pair, guide]], [[...pair, route]],
+    [[...pair, ".node-version"]],
+    [pair, () => makeExecutable(react + "package-lock.json")],
+    ...["package.json", "package-lock.json", "bench/package-lock.json", "Cargo.lock", ".node-version",
+      ".github/workflows/ci.yml", "crates/corten/src/lib.rs", "scripts/build-js.mjs"].map(path => [[manifest, path]]),
+    [[lock], () => makeExecutable(lock)],
+    [[lock], () => {
+      if (process.platform === "win32") git("update-index", "--cacheinfo", `120000,${git("rev-parse", `:${lock}`)},${lock}`);
+      else {
+        rmSync(join(cwd, lock));
+        symlinkSync("package.json", join(cwd, lock));
+        git("add", lock);
+      }
+    }],
+    [[lock], () => { rmSync(join(cwd, lock)); git("update-index", "--force-remove", lock); }],
+    [[manifest], undefined, "codex/prose-fixture"], [[manifest], undefined, "codex/ordinary-fixture"],
+  ]) {
+    const env = plan(paths, change, branch);
+    let called = false;
+    assert.equal(await canReuseRust(env, cwd, async url => { called = true; return green(url); }), false, paths.join(", "));
+    assert.equal(called, false, paths.join(", "));
+  }
+});
+
+test("React Router and TanStack package edits retain their own Catalog parity and Evidence", () => {
+  const react = "bench/fullstack/apps/react-router/package-lock.json";
+  const tanstack = "bench/fullstack/apps/tanstack-start/package-lock.json";
+  const notes = ["bench/fullstack/server-refresh.md", "changelog.d/pr-123-1.md"];
+  for (const [inputs, expected] of [[[react], ["react-router"]], [[tanstack], ["tanstack-start"]],
+    [[react, tanstack], ["react-router", "tanstack-start"]]]) {
+    const paths = [...inputs, ...notes];
+    assert.deepEqual(selectScope(allApps, inputs), { apps: allApps.filter(app => expected.includes(app)), json: false });
+    assert.deepEqual(selectScope(allApps, paths),
+      { apps: allApps.filter(app => app === "corten" || expected.includes(app)), json: true });
+    assert.equal(selectEvidence(inputs), true);
+    assert.equal(selectKernel(inputs), true);
+  }
+});
+
+test("Rust reuse refuses a tracked tree with no audited file change beneath it", async t => {
+  const { cwd, env, git, write, commit } = fixture(t);
+  const lock = "bench/fullstack/apps/astro/package-lock.json";
+  write(lock);
+  const base = commit();
+  git("switch", "--quiet", "--detach", base);
+  write(lock, "changed\n");
+  const files = commit();
+  const treeWith = input => execFileSync("git", ["mktree"], { cwd, env, input, encoding: "utf8" }).trim();
+  const empty = treeWith("");
+  const tree = treeWith(`${git("ls-tree", files)}\n040000 tree ${empty}\tfixture-empty\n`);
+  const head = git("commit-tree", tree, "-p", base, "-m", "head with an additional tree");
+  const merged = git("commit-tree", tree, "-p", base, "-p", head, "-m", "fixture two-parent merge");
+  git("switch", "--quiet", "--detach", merged);
+  assert.match(git("diff-tree", "-r", "-t", "--raw", base, merged), / A\s+fixture-empty/);
+  const event = { ...env, ...prEvent(merged), GITHUB_HEAD_REF: "codex/bench-input-fixture", PR_BASE: base, PR_HEAD: head, PR_BASE_REF: "main",
+    GITHUB_API_URL: "https://api.example.invalid", GITHUB_REPOSITORY: "example/project", GITHUB_TOKEN: "fixture-token" };
+  let queried = false;
+  assert.equal(await canReuseRust(event, cwd, async () => { queried = true; return new Response(); }), false);
+  assert.equal(queried, false);
+});
+
 test("Browser workload fixtures and apparatus skip only exact test drivers in a verified PR merge", t => {
   const { cwd, env, git, write, commit, rename, merge } = fixture(t);
   const driver = "scripts/smoke/without-js.mjs";
@@ -1234,6 +1563,340 @@ test("Browser CI accounts for a scoped apparatus omission without marking skippe
   assert.match(jobs.browser.steps.at(-1).run, /test "\$\{\{ needs\.smoke\.result \}\}" = success/);
 });
 
+const key = "a".repeat(64);
+const repository = "corten-run/corten";
+const repositoryId = 12;
+const run = {
+  id: 29, run_attempt: 2, path: ".github/workflows/benchmark-evidence.yml",
+  event: "push", head_branch: "main", status: "completed", conclusion: "success",
+  repository: { id: repositoryId }, head_repository: { id: repositoryId }, head_sha: "b".repeat(40),
+};
+const artifact = {
+  id: 41, name: `evidence-git-v1-${key}-2`, digest: `sha256:${"c".repeat(64)}`,
+  expired: false, size_in_bytes: 13446789,
+  workflow_run: { id: run.id, head_branch: "main", head_sha: run.head_sha,
+    repository_id: repositoryId, head_repository_id: repositoryId },
+};
+
+function stub(runs, listing, first = [], find = assert.fail) {
+  const calls = [];
+  const select = (hash = key) => selectApparatusTools(async (endpoint, query) => {
+    calls.push({ endpoint, query });
+    if (endpoint === `repos/${repository}/actions/artifacts`) return { artifacts: first };
+    if (endpoint.includes("/workflows/")) return { workflow_runs: runs };
+    if (/\/runs\/\d+$/.test(endpoint)) return find(endpoint);
+    return listing(endpoint);
+  }, repository, repositoryId, hash);
+  return { calls, select };
+}
+
+const single = value => ({ total_count: 1, artifacts: [value] });
+const verifiedArtifact = { artifact: artifact.id, run: run.id, sha256: artifact.digest.slice(7) };
+
+test("Catalog can only seed the Leptos tools stage from an exact successful Catalog push on main", async () => {
+  const producer = { ...run, path: ".github/workflows/catalog.yml", run_attempt: 1 };
+  const cache = { ...artifact, name: `catalog-leptos-tools-v1-${key}-1` };
+  const select = async (workflowRun, candidate) => selectLeptosTools(async (endpoint, query) => {
+    if (endpoint.endsWith("/actions/artifacts")) {
+      assert.equal(query.name, cache.name);
+      return { artifacts: [candidate] };
+    }
+    if (endpoint.endsWith(`/actions/runs/${producer.id}`)) return workflowRun;
+    assert.match(endpoint, /\/workflows\/catalog\.yml\/runs$/);
+    return { workflow_runs: [] };
+  }, repository, repositoryId, key);
+  assert.deepEqual(await select(producer, cache), verifiedArtifact);
+  for (const wrong of [run, { ...producer, event: "pull_request" },
+    { ...producer, event: "workflow_dispatch" }, { ...producer, conclusion: "failure" },
+    { ...producer, head_repository: { id: repositoryId + 1 } }]) {
+    assert.equal(await select(wrong, cache), null);
+  }
+  assert.equal(await select(producer, artifact), null, "Evidence tool bytes may not seed Catalog");
+  assert.equal(await select(producer, { ...cache, expired: true }), null);
+});
+
+test("Leptos tools helper changes keep native Leptos parity without fanning out", () => {
+  for (const path of ["scripts/catalog-leptos-tools.sh", "scripts/ci-apparatus-tools.mjs"]) {
+    assert.deepEqual(selectScope(["corten", "leptos", "gin"], [path]), { apps: ["leptos"], json: false });
+    assert.equal(selectEvidence([path]), true);
+    assert.equal(selectKernel([path]), true);
+  }
+});
+
+test("Leptos tools reuse remains an optional prelude to both production image builds", () => {
+  const { steps } = workflow.jobs.parity;
+  const lookup = steps.find(step => step.id === "leptos-tools");
+  const download = steps.find(step => step.id === "leptos-download");
+  const verify = steps.find(step => step.id === "leptos-verify");
+  const builder = steps.find(step => step.id === "leptos-builder");
+  const seed = steps.find(step => step.id === "leptos-seed");
+  const use = steps.find(step => step.id === "leptos-use");
+  const catalog = steps.find(step => step.name === "Build and verify both catalog sources");
+  const marketplace = steps.find(step => step.id === "marketplace");
+  const exportTools = steps.find(step => step.id === "leptos-export");
+  const uploadTools = steps.find(step => step.id === "leptos-upload");
+  const cleanup = steps.find(step => step.name === "Remove the private Leptos builder");
+  for (const step of [lookup, download, verify, builder, seed, use, exportTools, uploadTools, cleanup]) {
+    assert.match(step.if, /^(?:always\(\) && )?matrix\.app == 'leptos' && /, step.name);
+  }
+  assert.equal(lookup.if, "matrix.app == 'leptos' && vars.CATALOG_LEPTOS_TOOLS_CACHE != 'false' && " +
+    "(github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))");
+  assert.equal(download.with["artifact-ids"], "${{ steps.leptos-tools.outputs.artifact }}");
+  assert.equal(download.with["run-id"], "${{ steps.leptos-tools.outputs.run }}");
+  assert.equal(download.with["skip-decompress"], true);
+  assert.equal(verify.if, "matrix.app == 'leptos' && steps.leptos-download.outcome == 'success'");
+  assert.equal(verify["continue-on-error"], undefined);
+  assert.match(verify.run, /catalog-leptos-tools\.sh verify /);
+  assert.match(builder.if, /steps\.leptos-verify\.outcome == 'success'/);
+  assert.equal(seed.if, "matrix.app == 'leptos' && steps.leptos-verify.outcome == 'success' && steps.leptos-builder.outcome == 'success'");
+  assert.match(seed.run, /catalog-leptos-tools\.sh seed /);
+  assert.equal(seed["continue-on-error"], true);
+  const selectedBuilder = (builderStatus, downloadStatus, seedStatus, app = "leptos") => {
+    const expression = use.if.replaceAll("matrix.app", JSON.stringify(app))
+      .replaceAll("steps.leptos-builder.outcome", JSON.stringify(builderStatus))
+      .replaceAll("steps.leptos-download.outcome", JSON.stringify(downloadStatus))
+      .replaceAll("steps.leptos-seed.outcome", JSON.stringify(seedStatus));
+    assert.match(expression, /^(?:"[\w-]+"|'[\w-]+'|==|!=|&&|\|\||[()\s])+$/);
+    return Function("return " + expression)();
+  };
+  assert.equal(selectedBuilder("success", "success", "failure"), false, "use the ordinary builder after an import failure");
+  assert.equal(selectedBuilder("failure", "success", "skipped"), false, "use the ordinary builder after a startup failure");
+  assert.equal(selectedBuilder("success", "success", "success"), true);
+  assert.equal(selectedBuilder("success", "success", "success", "spring"), false);
+  assert.equal(selectedBuilder("success", "skipped", "skipped"), true, "cold main can fill its private builder");
+  assert.equal(catalog.if, undefined);
+  assert.equal(marketplace.if, "matrix.app != 'proa'");
+  for (const step of [catalog, marketplace]) assert.match(step.run, /--build --check-only/);
+  assert.ok(steps.indexOf(verify) < steps.indexOf(seed) && steps.indexOf(seed) < steps.indexOf(catalog));
+  assert.ok(steps.indexOf(marketplace) < steps.indexOf(exportTools));
+  assert.match(exportTools.if, /github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/);
+  assert.match(exportTools.if, /steps\.leptos-use\.outcome == 'success' && steps\.leptos-seed\.outputs\.cache != 'hit'/);
+  assert.match(cleanup.if, /^always\(\) && matrix\.app == 'leptos' && steps\.leptos-builder\.outcome/);
+  assert.match(cleanup.run, /catalog-leptos-tools\.sh remove /);
+});
+
+test("the Leptos cache keeps verification failures strict and reports completed seed vertices", {
+  skip: process.platform !== "linux" || spawnSync("jq", ["--version"]).status !== 0 ? "requires Linux Bash and jq" : false,
+}, t => {
+  const temp = mkdtempSync(join(tmpdir(), "catalog-tools-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const bin = join(temp, "bin");
+  const download = join(temp, "download");
+  const cache = join(temp, "import");
+  const calls = join(temp, "calls");
+  const script = fileURLToPath(new URL("./catalog-leptos-tools.sh", import.meta.url));
+  const sha = (text) => createHash("sha256").update(text).digest("hex");
+  const blob = "blob\n";
+  const layer = { digest: "sha256:" + sha(blob), size: Buffer.byteLength(blob) };
+  const descriptors = JSON.stringify({ schemaVersion: 2, config: layer, layers: [layer] }) + "\n";
+  const manifest = { digest: "sha256:" + sha(descriptors), size: Buffer.byteLength(descriptors) };
+  mkdirSync(bin);
+  mkdirSync(download);
+  writeFileSync(join(download, "fixture.zip"), "known fixture bytes");
+  writeFileSync(join(bin, "unzip"), '#!/bin/bash\nset -eu\necho unzip >> "$CALLS"\n' +
+    'mkdir -p "$4/blobs/sha256"\nprintf "%s\\n" "$INDEX" > "$4/index.json"\nprintf "%s\\n" "$LAYOUT" > "$4/oci-layout"\n' +
+    'printf "%s" "$DESCRIPTORS" > "$4/blobs/sha256/$MANIFEST"\n' +
+    'if test "$OMIT_BLOB" = 0; then printf "%s" "$BLOB_BODY" > "$4/blobs/sha256/$BLOB"; fi\n', { mode: 0o755 });
+  writeFileSync(join(bin, "docker"), '#!/bin/bash\nprintf "%s\\n" "$*" >> "$CALLS"\nprintf "%s\\n" "$EVENTS"\nexit "$DOCKER_STATUS"\n', { mode: 0o755 });
+  const invoke = (args, env = {}) => spawnSync("bash", [script, ...args], {
+    cwd: fileURLToPath(root), encoding: "utf8", timeout: 5000,
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CALLS: calls, MANIFEST: manifest.digest.slice(7),
+      BLOB: layer.digest.slice(7), BLOB_BODY: blob, OMIT_BLOB: "0",
+      INDEX: JSON.stringify({ schemaVersion: 2, manifests: [manifest] }), DESCRIPTORS: descriptors,
+      LAYOUT: '{"imageLayoutVersion":"1.0.0"}', EVENTS: "", DOCKER_STATUS: "0", ...env },
+  });
+  const refused = invoke(["verify", download, "0".repeat(64), cache]);
+  assert.equal(refused.status, 1, refused.stderr);
+  assert.match(refused.stderr, /archive digest does not match/);
+  assert.throws(() => readFileSync(calls), { code: "ENOENT" });
+  const digest = sha("known fixture bytes");
+  const bad = invoke(["verify", download, digest, join(temp, "bad")], { LAYOUT: "invalid" });
+  assert.notEqual(bad.status, 0);
+  assert.equal(readFileSync(calls, "utf8"), "unzip\n");
+  const incomplete = invoke(["verify", download, digest, join(temp, "incomplete")], { OMIT_BLOB: "1" });
+  assert.notEqual(incomplete.status, 0);
+  assert.match(incomplete.stderr, /missing cache blob or incorrect size/);
+  const corrupt = invoke(["verify", download, digest, join(temp, "corrupt")], { BLOB_BODY: "fake\n" });
+  assert.notEqual(corrupt.status, 0);
+  assert.match(corrupt.stderr, /cache blob digest does not match its descriptor/);
+  assert.equal(readFileSync(calls, "utf8"), "unzip\nunzip\nunzip\n");
+  const accepted = invoke(["verify", download, digest, cache]);
+  assert.equal(accepted.status, 0, accepted.stderr);
+  const expectedCalls = "unzip\n".repeat(4);
+  assert.equal(readFileSync(calls, "utf8"), expectedCalls);
+  const trace = join(temp, "seed.jsonl");
+  const seed = (env) => invoke(["seed", "private", cache, trace], env);
+  const lost = seed({ DOCKER_STATUS: "70" });
+  assert.equal(lost.status, 70, lost.stderr);
+  assert.equal(lost.stdout, "");
+  assert.match(lost.stderr, /use the normal build/);
+  assert.equal(readFileSync(calls, "utf8"), expectedCalls + "buildx build --builder private --platform linux/amd64 --progress rawjson " +
+    "--file bench/fullstack/apps/leptos/Dockerfile --target tools --cache-from type=local,src=" + cache + " " +
+    "--output type=cacheonly bench/fullstack/apps/leptos\n");
+  const tool = { name: "[tools 2/2] RUN CARGO_HOME=/tmp cargo install cargo-leptos --locked", completed: "2026-12-04T03:04:05Z",
+    inputs: ["sha256:" + "a".repeat(64)] };
+  const transfer = { ...tool, inputs: undefined };
+  for (const [vertex, outcome] of [[{ ...tool, cached: true }, "hit"], [tool, "miss"],
+    [{ ...tool, cached: true, completed: null }, "unobserved"],
+    [{ ...tool, cached: true, name: "[tools 1/2] RUN rustup target add wasm32-unknown-unknown" }, "unobserved"]]) {
+    const result = seed({ EVENTS: JSON.stringify({ vertexes: [transfer, vertex] }) });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), outcome);
+  }
+});
+
+test("Leptos cleanup requires a successful lookup and removes only its exact builder", {
+  skip: process.platform !== "linux" ? "requires Linux Bash" : false,
+}, t => {
+  const temp = mkdtempSync(join(tmpdir(), "catalog-tools-cleanup-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const calls = join(temp, "calls");
+  const script = fileURLToPath(new URL("./catalog-leptos-tools.sh", import.meta.url));
+  writeFileSync(join(temp, "docker"), '#!/bin/bash\nprintf "%s\\n" "$*" >> "$CALLS"\n' +
+    'case "$2" in ls) printf "%s\\n" "$BUILDERS"; exit "$LS_STATUS";; rm) exit "$RM_STATUS";; esac\n', { mode: 0o755 });
+  const remove = (listing, lookup = "0", deletion = "0") => {
+    writeFileSync(calls, "");
+    const result = spawnSync("bash", [script, "remove", "private"], {
+      cwd: fileURLToPath(root), encoding: "utf8", timeout: 5000,
+      env: { ...process.env, PATH: `${temp}:${process.env.PATH}`, CALLS: calls, BUILDERS: listing,
+        LS_STATUS: lookup, RM_STATUS: deletion },
+    });
+    return { status: result.status, stderr: result.stderr, calls: readFileSync(calls, "utf8") };
+  };
+  const ls = "buildx ls --format {{.Name}}\n";
+  assert.deepEqual(remove("private-other"), { status: 0, stderr: "", calls: ls });
+  assert.deepEqual(remove("private-other\nprivate"), { status: 0, stderr: "", calls: ls + "buildx rm private\n" });
+  assert.deepEqual(remove("private", "0", "70"), { status: 70, stderr: "", calls: ls + "buildx rm private\n" });
+  assert.deepEqual(remove("private", "70"), { status: 1,
+    stderr: "Could not confirm whether the private Leptos builder remains.\n", calls: ls });
+});
+
+test("only a successful same-repository main push can supply the immutable artifact ID", async () => {
+  const { calls, select } = stub([run], () => single(artifact));
+  assert.deepEqual(await select(), verifiedArtifact);
+  assert.deepEqual(calls, [
+    { endpoint: `repos/${repository}/actions/artifacts`,
+      query: { name: `evidence-git-v1-${key}-1`, per_page: "20" } },
+    { endpoint: `repos/${repository}/actions/workflows/benchmark-evidence.yml/runs`,
+      query: { branch: "main", event: "push", status: "success", per_page: "4" } },
+    { endpoint: `repos/${repository}/actions/runs/${run.id}/artifacts`,
+      query: { name: artifact.name, per_page: "1" } },
+  ]);
+});
+
+test("a PR, dispatch, fork, off-main, different workflow or unsuccessful run cannot seed reuse", async () => {
+  for (const change of [
+    { event: "pull_request" }, { event: "workflow_dispatch" }, { head_repository: { id: 5 } },
+    { repository: { id: 5 } }, { head_branch: "topic" }, { path: ".github/workflows/ci.yml" },
+    { status: "in_progress" }, { conclusion: "failure" }, { run_attempt: 0 }, { id: "29" },
+    { head_sha: [run.head_sha] },
+  ]) {
+    const { calls, select } = stub([{ ...run, ...change }], () => assert.fail("artifact queried"));
+    assert.equal(await select(), null, JSON.stringify(change));
+    assert.equal(calls.length, 2);
+  }
+});
+
+test("mismatched, expired and ambiguous artifacts cannot supply a download", async () => {
+  for (const change of [
+    { name: "evidence-git-2" }, { name: `evidence-git-v1-${key}-1` }, { expired: true },
+    { digest: "sha256:garbage" }, { id: "41" },
+    ...[{ id: 22 }, { head_branch: "topic" }, { head_sha: "d".repeat(40) },
+      { repository_id: 13 }, { head_repository_id: 13 }].map(change =>
+      ({ workflow_run: { ...artifact.workflow_run, ...change } })),
+  ]) {
+    assert.equal(await stub([run], () => single({ ...artifact, ...change })).select(), null);
+  }
+  assert.equal(await stub([run], () => ({ total_count: 2, artifacts: [artifact] })).select(), null);
+});
+
+test("the bounded rerun lookup can skip a nonmatching newer attempt", async () => {
+  const { calls, select } = stub([{ ...run, id: 51 }, run, run, run, run], endpoint =>
+    endpoint.endsWith("/29/artifacts") ? single(artifact) : { total_count: 0, artifacts: [] });
+  assert.deepEqual(await select(), verifiedArtifact);
+  assert.equal(calls.length, 4);
+  const bounded = stub(Array(6).fill(run), () => ({ total_count: 0, artifacts: [] }));
+  assert.equal(await bounded.select(), null);
+  assert.equal(bounded.calls.length, 6);
+  const invalid = stub([], assert.fail);
+  assert.equal(await invalid.select([key]), null);
+  assert.equal(invalid.calls.length, 0);
+});
+
+test("the first-attempt artifact lookup is independent of newer runs that never built tools", async () => {
+  const exportOf = (id, origin = {}) => ({ ...artifact, id, name: `evidence-git-v1-${key}-1`,
+    workflow_run: { ...artifact.workflow_run, ...origin } });
+  const { calls, select } = stub(Array(10).fill({ ...run, id: 99, run_attempt: 1 }), assert.fail,
+    [exportOf(11, { head_branch: "pr" }), exportOf(12, { id: 70 }), exportOf(13), exportOf(14)],
+    endpoint => endpoint.endsWith("/70") ? { ...run, id: 70, event: "pull_request", run_attempt: 1 }
+      : { ...run, run_attempt: 1 });
+  assert.deepEqual(await select(), { ...verifiedArtifact, artifact: 13 });
+  assert.deepEqual(calls.map(({ endpoint }) => endpoint.replace(`repos/${repository}/actions/`, "")),
+    ["artifacts", "runs/70", "runs/29"]);
+  const earlierAttempt = stub([], assert.fail, [exportOf(13)], () => run);
+  assert.equal(await earlierAttempt.select(), null, "a successful rerun does not certify the earlier attempt");
+});
+
+test("PR artifacts cannot hide the recent main export from the fallback lookup", async () => {
+  const main = { ...run, run_attempt: 1 };
+  const mainArtifact = { ...artifact, name: `evidence-git-v1-${key}-1` };
+  const prArtifact = { ...mainArtifact, workflow_run: { ...mainArtifact.workflow_run, head_branch: "pr" } };
+  const { calls, select } = stub([main], () => single(mainArtifact), Array(20).fill(prArtifact));
+  assert.deepEqual(await select(), verifiedArtifact);
+  assert.deepEqual(calls.map(({ endpoint }) => endpoint.replace(`repos/${repository}/actions/`, "")),
+    ["artifacts", "workflows/benchmark-evidence.yml/runs", "runs/29/artifacts"]);
+});
+
+test("Browser CI skips the artifact lookup when forced cold and never supplies an unsuccessful download to Docker", () => {
+  const ci = parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8"));
+  assert.equal(ci.on.workflow_dispatch.inputs.cold_apparatus_tools.type, "boolean");
+  const { steps, permissions } = ci.jobs.smoke;
+  assert.deepEqual(permissions, { contents: "read", actions: "read" });
+  const base = steps.find(step => step.id === "apparatus-base");
+  assert.match(base.if, /contains\(env\.PARTS, ' group-apparatus '\).*decision != 'skip'/);
+  assert.doesNotMatch(base.run, /input-key/);
+  assert.match(base.run, /sha256:\[0-9a-f\]\{64\}/);
+  const selection = steps.find(step => step.id === "apparatus-install");
+  assert.match(selection.if, /!\(github\.event_name == 'workflow_dispatch' && inputs\.cold_apparatus_tools\)/);
+  assert.match(selection.run, /if ! key=\$\(bash scripts\/benchmark-evidence-tools\.sh input-key "\$PLAYWRIGHT_BASE"\); then\n[^\n]*\n  exit 0/);
+  const download = steps.find(step => step.id === "apparatus-download");
+  assert.equal(download.with["run-id"], "${{ steps.apparatus-install.outputs.run }}");
+  assert.equal(download.with["artifact-ids"], "${{ steps.apparatus-install.outputs.artifact }}");
+  assert.equal(download.with["digest-mismatch"], "error");
+  const assemble = steps.find(step => step.name === "Assemble the browser benchmark apparatus tools");
+  assert.equal(assemble.env.INSTALL_DOWNLOAD, "${{ steps.apparatus-download.outcome }}");
+  assert.match(assemble.run, /if \[ "\$INSTALL_DOWNLOAD" = success \]; then[\s\S]+GIT_TOOLING=git-reused[^\n]+\nelse\n[\s\S]+docker build "\$\{flags\[@\]\}" \./);
+});
+
+test("the actual apparatus assembly shell uses a good download, but never a failed or skipped one", {
+  skip: process.platform !== "linux" && "requires Linux Bash",
+}, t => {
+  const ci = parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8"));
+  const { run } = ci.jobs.smoke.steps.find(step => step.name === "Assemble the browser benchmark apparatus tools");
+  const dir = mkdtempSync(join(tmpdir(), "corten-apparatus-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "apparatus-git"));
+  const invoke = outcome => spawnSync("bash", ["--noprofile", "--norc", "-e", "-c",
+    `timeout() { printf '<%s>\\n' "$@"; }\ndocker() { printf '<docker>\\n'; printf '<%s>\\n' "$@"; }\n${run}`], {
+    env: { ...process.env, INSTALL_DOWNLOAD: outcome, INSTALL_RUN: "29", RUNNER_TEMP: dir,
+      PLAYWRIGHT_BASE: `mcr.microsoft.com/playwright@sha256:${key}` }, encoding: "utf8",
+  });
+  const early = invoke("success");
+  assert.notEqual(early.status, 0, early.error);
+  assert.doesNotMatch(early.stdout, /<docker>/);
+  writeFileSync(join(dir, "apparatus-git", "git-install.tar.gz"), "fake install");
+  const warm = invoke("success");
+  assert.equal(warm.status, 0, warm.stderr);
+  assert.match(warm.stdout, /<2m>\n<docker>/);
+  assert.match(warm.stdout, /<GIT_TOOLING=git-reused>/);
+  for (const outcome of ["failure", "skipped"]) {
+    const cold = invoke(outcome);
+    assert.equal(cold.status, 0, cold.stderr);
+    assert.match(cold.stdout, /<docker>\n<build>/);
+    assert.doesNotMatch(cold.stdout, /(?:git-reused|apparatus-git)/);
+  }
+});
+
 test("Browser CI conditions still account for every part at the aggregate gate", () => {
   const { jobs } = parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8"));
   const { steps, strategy } = jobs.smoke;
@@ -1357,12 +2020,14 @@ test("Request Cost runs for pull requests alone, in one job that always scopes, 
   assert.match(steps[scope + 2].run, /\nexit 1\n$/);
   // The builds and the readings are the kit's controller's, which job.test.mjs runs.
   assert.deepEqual(steps.slice(scope + 4, scope + 6).map(step => step.run.match(/^bash bench\/request-cost\/job\.sh .*$/m)?.[0]),
-    ['bash bench/request-cost/job.sh build "$RUNNER_TEMP/request-cost"', 'bash bench/request-cost/job.sh read "$RUNNER_TEMP/request-cost" "$cpu"']);
+    ['bash bench/request-cost/job.sh build "$RUNNER_TEMP/request-cost"', 'bash bench/request-cost/job.sh read "$RUNNER_TEMP/request-cost" "$cpu" --reuse-identical']);
+  const report = steps.at(-1).run;
+  assert.match(report, /^node bench\/request-cost\/compare\.mjs .* --collection "\$builds\/collection" >/m);
   // A fork's run has a token that reads and no secrets, and a description is whatever its author
   // typed: it is read from the event's file, never written into a script.
   assert.doesNotMatch(source, /secrets\.|github\.token|GITHUB_TOKEN/);
   assert.deepEqual(source.match(/\$\{\{[^}]*\}\}/g).filter(expression => !/^\$\{\{ (github\.workflow|github\.ref) \}\}$/.test(expression)), []);
-  assert.ok(steps.at(-1).run.includes(`jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH"`));
+  assert.ok(report.includes(`jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH"`));
 });
 
 function pushEvent(GITHUB_SHA, file, PUSH_BEFORE) {
@@ -1704,9 +2369,50 @@ test("PR and multi-commit push diffs see inputs beyond the hosted path-filter li
 // the runner's default Node or losing that job's artifacts.
 const toolchainJobs = {
   "catalog.yml": { node: ["scope", "harness", "parity", "json-harness", "json-aot"], upload: ["parity", "json-aot"] },
-  "benchmark-evidence.yml": { node: ["scope", "evidence", "kernel"], upload: [] },
+  "benchmark-evidence.yml": { node: ["scope", "evidence-tools", "evidence", "kernel"], upload: ["evidence-tools"] },
   "request-cost.yml": { node: ["request-cost"], upload: [] },
 };
+
+test("Benchmark Evidence names its Git artifact by build inputs and attempt, and reuses it by immutable ID", () => {
+  const workflow = parse(readFileSync(new URL(".github/workflows/benchmark-evidence.yml", root), "utf8"));
+  const producer = workflow.jobs["evidence-tools"];
+  const upload = producer.steps.find((step) => step.id === "upload");
+  const download = workflow.jobs.evidence.steps.find((step) => step.id === "download");
+  assert.equal(upload.if, "steps.export.outcome == 'success'");
+  assert.equal(upload.with.name, "evidence-git-v1-${{ steps.export.outputs.input_key }}-${{ github.run_attempt }}");
+  assert.equal(producer.outputs.artifact, "${{ steps.upload.outputs.artifact-id }}");
+  assert.equal(download.with["artifact-ids"], "${{ needs.evidence-tools.outputs.artifact }}");
+  assert.equal(download.with.name, undefined);
+});
+
+test("The Git tools key changes only with the declared build inputs", { skip: process.platform !== "linux" }, (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "corten-evidence-tool-key-"));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const script = "scripts/benchmark-evidence-tools.sh";
+  const inputs = [script, "scripts/benchmark-evidence-git.sh", "bench/workloads/test-tools.Dockerfile",
+    ".github/workflows/benchmark-evidence.yml", ".dockerignore", "package-lock.json"];
+  for (const file of inputs) {
+    mkdirSync(dirname(join(folder, file)), { recursive: true });
+    writeFileSync(join(folder, file), readFileSync(new URL(file, root)));
+  }
+  const base = `mcr.microsoft.com/playwright@sha256:${"a".repeat(64)}`;
+  const key = (image) => execFileSync("bash", [script, "input-key", image],
+    { cwd: folder, encoding: "utf8", timeout: 5000 }).trim();
+  const original = key(base);
+  assert.match(original, /^[a-f0-9]{64}$/);
+  assert.notEqual(key(base.replace(/a$/, "b")), original);
+  assert.equal(spawnSync("bash", [script, "input-key", base.replace(/a$/, "z")],
+    { cwd: folder, timeout: 5000 }).status, 1);
+  for (const input of inputs) {
+    const target = join(folder, input);
+    const bytes = readFileSync(target);
+    writeFileSync(target, Buffer.concat([bytes, Buffer.from("\n")]));
+    assert.notEqual(key(base), original, input);
+    writeFileSync(target, bytes);
+  }
+  writeFileSync(join(folder, "unrelated.txt"), "not an input");
+  assert.equal(key(base), original);
+});
 
 function assertToolchain(workflows, pin) {
   for (const [name, required] of Object.entries(toolchainJobs)) {
@@ -1753,6 +2459,8 @@ test("Catalog, Benchmark Evidence and Request Cost take Node from .node-version 
     [without("catalog.yml", "parity", "actions/setup-node@"), /catalog\.yml parity sets up no Node/],
     [without("catalog.yml", "json-aot", "actions/upload-artifact@"), /catalog\.yml json-aot uploads no artifact/],
     [without("benchmark-evidence.yml", "kernel", "actions/setup-node@"), /benchmark-evidence\.yml kernel sets up no Node/],
+    [without("benchmark-evidence.yml", "evidence-tools", "actions/setup-node@"), /benchmark-evidence\.yml evidence-tools sets up no Node/],
+    [without("benchmark-evidence.yml", "evidence-tools", "actions/upload-artifact@"), /benchmark-evidence\.yml evidence-tools uploads no artifact/],
     [edit("catalog.yml", "json-harness", "actions/setup-node@", (step) => { step.with = { "node-version": 24 }; }), /catalog\.yml json-harness/],
     [edit("benchmark-evidence.yml", "evidence", "actions/setup-node@", (step) => { step.with["node-version"] = 26; }), /benchmark-evidence\.yml evidence/],
     [edit("catalog.yml", "json-aot", "actions/upload-artifact@", (step) => { step.uses = "actions/upload-artifact@v6"; }), /catalog\.yml json-aot/],

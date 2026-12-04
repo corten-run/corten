@@ -27,6 +27,7 @@
 use std::time::Duration;
 
 use corten::{prelude::*, App, Params, Public};
+use http::{header, Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use tower::ServiceExt;
 
@@ -111,6 +112,36 @@ async fn home(req: Req) -> Public<HtmlResult> {
         </html>
     };
     Public::new(Duration::from_secs(60), req.page(page))
+}
+
+/// An OPTIONS request to a matched, staged GET-only route, including the default HTML error page.
+#[test]
+#[ignore]
+fn rendered_method_refusal_cost() {
+    let requests: usize = std::env::var("ROUTER_REQUESTS").ok().map(|n| n.parse().unwrap()).unwrap_or(200);
+    let router = App::new(url::router()).router();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let ask = || {
+            let req = Request::builder().method(Method::OPTIONS).uri("/items/7/edit").body(corten::http::Body::empty()).unwrap();
+            router.clone().oneshot(req)
+        };
+        // Verify the response bytes once. This fixed cost cancels in the two-size count.
+        let response = ask().await.unwrap();
+        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+        let mut allow = response.headers().get_all(header::ALLOW).iter();
+        assert_eq!(allow.next().unwrap(), "GET,HEAD");
+        assert!(allow.next().is_none());
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "text/html; charset=utf-8");
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert!(body.starts_with(b"<!DOCTYPE html>"));
+
+        for _ in 0..requests {
+            let response = ask().await.unwrap();
+            assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+            response.into_body().collect().await.unwrap();
+        }
+    });
 }
 
 #[test]

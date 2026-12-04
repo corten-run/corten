@@ -9758,6 +9758,16 @@ rules something out.
     represents: a relink can vary data's place in a line without varying every function's place
     there. The bounds describe the declared placements, not every layout a linker can produce.
 
+    The trend's second run reopened [design Choice 76](#choice-counted-or-measured) and this
+    Choice. Its ordinary `plain` pilot read all 100 placements but failed the lag-1 test with
+    p = 0.045. Each of the two permutation tests for pilot eligibility rejects at p < 0.05.
+    Even with independent placements, either test can reject by chance, leaving that
+    workload unread in that week's row. With calibrated tests and no dependence, the cutoff
+    gives an estimated false rejection rate of about 5% for each test, not a measured rate
+    for the kit or a rate for the two tests together. The `plain` pilot might be such a
+    rejection. One run cannot tell chance from real dependence. The rule stands: the pilot
+    sized nothing and the eligible `unstaged` pilot could still size its own gated part.
+
     For catalog `page` and `json`, no tool reads the image across placements. A matched probe
     can read the changed request path, but the native counts still matter: that probe may miss
     costs specific to the image, and a count that cannot distinguish a change from its own
@@ -9834,9 +9844,13 @@ rules something out.
     three-second turns and eight pairs per placement. This A/A did not size or decide a gated
     run. The records are under `evidence/placement-noise-c9f3d7c90`); platform (rustc and LLD's
     section and alignment behavior, validated on the recorded versions; the map checks
-    layout rather than assuming every shift equals the pad); reasoned (more pairs on one binary
-    narrow the reading around that binary's own offset; phase-balanced relinks and same-run A/A
-    address different sources of variation);
+    layout rather than assuming every shift equals the pad); measured (one trend run under
+    `evidence/trend-2026-12-03`: `plain` read 100 of 100 pilot placements but its placement
+    medians gave lag-1 r1 -0.21, p = 0.045, and Spearman rho 0.085, p = 0.402, with a standard
+    deviation of 1.50%. It sized no K. The eligible `unstaged` pilot sized K = 26 and that
+    gated A/A resolved. This does not establish how often either result recurs); reasoned
+    (more pairs on one binary narrow the reading around that binary's own offset;
+    phase-balanced relinks and same-run A/A address different sources of variation);
     bet (the pads represent relevant real builds even though they keep neighbours; pad costs
     cancel between sides, including when their second pad sizes differ; line phase is enough
     to vary the relevant data placement; one- and two-pad spreads and sizing transfer; the
@@ -9922,9 +9936,11 @@ rules something out.
     default band while every probe workload of its plan meets its margin across placements, or
     a later reading finds on either target a cost a change brought in under it, so a probe does
     not stand in for the image; the kinds of change Pull requests has measured change, or
-    [design Choice 76](#choice-counted-or-measured) is reopened, so what this gate reads does;
-    or the release binary's own
-    placement is asked to be checked.
+    [design Choice 76](#choice-counted-or-measured) is reopened in a way that changes what this
+    gate reads (the trend's first unread workload changed no pull request's reading); another
+    ordinary pilot on the same workload and otherwise matching setup fails a run-order test,
+    so look for dependence that recurs before changing how a pilot sizes K; or the release
+    binary's own placement is asked to be checked.
 
     Last checked: 2026-11-22 for the source pads of each side of
     [#1955 Give a kept answer again with three fewer allocations](https://github.com/corten-run/corten/pull/1955)
@@ -10035,7 +10051,11 @@ rules something out.
     before that switch becomes the default is decided by its placement run alone. No run was
     made for that reopening, and the measurements above keep their dates;
     2026-12-01, the four turn-shape noise blocks on main `c9f3d7c90`, with plans, saved
-    readings and analysis at `115e9e7ca` (tag `evidence/placement-noise-c9f3d7c90`).
+    readings and analysis at `115e9e7ca` (tag `evidence/placement-noise-c9f3d7c90`);
+    2026-12-03, the trend's second run at `d970c2478` (`evidence/trend-2026-12-03`), the
+    `plain` pilot's report and refusal to size K, the two run-order tests in `pilot.mjs` at
+    `380ead3e1`, and the `unstaged` gated report's K and A/A bounds. The rules for sizing and
+    reading are unchanged.
 
 73. <a id="choice-no-native-components"></a>**An `html!` component is drawn by a browser engine,
     not compiled to a native toolkit.** A component is HTML from `html!`, a stylesheet scoped at
@@ -10342,11 +10362,13 @@ rules something out.
     placements against the last release, is the run
     [#2113 Nothing reads main's cycles a request across placements over time, so small costs that each pass can add up unseen](https://github.com/corten-run/corten/issues/2113)
     asks for: [`bench/placement`](../bench/placement/README.md#the-trend) has its plan, its
-    command and the page a run adds a row to, whose first row is the first run, of 2026-11-26
-    (The trend's first run, below). It gates no pull
-    request, for the reason
-    [design Choice 72](#choice-placement-runs) gives against gating a release: it reads every
-    change since that release together and cannot attribute a cost to one.
+    command and the page a run adds a row to. The 2026-11-26 row reads both workloads and the
+    2026-12-03 row reads only `unstaged`. It gates no pull request, for the reason
+    [design Choice 72](#choice-placement-runs) gives against gating a release: for each workload
+    it compares the two trees it names, every difference between them together, and cannot
+    attribute a cost to one. `v0.3.1` (made on `patch/0.3.1`) is not an ancestor of
+    `380ead3e1`, the head of the 2026-12-03 row, so that row's difference need not be only what
+    `main` merged after the release.
 
     The performance verdict and the decision to ship a necessary fix answer different
     questions. Under the [correctness-cost policy](../CONTRIBUTING.md#accepting-a-correctness-cost),
@@ -10436,16 +10458,16 @@ rules something out.
     budget is seen by no required reading of its pull request, the catalog's `page` and `json`
     included, which only the measured way counts. Two things guard that. The list sends changes
     to the measured way, and the author says why the counted way applies, which the review
-    accepts, as a negative control's declaration is accepted. The trend reads
-    what is left as it adds up (twenty costs at the budget are about 10% more instructions),
-    one row a run, the first of 2026-11-26. A release takes the kit's counts of its candidate
-    against
-    the last release's tag, which anyone can take in minutes and which read instructions, not
-    cycles, unless a row of the trend reads the commit of `main` that candidate is made from
-    against that tag with every workload read
+    accepts, as a negative control's declaration is accepted. The trend looks for what is left
+    as it adds up (twenty costs at the budget are about 10% more instructions), one row a run,
+    on the workloads each run can read. A release takes the kit's counts of its candidate
+    against the last release's tag, which anyone can take in minutes and which read
+    instructions, not cycles, unless a row of the trend reads the commit of `main` that
+    candidate is made from against that tag with every workload read
     ([RELEASING.md](../RELEASING.md#readiness-checkpoints)): a row of an earlier commit, of
-    another release or with a workload not read stands in for no count, and none does for a
-    release-preparation pull request that changes code a request runs. One kind on the
+    another release or with a workload not read stands in for no count. The 2026-12-03 row
+    therefore stands in for no count. No row does for a release-preparation pull request that
+    changes code a request runs. One kind on the
     list cannot be told from a diff, a future's size. The test `staged_page_future_sizes`
     prints the stage's and the handler's, the only futures any test in the repository sizes,
     so a change that edits an `async` body gives those two for base and head, and that a
@@ -10517,8 +10539,7 @@ rules something out.
     (UTC). The run bears out three of the statements it stands on: the plan, its command and
     the placement kit make a run with every workload read, at the K the sizing rule gives; the
     kit's example probe builds at the release's tag and at `main` on both workloads (the
-    placement kit's probe, not `bench/request-cost`'s, whose build at a release's tag for a
-    release's count is still not tried); and the
+    placement kit's probe, not `bench/request-cost`'s); and the
     release and `main` answer `plain` differently, by a difference the run recorded and nobody
     reviewed (the `corten-shell` header, the script hash in the policy and the body, 6,124 bytes
     on each side), so part of what `plain` read can be the answer and not the path to it. It
@@ -10552,6 +10573,28 @@ rules something out.
     The Choice decides as it did, the count gating and the trend reporting, and under Revisit
     when the condition the ruling met gives way to the next: four weekly rows in the trend's
     table, when the threshold is read again against what those runs resolved and read.
+
+    The trend's second run. It read `main` at `380ead3e1` against the release tag `v0.3.1`,
+    started 2026-12-03T18:33:28Z and ended 2026-12-04T00:17:25Z with exit 3 (tag
+    `evidence/trend-2026-12-03`, commit `d970c2478`). The dry run exited 0 and read nothing.
+    Whoever made the run records that the host was fresh, `setup.sh` prepared it and it was
+    left alone while the command ran. The tag does not keep the setup output.
+
+    This run first met the condition that a trend row leaves a workload unread. The `plain`
+    pilot was ineligible and sized no K, so there was no gated part
+    ([design Choice 72](#choice-placement-runs) gives the pilot's figures). The answer check
+    before the turns recorded a difference in the two commits' shell key (`corten-shell`),
+    the script hash in the content security policy and the body: both bodies were 6,124 bytes.
+    The difference was recorded, not reviewed, and it was the pilot's ineligibility, not
+    the difference, that left `plain` unread. The `unstaged` answers were alike. For `unstaged`,
+    cycles a request, user and kernel, were -1.67% by the lower bound and -0.78% by the bound,
+    with a median of -1.26% at K = 26. Its A/A resolved with a lower bound of -0.29% and a bound
+    of +0.47% as recorded, and -0.46% and +0.29% with the labels swapped.
+
+    The Choice stands. The row reports the `unstaged` reading and says nothing about the cost
+    of `plain`. It is not a pass and cannot replace release counts. The unread workload leaves
+    a gap in what accumulated costs the trend can show, not a reason to read past the kit's
+    rule or change the threshold. The next condition is under Revisit when, below.
 
     The idle floor. On 2026-11-27 the maintainer raised the least a rise of idle memory is
     allowed from one page to four. The question put was what should happen with
@@ -10678,14 +10721,23 @@ rules something out.
     gives each question as it was put, with its choices. How a pull request goes on that the
     job counts, that changes only documents and that fails on the runner between two builds of
     one binary: "Pass when one binary (Recommended)", so where base's and head's probes have
-    one checksum the job compares nothing and passes, and two binaries are compared as before.
+    one checksum the job compares nothing. At the time, the identical-binary job passed with
+    the earlier two-set report; two binaries were compared as before.
     When a job that ends with no verdict may be run again: "When nothing was compared
     (Recommended)". Which run decides when each push counts again: "The head's run
     (Recommended)". How the maintainer deciding otherwise on one pull request shows on a red
     required check: "Ruleset bypass (Recommended)". The kit's page says what each does in the
     job ([The hosted job](../bench/request-cost/README.md#the-hosted-job)). The first takes
     away nothing a count could see: one binary run twice by one kit has no difference that is
-    the change's. Its two sets of readings are kept as evidence for the idle floor.
+    the change's. Those two-set readings remain evidence for the idle floor.
+
+    For [#2710 Request Cost times a byte-identical probe twice and runs out of time before every allocation row](https://github.com/corten-run/corten/issues/2710),
+    the hosted job still compares nothing on identical probes, but it keeps one complete set
+    of readings instead of an incidental A/A. Incomplete evidence or a missing collection
+    receipt fails the check as a collection failure, not a performance comparison. Use
+    `job.sh read` without `--reuse-identical` to look for new runner spread. A single set cannot
+    establish such spread or an allocation or idle delta. The two-binary comparison, release
+    trend and placement A/A are unchanged. See [The hosted job](../bench/request-cost/README.md#the-hosted-job).
 
     Not chosen: cycles asked of every change, the rule as it stood, at a pilot and a gated run
     across placements for an effect one build cannot show; a count for every change, which passes
@@ -10724,14 +10776,19 @@ rules something out.
     which nothing sizes; a cost inside the budget on the kit's probe, whose handlers do nearly
     nothing, is inside it in an app, though the kit's page says a count is of one program's
     binary and never to be compared with another's; the kit's probe builds against the last
-    release's tag often enough for a release's count to be taken, which was not tried; the
+    release's tag often enough for a release's count to be taken, which two releases have
+    tried: a candidate of 0.3.0 was counted against `v0.2.0`
+    ([#2132 An idle connection holds 742 bytes (9.6%) more after one request on 0.3.0's candidate than on 0.2.0](https://github.com/corten-run/corten/issues/2132)),
+    and the 0.3.1 release counted the kit's 13 socket cases against `v0.3.0`
+    ([#2280 Release Corten 0.3.1 with the compatible submit-key privacy fix](https://github.com/corten-run/corten/pull/2280)),
+    two tags and not every one; the
     trend is made, weekly and before a release, before counted costs add up past what a
-    release can carry, its plan, command and page being in the placement kit and one such run
-    made, of 2026-11-26, with every workload read; its threshold, `main` at least +2% over the
+    release can carry. Two runs are kept, one reading both workloads and one only `unstaged`,
+    which does not establish that coverage; its threshold, `main` at least +2% over the
     release on a workload by the lower bound of its cycles, which the maintainer settled on
     2026-11-27, is the rise worth an issue, and a smaller one is not, which no run shows:
-    that run's A/A bounds, +0.31% to +0.62%, are what one run resolved
-    and not what rise a release can carry, the 2% above being of instruction counts between
+    the first run's A/A bounds, +0.31% to +0.62%, are what it resolved and not what rise a
+    release can carry, the 2% above being of instruction counts between
     releases; and the placement kit's example
     probe, on the two workloads the trend's plan takes from it, shows what costs around the
     handler add up to, though two requests to one probe do not take every path a counted change
@@ -10764,8 +10821,11 @@ rules something out.
     requests, read from four hosted jobs' logs and, for one reading of 4,096 and the one of
     12,288, given by two descriptions of another host and not read from a log; the
     default band and the estimate of a reading across placements, which are
-    [design Choice 72](#choice-placement-runs)'s; and the trend's first run, one run under the
-    tag `evidence/trend-2026-11-26`, every workload read and both A/As resolved); measured
+    [design Choice 72](#choice-placement-runs)'s; and the two trend runs, kept under
+    `evidence/trend-2026-11-26` and `evidence/trend-2026-12-03`. Both workloads and their A/As
+    resolved in the first. In the second, only `unstaged` was read, from -1.67% to -0.78%
+    at K = 26 with its A/A resolved. This does not show what the second run would have read
+    on `plain`); measured
     ([#2431 Count a protocol switch and a close, one connection a request, in the request-cost kit](https://github.com/corten-run/corten/pull/2431):
     two earlier local runs of the four turnover rows of the hosted plan, three instruction windows a row
     on each side and one checksum per run. On `fa9146420`, the two sides' medians differed by
@@ -10838,17 +10898,14 @@ rules something out.
     or the budget is too wide; the trend moves past its threshold with every change since the
     last release counted inside the budget; the trend's table holds four weekly rows, when its
     threshold, settled at +2% on the lower bound by the maintainer on 2026-11-27, is read
-    again against what those runs resolved and read, since one run's A/A bounds are all of it
-    that was measured (this entry first named the trend's first run with every workload read,
-    which the run of 2026-11-26 met, showing what a run of the plan resolves and not what rise
-    a release can carry, and then the maintainer settling the threshold, which the ruling of
-    2026-11-27 met: The trend's first run and The threshold settled, above); a run of the trend leaves a workload not
-    read, whatever its row gives as the reason (the probe does not build at the release's tag,
-    the kit refuses
-    a side, a pilot sizes no K, a part does not complete, a comparison has no bound, an A/A
-    does not resolve, a placement answers with another body), so nothing read what this Choice
-    leans on the trend to read; a release is
-    made with no trend reading against the
+    again against what those runs resolved and read, including which workloads they left
+    unread (this entry first named the trend's first run with every workload read, which the
+    run of 2026-11-26 met, showing what a run of the plan resolves and not what rise a release
+    can carry, and then the maintainer settling the threshold, which the ruling of 2026-11-27
+    met: The trend's first run and The threshold settled, above); another row leaves the same
+    workload unread, or one row leaves all workloads unread, so check what accumulated costs
+    the trend has not been able to read (the first unread workload was `plain` on 2026-12-03);
+    a release is made with no trend reading against the
     one before it and no such count, so the guard this Choice leans on is not there; a future
     no test sizes is found to have grown under a counted change; repeats of one binary differ
     by more than a quarter of the budget in a kept-connection case, or the medians of three
@@ -10856,7 +10913,7 @@ rules something out.
     count no longer resolves it; a placement
     run read on the kit's probe shows what a few tens of instructions between two commits are
     worth (the three read on it under [Choice 78](#choice-own-http1) declared no recorded
-    spread, and none was planned to answer that); the hosted job counts one binary more than
+    spread, and none was planned to answer that); an explicit two-set reading counts one binary more than
     a quarter of the budget apart in a case, comparing medians of three windows for a turnover
     case, which fails no job and means its count no longer resolves the budget there (two binaries
     of the same crates that differ so are where the
@@ -10864,9 +10921,9 @@ rules something out.
     refuses a turnover allocation reading because an allocator function's calls on the serving
     thread or across all threads are not a whole multiple of the requests counted on a change
     that did not touch allocation; two accepted readings of one turnover case on one binary differ in an
-    allocation total; the hosted job reads a rise in idle allocator live growth between two builds of the same crates, which since the first of
-    the required check's rulings fails no job where they are one binary, the verdict saying what
-    the rule would have read, and so shows the runner reading more than the floor allows, which
+    allocation total; an explicit two-set reading finds a rise in idle allocator live growth
+    between identical probes. The report does not apply a comparison verdict to one binary;
+    it shows what the rule would have read. That shows the runner reading more than the floor allows, which
     a change of two binaries is held to (under the earlier resident-memory rule, the first run of
     [#2245 Say the request-cost check is required on main, pass one binary uncompared, and report ambiguous build exits](https://github.com/corten-run/corten/pull/2245),
     of one binary, read before any byte 16,384 resident bytes over base's with 16,384 allowed, at
@@ -10990,7 +11047,11 @@ rules something out.
     three pilots of its base, `ace12e5c2`, against itself (`own-http1-bodies-2277/own-http1-bodies/run/get-pilot`,
     `post-pilot` and `pipeline-pilot` under `evidence/own-http1-bodies-2277`) read again for the
     spread and the fit above, and its runner's `log/status` there for the duration, from
-    2026-11-29T15:51:27Z to 2026-11-30T05:24:05Z (no new run).
+    2026-11-29T15:51:27Z to 2026-11-30T05:24:05Z (no new run);
+    2026-12-03, the second trend row and its evidence at `d970c2478` (`evidence/trend-2026-12-03`):
+    the run and dry run exits, times, resolved plan, `plain` pilot and sizing refusal,
+    the answer difference and the `unstaged` gated report's recorded change and both directions
+    of its A/A. The run was not repeated.
 
 77. <a id="choice-deadline-timer"></a>**A connection keeps one timer for its requests' deadlines.**
     A request's deadline needs a timer once its handler waits
@@ -13299,28 +13360,47 @@ rules something out.
     where its head is shown malformed (above) moved no stream: the same canonical run on this
     branch gives those totals with and without `compress`.
 
+    [#2652 Only the router 405 supplies a route Allow header](https://github.com/corten-run/corten/pull/2652)
+    changes the length of an earlier answer, so hyper can send a different amount of the same
+    later refusal before closing. In the [paired hosted release traces with all features](https://github.com/corten-run/corten/pull/2652#issuecomment-7381363646),
+    `9b16b4e75` and the candidate merge of `eaeb6ac84` into it list the same 771 streams in the
+    same classes. Four refusal prefixes now contain the whole status and pass the direct check:
+    29 need a whole-refusal replay instead of 33. The [Linux unoptimized default-feature control](https://github.com/corten-run/corten/pull/2652#issuecomment-7381615189)
+    at `c0a3120e2` leaves 257,086 alike and 732 listed: 230, 8, 59, 284, 120, 28, 0 and 3, with 40 whole replays.
+    Both builds still have one limit replay, 973 committed switches alike, and no unlisted
+    difference. The expected totals change, not the corpus, judge, replay checks or bounds.
+
     With a client that closes its side answered
     ([#2406 Corten's own HTTP/1.1 connection drops a finished request unanswered when its client has only closed its sending side, as hyper does: decide whether to answer it once hyper is no longer the reference](https://github.com/corten-run/corten/issues/2406)),
-    the canonical long release gate (no LTO, 16 codegen units) on `main` at `72b3003c3` and with
+    the canonical long release gate (no LTO, 16 codegen units) on `main` at `f59c35042` and with
     this change merged onto it, each with the stream trace, sent the same 257,818 streams. Built
     with all features, of the 257,047 alike on `main`, 999 are listed in the ninth class with
     the change, one of them (stream 120458) held by the replay of a refused CONNECT as well,
     and 256,048 are alike; the app answers in 182,829 where it answered in 183,606. No other
     stream moves: the 771 listed on `main` are listed with the change, each in the class it
-    had, with the same 33 refusals and one limit refusal held by a replay, and none failed on
-    either. Built with the default features, without `compress`, the same 999 streams move
-    from the 257,082 alike on `main`, 256,083 stay alike (the app answering in 182,864 where it
-    answered in 183,641), the 736 listed on `main` keep their classes, with 40 refusals and one
-    limit refusal held by a replay, and none failed. These are the pinned sets: with
-    `compress` 256,048 alike and 1,770 listed (230, 8, 59, 323, 120, 28, 0, 3 and 999; 33 and 1
-    held by replays, and one half-close behind a refused CONNECT), and without it 256,083 alike
-    and 1,735 listed (230, 8, 59, 288, 120, 28, 0, 3 and 999; 40, 1 and 1). The ninth class is
-    999 of 257,818 streams, under its bound of one in 200. With the stricter replay check
-    and the quiet timer released between requests (`f95a6754c`), the full debug runs with
-    seed 20261124 passed with the same pins in both feature sets, including the 999 and
-    all replay counts, with no unlisted differences. Restoring the original read order and
-    checking the final framing of a replay that already closed kept those pins in both
-    feature sets. The same 999 streams were the class when the change was first run, on
+    had and with the same trace, with the same 29 refusals and one limit refusal held by a
+    replay, and none failed on either. Built with the default features, without `compress`,
+    the same 999 streams move from the 257,086 alike on `main`, 256,087 stay alike (the app
+    answering in 182,868 where it answered in 183,645), the 732 listed on `main` keep their
+    classes and traces, with 40 refusals and one limit refusal held by a replay, and none
+    failed. These are the pinned sets: with `compress` 256,048 alike and 1,770 listed (230, 8,
+    59, 323, 120, 28, 0, 3 and 999; 29 and 1 held by replays, and one half-close behind a
+    refused CONNECT), and without it 256,087 alike and 1,731 listed (230, 8, 59, 284, 120, 28,
+    0, 3 and 999; 40, 1 and 1). The ninth class is 999 of 257,818 streams, under its bound of
+    one in 200. Before
+    [#2652 Only the router 405 supplies a route Allow header](https://github.com/corten-run/corten/pull/2652),
+    on `main` at `72b3003c3`, the same runs moved the same 999 streams and no other, with 33
+    refusals held by a replay with `compress`, and 256,083 alike and 1,735 listed (288 in the
+    fourth class) without it. The streams that change of `main`'s moved (above) move in the
+    same way with this change as without it, read from the traces of both pairs
+    of runs: with `compress`, streams 128433, 189876, 221566 and 228665 no longer need a
+    replay and 19 other cuts in the fourth class change length; without it, streams 47085,
+    152514, 200145 and 227134 leave the fourth class and 12 other cuts change length. With the
+    stricter replay check and the quiet timer released between requests (`f95a6754c`), the
+    full debug runs with seed 20261124 passed with that base's pins in both feature sets,
+    including the 999 and all replay counts, with no unlisted differences. Restoring the
+    original read order and checking the final framing of a replay that already closed kept
+    those pins in both feature sets. The same 999 streams were the class when the change was first run, on
     `main` at `06e60815c`, before the third, fourth and
     fifth stricter rules were merged. Stream 120458 sends a request the app answers 404,
     one with two `Host` lines that it answers 400 and an HTTP/1.0 CONNECT behind them over
@@ -13332,7 +13412,8 @@ rules something out.
 
     The issue names ten streams another branch's gate failed by the old rule. Each was run by
     its seed with 30,000 generated streams (`H1_FUZZ_SEED`, `H1_FUZZ_STREAMS`), release, all
-    features, with the trace, on `main` at `72b3003c3` and with the change. On `main` nine
+    features, with the trace, on `main` at `72b3003c3` and with the change as it was merged
+    onto it at `a7651f3d7`. On `main` nine
     failed: six for this connection answering fewer requests than hyper (42/31316,
     6703246602/37611, 5301638436/24691, 7705898224/30760, 3115466710/26722, 7706029295/29003)
     and three for the same answers with other bytes (9100395967/19271, 5300000011/37267,
@@ -13348,8 +13429,10 @@ rules something out.
     which takes the ninth together with the fifth alone, fails it closed.
 
     Hosted coverage starts at the merge that adds the long run to required CI. The required
-    run tests the pull request's candidate merge as it stood when checked, and runs again on
-    tested `main` tips. An older `rust` result does not cover the long run. If the base advances
+    run normally tests the pull request's candidate merge as it stood when checked, and runs again
+    on tested `main` tips. A [verified prose-only PR](../CONTRIBUTING.md#checks) can reuse the full
+    Rust verdict from its exact base: it does not run the gate on its own merge. An older `rust`
+    result from before the long gate does not cover it. If the base advances
     after a pull request's check without another run, CI can catch a difference on the tested
     `main` tip after landing; it does not prevent that merge.
     What the gate does not send is listed under what would make the connection the default, below.
@@ -14345,6 +14428,8 @@ rules something out.
     code on hyper's path, and `Dispatch`, which every request reads, is as on `main`. The check
     answers what HTTP requires of a target ([Choice 28](#choice-fixed-stages)), so the Choice
     stands;
+    2026-12-03, the paired hosted all-feature traces on `9b16b4e75` and the candidate merge of
+    `eaeb6ac84` into it, and the local default-feature confirmation at `c0a3120e2`, above;
     2026-11-29, the on-against-off placement plan `own-http1-on-browser` at `347015282` and
     `9373ed7e7`, every turn of it on that day, records under `evidence/own-http1-on-off-2361`;
     2026-11-30, the plan `own-http1-on-browser-2` at `347015282` and `9373ed7e7`, begun on
@@ -14439,7 +14524,12 @@ rules something out.
     at `ba9060635d`;
     2026-12-03, `bench/request-cost` on `72b3003c35` against `1d2f5d63ad`, above, and the
     library tests with the default features, with all features and with the own connection
-    forced at `1d2f5d63ad`.
+    forced at `1d2f5d63ad`;
+    2026-12-04, the canonical long release gate on `main` at `f59c35042` and with the change
+    merged onto it, built with all features and with the default ones, each with the stream
+    trace (999 streams moved to the ninth class, none other moved, none failed), each compared
+    stream by stream with the same build's 2026-12-03 run on `72b3003c3` or on the change
+    merged onto it.
 
 ## Rules
 

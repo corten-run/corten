@@ -2,20 +2,42 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { nativeOriginId } from "./cancellations.mjs";
-import { replayJSReplacement } from "./document-navigation.mjs";
+import { hotwireTransientInventory, replayJSReplacement } from "./document-navigation.mjs";
 import { reconciledRouteOrigins, reconcileNativeNetwork } from "./ledger.mjs";
 import { encodedSha256 } from "./json-records.mjs";
-import { classifyNoJSRequests, replacedRealm, validatePlatformRetirement } from "./lifecycle.mjs";
+import { classifyNoJSRequests, replacedRealm, svelteKitDataDestination, validatePlatformRetirement } from "./lifecycle.mjs";
 import { replayPeerApplicability, replayWorkerAbsence } from "./native-lifetimes.mjs";
+import { astroClientRouterPath, astroClientRouterSha256, navigationDestination } from "./navigation.mjs";
 
 const hash = (s) => createHash("sha256").update(s).digest("hex");
 const origin = "http://example.test";
 const first = "/marketplace/en-US/item_1", second = "/marketplace/en-US/item_2";
 
-function fixture({ sameDocument = true, js = true, architecture = "corten" } = {}) {
+test("SvelteKit data URLs name only the measured item routes and the trailing-slash Home", () => {
+  const base = "http://127.0.0.1:8080";
+  assert.deepEqual(svelteKitDataDestination(base + second + "/__data.json?seller=Shop&sort=asc&x-sveltekit-invalidated=01"),
+    { path: second, urlSha256: hash(base + second + "?seller=Shop&sort=asc") });
+  assert.deepEqual(svelteKitDataDestination(base + "/__data.json?x-sveltekit-trailing-slash=1&x-sveltekit-invalidated=01"),
+    { path: "/", urlSha256: hash(base + "/") });
+  for (const suffix of [
+    "/__data.json?x-sveltekit-invalidated=01",
+    "/__data.json?x-sveltekit-trailing-slash=0&x-sveltekit-invalidated=01",
+    "/__data.json?x-sveltekit-trailing-slash=1&x-sveltekit-trailing-slash=1",
+    "/__data.json?x-sveltekit-trailing-slash=1&seller=Shop",
+    "/other/__data.json?x-sveltekit-invalidated=01",
+    second + "/__data.json?unrecognized=1",
+    second + "/__data.json?x-sveltekit-trailing-slash=1",
+    second + "/__data.json?x-sveltekit-invalidated=01&x-sveltekit-invalidated=10",
+  ]) assert.equal(svelteKitDataDestination(base + suffix), null, suffix);
+});
+
+function fixture({ sameDocument = true, js = true, architecture = "corten", svelteKitHome = false, hotwireHome = false } = {}) {
   const target = { target: "page", context: "browser-context", type: "page", scheme: "about:", path: null };
   const namespace = { event: "native-network-observer", namespaceKind: "observer-assigned", observerSession: "network", targetId: "page", receivedAt: 7 };
-  const journal = { schema: "native-browser-platform-lifetimes/v2", target, contextConfiguration: { javaScriptEnabled: js },
+  const svelteKit = architecture === "sveltekit", astro = architecture === "astro";
+  const astroURL = hash(origin + astroClientRouterPath);
+  const journal = { schema: "native-browser-platform-lifetimes/v2", target, contextConfiguration: { javaScriptEnabled: js,
+    ...(svelteKit ? { svelteKitData: true } : {}), ...(hotwireHome ? { hotwireHome: true } : {}), ...(astro ? { astroHistory: true } : {}) },
     boundaries: { startedAt: 10, applicationStartedAt: 11, terminalStartedAt: 500, endedAt: 800 }, observationFailures: [],
     coverage: { runtime: true, pageFrames: true, pageNetwork: true, browserTargetDiscovery: true }, realms: [], documents: [], events: [] };
   const { documents, events } = journal;
@@ -29,44 +51,79 @@ function fixture({ sameDocument = true, js = true, architecture = "corten" } = {
   events.push(namespace);
 
   let binding, documentOrigin, previousURL, index = 0;
+  const astroCaller = () => ({ scriptId: "21", context: binding.context, uniqueId: binding.uniqueId,
+    urlSha256: astroURL, scriptSha256: astroClientRouterSha256 });
+  const astroModule = (start, doc) => {
+    const { frame, loader } = binding, request = "astro-router-module", at = clock(start + 1), requestTime = clock(start + 2);
+    const dispatch = { request, frame, loader, at, type: "Script", method: "GET", scheme: "http:", path: astroClientRouterPath,
+      urlSha256: astroURL, document: doc, initiator: { type: "parser", sameDocumentOrigin: false }, sameDocumentOrigin: true, redirectStatus: null };
+    add("Network.requestWillBeSent", start + 1, dispatch);
+    add("Network.requestWillBeSentExtraInfo", start + 2, { request, at: requestTime });
+    add("Network.responseReceived", start + 3, { request, frame, loader, type: "Script", status: 200, mime: "text/javascript", hasCsp: false,
+      at: clock(start + 3), timing: { requestTime, receiveHeadersEnd: 0.5 } });
+    add("Network.loadingFinished", start + 4, { request, at: clock(start + 4) });
+    add("native-response-body", start + 5, { observerSession: namespace.observerSession, targetId: namespace.targetId,
+      originId: nativeOriginId(namespace, dispatch, 0), request, hop: 0, dispatchAt: at, frame, loader, urlSha256: astroURL,
+      method: "GET", status: 200, dateSha256: null, bodySha256: astroClientRouterSha256, bytes: 14000, queuedAt: start + 4, startedAt: start + 4 });
+    const semantic = { id: "astro-router-module", path: astroClientRouterPath, query: {}, urlSha256: astroURL, scheme: "http:", method: "GET",
+      transport: "asset", resource: "script", status: 200, completed: true, failure: null, bodySha256: astroClientRouterSha256, bytes: { decodedBody: 14000 } };
+    ledger.push(semantic); return semantic;
+  };
   function action(start, kind, route, query = {}, type = "Document") {
     const url = new URL(route, origin), num = ++index, request = `request-${num}`;
-    const path = url.pathname, scheme = url.protocol, urlSha256 = hash(url.href);
+    const path = url.pathname, scheme = url.protocol, pageHash = hash(url.href);
     const commit = type === "Document";
+    const data = svelteKit && !commit, turbo = hotwireHome && path === "/";
+    const requestPath = data ? (path === "/" ? "" : path) + "/__data.json" : path;
+    const urlSha256 = data ? hash(new URL(requestPath + url.search, origin).href) : pageHash;
+    const mime = data ? "application/json" : "text/html";
     if (commit) binding = { realm: `realm-${num}`, uniqueId: `unique-${num}`, context: num, frame: "page", loader: `loader-${num}`, observedAt: start + 8 };
     const { frame, loader, realm, uniqueId, context } = binding;
     const docURL = commit ? url : previousURL;
-    const at = clock(start + 2), requestTime = clock(start + 3);
-    const dispatch = { request, frame, loader, type, method: "GET", scheme, path, urlSha256, at,
+    const timedRoute = data || turbo || astro && !commit;
+    const at = clock(start + (timedRoute ? 3.5 : 2)), requestTime = clock(start + (timedRoute ? 4 : 3));
+    const dispatch = { request, frame, loader, type, method: "GET", scheme, path: requestPath, urlSha256, at,
+      ...(data ? { svelteKitDestination: { path, urlSha256: pageHash } } : {}),
+      ...(astro && !commit ? { astroInitiator: astroCaller() } : {}),
       document: { path: docURL.pathname, scheme, urlSha256: hash(docURL.href) }, sameDocumentOrigin: true,
       initiator: { type: type === "Fetch" ? "script" : "other", sameDocumentOrigin: false }, redirectStatus: null };
     add("Network.requestWillBeSent", start + 2, dispatch);
-    add("Network.requestWillBeSentExtraInfo", start + 3, { request, at: requestTime });
-    add("Network.responseReceived", start + 4, { request, frame, loader, type, status: 200, mime: "text/html",
-      hasCsp: false, at: clock(start + 4), timing: { requestTime, receiveHeadersEnd: 0.5 } });
+    add("Network.requestWillBeSentExtraInfo", start + 3, { request, at: requestTime, ...(turbo ? { turboPurpose: "absent" } : {}) });
+    add("Network.responseReceived", start + 4, { request, frame, loader, type, status: 200, mime,
+      hasCsp: false, at: clock(start + (timedRoute ? 5 : 4)), timing: { requestTime, receiveHeadersEnd: 0.5 } });
     if (commit) {
       add("Page.frameNavigated", start + 5, { frame, loader, scheme, path, parent: null, navigationType: "Navigation" });
       add("Runtime.executionContextCreated", start + 7, { frame, context, uniqueId, default: true });
       journal.realms.push(binding);
     }
     add("Network.loadingFinished", start + 9, { request, at: clock(start + 9) });
+    if (astro && !commit) {
+      for (const delta of [10, 11]) add("Page.navigatedWithinDocument", start + delta,
+        { frame, loader, navigationType: "historyApi", path: docURL.pathname, scheme, urlSha256: hash(docURL.href) });
+    }
     const originId = nativeOriginId(namespace, dispatch, 0), bodySha256 = hash(`html-${num}`);
     add(commit ? "native-document-body" : "native-response-body", start + 12,
       { observerSession: namespace.observerSession, targetId: namespace.targetId, originId, hop: 0, request, dispatchAt: at, frame, loader, urlSha256,
         method: "GET", status: 200, dateSha256: null, bodySha256, bytes: 6, queuedAt: start + 9, startedAt: start + 10 });
+    if (data || turbo || astro && !commit) add("Page.navigatedWithinDocument", start + 13, { frame, loader, navigationType: "historyApi", path, scheme, urlSha256: pageHash });
     if (commit) documentOrigin = { requestId: originId, sha256: bodySha256 };
     const observer = `dom-${num}`, scope = `scope-${num}`, publicURL = { path, query: Object.fromEntries(url.searchParams) };
-    const transport = commit ? "document" : architecture === "hotwire" ? "turbo" : "fetch";
-    const semantic = { id: `browser-${num}`, ...publicURL, urlSha256, scheme, method: "GET", transport,
-      resource: type.toLowerCase(), status: 200, completed: true, failure: null, type: "text/html; charset=utf-8", bodySha256, bytes: { decodedBody: 6 } };
+    const transport = commit ? "document" : architecture === "hotwire" ? "turbo" : data && path !== "/" ? "router" : "fetch";
+    const semantic = { id: `browser-${num}`, ...publicURL, path: requestPath, urlSha256, scheme, method: "GET", transport,
+      resource: type.toLowerCase(), status: 200, completed: true, failure: null, type: data ? mime : mime + "; charset=utf-8", bodySha256, bytes: { decodedBody: 6 },
+      ...(data ? { nativeData: { framework: "sveltekit", type: "data", nodes: ["skip", "data"] } } : {}) };
     const resourcesAtDOM = { at: start + 15, realm, scope, scriptExecutionEnabled: js };
+    const receipt = astro && !commit ? { ...astroCaller(), frame, loader, realm, scope } : null;
     ledger.push(semantic);
     steps.push({ action: { id: kind, kind, path, query }, dispatchStartedAt: start, requests: [structuredClone(semantic)], resourcesAtDOM,
+      ...(receipt ? { astroRuntimeAtDOM: { ...receipt }, astroRuntimeResources: { ...receipt } } : {}),
       dom: { observer, scope, url: publicURL, action: kind, extractionComplete: true, originatingResponse: documentOrigin,
-        ...(kind === "initial" && architecture === "hotwire" ? { native: { turbo: true, turboDisabled: false } } : {}) },
+        ...(kind === "initial" && architecture === "hotwire" ? { native: { turbo: true, turboDisabled: false } } : {}),
+        ...(kind === "initial" && astro ? { native: { markers: { astro: true }, scriptPaths: [astroClientRouterPath] } } : {}) },
       resources: { ...resourcesAtDOM, at: start + 17 } });
     documents.push({ observer, scope, realm, frame, loader, path, observedAt: start + 18, hasMetaCsp: false, preloads: [], assets: [],
-      identityObservation: { uniqueId, documentSha256: urlSha256, startedAt: start + 19, finishedAt: start + 20 } });
+      identityObservation: { uniqueId, documentSha256: pageHash, startedAt: start + 19, finishedAt: start + 20 } });
+    if (astro && num === 1) steps[0].requests.push(structuredClone(astroModule(start + 12, dispatch.document)));
     previousURL = url;
   }
   action(20, "initial", first);
@@ -79,12 +136,23 @@ function fixture({ sameDocument = true, js = true, architecture = "corten" } = {
   const retiredAt = 240, oldBinding = binding;
   add("Runtime.executionContextDestroyed", retiredAt + 1, { context: binding.context, uniqueId: binding.uniqueId });
   action(retiredAt, "reset", second);
+  let nativeCleanup;
+  if (svelteKitHome || hotwireHome) {
+    const { resources: last } = steps.at(-1);
+    action(300, "navigate", "/", {}, "Fetch");
+    const home = steps.pop(), { resourcesAtDOM, resources, dom } = home;
+    nativeCleanup = { before: { ...last, at: 299, ...(hotwireHome ? { document: { path: second } } : {}) },
+      navigation: { via: "native-header-link", path: "/", at: 300 },
+      after: { ...resourcesAtDOM, document: { path: "/" } },
+      ...(hotwireHome ? { hotwireHomeResources: { ...resources, observer: dom.observer, document: { path: "/" } } }
+        : { svelteKitTerminalResources: { ...resources, observer: dom.observer } }), requests: home.requests };
+  }
   add("unique-context-read-probe", 510, { realm: oldBinding.realm, uniqueId: oldBinding.uniqueId, finishedAt: 511, timeoutMs: 1000,
     outcome: "context-not-found", error: "Protocol error (Runtime.evaluate): uniqueContextId not found" });
-  add("native-clock-sample", 782, { phase: "terminal-native-clock", startedAt: 780, at: 1.77 });
+  add("native-clock-sample", 782, { phase: "terminal-native-clock", startedAt: 780, at: svelteKit || hotwireHome || astro ? 1.777 : 1.77 });
   add("Target.getTargets", 785, { phase: "terminal", startedAt: 783, targets: [target],
     observedContexts: [{ context: binding.context, uniqueId: binding.uniqueId, frame: binding.frame, default: true }] });
-  return { evidence: { architecture, platformLifecycle: journal, requestLedger: ledger, steps }, journal,
+  return { evidence: { architecture, ...(svelteKit || hotwireHome || astro ? { environment: { js } } : {}), platformLifecycle: journal, requestLedger: ledger, steps, nativeCleanup }, journal,
     retirement: { realm: oldBinding.realm, retiredAt } };
 }
 
@@ -251,6 +319,297 @@ test("Rails Turbo HTML GETs keep their Fetch type, Turbo transport and original 
   assert.equal(proof.cleanup, false);
 });
 
+test("Astro binds ClientRouter HTML fetches to the action and original Document", async (t) => {
+  const options = { architecture: "astro" };
+  const { evidence, journal, profile, settings } = productionReplay(options);
+  const result = reconcileNativeNetwork(evidence, false);
+  assert.equal(result.outcome, "reconciled", result.reasons.join("; "));
+  assert.deepEqual(reconciledRouteOrigins(result, journal, encodedSha256(journal)),
+    new Map(journal.documents.slice(1, 5).map((doc) => [doc, result.requests[0].dispatch])));
+  const proof = replayJSReplacement(evidence, profile, settings);
+  assert.equal(proof.outcome, "proved", proof.reason);
+  assert.deepEqual(proof.actions, ["reset"]);
+  assert.equal(proof.cleanup, false);
+  for (const [name, mutate, reason] of [
+    ["missing ClientRouter", ({ evidence }) => { evidence.steps[0].dom.native.scriptPaths = []; }, /supported action ledger architecture/],
+    ["URL-only historical initiator", ({ journal }) => {
+      const [d] = requestEvents(journal); d.astroInitiator = d.astroInitiator.urlSha256;
+    }, /lacks a ClientRouter initiator/],
+    ["another script ID with the correct displayed URL and digest", ({ journal }) => { requestEvents(journal)[0].astroInitiator.scriptId = "999"; }, /lacks a ClientRouter initiator/],
+    ["caller from another context", ({ journal }) => { requestEvents(journal)[0].astroInitiator.uniqueId = "other"; }, /lacks a ClientRouter initiator/],
+    ["settled module ID differs", ({ evidence }) => { evidence.steps[1].astroRuntimeResources.scriptId = "999"; }, /lacks a ClientRouter initiator/],
+    ["served body differs even when the semantic ledger agrees", ({ evidence, journal }) => {
+      const digest = hash("different module");
+      journal.events.find((e) => e.request === "astro-router-module" && e.event === "native-response-body").bodySha256 = digest;
+      evidence.steps[0].requests[1].bodySha256 = evidence.requestLedger.find((r) => r.id === "astro-router-module").bodySha256 = digest;
+    }, /lacks a ClientRouter initiator/],
+    ["missing native history", ({ journal }) => {
+      journal.events = journal.events.filter((e) => e.event !== "Page.navigatedWithinDocument");
+    }, /lacks a ClientRouter initiator/],
+    ["intermediate route", ({ journal }) => {
+      journal.events.find((e) => e.event === "Page.navigatedWithinDocument").urlSha256 = hash(origin + "/other");
+    }, /lacks a ClientRouter initiator/],
+    ["other response", ({ evidence }) => { evidence.steps[1].requests[0].bodySha256 = hash("different"); }, /differs from its final ledger row/],
+    ["request starts before the action", ({ journal }) => {
+      const [dispatch] = requestEvents(journal);
+      dispatch.at = 1.051;
+      const body = journal.events.find((e) => e.event === "native-response-body" && e.request === dispatch.request);
+      body.dispatchAt = dispatch.at;
+      body.originId = nativeOriginId(body, dispatch, 0);
+    }, /Astro item request did not start after the action/],
+  ]) await t.test(name, () => {
+    const run = fixture(options);
+    mutate(run);
+    const replay = reconcileNativeNetwork(run.evidence, false);
+    assert.equal(replay.outcome, "unknown");
+    assert.match(replay.reasons.join("; "), reason);
+    assert.equal(reconciledRouteOrigins(replay, run.journal, encodedSha256(run.journal)), null);
+  });
+});
+
+test("Astro does not credit a full-document fallback for an enhanced action", () => {
+  const { evidence, profile, settings } = productionReplay({ architecture: "astro" });
+  evidence.steps.at(-1).action.kind = profile.steps.at(-1).kind = "navigate";
+  const proof = replayJSReplacement(evidence, profile, settings);
+  assert.equal(proof.outcome, "unknown");
+  assert.equal(proof.reason, "Astro enhanced action replaced its document");
+});
+
+test("Astro rejects a post-DOM detour even if the final address returns before settled identity", () => {
+  const { evidence, journal } = fixture({ architecture: "astro" });
+  const row = evidence.steps[1], doc = journal.documents[1];
+  const final = journal.events.find((e) => e.event === "Page.navigatedWithinDocument" && e.urlSha256 === doc.identityObservation.documentSha256);
+  journal.events = journal.events.filter((e) => e.event !== final.event || e.receivedAt < row.dispatchStartedAt
+    || e.receivedAt > final.receivedAt || e === final);
+  const intact = reconcileNativeNetwork(evidence, false);
+  assert.equal(intact.outcome, "reconciled", intact.reasons.join("; "));
+  for (const [at, detour] of [[row.resourcesAtDOM.at + 0.5, true], [doc.identityObservation.startedAt + 0.1, true],
+    [row.resourcesAtDOM.at + 0.5, false]]) {
+    const copy = structuredClone(evidence);
+    const events = copy.platformLifecycle.events;
+    if (detour) events.push({ ...final, receivedAt: at, urlSha256: hash(origin + second + "?detour=1") });
+    events.push({ ...final, receivedAt: at + 0.1 });
+    events.sort((a, b) => a.receivedAt - b.receivedAt);
+    const replay = reconcileNativeNetwork(copy, false);
+    assert.equal(replay.outcome, "unknown");
+    assert.match(replay.reasons.join("; "), /lacks a ClientRouter initiator and bound address change/);
+  }
+});
+
+test("SvelteKit changing the live URL needs both the data response and the native history event", async (t) => {
+  const options = { architecture: "sveltekit" };
+  const fresh = fixture(options);
+  const network = reconcileNativeNetwork(fresh.evidence, false);
+  assert.equal(network.outcome, "reconciled", network.reasons.join("; "));
+  assert.deepEqual(reconciledRouteOrigins(network, fresh.journal, encodedSha256(fresh.journal)),
+    new Map(fresh.journal.documents.slice(1, 5).map((doc) => [doc, network.requests[0].dispatch])));
+  for (const [name, change] of [
+    ["missing history event", ({ journal }) => { journal.events = journal.events.filter((e) => e.event !== "Page.navigatedWithinDocument"); }],
+    ["history with different URL", ({ journal }) => { journal.events.find((e) => e.event === "Page.navigatedWithinDocument").urlSha256 = hash("other"); }],
+    ["history with different loader", ({ journal }) => { journal.events.find((e) => e.event === "Page.navigatedWithinDocument").loader = "other"; }],
+    ["different projected destination", ({ journal }) => { journal.events.find((e) => e.svelteKitDestination).svelteKitDestination.path = first; }],
+    ["different data payload kind", ({ evidence }) => { evidence.steps[1].requests[0].nativeData.type = "redirect"; }],
+    ["no assigned response", ({ evidence }) => { evidence.steps[1].requests = []; }],
+  ]) await t.test(name, () => {
+    const run = fixture(options);
+    change(run);
+    const replayed = reconcileNativeNetwork(run.evidence, false);
+    assert.equal(replayed.outcome, "unknown");
+    assert.equal(reconciledRouteOrigins(replayed, run.journal, encodedSha256(run.journal)), null);
+  });
+  for (const altered of ["dispatch", "stack", "envelope"]) await t.test("refuses item " + altered, () => {
+    const { evidence, journal } = fixture(options);
+    const dispatch = journal.events.find((r) => r.event === "Network.requestWillBeSent" && r.request === "request-2");
+    if (altered === "dispatch") {
+      dispatch.at = 1.051;
+      const body = journal.events.find((r) => r.event === "native-response-body" && r.request === dispatch.request);
+      body.dispatchAt = dispatch.at; body.originId = nativeOriginId(body, dispatch, 0);
+    } else if (altered === "stack") {
+      const stack = journal.events.find((r) => r.event === "Network.requestWillBeSentExtraInfo" && r.request === dispatch.request);
+      const { timing } = journal.events.find((r) => r.event === "Network.responseReceived" && r.request === dispatch.request);
+      timing.receiveHeadersEnd += (timing.requestTime - 1.053) * 1000;
+      timing.requestTime = stack.at = 1.053;
+    } else {
+      for (const row of [evidence.steps[1].requests[0], evidence.requestLedger[1]]) row.nativeData.nodes = ["data", "not-sveltekit"];
+    }
+    for (const input of [evidence, JSON.parse(JSON.stringify(evidence))]) {
+      const result = reconcileNativeNetwork(input, false);
+      assert.deepEqual(result.reasons, [altered === "envelope" ? "Same-document parser URL lacks one matching action and final HTML response"
+        : "SvelteKit item request did not start after the action"]);
+      assert.equal(result.outcome, "unknown");
+    }
+  });
+});
+
+test("SvelteKit Home needs its own parser observation and history event in capture and replay", () => {
+  const observeHome = (e) => e.platformLifecycle.documents.pop();
+  const omitHistory = (e) => {
+    const j = e.platformLifecycle;
+    j.events = j.events.filter((r) => r.event !== "Page.navigatedWithinDocument" || r.path !== "/");
+  };
+  const changeHomeAfterObservation = (e) => {
+    const j = e.platformLifecycle, doc = j.documents.at(-1);
+    j.events.push({ event: "Page.navigatedWithinDocument", frame: doc.frame, loader: doc.loader,
+      navigationType: "historyApi", path: "/", scheme: "http:", urlSha256: hash(origin + "/?wrong=1"), receivedAt: 350 });
+    j.events.sort((a, b) => a.receivedAt - b.receivedAt);
+  };
+  const detour = (from) => (e) => {
+    const j = e.platformLifecycle, doc = j.documents.at(-2);
+    for (const [time, suffix] of [[0.25, "?detour=1"], [0.5, ""]])
+      j.events.push({ event: "Page.navigatedWithinDocument", frame: doc.frame, loader: doc.loader,
+        navigationType: "historyApi", path: doc.path, scheme: "http:", urlSha256: hash(origin + doc.path + suffix), receivedAt: from(e, doc) + time });
+    j.events.sort((a, b) => a.receivedAt - b.receivedAt);
+  };
+  const homeData = (nativeData) => (e) => {
+    e.nativeCleanup.requests[0].nativeData = e.requestLedger.at(-1).nativeData = nativeData;
+  };
+  const homeContentType = (type) => (e) => {
+    e.nativeCleanup.requests[0].type = e.requestLedger.at(-1).type = type;
+  };
+  const parameters = fixture({ architecture: "sveltekit", svelteKitHome: true }).evidence;
+  homeContentType("application/json; charset=utf-8")(parameters);
+  assert.equal(reconcileNativeNetwork(JSON.parse(JSON.stringify(parameters)), false).outcome, "reconciled");
+  const largeHome = (e) => {
+    const j = e.platformLifecycle;
+    const home = j.events.find((r) => r.svelteKitDestination?.path === "/");
+    const body = j.events.find((r) => r.event === "native-response-body" && r.request === home.request);
+    body.bytes = e.nativeCleanup.requests[0].bytes.decodedBody = e.requestLedger.at(-1).bytes.decodedBody = 512 * 1024 + 1;
+  };
+  const unrelatedRequest = (overlaps) => (e) => {
+    const j = e.platformLifecycle, doc = j.documents.at(-1);
+    const ns = j.events.find((row) => row.event === "native-network-observer");
+    const request = "unrelated-home-post", { frame, loader } = doc, path = "/unrelated";
+    const urlSha256 = hash("http://unrelated.test" + path), bodySha256 = hash("unrelated");
+    const method = overlaps ? "GET" : "POST";
+    const dispatch = { event: "Network.requestWillBeSent", receivedAt: overlaps ? 298 : 330, request, frame, loader, type: "Fetch",
+      scheme: "http:", path, urlSha256, method, at: overlaps ? 1.292 : 1.324, redirectStatus: null, sameDocumentOrigin: false,
+      document: { scheme: "http:", path: "/", urlSha256: doc.identityObservation.documentSha256 },
+      initiator: { type: "other", sameDocumentOrigin: false } };
+    j.events.push(dispatch,
+      { event: "Network.requestWillBeSentExtraInfo", receivedAt: 331, request, at: 1.325 },
+      { event: "Network.responseReceived", receivedAt: 332, request, frame, loader, type: "Fetch", status: 200,
+        mime: "text/plain", hasCsp: false, at: 1.326, timing: { requestTime: 1.325, receiveHeadersEnd: 0.5 } },
+      { event: "Network.loadingFinished", receivedAt: 333, request, at: 1.327 },
+      { event: "native-response-body", receivedAt: 336, startedAt: 335, queuedAt: 334, observerSession: ns.observerSession,
+        targetId: ns.targetId, originId: nativeOriginId(ns, dispatch, 0), hop: 0, request, dispatchAt: dispatch.at,
+        frame, loader, urlSha256, method, status: 200, dateSha256: null, bodySha256, bytes: 9 });
+    j.events.sort((a, b) => a.receivedAt - b.receivedAt);
+    const row = { id: request, scheme: "http:", path, query: {}, urlSha256, method, transport: "fetch", resource: "fetch",
+      status: 200, completed: true, failure: null, type: "text/plain", bodySha256, bytes: { decodedBody: 9 } };
+    (overlaps ? e.steps.at(-1).requests : e.nativeCleanup.requests).push(row);
+    e.requestLedger.push(structuredClone(row));
+  };
+  const unrelatedPost = unrelatedRequest(false), earlierGet = unrelatedRequest(true);
+  const delayedHome = (e) => {
+    const events = e.platformLifecycle.events;
+    const dispatch = events.find((row) => row.svelteKitDestination?.path === "/");
+    dispatch.at = 1.287;
+    const body = events.find((row) => row.event === "native-response-body" && row.request === dispatch.request);
+    body.dispatchAt = dispatch.at; body.originId = nativeOriginId(body, dispatch, 0);
+  };
+  const contradictoryClock = (e) => {
+    e.platformLifecycle.events.find((row) => row.phase === "terminal-native-clock").at = 1.782;
+  };
+  const earlyDelivery = (e) => {
+    const events = e.platformLifecycle.events;
+    events.find((row) => row.phase === "initial-native-clock").startedAt = 2.55;
+    events.find((row) => row.svelteKitDestination?.path === "/").receivedAt = 300.1;
+  };
+  const earlyStackDelivery = (e) => {
+    const events = e.platformLifecycle.events;
+    events.find((row) => row.phase === "initial-native-clock").startedAt = 2.55;
+    const home = events.find((row) => row.svelteKitDestination?.path === "/");
+    events.find((row) => row.event === "Network.requestWillBeSentExtraInfo" && row.request === home.request).receivedAt = 300.75;
+    events.sort((a, b) => a.receivedAt - b.receivedAt);
+  };
+  const earlyStackStart = (delivery) => (e) => {
+    const events = e.platformLifecycle.events;
+    const home = events.find((row) => row.svelteKitDestination?.path === "/");
+    const stack = events.find((row) => row.event === "Network.requestWillBeSentExtraInfo" && row.request === home.request);
+    stack.at -= 0.008;
+    stack.receivedAt = delivery;
+    const { timing } = events.find((row) => row.event === "Network.responseReceived" && row.request === home.request);
+    timing.requestTime = stack.at;
+    timing.receiveHeadersEnd += 8;
+    events.sort((a, b) => a.receivedAt - b.receivedAt);
+  };
+  const earlyStack = [earlyStackStart(295), earlyStackStart(303)];
+  const tieClock = (receipt, script) => (e) => {
+    const events = e.platformLifecycle.events;
+    const home = events.find((row) => row.svelteKitDestination?.path === "/");
+    // The earliest feasible offset is -997 ms, so 1.297 s reaches the click at 300 ms.
+    const dispatch = script ? events.find((row) => row.event === "Network.requestWillBeSent" && row.type === "Script") : home;
+    if (receipt === "stack") {
+      const stack = events.find((row) => row.event === "Network.requestWillBeSentExtraInfo" && row.request === dispatch.request);
+      const { timing } = events.find((row) => row.event === "Network.responseReceived" && row.request === dispatch.request);
+      timing.receiveHeadersEnd += (stack.at - 1.297) * 1000;
+      stack.at = timing.requestTime = 1.297;
+    } else {
+      dispatch.at = 1.297;
+      const body = events.find((row) => row.event === "native-response-body" && row.request === dispatch.request);
+      body.dispatchAt = dispatch.at; body.originId = nativeOriginId(body, dispatch, 0);
+    }
+  };
+  const homeScript = (e) => {
+    const events = e.platformLifecycle.events;
+    const home = events.find((row) => row.svelteKitDestination?.path === "/");
+    const request = "home-script", path = "/_app/immutable/nodes/2.CMm892Zv.js", urlSha256 = hash(origin + path);
+    const { frame, loader, scheme } = home;
+    const mime = "text/javascript", bodySha256 = "94317f9fdfaec1a7c1297b41c4ac26b1287579343950991ac31cb3f3f0c3f4a9";
+    const dispatch = { ...home, request, path, urlSha256, type: "Script", receivedAt: 304, at: 1.3 };
+    delete dispatch.svelteKitDestination;
+    const { observerSession, targetId } = events.find((row) => row.event === "native-network-observer");
+    events.push(dispatch,
+      { event: "Network.requestWillBeSentExtraInfo", receivedAt: 305, request, at: 1.301 },
+      { event: "Network.responseReceived", receivedAt: 306, request, frame, loader, type: "Script", status: 200,
+        mime, hasCsp: false, at: 1.302, timing: { requestTime: 1.301, receiveHeadersEnd: 0.5 } },
+      { event: "Network.loadingFinished", receivedAt: 307, request, at: 1.303 },
+      { event: "native-response-body", receivedAt: 310, startedAt: 309, queuedAt: 308, observerSession, targetId,
+        originId: nativeOriginId({ observerSession, targetId }, dispatch, 0), hop: 0, request, dispatchAt: dispatch.at,
+        frame, loader, urlSha256, method: "GET", status: 200, dateSha256: null, bodySha256, bytes: 5440 });
+    events.sort((a, b) => a.receivedAt - b.receivedAt);
+    const row = { id: request, scheme, path, query: {}, urlSha256, method: "GET", transport: "fetch", resource: "script",
+      status: 200, completed: true, failure: null, type: mime, bodySha256, bytes: { decodedBody: 5440 } };
+    e.nativeCleanup.requests.push(row); e.requestLedger.push(structuredClone(row));
+  };
+  for (const script of [false, true]) {
+    for (const clock of [null, "dispatch", "stack"]) {
+      const { evidence } = fixture({ architecture: "sveltekit", svelteKitHome: true });
+      if (script) homeScript(evidence);
+      if (clock) tieClock(clock, script)(evidence);
+      const result = reconcileNativeNetwork(JSON.parse(JSON.stringify(evidence)), false);
+      assert.deepEqual(result.reasons, clock ? ["Unproved request in SvelteKit Home cleanup"] : []);
+      assert.equal(result.outcome, clock ? "unknown" : "reconciled");
+    }
+  }
+  const unprovedRequests = [unrelatedPost, earlierGet, delayedHome, contradictoryClock, earlyDelivery, earlyStackDelivery, ...earlyStack];
+  for (const change of [null, observeHome, omitHistory, (e) => { observeHome(e); omitHistory(e); }, changeHomeAfterObservation,
+    detour((e, doc) => doc.identityObservation.startedAt), detour((e) => e.steps.at(-1).resources.at), largeHome,
+    ...unprovedRequests, homeContentType("application/json-other"),
+    homeData(null), homeData({ framework: "sveltekit", type: "redirect", nodes: ["data"] }),
+    homeData({ framework: "sveltekit", type: "data", nodes: "data" }),
+    homeData({ framework: "sveltekit", type: "data", nodes: ["data"], extra: true })]) {
+    const { evidence } = fixture({ architecture: "sveltekit", svelteKitHome: true });
+    change?.(evidence);
+    for (const input of [evidence, JSON.parse(JSON.stringify(evidence))]) {
+      const result = reconcileNativeNetwork(input, false);
+      assert.equal(result.outcome, change ? "unknown" : "reconciled", result.reasons.join("; "));
+      if (unprovedRequests.includes(change))
+        assert.deepEqual(result.reasons, [change === contradictoryClock ? "SvelteKit item request did not start after the action"
+          : "Unproved request in SvelteKit Home cleanup"]);
+      if (!change) assert.equal(reconciledRouteOrigins(result, input.platformLifecycle, encodedSha256(input.platformLifecycle)).size, 5);
+    }
+  }
+});
+
+test("SvelteKit navigation projects only the same JSON media type the replay accepts", () => {
+  const { evidence } = fixture({ architecture: "sveltekit" });
+  const row = evidence.steps[1].requests[0];
+  const options = { app: "sveltekit", architecture: "sveltekit", js: true };
+  assert.equal(navigationDestination({ ...row, type: "Application/JSON; charset=utf-8" }, options), second);
+  assert.equal(navigationDestination({ ...row, type: "application/json-other" }, options), row.path);
+});
+
 test("Rails Turbo route attribution requires the same unique action, body and Document binding", async (t) => {
   const binding = /does not bind to the action, original Document or observation window/;
   const assignment = /lacks one matching action and final HTML response/;
@@ -281,6 +640,162 @@ test("Rails Turbo route attribution requires the same unique action, body and Do
     assert.equal(network.outcome, "unknown");
     assert.match(network.reasons.join("; "), reason);
     assert.equal(reconciledRouteOrigins(network, run.journal, encodedSha256(run.journal)), null);
+  });
+});
+
+test("Hotwire transient snapshots retain the complete scope and matching detail inventory", () => {
+  const zero = { subscriptions: 0, connections: 0, listeners: 0, timers: 0, pendingTasks: 0 };
+  const listener = { kind: "listeners" }, timer = { kind: "timers" }, task = { kind: "pendingTasks" };
+  const settled = { scopes: [{ scope: "home", connected: true, owned: zero }, { scope: "item", connected: false, owned: zero }],
+    unattributed: { ...zero, listeners: 1 }, unattributedDetails: [listener] };
+  const early = { ...structuredClone(settled), unattributed: { ...settled.unattributed, timers: 1 }, unattributedDetails: [listener, timer] };
+  assert.ok(hotwireTransientInventory(early, settled, 1));
+  assert.ok(hotwireTransientInventory({ ...early, unattributed: { ...early.unattributed, pendingTasks: 1 },
+    unattributedDetails: [listener, timer, task] }, settled, 1, 1));
+  assert.equal(hotwireTransientInventory({ ...early, scopes: undefined }, settled, 1), false);
+  assert.equal(hotwireTransientInventory({ ...early, scopes: [early.scopes[0]] }, settled, 1), false);
+  assert.equal(hotwireTransientInventory({ ...early, scopes: [early.scopes[0], { scope: "item", connected: true,
+    owned: { ...zero, listeners: 1 } }] }, settled, 1), false);
+  assert.equal(hotwireTransientInventory({ ...early, unattributedDetails: [listener, timer, task] }, settled, 1), false);
+});
+
+test("Hotwire Home uses the non-prefetch GET and keeps the speculative GET in the ledger", async (t) => {
+  function homeFixture(prefetch = true, identicalResponse = false) {
+    const run = fixture({ architecture: "hotwire", hotwireHome: true });
+    const { evidence, journal } = run;
+    const nav = evidence.nativeCleanup.requests[0];
+    if (prefetch) {
+      const events = requestEvents(journal, "request-7");
+      const request = "speculative", bodySha256 = identicalResponse ? nav.bodySha256 : hash("speculative response");
+      const duplicate = events.map((row) => ({ ...row, request, receivedAt: row.receivedAt + 4,
+        ...(row.at !== undefined ? { at: row.at + 0.004 } : {}),
+        ...(row.timing ? { timing: { ...row.timing, requestTime: row.timing.requestTime + 0.004 } } : {}) }));
+      const [dispatch, stack, , , body] = duplicate;
+      stack.turboPurpose = "prefetch";
+      Object.assign(body, { originId: nativeOriginId(body, dispatch, 0), dispatchAt: dispatch.at,
+        bodySha256, queuedAt: body.queuedAt + 4, startedAt: body.startedAt + 4 });
+      journal.events.push(...duplicate);
+      journal.events.sort((a, b) => a.receivedAt - b.receivedAt);
+      const row = { ...nav, id: request, bodySha256 };
+      evidence.requestLedger.push(row); evidence.nativeCleanup.requests.push(structuredClone(row));
+    }
+    return run;
+  }
+  for (const prefetch of [false, true]) {
+    const { evidence, journal } = homeFixture(prefetch);
+    const result = reconcileNativeNetwork(evidence, false);
+    assert.equal(result.outcome, "reconciled", result.reasons.join("; "));
+    const committed = result.requests.find(({ dispatch }) => dispatch.request === "request-6");
+    assert.equal(reconciledRouteOrigins(result, journal, encodedSha256(journal)).get(journal.documents.at(-1)), committed.dispatch);
+    assert.equal(result.requests.filter(({ dispatch }) => dispatch.path === "/").length, prefetch ? 2 : 1);
+  }
+  const history = (j) => j.events.find((r) => r.event === "Page.navigatedWithinDocument");
+  const purpose = (j, id) => requestEvents(j, id).find((r) => r.event === "Network.requestWillBeSentExtraInfo");
+  await t.test("byte-identical prefetch and navigation cannot be assigned to one ledger row", () => {
+    const { evidence } = homeFixture(true, true);
+    const result = reconcileNativeNetwork(evidence, false);
+    assert.equal(result.outcome, "unknown");
+    assert.deepEqual(result.reasons, ["Hotwire Home response does not bind to the observed cleanup"]);
+  });
+  await t.test("a byte-identical prefetch in another phase still makes Home assignment ambiguous", () => {
+    const { evidence, journal } = homeFixture(true, true);
+    const events = requestEvents(journal, "speculative"), [dispatch, , , , body] = events;
+    for (const row of events) {
+      row.receivedAt -= 36;
+      if (row.at !== undefined) row.at -= 0.036;
+      if (row.timing) row.timing.requestTime -= 0.036;
+    }
+    Object.assign(body, { originId: nativeOriginId(body, dispatch, 0), dispatchAt: dispatch.at,
+      queuedAt: body.queuedAt - 36, startedAt: body.startedAt - 36 });
+    journal.events.sort((a, b) => a.receivedAt - b.receivedAt);
+    evidence.steps.at(-1).requests.push(evidence.nativeCleanup.requests.pop());
+    const result = reconcileNativeNetwork(evidence, false);
+    assert.equal(result.outcome, "unknown");
+    assert.deepEqual(result.reasons, ["Hotwire Home response does not bind to the observed cleanup"]);
+  });
+  for (const overlaps of [false, true]) await t.test(`earlier request ${overlaps ? "still in flight at" : "completed before"} cleanup`, () => {
+    const { evidence, journal } = homeFixture();
+    const [d, extra, response, terminal, body] = requestEvents(journal, "speculative");
+    const delta = overlaps ? 10 : 36, path = "/unrelated", urlSha256 = hash(origin + path);
+    for (const row of [d, extra, response, terminal, body]) {
+      row.receivedAt -= delta;
+      if (row.at !== undefined) row.at -= delta / 1000;
+      if (row.timing) row.timing.requestTime -= delta / 1000;
+    }
+    Object.assign(d, { path, urlSha256 });
+    Object.assign(body, { urlSha256, originId: nativeOriginId(body, d, 0), dispatchAt: d.at,
+      queuedAt: body.queuedAt - delta, startedAt: body.startedAt - delta });
+    const row = evidence.nativeCleanup.requests.pop();
+    Object.assign(row, { path, urlSha256 });
+    Object.assign(evidence.requestLedger.at(-1), { path, urlSha256 });
+    evidence.steps.at(-1).requests.push(row);
+    journal.events.sort((a, b) => a.receivedAt - b.receivedAt);
+    assert.ok(d.receivedAt < evidence.nativeCleanup.before.at);
+    assert.equal(terminal.receivedAt >= evidence.nativeCleanup.navigation.at, overlaps);
+    const result = reconcileNativeNetwork(evidence, false);
+    assert.equal(result.outcome, overlaps ? "unknown" : "reconciled", result.reasons.join("; "));
+    if (overlaps) assert.deepEqual(result.reasons, ["Hotwire cleanup retains an unassigned request"]);
+  });
+  await t.test("absent observation marker cannot waive a missing Home parser read", () => {
+    const { evidence, journal } = homeFixture();
+    journal.documents.pop();
+    delete journal.contextConfiguration.hotwireHome;
+    const result = reconcileNativeNetwork(evidence, false);
+    assert.equal(result.outcome, "unknown");
+    assert.deepEqual(result.reasons, ["Hotwire JS context lacks Home observation"]);
+  });
+  await t.test("a different navigation label cannot waive a missing Home parser read", () => {
+    const { evidence, journal } = homeFixture();
+    journal.documents.pop();
+    evidence.nativeCleanup.navigation.path = "/not-home";
+    const result = reconcileNativeNetwork(evidence, false);
+    assert.equal(result.outcome, "unknown");
+    assert.deepEqual(result.reasons, ["Hotwire same-document cleanup must land on Home"]);
+  });
+  await t.test("native completion cannot occur after its receipt and the Home history event", () => {
+    const { evidence, journal } = homeFixture();
+    const terminal = requestEvents(journal, "request-7").find((row) => row.event === "Network.loadingFinished");
+    const lastClock = journal.events.find((row) => row.phase === "terminal-native-clock");
+    lastClock.startedAt += 1;
+    terminal.at = lastClock.at + (terminal.receivedAt - lastClock.startedAt + 0.5) / 1000;
+    history(journal).receivedAt = terminal.receivedAt;
+    journal.events.sort((a, b) => a.receivedAt - b.receivedAt);
+    const result = reconcileNativeNetwork(evidence, false);
+    assert.equal(result.outcome, "unknown");
+    assert.deepEqual(result.reasons, ["Hotwire Home response does not bind to the observed cleanup"]);
+  });
+  for (const [method, path] of [["POST", "/"], ["GET", "/unrelated"]]) await t.test(`prefetch purpose cannot account for ${method} ${path}`, () => {
+    const { evidence, journal } = homeFixture();
+    const [d, , , , body] = requestEvents(journal, "speculative");
+    const urlSha256 = hash(origin + path);
+    Object.assign(d, { method, path, urlSha256 });
+    Object.assign(body, { method, urlSha256, originId: nativeOriginId(body, d, 0) });
+    for (const row of [evidence.requestLedger.at(-1), evidence.nativeCleanup.requests.at(-1)]) Object.assign(row, { method, path, urlSha256 });
+    const result = reconcileNativeNetwork(evidence, false);
+    assert.equal(result.outcome, "unknown");
+    assert.deepEqual(result.reasons, ["Hotwire cleanup request is not a completed same-origin Home prefetch"]);
+  });
+  for (const [name, alter] of Object.entries({
+    "unknown purpose": ({ journal }) => { purpose(journal, "speculative").turboPurpose = "unavailable"; },
+    "two ordinary GETs": ({ journal }) => { purpose(journal, "speculative").turboPurpose = "absent"; },
+    "only speculative GETs": ({ journal }) => { purpose(journal, "request-7").turboPurpose = "prefetch"; },
+    "missing history event": ({ journal }) => { journal.events = journal.events.filter((r) => r !== history(journal)); },
+    "history with different digest": ({ journal }) => { history(journal).urlSha256 = hash("other home"); },
+    "unobserved target after Home": ({ journal }) => {
+      journal.events.push({ ...history(journal), frame: "foreign", receivedAt: journal.boundaries.endedAt - 1 });
+    },
+    "navigation proof borrowed from probe": ({ evidence }) => {
+      evidence.nativeCleanup.probe = { requests: [evidence.nativeCleanup.requests.shift()] };
+    },
+    "wrong landing scope": ({ evidence }) => { evidence.nativeCleanup.hotwireHomeResources.scope = "other scope"; },
+    "unmatched prefetch response": ({ evidence }) => { evidence.requestLedger.pop(); },
+    "prefetch removed from cleanup": ({ evidence }) => { evidence.nativeCleanup.requests.pop(); },
+    "request already in progress at click": ({ evidence }) => { evidence.nativeCleanup.navigation.at += 2; },
+  })) await t.test(name, () => {
+    const { evidence, journal } = homeFixture(); alter({ evidence, journal });
+    const refused = reconcileNativeNetwork(evidence, false);
+    assert.equal(refused.outcome, "unknown");
+    assert.equal(reconciledRouteOrigins(refused, journal, encodedSha256(journal)), null);
   });
 });
 

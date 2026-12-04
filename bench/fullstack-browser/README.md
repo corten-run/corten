@@ -512,11 +512,12 @@ page, form, request, status and retirement checks are unchanged. A command-prere
 is not production qualification.
 The typed DOM scan recognizes one canonical same-origin production script from the Laravel app's
 locked Livewire revision. The public version query must match the pinned
-[Livewire 4.4.10 asset manifest](https://github.com/livewire/livewire/blob/33bd7d18b52d787b107bb7da9911be3c392b88c3/dist/manifest.json),
+[Livewire 4.4.11 asset manifest](https://github.com/livewire/livewire/blob/53f6c77b796cd7eb310300875afa877cfdf86bf5/dist/manifest.json),
 and the script, module and update URLs must use the same installation prefix. The typed transcript
 does not record these attributes; the script's credential field is checked for reflection, never
 retained. Other URLs still go through the existing guard. This is not script or endpoint
-attestation, and does not change navigation, network accounting or measurement inputs.
+attestation. The scan does not change navigation or network accounting; a new Livewire
+dependency changes the build inputs for future runs.
 Replay older captures with their measured checkout and its exact accepted marker.
 Derived host subjects carry Node/browser identities and the actual replayed lock SHA, matched to
 the immutable canonical source. Missing or altered lock evidence cannot supply an OS handoff.
@@ -548,6 +549,35 @@ Loading Livewire in a Laravel layout does not qualify it. Qualification needs ac
 observed component update POSTs. Rails needs real Turbo presence and Turbo navigation/form
 requests; a plain controller document is not substituted for Hotwire. Architecture disclosure
 uses observed page/runtime markers and requests, not the inventory's historical labels.
+Hotwire binds the Home parser read to the same document and the one completed, non-prefetch
+GET that started after the cleanup click call began and completed before the matching browser
+history event. The native journal permits at most one additional request: a completed same-loader
+Home GET with the exact Turbo prefetch header and its own cleanup ledger row. Replay refuses any
+other request or ambiguous assignment, even for a request started earlier but still in flight
+at cleanup. The prefetch stays in the request ledger; the navigation
+proof alone does not attribute a resource or qualify cleanup.
+The Hotwire resource diagnostic also records the exact module startup stack for its three
+private prefetch listeners and module-level form listener when observed. A later Turbo
+restart uses the same prefetch callback code but lacks the original startup stack. These
+diagnostic receipts do not establish cleanup ownership on their own.
+For the other registrations, the Rails-only observer compares the installed callbacks
+with fields of the live Turbo session, Stimulus application, or connected alert frame.
+An identical callback created by a different instance remains unclassified. These
+claims are saved beside the native registrations and do not remove resources from the ledger.
+Saved replay requires every registration to match one of those owners or an exact module
+startup stack. It matches the scripts to the bodies Chromium received in the same loader and
+binds the final clean Home scope to the browser's terminal inventory. The request, retired-DOM,
+and worker checks still run independently.
+The runner keeps the first snapshot if it sees Turbo's one-shot render frame or progress
+bar timers, then checks for their release before reading DOM, outside the saved timing.
+Unknown timers do not qualify. On same-document Home it retains
+the first detached snapshot and waits for the observed requests within the existing cleanup
+deadline. If that snapshot shows the pinned Turbo prefetch timer, the runner first lets its
+100 ms scheduling window elapse. The hidden-document render timer must bind to the
+native registration at the delivered Turbo module's literal zero-delay call site.
+That timer and any Turbo progress refresh must be gone in the single settled check.
+Both observations must retain the same scope inventory and account for each transient
+detail. The original network and retired-DOM checks still apply.
 The independent SSR parse also retains native markers, including bootstrap scripts that
 hydration may remove; Astro's emitted ClientRouter module is an observed native marker.
 Unrecognized markers stay explicitly unverified.
@@ -557,9 +587,19 @@ new route announcer to contain text and the native view transition to end, withi
 existing action deadline. The visible-change timestamp is taken before this wait.
 The prior announcement and action dispatch share that deadline. Each poll reads
 the realm and announcement together without retaining the old node or taking a
-resource-ownership sample.
-No-JavaScript and document replacements keep their existing checks. This changes
-when the stable DOM is read, not request attribution, DOM mutation refusal or cleanup.
+resource-ownership sample. ClientRouter's seven persistent registrations must
+match the exact served module and live document at both action checkpoints.
+An enhanced action cannot replace the document. For item-route reads, the
+first native fetch caller after the harness wrapper must have the same parsed
+script ID and live context as the ClientRouter at both checkpoints, with a
+digest matching its served response in that loader. A bounded prefix of
+history updates at the old address may precede the one exact destination
+before the DOM checkpoint; no further history events are admitted through
+the settled identity read. The first Home sample must be clear
+of unassigned work, and no ClientRouter script may load on Home.
+The final action's live and retired scope inventory must still match at the
+pre-Home sample. Retired roots must be empty, and Home uses an ordinary document
+navigation to a layout without ClientRouter. No-JavaScript keeps its existing checks.
 
 `mutationProbes` captures separate real HTTP POSTs through the same cookie jar after the
 journey: a foreign Origin, cross-site Fetch Metadata, and a missing record. It discovers the
@@ -571,6 +611,14 @@ wrong action's token check. Tokens are never saved. Rails' native Origin rejecti
 the missing-record check still requires 404 and every rejection must leave the store unchanged.
 A separate browser context must still read an empty store. These protocol probes do not
 claim to test browser SameSite-cookie enforcement or substitute for enhanced native forms.
+For JavaScript-enabled Leptos, both native server-action refusals must leave the accepted
+alert intact. Strict capture and saved replay check the same baseline and refusal readbacks.
+Each server-action response must finish before its independent store read starts.
+The submit observer removes its listeners before the action's DOM
+resource checkpoint, including before any fallback DOM read on a failed action.
+If removal cannot be confirmed, the interrupted write retains a refusal and
+the harness closes its context without a follow-up DOM or store read. If
+context closure is unconfirmed, no further case starts.
 
 `functionalChecksPassed` separates actual DOM/navigation/form/input/readback/rejection/isolation
 checks from lifecycle observations. Nonzero retired resources still fail the cell and are
@@ -581,7 +629,16 @@ JS-enabled native router fetch with an observed JSON `type:data`/data-node envel
 matching architecture. Wrong locale/item/transport/content/status/payload remains wrong.
 The physical path and body hash remain in the raw ledger. Its exported
 `normalizeSvelteKitCase` is the shared oracle's clone-only normalization hook, not a changed
-gate or document fallback. No shared workload file is edited.
+gate or document fallback.
+
+For these SvelteKit cases, a changed URL in the same document requires both the matching
+data response and a Chromium history event in the original loader. Both native request
+clocks must place the request after its action. Home also binds to the native header click
+and retiring scope. The cleanup check recognizes the pinned router
+and form modules' document registrations only when their call sites and delivered response
+bodies match. Short navigation timers must be gone at the settled observation; a retained
+page callback, request, or unknown resource still refuses the case, even when a one-shot
+retired listener unregisters itself during the cleanup probe.
 
 React Router Single Fetch is recognized from the mounted native `Form`, its owning React
 fiber, the native route manifest and the observed `text/x-script` pooled envelope. Action
@@ -667,10 +724,26 @@ native context, loader, network and terminal proof. Counts
 stay recorded. Missing identities, later documents, same-document retirement and all other unknown
 work still block qualification. Older evidence does not gain this proof.
 
+The JS-enabled Leptos adapter can separately account for its two Window registrations
+from hydration, one `click` and one `popstate`. The resource ledger and Chromium's native
+registration stacks must identify the same registrations and Window in each observed
+document, including both action checkpoints and the same-document Home cleanup through
+the terminal sample, taken before the lifecycle journal seals. Replay binds the observer
+to the document-start source, and checks the exact glue and Wasm body digests, call sites,
+native script languages and contexts. Successful body receipts must follow a native
+dispatch after the observing action on that document's loader. A new document must
+supply its own proof.
+Missing witnesses in historical evidence do not gain credit. A changed build needs its own
+review and pin; a matching path or a Wasm-looking stack alone proves nothing.
+
 Cleanup clicks the app's real header link away, without forcing unmount, deleting native DOM,
 clearing timers/listeners, or closing connections. For a same-realm retired root it dispatches
 the actual registered event types (default action prevented) plus a retired-page event, then
 observes resource counts, real DOM hashes, requests and errors for the bounded interval.
+Leptos cleanup also dispatches a prevented click and a popstate on Window and checks the
+same detached root. Extra registrations, retained work, requests or errors from the probe,
+and unknown resources (including pending tasks) still refuse. This does not settle parser
+URL identity or change the full-document replacement checks.
 For an ordinary no-JS full-document journey, native CDP destruction and the replacement
 binding can prove retirement instead. The dead realm's DOM, counts and event probe stay null.
 The bounded window requires proved empty long-lived peer and worker populations, reconciled
@@ -713,10 +786,40 @@ samples and response header/terminal timing reject reversed or future
 native timestamps independently of host receipt order. Historical journals lacking these new
 receipts remain unknown without rewriting their saved captures.
 
+For Leptos with JavaScript enabled, the cleanup header link can render Home
+in the same document without an HTTP navigation. The terminal parser read must
+then match the browser's exact Home history event between the recorded click
+and landing, on the original loader and context. The pre-click path must match
+the original HTTP document's parser inventory. No other history event may
+appear from that inventory through the native journal seal, even for a query-only
+change or a detour that returns to Home. A missing or wrong frame cannot hide such an event.
+This proves navigation only; the retired-root and pending-work checks still apply.
+
 For a retained same-realm root, `retired.mjs` freshly extracts text, rows, forms and component
 IDs from that actual detached node. It never reattaches the root or copies the previous page
 model. Its route/locale metadata identifies the original observed document. Unavailable fresh
 enhancement bindings are explicit and cannot become a passing strict capture.
+On JavaScript Leptos same-document Home, the retained form must still declare the exact
+server-function path and the same POST action observed on its connected root before the click.
+The terminal item URL is bare, but its native form action includes `?seller=&sort=asc`.
+Both full action digests must match that same-origin item action, bound to the last native
+document receipt. The detached read does not establish a listener or a fetch; native writes
+are proved separately.
+Leptos enhanced writes also require the existing Chromium request journal to
+show the loaded Leptos module and WebAssembly on the POST's initiating stack,
+in the mounted document and action window. Replay matches both script IDs to
+Chromium's independent language and main-world context observations, and each
+parse to one unredirected asset request with headers observed before the parse
+and a completed body before the action. Each asset and the POST need ordered
+native dispatch, header and transfer-completion times as well as ordered
+journal observations. A bounded Debugger read of the parsed
+JavaScript source or Wasm bytecode must match the independently hashed Network
+response bytes. The journal keeps hashes and lengths, not code or stack text.
+The ordinary HTML fallback is unchanged.
+With the pinned tools and Docker available, set `CORTEN_NATIVE_LEPTOS=1` and
+run `node --test bench/fullstack-browser/leptos-native.test.mjs` to build the
+production image and check the saved writes in a fixture and an API case.
+This local check does not qualify the selected cases or the full group.
 
 Every invocation also writes `captures/<app>.json` (`browser-journey-capture/v1`) and
 `captures/manifest.json` (`native-browser-strict-export/v1`). `capture.mjs` projects only
@@ -734,6 +837,32 @@ and networks are removed with ownership checks in `finally`, including interrupt
 The raw schema preserves partial evidence. Full `browser-journey-capture/v1` qualification
 still needs complete native dependencies, attributable retirement/probe evidence and the
 complete matrix. `readyForLoad` remains false; this workstation run never certifies load.
+
+Leptos retains the item form's ordinary HTML action for JavaScript-disabled writes.
+For enhanced writes, the native form declares its typed server-function path. The observer
+reads that declaration on the same mounted node it listens to and rechecks the method and
+full action on the trusted submit. Capture and replay confirm the port against the initial
+document request and bind the full action to the canonical item route with the default
+seller and sort values. The observer reads the trusted event's native timestamp in a
+Chromium isolated world during propagation and checks cancellation as the same event bubbles
+to the window. The prevented submit must precede a same-document fetch to the exact,
+query-free action URL from the matched code. Browser dispatch and terminal times cannot
+fall after their corresponding journal receipts, apart from timestamp rounding. This establishes the observed order and code
+provenance, not that the submit handler caused the fetch. The URL-encoded action must send the action's locale,
+item, email and price exactly once each. Only a digest of those four fields is added to the
+receipt, not the raw request body. The unredirected POST's own Chromium response body receipt
+must match the SHA-256 and length of the decoded semantic response bytes, independently of that
+request digest. Its body read must follow the transfer terminal and finish by action settlement,
+before the DOM checkpoint. The dispatch wall time must agree with Chromium's independent
+monotonic samples, and dispatch must follow the submit on Chromium's own clock. A bounded
+pre-submit sample provides the active document's navigation origin; a submit after the
+POST receipt refuses independently. The host's monotonic clock places the independent store read
+after this action's DOM read and before its post-read resource checkpoint, even when the wall clock
+records the same millisecond. DOM, store contents and cleanup checks still apply.
+The HTML rejection probes are retained. Enhanced Leptos cases also require HTTP 403 and
+unchanged independent store readback for both cross-site probes sent to the exact
+server-function URL as URL-encoded requests accepting JSON. A parse error does not count
+as refusal, and these requests do not test browser SameSite behavior.
 
 Other limits: Chromium only; no repeated/rotated timing passes, changed-input output-cache
 probes, load or production-HTTP qualification. React Router's intermittent historical native

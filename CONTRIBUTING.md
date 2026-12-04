@@ -160,12 +160,14 @@ their absence cannot establish framework or host qualification.
 `Catalog Contract` runs the harness and Corten parity for framework-only changes; app
 changes run the harness and the affected apps, including consumers of shared drivers.
 The Catalog guide (`bench/catalog/README.md`), the server dependency refresh note
-(`bench/fullstack/server-refresh.md`), the workload overview
-(`bench/workloads/README.md`), the listed fleet-controller files and
-the Corten Live and Marketplace apps' `Cargo.lock` files
+(`bench/fullstack/server-refresh.md`), the workload overview and its exact tooling paths
+(`bench/workloads/README.md`, `docs.mjs`, and `plan.test.mjs` in that directory), the listed fleet-controller files,
+the standalone Fullstack build and droplet scripts (`bench/fullstack/build.mjs` and
+`bench/fullstack/droplet.mjs`), and the Corten Live and Marketplace apps' `Cargo.lock` files
 keep the harness, Corten's root-context build and both JSON jobs, but do not select unrelated
-app builds. This includes the listed cloud controller tests, which still run in
-`check:workloads`. Browser CI omits the workload fixture suite, Marketplace browser oracle and
+app builds. The offline plan test and listed cloud controller tests still run in
+`check:workloads`. Changes to the actual workload plan or registry still select all adapters.
+Browser CI omits the workload fixture suite, Marketplace browser oracle and
 native workload apparatus on a pull request only when the verified merge diff changes one or more
 of the three exact test drivers in `scripts/ci-workload-scope.mjs` and no other files except
 optional changelog notes or the no-JavaScript Watchlist driver's own unit test with that driver.
@@ -323,8 +325,21 @@ pass the tip check described above. Later runs cover outstanding changes, not th
 commit itself. To check that exact commit, rerun its workflow. Jobs run side by side on
 their own runners: the release tests apart from the other Rust checks, and the
 browser smokes in three groups, one engine of the watchlist's smoke in each. The required checks
-`rust` and `browser` pass only when every job under them ran and passed, `msrv` checks the
-supported Rust floor. `request-cost`, the one job of the `Request Cost` workflow
+`rust` and `browser` normally pass only when every job under them ran and passed. For a pull
+request into `main` that only edits the [multicore guide](bench/workloads/multicore/README.md)
+plus optional changelog fragments, use a `codex/prose-` branch to ask CI to reuse Rust coverage.
+A `codex/bench-input-` branch can do the same for regular-file edits to `package.json` or
+`package-lock.json` in one of the standalone Astro, Nuxt, or SvelteKit benchmark apps, or in
+React Router and TanStack Start separately or together. Those are the only apps that can be
+combined. Optional changelog fragments and the existing dependency note are allowed
+(`bench/fullstack/README.md` for SvelteKit, `bench/fullstack/server-refresh.md` for the others).
+Other branches do not start
+the scope job. The branch name is not proof: the exact base's
+selector must verify the candidate merge's diff, and that base's full main CI push must
+have passed. An unknown diff, missing proof, or any other changed input runs both lanes;
+pushes, releases, and dispatches still run the full gates. The browser, documentation, and
+benchmark checks do not inherit this decision. `msrv` checks the supported Rust floor.
+`request-cost`, the one job of the `Request Cost` workflow
 (`.github/workflows/request-cost.yml`), is required too (Pull requests, item 2.1, Counted).
 A new smoke step names
 its part in its condition and in exactly one group's `parts`, or `browser` fails.
@@ -332,6 +347,8 @@ The `rust-release` job runs [the HTTP/1.1 differential gate's long test](docs/de
 after the release suite, with no path filter. It requires one passing test and its report of
 fixed and 250,000 seeded streams. A pull request that changes either connection reports the seed,
 stream counts and listed-difference totals from its candidate's CI log.
+The same step logs a numeric trace for each listed difference. Compare the tested base and
+candidate logs by `stream=` rather than line order, which can vary with worker scheduling.
 The test pins those totals class by class, exactly, with the refusals a replay held, for each
 feature set: one for a build with `compress` (`--all-features`, as CI builds it) and one for a
 build without it, such as the default features. Behind an unused `Upgrade` hyper drops the part of
@@ -340,7 +357,7 @@ builds list different totals. Neither moved with the CPUs of the Linux container
 measured in, 2 to 8 ([the account](docs/design.md#choice-own-http1) says which).
 
 Hosted coverage starts when the change adding this step merges. The required `rust` check runs
-the gate on each pull request's candidate merge as of the run and again on tested `main` tips.
+  the gate on each non-exempt pull request's candidate merge as of the run and again on tested `main` tips.
 A `rust` result from before the step existed does not cover the long run. If the base advances
 without another PR run, CI can catch a difference after landing when it checks the `main` tip;
 it cannot prevent that merge. A local run does not replace the hosted check.
@@ -367,6 +384,9 @@ matrix and fails if a required group fails.
 Add new watchlist runtime checks to the matching area in [`scripts/smoke/`](scripts/smoke/),
 and new gallery checks to the matching widget or area in [`examples/ui-gallery/smoke/`](examples/ui-gallery/smoke/).
 The entry points order the areas, including those that share pages, routes, or listeners.
+Name and bound browser-driver setup and cleanup calls. Put a case's private page in an owned
+context with `withPage`; remove its routes before closing it, even when the check fails. A case
+using a shared page should remove only its own fixtures, not close the shared page.
 
 A browser smoke that goes five minutes without finishing a check stops itself (`scripts/stall.mjs`),
 printing the last check it finished and, for the runtime's smoke, the requests still loading; give a
@@ -525,6 +545,34 @@ signed upstream Git verifier; update both the source pin and final image version
 together. The compiler and source stay in the build stage. The final partial-clone check
 proves that a missing blob cannot be fetched with `--no-lazy-fetch` but can without it,
 using neither a network nor a Docker socket.
+
+The hosted Benchmark Evidence suites share just the compiled Git install within one
+workflow run, by immutable artifact ID. Its receipt binds the archive bytes, the
+Playwright base digest and platform, the exact checkout and run, and the build recipe,
+verifier, lock and build-context rules. Each suite still builds the final image and runs
+the partial-clone check. The artifact name records a key for the declared recipe
+inputs and Playwright base digest, plus the run attempt. A matching name does not
+establish who built it or whether a fresh build would resolve the same APT packages.
+A missing download takes the signed-source build; a downloaded
+install with a mismatched receipt is refused. No PR artifact seeds another run. To
+force a cold setup for comparison or after a tooling security refresh, dispatch that
+workflow with `cold_tools`.
+
+Framework CI's browser benchmark apparatus and direct Benchmark Evidence pull requests
+search for that same recipe key and accept only artifacts from completed, successful
+Benchmark Evidence runs on this repository's `main` pushes. They download by immutable run
+and artifact ID. Framework CI requires the download action's digest check; Benchmark
+Evidence checks the retained ZIP against the digest from the verified run's artifact
+metadata before extracting the single install. A downloaded archive that fails this
+check is refused, not rebuilt cold. Both rebuild the final image and run its partial-clone
+check. A different base digest or declared recipe misses the old key, so the first PR
+with a changed key needs a fresh same-run signed export. If a download is unavailable,
+each suite builds from signed Git source within its existing deadline. A PR that reuses
+a main install does not export it again. Direct main pushes continue producing independent
+signed exports. No PR or dispatched artifact can seed another run. Dispatch CI on
+`main` with `cold_apparatus_tools` to force its signed
+build even when a matching artifact exists; cold apparatus CI does not publish an
+install. Neither setup path skips browser or saved-source checks.
 
 ## Cluster integration tests
 
@@ -853,10 +901,12 @@ establish a general ranking.
       since the row before when the run's head descends from that row's commit, and since the
       release otherwise, and opens nothing. A run that is not past it has not shown the cost
       to be under +2%. A row reads the one commit of `main` it names against the release it
-      names (the first, of 2026-11-26, `056aba61c` against `v0.2.0`) and no change merged after
-      that commit, and a release takes the kit's counts of its candidate
-      against the last release whenever no row reads that candidate
-      ([RELEASING.md](RELEASING.md#readiness-checkpoints) says which row does).
+      names and no change merged after that commit. The 2026-11-26 row reads both workloads at
+      `056aba61c` against `v0.2.0`. The 2026-12-03 row reads only `unstaged` at `380ead3e1`
+      against `v0.3.1` and says nothing about the cost of `plain`. A release takes the kit's
+      counts of its candidate against the last release whenever no row reads that candidate
+      with every workload read ([RELEASING.md](RELEASING.md#readiness-checkpoints) gives the
+      full rule).
 
       A reading published under the rule as it stood before this paragraph was on `main` stays
       published, is never withdrawn and is read by the rule it was made under. One that was not

@@ -26,7 +26,7 @@ price-alert form that posts and patches a message), and the same item as JSON, b
 | axum-maud | axum 0.8.9 and Maud 0.27 (Rust, a router and a template macro, no framework), htmx | [apps/axum-maud](apps/axum-maud) | not yet |
 | nextjs | Next.js 16.4.2, App Router, React Server Components, server action | [apps/nextjs](apps/nextjs) | not yet |
 | tanstack-start | TanStack Start 1.169.3, React 19, server functions, Nitro | [apps/tanstack-start](apps/tanstack-start) | not yet |
-| sveltekit | SvelteKit 3.1.0, Svelte 5.57, adapter-node 6, form action | [apps/sveltekit](apps/sveltekit) | not yet |
+| sveltekit | SvelteKit 3.4.1, Svelte 5.60.0, adapter-node 6.0.6, form action | [apps/sveltekit](apps/sveltekit) | not yet |
 | react-router | React Router 7.18.4 on Express | [apps/react-router](apps/react-router) | not yet |
 | astro | Astro 7.4.2, Node adapter (standalone), client router, Actions | [apps/astro](apps/astro) | not yet |
 | nuxt | Nuxt 4.6.2, Vue 3.5, Nitro | [apps/nuxt](apps/nuxt) | not yet |
@@ -35,11 +35,11 @@ price-alert form that posts and patches a message), and the same item as JSON, b
 | spring | Spring Boot 4.1.1, Java 25, Thymeleaf on Tomcat, htmx | [apps/spring](apps/spring) | not yet |
 | gin | Gin 1.12.0, Go 1.27, templ 0.3, htmx | [apps/gin](apps/gin) | not yet |
 | drogon | Drogon 1.9.14 (C++), CSP views, JsonCpp, htmx | [apps/drogon](apps/drogon) | not yet |
-| django | Django 6.1.2, Python 3.14, gunicorn 26 (3 sync workers), htmx | [apps/django](apps/django) | not yet |
+| django | Django 6.1.4, Python 3.15.2, Gunicorn 27.0.1 (3 sync workers), htmx | [apps/django](apps/django) | not yet |
 | fastapi | FastAPI 0.162.2, Python 3.14, Jinja2, `fastapi run` (uvicorn, one process; under the matched tier's profile, uvicorn run directly), htmx | [apps/fastapi](apps/fastapi) | not yet |
 | express | Express 5.3.0, Node 24, EJS 7, htmx | [apps/express](apps/express) | not yet |
 | rails | Rails 8.1.4, Ruby 3.4 with YJIT, Puma (3 threads), Turbo and Stimulus | [apps/rails](apps/rails) | not yet |
-| laravel | Laravel 13.45.0, PHP 8.6.0, Octane on FrankenPHP 1.14.0 (2 workers), Livewire 4.4.10 | [apps/laravel](apps/laravel) | not yet |
+| laravel | Laravel 13.45.0, PHP 8.6.0, Octane on FrankenPHP 1.14.1 (2 workers), Livewire 4.4.11 | [apps/laravel](apps/laravel) | not yet |
 | phoenix | Phoenix 1.8.16, LiveView 1.2, Elixir 1.19 on OTP 28, Bandit | [apps/phoenix](apps/phoenix) | not yet |
 
 Each app was written by Corten's maintainers in what we took to be its framework's usual way.
@@ -1493,6 +1493,9 @@ three runs:
    The upload leaves out the working tree's own
    `results-<round>.progress` and `results-<round>.log` files, and `droplet.mjs` refuses an
    archive that holds one, as the clear comes before the upload is unpacked.
+   Without custom `TAR_OPTIONS`, the launcher uses those case-sensitive exclusions for untracked
+   files when checking image provenance. Tracked changes, staged changes and untracked files with
+   a different case still count.
    A droplet
    that does not answer for 15 minutes while `droplet.mjs` waits or collects is power-cycled,
    with the same effect (the full comparison only; `--collect` gives up, leaving the droplet,
@@ -1846,7 +1849,25 @@ three runs:
     step). A step that fails says when the kernel killed its processes for passing the memory
     cap. `build.json` is synced and written after every step, so a stopped build keeps what it
     finished (`complete` is false until every measured step has run; Corten's diagnostics come
-    after it). Each build call has a 90-minute limit and the step a 240-minute budget, counted
+    after it). To add or remeasure an app in the same standalone round, keep the recorded build
+    inputs the same: checkout commit or launcher upload hash, tier/edge, repeat count, CPU sets,
+    memory cap, storage driver and optional build loops. Start a new name if those differ or the
+    old rows do not record them.
+    Old rows remain readable. A checkout must have no tracked edits. `build.mjs` uses Git and
+    `tar` to stage its Docker contexts from the named commit before measuring anything. Local
+    untracked files, Git attributes outside the commit, and inherited tar options cannot change
+    those contexts; each uses its own committed `.dockerignore`. Start a new
+    round to use this source rule instead of adding to older local-checkout rows. The separate
+    warm Docker-build and editor diagnostics are not part of this snapshot. The full-stack launcher
+    hashes a fresh upload once before unpacking it. On a reused host, `--from` requires that
+    stamp and uses the existing extracted files without uploading the caller's current tree.
+    On that path conformance records the image commit as unknown, not the caller's commit.
+    Other suites do not accept `--from`. Use a new round for new source.
+    A standalone archive without a stamp can start a build
+    round but cannot extend one. Matching these fields
+    does not make results from different hosts, Docker contexts, network conditions or caches
+    comparable. Each build call has a 90-minute
+    limit and the step a 240-minute budget, counted
     afresh at each start as the unit's hours are (r16's step took 39.2 minutes, and its longest
     call, Leptos's, 12.1). The two added here were measured on a desktop that built about three
     times slower, roughly, so a round should take less: the Docker build took 25.4 minutes for
@@ -2848,10 +2869,20 @@ Chromium keeps a separate context per app, blocks service workers and off-origin
 and disables the HTTP cache through request interception. Local dev SSE and WebSocket are
 allowed. The saved samples include the write, native development rebuild/update, and Playwright
 visibility polling. They are not first-paint timestamps, production timings, or measurements of
-equal build work. The receipt records the checkout, declared fixture digest and observed shelf, lock digests, effective Next
-TypeScript config digest, browser, Node, host platform, sampling order and raw samples. Record the
-actual dev commands, toolchain versions, host and cache conditions beside it. This command does not
-publish a baseline.
+equal build work. The probe checks for tracked changes before sampling and after restoring both
+edits. It compares contents through a temporary Git index without cached file metadata or
+replacement refs. Normal line-ending normalization is allowed; other Git content transformations
+on tracked files are refused. An unstaged rewrite of the Next.js TypeScript config is the only
+allowed change; its effective bytes must match at both checks. Index flags that hide tracked
+changes and intent-to-add files are refused.
+The probe checks its own Node version and the reported versions in the installed Playwright and
+Next.js package manifests against the checkout's version pin and npm locks, before and after
+sampling. The receipt records those versions, both npm lock digests, the Cargo lock digest, the
+checkout, declared fixture digest and observed shelf, effective Next TypeScript config digest,
+browser, host platform, sampling order and raw samples. Package version checks do not verify the
+installed package bytes. The probe does not attest the running servers or observe edits
+made and reverted between checks. Record the actual dev commands, toolchain versions, host and
+cache conditions beside it. This command does not publish a baseline.
 
 No other editor or build should write in the worktree. The probe restores both originals after
 success or handled failure when it still owns their bytes, and emits no receipt if either restore

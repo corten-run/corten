@@ -1,6 +1,6 @@
 // The probe bench/request-cost counts.
 //
-// Usage: <bin> <port> <api|pages|public-page|answers|rebuilt|screen|switch>
+// Usage: <bin> <port> <api|short-head|pages|public-page|answers|rebuilt|screen|switch>
 //   api, an app with an API and no pages:
 //     GET, POST /baseline11  typed query parameters in (and a number in the body), a short String out
 //     GET /unstaged11        the same answer from a route that says `unstaged`, which reads no body
@@ -230,7 +230,7 @@ async fn check_mode(address: std::net::SocketAddr, own: bool) -> std::io::Result
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: <port> <api|pages|public-page|answers|rebuilt|screen|check-mode|switch>";
+    let usage = "usage: <port> <api|short-head|pages|public-page|answers|rebuilt|screen|check-mode|switch|prefills>";
     let port: u16 = args.get(1).ok_or(usage)?.parse()?;
     if args.get(2).is_some_and(|name| name == "rebuilt") {
         if own_http1()? {
@@ -242,10 +242,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let app = match args.get(2).map(String::as_str) {
         Some("api") => App::new(Routes::new()).api(url::api),
+        Some("short-head") => App::new(Routes::new()).api(url::api).max_request_head(300),
         Some("pages") => App::new(pages::router()),
         Some("public-page") => App::new(public_pages::router()).kept_answers(0),
         Some("answers") => App::new(answers::router()),
         Some("screen") => App::new(screens::router()),
+        Some("prefills") => App::new(prefills_routes::router()),
         Some("check-mode") => App::new(mode_check::router()),
         Some("switch") => App::new(socket_switch::router()),
         _ => return Err(usage.into()),
@@ -354,3 +356,17 @@ async fn socket_or_text(upgrade: Option<corten::upgrade::Upgrade>) -> corten::Re
         None => Ok(SwitchOr::Answer("ok")),
     }
 }
+
+#[corten::routes]
+mod prefills_routes {
+    #[route("/prefill-f32", get = crate::prefills::binary32)]
+    pub struct Binary32;
+
+    #[route("/prefill-f32-exact", get = crate::prefills::binary32_exact)]
+    pub struct Binary32Exact;
+
+    #[route("/prefill-f64", get = crate::prefills::binary64)]
+    pub struct Binary64;
+}
+
+mod prefills;

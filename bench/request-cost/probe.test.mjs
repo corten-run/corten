@@ -8,8 +8,8 @@ import { mkdtempSync, appendFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Connection, send, sendEach } from "./probe.mjs";
-import { cases } from "./requests.mjs";
-import { checkSplitReads, followReads } from "./split-reads.mjs";
+import { cases, postReadBounds } from "./requests.mjs";
+import { checkPostReads, checkSplitReads, followReads } from "./split-reads.mjs";
 
 test("the live trace waits for a complete successful receive on the accepted descriptor", async () => {
   const dir = mkdtempSync(join(tmpdir(), "split-reads-"));
@@ -38,6 +38,52 @@ test("reads may divide a piece but never cross a cut or omit a request", async (
   await checkSplitReads(reads([2, 1, 2, 3, 2]), [3, 5], 2);
   await assert.rejects(checkSplitReads(reads([4, 1]), [3, 5], 1), /across the split at 3/);
   await assert.rejects(checkSplitReads(reads([3]), [3, 5], 1), /0 of 1/);
+});
+
+test("post-body evidence binds a read behind the head to every serial socket", async () => {
+  const accept = "SYSCALL[7,1](288) sys_accept4 ( 3, 0x123, 0x234, 526336 ) [sync] --> Success(0x4)";
+  const recv = (/** @type {number} */ n, fd = 4) => `SYSCALL[7,1](45) sys_recvfrom ( ${fd}, 0x123, 128, 0, 0x0, 0x0 ) [sync] --> Success(0x${n.toString(16)})`;
+  const trace = (...sizes) => [accept, recv(7, 8), ...sizes.map((n) => recv(n))];
+  const plan = { head: 4, bodyEnd: 8, end: 13, connections: 2 };
+  // The accepted descriptor can be reused after the first connection ends.
+  assert.deepEqual(await checkPostReads([...trace(2, 2, 1, 8), ...trace(4, 9)], plan), { head: 4, end: 13, starts: [1, 0] });
+  await assert.rejects(checkPostReads([...trace(5, 8), ...trace(4, 9)], plan), /crosses the planned cut on connection 1/);
+  await assert.rejects(checkPostReads([...trace(4, 4, 5), ...trace(4, 9)], plan), /through the tail of connection 1/);
+  await assert.rejects(checkPostReads([...trace(4, 8), ...trace(4, 9)], plan), /through the tail of connection 1/);
+  await assert.rejects(checkPostReads([...trace(4, 9), ...trace(4, 10)], plan), /crosses the planned cut on connection 2/);
+  await assert.rejects(checkPostReads(trace(4, 9), plan), /accepted 1 of 2/);
+  await assert.rejects(checkPostReads([...trace(4, 9), ...trace(4, 9), ...trace(4, 9)], plan), /more than 2 connections/);
+});
+
+test("the live post turnover holds the body until its own head is read, then records both replies", async (t) => {
+  const name = "post-long-many-fields";
+  const make = /** @type {typeof cases[string]} */ (cases[name]).request;
+  const sockets = new Set();
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+    const local = make(/** @type {number} */ (socket.localPort));
+    const { head } = postReadBounds(local);
+    let bytes = Buffer.alloc(0);
+    socket.on("data", (chunk) => {
+      bytes = Buffer.concat([bytes, chunk]);
+      if (bytes.length === head) {
+        assert.deepEqual(bytes, local.subarray(0, head));
+        server.emit("head");
+      }
+      if (bytes.length < local.length) return;
+      assert.deepEqual(bytes, local);
+      socket.end(ok("23") + ok("", "Connection: close\r\n", "431 Request Header Fields Too Large"));
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise((resolve) => { for (const socket of sockets) socket.destroy(); server.close(resolve); }));
+  const port = /** @type {net.AddressInfo} */ (server.address()).port;
+  const got = await sendEach(name, port, 3, 1500, {
+    async headRead() { await once(server, "head", { signal: AbortSignal.timeout(1200) }); },
+  });
+  assert.equal(got.latin1Slice(), (ok("23") + ok("", "Connection: close\r\n", "431 Request Header Fields Too Large")).replaceAll("date: now", "date: -"));
 });
 
 const ok = (/** @type {string} */ body, more = "", status = "200 OK") => `HTTP/1.1 ${status}\r\ncontent-length: ${body.length}\r\ndate: now\r\n${more}\r\n${body}`;

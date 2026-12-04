@@ -1,0 +1,1 @@
+- New monitored JSON API and Fullstack Browser benchmark hosts request SSH keepalives so dead connections can drain before setup. The root-session gate is unchanged. ([#2098 Recoverable Live r81 fails before provisioning with three root sessions and an inactive user manager](https://github.com/corten-run/corten/issues/2098))
