@@ -81,6 +81,40 @@ test("Leptos projection requires the same exact server-action refusals as saved 
 });
 
 const nuxtRegistrationMissing = "Nuxt document registration and retirement proof unavailable";
+function nuxtCapture(folder) {
+  const reader = openEvidence(folder), saved = JSON.parse(readFileSync(join(folder, "summary.json"), "utf8"));
+  assert.equal(saved.native.manifest.sha256, reader.manifest.sha256);
+  const index = saved.effectivePlan.cases.findIndex((p) => p.key === "fixture-en-US-desktop-js");
+  const profile = saved.effectivePlan.cases[index], app = "nuxt";
+  const good = cellReader(saved, reader)(saved.cells[app][index], app);
+  assert.equal(good.outcome, "captured");
+  assert.equal(good.evidence.jsDocumentNavigationProof.nuxtDocumentResources.length, profile.steps.length);
+  const raw = { ...saved, cells: emptyCells(saved.effectivePlan) };
+  const project = (cell) => {
+    raw.cells[app][index] = cell;
+    return exportBrowserCaptures(raw, fixture).manifest.reports[app].validation.cases[index];
+  };
+  const replay = (cell) => replayCell(cell, profile, app, saved, fixture, () => {}, new Map());
+  return { profile, saved, good, project, replay };
+}
+
+test("Nuxt readers refuse a same-item mounted form borrowed from an earlier native document",
+  { skip: !process.env.BROWSER_NUXT_LEGACY_EVIDENCE, timeout: 180000 }, () => {
+    const { good, project, replay } = nuxtCapture(process.env.BROWSER_NUXT_LEGACY_EVIDENCE);
+    const borrowed = structuredClone(good), rows = borrowed.evidence.steps;
+    const write = rows.find((r) => r.action.kind === "accepted-write");
+    const earlier = rows.find((r) => r.action.kind === "navigate");
+    assert.equal(earlier.action.path, write.action.path);
+    assert.notEqual(earlier.resourcesAtDOM.realm, write.resourcesAtDOM.realm);
+    assert.equal(earlier.dom.native.form.bindingObservation.reason, null);
+    write.formBefore = structuredClone(earlier.dom.native.form);
+    const { outcome, functionalPassed, reason } = project(borrowed);
+    let refused = false;
+    try { replay(borrowed); } catch (error) { assert.match(error.message, new RegExp(nuxtSubmitMissing)); refused = true; }
+    assert.deepEqual({ outcome, functionalPassed, reason, refused },
+      { outcome: "unsupported", functionalPassed: null, reason: nuxtSubmitMissing, refused: true });
+  });
+
 test("Nuxt projection refuses document writes and requires native resource ownership", () => {
   const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js"), evidence = projectionEvidence();
   const project = () => projectCase({ evidence }, profile, "nuxt", oracleSettings(settings));
@@ -98,28 +132,24 @@ test("Nuxt projection refuses document writes and requires native resource owner
 // BROWSER_NUXT_CAPTURE_EVIDENCE at a sealed fixture desktop JS Nuxt run.
 test("Nuxt strict export and saved replay agree on earned capture and both missing proofs",
   { skip: !process.env.BROWSER_NUXT_CAPTURE_EVIDENCE, timeout: 180000 }, () => {
-    const folder = process.env.BROWSER_NUXT_CAPTURE_EVIDENCE, reader = openEvidence(folder);
-    const saved = JSON.parse(readFileSync(join(folder, "summary.json"), "utf8"));
-    assert.equal(saved.native.manifest.sha256, reader.manifest.sha256);
-    const index = saved.effectivePlan.cases.findIndex((p) => p.key === "fixture-en-US-desktop-js");
-    const profile = saved.effectivePlan.cases[index], app = "nuxt";
-    const good = cellReader(saved, reader)(saved.cells[app][index], app);
-    assert.equal(good.outcome, "captured");
-    assert.equal(good.evidence.jsDocumentNavigationProof.nuxtDocumentResources.length, profile.steps.length);
-    const raw = { ...saved, cells: emptyCells(saved.effectivePlan) };
+    const { saved, profile, good, project, replay } = nuxtCapture(process.env.BROWSER_NUXT_CAPTURE_EVIDENCE);
     const check = (cell, outcome, diagnostic) => {
-      raw.cells[app][index] = cell;
-      const { captures, manifest } = exportBrowserCaptures(raw, fixture);
-      const row = manifest.reports[app].validation.cases[index];
+      const row = project(cell);
       assert.equal(row.outcome, outcome);
       assert.equal(row.functionalPassed, outcome === "captured" ? true : outcome === "failed" ? false : null);
-      if (diagnostic) assert.match(captures[app].cases[index].reason, diagnostic);
+      if (diagnostic) assert.match(row.reason, diagnostic);
     };
-    const replay = (cell) => replayCell(cell, profile, app, saved, fixture, () => {}, new Map());
     check(good, "captured");
     const derived = replay(good);
     assert.equal(derived.requestOutcome, "reconciled");
     assert.equal(derived.upstreamOutcome, "reconciled");
+    const copied = structuredClone(good), writes = copied.evidence.steps.filter((r) => r.action.input);
+    assert.equal(writes[0].action.path, writes[1].action.path);
+    assert.equal(writes[0].bindingWindow.native.loader, writes[1].bindingWindow.native.loader);
+    assert.notEqual(writes[0].bindingWindow.id, writes[1].bindingWindow.id);
+    writes[1].formBefore = structuredClone(writes[0].formBefore);
+    assert.throws(() => replay(copied), new RegExp(nuxtSubmitMissing));
+    check(copied, "unsupported", new RegExp(nuxtSubmitMissing));
     const unmounted = structuredClone(good);
     for (const row of unmounted.evidence.steps.filter((r) => r.action.input)) delete row.formBefore.bindingObservation;
     assert.throws(() => replay(unmounted), new RegExp(nuxtSubmitMissing));
@@ -138,9 +168,7 @@ test("Nuxt strict export and saved replay agree on earned capture and both missi
     e.requestReconciliation = reconcileRequests(e, null, e.jsDocumentNavigationProof);
     assert.throws(() => replay(missing), new RegExp(nuxtRegistrationMissing));
     const refusal = (cell) => {
-      raw.cells[app][index] = cell;
-      const { reports } = exportBrowserCaptures(raw, fixture).manifest;
-      const { outcome, functionalPassed, reason } = reports[app].validation.cases[index];
+      const { outcome, functionalPassed, reason } = project(cell);
       return [outcome, functionalPassed, reason];
     };
     assert.deepEqual([refusal(unmounted), refusal(missing)], [

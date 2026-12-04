@@ -12,12 +12,13 @@ import { accountsForActionResources, astroEnhancedAction, cleanupObserved, corte
   usesReplacementDocumentResources } from "./document-navigation.mjs";
 import { comparePage } from "../marketplace/check.mjs";
 import { labels } from "../marketplace/records.mjs";
-import { leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, replacementHome, writeDestination } from "./navigation.mjs";
+import { leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtActionWriteEndpoint, nuxtBindingReceiptSha256, nuxtSubmitMissing, nuxtWriteEndpoint, replacementHome, writeDestination } from "./navigation.mjs";
 import { mutationProbes } from "./probes.mjs";
 import { hotwireResourceObserverSource, installResourceObserver, leptosResourceObserverSource, nuxtResourceObserverSource, ResourceAudit } from "./resources.mjs";
 import { PlatformLifecycle, validatePlatformRetirement, classifyNoJSRequests, hotwireProgressPending, hotwireRenderFramePending } from "./lifecycle.mjs";
 import { BindingLinkObserver } from "./binding-links.mjs";
 import { beginBindingWindow, finishBindingWindow, replayActionBinding } from "./binding-window.mjs";
+import { inspectScopedBinding } from "./scopes.mjs";
 import { retainPublicJSON } from "./native-responses.mjs";
 
 function lateHomeBinding(evidence, events) {
@@ -275,9 +276,16 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       const offset = network.rows.length, errorsAt = runtimeErrors.length, networkErrorsAt = network.failures.length;
       const before = await page.evaluate(semanticSignature);
       const nativeBefore = await page.evaluate(nativeDOM);
-      if (app === "nextjs" && profile.js && step.input) row.bindingWindow = await beginBindingWindow(cdp, lifecycle, resources,
+      if (profile.js && step.input && (app === "nextjs" || traceNuxt && nativeBefore.form)) row.bindingWindow = await beginBindingWindow(cdp, lifecycle, resources,
         { instance: evidence.bindingInstance, case: profile.key, action: step.id });
-      row.formBefore = await nativeForm(page, nativeBefore, app, profile.js, cdp, Boolean(step.input), row.bindingWindow); row.componentsBefore = nativeBefore.components;
+      row.formBefore = await nativeForm(page, nativeBefore, app, profile.js, cdp, Boolean(step.input) && !traceNuxt, row.bindingWindow);
+      row.componentsBefore = nativeBefore.components;
+      if (traceNuxt && row.bindingWindow && row.formBefore) {
+        const receipt = await inspectScopedBinding(cdp, app, page.url(), row.formBefore.action, row.bindingWindow);
+        row.formBefore.enhancement = receipt.binding;
+        row.formBefore.bindingObservation = { trace: receipt.trace, reason: receipt.reason, window: row.bindingWindow.id };
+        row.bindingWindow.nuxtReceiptSha256 = nuxtBindingReceiptSha256(row.formBefore);
+      }
       if (row.bindingWindow) await finishBindingWindow(lifecycle, row.bindingWindow, row.formBefore?.enhancement);
       const leptosForm = leptosWrites && step.input ? await observeLeptosSubmit(page, row.formBefore) : null;
       if (leptosForm) {
@@ -515,6 +523,16 @@ export async function runJourney({ browser, app, base, profile, records, readbac
         evidence.functionalChecksPassed = false;
         row.failures.push("Next binding proof lacks its native pre-dispatch observation window");
         evidence.failures.push(`${row.action.id}: Next binding observation cannot replay`);
+      }
+    }
+    if (traceNuxt) for (const row of evidence.steps.filter((r) => r.action.input)) {
+      const posts = row.requests.filter((r) => r.method === "POST");
+      if (posts.length !== 1 || !nuxtActionWriteEndpoint(row, posts[0], evidence, profile.key)) {
+        evidence.functionalChecksPassed = false;
+        if (!row.failures.includes(nuxtSubmitMissing)) {
+          row.failures.push(nuxtSubmitMissing);
+          evidence.failures.push(`${row.action.id}: ${nuxtSubmitMissing}`);
+        }
       }
     }
     if (evidence.platformLifecycle) {

@@ -131,10 +131,11 @@ export function scopedDestination(app, value, base, action) {
   return app === "nuxt" && match && url.pathname === `/api/marketplace/${match[2]}` && !url.search ? url.pathname : null;
 }
 
-export async function inspectScopedBinding(cdp, app, base, action) {
+export async function inspectScopedBinding(cdp, app, base, action, window = null) {
   const group = `native-binding-${randomUUID()}`, trace = [], seen = new Set();
   const evaluate = async (expression) => (await cdp.send("Runtime.evaluate", {
     expression, objectGroup: group, returnByValue: false, silent: true,
+    ...(window ? { uniqueContextId: window.native.uniqueId } : {}),
   })).result;
   const call = async (id, declaration) => (await cdp.send("Runtime.callFunctionOn", {
     objectId: id, functionDeclaration: declaration, returnByValue: true, silent: true,
@@ -161,6 +162,7 @@ export async function inspectScopedBinding(cdp, app, base, action) {
     const form = await evaluate(`(${mountedNuxtForm.toString()})(${JSON.stringify(new URL(base).origin)},${JSON.stringify(action)})`);
     if (!form?.objectId) return null;
     const { node } = await cdp.send("DOM.describeNode", { objectId: form.objectId });
+    if (window && node.backendNodeId !== window.form.backendNodeId) return null;
     const { listeners } = await cdp.send("DOMDebugger.getEventListeners", { objectId: form.objectId, depth: 0, pierce: false });
     const submits = listeners.filter((row) => row.type === "submit");
     if (submits.length !== 1) return null;

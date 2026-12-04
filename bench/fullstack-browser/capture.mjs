@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { browserCaptureSchema, validateBrowserCapture } from "../workloads/browser.mjs";
 import { candidates, settings as nativeSettings, sha256 } from "./contract.mjs";
-import { leptosActionProbesProved, leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, writeDestination } from "./navigation.mjs";
+import { leptosActionProbesProved, leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtActionWriteEndpoint, nuxtSubmitMissing, writeDestination } from "./navigation.mjs";
 import { reconcileRequests } from "./ledger.mjs";
 import { accountsForActionResources, replayDocumentNavigation, replayJSReplacement,
   replayHotwireDocumentResources, replayLeptosDocumentResources, replaySvelteKitDocumentResources, usesReplacementDocumentResources } from "./document-navigation.mjs";
@@ -106,7 +106,7 @@ export function projectCase(cell, profile, app, settings, bindingArtifact = null
   if (app === "nuxt" && profile.js) {
     for (const row of e.steps.filter((r) => r.action.input)) {
       const posts = row.requests.filter((r) => r.method === "POST");
-      assert.ok(posts.length === 1 && nuxtWriteEndpoint(row.formBefore, posts[0], row.action.path), nuxtSubmitMissing);
+      assert.ok(posts.length === 1 && nuxtActionWriteEndpoint(row, posts[0], e, profile.key), nuxtSubmitMissing);
     }
     assert.ok(jsNavigation?.nuxtDocumentResources?.length === profile.steps.length && jsNavigation.cleanup === true,
       "Nuxt document registration and retirement proof unavailable");
