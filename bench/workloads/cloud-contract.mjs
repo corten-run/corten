@@ -688,6 +688,16 @@ const keepaliveUserData = preloginUserData + `    ssh_dir=/etc/ssh/sshd_config.d
 export const preloginUserDataFor = (sshKeepalive) => sshKeepalive === true ? keepaliveUserData : preloginUserData;
 export const providerUserData = (mode) => mode === "legacy"
   ? undefined : preloginUserDataFor(mode.endsWith("+ssh-keepalive"));
+// Host keys and the sshd runtime directory exist by the first pinned login.
+// Check the effective root settings there, before creating the workspace.
+export const bootstrapSshProbe = (s) => s.fleet?.single?.sshKeepalive ? String.raw`if [[ -v SSH_CONNECTION ]] && read -r peer port local server_port <<< "$SSH_CONNECTION" &&
+   effective=$(/usr/sbin/sshd -T -C "user=root,addr=$peer,host=$peer,laddr=$local,lport=$server_port" 2>/dev/null) &&
+   printf '%s\n' "$effective" | grep -Fx 'clientaliveinterval 10' >/dev/null &&
+   printf '%s\n' "$effective" | grep -Fx 'clientalivecountmax 2' >/dev/null; then
+  exit 0
+fi
+printf '%s\n' 'benchmark SSH keepalive policy not effective' >&2
+exit 1` : "true";
 const rootManagerBinding = (s) => s.group && s.control && (s.control.monitor || s.fleet?.single?.offlineHandoff)
   ? `/run/corten-bench-control-${s.token}/binding.json` : null;
 const rootManagerPolicy = (marker, prelogin = false) => `test -f '${marker}'

@@ -6,7 +6,7 @@ import { dirname, join, posix } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { digest, evidenceEnvelope, evidenceFileIdentity, fileHash, physical, pinEvidenceTree, regular, scanEvidenceLines, treeHash, verifiedEvidenceTree } from "./cloud-local.mjs";
 import { bootstrapMarker, remoteFiles } from "./cloud-remote.mjs";
-import { bootstrapWorkspaceScript, portableEvidenceSegment, preloginUserDataFor, savedLoadLayout, savedPlacement, stagedFleet } from "./cloud-contract.mjs";
+import { bootstrapSshProbe, bootstrapWorkspaceScript, portableEvidenceSegment, preloginUserDataFor, savedLoadLayout, savedPlacement, stagedFleet } from "./cloud-contract.mjs";
 import { sealedMonitor, settledMonitor } from "./cloud-control-stream.mjs";
 import { quote } from "./cloud-transport.mjs";
 import { acknowledgedBootstrapSeal, guardianSha256, guardianSource, knownGuardianSource, savedGuardianSource } from "./cloud-control-runtime.mjs";
@@ -1343,13 +1343,13 @@ function unusedBootstrapState(state, interrupted = false) {
       "evidence", "evidenceOutcome", "exitCode", "validation", "collectedAt", "mixedCancellation"].every((key) => state[key] === undefined));
 }
 
-// Before provisioning, only the unacknowledged first no-op is allowed.
+// Before provisioning, only the unacknowledged first read-only SSH is allowed.
 export function unusedBootstrap(state) {
   if (!unusedBootstrapState(state)) return false;
   const { ledger } = state.control, row = ledger[0], request = row?.request;
   return ledger.length === 0 || ledger.length === 1 && request.epoch === "bootstrap" && request.sequence === 0 && !request.seal && !row.localTerminal
     && request.invocation.channel === "ssh" && request.invocation.deadlineMs === 30000
-    && request.invocation.requestSha256 === digest("set -euo pipefail\ntrue\n");
+    && request.invocation.requestSha256 === digest(`set -euo pipefail\n${bootstrapSshProbe(state)}\n`);
 }
 
 export function settledBootstrap(state, local) {
@@ -1367,7 +1367,7 @@ function uploadPrefix(state, local, interrupted) {
   const { ledger } = state.control;
   if (ledger.length < 3 || ledger.length > 8) return false;
   const ssh = (script, deadline = 60000) => ["ssh", deadline, digest("set -euo pipefail\n" + script + "\n")];
-  const expected = [ssh("true", 30000), ssh(bootstrapWorkspaceScript(state, { launch: interrupted }))];
+  const expected = [ssh(bootstrapSshProbe(state), 30000), ssh(bootstrapWorkspaceScript(state, { launch: interrupted }))];
   // Dispatch checks absolute SFTP operands. Replay also works on moved evidence,
   // where the combined script digest still binds every original request digest.
   for (const [name, content] of Object.entries(remoteFiles(state))) {

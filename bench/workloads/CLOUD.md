@@ -2935,10 +2935,11 @@ For a new monitored single-group continuation attempt, add
 whose clients no longer answer. The opt-in saves `single.sshKeepalive: true`
 and selects fixed cloud-config with `ClientAliveInterval 10` and
 `ClientAliveCountMax 2`. This does not close a healthy idle connection or change
-the requirement for zero root sessions. It cannot be added at detach or used
-with `--offline-handoff`. Unmarked reservations keep their original create body;
-neither form changes the benchmark job, packer or unit. Retirement checks the
-exact cloud-config selected by the saved reservation.
+the requirement for zero root sessions. The first pinned SSH check requires
+both settings for that root login before creating the workspace. This cannot
+be added at detach or used with `--offline-handoff`. Unmarked reservations keep
+their original create body; neither form changes the benchmark job, packer or
+unit. Retirement checks the exact cloud-config selected by the saved reservation.
 
 Both this handoff and the preceding `"after-start"` handoff keep the same
 quiet interval. The last login before the drain starts the

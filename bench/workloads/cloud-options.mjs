@@ -205,6 +205,8 @@ function reappearance(r) {
 }
 export function controllerState(s, round, options) {
   validateState(s, round, options);
+  if (s.fleet?.single?.sshKeepalive)
+    assert.ok(s.quietBootstrap === "prelogin" && s.control?.monitor, "SSH keepalive requires monitored prelogin custody");
   const allowed = ["schema", "round", "commit", "token", "name", "tag", "unit", "host", "selection", "createdAt", "status", "id", "ip",
     "createIntentAt", "archiveSha256", "evidenceSha256", "extractionAttempts", "evidence", "evidenceOutcome", "collectedAt", "deletionIntentAt", "destroyedAt",
     "fullGroupQualified", "exitCode", "validation", "auditIntent", "auditIntents", "provider", "group", "fleet", "retirement", "pendingRetirement", "bootstrapReady", "preBootstrapTerminal", "mixedCancellation", "control", "benchPackage", "gitSource", "trixieUpstream", "quietBootstrap", "remainingPlacement", "launchHostKeySha256", "createErrored", "createPending", "createContradicted",

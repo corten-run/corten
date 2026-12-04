@@ -6,7 +6,7 @@ import { closeSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdt
   renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { assertFleetCensus, bootstrapWorkspaceScript, canSkipHostChromium, fleetCatalogCommand, fleetRegion, installBenchmarkUnit, ownedDroplet, reservation, rootManagerCheckSeconds, rootManagerDrainSeconds, stagedFleet, tags, terminalUnit, validateLaunchFleet } from "./cloud-contract.mjs";
+import { assertFleetCensus, bootstrapSshProbe, bootstrapWorkspaceScript, canSkipHostChromium, fleetCatalogCommand, fleetRegion, installBenchmarkUnit, ownedDroplet, reservation, rootManagerCheckSeconds, rootManagerDrainSeconds, stagedFleet, tags, terminalUnit, validateLaunchFleet } from "./cloud-contract.mjs";
 import { bootstrapMarker, bootstrapReadScript, remoteFiles } from "./cloud-remote.mjs";
 import { archiveLimit, archiveMembers, digest, discardPublicationStage, durable, durableCopy, durableNew, evidenceFileIdentity, extractArchive, fileHash, physical, regular, resolveStateRoot, syncDirectory,
   pinEvidenceTree, treeHash, verifyArchiveTree, withReservedDownload, withVerifiedArchive } from "./cloud-local.mjs";
@@ -1795,7 +1795,9 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
             && completed[0].id > 0 && String(completed[0].id) === state.id,
           "completed create and owned host differ; preserve reservation without provisioning");
           await waitForSsh();
-          assert.equal((await ssh("true", 30000, true)).status, 0, "SSH unavailable; never retry or relaunch");
+          const readiness = await ssh(bootstrapSshProbe(state), 30000, true);
+          assert.equal(readiness.status, 0, state.fleet?.single?.sshKeepalive
+            ? "SSH keepalive readiness unconfirmed; never retry or relaunch" : "SSH unavailable; never retry or relaunch");
           await ssh(bootstrapWorkspaceScript(state, { launch: true }));
           for (const [name, content] of Object.entries(remoteFiles(state))) {
             durable(join(local, name), content); await scp(join(local, name), `root@${state.ip}:/bench/${name}`);

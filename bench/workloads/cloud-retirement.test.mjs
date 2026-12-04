@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { bootstrapWorkspaceScript, fleetPlan, preloginUserData, preloginUserDataFor, reservation, selection } from "./cloud-contract.mjs";
+import { bootstrapSshProbe, bootstrapWorkspaceScript, fleetPlan, preloginUserData, preloginUserDataFor, reservation, selection } from "./cloud-contract.mjs";
 import { commit } from "./cloud-fixtures.mjs";
+import { controllerState } from "./cloud-options.mjs";
 import { controlRequest, guardianSha256, guardianSource } from "./cloud-control-runtime.mjs";
 import { failedNativeScript, setupEvidence, terminalSetupScript, unusedBootstrap, unusedEvidence, unusedHostScript, verifyUnusedEvidence } from "./cloud-retirement.mjs";
 import { digest } from "./cloud-local.mjs";
@@ -582,7 +583,7 @@ test("all dedicated retirement probes bind the selected prelogin user data", () 
       schema: "benchmark-control-ledger/v1", helperSha256: guardianSha256, sealed: [], ledger: [],
       monitor: { schema: "benchmark-supervised-control/v1", id: "b".repeat(32), phase: "pending" },
     } };
-    state.control.ledger.push({ localTerminal: true, code: 0, request: controlRequest(state, "ssh", ["true"], 30000, "bootstrap") });
+    state.control.ledger.push({ localTerminal: true, code: 0, request: controlRequest(state, "ssh", [bootstrapSshProbe(state)], 30000, "bootstrap") });
     const data = preloginUserDataFor(marked), other = preloginUserDataFor(!marked);
     for (const script of [unusedHostScript(state), terminalSetupScript(state, 1),
       failedNativeScript(state, null, null, { roots: ["/bench/campaign"], host: {} })]) {
@@ -590,6 +591,19 @@ test("all dedicated retirement probes bind the selected prelogin user data", () 
       assert.ok(!script.includes(digest(other)));
     }
   }
+});
+
+test("a saved keepalive host must retain monitored prelogin custody before retirement", () => {
+  const { archiveSha256, evidenceSha256, ...reserved } = firstGroupSetupState(false, true);
+  const state = { ...reserved, status: "preparing", createIntentAt: reserved.createdAt, provider: reserved.fleet.provider,
+    fullGroupQualified: false, quietBootstrap: "prelogin", control: { schema: "benchmark-control-ledger/v1",
+      helperSha256: guardianSha256, sealed: [], ledger: [], monitor: { schema: "benchmark-supervised-control/v1",
+        id: "b".repeat(32), phase: "pending" } } };
+  assert.doesNotThrow(() => controllerState(state, state.round));
+  for (const quietBootstrap of [undefined, "after-start"])
+    assert.throws(() => controllerState({ ...state, quietBootstrap }, state.round), /keepalive requires monitored prelogin custody/);
+  const { quietBootstrap, control, ...without } = state;
+  assert.throws(() => controllerState(without, state.round), /keepalive requires monitored prelogin custody/);
 });
 
 test("only new dedicated reservations require the exact fixed boot data in all three custody probes", {
