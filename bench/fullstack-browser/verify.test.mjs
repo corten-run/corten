@@ -29,7 +29,7 @@ import { lateHomeFailure, replayCanceledHomeClose, replayLateHomeTail } from "./
 import { classifyNoJSRequests, validatePlatformRetirement } from "./lifecycle.mjs";
 import { PlatformLifecycle } from "./lifecycle.mjs";
 import { installResourceObserver, ResourceAudit } from "./resources.mjs";
-import { beginBindingWindow, finishBindingWindow } from "./binding-window.mjs";
+import { beginBindingWindow, finishBindingWindow, nuxtActionWriteEndpoint } from "./binding-window.mjs";
 import { runJourney } from "./journey.mjs";
 import { oldHomeCancellation, replayCortenActionResources, replayDocumentNavigation, replayJSReplacement, usesReplacementDocumentResources } from "./document-navigation.mjs";
 import { nuxtSubmitMissing } from "./navigation.mjs";
@@ -580,12 +580,32 @@ function savedDocumentFixture(t, cell, app, profile) {
   return { f, projected, report };
 }
 
-test("Nuxt document writes cannot pass live or saved JS checks, with or without a naked endpoint claim",
-  { timeout: 60000 }, async (t) => {
+test("Nuxt refuses unbound JS writes before dispatch and replays that refusal",
+  { timeout: 120000 }, async () => {
     const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
     assert.ok(profile);
     await documentFixture(profile, async (cell, app) => {
       const writes = cell.evidence.steps.filter((row, i) => profile.steps[i].input);
+      assert.equal(writes.length, 3);
+      for (const row of writes) {
+        assert.equal(row.requests.some(({ method }) => method === "POST"), false);
+        assert.ok(row.failures.includes(nuxtSubmitMissing), row.failures.join("; "));
+      }
+      assert.equal(cell.evidence.functionalChecksPassed, false);
+      assert.equal(cell.qualificationPassed, false);
+      const replay = () => replayCell(cell, profile, app, { options: { targets: null }, images: {} }, records, () => {}, new Map());
+      assert.doesNotThrow(replay);
+      cell.evidence.functionalChecksPassed = true;
+      assert.throws(replay, /Failed independent readback hidden by functional outcome/);
+    }, { app: "nuxt" });
+  });
+
+test("Nuxt proves the native no-JS document fallback without treating it as a hydrated write",
+  { timeout: 60000 }, async (t) => {
+    const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-no-js");
+    await documentFixture(profile, async (cell, app) => {
+      assert.equal(cell.evidence.functionalChecksPassed, true, cell.evidence.failures.join("; "));
+      const writes = cell.evidence.steps.filter((row) => row.action.input);
       assert.equal(writes.length, 3);
       for (const row of writes) {
         const posts = row.requests.filter(({ method }) => method === "POST");
@@ -593,23 +613,11 @@ test("Nuxt document writes cannot pass live or saved JS checks, with or without 
         assert.equal(posts[0].transport, "document");
         assert.equal(posts[0].completed, true);
         assert.equal(row.readback.outcome, "read");
-        assert.ok(row.failures.includes(nuxtSubmitMissing), row.failures.join("; "));
+        assert.equal(nuxtActionWriteEndpoint(row, posts[0], cell.evidence, profile.key), null);
+        const naked = { ...row, formBefore: { ...row.formBefore, enhancement: { path: row.formBefore.action, transport: "document" } } };
+        assert.equal(nuxtActionWriteEndpoint(naked, posts[0], cell.evidence, profile.key), null);
       }
-      assert.equal(cell.evidence.functionalChecksPassed, false);
       const { f } = savedDocumentFixture(t, cell, app, profile);
-      for (const naked of [false, true]) {
-        cell.evidence.functionalChecksPassed = true;
-        if (naked) for (const row of writes) row.formBefore.enhancement = { path: row.formBefore.action, transport: "document" };
-        f.save();
-        const checked = await f.check();
-        assert.equal(checked.outcome, "invalid");
-        assert.ok(checked.invalid.some((line) => line.includes(nuxtSubmitMissing)), checked.invalid.join("; "));
-      }
-    }, { app: "nuxt" });
-    const noJS = plan.cases.find((p) => p.key === "fixture-en-US-desktop-no-js");
-    await documentFixture(noJS, async (cell, app) => {
-      assert.equal(cell.evidence.functionalChecksPassed, true, cell.evidence.failures.join("; "));
-      const { f } = savedDocumentFixture(t, cell, app, noJS);
       const checked = await f.check();
       assert.deepEqual(checked.invalid, []);
     }, { app: "nuxt" });
