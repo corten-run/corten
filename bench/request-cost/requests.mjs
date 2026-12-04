@@ -100,10 +100,11 @@ const prefill = (/** @type {RegExp} */ input) => new RegExp(PREFILL_START.source
  * `before` names a request sent once and checked on the same connection before the case's requests.
  * `turnover` opens a connection per request and reads it through the server's EOF: ordinary close or a 101.
  * `quiet` sends a FIN immediately after the request and expects the quiet bound's 503 at that HTTP version.
+ * `replyAfterFin` sends the same FIN but requires a successful reply and a syscall witness in the count.
  * `afterPost` requires the kept `post` answer before the closing answer, on each connection.
  * `keep10` sends one request at a time on a kept HTTP/1.0 connection and requires that mode in the answer.
  * `accessLog` enables `App::access_log` and the probe's access event sink (`PROBE_ACCESS_LOG=1`).
- * @typedef {{ configuration: "api" | "pages" | "public-page" | "screen" | "switch" | "answers" | "rebuilt" | "prefills" | "short-head" | "quiet", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch", quiet?: "1.0" | "1.1", afterPost?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string, status?: 204 | 400 | 431 | 501 | 503, allow?: string }} Case
+ * @typedef {{ configuration: "api" | "pages" | "public-page" | "screen" | "switch" | "answers" | "rebuilt" | "prefills" | "short-head" | "quiet" | "fin-reply", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch", quiet?: "1.0" | "1.1", replyAfterFin?: true, afterPost?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string, status?: 204 | 400 | 431 | 501 | 503, allow?: string }} Case
  * @type {Record<string, Case>}
  */
 const off = {
@@ -243,6 +244,7 @@ export const cases = {
   "get-10-log-own": { .../** @type {Case} */ (off["get-10"]), own: true, accessLog: true },
   "quiet-timeout-own": { configuration: "quiet", own: true, turnover: "close", quiet: "1.1", request: get("/wait"), status: 503, body: "" },
   "quiet-timeout-10-own": { configuration: "quiet", own: true, turnover: "close", quiet: "1.0", request: get("/wait", [], "1.0"), status: 503, body: "" },
+  "half-close-reply-own": { configuration: "fin-reply", own: true, turnover: "close", replyAfterFin: true, request: get("/wait"), type: "text/plain; charset=utf-8", body: "waited" },
 };
 
 /** At pipeline depth, omit incompatible defaults but refuse an explicitly named incompatible case.
@@ -296,14 +298,14 @@ const hasFraming = (head) => fieldValues(head, "content-length:").length > 0 || 
 /** @param {string} head */
 const hasValidFields = (head) => head.split("\r\n").slice(1).every((line) => /^[!#$%&'*+.^_`|~0-9A-Za-z-]+:/.test(line));
 
-/** @param {string} name @param {Pick<Case, "body" | "encoding" | "type" | "keep10" | "turnover" | "quiet" | "status" | "allow">} expected @param {Buffer} answer */
-function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, status = turnover === "switch" ? 101 : 200, allow }, answer, kept = false) {
+/** @param {string} name @param {Pick<Case, "body" | "encoding" | "type" | "keep10" | "turnover" | "quiet" | "replyAfterFin" | "status" | "allow">} expected @param {Buffer} answer */
+function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, replyAfterFin, status = turnover === "switch" ? 101 : 200, allow }, answer, kept = false) {
   const end = answer.indexOf("\r\n\r\n");
   if (end === -1) return "not a whole answer head";
   const head = answer.latin1Slice(0, end);
   const version = quiet ?? (keep10 ? "1.0" : "1.1");
   if (!head.startsWith(`HTTP/${version} ${status} `)) return `not a ${status}: ${head.split("\r\n")[0]}`;
-  if ((kept || (status !== 200 && status !== 101)) && !hasValidFields(head)) return "invalid response header field name";
+  if ((kept || replyAfterFin || (status !== 200 && status !== 101)) && !hasValidFields(head)) return "invalid response header field name";
   const one = (/** @type {string} */ field, /** @type {string} */ value, insensitive = false) => {
     const values = fieldValues(head, field);
     return values.length === 1 && (insensitive ? values[0]?.toLowerCase() : values[0]) === value;
@@ -322,6 +324,8 @@ function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, stat
   } else if (kept || keep10 || turnover === "close" || status >= 400) {
     if (quiet === "1.0") {
       if (fieldValues(head, "connection:").length) return "unexpected Connection field on an HTTP/1.0 quiet timeout";
+    } else if (replyAfterFin) {
+      if (fieldValues(head, "connection:").length) return "unexpected Connection field on a half-closed reply";
     } else if (keep10 || turnover === "close") {
       const connection = keep10 ? "keep-alive" : "close";
       if (!one("connection:", connection, true)) return `expected a single Connection: ${connection}`;

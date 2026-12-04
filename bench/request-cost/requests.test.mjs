@@ -6,7 +6,7 @@ import { Answers, OWN, cases, countCases, masked, named, recorded, screenDocumen
 
 test("pipelined counts omit split, turnover and HTTP/1.0 cases and refuse them when named", () => {
   assert.deepEqual(countCases(undefined, 1), Object.keys(cases));
-  const notPipelined = /^(?:(?:switch|close|get-10|empty-leading-lines|(?:long|short)-method-head|post-long-(?:many-fields|method-byte)|many-request-fields)(?:-own)?|get-10-log-own|quiet-timeout(?:-10)?-own)$/;
+  const notPipelined = /^(?:(?:switch|close|get-10|empty-leading-lines|(?:long|short)-method-head|post-long-(?:many-fields|method-byte)|many-request-fields)(?:-own)?|get-10-log-own|quiet-timeout(?:-10)?-own|half-close-reply-own)$/;
   assert.deepEqual(countCases(undefined, 16), Object.keys(cases).filter((name) => !name.includes("-split") && !notPipelined.test(name)));
   for (const name of ["get-10", "get-10-own", "get-10-log-own"]) {
     assert.throws(() => countCases(`get,${name}`, 16), /does not pipeline HTTP\/1\.0/);
@@ -14,12 +14,22 @@ test("pipelined counts omit split, turnover and HTTP/1.0 cases and refuse them w
   for (const name of ["unstaged-any-long-split", "unstaged-any-long-split-own"]) {
     assert.throws(() => countCases(`get,${name}`, 16), /one split head at a time/);
   }
-  for (const name of ["switch", "switch-own", "close", "close-own", "quiet-timeout-own", "quiet-timeout-10-own"]) {
+  for (const name of ["switch", "switch-own", "close", "close-own", "quiet-timeout-own", "quiet-timeout-10-own", "half-close-reply-own"]) {
     assert.throws(() => countCases(`get,${name}`, 16), /one request per connection/);
   }
 });
 
 const answer = (/** @type {string} */ body, more = "", status = "200 OK") => Buffer.from(`HTTP/1.1 ${status}\r\ncontent-length: ${Buffer.byteLength(body, "latin1")}\r\n${more}\r\n${body}`, "latin1");
+
+test("the successful reply after a half-close is a single plain 200 without Connection: close", () => {
+  const name = "half-close-reply-own";
+  const type = "content-type: text/plain; charset=utf-8\r\n";
+  assert.equal(recorded(name, answer("waited", type)).why, null);
+  assert.match(recorded(name, answer("waited", type + "connection: close\r\n")).why ?? "", /unexpected Connection/);
+  assert.match(recorded(name, answer("waited", type + "content-length: 6\r\n")).why ?? "", /not one whole/);
+  assert.match(recorded(name, answer("waited", type, "503 Service Unavailable")).why ?? "", /not a 200/);
+  assert.ok(recorded(name, answer("not it", type)).why);
+});
 
 test("prefill cases require HTML with the exact value and rendered bounds", () => {
   const html = "Content-Type: text/html; charset=utf-8\r\n";
@@ -230,10 +240,11 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "get-10-log-own": [...expected["get-10"], "own", "log"],
     "quiet-timeout-own": ["quiet", `GET /wait HTTP/1.1\r\n${host}\r\n`, "close", "fin-1.1", "own"],
     "quiet-timeout-10-own": ["quiet", `GET /wait HTTP/1.0\r\n${host}\r\n`, "close", "fin-1.0", "own"],
+    "half-close-reply-own": ["fin-reply", `GET /wait HTTP/1.1\r\n${host}\r\n`, "close", "fin-before-reply", "own"],
   };
   assert.deepEqual(
     Object.fromEntries(
-      Object.entries(cases).map(([name, { configuration, hosts, own, accessLog, request, before, afterPost, turnover, quiet }]) => [name, [configuration, request(8123).latin1Slice(), ...(hosts === undefined ? [] : [hosts]), ...(turnover ? [turnover] : []), ...(quiet ? [`fin-${quiet}`] : []), ...(afterPost ? ["after-post"] : []), ...(own ? ["own"] : []), ...(before ? [before] : []), ...(accessLog ? ["log"] : [])]]),
+      Object.entries(cases).map(([name, { configuration, hosts, own, accessLog, request, before, afterPost, turnover, quiet, replyAfterFin }]) => [name, [configuration, request(8123).latin1Slice(), ...(hosts === undefined ? [] : [hosts]), ...(turnover ? [turnover] : []), ...(quiet ? [`fin-${quiet}`] : []), ...(replyAfterFin ? ["fin-before-reply"] : []), ...(afterPost ? ["after-post"] : []), ...(own ? ["own"] : []), ...(before ? [before] : []), ...(accessLog ? ["log"] : [])]]),
     ),
     all,
   );

@@ -162,10 +162,13 @@ export function figure(text, expect, refused) {
   const whole = (/** @type {unknown} */ n) => Number.isSafeInteger(n) && /** @type {number} */ (n) >= 0;
   const scenario = cases[String(expect.case)];
   const turnover = scenario?.turnover;
-  const witnessed = (/** @type {any} */ receipt) => {
-    if (!scenario?.afterPost) return true;
+  const witnessed = (/** @type {any} */ reading) => {
+    if (!scenario?.afterPost && !scenario?.replyAfterFin) return true;
+    const receipt = scenario.replyAfterFin ? reading.finReply : reading.postReads;
     if (receipt?.case !== expect.case || !Number.isSafeInteger(receipt.port) || receipt.port < 1 || receipt.port > 65535) return false;
-    const { head, bodyEnd, end } = postReadBounds(scenario.request(receipt.port));
+    const request = scenario.request(receipt.port);
+    if (scenario.replyAfterFin) return receipt.requestBytes === request.length && receipt.connections === WARM + found.requests;
+    const { head, bodyEnd, end } = postReadBounds(request);
     return receipt.head === head && receipt.end === end && Array.isArray(receipt.starts) &&
       receipt.starts.length === WARM + found.requests && receipt.starts.every((/** @type {unknown} */ offset) => whole(offset) && Number(offset) < bodyEnd - head);
   };
@@ -177,7 +180,7 @@ export function figure(text, expect, refused) {
     const sound = ["allocations", "frees"].every((kind) => whole(found[kind]) && (!turnover || (
       whole(found.serving?.[kind]) && whole(found.others?.[kind]) && found[kind] === found.serving[kind] + found.others[kind]
     )));
-    if (!sound || found.allocations < found.requests || !witnessed(found.postReads)) return null;
+    if (!sound || found.allocations < found.requests || !witnessed(found)) return null;
     if (turnover) {
       if (found.pace?.batch !== TURNOVER_ALLOCATION_PACE.batch || found.pace?.pauseMs !== TURNOVER_ALLOCATION_PACE.pauseMs) return null;
       const sweep = swept(found);
@@ -218,7 +221,7 @@ export function figure(text, expect, refused) {
   if (!Array.isArray(counts) || !Array.isArray(windows) || counts.length !== RUNS || windows.length !== RUNS || found.median !== median(counts)) return null;
   const sound = windows.every((window, at) => {
     if (!window || !whole(window.instructions) || window.instructions < found.requests || counts[at] !== Math.round(window.instructions / found.requests) || !Number.isFinite(window.seconds) || window.seconds < 0 || !whole(window.others) || !whole(window.threads)) return false;
-    if (!witnessed(window.postReads)) return false;
+    if (!witnessed(window)) return false;
     if (!turnover) return true;
     const sweep = swept(window);
     return whole(window.serving) && window.serving >= found.requests && window.instructions === window.serving + window.others &&

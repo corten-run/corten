@@ -8,8 +8,45 @@ import { mkdtempSync, appendFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Connection, send, sendEach } from "./probe.mjs";
+import { checkFinReplies } from "./fin-reply.mjs";
 import { cases, postReadBounds } from "./requests.mjs";
 import { checkPostReads, checkSplitReads, followReads } from "./split-reads.mjs";
+
+const accept = "SYSCALL[7,1](288) sys_accept4 ( 3, 0x10, 0x20, 526336 ) [sync] --> Success(0x4)";
+const close = "SYSCALL[7,1](3) sys_close ( 4 ) [sync] --> Success(0x0)";
+const read = (result, fd = 4, size = 4096, flags = 0) => `SYSCALL[7,1](45) sys_recvfrom ( ${fd}, 0x123, ${size}, ${flags}, 0x0, 0x0 ) ${result}`;
+const data = read("[sync] --> Success(0x25)");
+const eof = read("[sync] --> Success(0x0)");
+const write = (result = "[sync] --> Success(0x2)", fd = 4) => `SYSCALL[7,1](20) sys_writev ( ${fd}, 0x123, 1 ) ${result}`;
+const plan = { requestBytes: 37, connections: 1 };
+
+test("each serial accepted socket reads the whole request and EOF before replying", async () => {
+  const two = { ...plan, connections: 2 };
+  const lines = [accept, read("[sync] --> Failure(0xb)"), read("[sync] --> Success(17)"), read("[sync] --> Success(20)"),
+    write(undefined, 8), read("--> [async] ..."), "SYSCALL[7,2](45) ... [async] --> Success(0x19)", "SYSCALL[7,1](45) ... [async] --> Success(0x0)",
+    write("--> [async] ..."), "SYSCALL[7,1](20) ... [async] --> Success(0x2)", close,
+    accept, data, eof, write("[sync] --> Failure(0xb)"), write(), close];
+  assert.deepEqual(await checkFinReplies(lines, two), two);
+  await assert.rejects(checkFinReplies(lines, plan), /more than 1 connections/);
+  await assert.rejects(checkFinReplies(lines.slice(-6), two), /accepted 1 of 2/);
+});
+
+test("the HTTP reply alone, a failed read, a zero-length read, and another socket cannot prove EOF", async () => {
+  for (const fake of [undefined, read("[sync] --> Failure(0xb)"), read("[sync] --> Success(0x0)", 4, 0),
+    read("[sync] --> Success(0x0)", 4, 4096, 2), read("[sync] --> Success(0x0)", 8), eof.replace("[7,1]", "[7,2]")]) {
+    await assert.rejects(checkFinReplies([accept, data, ...(fake ? [fake] : []), write(), close], plan), /write before EOF/);
+  }
+  await assert.rejects(checkFinReplies([accept, data, write("[sync] --> Failure(0xb)"), eof, write(), close], plan), /write before EOF/);
+  await assert.rejects(checkFinReplies([accept, eof, write(), close], plan), /before the complete request/);
+  await assert.rejects(checkFinReplies([accept, data, eof, data, write(), close], plan), /unexpected request bytes/);
+});
+
+test("a failed or unrelated write does not complete the proof, even when the descriptor is reused", async () => {
+  for (const notAReply of [write(undefined, 8), write("[sync] --> Failure(0xb)"), write("[sync] --> Success(0x0)"), write("--> [async] ...")]) {
+    await assert.rejects(checkFinReplies([accept, data, eof, notAReply, close, accept, data, eof, write(), close], { ...plan, connections: 2 }), /lacks EOF followed by a reply on connection 1/);
+  }
+  await assert.rejects(checkFinReplies([accept, data, eof, close, write()], plan), /lacks EOF followed by a reply/);
+});
 
 test("the live trace waits for a complete successful receive on the accepted descriptor", async () => {
   const dir = mkdtempSync(join(tmpdir(), "split-reads-"));
@@ -88,7 +125,7 @@ test("the live post turnover holds the body until its own head is read, then rec
 
 const ok = (/** @type {string} */ body, more = "", status = "200 OK") => `HTTP/1.1 ${status}\r\ncontent-length: ${body.length}\r\ndate: now\r\n${more}\r\n${body}`;
 
-test("quiet timeout receives the complete request and FIN before checking the versioned 503", async (t) => {
+test("half-close cases send the complete request and FIN, and check the whole reply", async (t) => {
   const sockets = new Set();
   const received = [];
   let reply = "";
@@ -111,7 +148,8 @@ test("quiet timeout receives the complete request and FIN before checking the ve
   const policy = "Cache-Control: private, no-store\r\n";
   const full = ok("", `Connection: close\r\n${policy}`, "503 Service Unavailable");
   const old = ok("", policy, "503 Service Unavailable").replace("HTTP/1.1", "HTTP/1.0");
-  for (const [name, answer] of [["quiet-timeout-own", full], ["quiet-timeout-10-own", old]]) {
+  const successful = ok("waited", "Content-Type: text/plain; charset=utf-8\r\n");
+  for (const [name, answer] of [["quiet-timeout-own", full], ["quiet-timeout-10-own", old], ["half-close-reply-own", successful]]) {
     assert.ok(name && answer);
     reply = answer;
     assert.equal((await sendEach(name, port, 1, 1500)).latin1Slice(), answer.replace("date: now", "date: -"));

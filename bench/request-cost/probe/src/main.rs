@@ -230,7 +230,8 @@ async fn check_mode(address: std::net::SocketAddr, own: bool) -> std::io::Result
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: <port> <api|short-head|pages|public-page|answers|rebuilt|screen|check-mode|switch|prefills|quiet>";
+    let usage =
+        "usage: <port> <api|short-head|pages|public-page|answers|rebuilt|screen|check-mode|switch|prefills|quiet|fin-reply>";
     let port: u16 = args.get(1).ok_or(usage)?.parse()?;
     if args.get(2).is_some_and(|name| name == "rebuilt") {
         if own_http1()? {
@@ -251,6 +252,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("prefills") => App::new(prefills_routes::router()),
         Some("check-mode") => App::new(mode_check::router()),
         Some("switch") => App::new(socket_switch::router()),
+        Some("fin-reply") => App::new(fin_reply_routes::router()),
         _ => return Err(usage.into()),
     };
     let requested = own_http1()?;
@@ -380,4 +382,15 @@ mod quiet_routes {
 
 async fn wait_for_quiet_timeout() -> &'static str {
     std::future::pending().await
+}
+
+#[corten::routes]
+mod fin_reply_routes {
+    #[route("/wait", get = crate::wait_then_reply)]
+    pub struct Wait;
+}
+
+async fn wait_then_reply() -> &'static str {
+    tokio::time::sleep(std::time::Duration::from_millis(8)).await;
+    "waited"
 }

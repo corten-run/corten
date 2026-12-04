@@ -1,0 +1,1 @@
+- The [request-cost kit](https://github.com/corten-run/corten/blob/main/bench/request-cost/README.md#the-cases) counts the successful reply after a client half-closes, and verifies that Corten's own HTTP/1.1 connection read EOF before writing it.

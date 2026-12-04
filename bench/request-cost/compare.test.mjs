@@ -82,12 +82,13 @@ function printed(file, measured, page = 4_096) {
   const port = 8080;
   const { head, end } = scenario?.afterPost ? postReadBounds(scenario.request(port)) : { head: 0, end: 0 };
   const post = scenario?.afterPost ? { postReads: { case: of.case, port, head, end, starts: Array(WARM + of.requests).fill(0) } } : {};
+  const fin = scenario?.replyAfterFin ? { finReply: { case: of.case, port, requestBytes: scenario.request(port).length, connections: WARM + of.requests } } : {};
   if (of.kind === "instructions") {
     const counts = /** @type {number[]} */ (measured);
     const others = turnover ? 100_243 : 243;
     const windows = counts.map((each) => {
       const instructions = each * of.requests;
-      return { instructions, seconds: turnover ? 2.2 : 0.9, others, threads: 1, ...(turnover && { serving: instructions - others, watchFrees, watchProfiles }), ...post };
+      return { instructions, seconds: turnover ? 2.2 : 0.9, others, threads: 1, ...(turnover && { serving: instructions - others, watchFrees, watchProfiles }), ...post, ...fin };
     });
     return JSON.stringify({ ...of, counts, median: median(counts), windows }) + "\n";
   }
@@ -98,7 +99,7 @@ function printed(file, measured, page = 4_096) {
       serving: { allocations, frees: frees - otherFrees, calls: { malloc: allocations, free: frees - otherFrees } },
       others: { allocations: 0, frees: otherFrees }, watchFrees, watchProfiles, pace: { batch: 160, pauseMs: 1250 },
     };
-    return JSON.stringify({ ...of, allocations, frees, calls: { free: frees, malloc: allocations }, ...split, ...post }) + "\n";
+    return JSON.stringify({ ...of, allocations, frees, calls: { free: frees, malloc: allocations }, ...split, ...post, ...fin }) + "\n";
   }
   const grown = /** @type {number} */ (measured) * page;
   // Resident memory is whole pages, so the reading before is one too, in either page size.
@@ -197,6 +198,21 @@ test("every retained post-body window proves the receive boundaries on all its o
       { ...original, starts: [...original.starts.slice(1), 400] }, { ...original, starts: [...original.starts.slice(1), null] },
     ]) {
       last.postReads = wrong;
+      assert.equal(figure(JSON.stringify(run), expect[file]), null, file + ": incomplete or unbound");
+    }
+  }
+});
+
+test("every retained half-close reply count carries the witness for the entire window", () => {
+  const name = "half-close-reply-own";
+  for (const [file, measured] of [[`count-${name}.json`, [20_000, 20_000, 20_002]], [`allocations-${name}.json`, [16_000, 16_000]]]) {
+    const run = JSON.parse(printed(file, measured));
+    assert.ok(figure(JSON.stringify(run), expect[file]), file + ": complete");
+    const last = (run.windows ?? [run]).at(-1);
+    const receipt = last.finReply;
+    for (const wrong of [undefined, { ...receipt, case: "quiet-timeout-own" }, { ...receipt, port: 80 },
+      { ...receipt, port: "8080" }, { ...receipt, requestBytes: receipt.requestBytes - 1 }, { ...receipt, connections: receipt.connections - 1 }]) {
+      last.finReply = wrong;
       assert.equal(figure(JSON.stringify(run), expect[file]), null, file + ": incomplete or unbound");
     }
   }
