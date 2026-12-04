@@ -259,6 +259,68 @@ async fn a_matching_static_range_agrees_with_the_late_app_path() {
 
 #[cfg(feature = "compress")]
 #[tokio::test]
+async fn a_matching_static_range_has_its_headers_and_bytes_on_the_connection() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+    use tokio::time::{timeout, Duration};
+
+    const WAIT: Duration = Duration::from_secs(5);
+    struct Pass;
+    impl crate::Middleware for Pass {
+        async fn call(&self, req: crate::http::Request, next: impl crate::Next) -> Response {
+            next.run(req).await
+        }
+    }
+
+    async fn ask(addr: std::net::SocketAddr, fields: &str) -> (String, Vec<u8>) {
+        timeout(WAIT, async {
+            let mut client = TcpStream::connect(addr).await.unwrap();
+            let request = format!("GET {CAPTIONS_URL} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n{fields}\r\n");
+            client.write_all(request.as_bytes()).await.unwrap();
+            let mut answer = Vec::new();
+            client.read_to_end(&mut answer).await.unwrap();
+            let end = answer.windows(4).position(|window| window == b"\r\n\r\n").unwrap();
+            (String::from_utf8(answer[..end].to_vec()).unwrap(), answer[end + 4..].to_vec())
+        })
+        .await
+        .expect("asset response ends")
+    }
+
+    fn field<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+        head.split("\r\n")
+            .skip(1)
+            .filter_map(|line| line.split_once(':'))
+            .find_map(|(key, value)| key.eq_ignore_ascii_case(name).then(|| value.trim_ascii()))
+    }
+
+    for own in [false, true] {
+        let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+        let addr = listeners[0].local_addr().unwrap();
+        let app = App::new(policy_url::router()).assets(Captions).middleware(Pass).own_http1(own);
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
+            let _ = stopped.await;
+        }));
+
+        let (whole, _) = ask(addr, "").await;
+        assert!(whole.starts_with("HTTP/1.1 200 "));
+        let tag = field(&whole, "etag").unwrap();
+        let (range, body) = ask(addr, &format!("if-match: {tag}\r\nrange: bytes=157-1180\r\n")).await;
+        assert!(range.starts_with("HTTP/1.1 206 "));
+        assert_eq!(field(&range, "content-range"), Some("bytes 157-1180/2048"));
+        assert_eq!(field(&range, "content-length"), Some("1024"));
+        assert_eq!(field(&range, "content-encoding"), None);
+        assert_eq!(field(&range, "vary"), Some("accept-encoding"));
+        assert_eq!(field(&range, "etag"), Some(tag));
+        assert_eq!(&body[..], &[b'x'; 1024]);
+
+        stop.send(()).unwrap();
+        timeout(WAIT, server).await.expect("shutdown ends").unwrap().unwrap();
+    }
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
 async fn a_matching_static_range_still_obeys_middleware_and_other_validators() {
     struct RemoveRange;
     impl crate::Middleware for RemoveRange {
