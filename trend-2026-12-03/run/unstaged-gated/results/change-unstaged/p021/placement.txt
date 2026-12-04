@@ -1,0 +1,8 @@
+comparison change-unstaged placement 21 workload unstaged
+A base-p1088 8c8846a00abaf65d8e5c532dbed2e16d4bd8176ce7e42520bdb794260ff78e89
+B head-p1088 6a155c0ed218456975e3b24dfb562d578a2734395310df9d05590028bb9eb2d2
+run 2f13f82c-f4d7-49fd-a7bd-7245ecf7fc61
+plan c52408673baeec8f69568bfb023601fe0c80d76fa115db6bf2fa8d1eddae1061
+seq 31
+started 2026-12-03T23:49:14Z
+ended 2026-12-03T23:50:31Z

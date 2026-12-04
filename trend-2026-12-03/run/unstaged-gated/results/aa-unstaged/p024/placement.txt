@@ -1,0 +1,8 @@
+comparison aa-unstaged placement 24 workload unstaged
+A base-p37296 8a2c3b516ff117f227d7dec1747602e67a1c45047d0d3de8a82ec6d1856f4d6a
+B base-p26896 c9ad37eb9263effad854621bfc123f0526085df2d3ed132e5b7ff6f1d0e440ff
+run 2f13f82c-f4d7-49fd-a7bd-7245ecf7fc61
+plan c52408673baeec8f69568bfb023601fe0c80d76fa115db6bf2fa8d1eddae1061
+seq 20
+started 2026-12-03T23:35:09Z
+ended 2026-12-03T23:36:26Z

@@ -1,0 +1,8 @@
+comparison pilot-plain placement 60 workload plain
+A base-p28848 c4d223a0e94f0c824da9c8bc65e4f2f2def1a1d901922174e8563e3a8dd71977
+B base-p36768 46d5a0e1bf63f76f5f1baaba9b53e7088cd3cb1f4b6e20c9125cd0350164ec02
+run ca94e7a6-de28-4866-a4d1-477ad06bcf6a
+plan c52408673baeec8f69568bfb023601fe0c80d76fa115db6bf2fa8d1eddae1061
+seq 59
+started 2026-12-03T19:57:55Z
+ended 2026-12-03T19:59:12Z

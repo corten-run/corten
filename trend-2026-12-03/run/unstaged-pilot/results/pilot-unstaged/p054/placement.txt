@@ -1,0 +1,8 @@
+comparison pilot-unstaged placement 54 workload unstaged
+A base-p38416 484780e90abb84b542f187a4c0964f8098a07937c81956bb78ff4f3f9fa351fc
+B base-p27984 390f100ec19f582deff007eceae5768b49d7111f7456f8c74aef1e47525ede7b
+run 5f4bd2c5-f98d-4cdd-bac8-47df578de6f7
+plan c52408673baeec8f69568bfb023601fe0c80d76fa115db6bf2fa8d1eddae1061
+seq 93
+started 2026-12-03T22:55:58Z
+ended 2026-12-03T22:57:15Z

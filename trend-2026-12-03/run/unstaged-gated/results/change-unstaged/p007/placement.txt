@@ -1,0 +1,8 @@
+comparison change-unstaged placement 7 workload unstaged
+A base-p35808 924c56ecc9c99cf9783145d59361d1f6a65aae22727a92e7f8d08752759dd0d9
+B head-p35808 b01f1fb98377f663cca1be3ef589e59133a3f58a3b5d08b5de76912bceff376e
+run 2f13f82c-f4d7-49fd-a7bd-7245ecf7fc61
+plan c52408673baeec8f69568bfb023601fe0c80d76fa115db6bf2fa8d1eddae1061
+seq 50
+started 2026-12-04T00:13:34Z
+ended 2026-12-04T00:14:51Z

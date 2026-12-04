@@ -1,0 +1,8 @@
+comparison change-unstaged placement 14 workload unstaged
+A base-p36880 69d7a3080443b2afa55765d95f0e9b5312372f650226a845aae0f8667ca4d218
+B head-p36880 5d651a3babd7febc593545c8b12d33f5c655af0282c989349901135af6bbf8c8
+run 2f13f82c-f4d7-49fd-a7bd-7245ecf7fc61
+plan c52408673baeec8f69568bfb023601fe0c80d76fa115db6bf2fa8d1eddae1061
+seq 18
+started 2026-12-03T23:32:35Z
+ended 2026-12-03T23:33:52Z

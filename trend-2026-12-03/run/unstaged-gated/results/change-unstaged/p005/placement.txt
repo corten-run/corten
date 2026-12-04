@@ -1,0 +1,8 @@
+comparison change-unstaged placement 5 workload unstaged
+A base-p10304 540622ef3dd0210db231d59f60ceafcd60fa9e45cf5efac13c943243a2f2df92
+B head-p10304 2704cbc3e6d3d385d7b47a43f01851fe5168978f4dee3b5ceb943a75af07bbb1
+run 2f13f82c-f4d7-49fd-a7bd-7245ecf7fc61
+plan c52408673baeec8f69568bfb023601fe0c80d76fa115db6bf2fa8d1eddae1061
+seq 26
+started 2026-12-03T23:42:50Z
+ended 2026-12-03T23:44:07Z

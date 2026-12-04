@@ -1,0 +1,8 @@
+comparison change-unstaged placement 15 workload unstaged
+A base-p10720 b904db18f403109f5eea4da83f7b61cbb151cb4b5a4a293ecd7aeac01785a616
+B head-p10720 c79fa456fdc6975bfaaa2fa9747ad7494fd8085ad7328aff60faae58f7d0b28c
+run 2f13f82c-f4d7-49fd-a7bd-7245ecf7fc61
+plan c52408673baeec8f69568bfb023601fe0c80d76fa115db6bf2fa8d1eddae1061
+seq 2
+started 2026-12-03T23:12:06Z
+ended 2026-12-03T23:13:23Z

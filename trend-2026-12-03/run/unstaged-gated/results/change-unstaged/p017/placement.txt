@@ -1,0 +1,8 @@
+comparison change-unstaged placement 17 workload unstaged
+A base-p36160 8dd3ce3ad5b1a69364ca579582d837db1e69a470d479e3cbf8dcc3358b8cea07
+B head-p36160 e2811f1ca98872f795285d124e1f0f136d7df8300276c55a390a9fd036f1db48
+run 2f13f82c-f4d7-49fd-a7bd-7245ecf7fc61
+plan c52408673baeec8f69568bfb023601fe0c80d76fa115db6bf2fa8d1eddae1061
+seq 42
+started 2026-12-04T00:03:19Z
+ended 2026-12-04T00:04:36Z

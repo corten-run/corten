@@ -1,0 +1,8 @@
+comparison change-unstaged placement 16 workload unstaged
+A base-p21424 b5a8cc123c2271603a1f83c07ca1ac2fcbacdcb0d82c3b9b34b8a5672ef04395
+B head-p21424 5314d738a9364e9ba238dee6c52b29508f2b4c2346a41122eca7dff208c304bc
+run 2f13f82c-f4d7-49fd-a7bd-7245ecf7fc61
+plan c52408673baeec8f69568bfb023601fe0c80d76fa115db6bf2fa8d1eddae1061
+seq 23
+started 2026-12-03T23:39:00Z
+ended 2026-12-03T23:40:16Z

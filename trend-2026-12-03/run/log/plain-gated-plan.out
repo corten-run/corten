@@ -1,0 +1,6 @@
+plan trend-2026-12-03, sha256 c52408673baeec8f69568bfb023601fe0c80d76fa115db6bf2fa8d1eddae1061: base 907da923b9088fde5f433be20d61613e41d91777, head 380ead3e1af3b3a5dd54561882cfe887e2ddd688
+sizing from pilot-plain of run ca94e7a6-de28-4866-a4d1-477ad06bcf6a (plan c52408673baeec8f69568bfb023601fe0c80d76fa115db6bf2fa8d1eddae1061): 100 of 100 placements read, R = 8
+eligible: no (every placement read with all its pairs: yes; lag-1 autocorrelation r1 -2.1e-1, p 0.045; Spearman's correlation with run order rho 0.085, p 0.402; zero inside -0.35% to +0.31%, the 42nd to the 59th sorted median: yes)
+placement medians: standard deviation 1.50%; Shapiro-Wilk p 0.302, Anderson-Darling p 0.417; models kept: normal and smoothed
+an A/A that is not eligible sizes nothing
+plan.mjs: /root/trend-1203/run/plain-pilot/results sizes no K for plain: the workload is not read across placements under this plan

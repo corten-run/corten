@@ -1,0 +1,8 @@
+comparison change-unstaged placement 3 workload unstaged
+A base-p25824 30fc71c6eeac73e4b779ea06fe171086847e9424689089256160a9a781400620
+B head-p25824 3c7f9ca2493c2a9f001af01f5135ae06020b15619bff081bb1e923ed33fd3fdc
+run 2f13f82c-f4d7-49fd-a7bd-7245ecf7fc61
+plan c52408673baeec8f69568bfb023601fe0c80d76fa115db6bf2fa8d1eddae1061
+seq 35
+started 2026-12-03T23:54:21Z
+ended 2026-12-03T23:55:38Z

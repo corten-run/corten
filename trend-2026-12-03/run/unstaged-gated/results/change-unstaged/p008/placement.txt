@@ -1,0 +1,8 @@
+comparison change-unstaged placement 8 workload unstaged
+A base-p5552 47aa7cd7c53a233ec947c229d528e927776cb6148763e82a253a5d1bcf32a94c
+B head-p5552 b1d39d9ffecac4c78df1bba0bab3b6ec33547968ea7da5d50bcc0829372d41e0
+run 2f13f82c-f4d7-49fd-a7bd-7245ecf7fc61
+plan c52408673baeec8f69568bfb023601fe0c80d76fa115db6bf2fa8d1eddae1061
+seq 22
+started 2026-12-03T23:37:43Z
+ended 2026-12-03T23:39:00Z

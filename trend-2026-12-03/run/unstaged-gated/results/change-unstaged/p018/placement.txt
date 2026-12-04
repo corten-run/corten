@@ -1,0 +1,8 @@
+comparison change-unstaged placement 18 workload unstaged
+A base-p5904 c7397833fe988eecdc61d520eb3ce269aeb1615836c61ebcbc1759bfa089d974
+B head-p5904 dbc7b93a9a2afbb46bf5a3d853e4e704fcea96428dea9be0c290eb18f848f2db
+run 2f13f82c-f4d7-49fd-a7bd-7245ecf7fc61
+plan c52408673baeec8f69568bfb023601fe0c80d76fa115db6bf2fa8d1eddae1061
+seq 3
+started 2026-12-03T23:13:23Z
+ended 2026-12-03T23:14:40Z
