@@ -1474,6 +1474,13 @@ test("retained stopped JSON audit receipt accepts only proved reuse of either ow
     assert.equal(row.stoppedAuditWait, true);
   }
   assert.equal(treeHash(old), tree);
+  present = owners[1];
+  let lookups = 0;
+  assert.throws(() => readExternalFailedHost(fleet, { processStart() {
+    if (++lookups === 2) fs.appendFileSync(recovery, "\n");
+    return started;
+  } }), /external failure custody changed or recovery is active/);
+  assert.equal(lookups, 2);
   assert.ok(p.events().every(({ boundary, method }) => boundary !== "provider" || method === "GET"));
 });
 
