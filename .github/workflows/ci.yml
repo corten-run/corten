@@ -420,11 +420,11 @@ jobs:
       # npm run check resolves every commit the Markdown cites (scripts/design-refs.mjs), so the group
       # that runs it takes the whole history, and with it every tag: refs/tags/evidence/<sha> keeps a
       # cited commit no branch has. scripts/bench-size.mjs reads every commit between its base and the
-      # tip and refuses a shallow clone. For PRs, apparatus needs the merge and its parents to
-      # prove its scope; groups that need neither history nor this comparison take one commit.
+      # tip and refuses a shallow clone. For PRs, the other groups need both merge parents to
+      # prove their scope. On other events they take one commit and run without an omission.
       - uses: actions/checkout@v7
         with:
-          fetch-depth: ${{ contains(env.PARTS, ' npm-check ') && '0' || (matrix.group == 'benchmark-apparatus' && github.event_name == 'pull_request' && '2') || '1' }}
+          fetch-depth: ${{ contains(env.PARTS, ' npm-check ') && '0' || (github.event_name == 'pull_request' && '2') || '1' }}
       - uses: actions/setup-node@v7
         with:
           node-version-file: .node-version
@@ -444,11 +444,25 @@ jobs:
           else
             echo "decision=run" >> "$GITHUB_OUTPUT"
           fi
+      - name: Scope the example browser tests
+        id: example-scope
+        if: matrix.group == 'chromium-examples' || matrix.group == 'firefox-feeds' || matrix.group == 'webkit-gallery'
+        env:
+          EXAMPLE_PR_BASE: ${{ github.event.pull_request.base.sha }}
+          EXAMPLE_PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          decision=$(node scripts/ci-example-scope.mjs) || decision=run
+          if [ "$decision" = skip ]; then
+            echo "decision=skip" >> "$GITHUB_OUTPUT"
+          else
+            echo "decision=run" >> "$GITHUB_OUTPUT"
+          fi
       - name: Install the browser check dependencies
         env:
           APPARATUS_DECISION: ${{ steps.apparatus-scope.outputs.decision }}
+          EXAMPLE_DECISION: ${{ steps.example-scope.outputs.decision }}
         run: |
-          if [ "$APPARATUS_DECISION" != skip ]; then
+          if [ "$APPARATUS_DECISION" != skip ] && [ "$EXAMPLE_DECISION" != skip ]; then
             npm ci
           fi
       # The benchmark harness's classic compiler API, which npm run check:workloads and
@@ -583,7 +597,7 @@ jobs:
             docker build "${flags[@]}" .
           fi
       - name: Playwright's image
-        if: env.PARTS != ' npm-check ' && steps.apparatus-scope.outputs.decision != 'skip'
+        if: env.PARTS != ' npm-check ' && steps.apparatus-scope.outputs.decision != 'skip' && steps.example-scope.outputs.decision != 'skip'
         run: |
           if [[ "$PARTS" == *" group-apparatus "* ]]; then
             image="corten-playwright-tools"
@@ -608,7 +622,7 @@ jobs:
           $PLAYWRIGHT_SOURCE env MIXED_BROWSER_TESTS=1 npm run check:groups:browser
           echo group-apparatus >> "$RUNNER_TEMP/ran"
       - name: watchlist
-        if: contains(env.PARTS, ' watchlist-chromium ') || contains(env.PARTS, ' watchlist-firefox ') || contains(env.PARTS, ' watchlist-webkit ')
+        if: steps.example-scope.outputs.decision != 'skip' && (contains(env.PARTS, ' watchlist-chromium ') || contains(env.PARTS, ' watchlist-firefox ') || contains(env.PARTS, ' watchlist-webkit '))
         run: |
           engine=$(echo "$PARTS" | grep -o 'watchlist-[a-z]*' | grep -v watchlist-dev | cut -d- -f2)
           docker build -f examples/watchlist/Dockerfile -t corten-watchlist .
@@ -621,7 +635,7 @@ jobs:
           docker rm -f corten-watchlist
           echo "watchlist-$engine" >> "$RUNNER_TEMP/ran"
       - name: watchlist under corten dev
-        if: contains(env.PARTS, ' watchlist-dev ')
+        if: steps.example-scope.outputs.decision != 'skip' && contains(env.PARTS, ' watchlist-dev ')
         run: |
           docker run -d --name corten-watchlist-dev -p 18483:8080 -e CORTEN_DEV=1 corten-watchlist
           timeout 120 sh -c 'until curl -so /dev/null http://localhost:18483/; do sleep 1; done'
@@ -629,7 +643,7 @@ jobs:
           docker rm -f corten-watchlist-dev
           echo watchlist-dev >> "$RUNNER_TEMP/ran"
       - name: card-market
-        if: contains(env.PARTS, ' card-market ')
+        if: steps.example-scope.outputs.decision != 'skip' && contains(env.PARTS, ' card-market ')
         run: |
           docker build --build-arg CARD_MARKET_SMOKE=1 -f examples/card-market/Dockerfile -t corten-card-market .
           docker run -d --name corten-card-market -p 18481:8080 -e ITEM_SOURCE=fixture -e FIXTURE_PATH=/fixtures/smoke.json -e AGENT_ORIGINS=http://127.0.0.1:18481 -e EMBED_ORIGINS=http://127.0.0.1:18481 -e PROXIES=172.16.0.0/12,192.168.0.0/16 -e API_KEYS=dev=dev-key -e AGENT_TOKENS=dev-token -v "$PWD/examples/card-market/fixtures:/fixtures:ro" corten-card-market
@@ -643,7 +657,7 @@ jobs:
           docker rm -f corten-card-market
           echo card-market >> "$RUNNER_TEMP/ran"
       - name: ui-gallery
-        if: contains(env.PARTS, ' ui-gallery ')
+        if: steps.example-scope.outputs.decision != 'skip' && contains(env.PARTS, ' ui-gallery ')
         run: |
           docker build -f examples/ui-gallery/Dockerfile -t corten-ui-gallery .
           docker run -d --name corten-ui-gallery -p 18482:8080 corten-ui-gallery
@@ -652,7 +666,7 @@ jobs:
           docker rm -f corten-ui-gallery
           echo ui-gallery >> "$RUNNER_TEMP/ran"
       - name: corten-site
-        if: contains(env.PARTS, ' corten-site ')
+        if: steps.example-scope.outputs.decision != 'skip' && contains(env.PARTS, ' corten-site ')
         run: |
           docker build -f examples/corten-site/Dockerfile -t corten-site .
           docker run -d --name corten-site -p 18488:8080 corten-site
@@ -667,7 +681,7 @@ jobs:
           docker rm -f corten-site
           echo corten-site >> "$RUNNER_TEMP/ran"
       - name: seller-desk
-        if: contains(env.PARTS, ' seller-desk ')
+        if: steps.example-scope.outputs.decision != 'skip' && contains(env.PARTS, ' seller-desk ')
         run: |
           docker build -f examples/seller-desk/Dockerfile -t corten-seller-desk .
           docker run -d --name corten-seller-desk -p 18484:8080 corten-seller-desk
@@ -676,7 +690,7 @@ jobs:
           docker rm -f corten-seller-desk
           echo seller-desk >> "$RUNNER_TEMP/ran"
       - name: deck-builder
-        if: contains(env.PARTS, ' deck-builder ')
+        if: steps.example-scope.outputs.decision != 'skip' && contains(env.PARTS, ' deck-builder ')
         run: |
           docker build -f examples/deck-builder/Dockerfile -t corten-deck-builder .
           docker run -d --name corten-deck-builder -p 18487:8080 corten-deck-builder
@@ -686,7 +700,7 @@ jobs:
           docker rm -f corten-deck-builder
           echo deck-builder >> "$RUNNER_TEMP/ran"
       - name: auction-room
-        if: contains(env.PARTS, ' auction-room ')
+        if: steps.example-scope.outputs.decision != 'skip' && contains(env.PARTS, ' auction-room ')
         run: |
           docker build -f examples/auction-room/Dockerfile -t corten-auction-room .
           docker run -d --name corten-auction-room -p 18486:8080 -e HOUSE_KEY=smoke-house corten-auction-room
@@ -695,7 +709,7 @@ jobs:
           docker rm -f corten-auction-room
           echo auction-room >> "$RUNNER_TEMP/ran"
       - name: listings-feed
-        if: contains(env.PARTS, ' listings-feed ')
+        if: steps.example-scope.outputs.decision != 'skip' && contains(env.PARTS, ' listings-feed ')
         run: |
           node --test examples/listings-feed/bench/resources.test.mjs
           docker network create feeds
@@ -707,11 +721,22 @@ jobs:
           docker rm -f -v corten-listings-feed feeds-pg feeds-nats
           docker network rm feeds
           echo listings-feed >> "$RUNNER_TEMP/ran"
-      # Every part ran, or this is the one group with a proved PR omission.
+      # Every part ran, or an applicable scope proved the entire group unnecessary for this PR.
       - name: The group accounted for each of its parts
         env:
           APPARATUS_DECISION: ${{ steps.apparatus-scope.outputs.decision }}
+          EXAMPLE_DECISION: ${{ steps.example-scope.outputs.decision }}
+          SMOKE_GROUP: ${{ matrix.group }}
         run: |
+          if [ "$EXAMPLE_DECISION" = skip ]; then
+            case "$SMOKE_GROUP" in
+              chromium-examples|firefox-feeds|webkit-gallery) ;;
+              *) exit 1 ;;
+            esac
+            test ! -e "$RUNNER_TEMP/ran"
+            echo "Skipped $SMOKE_GROUP: only listed placement analysis files and optional changelog notes changed."
+            exit 0
+          fi
           if [ "$APPARATUS_DECISION" = skip ]; then
             test "$PARTS" = " marketplace-oracle group-apparatus "
             test ! -e "$RUNNER_TEMP/ran"
