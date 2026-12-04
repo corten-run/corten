@@ -13682,6 +13682,25 @@ rules something out.
     changes list it in (`the_streams_other_seeds_failed_on_are_listed_by_their_class`), and the
     nine more seeds at 30,000 streams fail none, in release builds with each feature set.
 
+    A batch of 64 at fresh seeds on that merge (8800000007 and every 83,357th after it, 30,000
+    streams each, all features) failed six streams, each of a class the list already has that
+    the gate missed (`46fc7b221`). Five, at seeds 8800333435, 8803000859 (two), 8803167573 and
+    8804667999, are a `CONNECT` whose head frames a body and expects `100-continue`: both
+    connections send `100 Continue` when the route reads the body, and then Corten's sends its
+    501 where hyper's opens the tunnel, the fifth class. The walk of the answers before the
+    refused tunnel took that interim answer, with nothing behind it there, for an unfinished
+    answer and gave up; it now takes it as the start of the answer to the `CONNECT`, for the
+    replaced tunnel only and not for a cut refusal. The sixth, stream 8929 of seed 8802584074,
+    is a chunked body its client's end cut behind two answers. hyper's found the end while it
+    sent the first, a long one, and answered nothing after the second; Corten's answers the
+    third as hyper's answers a client that stays, with the head of the answer the app began from
+    that body, and closes when the body fails, as hyper's does given that request alone with the
+    same end behind it. That is the ninth class, which held only a replay that ends in a whole
+    answer; it now holds this one by those two replays (above). With that change the canonical
+    run gives the same totals with each feature set and, read stream by stream, no stream moved;
+    the nine more seeds fail none; and a second batch of 64 (9500000023 and every 71,993rd after
+    it) fails none.
+
     Hosted coverage starts at the merge that adds the long run to required CI. The required
     run normally tests the pull request's candidate merge as it stood when checked, and runs again
     on tested `main` tips. A [verified prose-only PR](../CONTRIBUTING.md#checks) can reuse the full
@@ -14914,7 +14933,12 @@ rules something out.
     refusal (`15ccd8c7b`): the canonical long gate with the stream trace in release builds with
     LTO off with each feature set, read stream by stream against the earlier merge's run and
     the change's own run at `260dce305`, each built the same way, the gate's fixed cases, and
-    the nine more seeds at 30,000 streams with each feature set, above.
+    the nine more seeds at 30,000 streams with each feature set, above;
+    2026-12-04, the gate's changes for the six streams a batch at fresh seeds failed on that
+    merge (`46fc7b221`): the canonical long gate with the stream trace in release builds with
+    LTO off with each feature set, read stream by stream against that merge's run, the gate's
+    fixed cases, the nine more seeds at 30,000 streams with each feature set, and 64 seeds no
+    list had held at 30,000 streams in a release build with all features, above.
 
 ## Rules
 
