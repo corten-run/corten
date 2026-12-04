@@ -129,17 +129,17 @@ test("paired reload checks contents when the size and modification time did not 
   assert.throws(() => pairedCheckout(checkout), /has tracked changes other than/);
 });
 
-test("paired reload refuses Git clean filters that would hide a tracked source change", (t) => {
-  const { primary, linked, checkout, other } = pairedGitFixture(t);
-  const content = Buffer.from("export default { reactStrictMode: false };\n");
-  writeFileSync(join(linked, other), content);
-  for (const name of ["hide-change", "unset", "unspecified"]) {
+for (const name of ["hide-change", "unset", "unspecified"]) {
+  test(`paired reload refuses the Git clean filter ${name} that would hide a tracked source change`, (t) => {
+    const { primary, linked, checkout, other } = pairedGitFixture(t);
+    const content = Buffer.from("export default { reactStrictMode: false };\n");
+    writeFileSync(join(linked, other), content);
     writeFileSync(join(primary, ".git", "info", "attributes"), `${other} filter=${name}\n`);
     checkout(["config", `filter.${name}.clean`, "printf 'export default {};\\n'"]);
     assert.equal(checkout(["hash-object", `--path=${other}`, "--stdin"], content), checkout(["rev-parse", `HEAD:${other}`]));
-    assert.throws(() => pairedCheckout(checkout), /content-transforming Git attributes/, name);
-  }
-});
+    assert.throws(() => pairedCheckout(checkout), /content-transforming Git attributes/);
+  });
+}
 
 test("paired reload distinguishes untracked output from an intent-to-add index entry", (t) => {
   const { linked, checkout, commit } = pairedGitFixture(t);
