@@ -301,9 +301,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
         try {
           if (row.formBefore) nuxtForm = await page.$(bindingFormSelector);
           assert.ok(nuxtForm);
-          stage = "native node binding";
           row.bindingWindow = await beginBindingWindow(cdp, lifecycle, resources,
-            { instance: evidence.bindingInstance, case: profile.key, action: step.id });
+            { instance: evidence.bindingInstance, case: profile.key, action: step.id }, (observing) => { stage = observing; });
           stage = "scoped handler inspection";
           const receipt = await inspectScopedBinding(cdp, app, page.url(), row.formBefore.action, row.bindingWindow);
           row.formBefore.enhancement = receipt.binding;
