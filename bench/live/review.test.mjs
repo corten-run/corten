@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { gzipSync, gunzipSync } from "node:zlib";
 import { runLiveAdapters, verifyArtifact } from "./parity.mjs";
-import { observeLiveRuntime } from "./runtime-observations.mjs";
+import { liveRuntimeSources, observeLiveRuntime } from "./runtime-observations.mjs";
 import { verifyRound } from "./verify.mjs";
 import { verifyFanout } from "./fanout.mjs";
 
@@ -26,16 +26,19 @@ test("standalone Live replay binds version observations to the verified round an
     assert.equal(Object.hasOwn(original, "runtimeObservations"), false);
     const apps = { express: { imageId, containerId, observation: { status: "observed", imageId, engine: "node", version: "24.22.2" } } };
     const file = "runtime-observations.json";
-    const receipt = { schema: "native-live-runtime-observations/v1", group: plan.group, round: plan.round, commit: plan.commit, apps };
+    const sources = Object.fromEntries(liveRuntimeSources.map((path) => [path, "a".repeat(64)]));
+    const receipt = { schema: "native-live-runtime-observations/v1", group: plan.group, round: plan.round, commit: plan.commit, sources, apps };
     await save(file, receipt);
     await assert.rejects(verifyRound(directory), /unrequested Live runtime observations/);
-    await save("plan.json", { ...plan, runtimeObservations: true });
+    await save("plan.json", { ...plan, runtimeObservations: true, runtimeObservationSources: sources });
     const { runtimeObservations, ...same } = await verifyRound(directory);
     assert.deepEqual(runtimeObservations, apps);
     assert.deepEqual(same, original);
     for (const change of [
       (bad) => { bad.round = "other"; },
       (bad) => { bad.commit = "f".repeat(40); },
+      (bad) => { bad.sources[liveRuntimeSources[1]] = "b".repeat(64); },
+      (bad) => { delete bad.sources[liveRuntimeSources[2]]; },
       (bad) => { delete bad.apps.express; },
       (bad) => { bad.apps.rails = bad.apps.express; },
       (bad) => { bad.apps.express.containerId = "f".repeat(64); },
@@ -49,7 +52,7 @@ test("standalone Live replay binds version observations to the verified round an
     }
     await rm(join(directory, file));
     await assert.rejects(verifyRound(directory), /missing Live runtime observations/);
-    await save("plan.json", { ...plan, isolated: true, runtimeObservations: true });
+    await save("plan.json", { ...plan, isolated: true, runtimeObservations: true, runtimeObservationSources: sources });
     await assert.rejects(verifyRound(directory), /runtime observations are standalone only/);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });

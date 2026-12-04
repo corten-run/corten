@@ -30,7 +30,7 @@ export async function verifyRound(directory) {
   if (observedRuntimes) {
     assert.ok(plan.runtimeObservations === true && plan.schema === "native-live-plan/v2", "invalid Live runtime observation option");
     assert.ok(!plan.isolated, "Live runtime observations are standalone only");
-  }
+  } else assert.ok(!Object.hasOwn(plan, "runtimeObservationSources"), "unrequested Live runtime observation sources");
   const inventoryVersion = plan.schema === "native-live-plan/v1" ? 1 : 2;
   assert.equal(plan.contractSha256, contractSha256(plan.group));
   assert.deepEqual(plan.apps, selectedApps(plan.group), "selected app disappeared");

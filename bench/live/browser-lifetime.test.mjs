@@ -137,12 +137,28 @@ const readArtifact = async (out, name) => JSON.parse(gunzipSync(await readFile(j
 const savedExpress = async (name) => JSON.parse(gunzipSync(await readFile(new URL(
   `./evidence/review-v3-express/express-${name}.json.gz`, import.meta.url))));
 
-test("standalone runtime observations follow Live journeys and fanout before owned teardown", async (t) => {
+for (const cancel of [false, true]) test(cancel ? "cancellation during the final Live source scan skips the runtime command"
+  : "standalone runtime observations follow Live journeys and fanout before owned teardown", async (t) => {
   const { app, provenance, host } = await savedExpress("fanout-1");
   const { out, spawn, history } = await runnerFixture(t, { app, provenance, host });
   t.mock.method(globalThis, "fetch", async () => Response.json({ connections: 0, subscriptions: 0 }));
+  const stop = new AbortController();
+  let finalScan = false;
+  if (cancel) {
+    const readdir = fs.promises.readdir;
+    t.mock.method(fs.promises, "readdir", async (directory, options) => {
+      const entries = await readdir(directory, options);
+      if (finalScan && String(directory).endsWith(join("apps", "express"))) {
+        stop.abort(new Error("stopped during source scan"));
+      }
+      return entries;
+    });
+    syncBuiltinESMExports();
+    t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  }
   const browser = { isConnected: () => true, async close() { history.push("close:browser"); } };
-  await runLiveAdapters({ ...options, requested: "express", out, measure: true, runtimeObservations: true }, {
+  const run = runLiveAdapters({ ...options, requested: "express", out, measure: true, runtimeObservations: true }, {
+    signal: stop.signal,
     chromium: { async launch() { return browser; } },
     spawn(program, args, invocation) {
       if (args[0] !== "exec") return spawn(program, args);
@@ -158,16 +174,24 @@ test("standalone runtime observations follow Live journeys and fanout before own
     },
     async fanout(_browser, _base, _settings, clients) {
       history.push(`fanout:${clients}`);
+      finalScan = cancel && clients === 4;
       throw new Error("synthetic measured cell failure");
     },
   });
+  if (cancel) await assert.rejects(run, /stopped during source scan/);
+  else await run;
   const plan = JSON.parse(await readFile(join(out, "plan.json"), "utf8"));
+  for (const path of ["bench/live/runtime-observations.mjs", "bench/catalog/runtime-version.mjs", "bench/catalog/apparatus.mjs"]) {
+    const bytes = await readFile(new URL(`../../${path}`, import.meta.url));
+    assert.equal(plan.runtimeObservationSources[path], createHash("sha256").update(bytes).digest("hex"));
+  }
   assert.deepEqual(history, ["start:express", ...plan.scenarios.map((s) => `journey:${s}`),
     ...plan.measurement.clients.map((n) => `fanout:${n}`),
-    "version:express", "close:browser", "remove:express"]);
+    ...(cancel ? [] : ["version:express"]), "close:browser", "remove:express"]);
   const { imageId, containerId } = provenance;
   assert.deepEqual((await verifyRound(out)).runtimeObservations, { express: { imageId, containerId,
-    observation: { status: "observed", imageId, engine: "node", version: "24.22.2" } } });
+    observation: cancel ? { status: "unavailable", reason: "capture-not-completed" }
+      : { status: "observed", imageId, engine: "node", version: "24.22.2" } } });
 });
 
 test("live runner uses a fresh Chromium for the next adapter after a real disconnect", { timeout: 90000 }, async t => {

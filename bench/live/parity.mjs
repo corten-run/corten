@@ -321,7 +321,10 @@ export async function runLiveAdapters({ group, out, requested, build, round, pro
   await mkdir(out, { recursive: false }); // Evidence is never silently overwritten.
   const commit = command("git", ["rev-parse", "HEAD"]);
   const diff = command("git", ["diff", "HEAD", "--", "bench/live", "bench/recoverable-live",
+    ...(runtime?.liveRuntimeSources.filter((path) => !path.startsWith("bench/live/")) ?? []),
     ":(exclude)bench/live/results", ":(exclude)bench/live/evidence", ":(exclude)bench/recoverable-live/results"]);
+  const runtimeSourceHashes = async () => Object.fromEntries(await Promise.all(runtime.liveRuntimeSources.map(async (path) =>
+    [path, hash(await readFile(join(root, path)))])));
   const code = { runner: hash(await readFile(fileURLToPath(import.meta.url))),
     verifier: hash(await readFile(join(here, "verify.mjs"))),
     oracle: hash(await readFile(join(here, "../workloads/live.mjs"))),
@@ -331,7 +334,7 @@ export async function runLiveAdapters({ group, out, requested, build, round, pro
     nativeHttp: hash(await readFile(join(here, "native-http.mjs"))) };
   const plan = { schema: "native-live-plan/v2", group, round: round ?? basename(out), startedAt: new Date().toISOString(), apps: selectedApps(group), requested: apps,
     profile, measurement: measure ? fanoutProfile : null, ...(isolated ? { isolated: true } : {}),
-    ...(runtime ? { runtimeObservations: true } : {}),
+    ...(runtime ? { runtimeObservations: true, runtimeObservationSources: await runtimeSourceHashes() } : {}),
     inventory: inventory(group, profile), workload, scenarios: scenarios(group), settings: scenarios(group).map((s) => settingsFor(group, s, profile)),
     commit, diffSha256: hash(diff), code, contractSha256: contractSha256(group),
     environment: { hostname: hostname(), platform: platform(), release: release(), arch: arch(), cpus: cpus().length, node: process.version },
@@ -491,6 +494,7 @@ export async function runLiveAdapters({ group, out, requested, build, round, pro
         signal.throwIfAborted();
         assert.deepEqual(await appSources(), sourceHashes, "native source changed during measurement");
         if (runtime && qualified.length) {
+          signal.throwIfAborted();
           const inspect = (id) => inspectOwnedLiveContainer((args) => command("docker", args,
             { timeout: 5000, maxBuffer: 256 * 1024, killSignal: "SIGKILL" }, spawn, true), id);
           const exec = (args, options) => spawn("docker", args, { cwd: root, encoding: "utf8", ...options });
@@ -555,8 +559,11 @@ export async function runLiveAdapters({ group, out, requested, build, round, pro
     ledger.readyForLoad = !signal.aborted && rows.every((r) => r.implementation === "implemented" && r.parity === "passed"
       && (!measure || r.measurement === "complete"));
     await writeFile(join(out, "coverage.json"), JSON.stringify(ledger, null, 2));
-    if (runtime) await writeFile(join(out, "runtime-observations.json"),
-      JSON.stringify(runtime.liveRuntimeReceipt(plan, observedRuntimes), null, 2), { flag: "wx" });
+    if (runtime) {
+      assert.deepEqual(await runtimeSourceHashes(), plan.runtimeObservationSources, "Live runtime observation source changed during capture");
+      await writeFile(join(out, "runtime-observations.json"),
+        JSON.stringify(runtime.liveRuntimeReceipt(plan, observedRuntimes), null, 2), { flag: "wx" });
+    }
   }
   return cells.length === selectedApps(group).length && cells.every((c) => c.parity === "passed" && (!measure || c.measurement === "complete"));
 }
