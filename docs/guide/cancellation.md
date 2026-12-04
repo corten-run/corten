@@ -23,7 +23,7 @@ CopyButton follows this rule; it cannot cancel the clipboard write itself.
 | a layout read ([`LayoutRead`](views.md#the-document)) | none: dropping it stops it | the answer draws no layout (a redirect, a JSON answer), the page gave the value, or the client left; past the deadline it draws nothing |
 
 On the server, work the handler awaits needs no signal to stop: Rust drops the handler's future
-when the client leaves or the deadline passes. The signal is for what a drop cannot reach: spawned
+when the connection detects a disconnect or the deadline passes. The signal is for what a drop cannot reach: spawned
 tasks, blocking threads, queries running elsewhere. A read started ahead with `corten::Ahead` is
 the exception among spawned tasks: dropping it stops it, so it needs none. A drop also cannot run
 async cleanup, so a handler that holds something across an await (a lease it claimed, a lock in
@@ -38,9 +38,23 @@ long as they need. It includes reading the request body, so an app that takes la
 raises it. A deadline that finds the handler waiting for more of the body is the client's 408
 instead (the request had not arrived whole in time; a 413 while a body over its limit is read
 past), and is warned of as the 503 is ([design.md, Choice 30](../design.md#choice-deadline-body)).
-A client closing an HTTP/1.1 connection mid-request is seen at once (an integration test closes
-the socket and waits for `Disconnected`). The deadline's timer starts only when a handler waits,
-so a page rendered from memory registers none.
+On hyper's HTTP/1.1 connection, reading the client's clean close can abort a handler with
+`Disconnected`. With `own_http1` on, a clean FIN can be a half-close from a client still reading
+its answer. It does not itself abort the handler or its stream. A read error still drops
+waiting work promptly. Once the connection has read the FIN, a wait with nothing written is
+bounded by `send_timeout`, or 60 seconds when it is `None`, including with `deadline(None)`;
+the handler is dropped with `Disconnected`, and a client whose answer had not started gets a
+503. On a runtime with no clock (tokio's `enable_io()` alone), which the server finds out once
+as it starts, there is no such bound, and the connection closes without its closing drain.
+Built with `panic = "abort"`, such a server now exits as it starts, from that check, where it
+served before with `deadline(None)`: a compatibility change.
+The same bound starts when the client keeps sending an upload its handler gave up on and
+the connection has read and dropped 24 KiB of it, even with no FIN seen. Until then, unread
+input can hide a FIN (a client that sent more than the handler read, then left, which a client
+can do on purpose with one byte), and such a handler runs to its deadline, or without bound under
+`deadline(None)`. A shorter app deadline still reports `Deadline` if it fires
+first ([connection behavior](app.md#cortens-own-connection)). The deadline's timer starts only when a
+handler waits, so a page rendered from memory registers none.
 
 A connection `serve` accepted keeps one timer for its requests' deadlines once it has warmed
 up, rather than making one a request
@@ -148,7 +162,8 @@ the work is the handler's while the handler awaits it, and is logged once it is 
 serves its router another way (its own hyper loop around `App::router`) runs the work to its end,
 but it is not told of shutdown or waited for. The work takes what it uses by value (it is `Send +
 'static`). Keep only what must finish in it: the rest of the handler is still dropped when the
-client leaves, which is what stops it.
+connection finds that its client left (at once on hyper's connection; with `own_http1`, on a read
+or write error, or at the quiet bound after a clean FIN, above), which is what stops it.
 
 A step that stopping midway would lose (a paid call whose answer is not recorded yet) is not stopped
 on the signal: the work checks the signal before it starts one, and bounds each with a timeout so

@@ -29,11 +29,13 @@
 //!
 //! After a stream, if the server has not closed, one more request is sent that every server
 //! answers: where a server took the stream's last message to end shows in whether, and how, that
-//! request is answered.
+//! request is answered. What a server sends behind it, and its close, are compared even where the
+//! server closed before that request had gone out whole ([`exchange_capturing`]).
 //!
 //! **What fails the gate**, for any stream:
 //! 1. Corten's own connection is laxer than hyper's: it answers more requests than hyper does, or
-//!    the app answers a request there that hyper refuses or does not answer.
+//!    the app answers a request there that hyper refuses or does not answer, other than as the
+//!    sixth difference below allows.
 //! 2. The two differ in any other way that is not on the list below: a byte of what they send
 //!    other than the value of an answer's `Date` (the bytes are compared as they were sent, and
 //!    nothing else in them is passed over), an answer more or fewer, a connection closed by one
@@ -83,6 +85,18 @@
 //! 5. Own replaces a successful `CONNECT` with an empty, unshared 501 and closes. Hyper sends
 //!    its successful tunnel head, complete and with CRLF line ends; the earlier answers are
 //!    unchanged, and the close is taken as in the fourth.
+//! 6. Behind a client's half-close, Corten's connection answers every request that client sent
+//!    whole and then closes; hyper answers nothing more once it finds the client's end (its
+//!    `half_close` setting is off), so it is silent where own answers, or stops partway through
+//!    an answer own finishes. The class is of a stream whose client closed its side, in which
+//!    hyper's bytes are the start of own's, both closed, and own's bytes are exactly hyper's for
+//!    the same writes over the same pipe with the client's side left open, up to the request
+//!    sent behind the stream ([`half_close_held`]): what own answers more is what hyper answers a
+//!    client that stays. Where the last request own answers is a `CONNECT` it refuses and hyper,
+//!    without the half-close, tunnels, the replay is held to own by the fifth class's exact rule
+//!    instead ([`half_close_held_behind_a_refused_connect`]), the two classes together and
+//!    nothing else. It holds only while hyper is compared; once it is not, fixed tests hold
+//!    the rule (`tests::h1`, `a_client_that_closes_its_side_behind_whole_requests_is_answered_each`).
 //!
 //! The servers of a run are on one thread, the run's own, over pipes in memory, with tokio's time
 //! paused: a client that waits for the server to go quiet waits until every task is idle, not for
@@ -353,6 +367,9 @@ pub(super) async fn exchange(connect: &tokio::sync::mpsc::UnboundedSender<Duplex
 struct Exchange<T = Outcome> {
     outcome: T,
     submitted: Vec<u8>,
+    /// How many bytes of the last request the pipe accepted: none where it was not sent, fewer
+    /// than all where the server closed while it was being sent.
+    probe: usize,
 }
 
 async fn observed_exchange(connect: &tokio::sync::mpsc::UnboundedSender<DuplexStream>, stream: &Stream) -> Exchange {
@@ -361,7 +378,10 @@ async fn observed_exchange(connect: &tokio::sync::mpsc::UnboundedSender<DuplexSt
 
 /// Sends a stream to a server, each write once the server has done all it will with the one
 /// before, then the last request if the connection is still open and the client's side of it is.
-/// Keep the input the pipe accepted, not the planned writes after an error.
+/// Keep the input the pipe accepted, not the planned writes after an error. What the server sent
+/// once the last request began, and whether it closed, are kept even where that request did not
+/// go out whole: a server that answers the part it read and closes is seen doing so, whether or
+/// not it reads the rest before it closes. How much of the request went out is `probe`.
 async fn exchange_capturing<T>(
     connect: &tokio::sync::mpsc::UnboundedSender<DuplexStream>,
     stream: &Stream,
@@ -406,14 +426,17 @@ async fn exchange_capturing<T>(
     }
     let (first, closed) = Received::quiet(&received).await;
     let cut = first.len();
-    let (all, closed_after) =
-        if !closed && !stream.closes && submit(&mut client, last_request(stream.index).as_bytes(), &mut submitted).await {
-            Received::quiet(&received).await
-        } else {
-            (first, closed)
-        };
+    let mut probe = 0;
+    let (all, closed_after) = if !closed && !stream.closes {
+        let before = submitted.len();
+        submit(&mut client, last_request(stream.index).as_bytes(), &mut submitted).await;
+        probe = submitted.len() - before;
+        Received::quiet(&received).await
+    } else {
+        (first, closed)
+    };
     reader.abort();
-    Exchange { outcome: capture(cut, &all, closed, closed_after), submitted }
+    Exchange { outcome: capture(cut, &all, closed, closed_after), submitted, probe }
 }
 
 /// Mask `Date` on the whole wire once, then split it at the mapped snapshot offset so that
@@ -422,6 +445,14 @@ fn capture(cut: usize, all: &[u8], closed: bool, closed_after: bool) -> Outcome 
     let (mut before, cut) = undated_at(all, cut);
     let after = before.split_off(cut);
     Outcome { before: Sent(before), closed, after: Sent(after), closed_after }
+}
+
+/// The bytes the judge reads a stream's requests from: the stream, then the last request as far
+/// as it went out to a connection that sent anything behind it. Bytes of it that went to neither
+/// such connection cannot describe a request one of them answered or refused.
+fn sent_behind(stream: &Stream, exchanges: [&Exchange; 2]) -> Vec<u8> {
+    let probe = exchanges.iter().filter(|side| !side.outcome.after.0.is_empty()).map(|side| side.probe).max().unwrap_or(0);
+    [stream.bytes().as_slice(), &last_request(stream.index).as_bytes()[..probe]].concat()
 }
 
 /// One answer in what a server sent: its status, and whether the app made it (the server's own
@@ -996,6 +1027,150 @@ fn judge(hyper: &Outcome, own: &Outcome, long_and_malformed: bool, stricter: Opt
 
 const UNUSED_UPGRADE: &str = "after an unused Upgrade or a refused CONNECT, hyper cuts a parser refusal that own flushes";
 const CONNECT_REFUSED: &str = "own refuses a CONNECT tunnel that hyper opens";
+const HALF_CLOSE: &str = "behind its client's half-close, own answers what hyper answers only without the half-close";
+
+/// The half-close class (the module's sixth difference; the ninth class in the trace and the
+/// pins), for a stream whose client closes its side behind it
+/// (`Stream::closes`). `replay`: hyper's outcome for the same writes over the same pipe, with
+/// the client's side left open. hyper is silent, or stops, after the half-close where Corten's
+/// connection answers: hyper sent a part of what own sent, from its first byte, and both closed
+/// before anything was sent behind the stream. The replay must match own before the snapshot,
+/// and what it sent there must end with a whole answer, framed by its head (by the replay's
+/// close only where it closed there). If it closed, nothing follows; otherwise the later bytes
+/// must be only the probe's framed reply. The refused-CONNECT composition is held separately
+/// below.
+fn half_close_held(sent: &[u8], hyper: &Outcome, replay: &Outcome, own: &Outcome, index: usize) -> bool {
+    stops_behind_a_half_close(hyper, own)
+        && own.before == replay.before
+        && complete_final_reply(sent, &replay.before.0, replay.closed)
+        && if replay.closed { replay.after.0.is_empty() } else { replay.closed_after && probe_reply(&replay.after.0, index) }
+}
+
+/// Walk response frames and the requests they answer from the beginning, to a response boundary
+/// at the end of `wire`. A status-line spelling in an echoed body is just data and cannot start
+/// a new response. An interim answer has no framing of its own (RFC 9110 8.6, RFC 9112 6.1).
+/// `closed`: the connection closed behind `wire`, which then frames a body without a length.
+fn complete_final_reply(sent: &[u8], wire: &[u8], closed: bool) -> bool {
+    framed_replies(sent, wire, closed).is_some_and(|answered| answered > 0)
+}
+
+/// [`complete_final_reply`]'s walk: how many of the requests in `sent` the answers in `wire`
+/// answer, each found where its framing ends the one before it, so a status line inside a body
+/// is that body's; `None` where `wire` does not end where an answer does. No answers answer none.
+fn framed_replies(mut sent: &[u8], mut wire: &[u8], closed: bool) -> Option<usize> {
+    let mut answered = 0;
+    loop {
+        if wire.is_empty() {
+            return Some(answered);
+        }
+        let mut headers = [httparse::EMPTY_HEADER; 100];
+        let mut response = httparse::Response::new(&mut headers);
+        let head = response_head(wire, &mut response)?;
+        let code = response.code?;
+        let body = &wire[head..];
+        if code < 200 {
+            let framed = response.headers.iter().any(|field| {
+                field.name.eq_ignore_ascii_case("content-length") || field.name.eq_ignore_ascii_case("transfer-encoding")
+            });
+            if code == 101 || framed || body.is_empty() {
+                return None;
+            }
+            wire = body;
+            continue; // An interim answer does not consume a request.
+        }
+        let mut fields = [httparse::EMPTY_HEADER; 100];
+        let mut request = httparse::Request::new(&mut fields);
+        let parsed = matches!(request.parse(sent), Ok(httparse::Status::Complete(_)));
+        if !parsed {
+            // A parser refusal can answer bytes that never formed a request. It must be the
+            // last response, framed the same way as the other refusal classes.
+            return (!sent.is_empty() && code >= 400 && empty_refusal(wire, code)).then_some(answered + 1);
+        }
+        if request.method == Some("CONNECT") && (200..300).contains(&code) {
+            // A tunnel begins behind the head (RFC 9112 6.3): what follows is no body, as
+            // behind a 101.
+            return None;
+        }
+        let size = if request.method == Some("HEAD") || matches!(code, 204 | 304) {
+            Some(0)
+        } else {
+            response_body_size(&response, body, closed)
+        };
+        let rest = size.and_then(|size| body.get(size..))?;
+        answered += 1;
+        if rest.is_empty() {
+            return Some(answered);
+        }
+        sent = &sent[unanswered_from(sent, 1)?..];
+        wire = rest;
+    }
+}
+
+fn response_body_size(response: &httparse::Response<'_, '_>, body: &[u8], closed: bool) -> Option<usize> {
+    let named = |name: &'static str| response.headers.iter().filter(move |field| field.name.eq_ignore_ascii_case(name));
+    let mut lengths = named("content-length");
+    let mut codings = named("transfer-encoding");
+    match (lengths.next(), codings.next()) {
+        (Some(length), None) if lengths.next().is_none() && length.value.iter().all(u8::is_ascii_digit) => {
+            std::str::from_utf8(length.value).ok()?.parse().ok()
+        }
+        (None, Some(coding)) if codings.next().is_none() && coding.value.eq_ignore_ascii_case(b"chunked") => {
+            let end = chunked(body)?;
+            chunked_or_cut(&body[..end]).then_some(end)
+        }
+        // For a close-delimited body, the replay's close frames its end.
+        (None, None) => closed.then_some(body.len()),
+        _ => None,
+    }
+}
+
+/// The probe uses a query that no generated request carries. `seen` includes that query, the
+/// exact request head and the empty body in its hash. Require its one complete length-framed
+/// response: a snapshot in the middle of an original head or body is not a message boundary.
+fn probe_reply(wire: &[u8], index: usize) -> bool {
+    let mut headers = [httparse::EMPTY_HEADER; 100];
+    let mut response = httparse::Response::new(&mut headers);
+    let Some(head) = response_head(wire, &mut response) else { return false };
+    let body = &wire[head..];
+    let named = |name: &'static str| response.headers.iter().filter(move |header| header.name.eq_ignore_ascii_case(name));
+    let mut lengths = named("content-length");
+    response.code == Some(200)
+        && named("transfer-encoding").next().is_none()
+        && lengths.next().is_some_and(|length| length.value == body.len().to_string().as_bytes())
+        && lengths.next().is_none()
+        && body == probe_body(index).as_bytes()
+}
+
+fn probe_body(index: usize) -> String {
+    let mut state = 0xcbf2_9ce4_8422_2325;
+    let target = format!("/seen?last={index}");
+    for field in [b"GET".as_slice(), target.as_bytes(), b"HTTP/1.1", b"host", b"localhost", b"connection", b"close", b""] {
+        mix(&mut state, field);
+    }
+    format!("seen {state:016x} body 0")
+}
+
+/// hyper sent a part of what own sent, from its first byte, and both closed before anything
+/// was sent behind the stream.
+pub(super) fn stops_behind_a_half_close(hyper: &Outcome, own: &Outcome) -> bool {
+    hyper.closed
+        && own.closed
+        && hyper.after.0.is_empty()
+        && own.after.0.is_empty()
+        && refusal_prefix(&hyper.before.0)
+            .is_some_and(|prefix| prefix.len() < own.before.0.len() && own.before.0.starts_with(&prefix))
+}
+
+/// The half-close class where the replay differs from own by a refused tunnel alone (the
+/// module's fifth difference, [`CONNECT_REFUSED`]): the last request own
+/// answers behind the half-close is a `CONNECT` it refuses and hyper, without the half-close,
+/// tunnels. `sent`: the stream's bytes, and the request sent behind it where either outcome has
+/// an answer to that. Everything before the refusal is held exact, as [`switch_difference`]
+/// requires of the fifth class.
+fn half_close_held_behind_a_refused_connect(sent: &[u8], hyper: &Outcome, replay: &Outcome, own: &Outcome) -> bool {
+    stops_behind_a_half_close(hyper, own)
+        && matches!(switch_difference(sent, replay, own), Some(SwitchDifference::ConnectRefused))
+}
 
 /// The final response to a generated stream. No generated app body contains a status line.
 fn final_head(sent: &[u8]) -> Option<(&[u8], &[u8])> {
@@ -1059,11 +1234,15 @@ fn switch_difference(sent: &[u8], hyper: &Outcome, own: &Outcome) -> Option<Swit
     }
     let (hyper_sent, own_sent) = (hyper.wire(), own.wire());
     let (prior, last) = final_head(&own_sent)?;
+    // The answers before the last are walked by their framing, which says how many requests
+    // they answer: a body cut short of its length, or a status line inside a body, is not
+    // taken for answers that end where the last begins. Every count below is this one.
+    let answered = framed_replies(sent, prior, false)?;
     // hyper keeps an upgrade ready from a `CONNECT` of any version, or an HTTP/1.1 request with
     // an `Upgrade` line whatever it says (`role.rs`, `Server::parse`), until one is taken.
     let mut offered = false;
     let mut previous_http10 = false;
-    let rest = after_requests(sent, answers(prior).len(), |req| {
+    after_requests(sent, answered, |req| {
         previous_http10 = req.version == Some(0);
         offered |= req.method == Some("CONNECT")
             || (req.version == Some(1) && req.headers.iter().any(|line| line.name.eq_ignore_ascii_case("upgrade")));
@@ -1094,9 +1273,10 @@ fn switch_difference(sent: &[u8], hyper: &Outcome, own: &Outcome) -> Option<Swit
         }
     }
 
+    let connect = unanswered_from(sent, answered)?;
     let mut request_fields = [httparse::EMPTY_HEADER; 100];
     let mut request = httparse::Request::new(&mut request_fields);
-    if !request.parse(&sent[rest..]).ok()?.is_complete() || request.method != Some("CONNECT") {
+    if !request.parse(&sent[connect..]).ok()?.is_complete() || request.method != Some("CONNECT") {
         return None;
     }
     let our_head = match request.version? {
@@ -1874,6 +2054,10 @@ struct Found {
     /// pipe held the cut exact.
     replayed_limits: usize,
     connects: usize,
+    /// Of the half-close class: each held exact by a replay without the half-close.
+    half_closes: usize,
+    /// Of those, the ones whose replay differs from own by a refused `CONNECT` alone.
+    half_close_connects: usize,
     first_listed: Option<String>,
     first_bare_lf: Option<String>,
     first_both: Option<String>,
@@ -1882,6 +2066,7 @@ struct Found {
     first_long_method: Option<String>,
     first_unused_upgrade: Option<String>,
     first_connect: Option<String>,
+    first_half_close: Option<String>,
     failures: Vec<String>,
     trace: Vec<String>,
 }
@@ -1935,6 +2120,8 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
         let theirs = observed_exchange(hyper, &stream).await;
         let ours = observed_exchange(own, &stream).await;
         let (hyper_sent, own_sent) = (&theirs.submitted[..], &ours.submitted[..]);
+        let sent = sent_behind(&stream, [&theirs, &ours]);
+        let probes = (theirs.probe, ours.probe);
         let (theirs, ours) = (theirs.outcome, ours.outcome);
         let counted = counts()
             .into_iter()
@@ -1943,10 +2130,6 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
             .find_map(|((now, then), class)| (now != then).then_some(class));
         found.streams += 1;
         found.last_replied += usize::from(!ours.after.0.is_empty());
-        let mut sent = stream.bytes();
-        if !(theirs.after.0.is_empty() && ours.after.0.is_empty()) {
-            sent.extend_from_slice(last_request(index).as_bytes());
-        }
         let limit = limits[index % 2];
         let stricter = counted.and_then(|counted| class_by_bytes(&sent, &ours, limit).filter(|(class, ..)| *class == counted));
         let long_and_malformed = match stricter {
@@ -1988,6 +2171,28 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
             }
             _ => verdict,
         };
+        // A stream whose client closed its side behind it, still unlisted: the half-close class, held
+        // exact by hyper's bytes for the same writes without the half-close, or the verdict as it
+        // was.
+        let verdict = match verdict {
+            Verdict::Unlisted(_) | Verdict::Laxer(_) if stream.closes => {
+                let stays = Stream { closes: false, ..stream.clone() };
+                let replayed_exchange = observed_exchange(hyper, &stays).await;
+                let replay = replayed_exchange.outcome;
+                let sent = replayed_exchange.submitted;
+                if half_close_held(&sent, &theirs, &replay, &ours, index) {
+                    replayed = true;
+                    Verdict::Listed(HALF_CLOSE)
+                } else if half_close_held_behind_a_refused_connect(&sent, &theirs, &replay, &ours) {
+                    replayed = true;
+                    found.half_close_connects += 1;
+                    Verdict::Listed(HALF_CLOSE)
+                } else {
+                    verdict
+                }
+            }
+            _ => verdict,
+        };
         // Each listed stream, to compare two runs stream by stream: its class by its number on
         // the list, whether a replay held it, and for a refusal behind an unused Upgrade how much
         // of own's refusal hyper's cut matches, both with their Date masked as the judge reads them.
@@ -2001,8 +2206,17 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
                 })
                 .flatten()
                 .unwrap_or_default();
-            let classes =
-                [LIMIT_OR_GRAMMAR, BARE_LF, BOTH_FRAMINGS, UNUSED_UPGRADE, CONNECT_REFUSED, CHUNK_LINE, EMPTY_LINES, LONG_METHOD];
+            let classes = [
+                LIMIT_OR_GRAMMAR,
+                BARE_LF,
+                BOTH_FRAMINGS,
+                UNUSED_UPGRADE,
+                CONNECT_REFUSED,
+                CHUNK_LINE,
+                EMPTY_LINES,
+                LONG_METHOD,
+                HALF_CLOSE,
+            ];
             let class = classes.iter().position(|listed| listed == class).map_or(0, |at| at + 1);
             found.trace.push(format!("H1 TRACE stream={index} class={class} replayed={replayed}{cut}"));
         }
@@ -2010,10 +2224,13 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
             let sent = String::from_utf8_lossy(&stream.bytes()).into_owned();
             let writes: Vec<usize> = stream.writes.iter().map(Vec::len).collect();
             format!(
-                "stream {index} (seed {seed}, head limit {}): {what}\n  sent {sent:?}\n  in writes of {writes:?}, closed behind: {}, over a pipe of {} bytes\n  hyper: {theirs:?}\n  own:   {ours:?}",
+                "stream {index} (seed {seed}, head limit {}): {what}\n  sent {sent:?}\n  in writes of {writes:?}, closed behind: {}, over a pipe of {} bytes; of the last request's {} bytes, hyper's pipe took {} and own's {}\n  hyper: {theirs:?}\n  own:   {ours:?}",
                 limits[index % 2],
                 stream.closes,
-                stream.pipe
+                stream.pipe,
+                last_request(index).len(),
+                probes.0,
+                probes.1
             )
         };
         match verdict {
@@ -2055,6 +2272,11 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
                 found.listed += 1;
                 found.connects += 1;
                 found.first_connect.get_or_insert_with(|| describe(class));
+            }
+            Verdict::Listed(class) if class == HALF_CLOSE => {
+                found.listed += 1;
+                found.half_closes += 1;
+                found.first_half_close.get_or_insert_with(|| describe(class));
             }
             Verdict::Listed(class) => {
                 found.listed += 1;
@@ -2119,6 +2341,8 @@ where
         all.replayed_refusals += found.replayed_refusals;
         all.replayed_limits += found.replayed_limits;
         all.connects += found.connects;
+        all.half_closes += found.half_closes;
+        all.half_close_connects += found.half_close_connects;
         all.first_listed = all.first_listed.or(found.first_listed);
         all.first_bare_lf = all.first_bare_lf.or(found.first_bare_lf);
         all.first_both = all.first_both.or(found.first_both);
@@ -2127,6 +2351,7 @@ where
         all.first_long_method = all.first_long_method.or(found.first_long_method);
         all.first_unused_upgrade = all.first_unused_upgrade.or(found.first_unused_upgrade);
         all.first_connect = all.first_connect.or(found.first_connect);
+        all.first_half_close = all.first_half_close.or(found.first_half_close);
         all.failures.extend(found.failures);
         all.trace.extend(found.trace);
     }
@@ -2150,6 +2375,8 @@ fn report(seed: u64, found: &Found) {
         replayed_refusals,
         replayed_limits,
         connects,
+        half_closes,
+        half_close_connects,
         first_listed,
         first_bare_lf,
         first_both,
@@ -2158,6 +2385,7 @@ fn report(seed: u64, found: &Found) {
         first_long_method,
         first_unused_upgrade,
         first_connect,
+        first_half_close,
         failures,
         trace,
     } = found;
@@ -2165,9 +2393,9 @@ fn report(seed: u64, found: &Found) {
         eprintln!("{line}");
     }
     let limit_or_grammar =
-        listed - bare_lfs - both_framings - chunk_lines - empty_lines - long_methods - unused_upgrades - connects;
+        listed - bare_lfs - both_framings - chunk_lines - empty_lines - long_methods - unused_upgrades - connects - half_closes;
     eprintln!(
-        "H1 FUZZ seed={seed} streams={streams} same={same} (the app answered in {answered}) listed={listed} (head at the limit in {limit_or_grammar}, of which held by a replay in {replayed_limits}, a bare LF among trailers in {bare_lfs}, a length and chunks in {both_framings}, a size line outside the grammar in {chunk_lines}, empty lines past the cap in {empty_lines}, a method at the limit in {long_methods}, a refusal behind an unused Upgrade in {unused_upgrades}, a CONNECT refused in {connects}) failed={} last_request_replied={last_replied} committed_switches_alike={switched} replayed_refusals={replayed_refusals}",
+        "H1 FUZZ seed={seed} streams={streams} same={same} (the app answered in {answered}) listed={listed} (head at the limit in {limit_or_grammar}, of which held by a replay in {replayed_limits}, a bare LF among trailers in {bare_lfs}, a length and chunks in {both_framings}, a size line outside the grammar in {chunk_lines}, empty lines past the cap in {empty_lines}, a method at the limit in {long_methods}, a refusal behind an unused Upgrade in {unused_upgrades}, a CONNECT refused in {connects}, answered behind a half-close in {half_closes}, of which a CONNECT refused in the replay in {half_close_connects}) failed={} last_request_replied={last_replied} committed_switches_alike={switched} replayed_refusals={replayed_refusals}",
         failures.len()
     );
     let firsts = [
@@ -2179,6 +2407,7 @@ fn report(seed: u64, found: &Found) {
         first_long_method,
         first_unused_upgrade,
         first_connect,
+        first_half_close,
     ];
     for first in firsts.into_iter().flatten() {
         eprintln!("the first listed difference of its class: {first}");
@@ -2277,14 +2506,20 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
         // differ with that feature and with the bytes written before a refusal. In particular,
         // keeping Allow on the router's own 405 changes where the refusal is cut. Alike, then
         // listed: head at the limit, bare LF among trailers, length with chunks, a refusal behind
-        // an unused Upgrade, a refused CONNECT, a size line outside the grammar, empty lines
-        // past the cap and a method at the limit;
-        // then the refusals and the limit refusals held by a replay. Account:
-        // docs/design.md#choice-own-http1.
+        // an unused Upgrade, a refused CONNECT, a size line outside the grammar, empty lines past
+        // the cap, a method at the limit and an answer behind a half-close; then the refusals and
+        // the limit refusals held by a replay, and the half-closes whose replay differs by a
+        // refused CONNECT. Account: docs/design.md#choice-own-http1.
         let (features, expected) = if cfg!(feature = "compress") {
-            ("with `compress` (as `--all-features` builds it, and CI)", (257_047, 771, [230, 8, 59, 323, 120, 28, 0, 3], 29, 1))
+            (
+                "with `compress` (as `--all-features` builds it, and CI)",
+                (256_048, 1_770, [230, 8, 59, 323, 120, 28, 0, 3, 999], 29, 1, 1),
+            )
         } else {
-            ("without `compress` (as the default features build it)", (257_086, 732, [230, 8, 59, 284, 120, 28, 0, 3], 40, 1))
+            (
+                "without `compress` (as the default features build it)",
+                (256_087, 1_731, [230, 8, 59, 284, 120, 28, 0, 3, 999], 40, 1, 1),
+            )
         };
         let limit_or_grammar = all.listed
             - all.bare_lfs
@@ -2293,7 +2528,8 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
             - all.connects
             - all.chunk_lines
             - all.empty_lines
-            - all.long_methods;
+            - all.long_methods
+            - all.half_closes;
         let classes = [
             limit_or_grammar,
             all.bare_lfs,
@@ -2303,11 +2539,12 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
             all.chunk_lines,
             all.empty_lines,
             all.long_methods,
+            all.half_closes,
         ];
         assert_eq!(
-            (all.same, all.listed, classes, all.replayed_refusals, all.replayed_limits),
+            (all.same, all.listed, classes, all.replayed_refusals, all.replayed_limits, all.half_close_connects),
             expected,
-            "the canonical long run's totals for a build {features}: (alike, listed, each listed class, replayed refusals, replayed limit refusals)"
+            "the canonical long run's totals for a build {features}: (alike, listed, each listed class, replayed refusals, replayed limit refusals, half-closes behind a refused CONNECT)"
         );
     }
 }
@@ -2315,8 +2552,13 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
 /// As on the switches branch before the merge, the head-limit and switch classes together
 /// occur in fewer than one stream in 200, and each stricter class in fewer than one in 2,000.
 fn bounded(found: &Found) {
-    let limits_and_switches =
-        found.listed - found.bare_lfs - found.both_framings - found.chunk_lines - found.empty_lines - found.long_methods;
+    let limits_and_switches = found.listed
+        - found.bare_lfs
+        - found.both_framings
+        - found.chunk_lines
+        - found.empty_lines
+        - found.long_methods
+        - found.half_closes;
     let classes = [
         ("head at the limit, cut refusal or CONNECT refusal", limits_and_switches, 200),
         (BARE_LF, found.bare_lfs, 2_000),
@@ -2324,6 +2566,7 @@ fn bounded(found: &Found) {
         (CHUNK_LINE, found.chunk_lines, 2_000),
         (EMPTY_LINES, found.empty_lines, 2_000),
         (LONG_METHOD, found.long_methods, 2_000),
+        (HALF_CLOSE, found.half_closes, 200),
     ];
     for (class, listed, one_in) in classes {
         assert!(listed * one_in < found.streams, "{listed} of {} streams differ by {class:?}", found.streams);
@@ -2423,6 +2666,40 @@ async fn an_unsent_header_cannot_justify_a_400() {
     assert_eq!(replay.submitted, planned);
     let evidence = limit_and_grammar((&replay.outcome, &replay.submitted), ours, LIMIT, &wide_hyper).await;
     assert!(!evidence, "the 431 replay cannot supply the 400's grammar evidence");
+}
+
+/// A server that refuses the head the last request takes past the limit, and closes before the
+/// rest of that request has gone, is compared by what it sent and by its close, not by the
+/// snapshot taken before the request: hyper sends 431 and closes with the request part unsent
+/// over a pipe that holds 64 bytes, and Corten's connection sends the same. Only the part of the
+/// request that went out to a connection that answered behind it is read as sent.
+#[tokio::test(start_paused = true)]
+async fn an_answer_to_a_last_request_cut_short_by_its_close_is_compared() {
+    const LIMIT: usize = 700;
+    const START: &str = "GET / HTTP/1.1\r\nhost: localhost\r\nx-long: ";
+    let head = format!("{START}{}", "a".repeat(LIMIT - START.len() - 10)).into_bytes();
+    let stream = Stream { index: 20_625, writes: vec![head.clone()], closes: false, pipe: 64 };
+    let theirs = observed_exchange(&serve(false, LIMIT), &stream).await;
+    let ours = observed_exchange(&serve(true, LIMIT), &stream).await;
+    let last = last_request(stream.index);
+    assert!(theirs.probe < last.len(), "hyper took {} of the last request's {} bytes", theirs.probe, last.len());
+    for outcome in [&theirs.outcome, &ours.outcome] {
+        assert!(outcome.before.0.is_empty() && !outcome.closed, "{outcome:?}");
+        assert!(empty_refusal(&outcome.after.0, 431) && outcome.closed_after, "{outcome:?}");
+    }
+    assert_eq!(judge(&theirs.outcome, &ours.outcome, false, None), Verdict::Same);
+
+    let taken = |outcome: &Outcome, probe| Exchange { outcome: outcome.clone(), submitted: Vec::new(), probe };
+    let silent = Outcome { after: Sent::default(), closed_after: false, ..theirs.outcome.clone() };
+    let part = &last.as_bytes()[..theirs.probe];
+    let cases = [
+        ([taken(&theirs.outcome, theirs.probe), taken(&silent, last.len())], part),
+        ([taken(&theirs.outcome, theirs.probe), taken(&theirs.outcome, last.len())], last.as_bytes()),
+        ([taken(&silent, theirs.probe), taken(&silent, last.len())], b"".as_slice()),
+    ];
+    for ([hyper, own], probe) in &cases {
+        assert_eq!(sent_behind(&stream, [hyper, own]), [head.as_slice(), probe].concat());
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -2610,8 +2887,12 @@ fn the_gate_lists_only_the_exact_switch_differences() {
     assert!(self::switch_difference(offer.as_bytes(), &cut_other, &whole_long).is_none());
     assert_eq!(switch_difference(get.as_bytes(), &short, &whole), None);
     assert_eq!(switch_difference(offer.as_bytes(), &whole, &short), None);
-    // A refused `CONNECT` leaves hyper an upgrade ready as well.
-    assert_eq!(switch_difference(connect.as_bytes(), &short, &whole), Some(UNUSED_UPGRADE));
+    // A refused `CONNECT` leaves hyper an upgrade ready as well. Refused: a `2xx` would open a
+    // tunnel, behind which the answers' framing ends.
+    let not_found = "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n";
+    let behind_refused = |last: &str| outcome(&format!("{not_found}{last}"));
+    let (short_refused, whole_refused) = (behind_refused("HTTP/1.1 400 Bad Request\r\nconnection: clo"), behind_refused(refused));
+    assert_eq!(switch_difference(connect.as_bytes(), &short_refused, &whole_refused), Some(UNUSED_UPGRADE));
     let connect10 = "CONNECT localhost:443 HTTP/1.0\r\nhost: localhost\r\nconnection: keep-alive\r\n\r\n";
     let bad = "GET / HTTP/1.2\r\n\r\n";
     let sent = format!("{connect10}{bad}");
@@ -2660,6 +2941,48 @@ fn the_gate_lists_only_the_exact_switch_differences() {
     assert_eq!(switch_difference(stream.as_bytes(), &tunnel_sent, &body), None);
     let changed = outcome(&format!("{}{tunnel}", prior.replace("hi", "no")));
     assert_eq!(switch_difference(stream.as_bytes(), &changed, &refused), None);
+    // Behind a half-close: hyper silent past the answers before the `CONNECT`, its replay without
+    // the half-close tunnelling it, own refusing it. Not where the replay differs otherwise, or
+    // where hyper sent as much as own.
+    let silent = outcome(prior);
+    assert!(half_close_held_behind_a_refused_connect(stream.as_bytes(), &silent, &tunnel_sent, &refused));
+    assert!(!half_close_held_behind_a_refused_connect(stream.as_bytes(), &silent, &changed, &refused));
+    assert!(!half_close_held_behind_a_refused_connect(stream.as_bytes(), &refused, &tunnel_sent, &refused));
+    // The answers before the `CONNECT`'s are walked by their framing first, the same three ways:
+    // not one whose length promises five bytes and carries two, nor a status line inside a body
+    // taken for the answer to the request behind it.
+    let short_prior = "HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nhi";
+    let at = |prior: &str, last: &str| outcome(&format!("{prior}{last}"));
+    let (silent_short, tunnel_short, refused_short) = (outcome(short_prior), at(short_prior, tunnel), at(short_prior, refusal));
+    assert_eq!(switch_difference(stream.as_bytes(), &tunnel_short, &refused_short), None, "an answer shorter than its length");
+    assert!(!half_close_held_behind_a_refused_connect(stream.as_bytes(), &silent_short, &tunnel_short, &refused_short));
+    let echoed = "HTTP/1.1 200 OK\r\ncontent-length: 19\r\n\r\nHTTP/1.1 200 OK\r\n\r\n";
+    let behind_two = format!("{get}{get}{connect}");
+    let (silent_echo, tunnel_echo, refused_echo) = (outcome(echoed), at(echoed, tunnel), at(echoed, refusal));
+    assert_eq!(switch_difference(behind_two.as_bytes(), &tunnel_echo, &refused_echo), None, "a status line in a body");
+    assert!(!half_close_held_behind_a_refused_connect(behind_two.as_bytes(), &silent_echo, &tunnel_echo, &refused_echo));
+    // The same body is one answer, to the request it is framed for.
+    let behind_one = format!("{get}{connect}");
+    assert_eq!(switch_difference(behind_one.as_bytes(), &tunnel_echo, &refused_echo), Some(CONNECT_REFUSED));
+    assert!(half_close_held_behind_a_refused_connect(behind_one.as_bytes(), &silent_echo, &tunnel_echo, &refused_echo));
+    // And a body that holds two: every count the composition makes is by framing, so an exact
+    // replay behind it is held. Before, the requests were first counted by status lines, three
+    // here for two requests, and the composition gave up.
+    let echoed_twice = "HTTP/1.1 200 OK\r\ncontent-length: 34\r\n\r\nHTTP/1.1 200 OK\r\nHTTP/1.1 200 OK\r\n";
+    let (silent_twice, tunnel_twice, refused_twice) =
+        (outcome(echoed_twice), at(echoed_twice, tunnel), at(echoed_twice, refusal));
+    assert_eq!(
+        switch_difference(behind_one.as_bytes(), &tunnel_twice, &refused_twice),
+        Some(CONNECT_REFUSED),
+        "two status lines in a body"
+    );
+    assert!(half_close_held_behind_a_refused_connect(behind_one.as_bytes(), &silent_twice, &tunnel_twice, &refused_twice));
+    // Nor is a successful CONNECT held as an answer the half-close class compares: what follows
+    // its head is the tunnel's, not a body its close ends (RFC 9112 6.3), even where own and the
+    // replay sent the same. The same bytes behind a GET are a body the close ends.
+    let opened = outcome(&format!("{prior}HTTP/1.1 200 OK\r\n\r\nopaque"));
+    assert!(!half_close_held(stream.as_bytes(), &outcome(""), &opened, &opened, 8));
+    assert!(half_close_held(format!("{get}{get}").as_bytes(), &outcome(""), &opened, &opened, 8));
     // Hyper's tunnel head must be a complete head with CRLF line ends.
     let bare = outcome(&format!("{prior}{}", tunnel.replace("\r\n", "\n")));
     assert_eq!(switch_difference(stream.as_bytes(), &bare, &refused), None, "a tunnel head with bare LF line ends");
@@ -2883,6 +3206,77 @@ fn the_judge_names_each_kind_of_difference() {
     };
     assert_eq!(format!("{:?}", odd(b"\xff")), format!("{:?}", odd(b"\xfe")));
     assert!(matches!(judge(&odd(b"\xff"), &odd(b"\xfe")), Verdict::Unlisted(_)));
+}
+
+/// A complete probe answer cannot corroborate an earlier reply cut short of its length, nor a
+/// close-delimited one the replay's open connection never framed; and a 100 Continue that
+/// carries framing (RFC 9110 8.6, RFC 9112 6.1) is not an interim answer the walk passes. The
+/// interim answer without framing, and the whole earlier reply, are the controls.
+#[test]
+fn half_close_replay_rejects_an_incomplete_prefix_or_a_framed_interim_reply() {
+    let sent = b"GET /seen HTTP/1.1\r\nhost: localhost\r\n\r\n";
+    let closed = |before: &str| Outcome { before: before.into(), closed: true, after: Sent::default(), closed_after: true };
+    let index = 8;
+    let body = probe_body(index);
+    let probe = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+    let whole = "HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nhello";
+    assert!(half_close_held(sent, &closed(""), &split_reply(whole, &probe), &closed(whole), index));
+    let cut = &whole[..whole.len() - 3];
+    assert!(!half_close_held(sent, &closed(""), &split_reply(cut, &probe), &closed(cut), index));
+    let unframed = "HTTP/1.1 200 OK\r\n\r\nhello";
+    assert!(!half_close_held(sent, &closed(""), &split_reply(unframed, &probe), &closed(unframed), index));
+    let final_reply = "HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n";
+    let interim = closed(&format!("HTTP/1.1 100 Continue\r\n\r\n{final_reply}"));
+    assert!(half_close_held(sent, &closed(""), &interim, &interim, index));
+    for field in ["content-length: 1", "content-length: 0", "transfer-encoding: chunked"] {
+        let replay = closed(&format!("HTTP/1.1 100 Continue\r\n{field}\r\n\r\n{final_reply}"));
+        assert!(!half_close_held(sent, &closed(""), &replay, &replay, index), "{field}");
+    }
+}
+
+/// The half-close class holds a stream only where hyper's bytes behind a half-close are the start of
+/// own's, both closed, and own's are exactly hyper's for the same writes without the half-close.
+#[test]
+fn a_half_close_is_listed_only_where_a_replay_without_it_holds_owns_bytes_exact() {
+    let one = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nhi";
+    let two = format!("{one}{one}");
+    let closed = |before: &str| Outcome { before: before.into(), closed: true, after: Sent::default(), closed_after: true };
+    let index = 8;
+    let body = probe_body(index);
+    let probe = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+    let stays = |before: &str| split_reply(before, &probe);
+    let sent = b"GET /seen HTTP/1.1\r\nhost: localhost\r\n\r\nGET /echo HTTP/1.1\r\nhost: localhost\r\n\r\n";
+    let held = |hyper: &Outcome, replay: &Outcome, own: &Outcome| half_close_held(sent, hyper, replay, own, index);
+    // hyper is silent behind the half-close, or stops partway through the second answer.
+    for hyper in [closed(""), closed(one), closed(&two[..one.len() + 9])] {
+        assert!(held(&hyper, &stays(&two), &closed(&two)), "{hyper:?}");
+        assert!(held(&hyper, &closed(&two), &closed(&two)), "{hyper:?}");
+    }
+    // A late original reply (whole or cut at the snapshot) does not belong to the probe.
+    assert!(!held(&closed(""), &split_reply(one, &format!("{one}{probe}")), &closed(one)));
+    let cut = &two[..two.len() - 1];
+    assert!(!held(&closed(""), &split_reply(cut, &format!("i{probe}")), &closed(cut)));
+    assert!(!held(&closed(""), &split_reply(one, &probe[..probe.len() - 1]), &closed(one)));
+    // A replay that closed on its own cannot corroborate a cut through a length-framed answer.
+    assert!(!held(&closed(one), &closed(cut), &closed(cut)));
+    // A valid-looking final status line cannot hide an earlier truncated frame.
+    let short_first = format!("HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nhi{one}");
+    let both = closed(&short_first);
+    assert!(!half_close_held(sent, &closed(""), &both, &both, index));
+    // The echo body can contain bytes that look like the start of a response head.
+    let contains_status = closed("HTTP/1.1 200 OK\r\ncontent-length: 7\r\n\r\nHTTP/1.");
+    assert!(half_close_held(sent, &closed(""), &contains_status, &contains_status, index));
+    // A clean earlier cut can land in a Date that capture could not mask as a whole line.
+    let partial_date = closed("HTTP/1.1 200 OK\r\ncontent-length: 0\r\ndate: Thu, 03 Dec 20");
+    let dated = closed("HTTP/1.1 200 OK\r\ncontent-length: 0\r\ndate: -\r\n\r\n");
+    assert!(held(&partial_date, &dated, &dated));
+    // Not where own sent what the replay did not, or less, or kept its connection, or where
+    // hyper sent bytes own did not, or as much as own.
+    assert!(!held(&closed(one), &stays(&two), &closed(&format!("{two}{one}"))));
+    assert!(!held(&closed(""), &stays(&two), &closed(one)));
+    assert!(!held(&closed(""), &stays(&two), &stays(&two)));
+    assert!(!held(&closed(&one.replace("hi", "ho")), &stays(&two), &closed(&two)));
+    assert!(!held(&closed(&two), &stays(&two), &closed(&two)));
 }
 
 const BAD_REQUEST: &str = "HTTP/1.1 400 Bad Request\r\n";
@@ -3283,20 +3677,23 @@ async fn a_long_unread_body_is_cut_where_hypers_reads_end() {
     }
 }
 
+/// hyper's outcome for a stream with its client's side left open: what the half-close class holds
+/// Corten's connection to behind the client's half-close.
+async fn open_replay(connect: &tokio::sync::mpsc::UnboundedSender<DuplexStream>, stream: &Stream) -> Outcome {
+    exchange(connect, &Stream { closes: false, ..stream.clone() }).await
+}
+
 /// A request whose handler answers without reading its body (a `POST` to `/wait`, 405), sent
 /// whole in one write behind three others, by a client that closes its side behind it: the
 /// gate's stream 40809 of seed 20261124, with its `Upgrade` lines renamed. hyper had all of it
 /// in its first read, of 8,192 bytes, read the body ahead of the handler to its end, found the
-/// client's end behind it and answers the request nothing. Corten's connection reads less at
-/// once (its first read is of 2,560 bytes, and none is longer than the app's limit for a head,
-/// 700 here), so the body's first piece was cut where its read ended and the rest of it read
-/// as the body was dropped. That rest is of the piece hyper read ahead, and it ended the body
-/// ahead, so this connection answers nothing too. Where the request is longer than hyper's
-/// first read, hyper had read part of the body ahead and answers, and so does this connection;
-/// where a request before it is so long that hyper's first read ends inside it, hyper answers
-/// and this connection, which cannot tell where hyper's reads ended, does not.
+/// client's end behind it and answers the request nothing. Where the request is longer than
+/// hyper's first read, hyper had read part of the body ahead and answers. Corten's connection
+/// answers it wherever its reads ended: the request is whole, and a half-close does not say
+/// the client wants no answer (RFC 9112, section 9.6). What it sends is what hyper sends a client
+/// that stays, byte for byte.
 #[tokio::test(start_paused = true)]
-async fn a_body_dropped_whole_in_hypers_first_read_ended_ahead_wherever_corten_read_it() {
+async fn a_body_dropped_whole_behind_its_clients_half_close_is_answered_wherever_hyper_read_it() {
     let stream = |pad: usize, length: usize| {
         let sent = format!(
             "POST /json HTTP/1.1\r\nx-a: {}\r\nHost: localhost\r\n\r\n\
@@ -3309,22 +3706,22 @@ async fn a_body_dropped_whole_in_hypers_first_read_ended_ahead_wherever_corten_r
         Stream { index: 0, writes: vec![sent.into_bytes()], closes: true, pipe: WIDE }
     };
     // The app's limit for a head, how long the first request's line is and the body, and whether
-    // the request with the body is answered by hyper and by Corten's connection.
+    // hyper answers the request with the body.
     let cases = [
-        (700, 1, 559, false, false),
-        (32 * 1024, 1, 559, false, false),
+        (700, 1, 559, false),
+        (32 * 1024, 1, 559, false),
         // The body across Corten's first read, and across its reads held to the limit.
-        (32 * 1024, 2_000, 559, false, false),
-        (700, 1, 5_000, false, false),
-        (32 * 1024, 1, 7_800, false, false),
+        (32 * 1024, 2_000, 559, false),
+        (700, 1, 5_000, false),
+        (32 * 1024, 1, 7_800, false),
         // Longer than hyper's first read.
-        (32 * 1024, 1, 9_000, true, true),
-        (32 * 1024, 1, 20_000, true, true),
-        // Pushed past it by the first request: cut there, and whole in Corten's third read.
-        (32 * 1024, 5_000, 4_000, true, false),
-        (32 * 1024, 7_700, 559, true, false),
+        (32 * 1024, 1, 9_000, true),
+        (32 * 1024, 1, 20_000, true),
+        // Pushed past it by the first request.
+        (32 * 1024, 5_000, 4_000, true),
+        (32 * 1024, 7_700, 559, true),
     ];
-    for (limit, pad, length, hypers, owns) in cases {
+    for (limit, pad, length, hypers) in cases {
         let stream = stream(pad, length);
         let (hyper, own) = (serve(false, limit), serve(true, limit));
         let (theirs, ours) = (exchange(&hyper, &stream).await, exchange(&own, &stream).await);
@@ -3332,11 +3729,17 @@ async fn a_body_dropped_whole_in_hypers_first_read_ended_ahead_wherever_corten_r
         let answered = |answers: bool| [405, 200, 200].into_iter().chain(answers.then_some(405)).collect::<Vec<_>>();
         let what = format!("a limit of {limit}, a line of {pad} bytes before, a body of {length}");
         assert_eq!(statuses(&theirs), answered(hypers), "hyper's, {what}");
-        assert_eq!(statuses(&ours), answered(owns), "own, {what}");
+        assert_eq!(statuses(&ours), answered(true), "own, {what}");
         assert!(theirs.closed && ours.closed, "{what}");
-        let (short, long) = if hypers { (&ours, &theirs) } else { (&theirs, &ours) };
-        assert!(long.before.0.starts_with(&short.before.0), "{what}: the bytes before the cut differ");
-        assert_eq!(hypers == owns, theirs == ours, "{what}");
+        if hypers {
+            assert_eq!(theirs, ours, "{what}");
+        } else {
+            let replay = open_replay(&hyper, &stream).await;
+            assert!(
+                half_close_held(&stream.bytes(), &theirs, &replay, &ours, stream.index),
+                "{what}: {ours:?} and hyper's without the half-close {replay:?}"
+            );
+        }
     }
 }
 
@@ -3345,11 +3748,11 @@ async fn a_body_dropped_whole_in_hypers_first_read_ended_ahead_wherever_corten_r
 /// client that closed its side behind the body: the gate's streams 59355, 180563 and 230152 of
 /// seed 20261124 at `c39d881dd`, each reduced to the request that differed and what it needs
 /// before it. hyper had read the body to its end, found the client's end behind it and answers
-/// the request nothing. Corten's connection found that end too as the handler dropped the body,
-/// but looked for the client's end only where an answer has a body to write, so it sent the head
-/// of the others. A client that stays is answered by both.
+/// the request nothing. Corten's connection answers each request that came whole, and sends
+/// what hyper sends a client that stays, byte for byte, up to the request that client sends
+/// behind; a client that stays is answered alike by both.
 #[tokio::test(start_paused = true)]
-async fn an_answer_without_a_body_is_not_sent_to_a_client_gone_behind_a_body_hyper_read_to_its_end() {
+async fn an_answer_without_a_body_is_sent_to_a_client_that_closed_its_side_behind_a_body_hyper_read_to_its_end() {
     let held = "host: localhost\r\ntransfer-encoding: chunked\r\n";
     let wait = "GET /wait HTTP/1.1\r\nhost: localhost\r\n\r\n";
     let empty = format!("GET /empty HTTP/1.1\r\nhost: localhost\r\ncontent-length: 888\r\n\r\n{}", payload(888));
@@ -3381,23 +3784,23 @@ async fn an_answer_without_a_body_is_not_sent_to_a_client_gone_behind_a_body_hyp
     ];
     for (sent, limit, expects, closed, open) in cases {
         let (hyper, own) = (serve(false, limit), serve(true, limit));
-        for closes in [true, false] {
-            let stream = Stream { index: 0, writes: vec![sent.clone().into_bytes()], closes, pipe: WIDE };
-            let (theirs, ours) = (exchange(&hyper, &stream).await, exchange(&own, &stream).await);
-            let what = format!("{sent:?} at a limit of {limit}, closed behind: {closes}");
-            for (side, answer) in [("hyper", &theirs), ("own", &ours)] {
-                let statuses = all(answer).iter().map(|answer| answer.status).collect::<Vec<_>>();
-                assert_eq!(statuses, if closes { closed } else { open }, "{side}, {what}");
-                if expects {
-                    let interim = if closes {
-                        answer.before.0.as_slice()
-                    } else {
-                        answer.before.0.get(..CONTINUE.len()).unwrap_or_default()
-                    };
-                    assert_eq!(interim, CONTINUE, "{side} did not send 100 Continue as expected, {what}: {answer:?}");
-                }
-            }
-            assert_eq!(theirs, ours, "{what}");
+        let stream = |closes: bool| Stream { index: 0, writes: vec![sent.clone().into_bytes()], closes, pipe: WIDE };
+        let statuses = |outcome: &Outcome| all(outcome).iter().map(|answer| answer.status).collect::<Vec<_>>();
+        let what = format!("{sent:?} at a limit of {limit}");
+        // A client that stays: alike, the last answer to the request it sent behind.
+        let (stays, ours) = (exchange(&hyper, &stream(false)).await, exchange(&own, &stream(false)).await);
+        assert_eq!(statuses(&stays), open, "hyper's, {what}");
+        assert_eq!(stays, ours, "{what}");
+        // One that closes its side: hyper answers less, own each request that came whole.
+        let (theirs, ours) = (exchange(&hyper, &stream(true)).await, exchange(&own, &stream(true)).await);
+        assert_eq!(statuses(&theirs), closed, "hyper's, {what}, closed behind");
+        assert_eq!(statuses(&ours), &open[..open.len() - 1], "own, {what}, closed behind");
+        assert!(
+            half_close_held(sent.as_bytes(), &theirs, &stays, &ours, 0),
+            "{what}: {ours:?} and hyper's to a client that stays {stays:?}"
+        );
+        if expects {
+            assert_eq!(theirs.before.0, CONTINUE, "hyper did not send 100 Continue as expected, {what}: {theirs:?}");
         }
     }
 }
@@ -3447,19 +3850,18 @@ async fn empty_lines_dropped_before_a_head_are_looked_through_as_hyper_holds_the
     }
 }
 
-/// An answer that waits for its client to read it is cut when the client closes its side, on
-/// both connections: hyper looks for the client's end each time its task is woken while a request
-/// is being answered and nothing the client sent is unread, before it writes any more, and gives
-/// up the request when it finds it; Corten's connection looks where a write of its has waited.
-/// So a client that reads some of a long answer and closes its side gets what the pipe held by
-/// then and no more, where a client that stays gets all of it: an answer of a known length, a
+/// An answer that waits for its client to read it is sent whole by Corten's connection to a
+/// client that closes its side and goes on reading, and cut by hyper's: hyper looks for the
+/// client's end each time its task is woken while a request is being answered and nothing the
+/// client sent is unread, before it writes any more, and gives up the request when it finds it.
+/// Corten's connection does not look while it answers (RFC 9112, section 9.6: the client may still
+/// read), so the client has what a client that stays has: an answer of a known length, a
 /// stream, a stream that waits for its next piece, and an answer short enough that its
-/// connection has gone on to wait for the next request.
-/// The same number of bytes from both, whether the client's end comes with the room it made by
-/// reading (then nothing more is written) or a moment later (then that room is filled first).
+/// connection has gone on to wait for the next request. hyper's client gets what the pipe held
+/// by then and no more, whether its end comes with the room it made by reading or a moment later.
 /// The gate's own clients read all the time, so no stream of it has this.
 #[tokio::test(start_paused = true)]
-async fn an_answer_that_waits_for_its_client_is_cut_when_the_client_closes_its_side() {
+async fn an_answer_that_waits_for_its_client_is_sent_whole_after_its_half_close_where_hyper_cuts_it() {
     const PIPE: usize = 4_096;
     const READ: usize = 2_000;
     static PIECE: [u8; 20 * 1024] = [b'p'; 20 * 1024];
@@ -3508,72 +3910,76 @@ async fn an_answer_that_waits_for_its_client_is_cut_when_the_client_closes_its_s
     };
     let paths = [("/whole", 1 << 20), ("/stream", 52 * PIECE.len()), ("/drip", 2 * PIECE.len()), ("/short", 10 * 1024)];
     for (path, least) in paths {
-        let (theirs, ours) = (receive(&hyper, path, true, true, false).await, receive(&own, path, true, true, false).await);
-        assert!(theirs > least && ours == theirs, "{path}, a client that stays: {ours} bytes and hyper's {theirs}");
+        let (theirs, whole) = (receive(&hyper, path, true, true, false).await, receive(&own, path, true, true, false).await);
+        assert!(theirs > least && whole == theirs, "{path}, a client that stays: {whole} bytes and hyper's {theirs}");
         for (asks, later) in [(false, false), (false, true), (true, false), (true, true)] {
             let theirs = receive(&hyper, path, false, asks, later).await;
             let ours = receive(&own, path, false, asks, later).await;
             let when = if later { "a moment later" } else { "at once" };
             let name = format!("{path}, the client's end {when}, asks to close: {asks}");
-            assert_eq!(ours, theirs, "{name}: bytes sent before the answer was cut");
-            assert!((PIPE..=PIPE + READ).contains(&ours), "{name}: {ours} bytes");
+            assert!((PIPE..=PIPE + READ).contains(&theirs), "{name}: {theirs} bytes from hyper");
+            // Without `connection: close` its answer does not say it closes.
+            let said = if asks { 0 } else { "connection: close\r\n".len() };
+            assert_eq!(ours + said, whole, "{name}: bytes sent by own, and to a client that stays");
         }
     }
 }
 
 /// A request that comes with its client's end behind it (the client sent it and closed its side
-/// before the server read either) is answered by neither connection, however quick its handler:
-/// hyper looks at the socket each time it has read a head with nothing behind it, and answers
-/// nothing more to a client that has closed its side by then, and Corten's connection looks
-/// there too, before it asks the handler. Requests with others behind them are answered: the
-/// client's end is behind those. The gate's own clients close a moment after they send, so it
-/// meets this only where a handler's wait ends as its client closes (eight streams of its long
-/// run did, while Corten's connection looked only after a wait); here the client's end is in the
-/// pipe with the request before the server is given the connection.
-///
-/// That is the rule where the read can see the client's end, as it can in this pipe. A TCP read
-/// can take the requests before the half-close is observed, even on a connection the server
-/// already holds. Then the last request may be answered as well on either connection
-/// (`tests::h1::answers_made_are_sent_before_the_connection_closes` has both cases).
+/// before the server read either) is answered by Corten's connection and not by hyper's: hyper
+/// looks at the socket each time it has read a head with nothing behind it, and answers nothing
+/// more to a client that has closed its side by then. Corten's connection answers every request
+/// that came whole, as a client that stays is answered, byte for byte, and closes behind the
+/// last. The gate's own clients close a moment after they send, so it meets this where a
+/// handler's wait ends as its client closes; here the client's end is in the pipe with the
+/// request before the server is given the connection.
 #[tokio::test(start_paused = true)]
-async fn a_request_that_comes_with_its_clients_end_is_answered_by_neither() {
+async fn a_request_that_comes_with_its_clients_end_is_answered_by_corten_and_not_by_hyper() {
     let get = |path: &str| format!("GET {path} HTTP/1.1\r\nhost: localhost\r\n\r\n");
     let (hyper, own) = (serve(false, 32 * 1024), serve(true, 32 * 1024));
-    // What a client sends before it closes its side, and how many of its requests are answered.
+    // What a client sends before it closes its side, and how many of its requests hyper answers.
     let cases = [
-        ("one request", get("/"), 0),
-        ("three requests", get("/").repeat(3), 2),
-        ("one whose handler waits", get("/wait"), 0),
-        ("one behind one whose handler waits", format!("{}{}", get("/wait"), get("/")), 1),
+        ("one request", get("/"), 1, 0),
+        ("three requests", get("/").repeat(3), 3, 2),
+        ("one whose handler waits", get("/wait"), 1, 0),
+        ("one behind one whose handler waits", format!("{}{}", get("/wait"), get("/")), 2, 1),
     ];
-    for (name, sent, answered) in cases {
-        let mut got = Vec::new();
-        for (which, connect) in [("hyper's", &hyper), ("own", &own)] {
-            let (mut client, server) = tokio::io::duplex(WIDE);
+    let receive = |connect: &tokio::sync::mpsc::UnboundedSender<DuplexStream>, sent: String, closes: bool| {
+        let (mut client, server) = tokio::io::duplex(WIDE);
+        connect.send(server).expect("the server is listening");
+        async move {
             client.write_all(sent.as_bytes()).await.unwrap();
-            client.shutdown().await.unwrap();
-            connect.send(server).expect("the server is listening");
+            if closes {
+                client.shutdown().await.unwrap();
+            }
             let mut all = Vec::new();
             client.read_to_end(&mut all).await.unwrap();
-            let statuses = answers(&all).iter().map(|answer| answer.status).collect::<Vec<_>>();
-            assert_eq!(statuses, vec![200; answered], "{which}, {name}: {:?}", String::from_utf8_lossy(&all));
-            got.push(undated(&all));
+            all
         }
-        assert_eq!(got[1], got[0], "{name}");
+    };
+    for (name, sent, requests, hypers) in cases {
+        let statuses = |all: &[u8]| answers(all).iter().map(|answer| answer.status).collect::<Vec<_>>();
+        let theirs = receive(&hyper, sent.clone(), true).await;
+        assert_eq!(statuses(&theirs), vec![200; hypers], "hyper's, {name}: {:?}", String::from_utf8_lossy(&theirs));
+        let ours = receive(&own, sent.clone(), true).await;
+        assert_eq!(statuses(&ours), vec![200; requests], "own, {name}: {:?}", String::from_utf8_lossy(&ours));
+        // hyper's to a client that stays and asks it to close behind one more request.
+        let stays = receive(&hyper, format!("{sent}GET / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n"), false).await;
+        assert_eq!(statuses(&stays), vec![200; requests + 1], "hyper's to a client that stays, {name}");
+        let (ours, stays) = (undated(&ours), undated(&stays));
+        assert!(stays.starts_with(&ours) && undated(&theirs).len() < ours.len(), "{name}");
     }
 }
 
-/// A piece of an answer's body that is ready when its connection's task is next polled is not
-/// written to a client that has closed its side by then, on either connection: hyper reads
-/// before it writes each time its task is woken with an answer unfinished, and Corten's
-/// connection looks for the client's end before it asks a body for more, once its task has
-/// waited since the answer's head was written. Here the piece and the client's end come at the
-/// same moment, over a pipe wide enough that no write waits: an answer's last piece (which
-/// Corten's connection wrote before it looked there, 21,166 bytes where hyper sent 673), and a
-/// piece with one more to come behind it. A moment sooner the piece has not come, and the
-/// answer is cut before it by both; a moment later it has gone, from both.
+/// A piece of an answer's body that is ready when its connection's task is next polled is
+/// written by Corten's connection to a client that has closed its side by then, and the rest of
+/// the answer behind it, where hyper's writes none of it: hyper reads before it writes each time
+/// its task is woken with an answer unfinished. Corten's connection does not look while it
+/// answers, so a client whose end comes as the answer streams has all of it, as one whose end
+/// comes behind the answer has from hyper. The pieces come 50 ms apart, over a pipe wide enough
+/// that no write waits.
 #[tokio::test(start_paused = true)]
-async fn a_bodys_piece_that_is_ready_with_its_clients_end_is_not_sent() {
+async fn a_bodys_piece_that_is_ready_with_its_clients_end_is_sent_by_corten_and_not_by_hyper() {
     static PIECE: [u8; 20 * 1024] = [b'p'; 20 * 1024];
     let app = || {
         let later = || async {
@@ -3609,7 +4015,7 @@ async fn a_bodys_piece_that_is_ready_with_its_clients_end_is_not_sent() {
             all.len()
         }
     };
-    // When the client closes its side, and how many of the body's 20 KiB pieces it has by then.
+    // When the client closes its side, and how many of the body's 20 KiB pieces hyper sends it.
     let cases = [
         ("/two", 49, 0),
         ("/two", 50, 0),
@@ -3622,20 +4028,22 @@ async fn a_bodys_piece_that_is_ready_with_its_clients_end_is_not_sent() {
     ];
     for (path, wait, pieces) in cases {
         let (theirs, ours) = (receive(&hyper, path, wait).await, receive(&own, path, wait).await);
-        assert_eq!(ours, theirs, "{path}, the client's end at {wait} ms: bytes sent, and hyper's");
         assert_eq!(theirs / PIECE.len(), pieces, "{path}, the client's end at {wait} ms: {theirs} bytes from hyper");
+        // hyper's, to a client whose end comes once the answer is whole.
+        let whole = receive(&hyper, path, 500).await;
+        assert_eq!(ours, whole, "{path}, the client's end at {wait} ms: bytes sent by own, and the whole answer");
     }
 }
 
-/// Shutdown that begins while an answer waits for its client to read it does not make the
-/// connection finish that answer for a client that closes its side, on either connection:
-/// hyper goes on looking for the client's end while it drains, and Corten's connection, which
-/// sends what is unsent before it closes, looks while that waits. An answer short enough that
-/// its connection has gone on to wait for the next request, and one that has not. A client that
-/// stays and reads has all of it from both; one that closes its side, after shutdown began,
-/// before, or in the same turn of the server (in either order), has what the pipe held.
+/// An answer that waits for its client to read it when shutdown begins is finished by Corten's
+/// connection for a client that closes its side and reads, and cut by hyper's: hyper goes on
+/// looking for the client's end while it drains, and Corten's connection sends what is unsent
+/// before it closes, without a look. An answer short enough that its connection has gone on to
+/// wait for the next request, and one that has not. A client that stays and reads has all of it
+/// from both; one that closes its side, after shutdown began, before, or in the same turn of the
+/// server (in either order), has what the pipe held from hyper and all of it from Corten.
 #[tokio::test(start_paused = true)]
-async fn an_answer_that_waits_when_shutdown_begins_is_cut_when_its_client_closes_its_side() {
+async fn an_answer_that_waits_when_shutdown_begins_is_finished_by_corten_for_a_client_that_closes_its_side() {
     let app = || {
         let table = Table::new()
             .route("/short", get(|| async { vec![b's'; 3_000] }))
@@ -3653,6 +4061,7 @@ async fn an_answer_that_waits_when_shutdown_begins_is_cut_when_its_client_closes
         ("the client's end and shutdown at once", true, true, false),
     ];
     for (path, pipe, whole) in [("/short", 1_024, 3_000), ("/long", 4_096, 10 * 1024)] {
+        let mut stays = None;
         for (name, leaves, first, apart) in sequences {
             let mut got = Vec::new();
             for own in [false, true] {
@@ -3685,28 +4094,30 @@ async fn an_answer_that_waits_when_shutdown_begins_is_cut_when_its_client_closes
                 tokio::time::timeout(Duration::from_secs(10), server).await.expect("shutdown ends").unwrap().unwrap();
                 got.push(all.len());
             }
-            assert_eq!(got[1], got[0], "{path}, {name}: bytes sent, and hyper's");
             if leaves {
                 assert_eq!(got[0], pipe, "{path}, {name}: hyper's connection sent what the pipe held");
+                assert_eq!(Some(got[1]), stays, "{path}, {name}: bytes sent by own, and to a client that stays");
             } else {
+                assert_eq!(got[1], got[0], "{path}, {name}: bytes sent, and hyper's");
                 assert!(got[0] > whole, "{path}, {name}: {} bytes from hyper's connection", got[0]);
+                stays = Some(got[1]);
             }
         }
     }
 }
 
-/// The answers before one that is given up are the client's, and wait for it to read them, on
-/// both connections alike. A client pipelines requests whose first answer is longer than the
-/// pipe holds, closes its side and reads nothing for a second. Corten's connection, where it
-/// has made every answer by then, finds the client's end where its write waits, takes back the
-/// last answer (none of it has gone) and goes on sending the ones before it; hyper's has begun
-/// none but the first, whose flush waits with the requests behind it unread, and it looks for
-/// no client's end past them. So neither drops the connection when the client's end comes: when
-/// the client reads at last it has every answer but the last, whole, from both. (How long
-/// either waits is the send timeout's to say, as for any write that waits:
+/// The answers to a client that pipelines, closes its side and reads late wait for it to read
+/// them, on both connections. A client pipelines requests whose first answer is longer than the
+/// pipe holds, closes its side and reads nothing for a second. hyper's connection has begun none
+/// but the first, whose flush waits with the requests behind it unread, and it answers every one
+/// but the last, whose head it reads with the client's end behind it. Corten's connection answers
+/// every request, since each came whole, and closes behind the last. Neither drops the
+/// connection when the client's end comes: when the client reads at last it has hyper's answers
+/// whole, from both, and the last from Corten's. (How long either waits is the send timeout's
+/// to say, as for any write that waits:
 /// `tests::h1::a_client_that_pipelines_and_reads_nothing_is_closed_at_the_send_timeout`.)
 #[tokio::test(start_paused = true)]
-async fn the_answers_before_one_given_up_wait_for_their_client_on_both_connections() {
+async fn the_answers_to_a_client_that_closes_its_side_and_reads_late_wait_for_it_on_both_connections() {
     const PIPE: usize = 1_024;
     const SHORT: usize = 3_000;
     let app = || {
@@ -3717,12 +4128,10 @@ async fn the_answers_before_one_given_up_wait_for_their_client_on_both_connectio
         App::new(Routes::from(table))
     };
     let (hyper, own) = (serve_app(app(), false, 32 * 1024), serve_app(app(), true, 32 * 1024));
-    // The first two have Corten's connection take an answer back; in the third the answer its
-    // write waits in has requests unread behind it, as hyper's always has.
     for paths in [vec!["/short", "/"], vec!["/short", "/short", "/"], vec!["/short", "/mid"], vec!["/mid", "/short", "/"]] {
         let sent: String = paths.iter().map(|path| format!("GET {path} HTTP/1.1\r\nhost: localhost\r\n\r\n")).collect();
         let mut got = Vec::new();
-        for (which, connect) in [("hyper's", &hyper), ("own", &own)] {
+        for (which, connect, answered) in [("hyper's", &hyper, paths.len() - 1), ("own", &own, paths.len())] {
             let (mut client, server) = tokio::io::duplex(PIPE);
             connect.send(server).expect("the server is listening");
             client.write_all(sent.as_bytes()).await.unwrap();
@@ -3732,11 +4141,11 @@ async fn the_answers_before_one_given_up_wait_for_their_client_on_both_connectio
             let mut all = Vec::new();
             client.read_to_end(&mut all).await.unwrap();
             let statuses = answers(&all).iter().map(|answer| answer.status).collect::<Vec<_>>();
-            assert_eq!(statuses, vec![200; paths.len() - 1], "{which}, {paths:?}: {} bytes", all.len());
+            assert_eq!(statuses, vec![200; answered], "{which}, {paths:?}: {} bytes", all.len());
             assert!(all.len() > SHORT, "{which}, {paths:?}: {} bytes, where the pipe holds {PIPE}", all.len());
             got.push(undated(&all));
         }
-        assert_eq!(got[1], got[0], "{paths:?}");
+        assert!(got[1].starts_with(&got[0]) && got[1].len() > got[0].len(), "{paths:?}");
     }
 }
 
