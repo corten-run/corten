@@ -1,15 +1,53 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { isDeepStrictEqual } from "node:util";
 import { replayBindingProof } from "./bindings.mjs";
+import { nuxtWriteEndpoint } from "./navigation.mjs";
 
 export const bindingFormSelector = ".marketplace__alert form";
+
+export function nuxtBindingReceiptSha256(form) {
+  return createHash("sha256").update(JSON.stringify([form?.enhancement, form?.bindingObservation])).digest("hex");
+}
+
+// The scoped inspector reads a particular mounted node in a native unique
+// context. A matching endpoint on another visit is not proof of this submit.
+export function nuxtActionWriteEndpoint(row, request, evidence, caseKey) {
+  const path = nuxtWriteEndpoint(row.formBefore, request, row.action.path);
+  const w = row.bindingWindow, j = evidence.platformLifecycle;
+  if (!path || !w?.native || !w.resources || !j || row.formBefore.bindingObservation.window !== w.id
+    || w.nuxtReceiptSha256 !== nuxtBindingReceiptSha256(row.formBefore)) return null;
+  const { frame, loader, context, uniqueId } = w.native;
+  const after = j.events.find((e) => e.event === "native-clock-sample" && e.phase === `binding-${w.id}-after-native-clock`);
+  if (!after || !validateBindingClockPhase(after, evidence, caseKey)
+    || !frame || frame !== j.target?.target || !loader || !Number.isFinite(w.native.observedAt) || w.native.observedAt > w.resources.at
+    || row.resourcesAtDOM?.realm !== w.resources.realm || row.resourcesAtDOM?.scope !== w.resources.scope) return null;
+  const submit = row.nuxtSubmit;
+  if (submit?.window !== w.id || submit.form !== w.form.backendNodeId || !Number.isFinite(submit.at)
+    || !Number.isFinite(evidence.clock.timeOrigin) || submit.at < evidence.clock.timeOrigin + row.dispatchStartedAt - 0.1) return null;
+  const commit = j.events.findLast((e) => e.event === "Page.frameNavigated" && e.frame === frame && e.receivedAt <= w.startedAt);
+  if (commit?.loader !== loader || commit.parent !== null || commit.receivedAt > w.native.observedAt) return null;
+  const dispatches = j.events.filter((e) => e.event === "Network.requestWillBeSent" && e.method === "POST"
+    && e.receivedAt >= row.dispatchStartedAt && e.receivedAt <= row.resourcesAtDOM.at);
+  const d = dispatches[0];
+  if (dispatches.length !== 1 || d.type !== "Fetch" || d.frame !== frame || d.loader !== loader
+    || d.path !== path || d.urlSha256 !== request.urlSha256 || d.redirectStatus !== null || !(d.at > after.at)
+    || d.initiator?.type !== "script" || d.initiator.urlSha256 !== null || d.initiator.path !== null || d.initiator.request !== null
+    || d.nuxtInitiator?.context !== context || !Number.isFinite(d.wall) || !(submit.at < d.wall)
+    || !Array.isArray(w.nuxtSites) || w.nuxtSites.length !== 5 || !isDeepStrictEqual(d.nuxtInitiator.frames, w.nuxtSites)
+    || d.document?.path !== row.action.path || d.sameDocumentOrigin !== true
+    || j.events.some((e) => e.receivedAt >= w.native.observedAt && e.receivedAt <= d.receivedAt
+      && (e.event === "Runtime.executionContextDestroyed" && (e.context === context || e.uniqueId === uniqueId)
+        || e.event === "Runtime.executionContextsCleared" || e.frame === frame
+          && (e.event === "Page.frameDetached" || e.event === "Page.frameNavigated" && e.loader !== loader
+            || e.event === "Runtime.executionContextCreated" && e.default && e.uniqueId !== uniqueId)))) return null;
+  return path;
+}
 
 // Harness observations only. No application callback or constructor is invoked.
 export async function beginBindingWindow(cdp, lifecycle, resources, identity) {
   const window = { id: randomUUID(), ...identity, startedAt: performance.now() };
-  await lifecycle.sampleNativeClock(`binding-${window.id}-before`);
   const { observer, realm, scope, at } = await resources.checkpoint();
   window.resources = { observer, realm, scope, at };
   window.native = structuredClone(lifecycle.realms.get(window.resources.realm));
@@ -18,8 +56,10 @@ export async function beginBindingWindow(cdp, lifecycle, resources, identity) {
   const document = await cdp.send("DOM.getDocument", { depth: 0 });
   const found = await cdp.send("DOM.querySelector", { nodeId: document.root.nodeId, selector: bindingFormSelector });
   const { node } = await cdp.send("DOM.describeNode", { nodeId: found.nodeId, depth: 0 });
-  assert.equal(node.localName, "form", "Pre-dispatch mounted form unavailable");
+  assert.ok(node.localName === "form" && Number.isSafeInteger(node.backendNodeId) && node.backendNodeId > 0,
+    "Pre-dispatch mounted form unavailable");
   window.form = { backendNodeId: node.backendNodeId, observedAt: performance.now(), selector: bindingFormSelector };
+  await lifecycle.sampleNativeClock(`binding-${window.id}-before`);
   return window;
 }
 

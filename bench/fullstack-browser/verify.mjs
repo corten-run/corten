@@ -15,13 +15,13 @@ import { accountsForActionResources, cleanupObserved, oldHomeCancellation, repla
   replayHotwireDocumentResources, replayLeptosDocumentResources, replaySvelteKitDocumentResources, usesReplacementDocumentResources } from "./document-navigation.mjs";
 import { reconcileUpstream } from "./upstream.mjs";
 import { classifyNoJSRequests, replacedRealm, validatePlatformRetirement } from "./lifecycle.mjs";
-import { expectedMutationBaseline, fallbackProbeKinds, leptosActionProbesProved, leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtActionWriteEndpoint, nuxtSubmitMissing, writeDestination } from "./navigation.mjs";
+import { expectedMutationBaseline, fallbackProbeKinds, leptosActionProbesProved, leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtSubmitMissing, writeDestination } from "./navigation.mjs";
 import { records as fixtureRecords } from "../marketplace/fixtures.mjs";
 import { comparePage } from "../marketplace/check.mjs";
 import { labels } from "../marketplace/records.mjs";
 import { createBrowserPlan } from "../workloads/browser.mjs";
 import { validateBindingArtifact } from "./binding-artifact.mjs";
-import { replayActionBinding, validateBindingWindow, validateBindingClockPhase } from "./binding-window.mjs";
+import { nuxtActionWriteEndpoint, replayActionBinding, validateBindingWindow, validateBindingClockPhase } from "./binding-window.mjs";
 import { openEvidence, encoded } from "./native-evidence.mjs";
 import { replaySource, replayBuildContext, replayTools } from "./native-source.mjs";
 import { replayExecution } from "./native-execution.mjs";

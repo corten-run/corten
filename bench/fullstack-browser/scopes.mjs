@@ -7,6 +7,9 @@ const primitives = new Set(["String", "encodeURIComponent"]);
 // The browser registers this exact installResourceObserver wrapper, not its captured callback.
 const resourceListenerSha256 = "1e87ba4c3289d40f2f6ef9075effebe0535fc0d5726a6fd124c58fa8b5b84540";
 const resourceFetchSha256 = "86f79db6a994131c6551605af469903f27ff0c3397976d69bcc99a1ecead049f";
+// Exact call sites relative to Chromium's FunctionLocation for the pinned
+// single-line functions. Order is the synchronous native Fetch stack.
+const nuxtCallOffsets = { forward: 11, raw: 1398, request: 19, helper: 118, listener: 23 };
 
 // Reads a mounted callback; it never calls a submit handler or installs one.
 function mountedHandler() {
@@ -133,6 +136,7 @@ export function scopedDestination(app, value, base, action) {
 
 export async function inspectScopedBinding(cdp, app, base, action, window = null) {
   const group = `native-binding-${randomUUID()}`, trace = [], seen = new Set();
+  const sites = {};
   const evaluate = async (expression) => (await cdp.send("Runtime.evaluate", {
     expression, objectGroup: group, returnByValue: false, silent: true,
     ...(window ? { uniqueContextId: window.native.uniqueId } : {}),
@@ -196,21 +200,30 @@ export async function inspectScopedBinding(cdp, app, base, action, window = null
     const helper = await binding(id, submit.expression.text);
     return helper?.type === "function" ? helper.objectId : null;
   };
-  const matches = async (id, digest) => {
+  const recordSite = async (id, name) => {
+    if (!window) return true;
+    const { internalProperties } = await cdp.send("Runtime.getProperties", { objectId: id, ownProperties: true });
+    const location = internalProperties?.find((p) => p.name === "[[FunctionLocation]]")?.value?.value;
+    if (!location || !/^\d{1,16}$/.test(location.scriptId) || ![location.lineNumber, location.columnNumber]
+      .every((n) => Number.isSafeInteger(n) && n >= 0)) return false;
+    sites[name] = { scriptId: location.scriptId, lineNumber: location.lineNumber, columnNumber: location.columnNumber + nuxtCallOffsets[name] };
+    return true;
+  };
+  const matches = async (id, name) => {
     const text = id && await source(id);
-    return typeof text === "string" && hash(text) === digest;
+    return typeof text === "string" && hash(text) === nuxtSubmitCode[name] && await recordSite(id, name);
   };
   const lexicalFunction = async (id, name) => {
     const value = await binding(id, name);
     return value?.type === "function" ? value.objectId : null;
   };
   const nuxtRequest = async (request) => {
-    if (!await matches(request, nuxtSubmitCode.request)) return false;
+    if (!await matches(request, "request")) return false;
     // These lexical slots belong to the exact emitted bodies above, not arbitrary functions with similar names.
     const raw = await lexicalFunction(request, "a");
-    if (!await matches(raw, nuxtSubmitCode.raw)) return false;
+    if (!await matches(raw, "raw")) return false;
     const forward = await lexicalFunction(raw, "t");
-    if (!await matches(forward, nuxtSubmitCode.forward)) return false;
+    if (!await matches(forward, "forward")) return false;
     const receiver = await binding(forward, nuxtSubmitCode.receiver), global = await evaluate("globalThis");
     if (!receiver?.objectId || !global?.objectId || !await sameObject(receiver.objectId, global.objectId)) return false;
     const fetch = (await cdp.send("Runtime.callFunctionOn", {
@@ -227,7 +240,7 @@ export async function inspectScopedBinding(cdp, app, base, action, window = null
   const nuxtEndpoint = async (id) => {
     const text = id && await source(id);
     // Bind control flow before reading the URL; POST-shaped syntax alone proves nothing.
-    if (typeof text !== "string" || hash(text) !== nuxtSubmitCode.helper) return null;
+    if (typeof text !== "string" || hash(text) !== nuxtSubmitCode.helper || !await recordSite(id, "helper")) return null;
     const file = parseNativeFunction(text);
     if (!file) return null;
     const posts = calls(file).filter(explicitPost);
@@ -282,7 +295,7 @@ export async function inspectScopedBinding(cdp, app, base, action, window = null
         }
         const file = typeof text === "string" && hash(text) === nuxtSubmitCode.listener && parseNativeFunction(text);
         const helper = file && await nuxtSubmit(id, file, registration.form);
-        if (helper) {
+        if (helper && await recordSite(id, "listener")) {
           trace.push({ sha256: nuxtSubmitCode.listener, depth: 0 });
           const candidate = await nuxtEndpoint(helper);
           const current = candidate && await nuxtRegistration();
@@ -293,6 +306,7 @@ export async function inspectScopedBinding(cdp, app, base, action, window = null
       const remote = await evaluate(`(${mountedHandler.toString()})()`);
       if (remote?.type === "function") observed = await walk(remote.objectId, 0);
     }
-    return { binding: observed, trace, reason: observed ? null : "No supported endpoint resolved from the mounted native handler" };
+    return { binding: observed, trace, reason: observed ? null : "No supported endpoint resolved from the mounted native handler",
+      ...(observed && window && app === "nuxt" ? { sites: Object.keys(nuxtCallOffsets).map((name) => sites[name]) } : {}) };
   } finally { await cdp.send("Runtime.releaseObjectGroup", { objectGroup: group }); }
 }

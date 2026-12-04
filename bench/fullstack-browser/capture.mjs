@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { browserCaptureSchema, validateBrowserCapture } from "../workloads/browser.mjs";
 import { candidates, settings as nativeSettings, sha256 } from "./contract.mjs";
-import { leptosActionProbesProved, leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtActionWriteEndpoint, nuxtSubmitMissing, writeDestination } from "./navigation.mjs";
+import { leptosActionProbesProved, leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtSubmitMissing, writeDestination } from "./navigation.mjs";
+import { nuxtActionWriteEndpoint } from "./binding-window.mjs";
 import { reconcileRequests } from "./ledger.mjs";
 import { accountsForActionResources, replayDocumentNavigation, replayJSReplacement,
   replayHotwireDocumentResources, replayLeptosDocumentResources, replaySvelteKitDocumentResources, usesReplacementDocumentResources } from "./document-navigation.mjs";

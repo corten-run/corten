@@ -144,6 +144,48 @@ export class LeptosSubmitTeardownError extends Error {
   constructor() { super("Leptos submit observer teardown unconfirmed"); }
 }
 
+export class NuxtSubmitTeardownError extends Error {
+  constructor() { super("Nuxt submit observer teardown unconfirmed"); }
+}
+
+// Only the exact mounted backend node can produce this trusted submit receipt.
+// The observer is in an isolated world and never calls application code.
+export async function observeNuxtSubmit(cdp, window) {
+  const { executionContextId } = await boundedSend(cdp, "Page.createIsolatedWorld",
+    { frameId: window.native.frame, worldName: "corten-nuxt-submit" });
+  const group = `nuxt-submit-${window.id}`;
+  const { object } = await boundedSend(cdp, "DOM.resolveNode",
+    { backendNodeId: window.form.backendNodeId, executionContextId, objectGroup: group });
+  const arm = function () {
+    const form = this;
+    if (!form.isConnected || document.querySelector(".marketplace__alert form") !== form) return null;
+    const stop = new AbortController();
+    let count = 0, at = null;
+    form.addEventListener("submit", (event) => {
+      count++;
+      if (event instanceof SubmitEvent && event.isTrusted && event.target === form && event.submitter?.form === form)
+        at = performance.timeOrigin + event.timeStamp;
+    }, { capture: true, passive: true, signal: stop.signal });
+    return function () { stop.abort(); return { removed: true, at: count === 1 ? at : null }; };
+  };
+  const call = (objectId, functionDeclaration, returnByValue) =>
+    boundedSend(cdp, "Runtime.callFunctionOn", { objectId, functionDeclaration, returnByValue, silent: true, objectGroup: group });
+  const release = () => boundedSend(cdp, "Runtime.releaseObjectGroup", { objectGroup: group });
+  let armed;
+  try { armed = await call(object.objectId, arm.toString(), false); }
+  catch { throw new NuxtSubmitTeardownError(); }
+  if (!armed.exceptionDetails && armed.result?.subtype === "null") { await release(); return null; }
+  if (armed.exceptionDetails || !armed.result?.objectId) throw new NuxtSubmitTeardownError();
+  return async () => {
+    try {
+      const { result, exceptionDetails } = await call(armed.result.objectId, "function(){return this()}", true);
+      if (exceptionDetails || result?.value?.removed !== true) throw new NuxtSubmitTeardownError();
+      return Number.isFinite(result.value.at) ? { window: window.id, form: window.form.backendNodeId, at: result.value.at } : null;
+    } catch { throw new NuxtSubmitTeardownError(); }
+    finally { await release().catch(() => {}); }
+  };
+}
+
 export async function observeLeptosSubmit(page, formReceipt) {
   const expected = formReceipt?.enhancement?.documentSha256;
   if (!expected) return null;

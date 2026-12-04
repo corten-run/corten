@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { nativeOriginId } from "./cancellations.mjs";
-import { validateBindingClockPhase } from "./binding-window.mjs";
 
 export const astroClientRouterPath = "/_astro/ClientRouter.astro_astro_type_script_index_0_lang.DEtyyQH2.js";
 export const astroClientRouterSha256 = "66a6c95bd79142c05edb86db0c10b4306d2e7549985150be120c005b47e41865";
@@ -96,38 +95,6 @@ export function nuxtWriteEndpoint(form, request, action) {
     && Object.keys(trace[1] ?? {}).length === 3 && trace[1]?.depth === 1 && trace[1].sha256 === nuxtSubmitCode.helper
     && trace[1].parentSha256 === nuxtSubmitCode.listener;
   return bounded(enhancement.trace) && bounded(bindingObservation.trace) ? path : null;
-}
-
-export function nuxtBindingReceiptSha256(form) {
-  return createHash("sha256").update(JSON.stringify([form?.enhancement, form?.bindingObservation])).digest("hex");
-}
-
-// The scoped inspector reads a particular mounted node in a native unique
-// context. A matching endpoint on another visit is not proof of this submit.
-export function nuxtActionWriteEndpoint(row, request, evidence, caseKey) {
-  const path = nuxtWriteEndpoint(row.formBefore, request, row.action.path);
-  const w = row.bindingWindow, j = evidence.platformLifecycle;
-  if (!path || !w?.native || !w.resources || !j || row.formBefore.bindingObservation.window !== w.id
-    || w.nuxtReceiptSha256 !== nuxtBindingReceiptSha256(row.formBefore)) return null;
-  const { frame, loader, context, uniqueId } = w.native;
-  const after = j.events.find((e) => e.event === "native-clock-sample" && e.phase === `binding-${w.id}-after-native-clock`);
-  if (!after || !validateBindingClockPhase(after, evidence, caseKey)
-    || !frame || frame !== j.target?.target || !loader || !Number.isFinite(w.native.observedAt) || w.native.observedAt > w.resources.at
-    || row.resourcesAtDOM?.realm !== w.resources.realm || row.resourcesAtDOM?.scope !== w.resources.scope) return null;
-  const commit = j.events.findLast((e) => e.event === "Page.frameNavigated" && e.frame === frame && e.receivedAt <= w.startedAt);
-  if (commit?.loader !== loader || commit.parent !== null || commit.receivedAt > w.native.observedAt) return null;
-  const dispatches = j.events.filter((e) => e.event === "Network.requestWillBeSent" && e.method === "POST"
-    && e.receivedAt >= row.dispatchStartedAt && e.receivedAt <= row.resourcesAtDOM.at);
-  const d = dispatches[0];
-  if (dispatches.length !== 1 || d.type !== "Fetch" || d.frame !== frame || d.loader !== loader
-    || d.path !== path || d.urlSha256 !== request.urlSha256 || d.redirectStatus !== null || !(d.at > after.at)
-    || d.document?.path !== row.action.path || d.sameDocumentOrigin !== true
-    || j.events.some((e) => e.receivedAt >= w.native.observedAt && e.receivedAt <= d.receivedAt
-      && (e.event === "Runtime.executionContextDestroyed" && (e.context === context || e.uniqueId === uniqueId)
-        || e.event === "Runtime.executionContextsCleared" || e.frame === frame
-          && (e.event === "Page.frameDetached" || e.event === "Page.frameNavigated" && e.loader !== loader
-            || e.event === "Runtime.executionContextCreated" && e.default && e.uniqueId !== uniqueId)))) return null;
-  return path;
 }
 
 export const leptosWriteMissing = "Leptos JavaScript write lacks a matching native form submit and server-action fetch";

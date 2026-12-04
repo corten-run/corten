@@ -14,6 +14,11 @@ import { reconcileRequests } from "./ledger.mjs";
 import { openEvidence } from "./native-evidence.mjs";
 import { cellReader } from "./cell-records.mjs";
 import { replayCell } from "./verify.mjs";
+import { validatePlatformRetirement } from "./lifecycle.mjs";
+import { beginBindingWindow } from "./binding-window.mjs";
+import { dispatch } from "./journey.mjs";
+import { chromium } from "@playwright/test";
+import { performance } from "node:perf_hooks";
 
 const fixture = records(), plan = createBrowserPlan({ records: fixture });
 const summary = () => ({ effectivePlan: plan, settings, cells: emptyCells(plan), images: {}, code: { diagnostic: true }, browser: null });
@@ -98,6 +103,66 @@ function nuxtCapture(folder) {
   return { profile, saved, good, project, replay };
 }
 
+function unrelatedNuxtInitiator(cell, saved, stackOnly = false) {
+  const e = cell.evidence, write = e.steps.find((r) => r.action.kind === "accepted-write");
+  for (const journal of [e.platformLifecycle, e.harnessClosedLifecycle]) {
+    const post = journal.events.find((r) => r.event === "Network.requestWillBeSent" && r.method === "POST"
+      && r.receivedAt >= write.dispatchStartedAt && r.receivedAt <= write.resourcesAtDOM.at);
+    if (stackOnly) post.nuxtInitiator.frames[0].scriptId = "99999999";
+    else Object.assign(post.initiator, { type: "script", path: "/unrelated-submit.js", scheme: "http:",
+      urlSha256: "1".repeat(64), sameDocumentOrigin: true, line: 0 });
+  }
+  const proof = (o) => validatePlatformRetirement(e.platformLifecycle, { ...o, observationMs: saved.settings.observationMs });
+  e.platformRetirementProofs = e.steps.filter((s) => s.platformRetirement).map((s) => ({ action: s.action.id, proof: proof(s.platformRetirement) }));
+  e.platformCleanupProof = proof({ realm: e.nativeCleanup.before.realm, retiredAt: e.nativeCleanup.navigation.at });
+  return cell;
+}
+
+test("Nuxt readers refuse the archived accepted write with an unrelated Chromium initiator",
+  { skip: !process.env.BROWSER_NUXT_PRE_DISPATCH_EVIDENCE, timeout: 180000 }, () => {
+    const { good, saved, project, replay } = nuxtCapture(process.env.BROWSER_NUXT_PRE_DISPATCH_EVIDENCE);
+    const bad = unrelatedNuxtInitiator(structuredClone(good), saved);
+    const projected = project(bad);
+    let refused = false;
+    try { replay(bad); } catch (error) { assert.match(error.message, new RegExp(nuxtSubmitMissing)); refused = true; }
+    assert.deepEqual([projected.outcome, projected.functionalPassed, refused], ["unsupported", null, true]);
+  });
+
+test("a disappearing binding form cannot open an orphan native clock", async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    await page.setContent('<div class="marketplace__alert"><form method="post"><button>Submit</button></form></div>');
+    const cdp = await page.context().newCDPSession(page), clocks = [];
+    const protocol = { send: async (method, args) => {
+      if (method === "DOM.querySelector") await page.locator("form").evaluate((node) => node.remove());
+      return cdp.send(method, args);
+    } };
+    const lifecycle = { sampleNativeClock: (phase) => clocks.push(phase), realms: new Map([["realm", { uniqueId: "context" }]]) };
+    await assert.rejects(beginBindingWindow(protocol, lifecycle,
+      { checkpoint: () => ({ observer: "observed", realm: "realm", scope: "scope", at: 0 }) }, { action: "write" }));
+    assert.deepEqual(clocks, []);
+  } finally { await browser.close(); }
+});
+
+test("Nuxt dispatch cannot click a replacement for the pinned form", async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    await page.setContent('<div class="marketplace__alert"><form><input name="email"><input name="target_price"><button type="submit">Submit</button></form></div>');
+    const form = await page.$("form");
+    await form.evaluate((old) => {
+      const replacement = old.cloneNode(true);
+      window.replacementSubmits = 0;
+      replacement.addEventListener("submit", (event) => { event.preventDefault(); window.replacementSubmits++; });
+      old.replaceWith(replacement);
+    });
+    await assert.rejects(dispatch(page, { kind: "accepted-write", input: { email: "control@example.test", target_price: "1.25" } },
+      performance.now() + 1000, form));
+    assert.equal(await page.evaluate(() => window.replacementSubmits), 0);
+  } finally { await browser.close(); }
+});
+
 test("Nuxt readers refuse a same-item mounted form borrowed from an earlier native document",
   { skip: !process.env.BROWSER_NUXT_LEGACY_EVIDENCE, timeout: 180000 }, () => {
     const { good, project, replay } = nuxtCapture(process.env.BROWSER_NUXT_LEGACY_EVIDENCE);
@@ -143,6 +208,15 @@ test("Nuxt strict export and saved replay agree on earned capture and both missi
     const derived = replay(good);
     assert.equal(derived.requestOutcome, "reconciled");
     assert.equal(derived.upstreamOutcome, "reconciled");
+    for (const stackOnly of [false, true]) {
+      const foreign = unrelatedNuxtInitiator(structuredClone(good), saved, stackOnly);
+      assert.throws(() => replay(foreign), new RegExp(nuxtSubmitMissing));
+      check(foreign, "unsupported", new RegExp(nuxtSubmitMissing));
+    }
+    const unattested = structuredClone(good);
+    unattested.evidence.steps.find((r) => r.action.kind === "accepted-write").nuxtSubmit = null;
+    assert.throws(() => replay(unattested), new RegExp(nuxtSubmitMissing));
+    check(unattested, "unsupported", new RegExp(nuxtSubmitMissing));
     const copied = structuredClone(good), writes = copied.evidence.steps.filter((r) => r.action.input);
     assert.equal(writes[0].action.path, writes[1].action.path);
     assert.equal(writes[0].bindingWindow.native.loader, writes[1].bindingWindow.native.loader);

@@ -300,6 +300,7 @@ export class PlatformLifecycle {
     cdp.on("Network.webSocketClosed", (e) => record("Network.webSocketClosed", { request: e.requestId, at: e.timestamp }));
     cdp.on("Network.requestWillBeSent", (e) => {
       const leptosInitiator = this.leptosScripts && e.request.method === "POST" ? leptosWasmInitiator(e, this.leptosScripts) : null;
+      const nuxtInitiator = this.moduleRegistrationMode === "nuxt" ? this.nuxtFetchCaller(e) : null;
       const markedHome = this.contextConfiguration.replacementHome === true;
       const opening = (this.contextConfiguration.leptosHome || markedHome)
         && e.type === "Document" && e.frameId === this.target?.target
@@ -323,6 +324,7 @@ export class PlatformLifecycle {
         ...(data ? { svelteKitDestination: data } : {}),
         ...(astroInitiator ? { astroInitiator } : {}),
         ...(leptosInitiator ? { leptosInitiator } : {}),
+        ...(nuxtInitiator ? { nuxtInitiator } : {}),
         redirectResponse: e.redirectResponse ? { ...address(e.redirectResponse.url), urlSha256: urlHash(e.redirectResponse.url), status: e.redirectResponse.status, timing: responseTiming(e.redirectResponse) } : null });
     });
     cdp.on("Network.requestWillBeSentExtraInfo", (e) => record("Network.requestWillBeSentExtraInfo", { request: e.requestId, at: e.connectTiming?.requestTime ?? null,
@@ -496,6 +498,23 @@ export class PlatformLifecycle {
       this.events.push({ event: "leptos-window-bootstrap", ...binding, sample: sample.observer, startedAt, receivedAt,
         scripts: [describe(observer, observer.hash), describe(glue, glue.hash), describe(wasm, createHash("sha256").update(bytes).digest("hex"))] });
     } catch { /* Incomplete native observations do not account for a registration. */ }
+  }
+  nuxtFetchCaller(e) {
+    if (e.request.method !== "POST" || e.type !== "Fetch" || e.frameId !== this.target?.target
+      || e.initiator?.type !== "script" || !sameOrigin(e.request.url, e.documentURL)) return null;
+    const live = [...this.contexts.values()].filter((c) => c.live && c.default && c.frame === e.frameId);
+    const stack = e.initiator.stack?.callFrames;
+    if (live.length !== 1 || !Array.isArray(stack) || stack.length < 5 || stack.length > 64) return null;
+    const context = live[0].context, scripts = this.cortenScripts?.get(context);
+    const first = stack[0], wrapper = scripts?.get(first.scriptId);
+    const skip = Number(first.url === "" && first.functionName === "globalThis.fetch" && wrapper?.hash === this.cortenObserverHash);
+    const frames = stack.slice(skip, skip + 5);
+    if (frames.length !== 5 || frames.some((f) => {
+      const script = scripts?.get(f.scriptId);
+      return !script?.isModule || script.hasSourceURL !== false || script.url !== f.url || !sameOrigin(f.url, e.documentURL)
+        || ![f.lineNumber, f.columnNumber].every((n) => Number.isSafeInteger(n) && n >= 0);
+    })) return null;
+    return { context, frames: frames.map(({ scriptId, lineNumber, columnNumber }) => ({ scriptId, lineNumber, columnNumber })) };
   }
   astroFetchCaller(e) {
     if (e.frameId !== this.target?.target || this.frames.get(e.frameId)?.loader !== e.loaderId

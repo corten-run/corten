@@ -3,7 +3,7 @@ import { performance } from "node:perf_hooks";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { settings, alertsFromReadback, nativeFailures, sha256 } from "./contract.mjs";
-import { architecture, classifyDisabledPreloads, LeptosSubmitTeardownError, nativeDOM, nativeForm, observeLeptosSubmit, observeNetwork, responseDocument,
+import { architecture, classifyDisabledPreloads, LeptosSubmitTeardownError, nativeDOM, nativeForm, NuxtSubmitTeardownError, observeLeptosSubmit, observeNuxtSubmit, observeNetwork, responseDocument,
   sanitizeNative, visibleDOM, observedContext, closeObservedContext } from "./observe.mjs";
 import { UpstreamAudit, reconcileUpstream, upstreamReadFailures } from "./upstream.mjs";
 import { reconcileRequests } from "./ledger.mjs";
@@ -12,12 +12,12 @@ import { accountsForActionResources, astroEnhancedAction, cleanupObserved, corte
   usesReplacementDocumentResources } from "./document-navigation.mjs";
 import { comparePage } from "../marketplace/check.mjs";
 import { labels } from "../marketplace/records.mjs";
-import { leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtActionWriteEndpoint, nuxtBindingReceiptSha256, nuxtSubmitMissing, nuxtWriteEndpoint, replacementHome, writeDestination } from "./navigation.mjs";
+import { leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, replacementHome, writeDestination } from "./navigation.mjs";
 import { mutationProbes } from "./probes.mjs";
 import { hotwireResourceObserverSource, installResourceObserver, leptosResourceObserverSource, nuxtResourceObserverSource, ResourceAudit } from "./resources.mjs";
 import { PlatformLifecycle, validatePlatformRetirement, classifyNoJSRequests, hotwireProgressPending, hotwireRenderFramePending } from "./lifecycle.mjs";
 import { BindingLinkObserver } from "./binding-links.mjs";
-import { beginBindingWindow, finishBindingWindow, replayActionBinding } from "./binding-window.mjs";
+import { beginBindingWindow, bindingFormSelector, finishBindingWindow, nuxtActionWriteEndpoint, nuxtBindingReceiptSha256, replayActionBinding } from "./binding-window.mjs";
 import { inspectScopedBinding } from "./scopes.mjs";
 import { retainPublicJSON } from "./native-responses.mjs";
 
@@ -161,7 +161,7 @@ export async function readStore(base, specification, request, observation = null
     return { ...observed, outcome: "read" };
   } catch (e) { e.readback = { ...observed, reason: e.message }; throw e; }
 }
-export async function dispatch(page, step, deadline) {
+export async function dispatch(page, step, deadline, pinnedForm = null) {
   const options = () => {
     if (deadline === undefined) return undefined;
     const timeout = deadline - performance.now();
@@ -177,7 +177,21 @@ export async function dispatch(page, step, deadline) {
     await form.locator('[name="sort"]').selectOption(step.query.sort ?? "asc", options());
     return form.locator('[type="submit"]').click(options());
   }
-  const form = page.locator(".marketplace__alert form");
+  if (pinnedForm) {
+    const controls = [];
+    try {
+      for (const selector of ['[name="email"]', '[name="target_price"]', '[type="submit"]']) {
+        const control = await pinnedForm.$(selector);
+        assert.ok(control, nuxtSubmitMissing);
+        controls.push(control);
+      }
+      await controls[0].fill(step.input.email, options());
+      await controls[1].fill(step.input.target_price, options());
+      if (step.kind === "invalid-email") await pinnedForm.evaluate((f) => { f.noValidate = true; });
+      return await controls[2].click(options());
+    } finally { await Promise.all(controls.map((control) => control.dispose().catch(() => {}))); }
+  }
+  const form = page.locator(bindingFormSelector);
   await form.locator('[name="email"]').fill(step.input.email, options());
   await form.locator('[name="target_price"]').fill(step.input.target_price, options());
   // Only bypass HTML validation for the server-invalid test. Native submit,
@@ -209,7 +223,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
   const runtimeErrors = [];
   const started = performance.now();
   const leptosWrites = app === "leptos" && profile.js;
-  evidence.clock = { origin: "node.performance.now", startedAt: started, ...(observation || leptosWrites ? { timeOrigin: performance.timeOrigin } : {}) };
+  evidence.clock = { origin: "node.performance.now", startedAt: started, ...(observation || leptosWrites || traceNuxt ? { timeOrigin: performance.timeOrigin } : {}) };
   const upstream = new UpstreamAudit(counters);
   evidence.upstreamLedger = upstream.ledger;
   const closeCaseContext = async () => {
@@ -276,15 +290,25 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       const offset = network.rows.length, errorsAt = runtimeErrors.length, networkErrorsAt = network.failures.length;
       const before = await page.evaluate(semanticSignature);
       const nativeBefore = await page.evaluate(nativeDOM);
-      if (profile.js && step.input && (app === "nextjs" || traceNuxt && nativeBefore.form)) row.bindingWindow = await beginBindingWindow(cdp, lifecycle, resources,
+      if (profile.js && step.input && app === "nextjs") row.bindingWindow = await beginBindingWindow(cdp, lifecycle, resources,
         { instance: evidence.bindingInstance, case: profile.key, action: step.id });
       row.formBefore = await nativeForm(page, nativeBefore, app, profile.js, cdp, Boolean(step.input) && !traceNuxt, row.bindingWindow);
       row.componentsBefore = nativeBefore.components;
-      if (traceNuxt && row.bindingWindow && row.formBefore) {
-        const receipt = await inspectScopedBinding(cdp, app, page.url(), row.formBefore.action, row.bindingWindow);
-        row.formBefore.enhancement = receipt.binding;
-        row.formBefore.bindingObservation = { trace: receipt.trace, reason: receipt.reason, window: row.bindingWindow.id };
-        row.bindingWindow.nuxtReceiptSha256 = nuxtBindingReceiptSha256(row.formBefore);
+      const nuxtWrite = traceNuxt && Boolean(step.input);
+      let nuxtForm;
+      if (nuxtWrite && row.formBefore) {
+        try {
+          nuxtForm = await page.$(bindingFormSelector);
+          if (nuxtForm) {
+            row.bindingWindow = await beginBindingWindow(cdp, lifecycle, resources,
+              { instance: evidence.bindingInstance, case: profile.key, action: step.id });
+            const receipt = await inspectScopedBinding(cdp, app, page.url(), row.formBefore.action, row.bindingWindow);
+            row.formBefore.enhancement = receipt.binding;
+            row.formBefore.bindingObservation = { trace: receipt.trace, reason: receipt.reason, window: row.bindingWindow.id };
+            row.bindingWindow.nuxtReceiptSha256 = nuxtBindingReceiptSha256(row.formBefore);
+            if (receipt.sites) row.bindingWindow.nuxtSites = receipt.sites;
+          }
+        } catch { /* An unavailable or replaced form cannot dispatch. Keep any opened window below. */ }
       }
       if (row.bindingWindow) await finishBindingWindow(lifecycle, row.bindingWindow, row.formBefore?.enhancement);
       const leptosForm = leptosWrites && step.input ? await observeLeptosSubmit(page, row.formBefore) : null;
@@ -313,11 +337,21 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       let astroBefore;
       try {
         let response;
+        let finishNuxtSubmit;
         try {
           if (traceAstro && evidence.architecture === "astro" && astroEnhancedAction(step.kind))
             astroBefore = await readAstroAnnouncement(page, deadline);
+          if (nuxtWrite) {
+            assert.ok(nuxtForm && row.bindingWindow?.nuxtSites, nuxtSubmitMissing);
+            finishNuxtSubmit = await observeNuxtSubmit(cdp, row.bindingWindow);
+            assert.ok(finishNuxtSubmit, nuxtSubmitMissing);
+          }
           response = step.kind === "initial" ? await page.goto(base + step.path, { waitUntil: "load" })
-            : await dispatch(page, step, astroBefore ? deadline : undefined);
+            : await dispatch(page, step, astroBefore || nuxtWrite ? deadline : undefined, nuxtForm);
+          if (finishNuxtSubmit) {
+            const finish = finishNuxtSubmit; finishNuxtSubmit = null;
+            row.nuxtSubmit = await finish();
+          }
           if (response?.status) row.navigationResponse = { status: response.status(), path: new URL(response.url()).pathname };
           row.timing.dispatchMs = performance.now() - at;
           if (step.kind !== "initial") await waitForSemanticChange(page, before, row.observerTransitions, deadline);
@@ -334,6 +368,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
           row.timing.settledObservedMs = performance.now() - at;
         } finally {
           if (leptosForm) row.leptosSubmit = await leptosForm.finish();
+          try { if (finishNuxtSubmit) row.nuxtSubmit = await finishNuxtSubmit(); }
+          finally { await nuxtForm?.dispose().catch(() => {}); }
         }
         row.resourcesAtDOM = await resources.checkpoint();
         if (traceHotwire) {
@@ -370,7 +406,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       } catch (e) {
         // An isolated-world listener may still be installed. Do not read more
         // page evidence; stop the journey and close the context in its finally.
-        if (e instanceof LeptosSubmitTeardownError) throw e;
+        if (e instanceof LeptosSubmitTeardownError || e instanceof NuxtSubmitTeardownError) throw e;
         row.failures.push(e.message);
         // A timeout must retain the page that actually failed, not only the
         // planned action. Extraction may itself fail; retain that reason too.
