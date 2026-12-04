@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmodSync, globSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
@@ -13,7 +14,7 @@ import { eventPaths, mainPushBase, selectEvidence, selectKernel, selectRequestCo
 import { LIMIT, LIST, run as checkBenchSize } from "./bench-size.mjs";
 import { canReuseRust } from "./ci-rust-scope.mjs";
 import { fixtureGitEnv } from "./fixture-git.mjs";
-import { selectApparatusTools } from "./ci-apparatus-tools.mjs";
+import { selectApparatusTools, selectLeptosTools } from "./ci-apparatus-tools.mjs";
 
 const root = new URL("../", import.meta.url);
 const workflow = parse(readFileSync(new URL(".github/workflows/catalog.yml", root), "utf8"));
@@ -1019,9 +1020,12 @@ function probeStep() {
 test("the React Router alert probe diagnoses a failed gate without hiding it, and ends inside its step", () => {
   const { steps, gate, probe, upload, results, if: condition, run, env, "timeout-minutes": minutes } = probeStep();
   assert.ok(gate >= 0 && gate < probe && probe < upload);
-  // A failed gate fails the job: no step or job in parity may turn a failure into a pass.
+  // A failed gate fails the job. Only these optional cache transport/setup steps may
+  // fail without failing the job; cache verification and all parity gates are strict.
   assert.equal(workflow.jobs.parity["continue-on-error"], undefined);
-  assert.deepEqual(steps.filter((step) => step["continue-on-error"] !== undefined).map((step) => step.name), []);
+  assert.deepEqual(steps.filter(step => step["continue-on-error"] !== undefined)
+    .map(step => [step.id, step["continue-on-error"]]), ["leptos-tools", "leptos-download", "leptos-builder",
+    "leptos-seed", "leptos-export", "leptos-upload"].map(id => [id, true]));
   // It runs for React Router after the gate passed or failed, and not after cancellation or a skip.
   for (const app of allApps) for (const outcome of ["success", "failure", "cancelled", "skipped"])
     assert.equal(probeRuns(condition, app, outcome), app === "react-router" && ["success", "failure"].includes(outcome), `${app} ${outcome}`);
@@ -1588,6 +1592,184 @@ function stub(runs, listing, first = [], find = assert.fail) {
 
 const single = value => ({ total_count: 1, artifacts: [value] });
 const verifiedArtifact = { artifact: artifact.id, run: run.id, sha256: artifact.digest.slice(7) };
+
+test("Catalog can only seed the Leptos tools stage from an exact successful Catalog push on main", async () => {
+  const producer = { ...run, path: ".github/workflows/catalog.yml", run_attempt: 1 };
+  const cache = { ...artifact, name: `catalog-leptos-tools-v1-${key}-1` };
+  const select = async (workflowRun, candidate) => selectLeptosTools(async (endpoint, query) => {
+    if (endpoint.endsWith("/actions/artifacts")) {
+      assert.equal(query.name, cache.name);
+      return { artifacts: [candidate] };
+    }
+    if (endpoint.endsWith(`/actions/runs/${producer.id}`)) return workflowRun;
+    assert.match(endpoint, /\/workflows\/catalog\.yml\/runs$/);
+    return { workflow_runs: [] };
+  }, repository, repositoryId, key);
+  assert.deepEqual(await select(producer, cache), verifiedArtifact);
+  for (const wrong of [run, { ...producer, event: "pull_request" },
+    { ...producer, event: "workflow_dispatch" }, { ...producer, conclusion: "failure" },
+    { ...producer, head_repository: { id: repositoryId + 1 } }]) {
+    assert.equal(await select(wrong, cache), null);
+  }
+  assert.equal(await select(producer, artifact), null, "Evidence tool bytes may not seed Catalog");
+  assert.equal(await select(producer, { ...cache, expired: true }), null);
+});
+
+test("Leptos tools helper changes keep native Leptos parity without fanning out", () => {
+  for (const path of ["scripts/catalog-leptos-tools.sh", "scripts/ci-apparatus-tools.mjs"]) {
+    assert.deepEqual(selectScope(["corten", "leptos", "gin"], [path]), { apps: ["leptos"], json: false });
+    assert.equal(selectEvidence([path]), true);
+    assert.equal(selectKernel([path]), true);
+  }
+});
+
+test("Leptos tools reuse remains an optional prelude to both production image builds", () => {
+  const { steps } = workflow.jobs.parity;
+  const lookup = steps.find(step => step.id === "leptos-tools");
+  const download = steps.find(step => step.id === "leptos-download");
+  const verify = steps.find(step => step.id === "leptos-verify");
+  const builder = steps.find(step => step.id === "leptos-builder");
+  const seed = steps.find(step => step.id === "leptos-seed");
+  const use = steps.find(step => step.id === "leptos-use");
+  const catalog = steps.find(step => step.name === "Build and verify both catalog sources");
+  const marketplace = steps.find(step => step.id === "marketplace");
+  const exportTools = steps.find(step => step.id === "leptos-export");
+  const uploadTools = steps.find(step => step.id === "leptos-upload");
+  const cleanup = steps.find(step => step.name === "Remove the private Leptos builder");
+  for (const step of [lookup, download, verify, builder, seed, use, exportTools, uploadTools, cleanup]) {
+    assert.match(step.if, /^(?:always\(\) && )?matrix\.app == 'leptos' && /, step.name);
+  }
+  assert.equal(lookup.if, "matrix.app == 'leptos' && vars.CATALOG_LEPTOS_TOOLS_CACHE != 'false' && " +
+    "(github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))");
+  assert.equal(download.with["artifact-ids"], "${{ steps.leptos-tools.outputs.artifact }}");
+  assert.equal(download.with["run-id"], "${{ steps.leptos-tools.outputs.run }}");
+  assert.equal(download.with["skip-decompress"], true);
+  assert.equal(verify.if, "matrix.app == 'leptos' && steps.leptos-download.outcome == 'success'");
+  assert.equal(verify["continue-on-error"], undefined);
+  assert.match(verify.run, /catalog-leptos-tools\.sh verify /);
+  assert.match(builder.if, /steps\.leptos-verify\.outcome == 'success'/);
+  assert.equal(seed.if, "matrix.app == 'leptos' && steps.leptos-verify.outcome == 'success' && steps.leptos-builder.outcome == 'success'");
+  assert.match(seed.run, /catalog-leptos-tools\.sh seed /);
+  assert.equal(seed["continue-on-error"], true);
+  const selectedBuilder = (builderStatus, downloadStatus, seedStatus, app = "leptos") => {
+    const expression = use.if.replaceAll("matrix.app", JSON.stringify(app))
+      .replaceAll("steps.leptos-builder.outcome", JSON.stringify(builderStatus))
+      .replaceAll("steps.leptos-download.outcome", JSON.stringify(downloadStatus))
+      .replaceAll("steps.leptos-seed.outcome", JSON.stringify(seedStatus));
+    assert.match(expression, /^(?:"[\w-]+"|'[\w-]+'|==|!=|&&|\|\||[()\s])+$/);
+    return Function("return " + expression)();
+  };
+  assert.equal(selectedBuilder("success", "success", "failure"), false, "use the ordinary builder after an import failure");
+  assert.equal(selectedBuilder("failure", "success", "skipped"), false, "use the ordinary builder after a startup failure");
+  assert.equal(selectedBuilder("success", "success", "success"), true);
+  assert.equal(selectedBuilder("success", "success", "success", "spring"), false);
+  assert.equal(selectedBuilder("success", "skipped", "skipped"), true, "cold main can fill its private builder");
+  assert.equal(catalog.if, undefined);
+  assert.equal(marketplace.if, "matrix.app != 'proa'");
+  for (const step of [catalog, marketplace]) assert.match(step.run, /--build --check-only/);
+  assert.ok(steps.indexOf(verify) < steps.indexOf(seed) && steps.indexOf(seed) < steps.indexOf(catalog));
+  assert.ok(steps.indexOf(marketplace) < steps.indexOf(exportTools));
+  assert.match(exportTools.if, /github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/);
+  assert.match(exportTools.if, /steps\.leptos-use\.outcome == 'success' && steps\.leptos-seed\.outputs\.cache != 'hit'/);
+  assert.match(cleanup.if, /^always\(\) && matrix\.app == 'leptos' && steps\.leptos-builder\.outcome/);
+  assert.match(cleanup.run, /catalog-leptos-tools\.sh remove /);
+});
+
+test("the Leptos cache keeps verification failures strict and reports completed seed vertices", {
+  skip: process.platform !== "linux" || spawnSync("jq", ["--version"]).status !== 0 ? "requires Linux Bash and jq" : false,
+}, t => {
+  const temp = mkdtempSync(join(tmpdir(), "catalog-tools-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const bin = join(temp, "bin");
+  const download = join(temp, "download");
+  const cache = join(temp, "import");
+  const calls = join(temp, "calls");
+  const script = fileURLToPath(new URL("./catalog-leptos-tools.sh", import.meta.url));
+  const sha = (text) => createHash("sha256").update(text).digest("hex");
+  const blob = "blob\n";
+  const layer = { digest: "sha256:" + sha(blob), size: Buffer.byteLength(blob) };
+  const descriptors = JSON.stringify({ schemaVersion: 2, config: layer, layers: [layer] }) + "\n";
+  const manifest = { digest: "sha256:" + sha(descriptors), size: Buffer.byteLength(descriptors) };
+  mkdirSync(bin);
+  mkdirSync(download);
+  writeFileSync(join(download, "fixture.zip"), "known fixture bytes");
+  writeFileSync(join(bin, "unzip"), '#!/bin/bash\nset -eu\necho unzip >> "$CALLS"\n' +
+    'mkdir -p "$4/blobs/sha256"\nprintf "%s\\n" "$INDEX" > "$4/index.json"\nprintf "%s\\n" "$LAYOUT" > "$4/oci-layout"\n' +
+    'printf "%s" "$DESCRIPTORS" > "$4/blobs/sha256/$MANIFEST"\n' +
+    'if test "$OMIT_BLOB" = 0; then printf "%s" "$BLOB_BODY" > "$4/blobs/sha256/$BLOB"; fi\n', { mode: 0o755 });
+  writeFileSync(join(bin, "docker"), '#!/bin/bash\nprintf "%s\\n" "$*" >> "$CALLS"\nprintf "%s\\n" "$EVENTS"\nexit "$DOCKER_STATUS"\n', { mode: 0o755 });
+  const invoke = (args, env = {}) => spawnSync("bash", [script, ...args], {
+    cwd: fileURLToPath(root), encoding: "utf8", timeout: 5000,
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CALLS: calls, MANIFEST: manifest.digest.slice(7),
+      BLOB: layer.digest.slice(7), BLOB_BODY: blob, OMIT_BLOB: "0",
+      INDEX: JSON.stringify({ schemaVersion: 2, manifests: [manifest] }), DESCRIPTORS: descriptors,
+      LAYOUT: '{"imageLayoutVersion":"1.0.0"}', EVENTS: "", DOCKER_STATUS: "0", ...env },
+  });
+  const refused = invoke(["verify", download, "0".repeat(64), cache]);
+  assert.equal(refused.status, 1, refused.stderr);
+  assert.match(refused.stderr, /archive digest does not match/);
+  assert.throws(() => readFileSync(calls), { code: "ENOENT" });
+  const digest = sha("known fixture bytes");
+  const bad = invoke(["verify", download, digest, join(temp, "bad")], { LAYOUT: "invalid" });
+  assert.notEqual(bad.status, 0);
+  assert.equal(readFileSync(calls, "utf8"), "unzip\n");
+  const incomplete = invoke(["verify", download, digest, join(temp, "incomplete")], { OMIT_BLOB: "1" });
+  assert.notEqual(incomplete.status, 0);
+  assert.match(incomplete.stderr, /missing cache blob or incorrect size/);
+  const corrupt = invoke(["verify", download, digest, join(temp, "corrupt")], { BLOB_BODY: "fake\n" });
+  assert.notEqual(corrupt.status, 0);
+  assert.match(corrupt.stderr, /cache blob digest does not match its descriptor/);
+  assert.equal(readFileSync(calls, "utf8"), "unzip\nunzip\nunzip\n");
+  const accepted = invoke(["verify", download, digest, cache]);
+  assert.equal(accepted.status, 0, accepted.stderr);
+  const expectedCalls = "unzip\n".repeat(4);
+  assert.equal(readFileSync(calls, "utf8"), expectedCalls);
+  const trace = join(temp, "seed.jsonl");
+  const seed = (env) => invoke(["seed", "private", cache, trace], env);
+  const lost = seed({ DOCKER_STATUS: "70" });
+  assert.equal(lost.status, 70, lost.stderr);
+  assert.equal(lost.stdout, "");
+  assert.match(lost.stderr, /use the normal build/);
+  assert.equal(readFileSync(calls, "utf8"), expectedCalls + "buildx build --builder private --platform linux/amd64 --progress rawjson " +
+    "--file bench/fullstack/apps/leptos/Dockerfile --target tools --cache-from type=local,src=" + cache + " " +
+    "--output type=cacheonly bench/fullstack/apps/leptos\n");
+  const tool = { name: "[tools 2/2] RUN CARGO_HOME=/tmp cargo install cargo-leptos --locked", completed: "2026-12-04T03:04:05Z",
+    inputs: ["sha256:" + "a".repeat(64)] };
+  const transfer = { ...tool, inputs: undefined };
+  for (const [vertex, outcome] of [[{ ...tool, cached: true }, "hit"], [tool, "miss"],
+    [{ ...tool, cached: true, completed: null }, "unobserved"],
+    [{ ...tool, cached: true, name: "[tools 1/2] RUN rustup target add wasm32-unknown-unknown" }, "unobserved"]]) {
+    const result = seed({ EVENTS: JSON.stringify({ vertexes: [transfer, vertex] }) });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), outcome);
+  }
+});
+
+test("Leptos cleanup requires a successful lookup and removes only its exact builder", {
+  skip: process.platform !== "linux" ? "requires Linux Bash" : false,
+}, t => {
+  const temp = mkdtempSync(join(tmpdir(), "catalog-tools-cleanup-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const calls = join(temp, "calls");
+  const script = fileURLToPath(new URL("./catalog-leptos-tools.sh", import.meta.url));
+  writeFileSync(join(temp, "docker"), '#!/bin/bash\nprintf "%s\\n" "$*" >> "$CALLS"\n' +
+    'case "$2" in ls) printf "%s\\n" "$BUILDERS"; exit "$LS_STATUS";; rm) exit "$RM_STATUS";; esac\n', { mode: 0o755 });
+  const remove = (listing, lookup = "0", deletion = "0") => {
+    writeFileSync(calls, "");
+    const result = spawnSync("bash", [script, "remove", "private"], {
+      cwd: fileURLToPath(root), encoding: "utf8", timeout: 5000,
+      env: { ...process.env, PATH: `${temp}:${process.env.PATH}`, CALLS: calls, BUILDERS: listing,
+        LS_STATUS: lookup, RM_STATUS: deletion },
+    });
+    return { status: result.status, stderr: result.stderr, calls: readFileSync(calls, "utf8") };
+  };
+  const ls = "buildx ls --format {{.Name}}\n";
+  assert.deepEqual(remove("private-other"), { status: 0, stderr: "", calls: ls });
+  assert.deepEqual(remove("private-other\nprivate"), { status: 0, stderr: "", calls: ls + "buildx rm private\n" });
+  assert.deepEqual(remove("private", "0", "70"), { status: 70, stderr: "", calls: ls + "buildx rm private\n" });
+  assert.deepEqual(remove("private", "70"), { status: 1,
+    stderr: "Could not confirm whether the private Leptos builder remains.\n", calls: ls });
+});
 
 test("only a successful same-repository main push can supply the immutable artifact ID", async () => {
   const { calls, select } = stub([run], () => single(artifact));

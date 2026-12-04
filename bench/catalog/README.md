@@ -390,6 +390,21 @@ and the guarded check commands in bash; only the probe test also needs GNU `time
 host without bash skips the shell tests, and one without GNU `timeout` skips only the probe test,
 each with its reason; hosted CI always runs them.
 
+On pull requests and pushes to `main`, the hosted Leptos cell reuses only the Dockerfile's
+`tools` stage, from a completed, successful Catalog run on this repository's `main`.
+Manual dispatches use the ordinary builder. Reuse checks the downloaded archive's digest
+and the declared size and digest of each referenced OCI blob before importing it into a private
+builder. A missing cache or unavailable download uses the normal build. A mismatch is refused;
+if the verified archive cannot seed the private builder within 90 seconds, both parity checks
+use the ordinary builder. The key binds the Dockerfile, platform and BuildKit image. Catalog
+and Marketplace still build their production images and run both sources. Only a completed
+cached `cargo install cargo-leptos` vertex in the seed solve counts as a hit. Set the Actions
+variable `CATALOG_LEPTOS_TOOLS_CACHE=false` to turn reuse off. To check what reuse saves,
+compare cold and warm job durations excluding queue time: use the separate lookup, download,
+verification, seed, export and upload steps, the tools and app compilation entries in
+`build-leptos.log`, and the source check timestamps in `run.log`. Reuse does not apply to
+benchmark runs or change saved evidence.
+
 The generator explicitly gives only its public synthetic `fixtures/catalog.json` mode 0644
 and its `fixtures/` directory mode 0755, including when regenerating under umask 0077.
 Non-root native image users can read the read-only mount without opening checkout parents,

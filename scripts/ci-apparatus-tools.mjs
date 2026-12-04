@@ -2,15 +2,16 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
-const workflow = ".github/workflows/benchmark-evidence.yml";
+const evidence = { file: "benchmark-evidence.yml", artifact: "evidence-git-v1" };
+const leptos = { file: "catalog.yml", artifact: "catalog-leptos-tools-v1" };
 const artifactCount = 20;
 const fallbackCount = 4;
 const sha256 = /^[0-9a-f]{64}$/;
 const fullSha = /^[0-9a-f]{40}$/;
 const positiveInteger = value => Number.isSafeInteger(value) && value > 0;
 
-function trustedRun(run, repositoryId) {
-  return run?.path === workflow && run.event === "push" && run.head_branch === "main" &&
+function trustedRun(run, repositoryId, file) {
+  return run?.path === `.github/workflows/${file}` && run.event === "push" && run.head_branch === "main" &&
     run.status === "completed" && run.conclusion === "success" &&
     run.repository?.id === repositoryId && run.head_repository?.id === repositoryId &&
     positiveInteger(run.id) && positiveInteger(run.run_attempt) &&
@@ -29,11 +30,11 @@ function artifactOrigin(artifact, name, repositoryId) {
   return origin;
 }
 
-export async function selectApparatusTools(get, repository, repositoryId, key) {
+async function selectVerifiedMainTools(get, repository, repositoryId, key, { file, artifact: prefix }) {
   if (typeof repository !== "string" || !/^[a-z\d_.-]+\/[a-z\d_.-]+$/i.test(repository) ||
       !positiveInteger(repositoryId) || typeof key !== "string" || !sha256.test(key)) return null;
   const api = `repos/${repository}/actions`;
-  const nameFor = attempt => `evidence-git-v1-${key}-${attempt}`;
+  const nameFor = attempt => `${prefix}-${key}-${attempt}`;
   // Look for actual first-attempt exports, not just runs that happened to finish successfully.
   // A successful run that skipped tooling must not push a retained install out of the window.
   const { artifacts: first } = await get(`${api}/artifacts`, { name: nameFor(1), per_page: String(artifactCount) });
@@ -42,19 +43,19 @@ export async function selectApparatusTools(get, repository, repositoryId, key) {
     const origin = artifactOrigin(artifact, nameFor(1), repositoryId);
     if (!origin) continue;
     const run = await get(`${api}/runs/${origin.id}`, {});
-    if (trustedRun(run, repositoryId) && run.run_attempt === 1 &&
+    if (trustedRun(run, repositoryId, file) && run.run_attempt === 1 &&
         origin.id === run.id && origin.head_sha === run.head_sha) {
       return { artifact: artifact.id, run: run.id, sha256: artifact.digest.slice(7) };
     }
   }
   // A burst of PR artifacts can hide a main export, and successful reruns have
   // separate names. Try a few recent main pushes, requiring each exact attempt.
-  const { workflow_runs: runs } = await get(`${api}/workflows/benchmark-evidence.yml/runs`, {
+  const { workflow_runs: runs } = await get(`${api}/workflows/${file}/runs`, {
     branch: "main", event: "push", status: "success", per_page: String(fallbackCount),
   });
   if (!Array.isArray(runs)) return null;
   for (const run of runs.slice(0, fallbackCount)) {
-    if (!trustedRun(run, repositoryId)) continue;
+    if (!trustedRun(run, repositoryId, file)) continue;
     const name = nameFor(run.run_attempt);
     const { total_count: count, artifacts } = await get(`${api}/runs/${run.id}/artifacts`, {
       name, per_page: "1",
@@ -68,6 +69,14 @@ export async function selectApparatusTools(get, repository, repositoryId, key) {
   return null;
 }
 
+export function selectApparatusTools(get, repository, repositoryId, key) {
+  return selectVerifiedMainTools(get, repository, repositoryId, key, evidence);
+}
+
+export function selectLeptosTools(get, repository, repositoryId, key) {
+  return selectVerifiedMainTools(get, repository, repositoryId, key, leptos);
+}
+
 function githubGet(endpoint, query, deadline) {
   const remaining = Math.floor(deadline - performance.now());
   if (remaining < 1) throw new Error("Artifact lookup deadline passed");
@@ -79,13 +88,17 @@ function githubGet(endpoint, query, deadline) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { GITHUB_REPOSITORY, GITHUB_REPOSITORY_ID, GITHUB_OUTPUT } = process.env;
+  const [, , key, kind] = process.argv;
+  if (kind !== undefined && kind !== "leptos") throw new Error("Unknown tools artifact kind");
+  const select = kind === "leptos" ? selectLeptosTools : selectApparatusTools;
   let match;
   try {
     const deadline = performance.now() + 18_000;
-    match = await selectApparatusTools((endpoint, query) => githubGet(endpoint, query, deadline),
-      GITHUB_REPOSITORY, Number(GITHUB_REPOSITORY_ID), process.argv[2]);
+    match = await select((endpoint, query) => githubGet(endpoint, query, deadline),
+      GITHUB_REPOSITORY, Number(GITHUB_REPOSITORY_ID), key);
   } catch {
-    console.log("Benchmark Evidence artifact lookup unavailable; using signed Git source");
+    console.log(kind === "leptos" ? "Catalog tools artifact lookup unavailable; building Leptos tools from source"
+      : "Benchmark Evidence artifact lookup unavailable; using signed Git source");
   }
   if (match) {
     appendFileSync(GITHUB_OUTPUT, `artifact=${match.artifact}\nrun=${match.run}\nsha256=${match.sha256}\n`);
