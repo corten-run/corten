@@ -6,13 +6,13 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeF
 import { hostname, platform, release } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterPhase, browserRowsSchema, cpuSettings, imageBuildTimeoutMs, imageProvenance, inventory, parseArgs, passPlan, phaseEnd, phases, profileEncoding, rawPassName, readLoadSummary, readOutcome, resultSchema, sources, stageAggregate, statsPhaseErrors, timedProfilesFor, upstreamErrors } from "./run-contract.mjs";
+import { afterPhase, browserRowsSchema, cpuSettings, imageBuildTimeoutMs, imageProvenance, inventory, parseArgs, passPlan, phaseEnd, phases, profileEncoding, rawPassName, readLoadSummary, readOutcome, recordRuntimeObservations, resultSchema, sources, stageAggregate, statsPhaseErrors, timedProfilesFor, upstreamErrors } from "./run-contract.mjs";
 import { locales, workload } from "./contract.mjs";
 import { admitted, boundedFeatureProfile, boundedQualificationSettings, validateActiveQualification } from "./feature-contract.mjs";
 import { validateMarketplace } from "./records.mjs";
 import { commandRunner } from "../catalog/output.mjs";
 import { sampleStats } from "../catalog/stats.mjs";
-import { browserAcceptEncoding, containerReceipt, encodingSampleWindowMs, evidenceVersion, imageReceipt, loadCommand, nodeImage, readLoadWithCoding, sourceTree, validateEncodingSamples } from "./raw-contract.mjs";
+import { browserAcceptEncoding, containerReceipt, encodingSampleWindowMs, evidenceVersion, imageReceipt, loadCommand, nodeImage, readLoadWithCoding, runtimeObservationsFile, sourceTree, validateEncodingSamples } from "./raw-contract.mjs";
 import { retainLoadEvidence } from "./load-evidence.mjs";
 import { describeK6, k6Image } from "../load-tool.mjs";
 
@@ -469,6 +469,12 @@ try {
       run.finishedAt = new Date().toISOString();
       for (const phase of phases) (entry.phases[key] ??= {})[phase] = stageAggregate(entry.runs[key], phase, options.passes);
       save();
+    }
+    if (recordRuntimeObservations && summary.failures.length === 0 && !interrupted) {
+      const { captureRuntimeObservations } = await import("./runtime-observation-run.mjs");
+      const observations = await captureRuntimeObservations(summary, docker);
+      retain(join(folder, runtimeObservationsFile), observations);
+      for (const [app, { observation }] of Object.entries(observations.apps)) summary.apps[app].runtimeObservation = observation;
     }
   }
   summary.finishedCommit = await command("git", ["rev-parse", "HEAD"]);
