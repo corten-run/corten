@@ -498,7 +498,7 @@ export class PlatformLifecycle {
       const id = script.executionContextId, context = this.contexts.get(id);
       if (!context?.live || !context.default || context.frame !== this.target.target) return;
       // Transient harness evaluations cannot be the observer or a native module caller.
-      if (this.moduleRegistrationMode && (script.hasSourceURL
+      if ((this.moduleRegistrationMode || mode === "astro") && (script.hasSourceURL
         || !(script.isModule && script.url || script.hash === this.cortenObserverHash))) return;
       if (!this.cortenScripts.has(id)) this.cortenScripts.set(id, new Map());
       const scripts = this.cortenScripts.get(id);

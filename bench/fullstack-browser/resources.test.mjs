@@ -243,6 +243,29 @@ navigation.currentEntry.addEventListener("dispose", () => {});`;
   } finally { await browser.close(); }
 });
 
+test("Astro can still prove its module after many harness evaluations", { timeout: 30000 }, async () => {
+  const browser = await chromium.launch({ headless: true });
+  const script = 'window.addEventListener("popstate", () => {});';
+  try {
+    const context = await browser.newContext(), page = await context.newPage();
+    await page.route("http://127.0.0.1/**", (route) => new URL(route.request().url()).pathname === "/router.mjs"
+      ? route.fulfill({ contentType: "text/javascript", body: script })
+      : route.fulfill({ contentType: "text/html", body: '<article class=marketplace></article><script type=module src="/router.mjs"></script>' }));
+    const cdp = await context.newCDPSession(page), lifecycle = new PlatformLifecycle(cdp);
+    await lifecycle.enable(); await lifecycle.enableDomains();
+    await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})(true);`, "astro");
+    const resources = new ResourceAudit(page, cdp, true, lifecycle);
+    await page.goto("http://127.0.0.1/marketplace/en-US/item_1");
+    const receipt = () => resources.checkpoint().then((sample) => lifecycle.documentResourceReceipt(sample));
+    const before = await receipt();
+    assert.equal(before?.scriptSha256, createHash("sha256").update(script).digest("hex"));
+    for (let i = 0; i < 140; i++) await page.evaluate(String(i));
+    assert.deepEqual((await receipt())?.registrations, before.registrations);
+    await page.evaluate(() => window.addEventListener("load", () => {}));
+    assert.equal(await receipt(), null, "a harness callback must not borrow the module identity");
+  } finally { await browser.close(); }
+});
+
 test("Corten hover timer receipts bind a one-shot clock until it is released", { timeout: 30000 }, async () => {
   const browser = await chromium.launch({ headless: true });
   const script = `document.addEventListener("click", () => {

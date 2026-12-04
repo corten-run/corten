@@ -216,7 +216,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     network.attachCDP(cdp, lifecycle);
     resources = new ResourceAudit(page, cdp, profile.js, lifecycle);
     await lifecycle.enableDomains(); await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
-    if (traceCortenLanding || traceAstro) await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})(true);`);
+    if (traceCortenLanding || traceAstro)
+      await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})(true);`, traceAstro ? "astro" : undefined);
     if (traceLeptos) await lifecycle.observeLeptosRegistrations(leptosResourceObserverSource);
     if (traceSvelteKit) await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})("sveltekit");`, "sveltekit");
     if (traceHotwire) await lifecycle.observeCortenRegistrations(hotwireResourceObserverSource, "hotwire");
