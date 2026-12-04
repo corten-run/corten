@@ -246,6 +246,8 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/ts6" --no-save --package-lock=false typescript@6.0.3
           node "$RUNNER_TEMP/ts6/node_modules/typescript/bin/tsc" --version
           node "$RUNNER_TEMP/ts6/node_modules/typescript/bin/tsc" -p jsconfig.json
+      - name: Stub previews, appends and refuses duplicates without rewriting handlers
+        run: cargo test -p corten-cli preview_create_append_and_refuse_without_rewriting -- --ignored
       - name: Pinned compiler checks the template's scripts
         run: cargo test -p corten-cli the_pinned_repository_compiler_checks_template_scripts -- --ignored --nocapture
       # No cargo build between the commands: corten new and corten ui add write the lock the
