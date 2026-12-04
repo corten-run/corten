@@ -10,7 +10,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
 import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
-import { expectedShelf, fixturePath, heading, headingEdit, nextConfig, pair, pairedCheckout, pairOrder, sourceEdit, verifyShelf, withPairedCheckout, withPairedSaves } from "./paired-reload-input.mjs";
+import { expectedShelf, fixturePath, heading, headingEdit, nextConfig, pair, pairedCheckout, pairedToolVersions, pairOrder, sourceEdit, verifyShelf, withPairedCheckout, withPairedSaves } from "./paired-reload-input.mjs";
 import { linkedProbeGit, observeSave, probeHeadings, probeSourcePath, replaceProbeSource, watchDevStream, watchlistSource, withProbeCleanup, withProbeLock, withProbePage } from "./reload-probe.mjs";
 
 test("paired reload changes the same visible heading in each real home view and nothing else", () => {
@@ -68,6 +68,39 @@ function pairedGitFixture(t) {
   git(["worktree", "add", "--quiet", "--detach", linked]);
   return { primary, linked, checkout: linkedProbeGit(linked, env), commit: git(["rev-parse", "HEAD"]), files, other };
 }
+
+test("paired reload checks its version pin and installed tool manifests before reporting versions", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "corten-paired-tools-"));
+  t.after(() => rmSync(root, { recursive: true }));
+  const nextDir = "bench/fullstack/apps/nextjs";
+  const manifest = join(root, nextDir, "node_modules/next/package.json");
+  mkdirSync(dirname(manifest), { recursive: true });
+  const source = (path) => readFileSync(new URL(`../../${path}`, import.meta.url));
+  const harness = JSON.parse(source("package-lock.json"));
+  const nextLock = JSON.parse(source(`${nextDir}/package-lock.json`));
+  const node = `v${source(".node-version").toString().trim()}`;
+  const next = nextLock.packages["node_modules/next"].version;
+  const tracked = (path) => ({ bytes: path === "package-lock.json"
+    ? Buffer.from(JSON.stringify(harness)) : source(path) });
+  const capture = () => pairedToolVersions(root, tracked, node);
+  assert.throws(() => pairedToolVersions(root, tracked, "v0.0.0"), /needs the Node version in .node-version/);
+  assert.throws(capture, /installed next manifest does not match/);
+
+  writeFileSync(manifest, JSON.stringify({ name: "next", version: next }));
+  const observed = capture();
+  assert.equal(observed.node, node);
+  assert.equal(observed.next, next);
+  assert.equal(observed.playwrightTest, harness.packages["node_modules/@playwright/test"].version);
+  assert.equal(observed.playwright, harness.packages["node_modules/playwright"].version);
+  assert.equal(observed.playwrightCore, harness.packages["node_modules/playwright-core"].version);
+  assert.match(observed.harnessLockSha256, /^[0-9a-f]{64}$/);
+
+  writeFileSync(manifest, JSON.stringify({ name: "next", version: "0.0.0" }));
+  assert.throws(capture, /installed next manifest does not match/);
+  writeFileSync(manifest, JSON.stringify({ name: "next", version: next }));
+  delete harness.packages["node_modules/playwright-core"];
+  assert.throws(capture, /installed playwright-core manifest does not match/);
+});
 
 test("paired reload admits only an unstaged Next config rewrite in the linked checkout", (t) => {
   const { linked, checkout, commit, files, other } = pairedGitFixture(t);
