@@ -947,7 +947,12 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                             #[cfg(test)]
                             ENDS_SEEN.set(ENDS_SEEN.get() + usize::from(self.eof));
                         }
-                        Err(error) => return self.end_read(error),
+                        // Never the header timeout's ([`Conn::end_read`]): the watch expires a
+                        // connection only while it is idle, from the flush of its last answer to
+                        // the next head, and a look is made only while a request is answered or
+                        // behind answers not yet flushed. Telling them apart here costs every
+                        // request (`close-own`, `docs/design.md#own-http1-half-close`).
+                        Err(error) => return Err(self.fail_read(error)),
                     }
                 }
             }
@@ -2233,27 +2238,26 @@ mod tests {
         assert!(matches!(result, Poll::Ready(Ok(1))), "{result:?}");
     }
 
-    /// A look for the client's end that meets the header timeout, before the next request or
-    /// past an upload given up (`ends`), ends the reading as a clean end does: the timeout is the
-    /// server's own limit, not a read the transport failed, and is not latched as one.
+    /// A look past an upload given up (`ends`) that meets the header timeout ends the reading as
+    /// a clean end does: the timeout is the server's own limit, not a read the transport failed,
+    /// and is not latched as one. (The look before a request, which never meets it, is left as it
+    /// was: see [`Conn::poll_left`].)
     #[tokio::test]
-    async fn a_look_that_meets_the_header_timeout_ends_the_reading_as_a_clean_end_does() {
+    async fn a_look_past_an_upload_that_meets_the_header_timeout_ends_the_reading_as_a_clean_end_does() {
         let clock = crate::watch::Clock::start(Some(Duration::from_millis(20)), None).unwrap();
-        for upload in [false, true] {
-            let watch = clock.watch();
-            let started = std::time::Instant::now();
-            while !watch.expired() {
-                assert!(started.elapsed() < Duration::from_secs(5), "the idle connection expires");
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-            let (_client, pipe) = tokio::io::duplex(64);
-            let io = crate::watch::Watched { io: pipe, watch: Some(watch), _open: None };
-            let mut conn = Conn::new(io, 32 * 1024, None, true);
-            conn.ends = upload;
-            let looked = poll_fn(|cx| Poll::Ready(conn.poll_left(cx))).await;
-            assert!(looked.is_ok(), "upload: {upload}: {looked:?}");
-            assert!(!conn.read_failed && conn.eof, "upload: {upload}");
+        let watch = clock.watch();
+        let started = std::time::Instant::now();
+        while !watch.expired() {
+            assert!(started.elapsed() < Duration::from_secs(5), "the idle connection expires");
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
+        let (_client, pipe) = tokio::io::duplex(64);
+        let io = crate::watch::Watched { io: pipe, watch: Some(watch), _open: None };
+        let mut conn = Conn::new(io, 32 * 1024, None, true);
+        conn.ends = true;
+        let looked = poll_fn(|cx| Poll::Ready(conn.poll_left(cx))).await;
+        assert!(looked.is_ok(), "{looked:?}");
+        assert!(!conn.read_failed && conn.eof);
     }
 
     #[tokio::test(start_paused = true)]

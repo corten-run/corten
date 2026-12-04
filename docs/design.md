@@ -12045,7 +12045,9 @@ rules something out.
     watch reports as a read's `TimedOut`, ends the reading as the client's clean end does: in the
     read for a head, in a read of an upload a task still holds behind its whole answer (the
     connection is idle from that answer's flush), in the read past a body its app dropped, and
-    in a look. A send that fails while the connection reads a head ends it as the client's end
+    in the look past an upload given up. The look for the client's end is made only while a
+    request is answered or behind answers not yet flushed, never while the connection is idle,
+    the only time its watch expires it, so it never meets the header timeout. A send that fails while the connection reads a head ends it as the client's end
     does, below; the delivery behind it finds that failure again only because the transport
     repeats it, as on `main`, and a transport whose write fails once and then waits is waited
     for under the send timeout. Before this round a look
@@ -12097,12 +12099,15 @@ rules something out.
     The eighth review found the rule held for the read for a head alone. A task that outlives
     its handler and reads the upload behind a whole answer can meet the header timeout, since
     the connection is idle from that answer's flush, and so can the read past a body the task
-    then drops; both, and the looks, took it for a failed read, so the close tried its shutdown
-    once, where `main` ended the body's read and waited for the shutdown. They now end the
-    reading as a clean end does, and the task's read still fails (`Broken::Reading`)
-    (`an_upload_read_past_the_header_timeout_waits_for_the_shutdown`, its `dropped` twin, a
-    third under a send timeout that bounds that wait, and
-    `a_look_that_meets_the_header_timeout_ends_the_reading_as_a_clean_end_does`). The same
+    then drops; both took it for a failed read, so the close tried its shutdown once, where
+    `main` ended the body's read and waited for the shutdown. They now end the reading as a
+    clean end does, and the task's read still fails (`Broken::Reading`)
+    (`an_upload_read_past_the_header_timeout_waits_for_the_shutdown`, its `dropped` twin, and a
+    third under a send timeout that bounds that wait), as does the look past an upload given up
+    (`a_look_past_an_upload_that_meets_the_header_timeout_ends_the_reading_as_a_clean_end_does`).
+    The look before a request is left as it was: it never meets the header timeout (above), and
+    telling the two apart there, in its own arm or in the look's read, cost `close-own` about 20
+    instructions a request in nine counts each, past this change's bound. The same
     review found no test held the send's failure while a head is read:
     `a_send_that_fails_while_a_head_is_read_ends_the_connection_by_its_delivery_and_close` takes
     a writer that fails once, before the read and behind it, since one that keeps failing ends
