@@ -12298,6 +12298,9 @@ rules something out.
     reset. The socket test requires a complete answer followed by EOF rather than counting a
     reset as a close.
     `a_closing_answer_still_queued_to_send_is_not_reset_by_unread_input` fails without the drain.
+    The drain also changed what the differential gate saw of a last request a server answers
+    before it has all of it, until the gate's capture was fixed (the gate's account below, of
+    2026-12-04).
 
     On a runtime with no clock (built with `enable_io()` alone) making a timer panics. A server
     of the own connection asks once, as it starts, whether its runtime has one, by making a
@@ -13428,6 +13431,51 @@ rules something out.
     half-close reads it, so the replay differs from it by the sixth class as well and the judge,
     which takes the ninth together with the fifth alone, fails it closed.
 
+    The closing drain (above) changed what the gate's capture saw. Until 2026-12-04 the gate
+    kept only the snapshot taken before its last request whenever that request did not go out
+    whole, so a server that answered the part it had read and closed was recorded as silent
+    and open. That was alike on both connections while both closed with the rest of the request
+    unread. With the drain, this connection reads the rest after its answer, so the client's
+    write goes out whole and the answer was kept, while hyper closes with the rest unread and
+    the same answer was hidden. Four streams failed so at 30,000 a seed, each as this connection
+    answering more requests than hyper, in both builds: 20625 of seed 5300000011, 32549 of
+    7706029295, 28941 of 424242 and 33789 of 77777777. Each ends in a head that the last request
+    takes past the 700-byte limit over a pipe that holds 64 bytes, and both connections send the
+    same complete 431 with `connection: close` (RFC 9110 section 5.4 requires a 4xx; RFC 6585
+    section 5 defines 431) and close; hyper's pipe had taken 64 of the request's 69 bytes. The
+    capture now takes the snapshot behind the last request whatever part of it went out and
+    records how many of its bytes each pipe took, and the judge reads as sent only the part
+    that went out to a connection that sent something behind it, so bytes neither such
+    connection was sent cannot describe a request one of them answered or refused
+    (`an_answer_to_a_last_request_cut_short_by_its_close_is_compared`, which fails with the old
+    capture). The four are alike in both builds, and so is stream 16977 of seed 6101454330,
+    which the old capture fails in the same way. The canonical long release gate moved no
+    stream: built with all features and with the default ones, each with the stream trace,
+    every listed stream has the class and trace it had before the fix (the runs of the change
+    merged onto `main` at `f59c35042`, above), nothing else is listed, and the totals are the
+    pinned sets, unchanged. At 30,000 streams with the trace, in both builds, seeds 5300000011,
+    7706029295, 424242, 77777777, 918273645 and 555000111 pass, and three fail one stream each,
+    over the pipe that holds 1 MiB, where the last request went out whole or not at all and the
+    capture is as it was: each fails the same with the old capture restored (replayed by its
+    seed in the default build). Stream 24317 of seed 1234567890123, which `main` at
+    `f59c35042` fails the same way, sends a chunked `GET /echo` with an `upgrade: h2c` line
+    behind a request with an unused `upgrade: websocket` line, and the chunked body's trailers
+    hold a line with no colon: this connection sends the echo's 200 head and closes as the body
+    fails, and hyper closes without sending any of it, so this connection answers one more
+    request (why hyper sends none of it was not traced). The class of a refusal cut behind an
+    unused Upgrade (the fourth) is of a parser refusal, not of an answer of the app's. Stream
+    28468 of seed 20261202, which `main` at `f59c35042` fails the same way, ends inside a last
+    chunk's extension (`0;la`), so the last request's line completes that size line: this
+    connection refuses it as outside the grammar (the sixth class) and closes, but only once
+    the last request has ended the line, in the snapshot behind the one that holds its
+    answer's end, so the class does not take it; hyper reads the extension and the trailers
+    behind it and sends the echoed body. Stream 34295 of seed 6101454330 (not run on `main`)
+    sends `Expect: 100-continue` with a body of 2,436 bytes, which its handler does not read and
+    which comes in two writes: hyper closes behind the answer, and this connection reads the
+    rest of the body, which the client sent anyway, and answers the next request (the rule for
+    a dropped body, above; why the two part here was not traced). None of the three is listed,
+    and each is left a failure of those seeds.
+
     Hosted coverage starts at the merge that adds the long run to required CI. The required
     run normally tests the pull request's candidate merge as it stood when checked, and runs again
     on tested `main` tips. A [verified prose-only PR](../CONTRIBUTING.md#checks) can reuse the full
@@ -14533,7 +14581,13 @@ rules something out.
     2026-12-04, `a_closing_answer_still_queued_to_send_is_not_reset_by_unread_input` with a
     12 KiB answer, which a new socket's default send buffer holds whole: 20 of 20 runs passed
     at `96f3a16eb` (the change merged onto `main` at `f59c35042`), 20 of 20 were reset after
-    4,096 bytes there with the drain disabled, and 20 of 20 the same on `main` at `f59c35042`.
+    4,096 bytes there with the drain disabled, and 20 of 20 the same on `main` at `f59c35042`;
+    2026-12-04, the gate's capture behind a last request cut short by its server's close: the
+    four streams it hid by their seeds, the canonical long release gate built with all features
+    and with the default ones, each with the stream trace and compared stream by stream with
+    the same build's run earlier that day on the change merged onto `main` at `f59c35042` (no
+    stream moved, the pinned totals), nine seeds at 30,000 streams in both builds, and the
+    streams that fail them with the old capture restored, above.
 
 ## Rules
 
