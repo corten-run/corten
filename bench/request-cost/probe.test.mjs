@@ -8,9 +8,33 @@ import { mkdtempSync, appendFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Connection, send, sendEach } from "./probe.mjs";
+import { abandonedUpload, expectContinue } from "./abandoned-upload.mjs";
 import { checkFinReplies } from "./fin-reply.mjs";
 import { cases, postReadBounds } from "./requests.mjs";
 import { checkPostReads, checkSplitReads, followReads } from "./split-reads.mjs";
+
+test("the abandoned-upload fixture never finishes its HTTP body and straddles the discard cap by one byte", () => {
+  const atCap = abandonedUpload(8123, true);
+  const below = abandonedUpload(8123, false);
+  assert.deepEqual(atCap.head, below.head);
+  assert.equal(atCap.head.latin1Slice(), "POST /discard HTTP/1.1\r\nHost: localhost:8123\r\nContent-Length: 32768\r\nExpect: 100-continue\r\n\r\n");
+  assert.deepEqual(atCap.first, Buffer.from("x"));
+  assert.deepEqual(below.first, atCap.first);
+  assert.equal(atCap.tail.length, 24 * 1024);
+  assert.deepEqual(below.tail, atCap.tail.subarray(1));
+  assert.ok(atCap.first.length + atCap.tail.length < 32768);
+});
+
+test("the upload waits for one exact interim answer rather than accepting a final or incomplete one", async () => {
+  async function* pieces(...chunks) { for (const chunk of chunks) yield Buffer.from(chunk); }
+  const wire = "HTTP/1.1 100 Continue\r\n\r\n";
+  const stream = pieces(wire.slice(0, 10), wire.slice(10), "final");
+  assert.deepEqual(await expectContinue(stream), Buffer.from(wire));
+  assert.deepEqual(await stream.next(), { value: Buffer.from("final"), done: false });
+  for (const wrong of ["HTTP/1.1 417 Expectation Failed\r\n\r\n", wire.slice(0, -1), wire + wire, wire + "premature final"]) {
+    await assert.rejects(expectContinue(pieces(wrong)), /not one exact 100 Continue/);
+  }
+});
 
 const accept = "SYSCALL[7,1](288) sys_accept4 ( 3, 0x10, 0x20, 526336 ) [sync] --> Success(0x4)";
 const close = "SYSCALL[7,1](3) sys_close ( 4 ) [sync] --> Success(0x0)";

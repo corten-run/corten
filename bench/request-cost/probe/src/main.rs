@@ -230,8 +230,7 @@ async fn check_mode(address: std::net::SocketAddr, own: bool) -> std::io::Result
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let usage =
-        "usage: <port> <api|short-head|pages|public-page|answers|rebuilt|screen|check-mode|switch|prefills|quiet|fin-reply>";
+    let usage = "usage: <port> <api|short-head|pages|public-page|answers|rebuilt|screen|check-mode|switch|prefills|quiet|fin-reply|discard>";
     let port: u16 = args.get(1).ok_or(usage)?.parse()?;
     if args.get(2).is_some_and(|name| name == "rebuilt") {
         if own_http1()? {
@@ -253,6 +252,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("check-mode") => App::new(mode_check::router()),
         Some("switch") => App::new(socket_switch::router()),
         Some("fin-reply") => App::new(fin_reply_routes::router()),
+        Some("discard") => App::new(discard_routes::router()).send_timeout(std::time::Duration::from_millis(4)),
         _ => return Err(usage.into()),
     };
     let requested = own_http1()?;
@@ -393,4 +393,23 @@ mod fin_reply_routes {
 async fn wait_then_reply() -> &'static str {
     tokio::time::sleep(std::time::Duration::from_millis(8)).await;
     "waited"
+}
+
+#[corten::routes]
+mod discard_routes {
+    #[route("/discard", post = crate::read_one_then_leave)]
+    pub struct Discard;
+}
+
+async fn read_one_then_leave(request: corten::http::Request) -> &'static str {
+    use futures_util::StreamExt;
+
+    let mut body = request.into_body().into_data_stream();
+    match body.next().await {
+        Some(Ok(first)) if first.as_ref() == b"x" => {}
+        _ => return "wrong first piece",
+    }
+    drop(body);
+    // Corten, not a racing handler timer, must finish this incomplete upload.
+    std::future::pending().await
 }
