@@ -3994,8 +3994,9 @@ rules something out.
     strong tag of the selected encoding in the list or `*` for an existing file. Otherwise a bare
     `412` carries the selected tag and `private, no-store` without sending those bytes or running
     the error page. The fixed favicon and a whole file compressed as it is sent have weak tags,
-    so only `*` can satisfy their `If-Match`; an unencoded range keeps the unencoded file's strong
-    tag. A stored Brotli or gzip tag hashes the encoded bytes, since an encoder update can change
+    so only `*` can satisfy their `If-Match`. Adding a range cannot make a failed precondition
+    pass; an unencoded range keeps the unencoded file's strong tag. A stored Brotli or gzip tag
+    hashes the encoded bytes, since an encoder update can change
     them without changing the URL. An old version's URL is answered
     from this version's file, `no-cache`, under that file's strong tag, so a page still holding an
     old version's URLs after a deploy (a tab left open, a page a cache kept) still plays and seeks

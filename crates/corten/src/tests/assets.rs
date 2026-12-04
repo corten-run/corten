@@ -190,6 +190,8 @@ async fn if_match_uses_the_static_representation_the_app_will_send() {
     for range in [
         [(header::RANGE, "items=0-1"), (header::IF_RANGE, identity_tag)],
         [(header::RANGE, "bytes=0-1023"), (header::IF_RANGE, "\"stale\"")],
+        [(header::RANGE, "bytes=0-1023"), (header::IF_RANGE, identity_tag)],
+        [(header::RANGE, "bytes=4096-"), (header::IF_RANGE, identity_tag)],
     ] {
         let headers = [(header::ACCEPT_ENCODING, "zstd"), (header::IF_MATCH, identity_tag), range[0].clone(), range[1].clone()];
         let refused = ask(Method::GET, &headers).await.unwrap();
@@ -197,14 +199,15 @@ async fn if_match_uses_the_static_representation_the_app_will_send() {
         assert_eq!(refused.headers()[header::ETAG], zstd_tag);
     }
 
-    let range =
-        ask(Method::GET, &[(header::ACCEPT_ENCODING, "zstd"), (header::IF_MATCH, identity_tag), (header::RANGE, "bytes=0-1023")])
-            .await
-            .unwrap();
+    let range = ask(Method::GET, &[(header::IF_MATCH, identity_tag), (header::RANGE, "bytes=0-1023")]).await.unwrap();
     assert_eq!(range.status(), StatusCode::PARTIAL_CONTENT);
     assert!(!range.headers().contains_key(header::CONTENT_ENCODING));
     assert_eq!(range.headers()[header::ETAG], identity_tag);
     assert_eq!(range.into_body().collect().await.unwrap().to_bytes().as_ref(), &[b'x'; 1024]);
+    let unsatisfied = ask(Method::GET, &[(header::IF_MATCH, identity_tag), (header::RANGE, "bytes=4096-")]).await.unwrap();
+    assert_eq!(unsatisfied.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(unsatisfied.headers()[header::CONTENT_RANGE], "bytes */2048");
+    assert!(unsatisfied.into_body().collect().await.unwrap().to_bytes().is_empty());
 }
 
 #[cfg(feature = "compress")]
@@ -267,6 +270,7 @@ async fn middleware_content_does_not_inherit_an_asset_precondition() {
         async fn call(&self, req: crate::http::Request, next: impl crate::Next) -> Response {
             let mut res = next.run(req).await;
             *res.body_mut() = Body::from("middleware answer");
+            res.headers_mut().remove(header::ETAG);
             res
         }
     }
@@ -280,6 +284,33 @@ async fn middleware_content_does_not_inherit_an_asset_precondition() {
     let res = app.oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), "middleware answer");
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn a_stream_wrapper_keeps_the_assets_conditions() {
+    struct WrapBody;
+    impl crate::Middleware for WrapBody {
+        async fn call(&self, req: crate::http::Request, next: impl crate::Next) -> Response {
+            let (parts, body) = next.run(req).await.into_parts();
+            Response::from_parts(parts, Body::from_stream(body.into_data_stream()))
+        }
+    }
+
+    let app = App::new(Routes::new()).assets(Captions).middleware(WrapBody).router();
+    let request = || Request::get(CAPTIONS_URL);
+    let whole = app.clone().oneshot(request().body(Body::empty()).unwrap()).await.unwrap();
+    let tag = whole.headers()[header::ETAG].clone();
+    assert_eq!(whole.into_body().collect().await.unwrap().to_bytes().as_ref(), &[b'x'; 2048]);
+    for (name, value, status) in [
+        (header::IF_MATCH, "\"other-file\"".parse().unwrap(), StatusCode::PRECONDITION_FAILED),
+        (header::IF_NONE_MATCH, tag.clone(), StatusCode::NOT_MODIFIED),
+    ] {
+        let res = app.clone().oneshot(request().header(name, value).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(res.status(), status);
+        assert_eq!(res.headers()[header::ETAG], tag);
+        assert!(res.into_body().collect().await.unwrap().to_bytes().is_empty());
+    }
 }
 
 /// An API at `/` leaves `/favicon.ico` to Corten, the icon or the empty 404 whatever the client

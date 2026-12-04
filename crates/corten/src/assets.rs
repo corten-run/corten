@@ -919,15 +919,13 @@ impl Assets {
         // A whole identity file can still be encoded after middleware returns. Neither the
         // request headers here nor the response headers here decide that last encoding.
         #[cfg(feature = "compress")]
-        let may_encode = staged
+        let late = staged
             && url != Url::Fixed
             && coding.is_none()
             && (strong.is_some() || not_modified)
             && (body.len() as u64) >= crate::compress::MIN_SIZE;
         #[cfg(not(feature = "compress"))]
-        let may_encode = false;
-        let range = if may_encode || !not_modified { requested_range(headers, &etag, body.len(), ranged) } else { None };
-        let late = may_encode && range.is_none();
+        let late = false;
         if !late && strong == Some(FileMatch::Miss) {
             return precondition_failed(etag);
         }
@@ -955,7 +953,15 @@ impl Assets {
         // comparison; the files have no date). No `Accept-Ranges`: a browser asks for a range
         // unprompted (#1133).
         #[cfg(feature = "compress")]
-        let condition = late.then(|| PendingMatch { strong, not_modified, bytes: body.clone(), etag: etag.clone() });
+        let condition = late.then(|| PendingMatch {
+            strong,
+            not_modified,
+            etag: etag.clone(),
+            range: range_header(headers, &etag, ranged).cloned(),
+        });
+        let range = (!late)
+            .then(|| range_header(headers, &etag, ranged).and_then(|value| byte_range(value.as_bytes(), body.len())))
+            .flatten();
         let head = [
             (header::CONTENT_TYPE, HeaderValue::from_static(file.content_type)),
             (header::CACHE_CONTROL, cache),
@@ -965,9 +971,9 @@ impl Assets {
         let mut res = match range {
             None => (head, body).into_response(),
             Some(Ok(range)) => {
-                let at = format!("bytes {}-{}/{}", range.start, range.end - 1, body.len());
+                let at = content_range(&range, body.len());
                 let mut res = (StatusCode::PARTIAL_CONTENT, head, body.slice(range)).into_response();
-                res.headers_mut().insert(header::CONTENT_RANGE, HeaderValue::try_from(at).expect("digits"));
+                res.headers_mut().insert(header::CONTENT_RANGE, at);
                 res
             }
             Some(Err(())) => return unsatisfiable(body.len()),
@@ -1027,31 +1033,29 @@ fn match_list<'a>(first: &'a [u8], mut rest: impl Iterator<Item = &'a [u8]>, eta
     }
 }
 
-/// An App asset still awaiting its final representation. Retaining the bytes binds it to the
-/// original body, not to a replacement that happened to reuse the original body's address.
+/// An App asset still awaiting its final representation. Its tag also identifies the same file
+/// when middleware wraps the body without changing the representation.
 #[cfg(feature = "compress")]
 #[derive(Clone)]
 struct PendingMatch {
     strong: Option<FileMatch>,
     not_modified: bool,
-    bytes: bytes::Bytes,
     etag: HeaderValue,
+    range: Option<HeaderValue>,
 }
 
-/// Turn a provisional 200 into a final precondition response before App invokes the encoder.
-/// Middleware that supplied its own answer or replaced the file's body or tag does not inherit it.
+/// Resolve the conditions on the whole response first (RFC 9110 §14.2), then apply a range
+/// only to a whole, unencoded response that would be sent. Middleware that supplies another
+/// representation must change or remove the file's tag, just as it must on an ordinary GET.
 #[cfg(feature = "compress")]
 pub(crate) fn finish_match(res: &mut Response, encoded: bool) -> bool {
     let Some(condition) = res.extensions_mut().remove::<PendingMatch>() else { return false };
-    if res.status() != StatusCode::OK
-        || res.headers().get(header::ETAG) != Some(&condition.etag)
-        || res.body().held().is_none_or(|body| body.as_ptr() != condition.bytes.as_ptr() || body.len() != condition.bytes.len())
-    {
+    if res.status() != StatusCode::OK || res.headers().get(header::ETAG) != Some(&condition.etag) {
         return false;
     }
     let refused = condition.strong == Some(FileMatch::Miss) || (encoded && condition.strong == Some(FileMatch::Strong));
     if !refused && !condition.not_modified {
-        return false;
+        return !encoded && condition.range.is_some_and(|value| finish_range(res, value.as_bytes()));
     }
     *res.status_mut() = if refused { StatusCode::PRECONDITION_FAILED } else { StatusCode::NOT_MODIFIED };
     *res.body_mut() = crate::http::Body::empty();
@@ -1072,19 +1076,51 @@ pub(crate) fn finish_match(res: &mut Response, encoded: bool) -> bool {
     true
 }
 
+#[cfg(feature = "compress")]
+fn finish_range(res: &mut Response, value: &[u8]) -> bool {
+    // Leave a wrapped or already encoded body alone rather than unpacking it to cut bytes.
+    if res.headers().contains_key(header::CONTENT_ENCODING) || res.headers().contains_key(header::CONTENT_RANGE) {
+        return false;
+    }
+    let Some(bytes) = res.body().held() else { return false };
+    let len = bytes.len();
+    let Some(range) = byte_range(value, len) else { return false };
+    match range {
+        Ok(range) => {
+            let at = content_range(&range, len);
+            let bytes = bytes.slice(range);
+            *res.status_mut() = StatusCode::PARTIAL_CONTENT;
+            *res.body_mut() = crate::http::Body::from(bytes);
+            let headers = res.headers_mut();
+            headers.remove(header::CONTENT_LENGTH);
+            headers.insert(header::CONTENT_RANGE, at);
+        }
+        Err(()) => {
+            *res.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE;
+            *res.body_mut() = crate::http::Body::empty();
+            let headers = res.headers_mut();
+            headers.remove(header::CONTENT_TYPE);
+            headers.remove(header::CONTENT_LENGTH);
+            headers.remove(header::ETAG);
+            headers.insert(header::CONTENT_RANGE, unsatisfied_range(len));
+            crate::cache::settle_refused(res);
+            res.extensions_mut().insert(crate::page::AsIs);
+        }
+    }
+    true
+}
+
 fn weak_etag(hash: u64) -> HeaderValue {
     HeaderValue::try_from(format!("W/\"{hash:016x}\"")).expect("hex tag")
 }
 
-fn requested_range(
-    headers: &HeaderMap,
-    etag: &HeaderValue,
-    len: usize,
-    ranged: bool,
-) -> Option<Result<std::ops::Range<usize>, ()>> {
+fn range_header<'a>(headers: &'a HeaderMap, etag: &HeaderValue, ranged: bool) -> Option<&'a HeaderValue> {
     let value = ranged.then(|| headers.get(header::RANGE)).flatten()?;
-    let holds = headers.get(header::IF_RANGE).is_none_or(|tag| tag == etag);
-    holds.then(|| byte_range(value.as_bytes(), len)).flatten()
+    headers.get(header::IF_RANGE).is_none_or(|tag| tag == etag).then_some(value)
+}
+
+fn content_range(range: &std::ops::Range<usize>, len: usize) -> HeaderValue {
+    HeaderValue::try_from(format!("bytes {}-{}/{len}", range.start, range.end - 1)).expect("digits")
 }
 
 /// What a URL a file is asked for at names, which decides its tag and whether it is sent in part.
@@ -1140,10 +1176,15 @@ fn byte_range(value: &[u8], len: usize) -> Option<Result<std::ops::Range<usize>,
 /// not as the app's error page, which would drop `Content-Range`, and never shared, as no file's
 /// answer ([`crate::cache::Unshared`]).
 fn unsatisfiable(len: usize) -> Response {
-    let whole = HeaderValue::try_from(format!("bytes */{len}")).expect("digits");
-    let mut res = crate::cache::unshared((StatusCode::RANGE_NOT_SATISFIABLE, [(header::CONTENT_RANGE, whole)]).into_response());
+    let mut res = crate::cache::unshared(
+        (StatusCode::RANGE_NOT_SATISFIABLE, [(header::CONTENT_RANGE, unsatisfied_range(len))]).into_response(),
+    );
     res.extensions_mut().insert(crate::page::AsIs);
     res
+}
+
+fn unsatisfied_range(len: usize) -> HeaderValue {
+    HeaderValue::try_from(format!("bytes */{len}")).expect("digits")
 }
 
 /// A file's ETag: the selected bytes' hash in hex, quoted, and a suffix for a stored coding.

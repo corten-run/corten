@@ -1828,7 +1828,8 @@ instead, whatever its methods: one written as that path, or one with a parameter
 The fixed icon uses a weak content tag that stays the same when its background-compressed
 forms become ready. A versioned file's stored Brotli or gzip tag hashes the encoded bytes.
 `If-Match` is checked first, before `If-None-Match` or a range: `*` matches an existing file,
-and a list must include its selected encoding's strong tag. A mismatch is a bare `412` with the
+and a list must include the strong tag of the whole representation selected for that request.
+A mismatch is a bare `412` with the
 selected ETag and `Cache-Control: private, no-store`, not the app's error page. The fixed icon
 and a whole file compressed as it is sent have weak tags, so only `*` can satisfy their
 `If-Match`. A range sent unencoded still compares against the unencoded file's strong tag.
