@@ -1209,8 +1209,11 @@ impl<M: Middleware> App<M> {
     /// last answer was sent. A client that opens connections and never finishes a request
     /// cannot hold them, and an idle keep-alive connection is closed after it too. A request
     /// whose head has arrived is not bounded by it: a long upload and a live stream are the
-    /// [deadline](App::deadline)'s and their own, with [`App::send_timeout`] for their writes. A
-    /// connection that switches (a WebSocket's `101`, or a tunnel's `2xx` to `CONNECT`) is the
+    /// [deadline](App::deadline)'s and their own, with [`App::send_timeout`] for their writes. An
+    /// upload that a task the handler started still reads once the answer has gone is bounded by
+    /// it, though: the connection is idle from then, so the task's read fails at the timeout and
+    /// the connection closes (with [`App::own_http1`], as when its client has finished, not as
+    /// after a reset). A connection that switches (a WebSocket's `101`, or a tunnel's `2xx` to `CONNECT`) is the
     /// route's: neither this nor the deadline, which covers only the handler, bounds it, and
     /// [`App::send_timeout`] bounds only a write that waits, so how long one may sit idle is the
     /// route's to decide. `None` removes it, for a server that only a proxy which buffers heads
@@ -1223,9 +1226,9 @@ impl<M: Middleware> App<M> {
     /// How long a write may wait for room in the connection's send buffer before [`serve`]
     /// closes the connection: 60 seconds unless set, as nginx's `send_timeout`. A client that
     /// sends requests and stops reading their answers cannot hold its connection, and a live
-    /// stream, a feed or a WebSocket to one ends (the route sees its write fail). It counts only
-    /// while a write waits, from when the connection last reported room: a stream quiet between
-    /// events is not cut, and a download is cut only when its reader goes that long without the
+    /// stream, a feed or a WebSocket to one ends (the route sees its write fail). A blocked write
+    /// counts from when the connection last reported room: a stream quiet between events is not
+    /// cut for silence alone, and a download stalled on a write is cut when its reader goes that long without the
     /// system reporting room, which it does once a good part of the buffer is free, so a reader
     /// that takes a little each minute can be. Over TLS a write or a flush stays pending while the
     /// TLS library sends what it holds, and its wait starts over at each report of room too. What
@@ -1239,7 +1242,20 @@ impl<M: Middleware> App<M> {
     /// of input), a report of room does not start the wait over. A TLS connection's last record,
     /// written as it closes, is held to it too. `None` removes it, for a server that only a proxy
     /// which reads answers as they come reaches; with [`App::header_timeout`] also `None`, the
-    /// clock and its per-request work are gone.
+    /// clock and its per-request work are gone. With [`App::own_http1`] on, this also bounds
+    /// a quiet wait for the handler or response body after a clean read-side EOF (a client
+    /// that closed its sending side) or after the server reaches its discard limit on an
+    /// abandoned upload. Unread bytes can hide EOF, but do not otherwise start the timer. When
+    /// the bound ends a wait whose answer has not started, the client is sent a bodiless
+    /// `503 Service Unavailable` and the connection closes; an answer already started is cut.
+    /// `None` does not remove that bound: it stays at 60 seconds, because a proxy that signals
+    /// a client's abort by cleanly closing its upstream connection looks the same as a
+    /// half-close, and without it such work would run unbounded. On a runtime with no clock
+    /// (tokio's `enable_io()` alone), which the server finds out once as it starts, there is no
+    /// such bound, and the connection closes without draining unread input, which can turn the
+    /// close into a reset. Built with `panic = "abort"`, such a server now exits as it starts,
+    /// from that check, where it served before with [`App::deadline`] `None`: a compatibility
+    /// change.
     pub fn send_timeout(mut self, timeout: impl Into<Option<Duration>>) -> Self {
         self.connections.send_timeout = timeout.into();
         self
@@ -1292,7 +1308,9 @@ impl<M: Middleware> App<M> {
     /// which is not a promise of hyper's bytes for every answer. Every limit here holds as it
     /// does with hyper: [`App::header_timeout`], [`App::send_timeout`],
     /// [`App::max_request_head`], [`App::max_connections`], the [deadline](App::deadline) and
-    /// [`App::shutdown_grace`]. What is known to differ (the app guide lists each): small, ready
+    /// [`App::shutdown_grace`], except that after a client's clean close of its sending side
+    /// [`App::send_timeout`] also bounds a quiet wait, at 60 seconds when it is `None`, where
+    /// hyper stops answering. What is known to differ (the app guide lists each): small, ready
     /// answers to requests that arrived together (pipelined) can share a write, where hyper writes
     /// each as it is made, and their handlers can run before earlier answers have gone (the
     /// next paragraph); an answer's trailers are not sent; a head refused at the limit, or
@@ -1304,13 +1322,11 @@ impl<M: Middleware> App<M> {
     /// hyper reads one piece ahead; behind a long body its handler left unread, a
     /// connection may be kept where hyper would have closed it, or closed where it would
     /// have been kept; a body its handler holds unread while the rest of it arrives in several
-    /// writes keeps its connection where hyper closes it; a request whose body is dropped may
-    /// go unanswered for a client that has closed its sending side where hyper answers, depending
-    /// on whether hyper read to the body's end before answering; a body type of the app's own
+    /// writes keeps its connection where hyper closes it; a client that has closed its sending
+    /// side can still receive answers to complete requests before the normal connection-ending
+    /// rules apply, where hyper stops when it finds that end (RFC 9112 section 9.6); a body type of the app's own
     /// that panics where it is asked its length or whether it has ended, or as it is dropped,
-    /// takes with its connection the answers before it that had not been sent; an answer cut short because its
-    /// client closed its side while none of it waited, or over a socket that takes little, is
-    /// cut after more of it, or less, than hyper sends; and a client that
+    /// takes with its connection the answers before it that had not been sent; and a client that
     /// pipelines requests and reads no answer holds more of the server's memory than it does
     /// with hyper, in the kernel's socket buffers: about 4 KB a connection in the one flood
     /// measured (`docs/design.md#choice-own-http1`, with the conditions for the default).
@@ -1323,10 +1339,11 @@ impl<M: Middleware> App<M> {
     /// handler wait, a body read that waits, nor a partial write resets the count on its own.
     /// The 16 KiB buffer threshold can require a flush sooner. A flush says the transport took
     /// the bytes, not that the client read them. A handler can still run for a request whose
-    /// answer is never sent, which hyper would not have begun. An app whose handlers are costly,
-    /// or change something, should set `App::own_http1(false)` or bound that work itself (for each
-    /// client, or by how much runs at once), unless its clients reach it through a proxy that does
-    /// not pipeline.
+    /// answer is never sent, which hyper would not have begun. A proxy that does not pipeline
+    /// limits how far handlers can run ahead, but even a single request can run after its client
+    /// leaves with a clean FIN. An app whose handlers are costly, or change something, should set
+    /// `App::own_http1(false)` or bound that work itself (for each client, or by how much runs at
+    /// once).
     pub fn own_http1(mut self, enabled: bool) -> Self {
         self.connections.own = enabled;
         self
@@ -2028,7 +2045,9 @@ pub(crate) async fn serve_router<L, W, F, Io, E, D>(
         clock: crate::watch::Clock::start(connections.header_timeout, connections.send_timeout),
         open: connections.max.map(|max| Arc::new(tokio::sync::Semaphore::new(max))),
         bounds: connections.drain.each,
-        own: connections.own.then_some(connections.head),
+        // Whether the runtime has a clock is asked here, once a server, and not by a
+        // connection, where a client could choose when ([`crate::h1::has_clock`]).
+        own: connections.own.then(|| OwnHttp1 { head: connections.head, clock: crate::h1::has_clock() }),
     };
     let wrap = Arc::new(wrap);
     let mut http = hyper::server::conn::http1::Builder::new();
@@ -2066,8 +2085,17 @@ struct Held {
     /// Each connection keeps its request's deadline for shutdown ([`Drain::each`]).
     bounds: bool,
     /// For [`App::own_http1`]: each connection is served by Corten's own HTTP/1.1 connection
-    /// ([`crate::h1`]) until a request that is hyper's, with this limit on a request's head.
-    own: Option<usize>,
+    /// ([`crate::h1`]).
+    own: Option<OwnHttp1>,
+}
+
+/// What each connection served by Corten's own HTTP/1.1 connection is given by its server.
+#[derive(Clone, Copy)]
+struct OwnHttp1 {
+    /// [`App::max_request_head`].
+    head: usize,
+    /// The runtime has a clock ([`crate::h1::has_clock`]).
+    clock: bool,
 }
 
 /// When shutdown began, and how long connections may go on from then.
@@ -2158,8 +2186,8 @@ where
         let bound = held.bounds.then(|| Arc::new(Bound::new()));
         let connection = Connection { router: router.clone(), peer, watch: watch.clone(), bound: bound.clone() };
         let (alive, mut stop, wrap) = (alive.clone(), stop.clone(), wrap.clone());
-        if let Some(head) = held.own {
-            let own = OwnConnection { head, watch, bound, permit, alive, stop };
+        if let Some(OwnHttp1 { head, clock }) = held.own {
+            let own = OwnConnection { head, clock, watch, bound, permit, alive, stop };
             // Keep the task's timer for its requests' deadlines, as hyper's connection does.
             tokio::spawn(crate::deadline::Keeps::new(own.serve(async move { wrap(io).await.ok() }, connection)));
             continue;
@@ -2265,6 +2293,8 @@ std::thread_local! {
 struct OwnConnection {
     /// [`App::max_request_head`].
     head: usize,
+    /// The runtime has a clock ([`crate::h1::has_clock`]).
+    clock: bool,
     watch: Option<Arc<crate::watch::Watch>>,
     bound: Option<Arc<Bound>>,
     permit: Option<tokio::sync::OwnedSemaphorePermit>,
@@ -2282,7 +2312,7 @@ impl OwnConnection {
         D: ConnectionData,
     {
         use std::task::Poll;
-        let OwnConnection { head, watch, bound, permit, alive, mut stop } = self;
+        let OwnConnection { head, clock, watch, bound, permit, alive, mut stop } = self;
         // The step, until it is done, the clock expires the connection or shutdown begins.
         let (io, data) = {
             let mut step = std::pin::pin!(step);
@@ -2301,9 +2331,10 @@ impl OwnConnection {
         // The connection is told that shutdown began by `ending`, and polled again.
         let ending = std::sync::atomic::AtomicBool::new(false);
         // The IO as a type of this connection's own (`Apart` says why), watched as hyper's is.
+        let send_timeout = watch.as_deref().and_then(crate::watch::Watch::send_timeout);
         let io = crate::watch::Watched { io: crate::h1::Apart(io), watch, _open: permit };
         let switched = 'own: {
-            let mut conn = std::pin::pin!(crate::h1::serve(io, data.service(connection), head, &ending));
+            let mut conn = std::pin::pin!(crate::h1::serve(io, data.service(connection), head, send_timeout, clock, &ending));
             let closing = match until_stopped(conn.as_mut(), &mut stop).await {
                 Ok(handed) => break 'own handed,
                 Err(closing) => closing,

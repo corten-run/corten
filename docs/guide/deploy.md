@@ -131,6 +131,17 @@ the app wrote them. A CDN must not cache a stream either; Corten sends it `no-ca
 passes the upstream's headers on, so a stream without the header can be buffered. Set
 `proxy_buffering off` in its `location` to turn buffering off there.
 
+### Corten's own connection
+
+A proxy tells the app that a browser left by closing its connection to the app (nginx does unless
+[`proxy_ignore_client_abort`](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_ignore_client_abort)
+is on). With `App::own_http1` that clean close looks the same as a client that closed only its
+sending side and still reads, so the request is not cancelled by it: a handler or stream that has
+written nothing since is dropped after `App::send_timeout` (60 seconds, also when it is `None`),
+and a live stream or feed finds the departed viewer by its next keep-alive writes, 15 to 30
+seconds later. Keep `App::deadline` set so handlers end sooner
+([Corten's own connection](app.md#cortens-own-connection), item 8).
+
 ## nginx
 
 Checked on 2026-11-20 with nginx 1.31.9: both configurations below passed `nginx -t`. In front of

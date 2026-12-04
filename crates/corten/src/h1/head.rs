@@ -831,12 +831,12 @@ fn number(out: &mut Vec<u8>, mut number: u64) {
     out.extend_from_slice(&text[at..]);
 }
 
-/// A parser refusal uses the last successfully parsed version, as hyper does. HTTP/1.1 adds
-/// `connection: close`; HTTP/1.0 needs no connection line.
-pub(crate) fn refuse(out: &mut Vec<u8>, status: StatusCode, http11: bool) {
-    let mut headers = HeaderMap::new();
+/// An answer with no body that ends the connection, with `headers`: a parser refusal, which uses
+/// the last successfully parsed version, as hyper does, or the 503 of the own connection's quiet
+/// bound. HTTP/1.1 adds `connection: close`; HTTP/1.0 needs no connection line.
+pub(crate) fn refuse(out: &mut Vec<u8>, status: StatusCode, http11: bool, headers: &mut HeaderMap) {
     let asked = Asked { head: false, http11, keep_alive: false };
-    let _ = write(out, status, Version::HTTP_11, &mut headers, Known::Nothing, asked);
+    let _ = write(out, status, Version::HTTP_11, headers, Known::Nothing, asked);
 }
 
 /// A body piece's size line when the body is chunked: its length in hexadecimal, as hyper

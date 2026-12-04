@@ -41,7 +41,8 @@ uses the same two), `http` (the HTTP types apps name as `corten::http`), `http-b
 (the body trait hyper and its clients share), `bytes` (bodies and multipart pieces),
 `matchit` (the router's path matching) and `percent-encoding` (its parameters, and the escapes
 in a route's query), `tokio`
-(sockets, signals, timers), `futures-util`, `pin-project-lite` (bodies and streams without
+(sockets, signals, timers), `socket2` (in Tokio's tree: the one kernel read `App::own_http1`'s
+connection makes as it closes a TCP connection), `futures-util`, `pin-project-lite` (bodies and streams without
 `unsafe`), `tower-layer` and `tower-service` (at the edges: `App::layer`, and `corten::Router` as a `Service`), `getrandom`
 (CSP nonces), `zmij` (float digits), `memchr` (searching a multipart body for its boundary),
 `form_urlencoded` (forms and other query strings), `serde`, `tracing` and `corten-macros` (no
@@ -355,7 +356,7 @@ held to 2, 4 and 8 CPUs ([the account](docs/design.md#choice-own-http1) says whi
 runs the same gate at nine more fixed seeds, 30,000 streams made at random at each, and requires
 one passing test and one report of 30,000 streams for each of those seeds and no other: no
 failure at any seed, the bound of the head-limit and switch classes at each and the stricter
-classes' and the ninth class's bounds over the nine together, with no totals pinned. It sends
+classes' and the tenth class's bounds over the nine together, with no totals pinned. It sends
 30,000 and not fewer so that it reaches the three streams a review found at three of those seeds,
 which 7,000 did not; that takes from as long as the long run's step to 1.7 times as long (the
 account gives both),
