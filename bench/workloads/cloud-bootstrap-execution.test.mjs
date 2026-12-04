@@ -349,7 +349,8 @@ test("marked early boot checks the actual SSH config before the service or socke
     if (mode === "root match") assert.doesNotMatch(failed.stderr, /checked real include order/);
   }
   const later = join(directory, "99-later.conf");
-  for (const config of [" \tmaTCh=User root\n ClientAliveInterval 0\n", "Include /other/ssh.conf\n"]) {
+  for (const config of [" \tmaTCh=User root\n ClientAliveInterval 0\n", '"Match" User root\n ClientAliveInterval 0\n',
+    "Include /other/ssh.conf\n", '"Include" /other/ssh.conf\n']) {
     removeVolatile();
     writeFileSync(later, config);
     const unsupported = run();
