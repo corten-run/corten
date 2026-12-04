@@ -1558,12 +1558,18 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
     git([...commit, "initial inputs"]);
     // Load the real CLI, with only Docker replaced: nothing can build or remove a real image.
     const fakeDocker = "data:text/javascript;base64," + Buffer.from(`
-      import { appendFileSync } from "node:fs";
+      import { appendFileSync, existsSync } from "node:fs";
+      import { join } from "node:path";
       import { spawn, spawnSync } from "node:child_process";
       import { mock } from "node:test";
       mock.module("node:child_process", { exports: { spawn, spawnSync(command, args, options) {
         if (command !== "docker") return spawnSync(command, args, options);
         appendFileSync(process.env.BUILD_TRACE, args[0] + "\\n");
+        if (args[0] === "build" && args.includes("bb-fastapi:src")) {
+          const context = args.at(-1);
+          appendFileSync(process.env.BUILD_TRACE, "fastapi context: tracked=" + existsSync(join(context, "templates/item.html")) +
+            " untracked=" + existsSync(join(context, "templates/untracked-note.txt")) + "\\n");
+        }
         const info = { "{{.NCPU}}": "8", "{{.MemTotal}}": "17179869184", "{{.Driver}}": "overlayfs" };
         const stdout = args[0] === "info" ? info[args[2]] :
           args[0] === "start" ? "BENCH ms 100\\nBENCH cpuUsec 100000\\nBENCH anonPeakBytes 1048576\\n" :
@@ -1583,9 +1589,12 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
           BENCH_BUILD_CPUS: cores, BENCH_BUILD_SCALE: "", BENCH_DOCKER_REBUILD_APPS: "", BUILD_TRACE: trace },
       });
     };
+    writeFileSync(join(root, "bench/fullstack/apps/fastapi/templates/untracked-note.txt"), "local notes\n");
     const first = run("fastapi");
     assert.equal(first.status, 0, first.stderr);
+    assert.match(readFileSync(trace, "utf8"), /fastapi context: tracked=true untracked=false/);
     assert.equal(JSON.parse(readFileSync(result, "utf8")).fastapi.complete, true);
+    assert.equal(JSON.parse(readFileSync(result, "utf8")).fastapi.inputs.contextSource, "git-archive/v1");
     const initial = readFileSync(result, "utf8");
     const incompatible = (/** @type {ReturnType<typeof run>} */ r) => {
       assert.equal(r.status, 1, r.stderr);
@@ -1593,6 +1602,17 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
       assert.doesNotMatch(readFileSync(trace, "utf8"), /\b(?:rmi|build|create|start)\b/);
     };
     incompatible(run("express", "2-5"));
+    assert.equal(readFileSync(result, "utf8"), initial);
+    const prior = JSON.parse(initial);
+    delete prior.fastapi.inputs.contextSource;
+    writeFileSync(result, JSON.stringify(prior));
+    incompatible(run("express"));
+    assert.equal(readFileSync(result, "utf8"), JSON.stringify(prior));
+    writeFileSync(result, initial);
+    const missingContext = run("gin");
+    assert.equal(missingContext.status, 1, missingContext.stderr);
+    assert.match(missingContext.stderr, /Could not read the build checkout/);
+    assert.doesNotMatch(readFileSync(trace, "utf8"), /\b(?:rmi|build|create|start)\b/);
     assert.equal(readFileSync(result, "utf8"), initial);
     const compatible = run("express");
     assert.equal(compatible.status, 0, compatible.stderr);
@@ -1630,6 +1650,7 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
     const archiveResult = join(extract, relative(root, result));
     const unbound = readFileSync(archiveResult, "utf8");
     assert.equal(JSON.parse(unbound).express.inputs.commit, null);
+    assert.equal(Object.hasOwn(JSON.parse(unbound).express.inputs, "contextSource"), false);
     const unboundResume = run("fastapi", "0-3", extract);
     assert.equal(unboundResume.status, 1, unboundResume.stderr);
     assert.match(unboundResume.stderr, /no source identity/);
