@@ -14,11 +14,9 @@ export function providerBaseMode(mode) {
   assert.ok(base && base !== "legacy" && !base.includes("+"), "SSH keepalive requires a dedicated allocation");
   return base;
 }
-// Run after cloud-init's SSH host-key module. Leave the early root-manager bootcmd
-// intact; the root-session gate still determines whether provisioning can proceed.
-const keepaliveUserData = preloginUserData + `runcmd:
-  - |
-    ssh_keepalive() (
+// On the supported Ubuntu image the early cloud-init service precedes sshd.
+// The root-session gate still determines whether provisioning can proceed.
+const keepaliveUserData = preloginUserData + `    ssh_keepalive() (
       ssh_dir=/etc/ssh/sshd_config.d
       test -d "$ssh_dir" && test ! -L "$ssh_dir" || exit 1
       ssh_dropin="$ssh_dir/00-corten-benchmark-keepalive.conf"
@@ -31,10 +29,10 @@ const keepaliveUserData = preloginUserData + `runcmd:
         test -f "$ssh_dropin" && cmp -s -- "$ssh_stage" "$ssh_dropin" || exit 1
         exit 0
       fi
-      # sshd -t requires its runtime directory, even before ssh.service starts.
-      test ! -L /run/sshd || exit 1
-      test -d /run/sshd || mkdir -m 0755 -- /run/sshd || exit 1
-      printf 'Include %s\\nInclude /etc/ssh/sshd_config\\n' "$ssh_stage" | timeout -k 2s 5s /usr/sbin/sshd -t -f /dev/stdin || exit 1
+      # -G checks configuration without requiring host keys or a running listener.
+      if ! ssh_config=$(printf 'Include %s\\nInclude /etc/ssh/sshd_config\\n' "$ssh_stage" | timeout -k 2s 5s /usr/sbin/sshd -G -f /dev/stdin); then exit 1; fi
+      printf '%s\\n' "$ssh_config" | grep -Fxq 'clientaliveinterval 10' || exit 1
+      printf '%s\\n' "$ssh_config" | grep -Fxq 'clientalivecountmax 2' || exit 1
       ln -T -- "$ssh_stage" "$ssh_dropin" || exit 1
       if timeout -k 2s 5s systemctl is-active --quiet ssh.service; then
         timeout -k 2s 5s systemctl reload ssh.service && exit 0
