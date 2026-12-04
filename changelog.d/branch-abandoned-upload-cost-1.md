@@ -1,0 +1,1 @@
+- The [request-cost kit](https://github.com/corten-run/corten/blob/main/bench/request-cost/README.md#the-cases) counts Corten's own HTTP/1.1 reply when an abandoned upload reaches its discard cap, and verifies the reads without closing the client's sending side.

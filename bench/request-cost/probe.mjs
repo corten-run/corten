@@ -3,6 +3,7 @@ import { execFile, execFileSync, spawn } from "node:child_process";
 import { EventEmitter, on, once } from "node:events";
 import { createReadStream, existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
+import { abandonedUpload, checkDiscardReads, discardPlan, expectContinue } from "./abandoned-upload.mjs";
 import { checkFinReplies } from "./fin-reply.mjs";
 import { checkPostReads, checkSplitReads, followReads } from "./split-reads.mjs";
 import net from "node:net";
@@ -333,10 +334,11 @@ export async function send(connection, name, count, depth = 1, reads) {
 
 /** Each request opens a socket and must receive its complete answer through server EOF.
  * @param {string} name @param {number} port @param {number} count @param {number} [patience]
- * @param {{ deadline?: AbortSignal, pace?: typeof TURNOVER_ALLOCATION_PACE, headRead?: (socket: net.Socket) => Promise<void> }} [how] */
-export async function sendEach(name, port, count, patience = 30_000, { deadline, pace, headRead } = {}) {
-  const { request: wire, afterPost, quiet, replyAfterFin } = /** @type {typeof cases[string]} */ (cases[name]);
-  const request = wire(port);
+ * @param {{ deadline?: AbortSignal, pace?: typeof TURNOVER_ALLOCATION_PACE, headRead?: (socket: net.Socket) => Promise<void>, firstRead?: (socket: net.Socket) => Promise<void> }} [how] */
+export async function sendEach(name, port, count, patience = 30_000, { deadline, pace, headRead, firstRead } = {}) {
+  const { request: wire, afterPost, quiet, replyAfterFin, discardUpload } = /** @type {typeof cases[string]} */ (cases[name]);
+  const upload = discardUpload ? abandonedUpload(port, true) : undefined;
+  const request = upload ? Buffer.alloc(0) : wire(port);
   const bounds = afterPost && postReadBounds(request);
   /** @type {Buffer | undefined} */
   let first;
@@ -346,7 +348,20 @@ export async function sendEach(name, port, count, patience = 30_000, { deadline,
     const socket = net.connect({ host: "127.0.0.1", port, noDelay: true, signal });
     const gone = new Promise((resolve) => socket.once("close", resolve));
     try {
-      if (bounds) {
+      const stream = upload ? socket[Symbol.asyncIterator]() : undefined;
+      const chunks = [];
+      let size = 0;
+      if (upload && stream) {
+        socket.write(upload.head);
+        const continued = await expectContinue(stream);
+        chunks.push(continued);
+        size += continued.length;
+        socket.write(upload.first);
+        if (firstRead) await firstRead(socket);
+        else await waitForSocketRead(socket, patience, signal);
+        if (socket.errored) throw socket.errored;
+        socket.write(upload.tail);
+      } else if (bounds) {
         // The read witness checks the head was consumed before the rest is sent, not just written first.
         socket.on("error", () => {});
         await once(socket, "connect");
@@ -357,9 +372,7 @@ export async function sendEach(name, port, count, patience = 30_000, { deadline,
         socket.write(request.subarray(bounds.head));
       } else if (quiet || replyAfterFin) socket.end(request);
       else socket.write(request);
-      const chunks = [];
-      let size = 0;
-      for await (const chunk of socket) {
+      for await (const chunk of stream ?? socket) {
         size += chunk.length;
         if (size > 64 * 1024) throw new Error(`${name}: answer exceeds 64 KiB`);
         chunks.push(chunk);
@@ -402,12 +415,12 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   const directory = mkdtempSync(join(scratch, "run-"));
   const out = join(directory, "callgrind");
   const options = ["--separate-threads=yes", "--compress-strings=no", "--compress-pos=no"];
-  const { configuration, hosts, own, accessLog, turnover, afterPost, replyAfterFin, request } = /** @type {typeof cases[string]} */ (cases[name]);
+  const { configuration, hosts, own, accessLog, turnover, afterPost, replyAfterFin, discardUpload, request } = /** @type {typeof cases[string]} */ (cases[name]);
   if (turnover && depth !== 1) throw new Error(`${name} sends one request per connection`);
   const pace = turnover && allocations ? TURNOVER_ALLOCATION_PACE : undefined;
   const split = cases[name]?.split;
   const trace = join(directory, "syscalls");
-  if (split || afterPost || replyAfterFin) options.push("--trace-syscalls=yes", `--log-file=${trace}`);
+  if (split || afterPost || replyAfterFin || discardUpload) options.push("--trace-syscalls=yes", `--log-file=${trace}`);
   const probe = await start(binary, configuration, { cpu, port, hosts, own, accessLog, callgrind: { out, options } });
   /** The files of a dump, one a thread: `callgrind.<part>-<thread>`. */
   const written = (/** @type {number} */ part) => readdirSync(directory).filter((file) => new RegExp(`^callgrind\\.${part}-\\d+$`).test(file));
@@ -420,8 +433,9 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   };
   let seconds = 0;
   let reads;
+  const uploadPlan = discardUpload ? discardPlan(port) : undefined;
   try {
-    const observed = split || afterPost ? followReads(trace, Boolean(afterPost)) : undefined;
+    const observed = split || afterPost || uploadPlan ? followReads(trace, Boolean(afterPost || uploadPlan)) : undefined;
     reads = observed;
     const connection = turnover ? undefined : await connect(name, port);
     const bounds = afterPost && postReadBounds(request(port));
@@ -430,8 +444,13 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
       await observed.through(prior + bounds.head, 30_000);
       prior += bounds.end;
     } : undefined;
+    const firstRead = uploadPlan && observed ? async () => {
+      const { head, first, tail } = uploadPlan;
+      await observed.through(prior + head + first, 30_000);
+      prior += head + first + tail;
+    } : undefined;
     const requests = (/** @type {number} */ count, /** @type {typeof TURNOVER_ALLOCATION_PACE | undefined} */ pace = undefined) =>
-      connection ? send(connection, name, count, depth, reads) : sendEach(name, port, count, undefined, { pace, headRead });
+      connection ? send(connection, name, count, depth, reads) : sendEach(name, port, count, undefined, { pace, headRead, firstRead });
     await requests(WARM);
     if (turnover) await sleep(TURNOVER_SETTLE_MS);
     const began = performance.now();
@@ -447,11 +466,13 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   }
   let postReads;
   let finReply;
-  if (split || afterPost || replyAfterFin) {
+  let discardReads;
+  if (split || afterPost || replyAfterFin || uploadPlan) {
     const bytes = request(port);
     const lines = createInterface({ input: createReadStream(trace), crlfDelay: Infinity });
     if (afterPost) postReads = { case: name, port, ...await checkPostReads(lines, { ...postReadBounds(bytes), connections: WARM + COUNTED }) };
     else if (replyAfterFin) finReply = { case: name, port, ...await checkFinReplies(lines, { requestBytes: bytes.length, connections: WARM + COUNTED }) };
+    else if (uploadPlan) discardReads = { case: name, port, ...await checkDiscardReads(lines, { ...uploadPlan, connections: WARM + COUNTED }) };
     else await checkSplitReads(lines, [...splitCuts(bytes.length), bytes.length], WARM + COUNTED);
   }
   const first = "callgrind.2-01";
@@ -462,7 +483,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   alone(window, depth, Boolean(turnover));
   const watchProfiles = turnover ? { warm: otherProfiles(1).map(watchProfile), counted: rest.map(watchProfile) } : undefined;
   const watchFrees = watchProfiles && verifyWatchFrees(watchProfiles);
-  return { profile, otherProfiles: turnover ? rest : [], ...window, watchFrees, watchProfiles, pace, postReads, finReply };
+  return { profile, otherProfiles: turnover ? rest : [], ...window, watchFrees, watchProfiles, pace, postReads, finReply, discardReads };
 }
 
 /** @param {{ warm: ReturnType<typeof watchProfile>[], counted: ReturnType<typeof watchProfile>[] }} profiles */

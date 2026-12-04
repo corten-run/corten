@@ -97,7 +97,8 @@ function fixture(t, { merged = true, escapedPath = false, realPlan = false } = {
   const [copy, checkout, builds, calls] = ["kit", "checkout", escapedPath ? "builds\\with a backslash" : "builds", "calls"].map((name) => join(at, name));
   mkdirSync(copy);
   mkdirSync(checkout);
-  for (const file of ["job.sh", "requests.mjs"]) copyFileSync(join(kit, file), join(copy, file));
+  for (const file of ["job.sh", "requests.mjs", "abandoned-upload.mjs", "socket-events.mjs"])
+    copyFileSync(join(kit, file), join(copy, file));
   for (const [name, lines] of Object.entries(standIns)) writeFileSync(join(copy, name), `${name.endsWith(".sh") ? "#!/bin/sh\n" : ""}${lines.join("\n")}\n`);
   copyFileSync(join(copy, "count.mjs"), join(copy, "idle.mjs"));
   if (realPlan) {

@@ -63,6 +63,7 @@ import { allocatorTotals, isAllocatorCalls, nonRequestCalls, watchSweep } from "
 import { COUNTED, FLOOR_WORD, TURNOVER_ALLOCATION_PACE, WARM, checkIdleSample, idleRise, median, sent } from "./figures.mjs";
 import { REFUSAL, builtWithoutOwnHttp1 } from "./own-http1.mjs";
 import { cases, postReadBounds, recorded } from "./requests.mjs";
+import { discardPlan } from "./abandoned-upload.mjs";
 
 /** Idle readings taken on each build, and the counts of a case `count.mjs` takes in a run. */
 export const RUNS = 3;
@@ -163,9 +164,13 @@ export function figure(text, expect, refused) {
   const scenario = cases[String(expect.case)];
   const turnover = scenario?.turnover;
   const witnessed = (/** @type {any} */ reading) => {
-    if (!scenario?.afterPost && !scenario?.replyAfterFin) return true;
-    const receipt = scenario.replyAfterFin ? reading.finReply : reading.postReads;
+    if (!scenario?.afterPost && !scenario?.replyAfterFin && !scenario?.discardUpload) return true;
+    const receipt = scenario.discardUpload ? reading.discardReads : scenario.replyAfterFin ? reading.finReply : reading.postReads;
     if (receipt?.case !== expect.case || !Number.isSafeInteger(receipt.port) || receipt.port < 1 || receipt.port > 65535) return false;
+    if (scenario.discardUpload) {
+      const { head, first, tail } = discardPlan(receipt.port);
+      return receipt.head === head && receipt.first === first && receipt.tail === tail && receipt.connections === WARM + found.requests;
+    }
     const request = scenario.request(receipt.port);
     if (scenario.replyAfterFin) return receipt.requestBytes === request.length && receipt.connections === WARM + found.requests;
     const { head, bodyEnd, end } = postReadBounds(request);

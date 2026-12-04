@@ -8,7 +8,7 @@ import { mkdtempSync, appendFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Connection, send, sendEach } from "./probe.mjs";
-import { abandonedUpload, expectContinue } from "./abandoned-upload.mjs";
+import { abandonedUpload, checkDiscardReads, CONTINUE, expectContinue } from "./abandoned-upload.mjs";
 import { checkFinReplies } from "./fin-reply.mjs";
 import { cases, postReadBounds } from "./requests.mjs";
 import { checkPostReads, checkSplitReads, followReads } from "./split-reads.mjs";
@@ -43,6 +43,34 @@ const data = read("[sync] --> Success(0x25)");
 const eof = read("[sync] --> Success(0x0)");
 const write = (result = "[sync] --> Success(0x2)", fd = 4) => `SYSCALL[7,1](20) sys_writev ( ${fd}, 0x123, 1 ) ${result}`;
 const plan = { requestBytes: 37, connections: 1 };
+
+test("the discard trace binds the interim, separate first byte, cap and final reply to each socket", async () => {
+  const plan = { head: 37, first: 1, tail: 4097, connections: 1 };
+  const continued = write(`[sync] --> Success(${CONTINUE.length})`);
+  const app = read("[sync] --> Success(1)");
+  const part = read("[sync] --> Success(4096)");
+  const last = read("[sync] --> Success(1)", 4, 1);
+  const again = { ...plan, connections: 2 };
+  const complete = [accept, data, continued, app, part, last, write(), close];
+  assert.deepEqual(await checkDiscardReads(complete, plan), plan);
+  assert.deepEqual(await checkDiscardReads([...complete, ...complete], again), again);
+  await assert.rejects(checkDiscardReads([...complete, ...complete], plan), /extra accept/);
+  await assert.rejects(checkDiscardReads(complete, again), /accepted 1 of 2/);
+  await assert.rejects(checkDiscardReads([...complete, ...complete.slice(0, -2)], again), /lacks a complete discard and later reply on connection 2/);
+  for (const [lines, why] of [
+    [[accept, data, continued, eof, app, part, last, write()], /saw EOF before the final reply/],
+    [[accept, data, continued, app, part, write("[sync] --> Failure(0xb)"), last, write()], /attempted the final reply before the cap/],
+    [[accept, data, continued, app, part, read("[sync] --> Success(1)", 8, 1), write()], /attempted the final reply before the cap/],
+    [[accept, data, continued, app, part, read("[sync] --> Success(1)", 4, 2), write()], /outside the bounded discard/],
+    [[accept, data, app, continued, part, last, write()], /separate app-byte read after the interim reply/],
+    [[accept, data, continued, read("[sync] --> Success(2)"), part, last, write()], /separate app-byte read/],
+    [[accept, continued, data, app, part, last, write()], /attempted the interim reply before the head/],
+    [[accept, data, write(`[sync] --> Success(${CONTINUE.length + 1})`), app, part, last, write()], /more than the interim reply/],
+  ]) {
+    assert.ok(why instanceof RegExp && Array.isArray(lines));
+    await assert.rejects(checkDiscardReads(lines, plan), why);
+  }
+});
 
 test("each serial accepted socket reads the whole request and EOF before replying", async () => {
   const two = { ...plan, connections: 2 };
@@ -148,6 +176,43 @@ test("the live post turnover holds the body until its own head is read, then rec
 });
 
 const ok = (/** @type {string} */ body, more = "", status = "200 OK") => `HTTP/1.1 ${status}\r\ncontent-length: ${body.length}\r\ndate: now\r\n${more}\r\n${body}`;
+
+test("the live discard case keeps its writing side open, sending the tail only after an isolated first read", async (t) => {
+  const name = "abandoned-upload-cap-own";
+  const final = ok("", "Connection: close\r\nCache-Control: private, no-store\r\n", "503 Service Unavailable");
+  const sockets = new Set();
+  let complete = 0;
+  const server = net.createServer({ allowHalfOpen: true }, (socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+    const { head, first, tail } = abandonedUpload(/** @type {number} */ (socket.localPort), true);
+    let unread = Buffer.alloc(0);
+    socket.on("data", (chunk) => {
+      unread = Buffer.concat([unread, chunk]);
+      if (unread.length === head.length) {
+        assert.deepEqual(unread, head);
+        socket.write(CONTINUE);
+      } else if (unread.length === head.length + 1) {
+        assert.deepEqual(unread.subarray(head.length), first);
+        server.emit("first");
+      } else if (unread.length === head.length + first.length + tail.length) {
+        assert.equal(socket.readableEnded, false);
+        assert.deepEqual(unread.subarray(head.length + first.length), tail);
+        complete++;
+        socket.end(final);
+      }
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise((resolve) => { for (const socket of sockets) socket.destroy(); server.close(resolve); }));
+  const { port } = /** @type {net.AddressInfo} */ (server.address());
+  const got = await sendEach(name, port, 3, 2000, {
+    async firstRead() { await once(server, "first", { signal: AbortSignal.timeout(1800) }); },
+  });
+  assert.equal(complete, 3);
+  assert.equal(got.latin1Slice(), CONTINUE + final.replace("date: now", "date: -"));
+});
 
 test("half-close cases send the complete request and FIN, and check the whole reply", async (t) => {
   const sockets = new Set();

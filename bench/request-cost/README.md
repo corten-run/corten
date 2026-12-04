@@ -76,6 +76,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `close`, `close-own` | `switch`, with `App::own_http1` off and on | `GET /socket` with `Connection: close`, once per connection | 200, `Connection: close`, length-framed `ok`, then EOF |
 | `quiet-timeout-own`, `quiet-timeout-10-own` | `quiet`, with `App::own_http1(true)` and a 4 ms send timeout | `GET /wait` over HTTP/1.1 or HTTP/1.0, then close only the client's writing side while the handler stays pending | Bodyless 503 at the request's HTTP version, `Cache-Control: private, no-store`, `Connection: close` only for HTTP/1.1, then clean EOF |
 | `half-close-reply-own` | `fin-reply`, with `App::own_http1(true)` and the default send timeout | HTTP/1.1 `GET /wait`, then close only the client's writing side while the handler sleeps for 8 ms | Plain `200` with `waited`, one `Content-Length`, no `Connection` field, then clean EOF |
+| `abandoned-upload-cap-own` | `discard`, with `App::own_http1(true)` and a 4 ms send timeout | An HTTP/1.1 POST with `Expect: 100-continue`: send one byte to the handler, then 24 KiB to discard, without completing the body or sending FIN | One exact interim 100, then an empty 503 with `Cache-Control: private, no-store` and `Connection: close`, then clean EOF |
 | `unstaged` | `api` | `GET /unstaged11?a=1&b=2`: the same answer from a route that says `unstaged` | `3` |
 | `pipeline` | `api` | `GET /pipeline`: an `unstaged` route | `ok` |
 | `text` | `pages` | `GET /text` | `ok` |
@@ -112,7 +113,7 @@ for review; it does not measure native submission or browser work.
 
 **The cases with the switch on.** Every case without `-own` runs with `App::own_http1` off, as
 an app has it unless it asks. All but `get-handed-own`, `quiet-timeout-own`,
-`quiet-timeout-10-own` and `half-close-reply-own` repeat switch-off requests, so that a change to Corten's own HTTP/1.1 connection
+`quiet-timeout-10-own`, `half-close-reply-own` and `abandoned-upload-cap-own` repeat switch-off requests, so that a change to Corten's own HTTP/1.1 connection
 ([design Choice 78](../../docs/design.md#choice-own-http1)) is counted. These include the bare
 `get`, `unstaged` and `pipeline` (also 16 at a time), `get-browser` and `page-browser` with a
 browser's lines, and `unstaged-any-long`, whose head is longer than the connection's first read
@@ -409,6 +410,16 @@ EOF on a nonempty read before its first write attempt. The write must eventually
 the client checks the whole answer and clean EOF. An ordinary `200` written before the server
 read EOF is not evidence for this case. The count includes the delay's timer and turnover;
 it does not measure latency or the quiet bound's cost in isolation.
+
+The abandoned upload declares 32 KiB, waits for an exact HTTP/1.1 `100 Continue`, then sends one
+byte. The handler reads only that byte, drops the upload and stays pending. The driver waits
+for that read before sending the remaining 24 KiB. In counted windows the live syscall trace
+sets this boundary; answer-only runs observe the socket's received bytes and empty receive queue
+with Linux `ss`. Replay checks the interim write, the isolated application byte, and exact
+discard in reads of at most 4 KiB before the first final write attempt on every accepted socket.
+No peer EOF may precede the final reply. This counts the discard cap's quiet failure and
+connection's turnover together, not either in isolation. There is no switch-off counterpart
+with this discard policy.
 
 The wait is not the proof. Both kinds of run count direct external calls to `free` whose
 Callgrind caller name contains `corten::watch::Clock`'s `start` or `tick` on a thread other
@@ -725,7 +736,8 @@ reading must carry the sweep proof.
 
 An ordinary answer capture contains one whole answer by its `Content-Length`, with nothing
 after it, and must match the case. The post-body pair instead has two length-framed answers in
-order, each checked against its request. A switch capture contains the 101 head and exactly
+order, each checked against its request. An abandoned-upload capture keeps the exact interim
+100 before its length-framed 503; neither frame may be missing. A switch capture contains the 101 head and exactly
 the expected WebSocket close frame. There is no `Content-Length` or `Transfer-Encoding` on
 that 101: the client reads through EOF, and the comparator bypasses the length parser and checks
 the complete saved bytes with the case oracle. Anything else is no figure or no answer, and a

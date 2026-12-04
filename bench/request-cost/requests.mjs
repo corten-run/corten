@@ -1,6 +1,7 @@
 // The requests the kit sends, the answer each must get, and how a connection's bytes are split
 // into answers.
 import zlib from "node:zlib";
+import { abandonedUpload, CONTINUE } from "./abandoned-upload.mjs";
 
 /** The header lines a browser sends with a navigation (Firefox 140's). */
 const BROWSER = [
@@ -101,10 +102,11 @@ const prefill = (/** @type {RegExp} */ input) => new RegExp(PREFILL_START.source
  * `turnover` opens a connection per request and reads it through the server's EOF: ordinary close or a 101.
  * `quiet` sends a FIN immediately after the request and expects the quiet bound's 503 at that HTTP version.
  * `replyAfterFin` sends the same FIN but requires a successful reply and a syscall witness in the count.
+ * `discardUpload` checks the quiet 503 at the upload cap without sending FIN.
  * `afterPost` requires the kept `post` answer before the closing answer, on each connection.
  * `keep10` sends one request at a time on a kept HTTP/1.0 connection and requires that mode in the answer.
  * `accessLog` enables `App::access_log` and the probe's access event sink (`PROBE_ACCESS_LOG=1`).
- * @typedef {{ configuration: "api" | "pages" | "public-page" | "screen" | "switch" | "answers" | "rebuilt" | "prefills" | "short-head" | "quiet" | "fin-reply", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch", quiet?: "1.0" | "1.1", replyAfterFin?: true, afterPost?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string, status?: 204 | 400 | 431 | 501 | 503, allow?: string }} Case
+ * @typedef {{ configuration: "api" | "pages" | "public-page" | "screen" | "switch" | "answers" | "rebuilt" | "prefills" | "short-head" | "quiet" | "fin-reply" | "discard", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, afterPost?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string, status?: 204 | 400 | 431 | 501 | 503, allow?: string }} Case
  * @type {Record<string, Case>}
  */
 const off = {
@@ -245,6 +247,10 @@ export const cases = {
   "quiet-timeout-own": { configuration: "quiet", own: true, turnover: "close", quiet: "1.1", request: get("/wait"), status: 503, body: "" },
   "quiet-timeout-10-own": { configuration: "quiet", own: true, turnover: "close", quiet: "1.0", request: get("/wait", [], "1.0"), status: 503, body: "" },
   "half-close-reply-own": { configuration: "fin-reply", own: true, turnover: "close", replyAfterFin: true, request: get("/wait"), type: "text/plain; charset=utf-8", body: "waited" },
+  "abandoned-upload-cap-own": {
+    configuration: "discard", own: true, turnover: "close", discardUpload: true, status: 503, body: "",
+    request: (port) => { const { head, first, tail } = abandonedUpload(port, true); return Buffer.concat([head, first, tail]); },
+  },
 };
 
 /** At pipeline depth, omit incompatible defaults but refuse an explicitly named incompatible case.
@@ -298,8 +304,8 @@ const hasFraming = (head) => fieldValues(head, "content-length:").length > 0 || 
 /** @param {string} head */
 const hasValidFields = (head) => head.split("\r\n").slice(1).every((line) => /^[!#$%&'*+.^_`|~0-9A-Za-z-]+:/.test(line));
 
-/** @param {string} name @param {Pick<Case, "body" | "encoding" | "type" | "keep10" | "turnover" | "quiet" | "replyAfterFin" | "status" | "allow">} expected @param {Buffer} answer */
-function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, replyAfterFin, status = turnover === "switch" ? 101 : 200, allow }, answer, kept = false) {
+/** @param {string} name @param {Pick<Case, "body" | "encoding" | "type" | "keep10" | "turnover" | "quiet" | "replyAfterFin" | "discardUpload" | "status" | "allow">} expected @param {Buffer} answer */
+function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, replyAfterFin, discardUpload, status = turnover === "switch" ? 101 : 200, allow }, answer, kept = false) {
   const end = answer.indexOf("\r\n\r\n");
   if (end === -1) return "not a whole answer head";
   const head = answer.latin1Slice(0, end);
@@ -334,7 +340,7 @@ function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, repl
     }
     if (!one("content-length:", String(answer.length - end - 4)) || fieldValues(head, "transfer-encoding:").length) return "not one whole Content-Length answer and no more";
   }
-  if (quiet && !one("cache-control:", "private, no-store")) return "not the quiet timeout's Cache-Control";
+  if ((quiet || discardUpload) && !one("cache-control:", "private, no-store")) return "not the quiet timeout's Cache-Control";
   if (type !== undefined) {
     const types = fieldValues(head, "content-type:");
     if (types.length !== 1 || types[0] !== type) return `expected a single Content-Type of ${type}`;
@@ -407,8 +413,10 @@ export function recorded(name, bytes) {
     const why = unexpected(name, bytes);
     return { why, bytes: why ? bytes : masked(bytes) };
   }
+  const interim = expected?.discardUpload ? Buffer.from(CONTINUE) : undefined;
+  if (interim && !bytes.subarray(0, interim.length).equals(interim)) return { bytes, why: "not one exact 100 Continue before the final answer" };
   const reader = new Answers();
-  const frames = reader.push(bytes);
+  const frames = reader.push(interim ? bytes.subarray(interim.length) : bytes);
   const count = expected?.afterPost ? 2 : 1;
   if (frames.length !== count || reader.pending) {
     return { bytes, why: count === 2 ? "expected two complete answers and no more" : "not one whole answer and no more" };
@@ -418,7 +426,7 @@ export function recorded(name, bytes) {
     if (wrong) return { bytes, why: `the first answer: ${wrong}` };
   }
   const why = unexpected(name, /** @type {Buffer} */ (frames[count - 1]));
-  return { why, bytes: why ? bytes : Buffer.concat(frames.map(masked)) };
+  return { why, bytes: why ? bytes : Buffer.concat([...(interim ? [interim] : []), ...frames.map(masked)]) };
 }
 
 /**
