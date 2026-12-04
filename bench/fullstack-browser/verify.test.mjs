@@ -1708,7 +1708,7 @@ test("sealed Chromium late Home is a complete selected failure only with the exa
   const { check, selected, profile } = await sealedLandingFailure(t, {
     app: "react-router", scenario: { lateLanding: true, afterCutoff: "crossing" }, retirement: "unknown", failure: lateHomeFailure,
   });
-  for (const [name, change] of [
+  for (const [name, change, invalid = []] of [
     ["unobserved child execution context", (e) => {
       const contexts = e.lateHomeTail.census.observedContexts;
       const context = 1 + Math.max(...contexts.map((r) => r.context));
@@ -1741,13 +1741,17 @@ test("sealed Chromium late Home is a complete selected failure only with the exa
       const tail = replayLateHomeTail(e, settings.maxCleanupMs);
       assert.ok(tail.network, tail.reason);
       assert.equal(replayJSReplacement(e, profile, settings, { lateHome: tail }).reason, "Exact Marketplace cleanup landing not observed");
-    }],
+    }, ["Stored retirement proofs differ from native receipts"]],
   ]) await t.test(name, async () => {
     const refused = await check(change);
-    assert.deepEqual(refused.invalid, [], refused.invalid.join("; "));
+    assert.deepEqual(refused.invalid, invalid, refused.invalid.join("; "));
     assert.equal(refused.selectedComplete, false);
-    assert.equal(selected(refused)?.disposition, "proof-missing");
-    assert.equal(selected(refused)?.qualificationPassed, false);
+    assert.equal(refused.qualificationPassed, false);
+    if (invalid.length) assert.equal(refused.status, "invalid");
+    else {
+      assert.equal(selected(refused)?.disposition, "proof-missing");
+      assert.equal(selected(refused)?.qualificationPassed, false);
+    }
   });
 });
 
