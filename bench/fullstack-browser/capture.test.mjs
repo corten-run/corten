@@ -17,6 +17,7 @@ import { replayCell } from "./verify.mjs";
 import { validatePlatformRetirement } from "./lifecycle.mjs";
 import { beginBindingWindow } from "./binding-window.mjs";
 import { dispatch } from "./journey.mjs";
+import { mutationProbes } from "./probes.mjs";
 import { chromium } from "@playwright/test";
 import { performance } from "node:perf_hooks";
 
@@ -143,6 +144,20 @@ test("a disappearing binding form cannot open an orphan native clock", async () 
       { checkpoint: () => ({ observer: "observed", realm: "realm", scope: "scope", at: 0 }) }, { action: "write" }));
     assert.deepEqual(clocks, []);
   } finally { await browser.close(); }
+});
+
+test("Nuxt JS rejection probes stop at the empty store after a refused submit", async () => {
+  const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
+  let newContexts = 0;
+  const browser = { newContext() { newContexts++; throw new Error("Unexpected probe context"); } };
+  const context = { request: { get: async () => ({ status: () => 200,
+    headers: () => ({ "content-type": "application/json" }), json: async () => ({ alerts: [] }) }) } };
+  const page = { locator: () => ({ evaluate: async () => ({ action: "/marketplace/en-US/item_1", method: "POST", fields: [] }) }) };
+  const probes = await mutationProbes({ app: "nuxt", browser, context, page, base: "http://127.0.0.1", profile, readback: { path: "/state" } });
+  assert.deepEqual(probes.before.alerts, []);
+  assert.deepEqual(probes.failures, ["Mutation baseline differs from independently observed accepted store"]);
+  assert.deepEqual(probes.attempts, []);
+  assert.equal(newContexts, 0);
 });
 
 test("Nuxt dispatch cannot click a replacement for the pinned form", async () => {
