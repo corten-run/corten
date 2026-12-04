@@ -1332,8 +1332,9 @@ test("Rust reuse for standalone Node adapters requires an audited app group and 
   const guide = "bench/fullstack/README.md";
   const refresh = "bench/fullstack/server-refresh.md";
   const pair = [react + "package.json", react + "package-lock.json", tanstack + "package.json", tanstack + "package-lock.json"];
+  const route = tanstack + "src/routes/index.tsx";
   for (const app of [astro, nuxt, svelte, react, tanstack]) for (const name of ["package.json", "package-lock.json"]) write(app + name);
-  for (const path of [guide, refresh, "package.json", "package-lock.json", "bench/package-lock.json", "Cargo.lock", ".node-version"]) write(path);
+  for (const path of [guide, refresh, route, "package.json", "package-lock.json", "bench/package-lock.json", "Cargo.lock", ".node-version"]) write(path);
   const base = commit();
   const plan = (paths, applyMode, branch = "codex/bench-input-fixture") => {
     git("switch", "--quiet", "--detach", base);
@@ -1365,7 +1366,7 @@ test("Rust reuse for standalone Node adapters requires an audited app group and 
     [[manifest, nuxt + "package-lock.json"]], [[refresh]], [[manifest, "bench/fullstack/other.md"]],
     [[manifest, "bench/workloads/multicore/README.md"]], [[manifest, astro + "src/App.astro"]], [[manifest, guide]],
     [[manifest, "bench/fullstack/apps/nextjs/package.json"]],
-    [[...pair, manifest]], [[...pair, guide]], [[...pair, tanstack + "src/router.tsx"]],
+    [[...pair, manifest]], [[...pair, guide]], [[...pair, route]],
     [[...pair, ".node-version"]],
     [pair, () => git("update-index", "--chmod=+x", react + "package-lock.json")],
     ...["package.json", "package-lock.json", "bench/package-lock.json", "Cargo.lock", ".node-version",
@@ -1399,7 +1400,8 @@ test("React Router and TanStack package edits retain their own Catalog parity an
     assert.deepEqual(selectScope(allApps, inputs), { apps: allApps.filter(app => expected.includes(app)), json: false });
     assert.deepEqual(selectScope(allApps, paths),
       { apps: allApps.filter(app => app === "corten" || expected.includes(app)), json: true });
-    assert.equal(selectEvidence(paths), true);
+    assert.equal(selectEvidence(inputs), true);
+    assert.equal(selectKernel(inputs), true);
   }
 });
 
