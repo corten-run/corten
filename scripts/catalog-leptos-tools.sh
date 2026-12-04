@@ -12,6 +12,20 @@ key() {
   { printf '%s\n' "$buildkit" "$platform"; sha256sum "$recipe"; } | sha256sum | cut -d ' ' -f 1
 }
 
+verify_blob() {
+  local file="$cache/blobs/sha256/${1#sha256:}" actual
+  if [[ ! -f "$file" || -L "$file" || $(stat -c %s -- "$file") != "$2" ]]; then
+    echo 'Refusing Catalog tools cache: missing cache blob or incorrect size.' >&2
+    return 1
+  fi
+  actual=$(sha256sum -- "$file")
+  if [[ "${actual%% *}" != "${1#sha256:}" ]]; then
+    echo 'Refusing Catalog tools cache: cache blob digest does not match its descriptor.' >&2
+    return 1
+  fi
+  printf '%s\n' "$file"
+}
+
 case ${1:-} in
   key) key ;;
   create)
@@ -42,24 +56,21 @@ case ${1:-} in
       test ! -L "$cache/$path"
     done
     jq -e '.imageLayoutVersion == "1.0.0"' "$cache/oci-layout" >/dev/null
-    jq -e '.schemaVersion == 2 and (.manifests | type == "array" and length > 0 and
-      all(.[]; .digest | type == "string" and test("^sha256:[a-f0-9]{64}$")))' "$cache/index.json" >/dev/null
-    manifests=$(jq -ber '.manifests[].digest' "$cache/index.json")
-    for manifest in $manifests; do
-      file="$cache/blobs/sha256/${manifest#sha256:}"
-      test -f "$file"
-      test ! -L "$file"
-      blobs=$(jq -ber 'if .schemaVersion == 2 and (.layers | type == "array" and length > 0) then
-        [.config, .layers[]] | if all(.[]; .digest | type == "string" and test("^sha256:[a-f0-9]{64}$"))
-        then .[].digest else error("invalid cache blob descriptor") end
-        else error("invalid cache manifest") end' "$file")
-      for blob in $blobs; do
-        file="$cache/blobs/sha256/${blob#sha256:}"
-        test -f "$file"
-        test -s "$file"
-        test ! -L "$file"
-      done
-    done
+    describe='def descriptors: if type == "array" and length > 0 and all(.[];
+      (.digest | type == "string" and length == 71 and test("^sha256:[a-f0-9]{64}$")) and
+      (.size | type == "number" and . > 0 and . < 9007199254740992 and floor == .)) then
+        unique_by([.digest, .size])[] | [.digest, .size] | @tsv
+      else error("invalid cache blob descriptor") end;'
+    manifests=$(jq -ber "$describe"' if .schemaVersion == 2 then .manifests | descriptors
+      else error("invalid cache index") end' "$cache/index.json")
+    while IFS=$'\t' read -r digest size; do
+      file=$(verify_blob "$digest" "$size")
+      blobs=$(jq -ber "$describe"' if .schemaVersion == 2 and (.layers | type == "array" and length > 0) then
+        [.config, .layers[]] | descriptors else error("invalid cache manifest") end' "$file")
+      while IFS=$'\t' read -r digest size; do
+        verify_blob "$digest" "$size" >/dev/null
+      done <<< "$blobs"
+    done <<< "$manifests"
     ;;
   seed)
     builder=${2:?}
@@ -91,6 +102,16 @@ case ${1:-} in
       --file "$recipe" --target tools --cache-to "type=local,dest=$cache,mode=max" \
       --output type=cacheonly "$context"
     du -sb -- "$cache"
+    ;;
+  remove)
+    builder=${2:?}
+    if ! builders=$(docker buildx ls --format '{{.Name}}'); then
+      echo 'Could not confirm whether the private Leptos builder remains.' >&2
+      exit 1
+    fi
+    if grep -Fxq -- "$builder" <<< "$builders"; then
+      docker buildx rm "$builder"
+    fi
     ;;
   *) exit 2 ;;
 esac

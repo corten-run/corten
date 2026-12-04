@@ -464,9 +464,7 @@ jobs:
       - name: Remove the private Leptos builder
         if: always() && steps.leptos-builder.outcome != 'skipped' && steps.leptos-builder.outcome != ''
         timeout-minutes: 2
-        run: |
-          builder="catalog-leptos-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          if docker buildx inspect "$builder" >/dev/null 2>&1; then docker buildx rm "$builder"; fi
+        run: bash scripts/catalog-leptos-tools.sh remove "catalog-leptos-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
       - name: Upload scoped Spring socket test reports
         if: always() && matrix.app == 'spring' && steps.spring_proof.outputs.evidence != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

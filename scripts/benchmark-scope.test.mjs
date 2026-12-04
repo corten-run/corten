@@ -1634,6 +1634,7 @@ test("Leptos tools reuse remains an optional prelude to both production image bu
   const catalog = steps.find(step => step.name === "Build and verify both catalog sources");
   const marketplace = steps.find(step => step.id === "marketplace");
   const exportTools = steps.find(step => step.id === "leptos-export");
+  const cleanup = steps.find(step => step.name === "Remove the private Leptos builder");
   assert.match(lookup.if, /matrix\.app == 'leptos' && vars\.CATALOG_LEPTOS_TOOLS_CACHE == 'true'/);
   assert.equal(download.with["artifact-ids"], "${{ steps.leptos-tools.outputs.artifact }}");
   assert.equal(download.with["run-id"], "${{ steps.leptos-tools.outputs.run }}");
@@ -1663,6 +1664,8 @@ test("Leptos tools reuse remains an optional prelude to both production image bu
   assert.ok(steps.indexOf(marketplace) < steps.indexOf(exportTools));
   assert.match(exportTools.if, /github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/);
   assert.match(exportTools.if, /steps\.leptos-use\.outcome == 'success' && steps\.leptos-seed\.outputs\.cache != 'hit'/);
+  assert.match(cleanup.if, /^always\(\) && steps\.leptos-builder\.outcome/);
+  assert.match(cleanup.run, /catalog-leptos-tools\.sh remove /);
 });
 
 test("the Leptos cache keeps verification failures strict and reports completed seed vertices", {
@@ -1675,45 +1678,52 @@ test("the Leptos cache keeps verification failures strict and reports completed 
   const cache = join(temp, "import");
   const calls = join(temp, "calls");
   const script = fileURLToPath(new URL("./catalog-leptos-tools.sh", import.meta.url));
-  const manifest = "d".repeat(64);
-  const blob = "e".repeat(64);
+  const sha = (text) => createHash("sha256").update(text).digest("hex");
+  const blob = "blob\n";
+  const layer = { digest: "sha256:" + sha(blob), size: Buffer.byteLength(blob) };
+  const descriptors = JSON.stringify({ schemaVersion: 2, config: layer, layers: [layer] }) + "\n";
+  const manifest = { digest: "sha256:" + sha(descriptors), size: Buffer.byteLength(descriptors) };
   mkdirSync(bin);
   mkdirSync(download);
   writeFileSync(join(download, "fixture.zip"), "known fixture bytes");
   writeFileSync(join(bin, "unzip"), '#!/bin/bash\nset -eu\necho unzip >> "$CALLS"\n' +
     'mkdir -p "$4/blobs/sha256"\nprintf "%s\\n" "$INDEX" > "$4/index.json"\nprintf "%s\\n" "$LAYOUT" > "$4/oci-layout"\n' +
-    'printf "%s\\n" "$DESCRIPTORS" > "$4/blobs/sha256/$MANIFEST"\n' +
-    'if test "$OMIT_BLOB" = 0; then echo blob > "$4/blobs/sha256/$BLOB"; fi\n', { mode: 0o755 });
+    'printf "%s" "$DESCRIPTORS" > "$4/blobs/sha256/$MANIFEST"\n' +
+    'if test "$OMIT_BLOB" = 0; then printf "%s" "$BLOB_BODY" > "$4/blobs/sha256/$BLOB"; fi\n', { mode: 0o755 });
   writeFileSync(join(bin, "docker"), '#!/bin/bash\nprintf "%s\\n" "$*" >> "$CALLS"\nprintf "%s\\n" "$EVENTS"\nexit "$DOCKER_STATUS"\n', { mode: 0o755 });
   const invoke = (args, env = {}) => spawnSync("bash", [script, ...args], {
     cwd: fileURLToPath(root), encoding: "utf8", timeout: 5000,
-    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CALLS: calls, MANIFEST: manifest, BLOB: blob, OMIT_BLOB: "0",
-      INDEX: JSON.stringify({ schemaVersion: 2, manifests: [{ digest: "sha256:" + manifest }] }),
-      DESCRIPTORS: JSON.stringify({ schemaVersion: 2, config: { digest: "sha256:" + blob },
-        layers: [{ digest: "sha256:" + blob }] }),
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CALLS: calls, MANIFEST: manifest.digest.slice(7),
+      BLOB: layer.digest.slice(7), BLOB_BODY: blob, OMIT_BLOB: "0",
+      INDEX: JSON.stringify({ schemaVersion: 2, manifests: [manifest] }), DESCRIPTORS: descriptors,
       LAYOUT: '{"imageLayoutVersion":"1.0.0"}', EVENTS: "", DOCKER_STATUS: "0", ...env },
   });
   const refused = invoke(["verify", download, "0".repeat(64), cache]);
   assert.equal(refused.status, 1, refused.stderr);
   assert.match(refused.stderr, /archive digest does not match/);
   assert.throws(() => readFileSync(calls), { code: "ENOENT" });
-  const digest = createHash("sha256").update("known fixture bytes").digest("hex");
+  const digest = sha("known fixture bytes");
   const bad = invoke(["verify", download, digest, join(temp, "bad")], { LAYOUT: "invalid" });
   assert.notEqual(bad.status, 0);
   assert.equal(readFileSync(calls, "utf8"), "unzip\n");
   const incomplete = invoke(["verify", download, digest, join(temp, "incomplete")], { OMIT_BLOB: "1" });
   assert.notEqual(incomplete.status, 0);
-  assert.equal(readFileSync(calls, "utf8"), "unzip\nunzip\n");
+  assert.match(incomplete.stderr, /missing cache blob or incorrect size/);
+  const corrupt = invoke(["verify", download, digest, join(temp, "corrupt")], { BLOB_BODY: "fake\n" });
+  assert.notEqual(corrupt.status, 0);
+  assert.match(corrupt.stderr, /cache blob digest does not match its descriptor/);
+  assert.equal(readFileSync(calls, "utf8"), "unzip\nunzip\nunzip\n");
   const accepted = invoke(["verify", download, digest, cache]);
   assert.equal(accepted.status, 0, accepted.stderr);
-  assert.equal(readFileSync(calls, "utf8"), "unzip\nunzip\nunzip\n");
+  const expectedCalls = "unzip\n".repeat(4);
+  assert.equal(readFileSync(calls, "utf8"), expectedCalls);
   const trace = join(temp, "seed.jsonl");
   const seed = (env) => invoke(["seed", "private", cache, trace], env);
   const lost = seed({ DOCKER_STATUS: "70" });
   assert.equal(lost.status, 70, lost.stderr);
   assert.equal(lost.stdout, "");
   assert.match(lost.stderr, /use the normal build/);
-  assert.equal(readFileSync(calls, "utf8"), "unzip\nunzip\nunzip\nbuildx build --builder private --platform linux/amd64 --progress rawjson " +
+  assert.equal(readFileSync(calls, "utf8"), expectedCalls + "buildx build --builder private --platform linux/amd64 --progress rawjson " +
     "--file bench/fullstack/apps/leptos/Dockerfile --target tools --cache-from type=local,src=" + cache + " " +
     "--output type=cacheonly bench/fullstack/apps/leptos\n");
   const tool = { name: "[tools 2/2] RUN CARGO_HOME=/tmp cargo install cargo-leptos --locked", completed: "2026-12-04T03:04:05Z",
@@ -1726,6 +1736,32 @@ test("the Leptos cache keeps verification failures strict and reports completed 
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout.trim(), outcome);
   }
+});
+
+test("Leptos cleanup requires a successful lookup and removes only its exact builder", {
+  skip: process.platform !== "linux" ? "requires Linux Bash" : false,
+}, t => {
+  const temp = mkdtempSync(join(tmpdir(), "catalog-tools-cleanup-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const calls = join(temp, "calls");
+  const script = fileURLToPath(new URL("./catalog-leptos-tools.sh", import.meta.url));
+  writeFileSync(join(temp, "docker"), '#!/bin/bash\nprintf "%s\\n" "$*" >> "$CALLS"\n' +
+    'case "$2" in ls) printf "%s\\n" "$BUILDERS"; exit "$LS_STATUS";; rm) exit "$RM_STATUS";; esac\n', { mode: 0o755 });
+  const remove = (listing, lookup = "0", deletion = "0") => {
+    writeFileSync(calls, "");
+    const result = spawnSync("bash", [script, "remove", "private"], {
+      cwd: fileURLToPath(root), encoding: "utf8", timeout: 5000,
+      env: { ...process.env, PATH: `${temp}:${process.env.PATH}`, CALLS: calls, BUILDERS: listing,
+        LS_STATUS: lookup, RM_STATUS: deletion },
+    });
+    return { status: result.status, stderr: result.stderr, calls: readFileSync(calls, "utf8") };
+  };
+  const ls = "buildx ls --format {{.Name}}\n";
+  assert.deepEqual(remove("private-other"), { status: 0, stderr: "", calls: ls });
+  assert.deepEqual(remove("private-other\nprivate"), { status: 0, stderr: "", calls: ls + "buildx rm private\n" });
+  assert.deepEqual(remove("private", "0", "70"), { status: 70, stderr: "", calls: ls + "buildx rm private\n" });
+  assert.deepEqual(remove("private", "70"), { status: 1,
+    stderr: "Could not confirm whether the private Leptos builder remains.\n", calls: ls });
 });
 
 test("only a successful same-repository main push can supply the immutable artifact ID", async () => {
