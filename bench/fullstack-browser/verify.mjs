@@ -15,13 +15,13 @@ import { accountsForActionResources, cleanupObserved, oldHomeCancellation, repla
   replayHotwireDocumentResources, replayLeptosDocumentResources, replaySvelteKitDocumentResources, usesReplacementDocumentResources } from "./document-navigation.mjs";
 import { reconcileUpstream } from "./upstream.mjs";
 import { classifyNoJSRequests, replacedRealm, validatePlatformRetirement } from "./lifecycle.mjs";
-import { expectedMutationBaseline, fallbackProbeKinds, leptosActionProbesProved, leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, writeDestination } from "./navigation.mjs";
+import { expectedMutationBaseline, fallbackProbeKinds, leptosActionProbesProved, leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtSubmitMissing, writeDestination } from "./navigation.mjs";
 import { records as fixtureRecords } from "../marketplace/fixtures.mjs";
 import { comparePage } from "../marketplace/check.mjs";
 import { labels } from "../marketplace/records.mjs";
 import { createBrowserPlan } from "../workloads/browser.mjs";
 import { validateBindingArtifact } from "./binding-artifact.mjs";
-import { replayActionBinding, validateBindingWindow, validateBindingClockPhase } from "./binding-window.mjs";
+import { nuxtActionWriteEndpoint, replayActionBinding, validateBindingWindow, validateBindingClockPhase } from "./binding-window.mjs";
 import { openEvidence, encoded } from "./native-evidence.mjs";
 import { replaySource, replayBuildContext, replayTools } from "./native-source.mjs";
 import { replayExecution } from "./native-execution.mjs";
@@ -234,7 +234,7 @@ function storeReads(e, profile, summary, app, endpoints, block, nativeProof) {
   if (!nativeProof?.readbacks) block("Independent readback endpoint/context/source binding is not independently bundled; custom target paths are never opened");
 }
 
-function observationTiming(e, block, profile, app) {
+function observationTiming(e, block, profile, app, interruptedAt) {
   let latest = e.clock.startedAt, previous = e.clock.startedAt;
   const windows = [];
   const durationKeys = ["dispatchMs", "visibleChangeObservedMs", "settledObservedMs"];
@@ -288,10 +288,10 @@ function observationTiming(e, block, profile, app) {
       latest = Math.max(latest, at);
     }
   }
-  return Math.max(latest, receiptChronology(e, windows, block, profile, app));
+  return Math.max(latest, receiptChronology(e, windows, block, profile, app, interruptedAt));
 }
 
-function receiptChronology(e, windows, block, { key: caseKey, js }, app) {
+function receiptChronology(e, windows, block, { key: caseKey, js }, app, interruptedAt) {
   const origin = e.clock.startedAt, missing = (v) => v === null || v === undefined;
   for (const row of e.steps.filter((r) => r.formBefore?.enhancement?.bindingProof)) {
     if (!validateBindingWindow(row.formBefore.enhancement, e, row, row.bindingWindow?.case))
@@ -360,7 +360,7 @@ function receiptChronology(e, windows, block, { key: caseKey, js }, app) {
           if (r.phase?.startsWith("initial")) order(received, b.startedAt, "Initial lifecycle inventory/clock");
           else if (r.phase?.startsWith("terminal")) order(b.terminalStartedAt, started, "Terminal lifecycle inventory/clock");
           else if (r.event === "native-clock-sample" && r.phase?.startsWith("binding-"))
-            need(validateBindingClockPhase(r, e, caseKey, saved), "Unbound or inconsistent native binding-clock phase");
+            need(validateBindingClockPhase(r, e, caseKey, saved, interruptedAt), "Unbound or inconsistent native binding-clock phase");
           else if (r.event === "native-clock-sample" && r.phase?.startsWith("leptos-")) {
             const rows = e.steps.filter((row) => row.action?.input && r.phase === `leptos-${row.action.id}-native-clock`);
             need((application || saved.events.indexOf(r) < j.events.length) && app === "leptos" && js && rows.length === 1
@@ -523,7 +523,18 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
   if (e.functionalChecksPassed === undefined) block("Functional checks interrupted before aggregate observation");
   same(e.environment, { ...settings.profiles[profile.device], js: profile.js }, "Native environment differs from profile");
   need(e.clock?.origin === "node.performance.now" && finite(e.clock.startedAt), "Native observation clock missing/malformed");
-  const latestObservation = observationTiming(e, block, profile, app);
+  const last = e.steps.at(-1), journal = e.platformLifecycle, teardown = "Nuxt submit observer teardown unconfirmed";
+  // Closing a possibly armed listener takes precedence over collecting a terminal clock.
+  // The exact page target's destruction bounds receipts only for this interrupted failure.
+  const destroyed = app === "nuxt" && profile.js && cell.outcome === "failed" && cell.qualificationPassed === false
+    && e.functionalChecksPassed !== true && !e.domChecksPassed && e.failures.includes(teardown) && e.cleanup?.contextClosed === true
+    && e.steps.length < profile.steps.length && last?.action?.input && last.failures?.includes(teardown) && last.dom === null && last.readback === null
+    && !last.resourcesAtDOM && !e.mutationProbes && !e.nativeCleanup && journal?.boundaries?.terminalStartedAt === undefined
+    && journal?.boundaries?.endedAt === undefined && text(journal?.target?.target) && Array.isArray(journal.events)
+    ? journal.events.filter((r) => r?.event === "Target.targetDestroyed" && r.target === journal.target.target) : [];
+  const interruptedAt = destroyed.length === 1 && finite(destroyed[0].receivedAt) && finite(last.dispatchStartedAt)
+    && destroyed[0].receivedAt >= last.dispatchStartedAt ? destroyed[0].receivedAt : null;
+  const latestObservation = observationTiming(e, block, profile, app, interruptedAt);
   storeReads(e, profile, summary, app, endpoints, block, nativeProof);
   if (e.resourceBaseline) { resource(e.resourceBaseline); same(e.resourceBaseline.scriptExecutionEnabled, profile.js, "Baseline JS configuration differs from profile"); }
   else block("Native resource baseline missing");
@@ -579,7 +590,7 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
             need(!e.functionalChecksPassed && row.failures.length, "Stored Next native pass lacks replayable binding effects");
           }
         }
-        if (app === "nuxt" && profile.js) need(nuxtWriteEndpoint(row.formBefore, posts[0], step.path), nuxtSubmitMissing);
+        if (app === "nuxt" && profile.js) need(nuxtActionWriteEndpoint(row, posts[0], e, profile.key), nuxtSubmitMissing);
         else if (app === "leptos" && profile.js) need(leptosWriteEndpoint(row, posts[0], step, e), leptosWriteMissing);
         else {
           const endpoint = profile.js && posts[0].transport === "livewire" ? row.formBefore?.updatePath : enhancement?.path ?? row.formBefore?.action;
@@ -641,6 +652,9 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
   if (cell.outcome === "captured") {
     if (app === "astro" && profile.js)
       need(jsNavigation?.astroDocumentResources?.length === profile.steps.length, "Astro document registration proof unavailable");
+    else if (app === "nuxt" && profile.js)
+      need(jsNavigation?.nuxtDocumentResources?.length === profile.steps.length && jsNavigation.cleanup,
+        "Nuxt document registration and retirement proof unavailable");
     else if (leptos) need(leptos.actions.length === profile.steps.length, "Leptos Window listener proof unavailable");
     else if (svelteKit) need(svelteKit.actions.length === profile.steps.length, "SvelteKit document registration proof unavailable");
     else if (usesReplacementDocumentResources(app) && profile.js)

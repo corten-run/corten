@@ -19,9 +19,13 @@ export function installResourceObserver(mode = false) {
   const add = EventTarget.prototype.addEventListener, remove = EventTarget.prototype.removeEventListener;
   const targetIds = new WeakMap(), doc = document, win = window, nav = window.navigation;
   const traceCortenLanding = mode === true, traceLeptos = mode === "leptos", traceSvelteKit = mode === "sveltekit";
-  const documentRegistration = traceSvelteKit ? "sveltekit-document-registration" : "corten-resource-registration";
-  const traceRegistration = (traceCortenLanding || traceLeptos || traceSvelteKit) && (location.pathname === "/" || location.pathname.startsWith("/marketplace/"))
+  const traceNuxt = mode === "nuxt";
+  const documentRegistration = traceNuxt ? "nuxt-document-registration"
+    : traceSvelteKit ? "sveltekit-document-registration" : "corten-resource-registration";
+  const traceRegistration = (traceCortenLanding || traceLeptos || traceSvelteKit || traceNuxt) && (location.pathname === "/" || location.pathname.startsWith("/marketplace/"))
     ? console.debug.bind(console) : null;
+  const getConnection = traceNuxt && Object.getOwnPropertyDescriptor(Navigator.prototype, "connection")?.get;
+  const connection = getConnection ? getConnection.call(navigator) : null;
   const navigationEntries = traceCortenLanding && typeof nav?.entries === "function" ? nav.entries.bind(nav) : null;
   const includes = Array.prototype.includes;
   const closest = Element.prototype.closest, getRoot = Node.prototype.getRootNode;
@@ -39,6 +43,7 @@ export function installResourceObserver(mode = false) {
     if (kind === "listeners") {
       if (target === doc) return "document";
       if (target === win) return "window";
+      if (connection && target === connection && getConnection.call(navigator) === connection) return "network-information";
       if (nav && target === nav) return "navigation";
       // History listeners are still counted. A saved key or a prototype match
       // cannot bind a disposed or lookalike entry to the live navigation list.
@@ -114,6 +119,8 @@ export function installResourceObserver(mode = false) {
         if (shadow) value.documentShadow = shadow.map((node) => new WeakRef(node));
         if ((traceCortenLanding || traceSvelteKit) && traceRegistration && type && type !== "connected-element")
           traceRegistration(documentRegistration, value.documentTarget[0], value.documentTarget[1], type);
+        if (traceNuxt && traceRegistration && kind === "listeners" && type)
+          traceRegistration(documentRegistration, ...value.documentTarget, eventType);
       }
     }
     entries.push(value); return value;
@@ -311,6 +318,8 @@ export function installResourceObserver(mode = false) {
 
 export const leptosResourceObserverSource = `(${installResourceObserver.toString().replaceAll("\r\n", "\n")})("leptos");`;
 
+export const nuxtResourceObserverSource = `(${installResourceObserver.toString().replaceAll("\r\n", "\n")})("nuxt");`;
+
 function installHotwireResourceObserver(install, roles) {
   const registrations = new Map(), doc = document, win = window;
   const get = Object.getOwnPropertyDescriptor;
@@ -402,7 +411,7 @@ export class ResourceAudit {
     const found = after.scopes.find((s) => s.scope === before.scope);
     return { scope: before.scope, owned: found?.owned ?? null, connected: found?.connected ?? null, basis: "Document-start native primitive ledger", probeAvailable: Boolean(found) };
   }
-  async cleanup({ timeoutMs, observationMs, network, runtimeErrors, leptosHome = false, svelteKit = false, hotwire = false, home = "/" }) {
+  async cleanup({ timeoutMs, observationMs, network, runtimeErrors, leptosHome = false, svelteKit = false, hotwire = false, nuxt = false, home = "/" }) {
     const evidence = { outcome: "failed", before: null, navigation: null, retired: null, probe: null, after: null, failures: [] };
     let handle;
     const offset = network.rows.length;
@@ -412,12 +421,14 @@ export class ResourceAudit {
       evidence.before = await this.checkpoint();
       if (svelteKit) evidence.svelteKitRuntimeBefore = await this.lifecycle.svelteKitResourceReceipt(evidence.before);
       if (hotwire) evidence.hotwireRuntimeBefore = await this.lifecycle.hotwireResourceReceipt(evidence.before);
+      if (nuxt) evidence.nuxtRuntimeBefore = await this.lifecycle.documentResourceReceipt(evidence.before);
       handle = await this.retain(evidence.before);
       if (!handle) throw new Error("No native marketplace scope remains to retire");
       const anchor = this.page.locator(`header a[href=${JSON.stringify(home)}]`).first();
       if (!await anchor.count()) throw new Error("No native navigation-away link is available for cleanup");
       const from = this.page.url();
-      const destination = URL.parse(home, from)?.href;
+      const destination = URL.parse(home, from);
+      if (home !== "/" && !destination) throw new Error("Wrong native Marketplace cleanup destination");
       const document = evidence.before.document;
       let leptosAction;
       if (leptosHome) {
@@ -429,7 +440,7 @@ export class ResourceAudit {
           evidence.leptosBeforeActionSha256 = hash(leptosAction);
         } catch { /* The detached read below requires the connected observation. */ }
       }
-      evidence.navigation = { via: "native-header-link", path: "/", at: performance.now() };
+      evidence.navigation = { via: "native-header-link", path: destination?.pathname ?? "/", at: performance.now() };
       await anchor.click(this.javaScriptEnabled ? {} : { timeout: timeoutMs });
       const deadline = (this.javaScriptEnabled ? performance.now() : evidence.navigation.at) + timeoutMs;
       const landingDeadline = evidence.navigation.at + timeoutMs;
@@ -450,7 +461,7 @@ export class ResourceAudit {
           }
         } catch (e) {
           if (e instanceof DocumentRootNotReady) {
-            if (e.realm === evidence.before.realm || e.url !== destination
+            if (e.realm === evidence.before.realm || e.url !== destination?.href
               || (pendingRealm && e.realm !== pendingRealm)) throw new Error("Cleanup landing document changed before root readiness");
             pendingRealm = e.realm; after = undefined;
           } else if (!e.message.includes("Execution context was destroyed")) throw e;
@@ -479,7 +490,7 @@ export class ResourceAudit {
           await network.settle(offset, landingDeadline);
           const settledAt = performance.now();
           if (settledAt > landingDeadline) throw new Error("Cleanup landing exceeded the request deadline");
-          if (home !== "/" && this.page.url() !== destination) throw new Error("Wrong native Marketplace cleanup destination");
+          if (home !== "/" && this.page.url() !== destination?.href) throw new Error("Wrong native Marketplace cleanup destination");
           evidence.landingSettledAt = settledAt;
         }
         if (this.lifecycle && evidence.before.realm !== after?.realm) evidence.platformProbe = await this.lifecycle.probeRealm(evidence.before.realm);

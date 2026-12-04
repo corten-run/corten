@@ -7,7 +7,7 @@ import { reconciledRouteOrigins, reconcileNativeNetwork } from "./ledger.mjs";
 import { encodedSha256 } from "./json-records.mjs";
 import { classifyNoJSRequests, replacedRealm, svelteKitDataDestination, validatePlatformRetirement } from "./lifecycle.mjs";
 import { replayPeerApplicability, replayWorkerAbsence } from "./native-lifetimes.mjs";
-import { astroClientRouterPath, astroClientRouterSha256, navigationDestination } from "./navigation.mjs";
+import { astroClientRouterPath, astroClientRouterSha256, navigationDestination, replacementHomeURL } from "./navigation.mjs";
 
 const hash = (s) => createHash("sha256").update(s).digest("hex");
 const origin = "http://example.test";
@@ -22,13 +22,17 @@ test("exact replacement Home rederives the marked URL from the retiring document
   const terminal = { event: "Network.loadingFinished", receivedAt: 2 };
   const landing = { replacementHome: true, sameDocumentOrigin: true,
     urlSha256: hash(loopback + "/?marketplace-cleanup=1") };
-  const proof = (d, t, home) => exactReplacementHome(journal, [{ dispatch: d, terminal: t }], retiring, first, 3, home);
+  const proof = (d, t, landing) => exactReplacementHome(journal, [{ dispatch: d, terminal: t }], retiring, first, 3, landing);
   assert.equal(proof(dispatch, terminal, landing), true);
   const ordinary = { ...landing, urlSha256: hash(loopback + "/") };
   assert.equal(proof({ ...dispatch, replacementHomeSha256: ordinary.urlSha256 }, terminal, ordinary), false);
   assert.equal(proof({ ...dispatch, marketplaceLoopbackPort: 12346 }, terminal, landing), false);
   assert.equal(proof({ ...dispatch, loader: "another-loader" }, terminal, landing), false);
   assert.equal(proof(dispatch, { ...terminal, receivedAt: 4 }, landing), false);
+  const other = "/marketplace-cleanup-home", otherLanding = { ...landing, urlSha256: hash(loopback + other) };
+  assert.equal(replacementHomeURL(loopback + other, other), false);
+  assert.equal(exactReplacementHome({ contextConfiguration: { nuxtHome: true, replacementHome: true } },
+    [{ dispatch, terminal }], retiring, first, 3, otherLanding, other), false);
 });
 
 test("TanStack document resources require an exact live registration set until replacement", () => {

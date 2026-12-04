@@ -29,7 +29,9 @@ export async function mutationProbes({ app, browser, context, page, base, profil
     const input = mutationProbeInput(profile), fields = { ...Object.fromEntries(native.fields), ...input };
     evidence.before = await readStore(base, readback, context.request, observation, "mutation-baseline", enhanced);
     assert.equal(evidence.before.outcome, "read", "independent readback required for mutation probes");
-    if (enhanced) assert.ok(isDeepStrictEqual(evidence.before.alerts, expectedMutationBaseline(profile)), "Mutation baseline differs from independently observed accepted store");
+    if (enhanced || (app === "nuxt" && profile.js)) {
+      assert.ok(isDeepStrictEqual(evidence.before.alerts, expectedMutationBaseline(profile)), "Mutation baseline differs from independently observed accepted store");
+    }
     other = await observedContext(browser, { javaScriptEnabled: false, serviceWorkers: "block" }, observation, "mutation-other");
     evidence.otherContext = { before: await readStore(base, readback, other.request, observation, "other-initial"), after: null };
     assert.deepEqual(evidence.otherContext.before.alerts, [], "a separate native session starts nonempty");

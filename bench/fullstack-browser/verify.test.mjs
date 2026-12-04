@@ -29,9 +29,9 @@ import { lateHomeFailure, replayCanceledHomeClose, replayLateHomeTail } from "./
 import { classifyNoJSRequests, validatePlatformRetirement } from "./lifecycle.mjs";
 import { PlatformLifecycle } from "./lifecycle.mjs";
 import { installResourceObserver, ResourceAudit } from "./resources.mjs";
-import { beginBindingWindow, finishBindingWindow } from "./binding-window.mjs";
+import { beginBindingWindow, finishBindingWindow, nuxtActionWriteEndpoint } from "./binding-window.mjs";
 import { runJourney } from "./journey.mjs";
-import { oldHomeCancellation, replayCortenActionResources, replayJSReplacement, usesReplacementDocumentResources } from "./document-navigation.mjs";
+import { oldHomeCancellation, replayCortenActionResources, replayDocumentNavigation, replayJSReplacement, usesReplacementDocumentResources } from "./document-navigation.mjs";
 import { nuxtSubmitMissing } from "./navigation.mjs";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../.."), script = join(repo, "bench/fullstack-browser/verify.mjs");
@@ -580,12 +580,32 @@ function savedDocumentFixture(t, cell, app, profile) {
   return { f, projected, report };
 }
 
-test("Nuxt document writes cannot pass live or saved JS checks, with or without a naked endpoint claim",
-  { timeout: 60000 }, async (t) => {
+test("Nuxt refuses unbound JS writes before dispatch and replays that refusal",
+  { timeout: 120000 }, async () => {
     const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
     assert.ok(profile);
     await documentFixture(profile, async (cell, app) => {
       const writes = cell.evidence.steps.filter((row, i) => profile.steps[i].input);
+      assert.equal(writes.length, 3);
+      for (const row of writes) {
+        assert.equal(row.requests.some(({ method }) => method === "POST"), false);
+        assert.ok(row.failures.includes(nuxtSubmitMissing), row.failures.join("; "));
+      }
+      assert.equal(cell.evidence.functionalChecksPassed, false);
+      assert.equal(cell.qualificationPassed, false);
+      const replay = () => replayCell(cell, profile, app, { options: { targets: null }, images: {} }, records, () => {}, new Map());
+      assert.doesNotThrow(replay);
+      cell.evidence.functionalChecksPassed = true;
+      assert.throws(replay, /Failed independent readback hidden by functional outcome/);
+    }, { app: "nuxt" });
+  });
+
+test("Nuxt proves the native no-JS document fallback without treating it as a hydrated write",
+  { timeout: 60000 }, async (t) => {
+    const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-no-js");
+    await documentFixture(profile, async (cell, app) => {
+      assert.equal(cell.evidence.functionalChecksPassed, true, cell.evidence.failures.join("; "));
+      const writes = cell.evidence.steps.filter((row) => row.action.input);
       assert.equal(writes.length, 3);
       for (const row of writes) {
         const posts = row.requests.filter(({ method }) => method === "POST");
@@ -593,23 +613,11 @@ test("Nuxt document writes cannot pass live or saved JS checks, with or without 
         assert.equal(posts[0].transport, "document");
         assert.equal(posts[0].completed, true);
         assert.equal(row.readback.outcome, "read");
-        assert.ok(row.failures.includes(nuxtSubmitMissing), row.failures.join("; "));
+        assert.equal(nuxtActionWriteEndpoint(row, posts[0], cell.evidence, profile.key), null);
+        const naked = { ...row, formBefore: { ...row.formBefore, enhancement: { path: row.formBefore.action, transport: "document" } } };
+        assert.equal(nuxtActionWriteEndpoint(naked, posts[0], cell.evidence, profile.key), null);
       }
-      assert.equal(cell.evidence.functionalChecksPassed, false);
       const { f } = savedDocumentFixture(t, cell, app, profile);
-      for (const naked of [false, true]) {
-        cell.evidence.functionalChecksPassed = true;
-        if (naked) for (const row of writes) row.formBefore.enhancement = { path: row.formBefore.action, transport: "document" };
-        f.save();
-        const checked = await f.check();
-        assert.equal(checked.outcome, "invalid");
-        assert.ok(checked.invalid.some((line) => line.includes(nuxtSubmitMissing)), checked.invalid.join("; "));
-      }
-    }, { app: "nuxt" });
-    const noJS = plan.cases.find((p) => p.key === "fixture-en-US-desktop-no-js");
-    await documentFixture(noJS, async (cell, app) => {
-      assert.equal(cell.evidence.functionalChecksPassed, true, cell.evidence.failures.join("; "));
-      const { f } = savedDocumentFixture(t, cell, app, noJS);
       const checked = await f.check();
       assert.deepEqual(checked.invalid, []);
     }, { app: "nuxt" });
@@ -1095,6 +1103,70 @@ test("JS document replacement qualifies independently of same-document retiremen
     assert.equal(tampered.outcome, "invalid");
     assert.match(tampered.invalid.join("; "), /stored JS document replacement proof differs/i);
   });
+});
+
+for (const js of [true, false]) test(`Nuxt marked Home must stay in its native document through the seal (JS ${js})`, { timeout: 60000 }, async (t) => {
+  // Use the real marked loopback fixture and native journal, not the Nuxt
+  // application/write fixtures. Enable the Nuxt URL and transition capture.
+  const { enable } = PlatformLifecycle.prototype;
+  t.mock.method(PlatformLifecycle.prototype, "enable", async function (...args) {
+    this.contextConfiguration.nuxtDocumentResources = true;
+    return await enable.apply(this, args);
+  });
+  const profile = plan.cases.find((p) => p.key === `fixture-en-US-desktop-${js ? "js" : "no-js"}`);
+  const replay = (e) => (js ? replayJSReplacement : replayDocumentNavigation)(e, profile, settings);
+  await documentFixture(profile, ({ evidence }) => {
+    const good = { ...evidence, architecture: "nuxt" };
+    const positive = replay(good);
+    assert.equal(positive.outcome, "proved", positive.reason);
+    const terminal = (e) => e.platformLifecycle.events.find((r) => r.event === "Target.getTargets" && r.phase === "terminal");
+    const { target: frame } = good.platformLifecycle.target;
+    const target = (e) => terminal(e).targets.find((r) => r.target === frame);
+    const document = good.platformLifecycle.documents.find((r) => r.observer === good.nativeCleanup.landingResources.observer);
+    assert.equal(target(good).urlSha256, document.identityObservation.documentSha256);
+    const port = good.platformLifecycle.events.find((r) => r.event === "Network.requestWillBeSent"
+      && r.path === profile.steps.at(-1).path && r.marketplaceLoopbackPort)?.marketplaceLoopbackPort;
+    assert.ok(port);
+
+    const unmarked = structuredClone(good);
+    target(unmarked).urlSha256 = sha256(`http://127.0.0.1:${port}/`);
+    assert.notEqual(target(unmarked).urlSha256, target(good).urlSha256);
+
+    const replaced = structuredClone(good), journal = replaced.platformLifecycle, inventoryRow = terminal(replaced);
+    const contexts = inventoryRow.observedContexts.filter((r) => r.frame === frame);
+    assert.ok(contexts.some((r) => r.default && r.uniqueId === document.identityObservation.uniqueId));
+    const context = { frame, context: Math.max(...journal.events.map((r) => r.context).filter(Number.isInteger)) + 1,
+      uniqueId: "blank-default", default: true };
+    const receivedAt = inventoryRow.startedAt;
+    const blank = [
+      ...contexts.map(({ context, uniqueId }) => ({ event: "Runtime.executionContextDestroyed", context, uniqueId, receivedAt })),
+      { event: "Page.frameNavigated", frame, loader: "blank-loader", parent: null, navigationType: "Navigation", scheme: "about:", path: null, receivedAt },
+      { event: "Runtime.executionContextCreated", ...context, receivedAt },
+    ];
+    journal.events.splice(journal.events.indexOf(inventoryRow), 0, ...blank);
+    inventoryRow.observedContexts = [...inventoryRow.observedContexts.filter((r) => r.frame !== frame), context];
+    Object.assign(target(replaced), { scheme: "about:", path: null, urlSha256: sha256("about:blank") });
+
+    const afterInventory = structuredClone(good), tail = afterInventory.platformLifecycle;
+    assert.ok(terminal(afterInventory).receivedAt < tail.boundaries.endedAt);
+    tail.events.splice(tail.events.indexOf(terminal(afterInventory)) + 1, 0,
+      ...blank.map((r) => ({ ...r, receivedAt: tail.boundaries.endedAt })));
+    const history = structuredClone(good), historyJournal = history.platformLifecycle, historyInventory = terminal(history);
+    historyJournal.events.splice(historyJournal.events.indexOf(historyInventory) + 1, 0, {
+      event: "Page.navigatedWithinDocument", frame, loader: document.loader, navigationType: "historyApi",
+      scheme: "http:", path: "/", urlSha256: target(unmarked).urlSha256, receivedAt: historyJournal.boundaries.endedAt,
+    });
+    const results = [unmarked, replaced, afterInventory, history].map((view) => {
+      const { outcome, reason } = replay(view);
+      return [outcome, reason];
+    });
+    assert.deepEqual(results, [
+      ["unknown", "Nuxt marked Home did not remain the live document through the seal"],
+      ["unknown", "Nuxt marked Home did not remain the live document through the seal"],
+      ["unknown", "Nuxt marked Home did not remain the live document through the seal"],
+      ["unknown", "Nuxt marked Home did not remain the live document through the seal"],
+    ], "unmarked URL at inventory or the same document later; about:blank before or after inventory");
+  }, { app: "tanstack-start" });
 });
 
 test("JS initial document resources qualify only with native destruction and exact target receipts", { timeout: 60000 }, async (t) => {
