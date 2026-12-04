@@ -17,6 +17,7 @@ import { mutationProbes } from "./probes.mjs";
 import { runJourney } from "./journey.mjs";
 import { settings } from "./contract.mjs";
 import { replayDocumentNavigation } from "./document-navigation.mjs";
+import { replacementHome } from "./navigation.mjs";
 import { EvidenceStore, openEvidence } from "./native-evidence.mjs";
 import { referenceHtml } from "../marketplace/reference.mjs";
 import { records } from "../marketplace/fixtures.mjs";
@@ -240,9 +241,9 @@ test("native document proof replays the producer's real no-JS receipts and rejec
     res.setHeader("content-type", "text/html");
     const record = fixture[req.url.split("/").at(-1)];
     if (record) {
-      res.end(referenceHtml(record, "en-US").replace(/<base [^>]+>/, assets).replace("<body>", '<body><header><a href="/">Away</a></header>'));
+      res.end(referenceHtml(record, "en-US").replace(/<base [^>]+>/, assets).replace("<body>", `<body><header><a href="${replacementHome}">Away</a></header>`));
     } else {
-      const redirect = unexpected && req.url === "/" ? '<meta http-equiv="refresh" content="0;url=/unexpected">' : "";
+      const redirect = unexpected && req.url === replacementHome ? '<meta http-equiv="refresh" content="0;url=/unexpected">' : "";
       res.end(`<!doctype html><head>${redirect}${assets.replace("/site.css", "/landing.css")}</head><body>Native landing</body>`);
     }
   });

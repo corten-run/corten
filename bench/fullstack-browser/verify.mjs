@@ -12,7 +12,7 @@ import { recordSchema, cellReader, cellRecordName } from "./cell-records.mjs";
 import { readbackEntries, reconcileNativeNetwork, reconcileRequests, semanticRequestKey } from "./ledger.mjs";
 import { lateHomeFailure, replayCanceledHomeClose, replayLateHomeTail } from "./late-home.mjs";
 import { accountsForActionResources, cleanupObserved, oldHomeCancellation, replayDocumentNavigation, replayJSReplacement,
-  replayHotwireDocumentResources, replayLeptosDocumentResources, replaySvelteKitDocumentResources } from "./document-navigation.mjs";
+  replayHotwireDocumentResources, replayLeptosDocumentResources, replaySvelteKitDocumentResources, usesReplacementDocumentResources } from "./document-navigation.mjs";
 import { reconcileUpstream } from "./upstream.mjs";
 import { classifyNoJSRequests, replacedRealm, validatePlatformRetirement } from "./lifecycle.mjs";
 import { expectedMutationBaseline, fallbackProbeKinds, leptosActionProbesProved, leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, writeDestination } from "./navigation.mjs";
@@ -643,6 +643,8 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
       need(jsNavigation?.astroDocumentResources?.length === profile.steps.length, "Astro document registration proof unavailable");
     else if (leptos) need(leptos.actions.length === profile.steps.length, "Leptos Window listener proof unavailable");
     else if (svelteKit) need(svelteKit.actions.length === profile.steps.length, "SvelteKit document registration proof unavailable");
+    else if (usesReplacementDocumentResources(app) && profile.js)
+      need(jsNavigation?.replacementDocumentResources?.length === profile.steps.length, "Document resource proof unavailable");
     else if (hotwire) {
       need(hotwire.actions.length === profile.steps.length && hotwire.cleanup, hotwire.reason ?? "Hotwire resource proof unavailable");
       need(jsNavigation?.outcome === "proved", "Hotwire document replacement proof unavailable");
@@ -669,16 +671,22 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
   const diagnosedCancellation = canceledHome?.outcome === "proved" && canceledHome.cleanup && canceledHome.landingCancellation;
   const canceledFailure = diagnosedCancellation && nativeProof.closedCancellations?.has(`${app}/${profile.key}`);
   if (diagnosedCancellation && !canceledFailure) block(oldHomeCancellation);
+  let replacementResourcesProved = false;
   if (lateFailure || canceledFailure) {
     provedActions = lateFailure ? home : canceledHome;
+    const exactResources = usesReplacementDocumentResources(app);
+    const replacementResources = lateFailure && exactResources
+      && isDeepStrictEqual(provedActions.replacementDocumentResources, profile.steps.map((step) => step.id));
+    const documentBound = (action) => replacementResources || provedActions.cortenDocumentResources?.includes(action);
     const earlyFailure = (sample, documentBound = false) => !sample
       || resourceFailure(documentBound ? { ...sample, unattributed: {} } : sample);
-    if (earlyFailure(e.resourceBaseline) || earlyFailure(c.before, Boolean(provedActions.cortenDocumentResources))
-      || e.steps.some((row) => [row.resourcesAtDOM, row.resources].some((sample) =>
-      earlyFailure(sample, provedActions.cortenDocumentResources?.includes(row.action.id))))
+    if ((exactResources && !replacementResources) || earlyFailure(e.resourceBaseline)
+      || earlyFailure(c.before, replacementResources || Boolean(provedActions.cortenDocumentResources))
+      || e.steps.some((row) => [row.resourcesAtDOM, row.resources].some((sample) => earlyFailure(sample, documentBound(row.action.id))))
       || e.steps.some((row) => row.lifecycleFailures.length || (row.retired?.owned
         ? Object.values(row.retired.owned).some(Boolean) : row.retired?.owned === null && !provedActions.actions.includes(row.action.id))))
       block("Observed landing failure cannot cover an earlier native resource failure");
+    else replacementResourcesProved = replacementResources;
   }
   if (retainedFailure) {
     nativeProof.domObservers?.add(c.probe.observer);
@@ -785,6 +793,7 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
     semanticFailures.push(lateFailure ? lateHomeFailure : oldHomeCancellation);
     for (const reason of [...c.failures, ...requestProof.reasons, jsNavigation.reason]) explained.add(reason);
     for (const row of e.steps) if (row.retired?.owned === null && provedActions.actions.includes(row.action.id)) explained.add(row.retired.reason);
+    if (replacementResourcesProved) explained.add("Document resource proof unavailable");
     if (e.steps.every((row) => !Object.values(row.resources?.unattributed ?? {}).some(Boolean)
       || provedActions.cortenDocumentResources?.includes(row.action.id)))
       explained.add("Native resources without provable marketplace ownership remain in the document-start ledger");

@@ -340,7 +340,10 @@ Both block service workers and disable cache, including across the journey. Read
 visible/enabled native controls after load, not an app-supplied hydration timestamp. Recorded
 action times are host-observed dispatch/first semantic DOM change/settled upper bounds,
 including automation overhead; settled observations include Chromium's 500 ms network-idle
-interval. Arrival starts at `about:blank`, not the historical cross-site start profile;
+interval. The initial JS snapshot for TanStack Start and React Router also waits within
+the action deadline for their existing hydration marker so input writes during the commit
+cannot race the DOM read. The marker is neither timed separately nor accepted as proof of
+readiness, DOM contents, or cleanup. Arrival starts at `about:blank`, not the historical cross-site start profile;
 COOP process switching is not controlled. These are not precise paint or hydration measurements.
 Request byte observations
 include HTML/CSS/JS/WASM/data, encoded body sizes, decoded body lengths and Playwright's
@@ -757,6 +760,15 @@ required reset, missing-item and return navigations, without weakening same-docu
 resource or framework transport checks. An eligible full-document cleanup still requires a
 settled, clean live landing through the terminal window; the dead DOM and counts are not
 invented. See [the JS replacement proof and its limits](LIFECYCLE.md#js-enabled-document-replacement).
+
+TanStack Start and React Router link to `/?marketplace-cleanup=1` from Marketplace as a fresh document without scripts.
+Chromium must observe that exact Home request; ordinary `/` still hydrates for the separate Fullstack timing runner. In their JS cases,
+the exact global listener registrations on Window and Document must stay stable at both
+checkpoints of each action within one proved document, and again just before Home. The
+Marketplace scope must stay live and unchanged within that document. React Router has the
+same requirement for listeners on connected elements outside that scope. The separate native
+proof must confirm the old document was destroyed and Home is clean. This does not excuse
+new registrations, timers, subscriptions, or retained resources on a replaced Marketplace scope.
 
 `lifecycle.mjs` correlates observed instrumentation realms with native default execution
 contexts, frame/loader commits, target discovery and page WebSocket/EventSource receipts.

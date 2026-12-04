@@ -7,7 +7,7 @@ import { readbackEntries, reconcileNativeNetwork, reconcileRequests, semanticReq
 import { replayPeerApplicability, replayWorkerAbsence } from "./native-lifetimes.mjs";
 import { reconcileUpstream } from "./upstream.mjs";
 import { nativeOriginId } from "./cancellations.mjs";
-import { astroClientRouterPath, astroClientRouterSha256 } from "./navigation.mjs";
+import { astroClientRouterPath, astroClientRouterSha256, replacementHome } from "./navigation.mjs";
 
 const keys = ["subscriptions", "connections", "listeners", "timers", "pendingTasks"];
 const empty = (counts) => counts && Object.keys(counts).length === keys.length && keys.every((key) => counts[key] === 0);
@@ -28,7 +28,26 @@ export function leptosCleanupAction(documentURL, { path, locale }) {
 
 export const oldHomeCancellation = "Chromium canceled the retired Corten document's Home GET during cleanup";
 export const accountsForActionResources = (proof, action) => proof?.initialDocumentResources?.includes(action)
-  || proof?.cortenDocumentResources?.includes(action) || proof?.astroDocumentResources?.includes(action);
+  || proof?.cortenDocumentResources?.includes(action) || proof?.replacementDocumentResources?.includes(action)
+  || proof?.astroDocumentResources?.includes(action);
+export const usesReplacementDocumentResources = (app) => app === "tanstack-start" || app === "react-router";
+
+export function exactReplacementHome(journal, requests, retiring, path, at, landing) {
+  if (journal.contextConfiguration?.replacementHome !== true || !retiring
+    || !/^\/marketplace\/(en-US|fr-FR|de-DE)\/item_[1-9]\d*$/.test(path)
+    || landing.replacementHome !== true || landing.sameDocumentOrigin !== true) return false;
+  const matches = requests.filter(({ dispatch, terminal }) => dispatch.frame === retiring?.frame
+    && dispatch.loader === retiring.loader && dispatch.type === "Document" && dispatch.path === path
+    && dispatch.scheme === "http:" && terminal.event === "Network.loadingFinished"
+    && ordered(dispatch.receivedAt, terminal.receivedAt, at));
+  if (matches.length !== 1) return false;
+  const { marketplaceLoopbackPort: port, urlSha256 } = matches[0].dispatch;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
+  const { origin } = new URL(`http://127.0.0.1:${port}`);
+  const hash = (value) => createHash("sha256").update(value).digest("hex");
+  // The final return is to a bare item, so no query or private URL is needed.
+  return urlSha256 === hash(origin + path) && landing.urlSha256 === hash(origin + replacementHome);
+}
 
 // Only these two hydration call paths in reviewed emitted bodies are known.
 // CDP uses byte offsets for Wasm and zero-based line/column for JavaScript.
@@ -656,11 +675,13 @@ export function replayDocumentNavigation(e, profile, { observationMs, maxCleanup
         && d.frame === binding.frame && d.loader === binding.loader && d.identityObservation?.uniqueId === binding.uniqueId
         && ordered(at, binding.observedAt, after.at, d.observedAt, d.identityObservation.startedAt, d.identityObservation.finishedAt, b.terminalStartedAt));
       need(documents.length === 1, "Replacement parser observation not bound to its observed scope/document");
+      let retiring;
       if (before) {
         const actual = replacedRealm(before, after);
         need(actual, "Same-realm work cannot use the document replacement alternative");
         same(retirement, actual, "Retention summary differs from resource replacement");
         const proof = validatePlatformRetirement(j, { realm: before.realm, retiredAt: at, observationMs });
+        retiring = proof.binding;
         need(proof.outcome === "proved" && proof.replacement.binding.realm === after.realm && proof.replacement.commit.path === path
           && ordered(at, proof.replacement.commit.receivedAt, binding.observedAt, after.at), proof.reasons.join("; ") || "Replacement proof does not bind the next observed realm");
       }
@@ -673,7 +694,12 @@ export function replayDocumentNavigation(e, profile, { observationMs, maxCleanup
         && final.dispatch.urlSha256 === documents[0].identityObservation.documentSha256
         && docs.every((r) => r.dispatch.request === final.dispatch.request)
         && docs.slice(0, -1).every((r) => r.terminal.event === "native-redirect"), "Expected one native document dispatch/redirect chain for this action");
-      if (path === "/") need(docs.length === 1 && final.response?.status === 200, "Cleanup landing must be one successful HTML document");
+      if (path === "/") {
+        need(docs.length === 1 && final.response?.status === 200, "Cleanup landing must be one successful HTML document");
+        if (usesReplacementDocumentResources(e.architecture))
+          need(exactReplacementHome(j, network.requests, retiring, before.document.path, at, final.dispatch),
+            "Exact Marketplace cleanup landing not observed");
+      }
       const proven = new Map();
       for (const nativeRequest of native) {
         const key = JSON.stringify(nativeRequest.phaseKey), { classification } = nativeRequest;
@@ -727,14 +753,23 @@ function initialDocumentResources(rows, actions) {
     || rows.slice(replaced).some((row) => [row.resources, row.resourcesAtDOM].some((sample) => sample?.realm === initial.realm))) return;
   const prefix = rows.slice(0, replaced);
   if (prefix.some((row) => row.retired)) return;
-  const samples = prefix.flatMap((row) => [row.resourcesAtDOM, row.resources]);
-  const kinds = ["document", "window", "navigation", "document-element", "connected-element"];
+  return documentResources(prefix);
+}
+
+function documentResources(rows, architecture = null, finalSample, observers = new Set()) {
+  const first = rows[0], initial = first.resources;
+  const samples = rows.flatMap((row) => [row.resourcesAtDOM, row.resources]);
+  if (finalSample) samples.push(finalSample);
+  const exact = architecture !== null;
+  const kinds = exact ? ["document", "window"] : ["document", "window", "navigation", "document-element", "connected-element"];
+  if (architecture === "react-router") kinds.push("connected-element");
   const positiveId = (n) => Number.isSafeInteger(n) && n > 0;
-  const observers = new Set(), targets = new Map();
+  const targets = new Map();
   let active, previousAt = first.dispatchStartedAt;
   for (const sample of samples) {
     const counts = sample?.unattributed, details = sample?.unattributedDetails;
     if (!sameScope(sample, initial) || sample.scriptExecutionEnabled !== true || !sample.observer || observers.has(sample.observer)
+      || exact && typeof sample.observer !== "string"
       || !ordered(previousAt, sample.at) || sample.document?.path !== first.action.path || !isDeepStrictEqual(sample.document, initial.document)
       || sample.unsupported?.length !== 0 || sample.scopes?.length !== 1
       || sample.scopes[0].scope !== initial.scope || sample.scopes[0].connected !== true
@@ -749,20 +784,53 @@ function initialDocumentResources(rows, actions) {
       if (!Array.isArray(detail?.documentTarget) || detail.documentTarget.length !== 3) return;
       const [registration, target, type] = detail.documentTarget;
       if (!positiveId(registration) || !positiveId(target) || registrations.has(registration)
+        || exact && (!Array.isArray(detail.source) || !detail.source.length
+          || detail.source.some((source) => typeof source !== "string" || !source))
         || !kinds.includes(type) || (detail.kind !== "listeners" && !(detail.kind === "subscriptions" && type === "document-element"))
         || (targets.has(target) && targets.get(target) !== type)) return;
       if (type !== "connected-element" && !targets.has(target) && [...targets.values()].includes(type)) return;
       targets.set(target, type);
-      const identity = [detail.kind, target, type];
+      const identity = exact ? [detail.kind, target, type, detail.source] : [detail.kind, target, type];
       if (active && !isDeepStrictEqual(active.get(registration), identity)) return;
       registrations.set(registration, identity);
       if (detail.kind === "listeners") listeners++;
     }
-    if (listeners !== counts.listeners) return;
+    if (listeners !== counts.listeners || exact && active && active.size !== registrations.size) return;
     active = registrations;
   }
-  const accepted = prefix.filter((row) => !empty(row.resources.unattributed)).map((row) => row.action.id);
+  const accepted = rows.filter((row) => exact || !empty(row.resources.unattributed)).map((row) => row.action.id);
   if (accepted.length) return accepted;
+}
+
+// These two adapters use independent Documents for item reads.
+// A segment is bounded by proved replacement (or native entry) and by exact
+// destruction, not by dropping a Marketplace scope or losing its references.
+export function replacementDocumentResources(rows, actions, cleanup, architecture) {
+  if (!usesReplacementDocumentResources(architecture) || rows[0]?.action.kind !== "initial" || !cleanup?.before) return;
+  const seen = new Set(), observers = new Set(), covered = [];
+  for (let start = 0; start < rows.length;) {
+    const first = rows[start], realm = first.resources?.realm;
+    if (!realm || seen.has(realm) || start && !actions.includes(first.action.id)) return;
+    seen.add(realm);
+    let end = start + 1;
+    while (end < rows.length && rows[end].resources?.realm === realm) end++;
+    const next = rows[end], segment = rows.slice(start, end);
+    if (next && !actions.includes(next.action.id) || segment.slice(1).some((row) => row.retired)
+      || segment.some((row) => row.dom?.scope !== first.resources.scope
+        || !ordered(row.dispatchStartedAt, row.resourcesAtDOM?.at, row.resources?.at))) return;
+    // Require identical registrations at both action samples and again just
+    // before Home. For intermediate Documents the last action is the final sample.
+    const checked = documentResources(segment, architecture, next ? undefined : cleanup.before, observers);
+    if (!checked) return;
+    covered.push(...checked);
+    start = end;
+  }
+  for (const sample of [cleanup.after, cleanup.landingResources, cleanup.terminalResources]) {
+    if (typeof sample?.observer !== "string" || !sample.observer || observers.has(sample.observer)
+      || !Array.isArray(sample.unattributedDetails) || sample.unattributedDetails.length) return;
+    observers.add(sample.observer);
+  }
+  return covered;
 }
 
 // Each snapshot must agree with a CDP runtime call site on its exact live
@@ -910,6 +978,9 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
         && docs[0]?.dispatch.method === method && final.terminal.event === "Network.loadingFinished"
         && statuses.includes(final.response?.status) && docs.every((r) => r.dispatch.request === final.dispatch.request)
         && docs.slice(0, -1).every((r) => r.terminal.event === "native-redirect"), "JS replacement requires one observed document chain to the action destination");
+      if (landing && usesReplacementDocumentResources(e.architecture))
+        need(docs.length === 1 && exactReplacementHome(j, network.requests, proof.binding, before.document.path, at, final.dispatch),
+          "Exact Marketplace cleanup landing not observed");
       let canceled;
       if (observedLandingCancellation && cortenLanding && !lateHome) {
         // The already reconciled network supplies exactly one sample at each
@@ -973,7 +1044,8 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
         "Native request dispatched after JS cleanup landing settled");
       const cortenLanding = e.architecture === "corten" && Object.hasOwn(c, "cortenRuntimeLanding");
       const astroLanding = e.architecture === "astro";
-      const firstAfter = astroLanding || observedLandingCancellation || lateHome ? c.after : null;
+      const firstAfter = astroLanding || usesReplacementDocumentResources(e.architecture)
+        || observedLandingCancellation || lateHome ? c.after : null;
       if (firstAfter) {
         const otherCheckpoints = [e.resourceBaseline, ...rows.flatMap((row) => [row.dom, row.document, row.resourcesAtDOM, row.resources]),
           ...readbackEntries(e).map(([sample]) => sample), c.before, c.landingResources, c.terminalResources, ...(j.documents ?? [])];
@@ -1004,8 +1076,13 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
     need(upstream.outcome === "reconciled", upstream.reasons.join("; "));
     need(ordered(b.endedAt, e.upstreamLedger.terminal.startedAt, e.upstreamLedger.terminal.finishedAt, e.requestLedgerEndedAt),
       "Final upstream observation does not cover JS replacement");
-    const initial = e.architecture === "astro" ? null : initialDocumentResources(rows, actions);
+    const requiresDocumentResources = usesReplacementDocumentResources(e.architecture);
+    const initial = requiresDocumentResources || e.architecture === "astro" ? null : initialDocumentResources(rows, actions);
     if (initial) proof.initialDocumentResources = initial;
+    if (cleanup && requiresDocumentResources) {
+      const covered = replacementDocumentResources(rows, actions, c, e.architecture);
+      if (covered) proof.replacementDocumentResources = covered;
+    }
     if (cleanup && e.architecture === "corten" && c.cortenRuntimeLanding) {
       const covered = replayCortenActionResources(j, c, rows, network.requests, actions, actionTimeoutMs);
       if (covered) proof.cortenDocumentResources = covered;

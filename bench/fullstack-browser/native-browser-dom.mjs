@@ -155,6 +155,9 @@ function recordBrowserDOM(identity, makeSnapshot, missing, publicURL, phrases) {
     for (const el of document.querySelectorAll("[action],[formaction],[href],[src],[data-src]")) for (const key of urls) {
       if (!el.hasAttribute(key)) continue;
       const value = el.getAttribute(key);
+      // This literal header link is public, but not part of the retained item projection.
+      if (key === "href" && value === "/?marketplace-cleanup=1" && el instanceof HTMLAnchorElement
+        && el.closest("header") && new URL(value, document.baseURI).href === location.origin + value) continue;
       if (!livewireScriptSeen && key === "src" && el instanceof HTMLScriptElement && !el.hasAttribute("type") && el.hasAttribute("data-csrf")) {
         // Livewire v4.4.11 dist/manifest.json pins the version marker; its production
         // script, module and update URLs share one installation-specific prefix.

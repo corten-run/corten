@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { nativeOriginId } from "./cancellations.mjs";
-import { hotwireTransientInventory, replayJSReplacement } from "./document-navigation.mjs";
+import { exactReplacementHome, hotwireTransientInventory, replacementDocumentResources, replayJSReplacement } from "./document-navigation.mjs";
 import { reconciledRouteOrigins, reconcileNativeNetwork } from "./ledger.mjs";
 import { encodedSha256 } from "./json-records.mjs";
 import { classifyNoJSRequests, replacedRealm, svelteKitDataDestination, validatePlatformRetirement } from "./lifecycle.mjs";
@@ -12,6 +12,67 @@ import { astroClientRouterPath, astroClientRouterSha256, navigationDestination }
 const hash = (s) => createHash("sha256").update(s).digest("hex");
 const origin = "http://example.test";
 const first = "/marketplace/en-US/item_1", second = "/marketplace/en-US/item_2";
+
+test("exact replacement Home rederives the marked URL from the retiring document", () => {
+  const loopback = "http://127.0.0.1:12345";
+  const journal = { contextConfiguration: { replacementHome: true } };
+  const retiring = { frame: "frame-1", loader: "loader-1" };
+  const dispatch = { ...retiring, type: "Document", scheme: "http:", path: first,
+    receivedAt: 1, marketplaceLoopbackPort: 12345, urlSha256: hash(loopback + first) };
+  const terminal = { event: "Network.loadingFinished", receivedAt: 2 };
+  const landing = { replacementHome: true, sameDocumentOrigin: true,
+    urlSha256: hash(loopback + "/?marketplace-cleanup=1") };
+  const proof = (d, t, home) => exactReplacementHome(journal, [{ dispatch: d, terminal: t }], retiring, first, 3, home);
+  assert.equal(proof(dispatch, terminal, landing), true);
+  const ordinary = { ...landing, urlSha256: hash(loopback + "/") };
+  assert.equal(proof({ ...dispatch, replacementHomeSha256: ordinary.urlSha256 }, terminal, ordinary), false);
+  assert.equal(proof({ ...dispatch, marketplaceLoopbackPort: 12346 }, terminal, landing), false);
+  assert.equal(proof({ ...dispatch, loader: "another-loader" }, terminal, landing), false);
+  assert.equal(proof(dispatch, { ...terminal, receivedAt: 4 }, landing), false);
+});
+
+test("TanStack document resources require an exact live registration set until replacement", () => {
+  const sample = (realm, path, at) => ({
+    at, observer: `sample-${at}`, realm, scope: realm, document: { path }, scriptExecutionEnabled: true,
+    scopes: [{ scope: realm, connected: true }], unsupported: [],
+    unattributed: { listeners: 1, subscriptions: 0, timers: 0, pendingTasks: 0, connections: 0 },
+    unattributedDetails: [{ kind: "listeners", source: ["app.js:1"], documentTarget: [1, 1, "document"] }],
+  });
+  const row = (kind, realm, path, at) => ({
+    action: { id: kind, kind, path }, dom: { scope: realm }, dispatchStartedAt: at,
+    resourcesAtDOM: sample(realm, path, at + 1), resources: sample(realm, path, at + 2),
+  });
+  const rows = [row("initial", "a", first, 1), row("navigate", "b", second, 4), row("accepted", "b", second, 7)];
+  const emptySample = (at) => ({ ...sample("home", "/", at), unattributedDetails: [] });
+  const cleanup = { before: sample("b", second, 10), after: emptySample(11), landingResources: emptySample(12), terminalResources: emptySample(13) };
+  const replacements = ["navigate"];
+  assert.deepEqual(replacementDocumentResources(rows, replacements, cleanup, "tanstack-start"), ["initial", "navigate", "accepted"]);
+  assert.equal(replacementDocumentResources(rows, [], cleanup, "tanstack-start"), undefined, "missing native replacement");
+  for (const [name, mutate] of [
+    ["retired Marketplace scope between the two writes", (r) => { r[2].retired = { scope: "old" }; }],
+    ["connected-element registration", (r) => { r[2].resourcesAtDOM.unattributedDetails[0].documentTarget[2] = "connected-element"; }],
+    ["unresolved timer at DOM", (r) => { r[2].resourcesAtDOM.unattributed.timers = 1; }],
+    ["changed registration at settled checkpoint", (r) => { r[2].resources.unattributedDetails[0].documentTarget[0] = 2; }],
+    ["duplicate observer", (r) => { r[2].resources.observer = r[2].resourcesAtDOM.observer; }],
+    ["observer repeated across documents", (r) => { r[1].resources.observer = r[0].resources.observer; }],
+    ["earlier realm revived", (r) => { r[2].resources.realm = "a"; }],
+    ["changed callback immediately before Home", (_, c) => { c.before.unattributedDetails[0].source = ["other.js:2"]; }],
+    ["registration dropped before Home", (_, c) => { c.before.unattributedDetails = []; c.before.unattributed.listeners = 0; }],
+    ["settled Home details disagree with counts", (_, c) => { c.landingResources.unattributedDetails = c.before.unattributedDetails; }],
+    ["terminal Home details disagree with counts", (_, c) => { c.terminalResources.unattributedDetails = c.before.unattributedDetails; }],
+    ["Home observers aliased", (_, c) => { c.terminalResources.observer = c.landingResources.observer; }],
+  ]) {
+    const [changed, end] = structuredClone([rows, cleanup]);
+    mutate(changed, end);
+    assert.equal(replacementDocumentResources(changed, replacements, end, "tanstack-start"), undefined, name);
+  }
+  for (const s of [rows[1].resourcesAtDOM, rows[1].resources, rows[2].resourcesAtDOM, rows[2].resources, cleanup.before])
+    s.unattributedDetails[0].documentTarget[2] = "connected-element";
+  assert.deepEqual(replacementDocumentResources(rows, replacements, cleanup, "react-router"), ["initial", "navigate", "accepted"]);
+  assert.equal(replacementDocumentResources(rows, replacements, cleanup, "tanstack-start"), undefined);
+  delete rows[2].resources.unattributedDetails[0].documentTarget;
+  assert.equal(replacementDocumentResources(rows, replacements, cleanup, "react-router"), undefined, "element is no longer bound to the live document");
+});
 
 test("SvelteKit data URLs name only the measured item routes and the trailing-slash Home", () => {
   const base = "http://127.0.0.1:8080";

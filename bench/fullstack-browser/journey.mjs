@@ -8,10 +8,11 @@ import { architecture, classifyDisabledPreloads, LeptosSubmitTeardownError, nati
 import { UpstreamAudit, reconcileUpstream, upstreamReadFailures } from "./upstream.mjs";
 import { reconcileRequests } from "./ledger.mjs";
 import { accountsForActionResources, astroEnhancedAction, cleanupObserved, cortenHoverReleaseAt, replayDocumentNavigation, replayJSReplacement,
-  replayHotwireDocumentResources, replayLeptosDocumentResources, replaySvelteKitDocumentResources, unattributedCleanup } from "./document-navigation.mjs";
+  replayHotwireDocumentResources, replayLeptosDocumentResources, replaySvelteKitDocumentResources, unattributedCleanup,
+  usesReplacementDocumentResources } from "./document-navigation.mjs";
 import { comparePage } from "../marketplace/check.mjs";
 import { labels } from "../marketplace/records.mjs";
-import { leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, writeDestination } from "./navigation.mjs";
+import { leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, replacementHome, writeDestination } from "./navigation.mjs";
 import { mutationProbes } from "./probes.mjs";
 import { hotwireResourceObserverSource, installResourceObserver, leptosResourceObserverSource, ResourceAudit } from "./resources.mjs";
 import { PlatformLifecycle, validatePlatformRetirement, classifyNoJSRequests, hotwireProgressPending, hotwireRenderFramePending } from "./lifecycle.mjs";
@@ -102,6 +103,26 @@ export async function waitForAstroRoute(page, prior, deadline) {
     }
     const remaining = deadline - performance.now();
     if (remaining > 0) await new Promise((resolve) => setTimeout(resolve, Math.min(25, remaining)));
+  }
+  throw timeout;
+}
+
+export async function waitForInitialReactHydration(page, deadline) {
+  // Synchronize the initial read, not the readiness verdict. React can still
+  // mutate input attributes after the load and network-idle events.
+  const timeout = new Error("React initial hydration did not finish within the action deadline");
+  while (performance.now() < deadline) {
+    let timer;
+    try {
+      const ready = await Promise.race([
+        page.evaluate(() => Number.isFinite(globalThis.__hydratedAt)
+          && globalThis.__hydratedAt >= 0 && globalThis.__hydratedAt <= performance.now()),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(timeout), Math.max(0, deadline - performance.now())); }),
+      ]);
+      if (performance.now() >= deadline) throw timeout;
+      if (ready) return;
+    } finally { clearTimeout(timer); }
+    await new Promise((resolve) => setTimeout(resolve, Math.max(0, Math.min(25, deadline - performance.now()))));
   }
   throw timeout;
 }
@@ -212,7 +233,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     lifecycle = new PlatformLifecycle(cdp, await browser.newBrowserCDPSession(), { javaScriptEnabled: profile.js,
       ...(traceLeptos ? { leptosHome: true } : {}), ...(leptosWrites ? { leptosWrites } : {}),
       ...(traceSvelteKit ? { svelteKitData: true } : {}), ...(traceHotwire ? { hotwireHome: true } : {}),
-      ...(traceAstro ? { astroHistory: true } : {}) }); await lifecycle.enable();
+      ...(traceAstro ? { astroHistory: true } : {}),
+      ...(usesReplacementDocumentResources(app) ? { replacementHome: true } : {}) }); await lifecycle.enable();
     network.attachCDP(cdp, lifecycle);
     resources = new ResourceAudit(page, cdp, profile.js, lifecycle);
     await lifecycle.enableDomains(); await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
@@ -294,6 +316,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
           await page.waitForLoadState("networkidle");
           await network.settle(offset, deadline, Boolean(step.input));
           if (astroBefore) await waitForAstroRoute(page, astroBefore, deadline);
+          if (profile.js && step.kind === "initial" && usesReplacementDocumentResources(app))
+            await waitForInitialReactHydration(page, deadline);
           if (profile.js) await observedFrame(page, deadline);
           await network.settle(offset, deadline, Boolean(step.input));
           row.timing.settledObservedMs = performance.now() - at;
@@ -431,7 +455,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     evidence.failures.push(...evidence.steps.flatMap((s) => s.lifecycleFailures.map((f) => `${s.action.kind}: ${f}`)));
     const cleanupPhase = await upstream.begin("cleanup");
     evidence.nativeCleanup = await resources.cleanup({ timeoutMs: settings.maxCleanupMs, observationMs: settings.observationMs, network,
-      runtimeErrors, leptosHome: traceLeptos, svelteKit: traceSvelteKit, hotwire: traceHotwire });
+      runtimeErrors, leptosHome: traceLeptos, svelteKit: traceSvelteKit, hotwire: traceHotwire,
+      ...(usesReplacementDocumentResources(app) ? { home: replacementHome } : {}) });
     evidence.nativeCleanup.upstream = await upstream.end(cleanupPhase);
     const documentLanding = evidence.nativeCleanup.outcome === "unsupported" && evidence.nativeCleanup.retired?.owned === null
       && evidence.nativeCleanup.before?.realm !== evidence.nativeCleanup.after?.realm;
@@ -558,7 +583,10 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       && isDeepStrictEqual(evidence.requestLedger, evidence.harnessClosedRequestLedger)) evidence.lateHomeTail = lateHomeTail;
     if (lifecycle) try { await lifecycle.close(); } catch (error) { evidence.failures.push(`Platform observer detach: ${error.message}`); }
   }
-  if (traceAstro ? evidence.jsDocumentNavigationProof?.astroDocumentResources?.length !== profile.steps.length
+  if (usesReplacementDocumentResources(app) && profile.js) {
+    if (evidence.jsDocumentNavigationProof?.replacementDocumentResources?.length !== profile.steps.length)
+      evidence.gaps.push("Document resource proof unavailable");
+  } else if (traceAstro ? evidence.jsDocumentNavigationProof?.astroDocumentResources?.length !== profile.steps.length
     : evidence.steps.some((row) => row.resources && Object.values(row.resources.unattributed).some(Boolean)
     && !(traceLeptos || traceSvelteKit || traceHotwire ? documentResources?.actions.includes(row.action.id)
       : accountsForActionResources(evidence.jsDocumentNavigationProof, row.action.id))))
