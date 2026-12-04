@@ -24,19 +24,33 @@ const keepaliveUserData = preloginUserData + `    ssh_keepalive() (
       ssh_dir=/etc/ssh/sshd_config.d
       test -d "$ssh_dir" && test ! -L "$ssh_dir" || exit 1
       ssh_dropin="$ssh_dir/00-corten-benchmark-keepalive.conf"
+      ssh_base=/etc/ssh/sshd_config
+      test -f "$ssh_base" && test ! -L "$ssh_base" || exit 1
       ssh_stage=$(mktemp -- "$ssh_dir/.corten-benchmark-keepalive.XXXXXXXX") || exit 1
-      trap 'rm -f -- "$ssh_stage"' EXIT
+      ssh_probe=
+      ssh_read_path="$ssh_base"
+      trap 'rm -f -- "$ssh_stage"; test -z "$ssh_probe" || rm -f -- "$ssh_probe"' EXIT
       printf '%s\\n' 'ClientAliveInterval 10' 'ClientAliveCountMax 2' > "$ssh_stage" || exit 1
       test ! -L "$ssh_dropin" || exit 1
       if test -e "$ssh_dropin"; then
         test -f "$ssh_dropin" && cmp -s -- "$ssh_stage" "$ssh_dropin" || exit 1
       else
-        ln -T -- "$ssh_stage" "$ssh_dropin" || exit 1
+        # The supported Noble config has one literal drop-in include. Stage
+        # the candidate at that position only when it sorts first in the glob.
+        export LC_ALL=C
+        for ssh_file in "$ssh_dir"/*.conf; do
+          test -e "$ssh_file" || test -L "$ssh_file" || continue
+          test "$ssh_dropin" \\< "$ssh_file" || exit 1
+        done
+        ssh_probe=$(mktemp -- "$ssh_dir/.corten-benchmark-probe.XXXXXXXX") || exit 1
+        timeout -k 2s 5s awk -v include="Include $ssh_dir/*.conf" -v stage="$ssh_stage" '$0 == include { print "Include " stage; n++ } { print } END { exit(n != 1) }' "$ssh_base" > "$ssh_probe" || exit 1
+        ssh_read_path="$ssh_probe"
       fi
-      # Parse the real include order without requiring host keys.
-      ssh_config=$(timeout -k 2s 5s /usr/sbin/sshd -G -f /etc/ssh/sshd_config) || exit 1
+      # -G checks the effective configuration without requiring host keys.
+      ssh_config=$(timeout -k 2s 5s /usr/sbin/sshd -G -f "$ssh_read_path") || exit 1
       printf '%s\\n' "$ssh_config" | grep -Fxq 'clientaliveinterval 10' || exit 1
-      printf '%s\\n' "$ssh_config" | grep -Fxq 'clientalivecountmax 2'
+      printf '%s\\n' "$ssh_config" | grep -Fxq 'clientalivecountmax 2' || exit 1
+      test -z "$ssh_probe" || ln -T -- "$ssh_stage" "$ssh_dropin"
     )
     if ! ssh_keepalive; then printf '%s\\n' 'Optional benchmark SSH keepalive was not confirmed' >&2; fi
 `;
