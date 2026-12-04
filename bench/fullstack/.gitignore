@@ -5,3 +5,6 @@
 /results/*/raw.tar.xz
 /results/.count-*
 /diagnostics/
+# Standalone round progress and logs stay in the operator's checkout.
+/results-?*.progress
+/results-?*.log

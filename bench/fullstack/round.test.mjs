@@ -676,6 +676,44 @@ test("droplet.mjs uploads none of a round's progress files or logs from the work
   for (const member of ["./bench/fullstack/round.mjs", "./bench/fullstack/results-r1.progress.bak", "./bench/browser/results-r1.log", "./bench/fullstack/results/r1/run.log", "./x/bench/fullstack/results-r1.progress"]) assert.ok(!hostOnlyFile(member), member);
 });
 
+test("local round files do not mark the uploaded source tree dirty", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "round-local-status-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const env = fixtureGitEnv();
+  const git = (/** @type {string[]} */ ...args) => {
+    const result = spawnSync("git", ["-c", "core.excludesFile=.git/no-global-ignore", ...args], {
+      cwd: root, env, encoding: "utf8", timeout: 10_000,
+    });
+    assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+    return result.stdout.trim();
+  };
+  const source = "bench/fullstack/source.mjs";
+  for (const suite of ["fullstack", "live"]) {
+    const dir = join(root, "bench", suite);
+    mkdirSync(dir, { recursive: true });
+    copyFileSync(join(import.meta.dirname, "..", suite, ".gitignore"), join(dir, ".gitignore"));
+  }
+  writeFileSync(join(root, source), "// source\n");
+  git("init", "-q");
+  git("add", ".");
+  git("-c", "user.name=Round fixture", "-c", "user.email=round@example.invalid",
+    "-c", "commit.gpgsign=false", "commit", "-qm", "source inputs");
+  const status = () => git("status", "--porcelain", "--", ".", ":!bench/fullstack/results");
+  for (const suite of ["fullstack", "live"]) for (const type of ["progress", "log"]) {
+    writeFileSync(join(root, "bench", suite, `results-r1.${type}`), "local output\n");
+  }
+  assert.equal(status(), "");
+  const similar = "bench/fullstack/results-r1.progress.bak";
+  writeFileSync(join(root, similar), "not a round output\n");
+  mkdirSync(join(root, "bench/fullstack/fixtures"));
+  writeFileSync(join(root, "bench/fullstack/fixtures/results-r1.log"), "not a root round output\n");
+  writeFileSync(join(root, source), "// changed source\n");
+  const dirty = status();
+  assert.ok(dirty.includes(`?? ${similar}`));
+  assert.ok(dirty.includes("?? bench/fullstack/fixtures/"));
+  assert.ok(dirty.includes(`M ${source}`));
+});
+
 test("droplet.mjs on a reused droplet holds the round's launch from its custody check through its unit's start, clears what that round left only under it, and uploads no progress file", { skip: process.platform === "win32" && "stands in for ssh with a shell script" }, async (t) => {
   const root = mkdtempSync(join(tmpdir(), "relaunch-droplet-"));
   try {

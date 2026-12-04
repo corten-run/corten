@@ -1493,6 +1493,8 @@ three runs:
    The upload leaves out the working tree's own
    `results-<round>.progress` and `results-<round>.log` files, and `droplet.mjs` refuses an
    archive that holds one, as the clear comes before the upload is unpacked.
+   Git ignores these files directly under `bench/fullstack/` and `bench/live/`, so untracked
+   round progress and logs do not mark image sources dirty. Edits to tracked source still do.
    A droplet
    that does not answer for 15 minutes while `droplet.mjs` waits or collects is power-cycled,
    with the same effect (the full comparison only; `--collect` gives up, leaving the droplet,

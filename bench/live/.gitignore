@@ -3,3 +3,6 @@
 # visible. Committed evidence is a summary whose provenance records where a maintainer published
 # the captures and their SHA-256 (CONTRIBUTING.md, Benchmark results).
 /results/parity/**/*.gz
+# Standalone round progress and logs stay in the operator's checkout.
+/results-?*.progress
+/results-?*.log
