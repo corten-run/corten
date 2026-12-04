@@ -3,7 +3,7 @@ import test from "node:test";
 import { summaryFixture, writeSavedFixture } from "./saved-fixture.mjs";
 import { report, validateSummary } from "./report.mjs";
 import { validateSaved } from "./validate.mjs";
-import { containerReceipt, evidenceVersion, imageReceipt, k6Image, nodeImage, producerSchema, sourceTree } from "./raw-contract.mjs";
+import { containerReceipt, evidenceVersion, imageReceipt, k6Image, nodeImage, producerEvidence, producerSchema, runtimeObservationsFile, sourceTree } from "./raw-contract.mjs";
 import { ImagePinRefusal } from "../load-tool.mjs";
 import { inspect } from "node:util";
 import childProcess, { execFileSync, spawnSync } from "node:child_process";
@@ -30,8 +30,9 @@ function temporary(t) {
 
 // Real Git reads even on a depth-one checkout. Only redirect their working
 // directory; no objects are added to the checkout.
-function measuredSource(t, schema, declaration = "  export\tconst resultSchema  =\n 'marketplace-results/v5' ;\n") {
-  if (schema === resultSchema) return { commit, tree: sourceTree(commit) };
+function measuredSource(t, schema, declaration) {
+  if (schema === resultSchema && declaration === undefined) return { commit, tree: sourceTree(commit) };
+  declaration ??= "  export\tconst resultSchema  =\n 'marketplace-results/v5' ;\n";
   const repo = temporary(t), exec = childProcess.execFileSync;
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)));
   const git = (args, input) => exec("git", args, { cwd: repo, env, input, encoding: "utf8", windowsHide: true }).trim();
@@ -52,6 +53,42 @@ function measuredSource(t, schema, declaration = "  export\tconst resultSchema  
 
 test("a summary-only native round passes the read-only summary reader", () => {
   assert.equal(validateSummary(summaryFixture("a".repeat(40))).complete, true);
+});
+
+test("a current producer requires runtime observations from its exact images after load", (t) => {
+  const folder = temporary(t), args = { folder, round: "r17", commit }, tree = sourceTree(commit);
+  assert.deepEqual(producerEvidence(tree), { schema: resultSchema, runtimeObservations: true });
+  const summary = writeSavedFixture(folder, commit, tree, { whole: true });
+  assert.deepEqual(validateSaved(args), summary);
+  assert.match(report(summary), /Runtime evidence: 1\/8 candidate images reported installed versions after timing/);
+  const path = join(folder, runtimeObservationsFile), original = readFileSync(path, "utf8");
+  for (const [change, message] of [
+    [row => { row.apps.nextjs.imageId = "sha256:" + "c".repeat(64); }, /image binding differs/],
+    [row => { row.apps.nextjs.observation.version = "26.14.0"; }, /summary runtime observation differs/],
+    [row => { row.startedAt = summary.startedAt; }, /must follow load/],
+  ]) {
+    const row = JSON.parse(original); change(row); writeFileSync(path, JSON.stringify(row));
+    assert.throws(() => validateSaved(args), message);
+  }
+  unlinkSync(path);
+  assert.throws(() => validateSaved(args), /runtime observation receipt missing or unreadable/);
+  // Removing the sidecar and all summary fields must not turn a new producer back into a legacy one.
+  for (const app of Object.values(summary.apps)) delete app.runtimeObservation;
+  writeFileSync(join(folder, "summary.json"), JSON.stringify(summary));
+  assert.throws(() => validateSaved(args), /differ from the measured producer requirement/);
+});
+
+test("an older v6 producer replays without runtime evidence and the report remains unchanged", (t) => {
+  const { commit: measured, tree } = measuredSource(t, resultSchema, `export const resultSchema = "${resultSchema}";\n`);
+  const folder = temporary(t), args = { folder, round: "r17", commit: measured };
+  assert.deepEqual(producerEvidence(tree), { schema: resultSchema, runtimeObservations: false });
+  const summary = writeSavedFixture(folder, measured, tree, { whole: true });
+  assert.deepEqual(validateSaved(args), summary);
+  assert.doesNotMatch(report(summary), /Runtime evidence:/);
+  for (const [name, app] of Object.entries(summary.apps)) app.runtimeObservation = { status: "unavailable",
+    reason: ["nextjs", "aspnet", "django"].includes(name) ? "probe-failed" : "no-runtime-probe" };
+  writeFileSync(join(folder, "summary.json"), JSON.stringify(summary));
+  assert.throws(() => validateSaved(args), /differ from the measured producer requirement/);
 });
 
 test("standalone v7 replays the selected commit, both offers and paired samples; no evidence is invented", async (t) => {

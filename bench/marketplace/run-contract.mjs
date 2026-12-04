@@ -31,6 +31,8 @@ export const v3Schema = "marketplace-results/v3";
 export const v4Schema = "marketplace-results/v4";
 export const v5Schema = "marketplace-results/v5";
 export const browserRowsSchema = "marketplace-results/v7";
+// A measured producer with this literal must retain a post-load runtime receipt.
+export const recordRuntimeObservations = true;
 export const readableSchemas = [v3Schema, v4Schema, v5Schema, resultSchema, browserRowsSchema];
 const profiles = (pageLocales) => sources.flatMap((source) => [
   ...pageLocales.map((locale) => ({ key: `${source}-${locale}-page`, source, locale, target: "page" })),
