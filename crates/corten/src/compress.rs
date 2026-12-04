@@ -574,12 +574,13 @@ pub(crate) fn vary(headers: &mut HeaderMap) {
         let line = line.as_bytes();
         line == crate::page::VARY.as_bytes() || line == crate::page::VARY_LANGUAGE.as_bytes()
     };
-    let already = headers
-        .get_all(header::VARY)
-        .iter()
-        .filter(|line| !page(line))
-        .filter_map(|v| v.to_str().ok())
-        .any(|v| v.split(',').map(str::trim_ascii).any(|f| f.eq_ignore_ascii_case("accept-encoding") || f == "*"));
+    let already = headers.get_all(header::VARY).iter().filter(|line| !page(line)).any(|line| {
+        // Static files already carry the field we write; the last stage need not parse it.
+        line.as_bytes() == b"accept-encoding"
+            || line
+                .to_str()
+                .is_ok_and(|v| v.split(',').map(str::trim_ascii).any(|f| f.eq_ignore_ascii_case("accept-encoding") || f == "*"))
+    });
     if !already {
         headers.append(header::VARY, HeaderValue::from_static("accept-encoding"));
     }
@@ -837,6 +838,18 @@ mod tests {
                 let lines: Vec<_> = headers.get_all(header::VARY).iter().map(|v| v.to_str().unwrap()).collect();
                 assert_eq!(lines, [line.as_str(), "accept-encoding"]);
             }
+        }
+    }
+
+    #[test]
+    fn an_existing_encoding_vary_does_not_add_a_field() {
+        for line in ["accept-encoding", "Accept-Encoding", "accept-language, Accept-Encoding", "*"] {
+            let mut headers = HeaderMap::new();
+            headers.append(header::VARY, HeaderValue::from_static(crate::page::VARY));
+            headers.append(header::VARY, HeaderValue::from_static(line));
+            vary(&mut headers);
+            let lines: Vec<_> = headers.get_all(header::VARY).iter().map(|v| v.to_str().unwrap()).collect();
+            assert_eq!(lines, [crate::page::VARY, line]);
         }
     }
 
