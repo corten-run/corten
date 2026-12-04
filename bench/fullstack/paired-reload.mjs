@@ -3,7 +3,7 @@ import { arch, platform } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
-import { expectedShelf, fixturePath, heading, pair, pairOrder, sourceEdit, verifyShelf, withPairedCheckout, withPairedSaves } from "./paired-reload-input.mjs";
+import { expectedShelf, fixturePath, heading, pair, pairOrder, sourceEdit, verifyShelf, withPairedReceipt, withPairedSaves } from "./paired-reload-input.mjs";
 import { bounded, linkedProbeGit, observeSave, probeHeadings, probeSourcePath, watchDevStream, withProbeBrowser, withProbeLock } from "./reload-probe.mjs";
 
 const [cortenPort, nextPort, runsArg = "4", ...extra] = process.argv.slice(2);
@@ -18,7 +18,7 @@ const git = linkedProbeGit(root);
 const timeoutMs = 60_000;
 const locale = "en-US";
 const sampleHeading = probeHeadings(heading);
-const receipt = await withProbeLock(join(root, ".paired-reload"), (owned) => withPairedCheckout(root, git, async (inputs) => {
+const receipt = await withProbeLock(join(root, ".paired-reload"), (owned) => withPairedReceipt(root, git, process.version, async (inputs, versions) => {
   const { commit, tracked, fixture, fixtureSha256, tools } = inputs;
   const shelf = expectedShelf(fixture);
   const source = pair.map((input, index) => {
@@ -77,6 +77,7 @@ const receipt = await withProbeLock(join(root, ".paired-reload"), (owned) => wit
     host: { platform: platform(), arch: arch() },
     fixture: { declaredPath: fixturePath, checkoutSha256: fixtureSha256, observedShelf: shelf },
     toolInputSha256: tools,
+    probeToolVersions: versions,
     inputs: pair.map(({ app, path }) => ({ app, path })), timeoutMs, warmupEditsPerApp: 1,
     browserNetwork: "HTTP requests restricted to app origin; service workers and HTTP cache disabled; native dev streams enabled",
     observation: "host save start to Playwright-visible heading in the original tab",

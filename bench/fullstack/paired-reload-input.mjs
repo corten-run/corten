@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bounded, probeSourcePath, replaceProbeSource, withProbeCleanup } from "./reload-probe.mjs";
@@ -74,6 +75,45 @@ export function pairedCheckout(git) {
 
 const sha256 = (/** @type {Buffer} */ bytes) => createHash("sha256").update(bytes).digest("hex");
 
+/** Check the probe's Node, the actual Playwright resolution chain, and the Next CLI
+ * installation named by the procedure. These are not attestations of either server.
+ * @param {string} root
+ * @param {(path: string) => {bytes: Buffer}} tracked
+ * @param {string} runningNode */
+export function pairedToolVersions(root, tracked, runningNode) {
+  const node = tracked(".node-version").bytes.toString("utf8").trim();
+  if (!/^\d+\.\d+\.\d+$/.test(node) || runningNode !== `v${node}`) {
+    throw new Error("The paired reload probe needs the Node version in .node-version");
+  }
+  const harnessLock = tracked("package-lock.json").bytes;
+  const appLock = tracked(nextLock).bytes;
+  const harness = JSON.parse(harnessLock.toString("utf8"));
+  const app = JSON.parse(appLock.toString("utf8"));
+  const check = (/** @type {string} */ name, /** @type {unknown} */ expected, /** @type {() => string} */ resolve) => {
+    const mismatch = `The installed ${name} manifest does not match the paired reload lock`;
+    try {
+      const file = resolve();
+      const pkg = JSON.parse(readFileSync(file, "utf8"));
+      if (typeof expected === "string" && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(expected) &&
+          pkg.name === name && pkg.version === expected) return { file, version: expected };
+    } catch {
+      // Absence, resolution failure and unreadable metadata all refuse the sample.
+    }
+    throw new Error(mismatch);
+  };
+  const fromProbe = createRequire(import.meta.url);
+  const test = check("@playwright/test", harness?.packages?.["node_modules/@playwright/test"]?.version,
+    () => fromProbe.resolve("@playwright/test/package.json"));
+  const playwright = check("playwright", harness?.packages?.["node_modules/playwright"]?.version,
+    () => createRequire(test.file).resolve("playwright/package.json"));
+  const core = check("playwright-core", harness?.packages?.["node_modules/playwright-core"]?.version,
+    () => createRequire(playwright.file).resolve("playwright-core/package.json"));
+  const next = check("next", app?.packages?.["node_modules/next"]?.version,
+    () => join(root, "bench/fullstack/apps/nextjs/node_modules/next/package.json"));
+  return { node: runningNode, playwrightTest: test.version, playwright: playwright.version,
+    playwrightCore: core.version, next: next.version, harnessLockSha256: sha256(harnessLock) };
+}
+
 /** @param {string} root @param {ReturnType<typeof import('./reload-probe.mjs').linkedProbeGit>} git */
 function pairedInputs(root, git) {
   const commit = pairedCheckout(git);
@@ -108,6 +148,23 @@ export async function withPairedCheckout(root, git, run) {
     throw new Error("The checkout, fixture, or build inputs changed during the probe");
   }
   return result;
+}
+
+/** Admit before any samples and again after the callback has restored both sources.
+ * @template T
+ * @param {string} root @param {ReturnType<typeof import('./reload-probe.mjs').linkedProbeGit>} git
+ * @param {string} runningNode
+ * @param {(inputs: ReturnType<typeof pairedInputs>, versions: ReturnType<typeof pairedToolVersions>) => Promise<T>} sample */
+export function withPairedReceipt(root, git, runningNode, sample) {
+  return withPairedCheckout(root, git, async (inputs) => {
+    const before = pairedToolVersions(root, inputs.tracked, runningNode);
+    const receipt = await sample(inputs, before);
+    const after = pairedToolVersions(root, inputs.tracked, runningNode);
+    if (JSON.stringify(before) !== JSON.stringify(after)) {
+      throw new Error("The paired reload toolchain changed during sampling");
+    }
+    return receipt;
+  });
 }
 
 /** @param {typeof pair[number]} input @param {Buffer} original */

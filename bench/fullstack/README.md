@@ -2870,9 +2870,12 @@ replacement refs. Normal line-ending normalization is allowed; other Git content
 on tracked files are refused. An unstaged rewrite of the Next.js TypeScript config is the only
 allowed change; its effective bytes must match at both checks. Index flags that hide tracked
 changes and intent-to-add files are refused.
-The receipt records the checkout, declared fixture digest and observed shelf, lock digests,
-effective Next TypeScript config digest, browser, Node, host platform, sampling order and raw
-samples. It does not verify untracked inputs or the running server binaries, or observe edits
+The probe checks its own Node version and the reported versions in the installed Playwright and
+Next.js package manifests against the checkout's version pin and npm locks, before and after
+sampling. The receipt records those versions, both npm lock digests, the Cargo lock digest, the
+checkout, declared fixture digest and observed shelf, effective Next TypeScript config digest,
+browser, host platform, sampling order and raw samples. Package version checks do not verify the
+installed package bytes. The probe does not attest the running servers or observe edits
 made and reverted between checks. Record the actual dev commands, toolchain versions, host and
 cache conditions beside it. This command does not publish a baseline.
 
