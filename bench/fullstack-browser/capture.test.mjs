@@ -87,12 +87,16 @@ test("Leptos projection requires the same exact server-action refusals as saved 
 });
 
 const nuxtRegistrationMissing = "Nuxt document registration and retirement proof unavailable";
-function nuxtCapture(folder) {
+function sealedNuxtCell(folder) {
   const reader = openEvidence(folder), saved = JSON.parse(readFileSync(join(folder, "summary.json"), "utf8"));
   assert.equal(saved.native.manifest.sha256, reader.manifest.sha256);
   const index = saved.effectivePlan.cases.findIndex((p) => p.key === "fixture-en-US-desktop-js");
   const profile = saved.effectivePlan.cases[index], app = "nuxt";
-  const good = cellReader(saved, reader)(saved.cells[app][index], app);
+  return { index, profile, app, saved, cell: cellReader(saved, reader)(saved.cells[app][index], app) };
+}
+
+function nuxtCapture(folder) {
+  const { index, profile, app, saved, cell: good } = sealedNuxtCell(folder);
   assert.equal(good.outcome, "captured");
   assert.equal(good.evidence.jsDocumentNavigationProof.nuxtDocumentResources.length, profile.steps.length);
   const raw = { ...saved, cells: emptyCells(saved.effectivePlan) };
@@ -145,6 +149,32 @@ test("a disappearing binding form cannot open an orphan native clock", async () 
     assert.deepEqual(clocks, []);
   } finally { await browser.close(); }
 });
+
+test("Nuxt records a bounded failure when the full journey loses the native form",
+  { skip: !process.env.BROWSER_NUXT_FORM_LOST_EVIDENCE, timeout: 180000 }, () => {
+    const { cell } = sealedNuxtCell(process.env.BROWSER_NUXT_FORM_LOST_EVIDENCE);
+    const row = cell.evidence.steps.find((r) => r.action.kind === "accepted-write");
+    assert.equal(cell.outcome, "failed");
+    assert.equal(cell.qualificationPassed, false);
+    assert.equal(row.bindingWindow ?? null, null);
+    assert.ok(row.failures.includes("Nuxt pre-dispatch form observation unavailable: native node binding"));
+    assert.ok(!row.requests.some((request) => request.method === "POST"));
+    assert.equal(cell.evidence.cleanup.contextClosed, true);
+  });
+
+test("Nuxt closes the application context before terminal observation on unconfirmed submit teardown",
+  { skip: !process.env.BROWSER_NUXT_TEARDOWN_EVIDENCE, timeout: 180000 }, () => {
+    const { cell } = sealedNuxtCell(process.env.BROWSER_NUXT_TEARDOWN_EVIDENCE);
+    const { evidence } = cell, row = evidence.steps.at(-1);
+    assert.equal(cell.outcome, "failed");
+    assert.equal(cell.qualificationPassed, false);
+    assert.equal(row.action.kind, "accepted-write");
+    assert.equal(row.dom, null);
+    assert.equal(row.readback, null);
+    assert.equal(evidence.cleanup.contextClosed, true);
+    assert.equal(evidence.platformLifecycle.boundaries.terminalStartedAt ?? null, null);
+    assert.ok(row.failures.includes("Nuxt submit observer teardown unconfirmed"));
+  });
 
 test("Nuxt JS rejection probes stop at the empty store after a refused submit", async () => {
   const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");

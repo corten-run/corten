@@ -296,19 +296,21 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       row.componentsBefore = nativeBefore.components;
       const nuxtWrite = traceNuxt && Boolean(step.input);
       let nuxtForm;
-      if (nuxtWrite && row.formBefore) {
+      if (nuxtWrite) {
+        let stage = "mounted handle";
         try {
-          nuxtForm = await page.$(bindingFormSelector);
-          if (nuxtForm) {
-            row.bindingWindow = await beginBindingWindow(cdp, lifecycle, resources,
-              { instance: evidence.bindingInstance, case: profile.key, action: step.id });
-            const receipt = await inspectScopedBinding(cdp, app, page.url(), row.formBefore.action, row.bindingWindow);
-            row.formBefore.enhancement = receipt.binding;
-            row.formBefore.bindingObservation = { trace: receipt.trace, reason: receipt.reason, window: row.bindingWindow.id };
-            row.bindingWindow.nuxtReceiptSha256 = nuxtBindingReceiptSha256(row.formBefore);
-            if (receipt.sites) row.bindingWindow.nuxtSites = receipt.sites;
-          }
-        } catch { /* An unavailable or replaced form cannot dispatch. Keep any opened window below. */ }
+          if (row.formBefore) nuxtForm = await page.$(bindingFormSelector);
+          assert.ok(nuxtForm);
+          stage = "native node binding";
+          row.bindingWindow = await beginBindingWindow(cdp, lifecycle, resources,
+            { instance: evidence.bindingInstance, case: profile.key, action: step.id });
+          stage = "scoped handler inspection";
+          const receipt = await inspectScopedBinding(cdp, app, page.url(), row.formBefore.action, row.bindingWindow);
+          row.formBefore.enhancement = receipt.binding;
+          row.formBefore.bindingObservation = { trace: receipt.trace, reason: receipt.reason, window: row.bindingWindow.id };
+          row.bindingWindow.nuxtReceiptSha256 = nuxtBindingReceiptSha256(row.formBefore);
+          if (receipt.sites) row.bindingWindow.nuxtSites = receipt.sites;
+        } catch { row.failures.push(`Nuxt pre-dispatch form observation unavailable: ${stage}`); }
       }
       if (row.bindingWindow) await finishBindingWindow(lifecycle, row.bindingWindow, row.formBefore?.enhancement);
       const leptosForm = leptosWrites && step.input ? await observeLeptosSubmit(page, row.formBefore) : null;
@@ -405,7 +407,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
         row.domPassed = true;
       } catch (e) {
         // An isolated-world listener may still be installed. Do not read more
-        // page evidence; stop the journey and close the context in its finally.
+        // page evidence; stop the journey and close the context before sealing.
         if (e instanceof LeptosSubmitTeardownError || e instanceof NuxtSubmitTeardownError) throw e;
         row.failures.push(e.message);
         // A timeout must retain the page that actually failed, not only the
@@ -531,7 +533,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     if (!traceLeptos && !traceSvelteKit && !traceHotwire && evidence.nativeCleanup.outcome === "failed") evidence.failures.push(...evidence.nativeCleanup.failures);
   } catch (e) {
     evidence.failures.push(e.message);
-    if (e instanceof LeptosSubmitTeardownError) {
+    if (e instanceof LeptosSubmitTeardownError || e instanceof NuxtSubmitTeardownError) {
       evidence.steps.at(-1).failures.push(e.message);
       await closeCaseContext();
     }
