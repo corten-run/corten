@@ -929,7 +929,7 @@ impl Assets {
                 || (not_modified
                     && match strong {
                         Some(FileMatch::Any) => true,
-                        None => delivery.may_encode(headers),
+                        None => matches!(delivery, Delivery::App),
                         _ => false,
                     }));
         #[cfg(not(feature = "compress"))]
@@ -940,6 +940,21 @@ impl Assets {
             return precondition_failed(etag);
         }
         if !late && not_modified {
+            // With no App or scoped middleware the offer and whole file would reach compression
+            // unchanged. This version's cache line never says `no-transform`.
+            #[cfg(feature = "compress")]
+            let etag = if matches!(delivery, Delivery::AppUnchanged)
+                && strong.is_none()
+                && url != Url::Fixed
+                && coding.is_none()
+                && headers.contains_key(header::ACCEPT_ENCODING)
+                && file.body.worth_coding()
+                && crate::compress::negotiate(headers).any()
+            {
+                weak_identity_etag(&etag)
+            } else {
+                etag
+            };
             #[allow(unused_mut)]
             let mut res = (StatusCode::NOT_MODIFIED, [(header::ETAG, etag), (header::CACHE_CONTROL, cache)]).into_response();
             #[cfg(feature = "compress")]
@@ -1123,6 +1138,13 @@ fn weak_etag(hash: u64) -> HeaderValue {
     HeaderValue::try_from(format!("W/\"{hash:016x}\"")).expect("hex tag")
 }
 
+#[cfg(feature = "compress")]
+fn weak_identity_etag(etag: &HeaderValue) -> HeaderValue {
+    let mut weak = *b"W/\"0000000000000000\"";
+    weak[2..].copy_from_slice(etag.as_bytes());
+    HeaderValue::from_bytes(&weak).expect("weak identity tag")
+}
+
 fn range_header<'a>(headers: &'a HeaderMap, etag: &HeaderValue, ranged: bool) -> Option<&'a HeaderValue> {
     let value = ranged.then(|| headers.get(header::RANGE)).flatten()?;
     headers.get(header::IF_RANGE).is_none_or(|tag| tag == etag).then_some(value)
@@ -1137,19 +1159,6 @@ enum Delivery {
     Direct,
     App,
     AppUnchanged,
-}
-
-impl Delivery {
-    #[cfg(feature = "compress")]
-    fn may_encode(self, headers: &HeaderMap) -> bool {
-        match self {
-            Self::Direct => false,
-            Self::App => true,
-            // With no App or scoped middleware on this route, the offer agrees with the one
-            // App captured for dynamic compression. Only revalidation needs to read it again.
-            Self::AppUnchanged => headers.contains_key(header::ACCEPT_ENCODING) && crate::compress::negotiate(headers).any(),
-        }
-    }
 }
 
 /// What a URL a file is asked for at names, which decides its tag and whether it is sent in part.

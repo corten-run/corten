@@ -640,7 +640,7 @@ impl Precompressed {
         }
     }
 
-    fn worth_coding(&self) -> bool {
+    pub(crate) fn worth_coding(&self) -> bool {
         compressible(crate::api::media_type(self.content_type)) && (self.identity.len() as u64) >= MIN_SIZE
     }
 
