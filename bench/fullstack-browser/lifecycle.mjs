@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { intentionalDisabledPreload, isScriptPreload } from "../catalog/check.mjs";
 import { nativeOriginId, responseDateHash } from "./cancellations.mjs";
-import { astroClientRouterPath, leptosAssetScript, leptosWasmInitiator, replacementHomeURL, svelteKitDataType } from "./navigation.mjs";
+import { astroClientRouterPath, leptosAssetScript, leptosWasmInitiator, nuxtCleanupHome, replacementHomeURL, svelteKitDataType } from "./navigation.mjs";
 
 function address(value) {
   try { const url = new URL(value); return { scheme: url.protocol, path: ["http:", "https:", "ws:", "wss:"].includes(url.protocol) ? url.pathname : null }; }
@@ -36,8 +36,9 @@ export function svelteKitDataDestination(value) {
 }
 // The frozen replay source set excludes resources.mjs. Capture checks this
 // pin against the exact source it sends, and replay checks the saved receipt.
-export const leptosObserverSha256 = "e898ea24c6bd3a29b312a94a756eb6f44133a1c82a3681a29b5dadf5ced4ba1a";
-export const hotwireObserverSha256 = "c06d0125690702f449d4a9f224dc37719204582030bdd4cdef5e6987288fb3e3";
+export const leptosObserverSha256 = "5b81291f9eab9df5df0933b9c4c029c63acb5e0dadcab289559df037f4a472fc";
+export const hotwireObserverSha256 = "c2107337b0aee12fdd4f1ff3cc658c4207d82236fdfba1e43e91e650a9e65ec8";
+export const nuxtObserverSha256 = "420742460f36236cec54977b588aec0a5065d61698883631849dcb9c58a23ac3";
 const hotwireTurboSha256 = "a804016a11b9c74e12a034fd8db8f5b3672c34f886d08bb801c91688e21bea7f";
 const hotwireStimulusSha256 = "65673dff8b9041eb1d415c9648f261b64e59031f8dab3fb9ed60b820a10058eb";
 export const hotwireModulePaths = Object.freeze({
@@ -298,7 +299,9 @@ export class PlatformLifecycle {
     cdp.on("Network.webSocketClosed", (e) => record("Network.webSocketClosed", { request: e.requestId, at: e.timestamp }));
     cdp.on("Network.requestWillBeSent", (e) => {
       const leptosInitiator = this.leptosScripts && e.request.method === "POST" ? leptosWasmInitiator(e, this.leptosScripts) : null;
-      const opening = (this.contextConfiguration.leptosHome || this.contextConfiguration.replacementHome === true)
+      const nuxtHome = this.contextConfiguration.nuxtHome === true;
+      const markedHome = nuxtHome || this.contextConfiguration.replacementHome === true;
+      const opening = (this.contextConfiguration.leptosHome || markedHome)
         && e.type === "Document" && e.frameId === this.target?.target
         ? URL.parse(e.request.url) : null;
       const loopback = opening?.protocol === "http:" && opening.hostname === "127.0.0.1"
@@ -309,10 +312,10 @@ export class PlatformLifecycle {
       record("Network.requestWillBeSent", { request: e.requestId, frame: e.frameId ?? null, loader: e.loaderId, type: e.type, method: e.request.method, at: e.timestamp, wall: e.wallTime * 1000, ...address(e.request.url), urlSha256: urlHash(e.request.url),
         ...(this.contextConfiguration.leptosHome && opening?.protocol === "http:" && opening.hostname === "127.0.0.1" && opening.pathname !== "/"
           ? { homeUrlSha256: urlHash(opening.origin + "/") } : {}),
-        ...(this.contextConfiguration.replacementHome === true && loopback && opening.href === opening.origin + opening.pathname
+        ...(markedHome && loopback && opening.href === opening.origin + opening.pathname
           && /^\/marketplace\/(en-US|fr-FR|de-DE)\/item_[1-9]\d*$/.test(opening.pathname)
           ? { marketplaceLoopbackPort: Number(opening.port || 80) } : {}),
-        ...(this.contextConfiguration.replacementHome === true && opening && replacementHomeURL(e.request.url)
+        ...(markedHome && opening && replacementHomeURL(e.request.url, nuxtHome ? nuxtCleanupHome : undefined)
           ? { replacementHome: true } : {}),
         document: { ...address(e.documentURL), urlSha256: urlHash(e.documentURL) }, sameDocumentOrigin: sameOrigin(e.request.url, e.documentURL), initiator: { type: e.initiator?.type ?? null, ...address(e.initiator?.url), urlSha256: urlHash(e.initiator?.url), sameDocumentOrigin: sameOrigin(e.initiator?.url, e.documentURL), line: e.initiator?.lineNumber ?? null,
           request: e.initiator?.requestId ?? null }, redirectStatus: e.redirectResponse?.status ?? null,
@@ -377,7 +380,8 @@ export class PlatformLifecycle {
       if (!this.discovery) throw new Error("Browser target discovery unavailable");
       const { targetInfos } = await boundedSend(this.targets, "Target.getTargets", undefined, timeoutMs);
       const targets = targetInfos.map((t) => ({ ...targetInfo(t),
-        ...(phase === "terminal" && (this.contextConfiguration.svelteKitData || this.contextConfiguration.hotwireHome === true)
+        ...(phase === "terminal" && (this.contextConfiguration.svelteKitData || this.contextConfiguration.hotwireHome === true
+          || this.contextConfiguration.nuxtDocumentResources === true)
           && t.targetId === this.target?.target ? { urlSha256: urlHash(t.url) } : {}) }));
       sink.events.push({ event: "Target.getTargets", phase, startedAt, receivedAt: performance.now(), targets,
         observedContexts: [...this.contexts.values()].filter((c) => c.live).map(({ context, uniqueId, frame, default: isDefault }) => ({ context, uniqueId, frame, default: isDefault })),
@@ -515,11 +519,15 @@ export class PlatformLifecycle {
     return { scriptId: script.scriptId, context, uniqueId, urlSha256: urlHash(script.url), scriptSha256: script.hash };
   }
   async observeCortenRegistrations(source, mode) {
-    this.moduleRegistrationMode = mode === "sveltekit" || mode === "hotwire" ? mode : null;
-    const registrationEvent = this.moduleRegistrationMode ? "sveltekit-document-registration" : "corten-resource-registration";
+    const nuxt = mode === "nuxt";
+    this.moduleRegistrationMode = mode === "sveltekit" || mode === "hotwire" || nuxt ? mode : null;
+    const registrationEvent = nuxt ? "nuxt-document-registration"
+      : this.moduleRegistrationMode ? "sveltekit-document-registration" : "corten-resource-registration";
     this.cortenObserverHash = urlHash(source);
     if (this.moduleRegistrationMode === "hotwire" && this.cortenObserverHash !== hotwireObserverSha256)
       throw new Error("Hotwire document-start observer differs from its replay pin");
+    if (nuxt && this.cortenObserverHash !== nuxtObserverSha256)
+      throw new Error("Nuxt document-start observer differs from its replay pin");
     this.cortenRegistrations = new Map();
     this.cortenScripts = new Map();
     this.cdp.on("Runtime.executionContextsCleared", () => { this.cortenRegistrations.clear(); this.cortenScripts.clear(); });
@@ -538,14 +546,16 @@ export class PlatformLifecycle {
     });
     this.cdp.on("Runtime.consoleAPICalled", ({ type, args, executionContextId, stackTrace }) => {
       const context = this.contexts.get(executionContextId);
-      if (type !== "debug" || args.length !== 4 || args[0]?.value !== registrationEvent
+      if (type !== "debug" || args.length !== (nuxt ? 5 : 4) || args[0]?.value !== registrationEvent
         || !context?.live || !context.default || context.frame !== this.target.target) return;
-      const [, registration, target, kind] = args.map((arg) => arg.value);
+      const [, registration, target, kind, detail] = args.map((arg) => arg.value);
       if (![registration, target].every((n) => Number.isSafeInteger(n) && n > 0)
-        || !["document", "window", "navigation", "document-element", "history-entry", "one-shot-clock"].includes(kind)) return;
+        || !(["document", "window", "navigation", "document-element", "history-entry", "one-shot-clock"].includes(kind)
+          || nuxt && kind === "network-information")) return;
+      if (nuxt && (kind === "one-shot-clock" || typeof detail !== "string" || !/^[A-Za-z:-]{1,32}$/.test(detail))) return;
       if (!this.cortenRegistrations.has(executionContextId)) this.cortenRegistrations.set(executionContextId, []);
       const rows = this.cortenRegistrations.get(executionContextId);
-      if (rows.length <= 64) rows.push({ target: [registration, target, kind], frames: stackTrace?.callFrames
+      if (rows.length <= 64) rows.push({ target: [registration, target, kind], ...(nuxt ? { detail, at: performance.now() } : {}), frames: stackTrace?.callFrames
         ?.slice(0, this.moduleRegistrationMode === "hotwire" ? 10 : 3)
         .map(({ scriptId, lineNumber, columnNumber }) => ({ scriptId, lineNumber, columnNumber })) ?? [] });
     });
@@ -570,6 +580,7 @@ export class PlatformLifecycle {
     const active = sample.unattributedDetails;
     if (!traces?.length || traces.length > 64 || !Array.isArray(active) || !active.length || active.length > 64
       || active.some((row) => !Array.isArray(row.documentTarget))) return null;
+    if (this.moduleRegistrationMode === "nuxt") return this.nuxtDocumentResourceReceipt(sample, binding, traces);
     const wanted = active.map(({ documentTarget }) => traces.filter(({ target }) => target.every((v, i) => v === documentTarget[i])));
     const hotwire = this.moduleRegistrationMode === "hotwire";
     // Hotwire wraps listener/observer registration once more, but not setTimeout.
@@ -605,6 +616,26 @@ export class PlatformLifecycle {
       return { ...binding, observedAt: performance.now(), observer: sample.observer, scope: sample.scope, scriptSha256: runtime.hash,
         ...(this.contextConfiguration.astroHistory === true ? { scriptId: runtime.scriptId } : {}),
         urlSha256: urlHash(runtime.url), registrations: active.map(({ kind, documentTarget }, i) => [kind, ...documentTarget, frames[i][2].lineNumber, frames[i][2].columnNumber]) };
+    } catch { return null; }
+  }
+  async nuxtDocumentResourceReceipt(sample, binding, traces) {
+    try {
+      this.cortenDebugger ??= boundedSend(this.cdp, "Debugger.enable");
+      await this.cortenDebugger;
+      const scripts = this.cortenScripts.get(binding.context), context = this.contexts.get(binding.context);
+      if (!scripts || scripts.size > 128 || !context?.live || !context.default || context.uniqueId !== binding.uniqueId
+        || this.frames.get(binding.frame)?.loader !== binding.loader) return null;
+      const births = [];
+      for (const { target, frames, detail, at } of traces) {
+        const [, , caller] = frames;
+        const init = scripts.get(frames[0]?.scriptId), module = scripts.get(caller?.scriptId);
+        if (at > sample.at || !init || frames[0].scriptId !== frames[1]?.scriptId || init.hash !== this.cortenObserverHash
+          || init.executionContextId !== binding.context || !module?.isModule || module.hasSourceURL || !module.url
+          || module.executionContextId !== binding.context) return null;
+        births.push([...target, detail, caller.lineNumber, caller.columnNumber, urlHash(module.url), module.hash, at]);
+      }
+      return { ...binding, observer: sample.observer, scope: sample.scope, observedAt: performance.now(),
+        observerSha256: this.cortenObserverHash, births };
     } catch { return null; }
   }
   recordDocument(dom, resources, historyHome = null) {

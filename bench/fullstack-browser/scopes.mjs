@@ -209,7 +209,7 @@ export async function inspectScopedBinding(cdp, app, base, action) {
     if (!await matches(raw, nuxtSubmitCode.raw)) return false;
     const forward = await lexicalFunction(raw, "t");
     if (!await matches(forward, nuxtSubmitCode.forward)) return false;
-    const receiver = await binding(forward, "Ru"), global = await evaluate("globalThis");
+    const receiver = await binding(forward, nuxtSubmitCode.receiver), global = await evaluate("globalThis");
     if (!receiver?.objectId || !global?.objectId || !await sameObject(receiver.objectId, global.objectId)) return false;
     const fetch = (await cdp.send("Runtime.callFunctionOn", {
       objectId: receiver.objectId, functionDeclaration: 'function(){return Object.getOwnPropertyDescriptor(this,"fetch")?.value}',
@@ -242,7 +242,8 @@ export async function inspectScopedBinding(cdp, app, base, action) {
     if (!path || !await nuxtRequest(await lexicalFunction(id, post.expression.text))) return null;
     trace.push({ sha256: nuxtSubmitCode.helper, depth: 1, parentSha256: nuxtSubmitCode.listener });
     return { path, transport: "fetch", basis: nuxtSubmitBasis, endpointSha256: hash(new URL(path, base).href),
-      requestFunctionSha256: nuxtSubmitCode.request, trace: [...trace] };
+      requestFunctionSha256: nuxtSubmitCode.request, rawFunctionSha256: nuxtSubmitCode.raw,
+      forwardFunctionSha256: nuxtSubmitCode.forward, trace: [...trace] };
   };
   const walk = async (id, depth, edge = {}) => {
     if (!id || seen.has(id) || depth > 3 || seen.size >= 24) return null;

@@ -641,6 +641,9 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
   if (cell.outcome === "captured") {
     if (app === "astro" && profile.js)
       need(jsNavigation?.astroDocumentResources?.length === profile.steps.length, "Astro document registration proof unavailable");
+    else if (app === "nuxt" && profile.js)
+      need(jsNavigation?.nuxtDocumentResources?.length === profile.steps.length && jsNavigation.cleanup,
+        "Nuxt document registration and retirement proof unavailable");
     else if (leptos) need(leptos.actions.length === profile.steps.length, "Leptos Window listener proof unavailable");
     else if (svelteKit) need(svelteKit.actions.length === profile.steps.length, "SvelteKit document registration proof unavailable");
     else if (usesReplacementDocumentResources(app) && profile.js)

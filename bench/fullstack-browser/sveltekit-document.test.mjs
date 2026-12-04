@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { nativeOriginId } from "./cancellations.mjs";
-import { replayAstroActionResources, replayAstroDocumentSample, replaySvelteKitDocumentResources, replaySvelteKitDocumentSample } from "./document-navigation.mjs";
+import { replayAstroActionResources, replayAstroDocumentSample, replayNuxtDocumentSample, replaySvelteKitDocumentResources, replaySvelteKitDocumentSample } from "./document-navigation.mjs";
+import { nuxtObserverSha256 } from "./lifecycle.mjs";
 
 const router = "a013bd32d197e2f76230fcf737ddfe497cdfeb5a0759aabffc8056ea511326a6", url = "a".repeat(64);
 
@@ -36,6 +37,39 @@ function fixture(clock = false) {
 function check({ j, sample, receipt, window }) {
   return replaySvelteKitDocumentSample(j, sample, receipt, window);
 }
+
+test("Nuxt binds five exact listener births to one live default context and delivered body", () => {
+  const good = fixture(), { sample, receipt, body, dispatch } = good;
+  const path = "/marketplace/en-US/item_1";
+  dispatch.path = "/_nuxt/B9-1X4L2.js";
+  body.bodySha256 = "0f84727c134a00a39162e327bc106ff24e620779b1b891d077b5fe983e46f37e";
+  delete receipt.registrations;
+  receipt.observerSha256 = nuxtObserverSha256;
+  receipt.births = [
+    [1, "window", "vite:preloadError", 3, 57169], [1, "window", "popstate", 4, 45396], [1, "window", "pagehide", 4, 45434],
+    [2, "network-information", "change", 4, 31944], [3, "document", "visibilitychange", 4, 31979],
+  ].map((site, i) => [i + 1, ...site, url, body.bodySha256, 30 + i]);
+  Object.assign(sample, { document: { path }, scopes: [{ scope: sample.scope, connected: true }],
+    unattributed: { subscriptions: 0, connections: 0, listeners: 5, timers: 0, pendingTasks: 0 },
+    unattributedDetails: receipt.births.map((birth) => ({ kind: "listeners", documentTarget: birth.slice(0, 3) })) });
+  const read = ({ j, sample, receipt, window }) => replayNuxtDocumentSample(j, sample, receipt, { ...window, path });
+  assert.equal(read(good), true);
+  for (const [name, edit] of [
+    ["same count with a different caller", (x) => { x.receipt.births[0][5]++; }],
+    ["same count with another event", (x) => { x.receipt.births[1][3] = "load"; }],
+    ["wrong script hash", (x) => { x.receipt.births[0][7] = "b".repeat(64); }],
+    ["different downloaded body", (x) => { x.body.bodySha256 = "b".repeat(64); }],
+    ["same body in a different loader", (x) => { x.body.loader = "foreign"; }],
+    ["different context", (x) => { x.receipt.uniqueId = "foreign"; }],
+    ["detached app scope", (x) => { x.sample.scopes[0].connected = false; }],
+    ["old observer", (x) => { x.receipt.observerSha256 = "b".repeat(64); }],
+    ["destroyed context", (x) => { x.j.events.push({ event: "Runtime.executionContextDestroyed", context: 2, receivedAt: 35 }); }],
+    ["timer", (x) => { x.sample.unattributed.timers = 1; }],
+  ]) {
+    const altered = structuredClone(good); edit(altered);
+    assert.equal(read(altered), false, name);
+  }
+});
 
 test("Astro admits only its seven exact live document registrations", () => {
   const bodySha256 = "66a6c95bd79142c05edb86db0c10b4306d2e7549985150be120c005b47e41865";

@@ -833,6 +833,16 @@ run `node --test bench/fullstack-browser/leptos-native.test.mjs` to build the
 production image and check the saved writes in a fixture and an API case.
 This local check does not qualify the selected cases or the full group.
 
+The fixed Nuxt benchmark app disables `experimental.appManifest`: it serves SSR
+against a fixed deployment with no manifest-dependent redirects or prerendered
+payload discovery. This turns off Nuxt's background manifest warmup and deployment
+update detection for future builds, including Catalog. It is an app-input change,
+not a timeout change or a recommendation for apps that use deployment updates.
+Browser replay requires the exact compiled submit wrappers and five document-owned
+listeners from the delivered runtime body and live default context. It requires the
+same registrations until observed retirement and a quiet, script-free, marked Home.
+Unknown listeners, timers, and network traffic are not exempt.
+
 Every invocation also writes `captures/<app>.json` (`browser-journey-capture/v1`) and
 `captures/manifest.json` (`native-browser-strict-export/v1`). `capture.mjs` projects only
 complete independently observed cases and calls `validateBrowserCapture`.
