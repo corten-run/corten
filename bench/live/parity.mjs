@@ -32,6 +32,13 @@ export const liveRuntimeSources = Object.freeze([
 ]);
 const runtimeSourceHashes = async () => Object.fromEntries(await Promise.all(liveRuntimeSources.map(async (path) =>
   [path, hash(await readFile(join(root, path)))])));
+export function liveRuntimeBinding({ group, round, commit, runtimeObservationSources: sources }) {
+  assert.ok(sources && Object.keys(sources).length === liveRuntimeSources.length
+    && liveRuntimeSources.every((path) => Object.hasOwn(sources, path)
+      && typeof sources[path] === "string" && /^[a-f0-9]{64}$/.test(sources[path])), "Live runtime observation sources differ");
+  return hash(JSON.stringify([group, round, commit, liveRuntimeSources.map((path) => [path, sources[path]])]));
+}
+
 export function runRuntimeProbe(app, { imageId, containerId }, { entry, sources }, spawn = spawnSync) {
   // Parser code runs in a fresh process, not under the runner's loader hooks or module cache.
   const env = Object.fromEntries(Object.entries(process.env)
@@ -343,16 +350,19 @@ export async function runLiveAdapters({ group, out, requested, build, round, pro
   const diff = command("git", ["diff", "HEAD", "--", "bench/live", "bench/recoverable-live",
     ...(prepared ? liveRuntimeSources.filter((path) => !path.startsWith("bench/live/")) : []),
     ":(exclude)bench/live/results", ":(exclude)bench/live/evidence", ":(exclude)bench/recoverable-live/results"]);
+  const roundId = round ?? basename(out);
+  const runtimePlan = prepared ? { runtimeObservations: true, runtimeObservationSources: prepared.sources } : {};
   const code = { runner: hash(await readFile(fileURLToPath(import.meta.url))),
     verifier: hash(await readFile(join(here, "verify.mjs"))),
     oracle: hash(await readFile(join(here, "../workloads/live.mjs"))),
     native: hash(await readFile(join(here, "native.mjs"))), wire: hash(await readFile(join(here, "wire.mjs"))),
     fanout: hash(await readFile(join(here, "fanout.mjs"))), resources: hash(await readFile(join(here, "resources.mjs"))),
     admission: hash(await readFile(join(here, "admission.mjs"))), measurement: hash(await readFile(join(here, "measurement.mjs"))),
-    nativeHttp: hash(await readFile(join(here, "native-http.mjs"))) };
-  const plan = { schema: "native-live-plan/v2", group, round: round ?? basename(out), startedAt: new Date().toISOString(), apps: selectedApps(group), requested: apps,
+    nativeHttp: hash(await readFile(join(here, "native-http.mjs"))),
+    ...(prepared ? { runtimeObservations: liveRuntimeBinding({ group, round: roundId, commit, ...runtimePlan }) } : {}) };
+  const plan = { schema: "native-live-plan/v2", group, round: roundId, startedAt: new Date().toISOString(), apps: selectedApps(group), requested: apps,
     profile, measurement: measure ? fanoutProfile : null, ...(isolated ? { isolated: true } : {}),
-    ...(prepared ? { runtimeObservations: true, runtimeObservationSources: prepared.sources } : {}),
+    ...runtimePlan,
     inventory: inventory(group, profile), workload, scenarios: scenarios(group), settings: scenarios(group).map((s) => settingsFor(group, s, profile)),
     commit, diffSha256: hash(diff), code, contractSha256: contractSha256(group),
     environment: { hostname: hostname(), platform: platform(), release: release(), arch: arch(), cpus: cpus().length, node: process.version },

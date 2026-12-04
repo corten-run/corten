@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { isDeepStrictEqual } from "node:util";
 import { runtimeImageId, validRuntimeObservation } from "../catalog/apparatus.mjs";
 import { observeRuntime } from "../catalog/runtime-version.mjs";
 
@@ -30,13 +31,11 @@ export async function observeLiveRuntime(app, { imageId, containerId }, { inspec
   return { imageId, containerId, observation };
 }
 
-export function verifyLiveRuntimeReceipt(receipt, plan, expected, liveRuntimeSources) {
+export function verifyLiveRuntimeReceipt(receipt, plan, expected) {
   assert.ok(exact(receipt, ["schema", "group", "round", "commit", "sources", "apps"]) && receipt.schema === schema
     && receipt.group === plan.group && receipt.round === plan.round && receipt.commit === plan.commit
     && exact(receipt.apps, [...expected.keys()]), "Live runtime observation round or inventory differs");
-  assert.ok(exact(plan.runtimeObservationSources, liveRuntimeSources) && exact(receipt.sources, liveRuntimeSources)
-    && liveRuntimeSources.every((path) => typeof receipt.sources[path] === "string" && /^[0-9a-f]{64}$/.test(receipt.sources[path])
-      && receipt.sources[path] === plan.runtimeObservationSources[path]), "Live runtime observation sources differ");
+  assert.ok(isDeepStrictEqual(receipt.sources, plan.runtimeObservationSources), "Live runtime observation sources differ");
   for (const [app, { imageId, containerId, interrupted }] of expected) {
     const row = receipt.apps[app];
     assert.ok(exact(row, ["imageId", "containerId", "observation"]) && runtimeImageId(imageId)

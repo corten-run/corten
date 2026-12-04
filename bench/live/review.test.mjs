@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { createHash } from "node:crypto";
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -6,7 +7,7 @@ import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { gzipSync, gunzipSync } from "node:zlib";
-import { liveRuntimeSources, runLiveAdapters, runRuntimeProbe, verifyArtifact } from "./parity.mjs";
+import { liveRuntimeBinding, liveRuntimeSources, runLiveAdapters, runRuntimeProbe, verifyArtifact } from "./parity.mjs";
 import { observeLiveRuntime } from "./runtime-observations.mjs";
 import { verifyRound } from "./verify.mjs";
 import { verifyFanout } from "./fanout.mjs";
@@ -15,7 +16,7 @@ const retained = new URL("./evidence/native-fanout/", import.meta.url);
 const artifact = async (name, base = retained) => JSON.parse(gunzipSync(await readFile(new URL(`${name}.json.gz`, base))));
 const verify = (a) => verifyArtifact(a, { app: a.app, group: a.group, scenario: a.scenario });
 
-test("standalone Live replay binds version observations to the verified round and instance", async () => {
+test("a legacy Live round cannot acquire version observations", async () => {
   const directory = await mkdtemp(join(tmpdir(), "live-runtime-"));
   const save = (file, value) => writeFile(join(directory, file), JSON.stringify(value));
   try {
@@ -31,29 +32,11 @@ test("standalone Live replay binds version observations to the verified round an
     const receipt = { schema: "native-live-runtime-observations/v1", group: plan.group, round: plan.round, commit: plan.commit, sources, apps };
     await save(file, receipt);
     await assert.rejects(verifyRound(directory), /unrequested Live runtime observations/);
-    await save("plan.json", { ...plan, runtimeObservations: true, runtimeObservationSources: sources });
-    const { runtimeObservations, ...same } = await verifyRound(directory);
-    assert.deepEqual(runtimeObservations, apps);
-    assert.deepEqual(same, original);
-    for (const change of [
-      (bad) => { bad.round = "other"; },
-      (bad) => { bad.commit = "f".repeat(40); },
-      (bad) => { bad.sources[liveRuntimeSources[1]] = "b".repeat(64); },
-      (bad) => { delete bad.sources[liveRuntimeSources[2]]; },
-      (bad) => { delete bad.apps.express; },
-      (bad) => { bad.apps.rails = bad.apps.express; },
-      (bad) => { bad.apps.express.containerId = "f".repeat(64); },
-      (bad) => { bad.apps.express.imageId = bad.apps.express.observation.imageId = `sha256:${"f".repeat(64)}`; },
-      (bad) => { bad.apps.express.observation.stdout = "must not be kept"; },
-      (bad) => { bad.apps.express.observation = { status: "unavailable", reason: "capture-not-completed" }; },
-    ]) {
-      const bad = structuredClone(receipt); change(bad);
-      await save(file, bad);
-      await assert.rejects(verifyRound(directory), /Live runtime observation/);
-    }
-    await rm(join(directory, file));
-    await assert.rejects(verifyRound(directory), /missing Live runtime observations/);
-    await save("plan.json", { ...plan, isolated: true, runtimeObservations: true, runtimeObservationSources: sources });
+    const marked = { ...plan, runtimeObservations: true, runtimeObservationSources: sources };
+    marked.code = { ...plan.code, runtimeObservations: liveRuntimeBinding(marked) };
+    await save("plan.json", marked);
+    await assert.rejects(verifyRound(directory), /native scenario code differs from the plan/);
+    await save("plan.json", { ...marked, isolated: true });
     await assert.rejects(verifyRound(directory), /runtime observations are standalone only/);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
@@ -63,9 +46,14 @@ test("the isolated Live path refuses runtime observations before Docker or outpu
     { spawn() { assert.fail("must not start a command"); } }), /runtime observations are standalone only/);
 });
 
-test("the standalone runtime child ignores ambient loaders and refuses a changed source digest", async () => {
+async function runtimeProbeInputs() {
   const bytes = await Promise.all(liveRuntimeSources.map((path) => readFile(new URL(`../../${path}`, import.meta.url))));
-  const sources = Object.fromEntries(liveRuntimeSources.map((path, i) => [path, createHash("sha256").update(bytes[i]).digest("hex")]));
+  return { entry: bytes[0], sources: Object.fromEntries(liveRuntimeSources.map((path, i) =>
+    [path, createHash("sha256").update(bytes[i]).digest("hex")])) };
+}
+
+test("the standalone runtime child ignores ambient loaders and refuses a changed source digest", async () => {
+  const probe = await runtimeProbeInputs();
   let parentLoads = 0;
   const hooks = registerHooks({ load(url, context, next) {
     if (url.includes("/bench/catalog/runtime-version.mjs")) { parentLoads++; assert.fail("unexpected parent parser load"); }
@@ -74,9 +62,8 @@ test("the standalone runtime child ignores ambient loaders and refuses a changed
   const before = process.env.NODE_OPTIONS;
   try {
     process.env.NODE_OPTIONS = "--import=data:text/javascript,throw%20new%20Error('unexpected%20runtime%20preload')";
-    const probe = { entry: bytes[0], sources };
     assert.throws(() => runRuntimeProbe("corten", binding, { ...probe,
-      sources: { ...sources, "bench/catalog/runtime-version.mjs": "0".repeat(64) },
+      sources: { ...probe.sources, "bench/catalog/runtime-version.mjs": "0".repeat(64) },
     }), /could not run with the recorded source/);
     assert.deepEqual(runRuntimeProbe("corten", binding, probe), {
       ...binding, observation: { status: "unavailable", reason: "no-runtime-probe" },
@@ -92,6 +79,44 @@ test("the standalone runtime child ignores ambient loaders and refuses a changed
 const containerId = "a".repeat(64), imageId = `sha256:${"b".repeat(64)}`;
 const binding = { containerId, imageId };
 const running = { Id: containerId, Image: imageId, State: { Running: true } };
+
+test("the real Live probe child execs only an owned instance and rechecks ownership afterward", async () => {
+  const probe = await runtimeProbeInputs();
+  const labels = { "agent.owner": "codex", "agent.task": "bench-parity-live" };
+  const owned = { ...running, Config: { Labels: labels } };
+  const foreign = (key) => ({ ...owned, Config: { Labels: { ...labels, [key]: "unrelated" } } });
+  for (const [initial, final, expected, calls] of [
+    [owned, owned, { status: "observed", engine: "node", version: "24.22.2", imageId }, ["inspect", "exec", "inspect"]],
+    [foreign("agent.owner"), owned, { status: "unavailable", reason: "unbound-image" }, ["inspect"]],
+    [foreign("agent.task"), owned, { status: "unavailable", reason: "unbound-image" }, ["inspect"]],
+    [owned, foreign("agent.task"), { status: "unavailable", reason: "unbound-image" }, ["inspect", "exec", "inspect"]],
+  ]) {
+    // An explicit test preload replaces only Docker I/O, not the entry or parser.
+    const preload = `
+      import assert from "node:assert/strict";
+      import cp from "node:child_process";
+      import { syncBuiltinESMExports } from "node:module";
+      const actual = [];
+      cp.spawnSync = (program, args, options) => {
+        assert.equal(program, "docker");
+        actual.push(args[0]);
+        const inspect = args[0] === "inspect";
+        assert.deepEqual(args, inspect ? ["inspect", ${JSON.stringify(containerId)}]
+          : ["exec", ${JSON.stringify(containerId)}, "node", "--version"]);
+        assert.equal(options.timeout, inspect ? 5000 : 10000);
+        assert.equal(options.maxBuffer, inspect ? 256 * 1024 : 4096);
+        assert.equal(options.killSignal, "SIGKILL");
+        return { status: 0, signal: null, stdout: inspect ? JSON.stringify([actual.length === 1
+          ? ${JSON.stringify(initial)} : ${JSON.stringify(final)}]) : "v24.22.2\\n" };
+      };
+      syncBuiltinESMExports();
+      process.on("exit", () => assert.deepEqual(actual, ${JSON.stringify(calls)}));
+    `;
+    const row = runRuntimeProbe("express", binding, probe, (program, args, options) =>
+      spawnSync(program, [`--import=data:text/javascript,${encodeURIComponent(preload)}`, ...args], options));
+    assert.deepEqual(row, { ...binding, observation: expected });
+  }
+});
 
 test("observe Phoenix from the running Live release, not the Catalog release", async () => {
   const stages = [];

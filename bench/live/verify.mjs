@@ -7,7 +7,7 @@ import { gunzipSync } from "node:zlib";
 import { coverage } from "../workloads/evidence.mjs";
 import { contractSha256, selectedApps } from "../workloads/registry.mjs";
 import { recordedInventory, portFor, scenarios, settingsFor, workloadFor } from "./native.mjs";
-import { liveRuntimeSources, verifyArtifact } from "./parity.mjs";
+import { liveRuntimeBinding, verifyArtifact } from "./parity.mjs";
 import { fanoutProfile, fanoutTeardownRefusals, verifyFanout } from "./fanout.mjs";
 
 // A stopped run can retain a non-empty prefix, never a reordered/substituted
@@ -30,7 +30,9 @@ export async function verifyRound(directory) {
   if (observedRuntimes) {
     assert.ok(plan.runtimeObservations === true && plan.schema === "native-live-plan/v2", "invalid Live runtime observation option");
     assert.ok(!plan.isolated, "Live runtime observations are standalone only");
-  } else assert.ok(!Object.hasOwn(plan, "runtimeObservationSources"), "unrequested Live runtime observation sources");
+    assert.ok(plan.code?.runtimeObservations === liveRuntimeBinding(plan), "Live runtime observation plan binding differs");
+  } else assert.ok(!Object.hasOwn(plan, "runtimeObservationSources") && !Object.hasOwn(plan.code ?? {}, "runtimeObservations"),
+    "unrequested Live runtime observation sources");
   const inventoryVersion = plan.schema === "native-live-plan/v1" ? 1 : 2;
   assert.equal(plan.contractSha256, contractSha256(plan.group));
   assert.deepEqual(plan.apps, selectedApps(plan.group), "selected app disappeared");
@@ -85,7 +87,7 @@ export async function verifyRound(directory) {
         assert.equal(artifact.scenario, scenarios(plan.group)[i]);
         assert.equal(artifact.profile ?? "bounded", profile);
         assert.equal(artifact.provenance.commit, plan.commit);
-        assert.deepEqual(artifact.provenance.code, plan.code);
+        assert.deepEqual(artifact.provenance.code, plan.code, "native scenario code differs from the plan");
         assert.equal(artifact.provenance.diffSha256, plan.diffSha256);
         if (artifacts.length) assert.deepEqual(artifact.provenance, artifacts[0].provenance,
           "qualification scenario provenance differs from the measured native instance");
@@ -196,7 +198,7 @@ export async function verifyRound(directory) {
   if (observedRuntimes) {
     assert.ok(names.has(runtimeFile), "missing Live runtime observations");
     const { verifyLiveRuntimeReceipt } = await import("./runtime-observations.mjs");
-    runtimeObservations = verifyLiveRuntimeReceipt(await json(runtimeFile), plan, observedRuntimes, liveRuntimeSources);
+    runtimeObservations = verifyLiveRuntimeReceipt(await json(runtimeFile), plan, observedRuntimes);
   } else assert.ok(!names.has(runtimeFile), "unrequested Live runtime observations");
   return { group: plan.group, passed: passedApps, measured: measuredApps, unqualified,
     inspected: [...inspected], missing: plan.apps.filter((a) => !passedApps.includes(a)),

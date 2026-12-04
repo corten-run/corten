@@ -15,7 +15,7 @@ import { isDeepStrictEqual } from "node:util";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { fanoutJourney, waitForFanoutDrain } from "./fanout.mjs";
 import { portFor, settingsFor, workloadFor } from "./native.mjs";
-import { browserJourney, liveRuntimeSources, runLiveAdapters } from "./parity.mjs";
+import { browserJourney, liveRuntimeBinding, liveRuntimeSources, runLiveAdapters } from "./parity.mjs";
 import { verifyRound } from "./verify.mjs";
 import { browserDockerGateChildFd, browserDockerGateEnv, browserDockerGateIdentity } from "../workloads/isolated/host-lifetime.mjs";
 import { liveActorCpus } from "../workloads/isolated/native-roles.mjs";
@@ -197,6 +197,38 @@ for (const cancel of [false, true]) test(cancel ? "cancellation during the final
   assert.deepEqual((await verifyRound(out)).runtimeObservations, { express: { imageId, containerId,
     observation: cancel ? { status: "unavailable", reason: "capture-not-completed" }
       : { status: "observed", imageId, engine: "node", version: "24.22.2" } } });
+  if (cancel) return;
+
+  const file = join(out, "runtime-observations.json"), planFile = join(out, "plan.json");
+  const receipt = JSON.parse(await readFile(file));
+  for (const change of [
+    (bad) => { bad.round = "other"; },
+    (bad) => { bad.commit = "f".repeat(40); },
+    (bad) => { bad.sources[liveRuntimeSources[1]] = "b".repeat(64); },
+    (bad) => { delete bad.sources[liveRuntimeSources[2]]; },
+    (bad) => { delete bad.apps.express; },
+    (bad) => { bad.apps.rails = bad.apps.express; },
+    (bad) => { bad.apps.express.containerId = "f".repeat(64); },
+    (bad) => { bad.apps.express.imageId = bad.apps.express.observation.imageId = `sha256:${"f".repeat(64)}`; },
+    (bad) => { bad.apps.express.observation.stdout = "must not be kept"; },
+    (bad) => { bad.apps.express.observation = { status: "unavailable", reason: "capture-not-completed" }; },
+  ]) {
+    const bad = structuredClone(receipt); change(bad);
+    await writeFile(file, JSON.stringify(bad));
+    await assert.rejects(verifyRound(out), /Live runtime observation/);
+  }
+  await rm(file);
+  await assert.rejects(verifyRound(out), /missing Live runtime observations/);
+
+  // Matching replacements in both documents still have to agree with the saved journeys.
+  const substituted = { ...receipt, sources: { ...receipt.sources, [liveRuntimeSources[1]]: "b".repeat(64) } };
+  await writeFile(file, JSON.stringify(substituted));
+  const rebound = { ...plan, runtimeObservationSources: substituted.sources };
+  await writeFile(planFile, JSON.stringify(rebound));
+  await assert.rejects(verifyRound(out), /Live runtime observation plan binding differs/);
+  rebound.code.runtimeObservations = liveRuntimeBinding(rebound);
+  await writeFile(planFile, JSON.stringify(rebound));
+  await assert.rejects(verifyRound(out), /native scenario code differs from the plan/);
 });
 
 test("live runner uses a fresh Chromium for the next adapter after a real disconnect", { timeout: 90000 }, async t => {
