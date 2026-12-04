@@ -1,0 +1,78 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { busyForms } from "./busy.mjs";
+
+const never = () => new Promise(() => {});
+
+for (const stalled of ["install", "remove"]) test(`busy read: stalled route ${stalled} stays inside its case`, async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const diagnostics = [];
+  t.mock.method(console, "error", (...args) => diagnostics.push(args));
+  const route = "**/busy-read*";
+  const calls = [];
+  let handler;
+  const page = {
+    route(match, handle) {
+      assert.equal(match, route);
+      handler = handle;
+      calls.push("install");
+      return stalled === "install" ? never() : Promise.resolve();
+    },
+    unroute(match, handle) {
+      assert.equal(match, route);
+      assert.equal(handle, handler);
+      assert.equal(typeof handle, "function");
+      calls.push("remove");
+      return stalled === "remove" ? never() : Promise.resolve();
+    },
+    evaluate() {
+      calls.push("evaluate");
+      if (stalled === "remove" && calls.length === 2) throw new Error("primary fixture setup failed");
+      return Promise.resolve();
+    },
+    async close() { calls.push("closed shared page"); },
+  };
+  const result = busyForms(page, async () => []).then(() => "resolved", (error) => error.message);
+  await nextTurn();
+  assert.deepEqual(calls, stalled === "install" ? ["install"] : ["install", "evaluate", "remove"]);
+  t.mock.timers.tick(5000);
+  assert.equal(await Promise.race([result, nextTurn("still pending")]),
+    stalled === "install" ? "busy read: install route timed out after 5000 ms" : "primary fixture setup failed");
+  assert.deepEqual(calls, stalled === "install" ? ["install", "remove", "evaluate"] : ["install", "evaluate", "remove", "evaluate"]);
+  assert.equal(diagnostics.length, stalled === "remove" ? 1 : 0);
+  if (stalled === "remove") assert.match(diagnostics[0][1].message, /busy read: remove route timed out after 5000 ms/);
+});
+
+test("busy read cannot pass on cleared marks without observing B's answer", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const reported = [];
+  t.mock.method(console, "log", (line) => reported.push(line));
+  const routes = new Map();
+  const calls = [];
+  const reads = [undefined, "true,true,-", "true,-,true", never(), "-,-,-", false];
+  const page = {
+    route(match, handler) {
+      calls.push(`install ${match}`);
+      routes.set(match, handler);
+      return match === "**/busy-write*" ? never() : Promise.resolve();
+    },
+    async unroute(match, handler) {
+      assert.equal(handler, routes.get(match));
+      calls.push(`remove ${match}`);
+      routes.delete(match);
+    },
+    async evaluate() { return reads.shift(); },
+  };
+  const result = busyForms(page, async () => []).then(() => "resolved", (error) => error.message);
+  await nextTurn();
+  assert.deepEqual(calls, ["install **/busy-read*"]);
+  t.mock.timers.tick(5000);
+  await nextTurn();
+  assert.deepEqual(calls, ["install **/busy-read*", "remove **/busy-read*", "install **/busy-write*"]);
+  assert.ok(reported.some((line) => line.startsWith("FAIL ") && line.includes("B's answer was not drawn")));
+  t.mock.timers.tick(5000);
+  assert.equal(await Promise.race([result, nextTurn("still pending")]), "busy write: install route timed out after 5000 ms");
+  assert.equal(calls.at(-1), "remove **/busy-write*");
+  assert.equal(routes.size, 0);
+});

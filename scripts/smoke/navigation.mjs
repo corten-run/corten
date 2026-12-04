@@ -1,33 +1,6 @@
 import { base, swapped, shadowing, engine, skip, check, precommits, entriesWhileRecordingAddresses, pollFor } from "./helpers.mjs";
 
-export async function sectionNavigation(feedSources, page, redirectName, openFeeds, holdWatch, abandoned, openStreams, swaps) {
-  // The feed sources before the write: a write that swaps the page in brings the component a new one.
-  const feedsBeforeGo = (await feedSources()).length;
-  let goSwapped = false;
-  if (!(await page.evaluate(() => "navigation" in window))) skip(redirectName, "without the Navigation API the browser loads that page in full");
-  else {
-    goSwapped = true;
-    // Pressed and read in one task in the page, so the mark is read before the write's answer
-    // can come back, however slowly the browser runs.
-    const goBusy = await page.evaluate(() => {
-      /** @type {HTMLButtonElement} */ (document.getElementById("busy-wgo")).click();
-      return /** @type {any} */ (window).__goHeld.getAttribute("aria-busy");
-    });
-    // Settled within 5 s, a page that settles after them failing the check.
-    const goSettled = !!(await pollFor(5000, () =>
-      page.evaluate(() => !document.getElementById("busy-w") && /** @type {any} */ (window).__goHeld.getAttribute("aria-busy") !== "true" && !document.querySelector("main[aria-busy]")),
-    ));
-    const goAfter = await page.evaluate(() => ({
-      held: /** @type {any} */ (window).__goHeld.getAttribute("aria-busy"),
-      cleared: /** @type {any} */ (window).__goCleared ?? null,
-      path: location.pathname,
-      form: !!document.getElementById("busy-w"),
-    }));
-    check(redirectName, goSettled && goBusy === "true" && goAfter.held === null && goAfter.cleared?.pageIn === true && goAfter.path === "/" && !goAfter.form, JSON.stringify({ goSettled, goBusy, goAfter }));
-  }
-  await page.unroute("**/busy-write*");
-  await page.evaluate(() => ["busy-w", "busy-w-said", "busy-wa", "busy-wb", "busy-wgo"].forEach((id) => document.getElementById(id)?.remove()));
-
+export async function sectionNavigation(feedSources, page, { feedsBeforeGo, goSwapped }, openFeeds, holdWatch, abandoned, openStreams, swaps) {
   const current = () => page.$$eval("a[data-nav][aria-current=page]", (links) => links.map((l) => l.getAttribute("href")).join());
   check("the shell marks the current link", (await current()) === "/");
   // The sector links beside <main> are marked `page`: each navigation brings the page's.
