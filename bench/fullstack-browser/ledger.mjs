@@ -103,11 +103,13 @@ function bindSameDocumentReads(evidence, network) {
   }
   if (!network.routeReads.length) return;
   const { steps, requestLedger: ledger } = evidence;
-  const clock = svelteKit || hotwire ? nativeRequestClock(j.events) : null;
   need(Array.isArray(steps), "Same-document parser URL requires an action ledger");
   const initial = steps[0]?.dom?.native;
+  const astro = evidence.architecture === "astro" && evidence.environment?.js === true && initial?.markers?.astro === true
+    && Array.isArray(initial.scriptPaths) && initial.scriptPaths.some((path) => typeof path === "string" && /^\/_astro\/ClientRouter\.astro_/.test(path));
+  const clock = svelteKit || hotwire || astro ? nativeRequestClock(j.events) : null;
   // The native requests are Fetches; the semantic transports are not interchangeable.
-  const transport = evidence.architecture === "corten" ? "fetch"
+  const transport = evidence.architecture === "corten" || astro ? "fetch"
     : evidence.architecture === "hotwire" && initial?.turbo === true && initial.turboDisabled === false ? "turbo" : svelteKit ? "router" : null;
   need(transport, "Same-document parser URL requires a supported action ledger architecture");
   const ordered = (...times) => times.every((t, i) => finite(t) && (!i || times[i - 1] <= t));
@@ -205,6 +207,7 @@ function bindSameDocumentReads(evidence, network) {
         request.dispatch.receivedAt, request.terminal.receivedAt, request.body?.receivedAt, row.resourcesAtDOM.at, row.resources.at, doc.observedAt),
     "Same-document parser URL does not bind to the action, original Document or observation window");
     need(!svelteKit || clock?.startedAfter(request, row.dispatchStartedAt), "SvelteKit item request did not start after the action");
+    need(!astro || clock?.startedAfter(request, row.dispatchStartedAt), "Astro item request did not start after the action");
     const html = (r) => r?.method === "GET" && r.resource === "fetch" && typeof r.type === "string" && /^text\/html(?:\s*;|$)/i.test(r.type);
     const rows = Array.isArray(row.requests) ? row.requests.filter(svelteKit ? data : html) : [];
     const assigned = rows[0];
