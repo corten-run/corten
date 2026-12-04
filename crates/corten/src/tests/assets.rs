@@ -188,11 +188,28 @@ const CAPTIONS_URL: &str = "/assets/000000000000/captions.vtt";
 #[cfg(feature = "compress")]
 #[tokio::test]
 async fn a_matching_static_range_agrees_with_the_late_app_path() {
+    const BYTES: [u8; 2048] = {
+        let mut bytes = [0; 2048];
+        let mut i = 0;
+        while i < bytes.len() {
+            bytes[i] = (i % 251) as u8;
+            i += 1;
+        }
+        bytes
+    };
+    const RANGE: &str = "bytes=157-1180";
+    struct Pattern;
+    impl crate::assets::Embed for Pattern {
+        const DIR: &'static str = "";
+        const OWNER: &'static str = "tests::assets::Pattern";
+        const FILES: &'static [(&'static str, &'static [u8])] = &[("captions.vtt", &BYTES)];
+    }
+
     struct Pass;
     impl crate::Middleware for Pass {
         async fn call(&self, req: crate::http::Request, next: impl crate::Next) -> Response {
             let identity_range = !req.headers().contains_key(header::ACCEPT_ENCODING)
-                && req.headers().get(header::RANGE).is_some_and(|range| range == "bytes=0-1023");
+                && req.headers().get(header::RANGE).is_some_and(|range| range == RANGE);
             let response = next.run(req).await;
             if identity_range {
                 assert_eq!(response.status(), StatusCode::OK);
@@ -202,16 +219,16 @@ async fn a_matching_static_range_agrees_with_the_late_app_path() {
         }
     }
 
-    let plain = App::new(policy_url::router()).assets(Captions).router();
-    let staged = App::new(policy_url::router()).assets(Captions).middleware(Pass).router();
+    let plain = App::new(policy_url::router()).assets(Pattern).router();
+    let staged = App::new(policy_url::router()).assets(Pattern).middleware(Pass).router();
     let whole = plain.clone().oneshot(Request::get(CAPTIONS_URL).body(Body::empty()).unwrap()).await.unwrap();
     let tag = &whole.headers()[header::ETAG];
-    for (offer, range, status, length) in [
-        (None, "bytes=0-1023", StatusCode::PARTIAL_CONTENT, 1024),
-        (Some("identity"), "bytes=0-1023", StatusCode::PARTIAL_CONTENT, 1024),
-        (Some("zstd;q=0"), "bytes=0-1023", StatusCode::PARTIAL_CONTENT, 1024),
-        (Some("zstd"), "bytes=0-1023", StatusCode::PRECONDITION_FAILED, 0),
-        (None, "bytes=4096-", StatusCode::RANGE_NOT_SATISFIABLE, 0),
+    for (offer, range, status) in [
+        (None, RANGE, StatusCode::PARTIAL_CONTENT),
+        (Some("identity"), RANGE, StatusCode::PARTIAL_CONTENT),
+        (Some("zstd;q=0"), RANGE, StatusCode::PARTIAL_CONTENT),
+        (Some("zstd"), RANGE, StatusCode::PRECONDITION_FAILED),
+        (None, "bytes=4096-", StatusCode::RANGE_NOT_SATISFIABLE),
     ] {
         let request = || {
             let mut req = Request::get(CAPTIONS_URL).header(header::IF_MATCH, tag).header(header::RANGE, range);
@@ -226,10 +243,17 @@ async fn a_matching_static_range_agrees_with_the_late_app_path() {
         for name in [header::ETAG, header::CACHE_CONTROL, header::CONTENT_RANGE, header::CONTENT_ENCODING, header::VARY] {
             assert!(early.headers().get_all(&name).iter().eq(late.headers().get_all(&name).iter()), "{offer:?}/{range}: {name}");
         }
+        let bytes: &[u8] = if status == StatusCode::PARTIAL_CONTENT {
+            assert_eq!(early.headers()[header::CONTENT_RANGE], "bytes 157-1180/2048");
+            assert_eq!(late.headers()[header::CONTENT_RANGE], "bytes 157-1180/2048");
+            &BYTES[157..1181]
+        } else {
+            &[]
+        };
         let early = early.into_body().collect().await.unwrap().to_bytes();
         let late = late.into_body().collect().await.unwrap().to_bytes();
-        assert_eq!(&early[..], &vec![b'x'; length]);
-        assert_eq!(early, late);
+        assert_eq!(&early[..], bytes);
+        assert_eq!(&late[..], bytes);
     }
 }
 
