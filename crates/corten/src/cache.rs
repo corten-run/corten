@@ -65,7 +65,7 @@
 //! [`crate::App::messages`] unless the handler took the locale from the URL,
 //! [`crate::Req::set_locale`]); the deploy guide names the setting for nginx, Cloudflare and CloudFront.
 
-use std::time::Duration;
+use std::{borrow::Cow, time::Duration};
 
 use crate::body::Body;
 use crate::response::IntoResponseParts;
@@ -195,9 +195,17 @@ impl Cache {
 const LONGEST: usize = "public, max-age=, s-maxage=, stale-while-revalidate=, stale-if-error=".len() + 4 * 20;
 
 impl Cache {
+    fn write_header(self, headers: &mut HeaderMap) {
+        if self.kind == Kind::NoStore {
+            restrict(headers, PRIVATE_NEVER);
+        } else {
+            headers.insert(header::CACHE_CONTROL, self.header());
+        }
+    }
+
     /// Sets the response's `Cache-Control` to this, as [`settle`] reads it.
     pub(crate) fn apply(self, res: &mut Response) {
-        res.headers_mut().insert(header::CACHE_CONTROL, self.header());
+        self.write_header(res.headers_mut());
         res.extensions_mut().insert(Typed {
             named: self.kind == Kind::Immutable,
             no_store: self.kind == Kind::NoStore,
@@ -210,7 +218,7 @@ impl IntoResponseParts for Cache {
     type Error = std::convert::Infallible;
 
     fn into_response_parts(self, mut res: ResponseParts) -> Result<ResponseParts, Self::Error> {
-        res.headers_mut().insert(header::CACHE_CONTROL, self.header());
+        self.write_header(res.headers_mut());
         res.extensions_mut().insert(Typed { named: false, no_store: self.kind == Kind::NoStore, lifetime: self.lifetime() });
         Ok(res)
     }
@@ -496,20 +504,20 @@ pub(crate) fn settle_drawn(res: &mut Response, seen: Seen, path: &str, drew_key:
     }
     if kept_out {
         // As `NoStore` writes it: `private` too, for a CDN that ignores a bare `no-store`.
-        headers.insert(header::CACHE_CONTROL, PRIVATE_NO_STORE);
+        restrict(headers, PRIVATE_NEVER);
         return;
     }
     if no_store && !must_understand {
         // A personal answer, and one sent as the browser's alone, says `private` too, for a CDN
         // that ignores `no-store`.
         if (personal || partial) && !(is_private && plain) {
-            headers.insert(header::CACHE_CONTROL, PRIVATE_NO_STORE);
+            restrict(headers, PRIVATE_NEVER);
         } else if drew_key {
             // Already a plain `private` with its `no-store`: a lifetime beside them goes, as on
             // every answer that drew a form's new submit key ([`keyed_private`]).
             keyed_private(headers);
         } else if quoted || !text {
-            headers.insert(header::CACHE_CONTROL, NO_STORE);
+            enforce_no_store(headers);
         } else if lines > 1 {
             let mut joined = Vec::new();
             for line in headers.get_all(header::CACHE_CONTROL) {
@@ -551,7 +559,7 @@ pub(crate) fn settle_drawn(res: &mut Response, seen: Seen, path: &str, drew_key:
         // quoted value, with `must-understand`): stricter than `private, no-cache` for every
         // reading, and `private` for a CDN that ignores `no-store`.
         let no_store = headers.get_all(header::CACHE_CONTROL).iter().any(|line| mentions_no_store(line.as_bytes()));
-        headers.insert(header::CACHE_CONTROL, if no_store { PRIVATE_NO_STORE } else { PRIVATE });
+        restrict(headers, if no_store { PRIVATE_NEVER } else { REVALIDATE });
         return;
     }
     let Some(typed) = typed else { return };
@@ -559,12 +567,24 @@ pub(crate) fn settle_drawn(res: &mut Response, seen: Seen, path: &str, drew_key:
         // A `no-store` any reader could find (`no-store=1`, beside `must-understand`) is kept,
         // with `private` for a CDN that ignores a bare one; otherwise the same lifetime.
         if mentioned {
-            headers.insert(header::CACHE_CONTROL, PRIVATE_NO_STORE);
+            restrict(headers, PRIVATE_NEVER);
             return;
         }
-        // The first line's lifetime, in place of every line, through one lookup.
+        // Use only the first line's lifetime, but honor a compression opt-out on any line.
         if let header::Entry::Occupied(mut entry) = headers.entry(header::CACHE_CONTROL) {
-            let browser = private(entry.get().to_str().unwrap_or(""));
+            let first = entry.get();
+            let mut browser = match first.to_str() {
+                Ok(text) => {
+                    let mut rest = entry.iter().skip(1).peekable();
+                    let field = field_value(first, &mut rest);
+                    private(&field, text.len(), rest)
+                }
+                // As before, do not carry a lifetime from an opaque line.
+                Err(_) if no_transform(entry.iter()) => HeaderValue::from_static("private, no-transform"),
+                Err(_) => HeaderValue::from_static("private"),
+            };
+            // A retained directive can contain bytes from more than one marked field line.
+            browser.set_sensitive(entry.iter().any(HeaderValue::is_sensitive));
             entry.insert(browser);
         }
     }
@@ -638,14 +658,7 @@ pub(crate) fn drop_keyed_reuse(headers: &mut HeaderMap) {
 #[cold]
 #[inline(never)]
 fn keyed_private(headers: &mut HeaderMap) {
-    let policy = if headers.get_all(header::CACHE_CONTROL).iter().any(|line| mentions_no_store(line.as_bytes())) {
-        PRIVATE_NO_STORE
-    } else {
-        PRIVATE
-    };
-    if headers.get(header::CACHE_CONTROL) != Some(&policy) {
-        headers.insert(header::CACHE_CONTROL, policy);
-    }
+    restrict_private(headers, false);
 }
 
 /// The mark of an answer that is no handler's own: every failure or refusal Corten makes itself,
@@ -712,7 +725,7 @@ impl Marks {
     }
 
     /// Puts the marks on `res`, the answer that replaces the one they were read from: [`Unshared`],
-    /// and a `NoStore` one's `Cache-Control` and its mark ([`Cache::apply`]).
+    /// and a `NoStore` one's storage restriction and mark, not its compression policy.
     #[inline]
     pub(crate) fn put(self, res: &mut Response) {
         if self.unshared {
@@ -739,8 +752,7 @@ fn settle_unshared(res: &mut Response, drew_key: bool) {
     } else {
         drop_cdn_caching(headers);
     }
-    let no_store = kept_out || headers.get_all(header::CACHE_CONTROL).iter().any(|line| mentions_no_store(line.as_bytes()));
-    headers.insert(header::CACHE_CONTROL, if no_store { PRIVATE_NO_STORE } else { PRIVATE });
+    restrict_private(headers, kept_out);
 }
 
 /// Marks and settles a refused write's answer, which goes out without [`settle`], as `settle` does
@@ -1039,11 +1051,7 @@ pub(crate) fn mentions_no_store(line: &[u8]) -> bool {
     memchr::memchr2_iter(b'n', b'N', line).any(|at| line.get(at..at + 8).is_some_and(|w| w.eq_ignore_ascii_case(b"no-store")))
 }
 
-/// A bare `Cache-Control: no-store`: what a hand-written header that names `no-store` goes out as
-/// where a reader could take it another way (a quoted value, a byte that is not text), and what the
-/// error page in place of a handler's own failure that said `no-store` carries. `NoStore` writes
-/// [`PRIVATE_NO_STORE`], as a personal answer that names `no-store` goes out.
-pub(crate) const NO_STORE: HeaderValue = HeaderValue::from_static("no-store");
+const NO_STORE: HeaderValue = HeaderValue::from_static("no-store");
 
 /// Whether a `Cache-Control` line says `no-store` and `private`, each as a directive without a
 /// value (`no-store=1` is not one, and `private="set-cookie"` still lets a shared cache keep the
@@ -1081,31 +1089,136 @@ fn directives(line: &[u8]) -> impl Iterator<Item = &[u8]> {
 /// `line` split at each `at` outside a quoted string, a backslash escaping the byte after it
 /// inside one (RFC 9110 5.6.4): a list's elements at `,`, an element's parameters at `;`.
 pub(crate) fn split_unquoted(line: &[u8], at: u8) -> impl Iterator<Item = &[u8]> {
-    let mut quoted = false;
-    let mut escaped = false;
-    line.split(move |&b| {
-        if escaped {
-            escaped = false;
-        } else if quoted && b == b'\\' {
-            escaped = true;
+    let mut quotes = Quotes::default();
+    line.split(move |&b| quotes.separator(b, at))
+}
+
+#[derive(Default)]
+struct Quotes {
+    open: bool,
+    escaped: bool,
+}
+
+impl Quotes {
+    fn separator(&mut self, b: u8, at: u8) -> bool {
+        if self.escaped {
+            self.escaped = false;
+        } else if self.open && b == b'\\' {
+            self.escaped = true;
         } else if b == b'"' {
-            quoted = !quoted;
-        } else if b == at && !quoted {
+            self.open = !self.open;
+        } else if b == at && !self.open {
             return true;
         }
         false
-    })
+    }
 }
 
-/// The same lifetime for the browser alone: `public` and `s-maxage` become `private`.
-fn private(text: &str) -> HeaderValue {
-    let mut out = String::from("private");
-    for directive in text.split(',').map(str::trim).filter(|d| !d.is_empty()) {
-        let name = directive.split('=').next().unwrap_or("").trim();
-        if !name.eq_ignore_ascii_case("public") && !name.eq_ignore_ascii_case("s-maxage") {
-            out.push_str(", ");
-            out.push_str(directive);
+fn directive_name(directive: &[u8]) -> &[u8] {
+    directive.split(|&b| b == b'=').next().unwrap_or(directive).trim_ascii()
+}
+
+// Each restrictive policy, with and without the independent compression opt-out. Neither
+// form copies a lifetime (or any other directive) from the answer being narrowed.
+const REVALIDATE: (HeaderValue, HeaderValue) = (PRIVATE, HeaderValue::from_static("private, no-cache, no-transform"));
+const PRIVATE_NEVER: (HeaderValue, HeaderValue) = (PRIVATE_NO_STORE, HeaderValue::from_static("private, no-store, no-transform"));
+const NEVER: (HeaderValue, HeaderValue) = (NO_STORE, HeaderValue::from_static("no-store, no-transform"));
+
+/// Enforce `no-store` without changing this representation's compression opt-out.
+pub(crate) fn enforce_no_store(headers: &mut HeaderMap) {
+    restrict(headers, NEVER);
+}
+
+/// Make an answer private without dropping its storage or compression opt-out.
+pub(crate) fn restrict_private(headers: &mut HeaderMap, kept_out: bool) {
+    let no_store = kept_out || headers.get_all(header::CACHE_CONTROL).iter().any(|line| mentions_no_store(line.as_bytes()));
+    restrict(headers, if no_store { PRIVATE_NEVER } else { REVALIDATE });
+}
+
+fn restrict(headers: &mut HeaderMap, (ordinary, opted_out): (HeaderValue, HeaderValue)) {
+    match headers.entry(header::CACHE_CONTROL) {
+        header::Entry::Vacant(entry) => {
+            entry.insert(ordinary);
         }
+        header::Entry::Occupied(mut entry) => {
+            if entry.get() == ordinary && entry.iter().nth(1).is_none() {
+                return;
+            }
+            let policy = if no_transform(entry.iter()) { opted_out } else { ordinary };
+            entry.insert(policy);
+        }
+    }
+}
+
+/// RFC 9110 section 5.2: multiple lines have the semantics of their comma-joined value,
+/// even when the boundary is inside a quoted extension. Borrow the first line and leave
+/// the rest to the caller unless an open quote requires joining across the boundary.
+fn field_value<'a>(
+    first: &'a HeaderValue,
+    rest: &mut std::iter::Peekable<impl Iterator<Item = &'a HeaderValue>>,
+) -> Cow<'a, [u8]> {
+    let bytes = first.as_bytes();
+    if rest.peek().is_none() || !bytes.contains(&b'"') {
+        return Cow::Borrowed(bytes);
+    }
+    let mut quotes = Quotes::default();
+    for &b in bytes {
+        quotes.separator(b, b',');
+    }
+    if !quotes.open {
+        return Cow::Borrowed(bytes);
+    }
+    let mut value = bytes.to_vec();
+    for line in rest {
+        value.extend_from_slice(b", ");
+        value.extend_from_slice(line.as_bytes());
+    }
+    Cow::Owned(value)
+}
+
+// RFC 9111 section 5.2.2.6 defines no argument for this directive.
+fn forbids_transform(member: &[u8]) -> bool {
+    member.trim_ascii().eq_ignore_ascii_case(b"no-transform")
+}
+
+pub(crate) fn no_transform<'a>(lines: impl Iterator<Item = &'a HeaderValue>) -> bool {
+    let mut lines = lines.peekable();
+    let opted_out = |value: &[u8]| directives(value).any(forbids_transform);
+    while let Some(line) = lines.next() {
+        // A line without either spelling of the f in no-transform or a quote can neither
+        // name the directive nor open a quoted continuation on the next line.
+        if *line == PRIVATE || memchr::memchr3(b'f', b'F', b'"', line.as_bytes()).is_none() {
+            continue;
+        }
+        if opted_out(&field_value(line, &mut lines)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Keep directives starting on the first line for the browser alone. Of directives starting
+/// later only a compression opt-out survives; quoted continuations are not new directives.
+fn private<'a>(field: &[u8], first_len: usize, rest: impl Iterator<Item = &'a HeaderValue>) -> HeaderValue {
+    let mut out = b"private".to_vec();
+    let mut start = 0;
+    let mut kept_opt_out = false;
+    for raw in directives(field) {
+        let first = start < first_len;
+        start += raw.len() + 1;
+        let directive = raw.trim_ascii();
+        let name = directive_name(directive);
+        if first && !directive.is_empty() && !name.eq_ignore_ascii_case(b"public") && !name.eq_ignore_ascii_case(b"s-maxage") {
+            out.extend_from_slice(b", ");
+            out.extend_from_slice(directive);
+            kept_opt_out |= forbids_transform(directive);
+        } else if !first && !kept_opt_out && forbids_transform(directive) {
+            out.extend_from_slice(b", no-transform");
+            kept_opt_out = true;
+        }
+    }
+    if !kept_opt_out && no_transform(rest) {
+        out.extend_from_slice(b", no-transform");
     }
     HeaderValue::try_from(out).unwrap_or(PRIVATE)
 }
