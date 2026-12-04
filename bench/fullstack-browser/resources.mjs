@@ -427,7 +427,8 @@ export class ResourceAudit {
       const anchor = this.page.locator(`header a[href=${JSON.stringify(home)}]`).first();
       if (!await anchor.count()) throw new Error("No native navigation-away link is available for cleanup");
       const from = this.page.url();
-      const destination = new URL(home, from);
+      const destination = URL.parse(home, from);
+      if (home !== "/" && !destination) throw new Error("Wrong native Marketplace cleanup destination");
       const document = evidence.before.document;
       let leptosAction;
       if (leptosHome) {
@@ -439,7 +440,7 @@ export class ResourceAudit {
           evidence.leptosBeforeActionSha256 = hash(leptosAction);
         } catch { /* The detached read below requires the connected observation. */ }
       }
-      evidence.navigation = { via: "native-header-link", path: destination.pathname, at: performance.now() };
+      evidence.navigation = { via: "native-header-link", path: destination?.pathname ?? "/", at: performance.now() };
       await anchor.click(this.javaScriptEnabled ? {} : { timeout: timeoutMs });
       const deadline = (this.javaScriptEnabled ? performance.now() : evidence.navigation.at) + timeoutMs;
       const landingDeadline = evidence.navigation.at + timeoutMs;
@@ -460,7 +461,7 @@ export class ResourceAudit {
           }
         } catch (e) {
           if (e instanceof DocumentRootNotReady) {
-            if (e.realm === evidence.before.realm || e.url !== destination.href
+            if (e.realm === evidence.before.realm || e.url !== destination?.href
               || (pendingRealm && e.realm !== pendingRealm)) throw new Error("Cleanup landing document changed before root readiness");
             pendingRealm = e.realm; after = undefined;
           } else if (!e.message.includes("Execution context was destroyed")) throw e;
@@ -489,7 +490,7 @@ export class ResourceAudit {
           await network.settle(offset, landingDeadline);
           const settledAt = performance.now();
           if (settledAt > landingDeadline) throw new Error("Cleanup landing exceeded the request deadline");
-          if (home !== "/" && this.page.url() !== destination.href) throw new Error("Wrong native Marketplace cleanup destination");
+          if (home !== "/" && this.page.url() !== destination?.href) throw new Error("Wrong native Marketplace cleanup destination");
           evidence.landingSettledAt = settledAt;
         }
         if (this.lifecycle && evidence.before.realm !== after?.realm) evidence.platformProbe = await this.lifecycle.probeRealm(evidence.before.realm);
