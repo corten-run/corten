@@ -883,11 +883,12 @@ function externalFailureBinding(fleet, { orphaned, stoppedAuditWait }, historica
     assert.ok(!Object.keys(rest).length && Number.isSafeInteger(recoveryPid) && recoveryPid > 0 && recoveryPid !== pid
       && Number.isFinite(time) && new Date(time).toISOString() === at && time >= recoverAfterMs && time <= Date.now(),
     "external audit wait requires distinct recovery custody after monitor close");
-    // Do not infer PID reuse for the two owners of this new receipt shape.
-    stoppedAuditOwners = () => reportOwner(recoveryPid, [], () => undefined) === "absent"
-      && reportOwner(pid, [], () => undefined) === "absent";
-    assert.ok(stoppedAuditOwners(), "external audit wait requires both controller owners stopped");
     locks.push({ ...recovery, path: recoveryPath });
+    const stoppedOwner = (id) => historical
+      ? reportOwner(id, [batch, ...locks, historical.receipt], historical.processStart, Math.max(Date.parse(owner.at), time)) !== "busy"
+      : reportOwner(id, [], () => undefined) === "absent";
+    stoppedAuditOwners = () => stoppedOwner(recoveryPid) && stoppedOwner(pid);
+    assert.ok(stoppedAuditOwners(), "external audit wait requires both controller owners stopped");
   }
   // Only replay of an existing external receipt may recognize a reused PID.
   // The process must be newer than the receipt and every original lock.

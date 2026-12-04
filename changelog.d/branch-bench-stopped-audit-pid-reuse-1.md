@@ -1,0 +1,1 @@
+The [benchmark controller](../bench/workloads/CLOUD.md#independent-group-continuation) can read an existing stopped JSON audit receipt after Windows reuses a recorded process ID, without removing old locks or accepting an uncertain owner.
