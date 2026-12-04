@@ -1493,9 +1493,9 @@ three runs:
    The upload leaves out the working tree's own
    `results-<round>.progress` and `results-<round>.log` files, and `droplet.mjs` refuses an
    archive that holds one, as the clear comes before the upload is unpacked.
-   Without custom `TAR_OPTIONS`, those case-sensitive exclusions also apply to the launcher's
-   image-source Git status check. Other source changes, including files with a different case,
-   still count.
+   Without custom `TAR_OPTIONS`, the launcher uses those case-sensitive exclusions for untracked
+   files when checking image provenance. Tracked changes, staged changes and untracked files with
+   a different case still count.
    A droplet
    that does not answer for 15 minutes while `droplet.mjs` waits or collects is power-cycled,
    with the same effect (the full comparison only; `--collect` gives up, leaving the droplet,

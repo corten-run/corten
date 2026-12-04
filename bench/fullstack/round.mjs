@@ -519,9 +519,15 @@ export function uploadedSourceDirty(cwd, env = process.env) {
   // An operator's tar options can override wildcard matching. Keep the old,
   // conservative status check when we cannot rely on the upload exclusions.
   const customTar = Object.entries(env).some(([key, value]) => key.toUpperCase() === "TAR_OPTIONS" && value);
-  const result = spawnSync("git", ["status", "--porcelain", "--untracked-files=normal", "--", ".", ":!bench/fullstack/results",
-    ...(customTar ? [] : roundOutput.map(path => `:(exclude)${path}`))], { cwd, env: gitEnv, encoding: "utf8" });
-  return result.status !== 0 || result.stdout.trim() !== "";
+  const scope = [".", ":!bench/fullstack/results"];
+  const dirty = (/** @type {string[]} */ args) => {
+    const result = spawnSync("git", args, { cwd, env: gitEnv, encoding: "utf8" });
+    return result.status !== 0 || result.stdout.trim() !== "";
+  };
+  if (customTar) return dirty(["status", "--porcelain", "--untracked-files=normal", "--", ...scope]);
+  // An excluded staged name may have a different case on disk and be uploaded.
+  return dirty(["status", "--porcelain", "--untracked-files=no", "--", ...scope])
+    || dirty(["ls-files", "--others", "--exclude-standard", "--", ...scope, ...roundOutput.map(path => `:(exclude)${path}`)]);
 }
 
 /**

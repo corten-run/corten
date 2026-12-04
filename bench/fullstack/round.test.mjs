@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, rmdirSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -727,6 +727,14 @@ test("local round files do not mark the uploaded source tree dirty", (t) => {
   for (const path of otherFiles) rmSync(join(root, path));
   writeFileSync(join(root, source), "// changed source\n");
   assert.equal(uploadedSourceDirty(root, inputs), true);
+  writeFileSync(join(root, source), "// source\n");
+  const staged = "bench/fullstack/results-staged.log";
+  const renamed = "bench/fullstack/results-staged.LOG";
+  put(staged);
+  git("add", "--", staged);
+  renameSync(join(root, staged), join(scratch, "rename"));
+  renameSync(join(scratch, "rename"), join(root, renamed));
+  assert.equal(uploadedSourceDirty(root, inputs), true, "a staged round file renamed on disk still counts");
 });
 
 test("droplet.mjs on a reused droplet holds the round's launch from its custody check through its unit's start, clears what that round left only under it, and uploads no progress file", { skip: process.platform === "win32" && "stands in for ssh with a shell script" }, async (t) => {
