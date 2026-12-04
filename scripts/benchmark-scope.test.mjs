@@ -1639,7 +1639,8 @@ test("Leptos tools reuse remains an optional prelude to both production image bu
   for (const step of [lookup, download, verify, builder, seed, use, exportTools, uploadTools, cleanup]) {
     assert.match(step.if, /^(?:always\(\) && )?matrix\.app == 'leptos' && /, step.name);
   }
-  assert.match(lookup.if, /matrix\.app == 'leptos' && vars\.CATALOG_LEPTOS_TOOLS_CACHE == 'true'/);
+  assert.equal(lookup.if, "matrix.app == 'leptos' && vars.CATALOG_LEPTOS_TOOLS_CACHE != 'false' && " +
+    "(github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))");
   assert.equal(download.with["artifact-ids"], "${{ steps.leptos-tools.outputs.artifact }}");
   assert.equal(download.with["run-id"], "${{ steps.leptos-tools.outputs.run }}");
   assert.equal(download.with["skip-decompress"], true);

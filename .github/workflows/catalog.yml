@@ -142,7 +142,7 @@ jobs:
       - name: Find a matching Leptos tools cache on main
         id: leptos-tools
         if: >-
-          matrix.app == 'leptos' && vars.CATALOG_LEPTOS_TOOLS_CACHE == 'true' &&
+          matrix.app == 'leptos' && vars.CATALOG_LEPTOS_TOOLS_CACHE != 'false' &&
           (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
         continue-on-error: true
         env:
