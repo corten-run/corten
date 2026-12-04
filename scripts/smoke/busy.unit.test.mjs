@@ -76,3 +76,40 @@ test("busy read cannot pass on cleared marks without observing B's answer", asyn
   assert.equal(calls.at(-1), "remove **/busy-write*");
   assert.equal(routes.size, 0);
 });
+
+test("a busy read cannot hand off the shared page while its response callback hangs", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const reported = [];
+  const calls = [];
+  t.mock.method(console, "log", (line) => reported.push(line));
+  let read;
+  const reads = [undefined, "true,true,-", "true,-,true", true, "-,-,-", false];
+  const page = {
+    route(match, handler) {
+      calls.push(`install ${match}`);
+      if (match === "**/busy-read*") read = handler;
+      return match === "**/busy-write*" ? never() : Promise.resolve();
+    },
+    async unroute(match, handler) {
+      assert.equal(handler, read);
+      calls.push(`remove ${match}`);
+    },
+    async evaluate(fn, arg) {
+      if (Array.isArray(arg) && arg[0] === "busy-a") void read({
+        request: () => ({ url: () => "http://watch.test/busy-read?by=a" }),
+        fulfill: () => { calls.push("fulfill A"); return never(); },
+        async abort() { calls.push("abort A"); },
+      });
+      return reads.shift();
+    },
+    async close() { calls.push("closed shared page"); },
+  };
+  const result = busyForms(page, async () => []).then(() => "resolved", (error) => error.message);
+  await nextTurn();
+  assert.deepEqual(calls, ["install **/busy-read*", "fulfill A", "remove **/busy-read*"]);
+  assert.ok(!reported.some((line) => line.startsWith("ok  ")));
+  t.mock.timers.tick(5000);
+  assert.equal(await Promise.race([result, nextTurn("still pending")]), "busy read: deliver the response timed out after 5000 ms");
+  assert.deepEqual(calls, ["install **/busy-read*", "fulfill A", "remove **/busy-read*", "abort A"]);
+  assert.ok(reported.some((line) => line.startsWith("FAIL ") && line.includes("deliver the response")));
+});

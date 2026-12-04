@@ -37,6 +37,8 @@ function scrollFixture(stall) {
   let armed = false;
   let stalled = false;
   let aborted = false;
+  const newsBody = Promise.withResolvers();
+  let readNews = false;
   const page = {
     url() { return "http://watch.test/news"; },
     viewportSize() { return original; },
@@ -46,6 +48,11 @@ function scrollFixture(stall) {
     async route(match, handler) {
       routes.set(match, handler);
       if (match(new URL("http://watch.test/theme.css?late=1"))) browserEvents.on("stylesheet", handler);
+      if (stall === "news body" && match(new URL("http://watch.test/news"))) void handler({
+        request: () => ({ method: () => "GET", headers: () => ({}) }),
+        fetch: async () => ({ headers: () => ({}), text: () => { readNews = true; return newsBody.promise; } }),
+        async abort() { aborted = true; },
+      });
     },
     async unroute(match, handler) {
       assert.equal(routes.get(match), handler);
@@ -55,6 +62,8 @@ function scrollFixture(stall) {
     },
     async waitForFunction() { return true; },
     async waitForEvent() {},
+    async waitForTimeout() {},
+    async waitForLoadState() {},
     async $$eval() { return "true,true"; },
     async $eval() { return 10; },
     keyboard: { async press() {} },
@@ -64,7 +73,7 @@ function scrollFixture(stall) {
         stalled = true;
         return new Promise(() => {});
       }
-      if (source.includes('smoke-brand">Late')) {
+      if (source.includes('smoke-brand">Late') && stall === "stylesheet") {
         stalled = true;
         return new Promise(() => {});
       }
@@ -73,6 +82,9 @@ function scrollFixture(stall) {
         armed = false;
         browserEvents.emit("stylesheet", {
           async abort() { aborted = true; },
+          request: () => ({ url: () => "http://watch.test/theme.css?late=1" }),
+          async fetch() { return {}; },
+          async fulfill() {},
         });
       }
       if (source.includes("navigation.currentEntry.key")) return "news";
@@ -84,7 +96,8 @@ function scrollFixture(stall) {
       return true;
     },
   };
-  return { page, routes, removed, listeners, viewport, original, stalled: () => stalled, aborted: () => aborted };
+  return { page, routes, removed, listeners, viewport, original, stalled: () => stalled, aborted: () => aborted,
+    readNews: () => readNews, failNews: () => newsBody.reject(new Error("News response body failed in teardown")) };
 }
 
 test("a stalled News fixture call removes its installed route and listeners", async (t) => {
@@ -116,6 +129,30 @@ test("a held stylesheet callback settles its request and reports its timeout to 
   assert.equal(await Promise.race([result, nextTurn("still pending")]), "scroll write: patch while the stylesheet is held timed out after 5000 ms");
   assert.equal(f.aborted(), true);
   assert.deepEqual(f.removed, ["stylesheet", "news"]);
+  assert.equal(f.listeners.size, 0);
+  assert.deepEqual(f.viewport, [{ width: 360, height: 160 }, f.original]);
+});
+
+test("the News callback's body failure is reported even after targeted unroute acknowledges", async (t) => {
+  const reported = [];
+  t.mock.method(console, "log", (line) => reported.push(line));
+  const f = scrollFixture("news body");
+  let nextContext = false;
+  const browser = { async newContext() { nextContext = true; throw new Error("the next case already started"); } };
+  const result = scroll(true, f.page, [], browser, "").then(() => "resolved", (error) => error.message);
+  await nextTurn();
+  assert.equal(f.readNews(), true);
+  assert.deepEqual(f.removed, ["stylesheet", "news"]);
+  assert.ok(!reported.some((line) => line.includes("both kept the document")));
+  // unroute has acknowledged, but the response body is still outstanding.
+  const before = await Promise.race([result, nextTurn("still pending")]);
+  f.failNews();
+  await nextTurn();
+  assert.equal(before, "still pending");
+  assert.equal(await Promise.race([result, nextTurn("still pending")]), "News response body failed in teardown");
+  assert.ok(reported.some((line) => line.startsWith("FAIL ") && line.includes("both kept the document") && line.includes("News response body failed")));
+  assert.equal(nextContext, false);
+  assert.equal(f.aborted(), true);
   assert.equal(f.listeners.size, 0);
   assert.deepEqual(f.viewport, [{ width: 360, height: 160 }, f.original]);
 });

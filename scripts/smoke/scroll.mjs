@@ -1,8 +1,4 @@
-import { base, swapped, engine, skip, check, within, steps, pollFor, cleanUp, driverStep, withCleanup, withContext, withPage, openPage, reportChecksAfter } from "./helpers.mjs";
-
-// Playwright invokes route callbacks independently of the case that installed them.
-/** @param {string} name @param {import("@playwright/test").Route} route */
-const abortFixture = (name, route) => driverStep(name, route.abort().catch(() => {})).catch(() => {});
+import { base, swapped, engine, skip, check, within, steps, pollFor, cleanUp, driverStep, withCleanup, withContext, withPage, openPage, reportChecksAfter, watchRoute } from "./helpers.mjs";
 
 export async function scroll(swaps, page, errors, browser, noSwaps) {
   // A filter applied on change (data-keep-place): the page changes under the user, who stays
@@ -98,12 +94,9 @@ export async function scroll(swaps, page, errors, browser, noSwaps) {
         /** @type {string[]} */
         const probed = [];
         const onProbe = (/** @type {import("@playwright/test").Request} */ r) => void (r.url().endsWith("?swap-preload") && probed.push(r.url()));
-        /** @type {{ error: unknown } | undefined} */
-        let newsFailure;
-        /** @param {import("@playwright/test").Route} route */
-        const newsResponse = async (route) => {
+        const drawNews = watchRoute(page, "scroll write: News", news, async (route) => {
           const nav = swapped(route.request());
-          if (route.request().method() !== "GET" || nav) return route.fallback();
+          if (route.request().method() !== "GET" || nav) return driverStep("scroll write: pass the other News request through", route.fallback());
           // Fetched uncompressed: Playwright does not decode zstd, which Firefox asks for.
           const res = await driverStep("scroll write: fetch the News response", route.fetch({ headers: { ...route.request().headers(), "accept-encoding": "identity" }, timeout: 5000 }));
           const headers = res.headers();
@@ -130,17 +123,8 @@ export async function scroll(swaps, page, errors, browser, noSwaps) {
             if (slow) await slow;
           }
           await driverStep("scroll write: deliver the News response", route.fulfill({ status: res.status(), headers, body }).catch(() => {}));
-        };
-        /** @param {import("@playwright/test").Route} route */
-        const drawNews = async (route) => {
-          try {
-            await newsResponse(route);
-          } catch (error) {
-            newsFailure ??= { error };
-            await abortFixture("scroll write: abort the refused News response", route);
-          }
-        };
-        await withCleanup(async () => {
+        });
+        await reportChecksAfter((check) => withCleanup(async () => {
           page.on("request", onNews);
           page.on("request", onProbe);
           await driverStep("scroll write: watch its notices", page.evaluate(() => {
@@ -149,7 +133,7 @@ export async function scroll(swaps, page, errors, browser, noSwaps) {
             w.__scrollNotice = () => w.__notices++;
             document.addEventListener("corten:notice", w.__scrollNotice);
           }));
-          await driverStep("scroll write: install the News route", page.route(news, drawNews));
+          await drawNews.install();
           // Something a script put beside <main> is not the layout's, and stays.
           await driverStep("scroll write: add the extension fixture", page.evaluate(() => document.body.append(Object.assign(document.createElement("div"), { id: "extension" }))));
           await thank();
@@ -248,7 +232,7 @@ export async function scroll(swaps, page, errors, browser, noSwaps) {
             const lateStyle = (/** @type {URL} */ url) => url.searchParams.has("late");
             /** @type {PromiseWithResolvers<{ ok: true } | { ok: false, error: unknown }>} */
             const style = Promise.withResolvers();
-            const holdStyle = async (/** @type {import("@playwright/test").Route} */ route) => {
+            const holdStyle = watchRoute(page, "scroll write: held stylesheet", lateStyle, async (route) => {
               try {
                 await driverStep("scroll write: patch while the stylesheet is held", page.evaluate(async () => {
                   const corten = /** @type {typeof import("../crates/corten/js/corten.js")} */ (await import(/** @type {string} */ ("corten")));
@@ -260,12 +244,12 @@ export async function scroll(swaps, page, errors, browser, noSwaps) {
                 await driverStep("scroll write: deliver the held stylesheet", route.fulfill({ response }));
                 style.resolve({ ok: true });
               } catch (error) {
-                await abortFixture("scroll write: abort the held stylesheet", route);
                 style.resolve({ ok: false, error });
+                throw error;
               }
-            };
+            });
             await withCleanup(async () => {
-              await driverStep("scroll write: install the held stylesheet route", page.route(lateStyle, holdStyle));
+              await holdStyle.install();
               await driverStep("scroll write: mark the header before pressing", page.evaluate(() => {
                 scrollTo(0, 0);
                 /** @type {HTMLElement} */ (document.querySelector("header span")).id = "smoke-brand";
@@ -282,7 +266,7 @@ export async function scroll(swaps, page, errors, browser, noSwaps) {
               check("a patch that lands while the write's page is drawn is kept", reached && kept === "Late", `back ${reached}, patched true, ${kept}`);
             }, async () => {
               [late, brandNow] = [false, "Watchlist, again"];
-              await driverStep("scroll write: remove the held stylesheet route", page.unroute(lateStyle, holdStyle));
+              await holdStyle.remove();
             });
           }
           // A page the write sent the browser to that reads itself again (ReadAgain) reads the whole
@@ -499,11 +483,10 @@ export async function scroll(swaps, page, errors, browser, noSwaps) {
             check(name, drawnNow.marker === undefined && drawnNow.banner && (frame === "" || drawnNow.theme === "dark"), JSON.stringify(drawnNow));
           }
         }, () => cleanUp(
-          () => { if (newsFailure) throw newsFailure.error; },
           () => page.off("request", onNews),
           () => page.off("request", onProbe),
           () => { if (onRead) page.off("request", onRead); },
-          () => driverStep("scroll write: remove the News route", page.unroute(news, drawNews)),
+          drawNews.remove,
           () => driverStep("scroll write: remove its page fixtures", page.evaluate(() => {
             const w = /** @type {any} */ (window);
             if (w.__scrollNotice) document.removeEventListener("corten:notice", w.__scrollNotice);
@@ -511,7 +494,7 @@ export async function scroll(swaps, page, errors, browser, noSwaps) {
             delete w.__notices;
             for (const id of ["extension", "notice-heard"]) document.getElementById(id)?.remove();
           })),
-        ));
+        )));
         // After the loads are counted: the page that drew the notice removed it.
         if (engine !== "webkit") check("the notice is said once", !(await driverStep("scroll write: read the page after consuming the notice", page.evaluate(async () => (await (await fetch("/news")).text()).includes("on the list")))));
         // A browser extension that marks <html> and adds to <head> before the runtime starts (a

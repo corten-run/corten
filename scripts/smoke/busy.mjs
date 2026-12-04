@@ -1,4 +1,4 @@
-import { skip, pollFor, driverStep, reportChecksAfter, withCleanup, cleanUp } from "./helpers.mjs";
+import { skip, pollFor, driverStep, reportChecksAfter, withCleanup, cleanUp, watchRoute } from "./helpers.mjs";
 
 export async function busyForms(page, feedSources) {
   await busyReads(page);
@@ -11,14 +11,13 @@ export async function busyForms(page, feedSources) {
  * @param {string} path @param {(route: import("@playwright/test").Route) => Promise<void>} handler
  * @param {() => Promise<T>} run @param {() => void} release @param {() => Promise<void>} restore
  */
-const withBusyRoute = (page, name, path, handler, run, release, restore) => withCleanup(async () => {
-  await driverStep(`${name}: install route`, page.route(path, handler));
-  return run();
-}, () => cleanUp(
-  release,
-  () => driverStep(`${name}: remove route`, page.unroute(path, handler)),
-  () => driverStep(`${name}: restore the page`, restore()),
-));
+const withBusyRoute = (page, name, path, handler, run, release, restore) => {
+  const route = watchRoute(page, name, path, handler);
+  return withCleanup(async () => {
+    await route.install();
+    return run();
+  }, () => cleanUp(release, route.remove, () => driverStep(`${name}: restore the page`, restore())));
+};
 
 async function busyReads(page) {
   // A data-patch form's submit marks the button that sent it busy with the form, one outside the
@@ -35,7 +34,9 @@ async function busyReads(page) {
   const handle = async (route) => {
     const by = new URL(route.request().url()).searchParams.get("by");
     if (by === "a") await heldA;
-    await route.fulfill({ headers: { "content-type": "text/html; charset=utf-8", "corten-patch": "1" }, body: `<p id="busy-said">read ${by}</p>` }).catch(() => {});
+    // An abandoned read can disappear before the driver delivers its response.
+    await driverStep("busy read: deliver the response",
+      route.fulfill({ headers: { "content-type": "text/html; charset=utf-8", "corten-patch": "1" }, body: `<p id="busy-said">read ${by}</p>` }).catch(() => {}));
   };
   await reportChecksAfter((record) => withBusyRoute(page, "busy read", "**/busy-read*", handle,
     () => readChecks(page, holdA, () => answerA(), record),
@@ -128,7 +129,8 @@ async function busyWrites(page, feedSources) {
     const headers = by === "go" ? { "corten-location": "/" } : { "content-type": "text/html; charset=utf-8", "corten-patch": "1" };
     // Logged before it goes, so a post it lets out comes after it in the log.
     writeLog.push(`answer ${by}`);
-    await route.fulfill({ headers, body: by === "go" ? "" : `<p id="busy-w-said">wrote ${by}</p>` }).catch(() => {});
+    await driverStep("busy write: deliver the response",
+      route.fulfill({ headers, body: by === "go" ? "" : `<p id="busy-w-said">wrote ${by}</p>` }).catch(() => {}));
   };
   const holdWrite = () => (heldWriteA = new Promise((resolve) => (answerWriteA = () => resolve(undefined))));
   const releaseWrite = () => answerWriteA();
