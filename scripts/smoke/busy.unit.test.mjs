@@ -77,7 +77,7 @@ test("busy read cannot pass on cleared marks without observing B's answer", asyn
   assert.equal(routes.size, 0);
 });
 
-test("a busy read cannot hand off the shared page while its response callback hangs", async (t) => {
+for (const outcome of ["hangs", "rejects"]) test(`a busy read cannot hand off the shared page when delivering its response ${outcome}`, async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const reported = [];
   const calls = [];
@@ -97,7 +97,10 @@ test("a busy read cannot hand off the shared page while its response callback ha
     async evaluate(fn, arg) {
       if (Array.isArray(arg) && arg[0] === "busy-a") void read({
         request: () => ({ url: () => "http://watch.test/busy-read?by=a" }),
-        fulfill: () => { calls.push("fulfill A"); return never(); },
+        fulfill: () => {
+          calls.push("fulfill A");
+          return outcome === "hangs" ? never() : Promise.reject(new Error("driver rejected the response"));
+        },
         async abort() { calls.push("abort A"); },
       });
       return reads.shift();
@@ -106,10 +109,14 @@ test("a busy read cannot hand off the shared page while its response callback ha
   };
   const result = busyForms(page, async () => []).then(() => "resolved", (error) => error.message);
   await nextTurn();
-  assert.deepEqual(calls, ["install **/busy-read*", "fulfill A", "remove **/busy-read*"]);
+  if (outcome === "hangs") {
+    assert.deepEqual(calls, ["install **/busy-read*", "fulfill A", "remove **/busy-read*"]);
+    t.mock.timers.tick(5000);
+  }
   assert.ok(!reported.some((line) => line.startsWith("ok  ")));
-  t.mock.timers.tick(5000);
-  assert.equal(await Promise.race([result, nextTurn("still pending")]), "busy read: deliver the response timed out after 5000 ms");
-  assert.deepEqual(calls, ["install **/busy-read*", "fulfill A", "remove **/busy-read*", "abort A"]);
+  assert.equal(await Promise.race([result, nextTurn("still pending")]), outcome === "hangs"
+    ? "busy read: deliver the response timed out after 5000 ms"
+    : "busy read: deliver the response failed");
+  assert.deepEqual(calls.toSorted(), ["install **/busy-read*", "fulfill A", "remove **/busy-read*", "abort A"].toSorted());
   assert.ok(reported.some((line) => line.startsWith("FAIL ") && line.includes("deliver the response")));
 });

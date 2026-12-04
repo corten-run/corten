@@ -1,4 +1,4 @@
-import { skip, pollFor, driverStep, reportChecksAfter, withCleanup, cleanUp, watchRoute } from "./helpers.mjs";
+import { skip, pollFor, driverStep, deliverFixture, reportChecksAfter, withCleanup, cleanUp, watchRoute } from "./helpers.mjs";
 
 export async function busyForms(page, feedSources) {
   await busyReads(page);
@@ -34,9 +34,8 @@ async function busyReads(page) {
   const handle = async (route) => {
     const by = new URL(route.request().url()).searchParams.get("by");
     if (by === "a") await heldA;
-    // An abandoned read can disappear before the driver delivers its response.
-    await driverStep("busy read: deliver the response",
-      route.fulfill({ headers: { "content-type": "text/html; charset=utf-8", "corten-patch": "1" }, body: `<p id="busy-said">read ${by}</p>` }).catch(() => {}));
+    await deliverFixture("busy read: deliver the response", route,
+      { headers: { "content-type": "text/html; charset=utf-8", "corten-patch": "1" }, body: `<p id="busy-said">read ${by}</p>` });
   };
   await reportChecksAfter((record) => withBusyRoute(page, "busy read", "**/busy-read*", handle,
     () => readChecks(page, holdA, () => answerA(), record),
@@ -129,8 +128,8 @@ async function busyWrites(page, feedSources) {
     const headers = by === "go" ? { "corten-location": "/" } : { "content-type": "text/html; charset=utf-8", "corten-patch": "1" };
     // Logged before it goes, so a post it lets out comes after it in the log.
     writeLog.push(`answer ${by}`);
-    await driverStep("busy write: deliver the response",
-      route.fulfill({ headers, body: by === "go" ? "" : `<p id="busy-w-said">wrote ${by}</p>` }).catch(() => {}));
+    await deliverFixture("busy write: deliver the response", route,
+      { headers, body: by === "go" ? "" : `<p id="busy-w-said">wrote ${by}</p>` });
   };
   const holdWrite = () => (heldWriteA = new Promise((resolve) => (answerWriteA = () => resolve(undefined))));
   const releaseWrite = () => answerWriteA();

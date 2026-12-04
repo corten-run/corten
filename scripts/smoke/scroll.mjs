@@ -1,4 +1,4 @@
-import { base, swapped, engine, skip, check, within, steps, pollFor, cleanUp, driverStep, withCleanup, withContext, withPage, openPage, reportChecksAfter, watchRoute } from "./helpers.mjs";
+import { base, swapped, engine, skip, check, within, steps, pollFor, cleanUp, driverStep, deliverFixture, withCleanup, withContext, withPage, openPage, reportChecksAfter, watchRoute } from "./helpers.mjs";
 
 export async function scroll(swaps, page, errors, browser, noSwaps) {
   // A filter applied on change (data-keep-place): the page changes under the user, who stays
@@ -122,7 +122,7 @@ export async function scroll(swaps, page, errors, browser, noSwaps) {
             if (late) body = body.replace(/<link\b[^>]*\bdata-corten-style\b[^>]*>/, (tag) => tag.replace(/href="([^"]+)"/, 'href="$1?late=1"'));
             if (slow) await slow;
           }
-          await driverStep("scroll write: deliver the News response", route.fulfill({ status: res.status(), headers, body }).catch(() => {}));
+          await deliverFixture("scroll write: deliver the News response", route, { status: res.status(), headers, body });
         });
         await reportChecksAfter((check) => withCleanup(async () => {
           page.on("request", onNews);
@@ -241,7 +241,7 @@ export async function scroll(swaps, page, errors, browser, noSwaps) {
                 const url = new URL(route.request().url());
                 url.searchParams.delete("late");
                 const response = await driverStep("scroll write: fetch the held stylesheet", route.fetch({ url: url.href, timeout: 5000 }));
-                await driverStep("scroll write: deliver the held stylesheet", route.fulfill({ response }));
+                await deliverFixture("scroll write: deliver the held stylesheet", route, { response });
                 style.resolve({ ok: true });
               } catch (error) {
                 style.resolve({ ok: false, error });

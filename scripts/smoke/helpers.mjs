@@ -119,6 +119,12 @@ const within = (ms, what, work) => {
  * @template T @param {string} what @param {Promise<T>} work @param {number} [ms] */
 export const driverStep = (what, work, ms = 5000) => within(ms, `${what} timed out after ${ms} ms`, work);
 
+/** @param {string} name @param {import("@playwright/test").Route} route
+ * @param {Parameters<import("@playwright/test").Route["fulfill"]>[0]} options */
+export const deliverFixture = (name, route, options) => driverStep(name, route.fulfill(options).catch((cause) => {
+  throw new Error(`${name} failed`, { cause });
+}));
+
 /**
  * A shared page stays open and keeps its other routes. Targeted unroute stops new dispatch but
  * does not wait for callbacks already sent to this handler; observe their errors after draining.
