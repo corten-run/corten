@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { nativeOriginId } from "./cancellations.mjs";
-import { replayAstroDocumentSample, replaySvelteKitDocumentResources, replaySvelteKitDocumentSample } from "./document-navigation.mjs";
+import { replayAstroActionResources, replayAstroDocumentSample, replaySvelteKitDocumentResources, replaySvelteKitDocumentSample } from "./document-navigation.mjs";
 
 const router = "a013bd32d197e2f76230fcf737ddfe497cdfeb5a0759aabffc8056ea511326a6", url = "a".repeat(64);
 
@@ -71,6 +71,26 @@ test("Astro admits only its seven exact live document registrations", () => {
     change(input);
     assert.equal(read(input), false);
   }
+  const { j, sample, receipt } = astro();
+  const docPath = "/marketplace/en-US/item_1";
+  const clean = { subscriptions: 0, connections: 0, listeners: 0, timers: 0, pendingTasks: 0 };
+  const row = (id, t, inventory) => {
+    const scope = inventory.at(-1);
+    const scopes = inventory.map((name) => ({ scope: name, connected: name === scope, owned: clean }));
+    const snapshot = (key, at) => ({ ...sample, scope, scopes, at, observer: id + key, document: { path: docPath } });
+    const a = snapshot("-dom", t + 1), b = snapshot("-settled", t + 3);
+    j.documents.push({ observer: id, path: docPath, scope, realm: receipt.realm, frame: receipt.frame, loader: receipt.loader,
+      identityObservation: { uniqueId: receipt.uniqueId } });
+    return { action: { id, path: docPath }, dom: { observer: id }, dispatchStartedAt: t, resourcesAtDOM: a, resources: b,
+      astroRuntimeAtDOM: { ...receipt, scope, observer: a.observer, observedAt: t + 2 },
+      astroRuntimeResources: { ...receipt, scope, observer: b.observer, observedAt: t + 4 } };
+  };
+  j.documents = [];
+  const rows = [row("a", 35, ["first"]), row("b", 40, ["first", "second"]), row("c", 45, ["first", "second", "third"])];
+  const replay = () => replayAstroActionResources(j, rows, { before: { at: 50 } }, 7);
+  assert.deepEqual(replay(), ["a", "b", "c"]);
+  for (const state of [rows[2].resourcesAtDOM, rows[2].resources]) state.scopes = state.scopes.slice(1);
+  assert.deepEqual(replay(), [], "a retained scope cannot disappear from both reads");
 });
 
 test("accepts reviewed document registrations from their exact delivered module", () => {

@@ -146,11 +146,10 @@ export function replayAstroDocumentSample(j, sample, receipt, { start, end }) {
   return targets.get("window") !== targets.get("document");
 }
 
-function replayAstroActionResources(j, rows, cleanup, actionTimeoutMs) {
-  const observers = new Set(), live = new Map(), actions = [];
+export function replayAstroActionResources(j, rows, cleanup, actionTimeoutMs) {
+  const observers = new Set(), live = new Map(), scopes = new Map(), actions = [];
   for (const [i, row] of rows.entries()) {
     const samples = [[row.resourcesAtDOM, row.astroRuntimeAtDOM], [row.resources, row.astroRuntimeResources]];
-    if (samples.every(([sample]) => empty(sample?.unattributed))) continue;
     const start = row.dispatchStartedAt;
     const end = Math.min(start + actionTimeoutMs, rows[i + 1]?.dispatchStartedAt ?? cleanup.before?.at);
     const doc = one(j.documents.filter((doc) => doc.observer === row.dom?.observer));
@@ -166,7 +165,10 @@ function replayAstroActionResources(j, rows, cleanup, actionTimeoutMs) {
       observers.add(sample.observer);
       const key = sample.realm, registrations = receipt.registrations;
       if (live.has(key) && !isDeepStrictEqual(live.get(key), registrations)) return [];
+      const inventory = new Set(sample.scopes.map((s) => s.scope));
+      if (scopes.has(key) && [...scopes.get(key)].some((scope) => !inventory.has(scope))) return [];
       live.set(key, registrations);
+      scopes.set(key, inventory);
     }
     actions.push(row.action.id);
   }
@@ -988,7 +990,7 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
     need(upstream.outcome === "reconciled", upstream.reasons.join("; "));
     need(ordered(b.endedAt, e.upstreamLedger.terminal.startedAt, e.upstreamLedger.terminal.finishedAt, e.requestLedgerEndedAt),
       "Final upstream observation does not cover JS replacement");
-    const initial = initialDocumentResources(rows, actions);
+    const initial = e.architecture === "astro" ? null : initialDocumentResources(rows, actions);
     if (initial) proof.initialDocumentResources = initial;
     if (cleanup && e.architecture === "corten" && c.cortenRuntimeLanding) {
       const covered = replayCortenActionResources(j, c, rows, network.requests, actions, actionTimeoutMs);
