@@ -1634,20 +1634,25 @@ test("Leptos tools reuse remains an optional prelude to both production image bu
   const catalog = steps.find(step => step.name === "Build and verify both catalog sources");
   const marketplace = steps.find(step => step.id === "marketplace");
   const exportTools = steps.find(step => step.id === "leptos-export");
+  const uploadTools = steps.find(step => step.id === "leptos-upload");
   const cleanup = steps.find(step => step.name === "Remove the private Leptos builder");
+  for (const step of [lookup, download, verify, builder, seed, use, exportTools, uploadTools, cleanup]) {
+    assert.match(step.if, /^(?:always\(\) && )?matrix\.app == 'leptos' && /, step.name);
+  }
   assert.match(lookup.if, /matrix\.app == 'leptos' && vars\.CATALOG_LEPTOS_TOOLS_CACHE == 'true'/);
   assert.equal(download.with["artifact-ids"], "${{ steps.leptos-tools.outputs.artifact }}");
   assert.equal(download.with["run-id"], "${{ steps.leptos-tools.outputs.run }}");
   assert.equal(download.with["skip-decompress"], true);
-  assert.equal(verify.if, "steps.leptos-download.outcome == 'success'");
+  assert.equal(verify.if, "matrix.app == 'leptos' && steps.leptos-download.outcome == 'success'");
   assert.equal(verify["continue-on-error"], undefined);
   assert.match(verify.run, /catalog-leptos-tools\.sh verify /);
   assert.match(builder.if, /steps\.leptos-verify\.outcome == 'success'/);
-  assert.equal(seed.if, "steps.leptos-verify.outcome == 'success' && steps.leptos-builder.outcome == 'success'");
+  assert.equal(seed.if, "matrix.app == 'leptos' && steps.leptos-verify.outcome == 'success' && steps.leptos-builder.outcome == 'success'");
   assert.match(seed.run, /catalog-leptos-tools\.sh seed /);
   assert.equal(seed["continue-on-error"], true);
-  const selectedBuilder = (builderStatus, downloadStatus, seedStatus) => {
-    const expression = use.if.replaceAll("steps.leptos-builder.outcome", JSON.stringify(builderStatus))
+  const selectedBuilder = (builderStatus, downloadStatus, seedStatus, app = "leptos") => {
+    const expression = use.if.replaceAll("matrix.app", JSON.stringify(app))
+      .replaceAll("steps.leptos-builder.outcome", JSON.stringify(builderStatus))
       .replaceAll("steps.leptos-download.outcome", JSON.stringify(downloadStatus))
       .replaceAll("steps.leptos-seed.outcome", JSON.stringify(seedStatus));
     assert.match(expression, /^(?:"[\w-]+"|'[\w-]+'|==|!=|&&|\|\||[()\s])+$/);
@@ -1656,6 +1661,7 @@ test("Leptos tools reuse remains an optional prelude to both production image bu
   assert.equal(selectedBuilder("success", "success", "failure"), false, "use the ordinary builder after an import failure");
   assert.equal(selectedBuilder("failure", "success", "skipped"), false, "use the ordinary builder after a startup failure");
   assert.equal(selectedBuilder("success", "success", "success"), true);
+  assert.equal(selectedBuilder("success", "success", "success", "spring"), false);
   assert.equal(selectedBuilder("success", "skipped", "skipped"), true, "cold main can fill its private builder");
   assert.equal(catalog.if, undefined);
   assert.equal(marketplace.if, "matrix.app != 'proa'");
@@ -1664,7 +1670,7 @@ test("Leptos tools reuse remains an optional prelude to both production image bu
   assert.ok(steps.indexOf(marketplace) < steps.indexOf(exportTools));
   assert.match(exportTools.if, /github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/);
   assert.match(exportTools.if, /steps\.leptos-use\.outcome == 'success' && steps\.leptos-seed\.outputs\.cache != 'hit'/);
-  assert.match(cleanup.if, /^always\(\) && steps\.leptos-builder\.outcome/);
+  assert.match(cleanup.if, /^always\(\) && matrix\.app == 'leptos' && steps\.leptos-builder\.outcome/);
   assert.match(cleanup.run, /catalog-leptos-tools\.sh remove /);
 });
 
