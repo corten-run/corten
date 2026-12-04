@@ -11,6 +11,10 @@ export function nuxtBindingReceiptSha256(form) {
   return createHash("sha256").update(JSON.stringify([form?.enhancement, form?.bindingObservation])).digest("hex");
 }
 
+const isNuxtCallSite = (site) => site && Object.keys(site).length === 3
+  && typeof site.scriptId === "string" && /^\d{1,16}$/.test(site.scriptId)
+  && [site.lineNumber, site.columnNumber].every((n) => Number.isSafeInteger(n) && n >= 0);
+
 // The scoped inspector reads a particular mounted node in a native unique
 // context. A matching endpoint on another visit is not proof of this submit.
 export function nuxtActionWriteEndpoint(row, request, evidence, caseKey) {
@@ -35,7 +39,8 @@ export function nuxtActionWriteEndpoint(row, request, evidence, caseKey) {
     || d.path !== path || d.urlSha256 !== request.urlSha256 || d.redirectStatus !== null || !(d.at > after.at)
     || d.initiator?.type !== "script" || d.initiator.urlSha256 !== null || d.initiator.path !== null || d.initiator.request !== null
     || d.nuxtInitiator?.context !== context || !Number.isFinite(d.wall) || !(submit.at < d.wall)
-    || !Array.isArray(w.nuxtSites) || w.nuxtSites.length !== 5 || !isDeepStrictEqual(d.nuxtInitiator.frames, w.nuxtSites)
+    || !Array.isArray(w.nuxtSites) || w.nuxtSites.length !== 5 || !w.nuxtSites.every(isNuxtCallSite)
+    || !isDeepStrictEqual(d.nuxtInitiator.frames, w.nuxtSites)
     || d.document?.path !== row.action.path || d.sameDocumentOrigin !== true
     || j.events.some((e) => e.receivedAt >= w.native.observedAt && e.receivedAt <= d.receivedAt
       && (e.event === "Runtime.executionContextDestroyed" && (e.context === context || e.uniqueId === uniqueId)

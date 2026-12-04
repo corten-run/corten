@@ -117,10 +117,14 @@ function unrelatedNuxtInitiator(cell, saved, stackOnly = false) {
     else Object.assign(post.initiator, { type: "script", path: "/unrelated-submit.js", scheme: "http:",
       urlSha256: "1".repeat(64), sameDocumentOrigin: true, line: 0 });
   }
-  const proof = (o) => validatePlatformRetirement(e.platformLifecycle, { ...o, observationMs: saved.settings.observationMs });
+  refreshRetirement(e, saved.settings.observationMs);
+  return cell;
+}
+
+function refreshRetirement(e, observationMs) {
+  const proof = (o) => validatePlatformRetirement(e.platformLifecycle, { ...o, observationMs });
   e.platformRetirementProofs = e.steps.filter((s) => s.platformRetirement).map((s) => ({ action: s.action.id, proof: proof(s.platformRetirement) }));
   e.platformCleanupProof = proof({ realm: e.nativeCleanup.before.realm, retiredAt: e.nativeCleanup.navigation.at });
-  return cell;
 }
 
 test("Nuxt readers refuse the archived accepted write with an unrelated Chromium initiator",
@@ -274,6 +278,19 @@ test("Nuxt strict export and saved replay agree on earned capture and both missi
       assert.throws(() => replay(foreign), new RegExp(nuxtSubmitMissing));
       check(foreign, "unsupported", new RegExp(nuxtSubmitMissing));
     }
+    const malformed = structuredClone(good), m = malformed.evidence;
+    const submit = m.steps.find((r) => r.action.kind === "accepted-write");
+    submit.bindingWindow.nuxtSites = Array(5).fill(null);
+    for (const journal of [m.platformLifecycle, m.harnessClosedLifecycle]) {
+      journal.events.find((r) => r.event === "binding-observation" && r.window?.id === submit.bindingWindow.id)
+        .window.nuxtSites = submit.bindingWindow.nuxtSites;
+      journal.events.find((r) => r.event === "Network.requestWillBeSent" && r.method === "POST"
+        && r.receivedAt >= submit.dispatchStartedAt && r.receivedAt <= submit.resourcesAtDOM.at)
+        .nuxtInitiator.frames = submit.bindingWindow.nuxtSites;
+    }
+    refreshRetirement(m, saved.settings.observationMs);
+    assert.throws(() => replay(malformed), new RegExp(nuxtSubmitMissing));
+    check(malformed, "unsupported", new RegExp(nuxtSubmitMissing));
     const unattested = structuredClone(good);
     unattested.evidence.steps.find((r) => r.action.kind === "accepted-write").nuxtSubmit = null;
     assert.throws(() => replay(unattested), new RegExp(nuxtSubmitMissing));
