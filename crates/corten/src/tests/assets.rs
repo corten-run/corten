@@ -187,6 +187,39 @@ const CAPTIONS_URL: &str = "/assets/000000000000/captions.vtt";
 
 #[cfg(feature = "compress")]
 #[tokio::test]
+async fn late_static_refusals_cannot_be_shared() {
+    let app = App::new(policy_url::router())
+        .assets(Captions)
+        .middleware(super::cache::CdnRecaches(Some("public, max-age=60")))
+        .error_page(asset_error_page, ())
+        .router();
+    let ask = || Request::get(CAPTIONS_URL).header(header::ACCEPT, "text/html");
+    let whole = app.clone().oneshot(ask().body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(whole.status(), StatusCode::OK);
+    assert_eq!(whole.headers()["cdn-cache-control"], "public, max-age=60");
+    let tag = whole.headers()[header::ETAG].clone();
+
+    for (req, status, cache, range) in [
+        (ask().header(header::IF_MATCH, "\"an-old-tag\""), StatusCode::PRECONDITION_FAILED, "private, no-store", None),
+        (
+            ask().header(header::IF_MATCH, &tag).header(header::RANGE, "bytes=4096-"),
+            StatusCode::RANGE_NOT_SATISFIABLE,
+            "private, no-cache",
+            Some("bytes */2048"),
+        ),
+    ] {
+        let res = app.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(res.status(), status);
+        assert_eq!(res.headers()[header::CACHE_CONTROL], cache);
+        assert_eq!(res.headers().get(header::CONTENT_RANGE).map(|value| value.to_str().unwrap()), range);
+        assert!(!res.headers().contains_key("cdn-cache-control"));
+        assert!(res.extensions().get::<crate::cache::Unshared>().is_some());
+        assert!(res.into_body().collect().await.unwrap().to_bytes().is_empty());
+    }
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
 async fn if_match_uses_the_static_representation_the_app_will_send() {
     use ::http::Method;
 

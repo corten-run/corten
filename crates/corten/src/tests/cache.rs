@@ -9387,6 +9387,20 @@ fn corten_makes_its_failures_through_the_constructors_that_mark_them() {
     const OWN: &[(&str, &str, usize, &str)] = &[
         ("assets.rs", "NO_FAVICON_CACHE)]).into_response()", 1, "no icon: one 404 for everyone, public for an hour"),
         (
+            "assets.rs",
+            "*res.status_mut() = if refused { StatusCode::PRECONDITION_FAILED } else { StatusCode::NOT_MODIFIED };",
+            1,
+            "finish_match marks and settles the refusal in place after middleware \
+             (late_static_refusals_cannot_be_shared)",
+        ),
+        (
+            "assets.rs",
+            "*res.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE;",
+            1,
+            "finish_range marks and settles the refusal in place after middleware \
+             (late_static_refusals_cannot_be_shared)",
+        ),
+        (
             "h1/head.rs",
             "return StatusCode::INTERNAL_SERVER_ERROR;",
             1,
