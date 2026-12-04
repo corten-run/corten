@@ -557,15 +557,21 @@ install with a mismatched receipt is refused. No PR artifact seeds another run. 
 force a cold setup for comparison or after a tooling security refresh, dispatch that
 workflow with `cold_tools`.
 
-Framework CI's browser benchmark apparatus searches for that same recipe key and accepts
-only artifacts from completed, successful Benchmark Evidence runs on this repository's
-`main` pushes. CI downloads by immutable run and artifact ID and requires GitHub's archive
-digest check before rebuilding the final image and running its partial-clone check.
-There is no reuse from PRs or dispatched runs. A different base digest or declared
-recipe misses the old key. With no verified download, CI builds from signed Git source
-within the existing job deadline. Dispatch CI on `main` with `cold_apparatus_tools` to
-exercise that path even when a matching artifact exists. Cold CI does not publish a
-reusable Git install. Neither setup path skips browser or saved-source checks.
+Framework CI's browser benchmark apparatus and direct Benchmark Evidence pull requests
+search for that same recipe key and accept only artifacts from completed, successful
+Benchmark Evidence runs on this repository's `main` pushes. They download by immutable run
+and artifact ID. Framework CI requires the download action's digest check; Benchmark
+Evidence checks the retained ZIP against the digest from the verified run's artifact
+metadata before extracting the single install. A downloaded archive that fails this
+check is refused, not rebuilt cold. Both rebuild the final image and run its partial-clone
+check. A different base digest or declared recipe misses the old key, so the first PR
+with a changed key needs a fresh same-run signed export. If a download is unavailable,
+each suite builds from signed Git source within its existing deadline. A PR that reuses
+a main install does not export it again. Direct main pushes continue producing independent
+signed exports. No PR or dispatched artifact can seed another run. Dispatch CI on
+`main` with `cold_apparatus_tools` to force its signed
+build even when a matching artifact exists; cold apparatus CI does not publish an
+install. Neither setup path skips browser or saved-source checks.
 
 ## Cluster integration tests
 
