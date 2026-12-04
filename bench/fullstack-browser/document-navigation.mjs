@@ -27,7 +27,7 @@ export function leptosCleanupAction(documentURL, { path, locale }) {
 
 export const oldHomeCancellation = "Chromium canceled the retired Corten document's Home GET during cleanup";
 export const accountsForActionResources = (proof, action) => proof?.initialDocumentResources?.includes(action)
-  || proof?.cortenDocumentResources?.includes(action);
+  || proof?.cortenDocumentResources?.includes(action) || proof?.astroDocumentResources?.includes(action);
 
 // Only these two hydration call paths in reviewed emitted bodies are known.
 // CDP uses byte offsets for Wasm and zero-based line/column for JavaScript.
@@ -119,6 +119,60 @@ function moduleDocumentBinding(j, sample, receipt, start, end, throughSeal) {
 
 // This proves one resource snapshot only. It cannot settle navigation,
 // retirement, the request ledger, or the cell verdict.
+const astroRouter = "66a6c95bd79142c05edb86db0c10b4306d2e7549985150be120c005b47e41865";
+const astroRouterPath = "/_astro/ClientRouter.astro_astro_type_script_index_0_lang.DEtyyQH2.js";
+// Zero-based CDP columns for five Window and two Document registrations.
+const astroSites = new Set(["window:12034", "window:12065", "window:12092", "window:12164", "window:12276", "document:12976", "document:13581"]);
+
+export function replayAstroDocumentSample(j, sample, receipt, { start, end }) {
+  const counts = sample?.unattributed, details = sample?.unattributedDetails, registrations = receipt?.registrations;
+  if (!isDeepStrictEqual(counts, { subscriptions: 0, connections: 0, listeners: astroSites.size, timers: 0, pendingTasks: 0 })
+    || !Array.isArray(details) || details.length !== astroSites.size
+    || !Array.isArray(registrations) || registrations.length !== astroSites.size
+    || receipt.scriptSha256 !== astroRouter || !digest(receipt.urlSha256)) return false;
+  const binding = moduleDocumentBinding(j, sample, receipt, start, end, false);
+  if (!binding || !bodyMatches(binding.events, binding.ns, binding.realm, binding.commit,
+    astroRouterPath, receipt.urlSha256, astroRouter, sample.at)) return false;
+  const sites = new Set(), ids = new Set(), targets = new Map();
+  for (const [i, entry] of registrations.entries()) {
+    if (!Array.isArray(entry) || entry.length !== 6) return false;
+    const [kind, id, target, type, line, column] = entry, site = `${type}:${column}`;
+    if (kind !== "listeners" || line !== 0 || !Number.isSafeInteger(column) || !astroSites.has(site) || sites.has(site)
+      || !positive(id) || !positive(target) || ids.has(id)
+      || details[i]?.kind !== kind || !isDeepStrictEqual(details[i].documentTarget, [id, target, type])
+      || targets.has(type) && targets.get(type) !== target) return false;
+    sites.add(site); ids.add(id); targets.set(type, target);
+  }
+  return targets.get("window") !== targets.get("document");
+}
+
+function replayAstroActionResources(j, rows, cleanup, actionTimeoutMs) {
+  const observers = new Set(), live = new Map(), actions = [];
+  for (const [i, row] of rows.entries()) {
+    const samples = [[row.resourcesAtDOM, row.astroRuntimeAtDOM], [row.resources, row.astroRuntimeResources]];
+    if (samples.every(([sample]) => empty(sample?.unattributed))) continue;
+    const start = row.dispatchStartedAt;
+    const end = Math.min(start + actionTimeoutMs, rows[i + 1]?.dispatchStartedAt ?? cleanup.before?.at);
+    const doc = one(j.documents.filter((doc) => doc.observer === row.dom?.observer));
+    for (const [sample, receipt] of samples) {
+      if (!sample || observers.has(sample.observer) || sample.document?.path !== row.action.path
+        || !doc || doc.path !== row.action.path || doc.realm !== sample.realm || doc.scope !== sample.scope
+        || doc.frame !== receipt?.frame || doc.loader !== receipt?.loader
+        || doc.identityObservation?.uniqueId !== receipt?.uniqueId
+        || !Array.isArray(sample.scopes) || new Set(sample.scopes.map((s) => s?.scope)).size !== sample.scopes.length
+        || !sample.scopes.some((s) => s?.scope === sample.scope && s.connected === true)
+        || sample.scopes.some((s) => !text(s?.scope) || s.scope !== sample.scope && (s.connected !== false || !empty(s.owned)))
+        || !replayAstroDocumentSample(j, sample, receipt, { start, end })) return [];
+      observers.add(sample.observer);
+      const key = sample.realm, registrations = receipt.registrations;
+      if (live.has(key) && !isDeepStrictEqual(live.get(key), registrations)) return [];
+      live.set(key, registrations);
+    }
+    actions.push(row.action.id);
+  }
+  return actions;
+}
+
 export function replaySvelteKitDocumentSample(j, sample, receipt, { start, end, settled, throughSeal = false }) {
   const counts = sample?.unattributed, active = sample?.unattributedDetails;
   if (typeof settled !== "boolean" || !Array.isArray(active) || !Array.isArray(receipt?.registrations)
@@ -939,6 +993,10 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
     if (cleanup && e.architecture === "corten" && c.cortenRuntimeLanding) {
       const covered = replayCortenActionResources(j, c, rows, network.requests, actions, actionTimeoutMs);
       if (covered) proof.cortenDocumentResources = covered;
+    }
+    if (cleanup && e.architecture === "astro" && profile.js === true && rows.some((row) => row.astroRuntimeResources)) {
+      const covered = replayAstroActionResources(j, rows, c, actionTimeoutMs);
+      if (covered.length) proof.astroDocumentResources = covered;
     }
     if (landingCancellation) proof.landingCancellation = landingCancellation;
     return proof;

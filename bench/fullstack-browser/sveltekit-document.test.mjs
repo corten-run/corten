@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { nativeOriginId } from "./cancellations.mjs";
-import { replaySvelteKitDocumentResources, replaySvelteKitDocumentSample } from "./document-navigation.mjs";
+import { replayAstroDocumentSample, replaySvelteKitDocumentResources, replaySvelteKitDocumentSample } from "./document-navigation.mjs";
 
 const router = "a013bd32d197e2f76230fcf737ddfe497cdfeb5a0759aabffc8056ea511326a6", url = "a".repeat(64);
 
@@ -36,6 +36,42 @@ function fixture(clock = false) {
 function check({ j, sample, receipt, window }) {
   return replaySvelteKitDocumentSample(j, sample, receipt, window);
 }
+
+test("Astro admits only its seven exact live document registrations", () => {
+  const bodySha256 = "66a6c95bd79142c05edb86db0c10b4306d2e7549985150be120c005b47e41865";
+  function astro() {
+    const input = fixture();
+    input.dispatch.path = "/_astro/ClientRouter.astro_astro_type_script_index_0_lang.DEtyyQH2.js";
+    input.body.bodySha256 = bodySha256;
+    const sites = [
+      ["window", 12034], ["window", 12065], ["window", 12092], ["window", 12164], ["window", 12276],
+      ["document", 12976], ["document", 13581],
+    ];
+    input.receipt.registrations = sites.map(([target, column], i) => ["listeners", i + 1, target === "window" ? 1 : 2, target, 0, column]);
+    input.receipt.scriptSha256 = bodySha256;
+    input.receipt.urlSha256 = url;
+    input.sample.unattributed.listeners = 7;
+    input.sample.unattributed.timers = 0;
+    input.sample.unattributedDetails = input.receipt.registrations.map(([kind, ...rest]) => ({ kind, documentTarget: rest.slice(0, 3) }));
+    return input;
+  }
+  const read = ({ j, sample, receipt, window }) => replayAstroDocumentSample(j, sample, receipt, window);
+  assert.equal(read(astro()), true);
+  for (const change of [
+    ({ body }) => { body.bodySha256 = "b".repeat(64); },
+    ({ receipt }) => { receipt.registrations[0][5]++; },
+    ({ receipt }) => { receipt.registrations[0][2] = 2; },
+    ({ receipt }) => { receipt.registrations.pop(); },
+    ({ sample }) => { sample.unattributed.timers = 1; },
+    ({ sample }) => { sample.unattributedDetails.pop(); },
+    ({ receipt }) => { receipt.loader = "other"; },
+    ({ j }) => { j.events.push({ event: "Runtime.executionContextDestroyed", context: 2, uniqueId: "unique", receivedAt: 40 }); },
+  ]) {
+    const input = astro();
+    change(input);
+    assert.equal(read(input), false);
+  }
+});
 
 test("accepts reviewed document registrations from their exact delivered module", () => {
   assert.equal(check(fixture()), true);

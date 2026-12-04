@@ -177,10 +177,11 @@ export async function runJourney({ browser, app, base, profile, records, readbac
   const context = await observedContext(browser, { javaScriptEnabled: profile.js, viewport: environment.viewport, serviceWorkers: "block", reducedMotion: "reduce" }, observation, "application");
   if (observation) evidence.context = observation.byContext.get(context).id;
   const traceCortenLanding = app === "corten" && profile.js;
+  const traceAstro = app === "astro" && profile.js;
   const traceLeptos = app === "leptos" && profile.js;
   const traceSvelteKit = app === "sveltekit" && profile.js;
   const traceHotwire = app === "rails" && profile.js;
-  if (!traceCortenLanding && !traceLeptos && !traceSvelteKit && !traceHotwire) await context.addInitScript(installResourceObserver);
+  if (!traceCortenLanding && !traceAstro && !traceLeptos && !traceSvelteKit && !traceHotwire) await context.addInitScript(installResourceObserver);
   context.setDefaultTimeout(settings.actionTimeoutMs); context.setDefaultNavigationTimeout(settings.actionTimeoutMs);
   let network, lifecycle, resources, bindings, documentResources;
   const runtimeErrors = [];
@@ -215,7 +216,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     network.attachCDP(cdp, lifecycle);
     resources = new ResourceAudit(page, cdp, profile.js, lifecycle);
     await lifecycle.enableDomains(); await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
-    if (traceCortenLanding) await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})(true);`);
+    if (traceCortenLanding || traceAstro) await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})(true);`);
     if (traceLeptos) await lifecycle.observeLeptosRegistrations(leptosResourceObserverSource);
     if (traceSvelteKit) await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})("sveltekit");`, "sveltekit");
     if (traceHotwire) await lifecycle.observeCortenRegistrations(hotwireResourceObserverSource, "hotwire");
@@ -361,6 +362,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
         if (releaseAt && releaseAt < deadline && performance.now() < releaseAt)
           await new Promise((resolve) => setTimeout(resolve, Math.ceil(releaseAt - performance.now())));
       }
+      if (traceAstro && row.resourcesAtDOM?.unattributedDetails?.length)
+        row.astroRuntimeAtDOM = await lifecycle.documentResourceReceipt(row.resourcesAtDOM);
       if (traceSvelteKit && row.resourcesAtDOM?.unattributedDetails?.length)
         row.svelteKitRuntimeAtDOM = await lifecycle.svelteKitResourceReceipt(row.resourcesAtDOM);
       if (traceHotwire && row.resourcesAtDOM?.unattributedDetails?.length)
@@ -369,6 +372,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       lifecycle.recordDocument(row.dom, row.resources);
       if (traceCortenLanding && row.resources.unattributedDetails?.length)
         row.cortenRuntimeResources = await lifecycle.cortenResourceReceipt(row.resources);
+      if (traceAstro && row.resources.unattributedDetails?.length)
+        row.astroRuntimeResources = await lifecycle.documentResourceReceipt(row.resources);
       if (traceSvelteKit && row.resources.unattributedDetails?.length)
         row.svelteKitRuntimeResources = await lifecycle.svelteKitResourceReceipt(row.resources);
       if (traceHotwire && row.resources.unattributedDetails?.length)

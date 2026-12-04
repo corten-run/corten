@@ -587,9 +587,10 @@ new route announcer to contain text and the native view transition to end, withi
 existing action deadline. The visible-change timestamp is taken before this wait.
 The prior announcement and action dispatch share that deadline. Each poll reads
 the realm and announcement together without retaining the old node or taking a
-resource-ownership sample.
-No-JavaScript and document replacements keep their existing checks. This changes
-when the stable DOM is read, not request attribution, DOM mutation refusal or cleanup.
+resource-ownership sample. ClientRouter's seven persistent registrations must
+match the exact served module and live document at both action checkpoints.
+Retired roots still have to be empty, and Home uses an ordinary document
+navigation to a layout without ClientRouter. No-JavaScript keeps its existing checks.
 
 `mutationProbes` captures separate real HTTP POSTs through the same cookie jar after the
 journey: a foreign Origin, cross-site Fetch Metadata, and a missing record. It discovers the
