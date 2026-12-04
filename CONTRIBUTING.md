@@ -328,9 +328,11 @@ browser smokes in three groups, one engine of the watchlist's smoke in each. The
 request into `main` that only edits the [multicore guide](bench/workloads/multicore/README.md)
 plus optional changelog fragments, use a `codex/prose-` branch to ask CI to reuse Rust coverage.
 A `codex/bench-input-` branch can do the same for regular-file edits to `package.json` or
-`package-lock.json` in one of the standalone Astro, Nuxt, or SvelteKit benchmark apps, with
-optional changelog fragments and that app's existing dependency note (`bench/fullstack/server-refresh.md`
-for Astro and Nuxt, `bench/fullstack/README.md` for SvelteKit). Other branches do not start
+`package-lock.json` in one of the standalone Astro, Nuxt, or SvelteKit benchmark apps, or in
+React Router and TanStack Start separately or together. Those are the only apps that can be
+combined. Optional changelog fragments and the existing dependency note are allowed
+(`bench/fullstack/README.md` for SvelteKit, `bench/fullstack/server-refresh.md` for the others).
+Other branches do not start
 the scope job. The branch name is not proof: the exact base's
 selector must verify the candidate merge's diff, and that base's full main CI push must
 have passed. An unknown diff, missing proof, or any other changed input runs both lanes;
