@@ -7,7 +7,7 @@ import { readbackEntries, reconcileNativeNetwork, reconcileRequests, semanticReq
 import { replayPeerApplicability, replayWorkerAbsence } from "./native-lifetimes.mjs";
 import { reconcileUpstream } from "./upstream.mjs";
 import { nativeOriginId } from "./cancellations.mjs";
-import { astroClientRouterPath, astroClientRouterSha256, nuxtCleanupHome, replacementHome } from "./navigation.mjs";
+import { astroClientRouterPath, astroClientRouterSha256, replacementHome } from "./navigation.mjs";
 
 const keys = ["subscriptions", "connections", "listeners", "timers", "pendingTasks"];
 const empty = (counts) => counts && Object.keys(counts).length === keys.length && keys.every((key) => counts[key] === 0);
@@ -31,11 +31,8 @@ export const accountsForActionResources = (proof, action) => proof?.initialDocum
   || proof?.cortenDocumentResources?.includes(action) || proof?.replacementDocumentResources?.includes(action)
   || proof?.astroDocumentResources?.includes(action) || proof?.nuxtDocumentResources?.includes(action);
 export const usesReplacementDocumentResources = (app) => app === "tanstack-start" || app === "react-router";
-const nuxtHomePath = (j) => j.contextConfiguration?.nuxtHome === true ? nuxtCleanupHome : "/";
-
-export function exactReplacementHome(journal, requests, retiring, path, at, landing, home = replacementHome) {
-  const marker = home === nuxtCleanupHome ? "nuxtHome" : "replacementHome";
-  if (journal.contextConfiguration?.[marker] !== true || !retiring
+export function exactReplacementHome(journal, requests, retiring, path, at, landing) {
+  if (journal.contextConfiguration?.replacementHome !== true || !retiring
     || !/^\/marketplace\/(en-US|fr-FR|de-DE)\/item_[1-9]\d*$/.test(path)
     || landing.replacementHome !== true || landing.sameDocumentOrigin !== true) return false;
   const matches = requests.filter(({ dispatch, terminal }) => dispatch.frame === retiring?.frame
@@ -48,7 +45,7 @@ export function exactReplacementHome(journal, requests, retiring, path, at, land
   const { origin } = new URL(`http://127.0.0.1:${port}`);
   const hash = (value) => createHash("sha256").update(value).digest("hex");
   // The final return is to a bare item, so no query or private URL is needed.
-  return urlSha256 === hash(origin + path) && landing.urlSha256 === hash(origin + home);
+  return urlSha256 === hash(origin + path) && landing.urlSha256 === hash(origin + replacementHome);
 }
 
 // Only these two hydration call paths in reviewed emitted bodies are known.
@@ -732,7 +729,7 @@ export function replayDocumentNavigation(e, profile, { observationMs, maxCleanup
   const result = { outcome: "unknown", reason: null, requests: [] };
   try {
     const j = e.platformLifecycle, c = e.nativeCleanup, b = j?.boundaries, rows = e.steps;
-    const nuxtLanding = e.architecture === "nuxt", home = nuxtLanding ? nuxtHomePath(j) : "/";
+    const nuxtLanding = e.architecture === "nuxt", home = "/";
     need(profile.js === false && j?.contextConfiguration?.javaScriptEnabled === false
       && rows?.length === profile.steps.length && rows.length > 0 && c?.outcome === "unsupported", "No complete script-disabled document journey");
     const retired = replacedRealm(c.before, c.after);
@@ -784,7 +781,7 @@ export function replayDocumentNavigation(e, profile, { observationMs, maxCleanup
       if (path === home) {
         need(docs.length === 1 && final.response?.status === 200, "Cleanup landing must be one successful HTML document");
         if (nuxtLanding || usesReplacementDocumentResources(e.architecture))
-          need(exactReplacementHome(j, network.requests, retiring, before.document.path, at, final.dispatch, home === nuxtCleanupHome ? home : undefined),
+          need(exactReplacementHome(j, network.requests, retiring, before.document.path, at, final.dispatch),
             "Exact Marketplace cleanup landing not observed");
         if (nuxtLanding) {
           need(!native.some(({ dispatch }) => dispatch.type === "Script"), "Nuxt cleanup Home dispatched a script");
@@ -1040,7 +1037,7 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
   const unavailable = { outcome: "unknown", reason: null, actions: [], cleanup: false };
   try {
     const j = e.platformLifecycle, b = j?.boundaries, c = e.nativeCleanup, rows = e.steps;
-    const nuxtLanding = e.architecture === "nuxt", home = nuxtLanding ? nuxtHomePath(j) : "/";
+    const nuxtLanding = e.architecture === "nuxt", home = "/";
     need(profile.js === true && j?.contextConfiguration?.javaScriptEnabled === true && rows?.length === profile.steps.length
       && rows.length > 0, "No complete JS journey with native context configuration");
     need(ordered(b.applicationStartedAt, b.terminalStartedAt, b.endedAt, e.requestLedgerEndedAt)
@@ -1071,7 +1068,7 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
         && statuses.includes(final.response?.status) && docs.every((r) => r.dispatch.request === final.dispatch.request)
         && docs.slice(0, -1).every((r) => r.terminal.event === "native-redirect"), "JS replacement requires one observed document chain to the action destination");
       if (landing && (nuxtLanding || usesReplacementDocumentResources(e.architecture)))
-        need(docs.length === 1 && exactReplacementHome(j, network.requests, proof.binding, before.document.path, at, final.dispatch, home === nuxtCleanupHome ? home : undefined),
+        need(docs.length === 1 && exactReplacementHome(j, network.requests, proof.binding, before.document.path, at, final.dispatch),
           "Exact Marketplace cleanup landing not observed");
       let canceled;
       if (observedLandingCancellation && cortenLanding && !lateHome) {

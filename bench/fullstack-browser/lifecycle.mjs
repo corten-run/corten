@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { intentionalDisabledPreload, isScriptPreload } from "../catalog/check.mjs";
 import { nativeOriginId, responseDateHash } from "./cancellations.mjs";
-import { astroClientRouterPath, leptosAssetScript, leptosWasmInitiator, nuxtCleanupHome, replacementHomeURL, svelteKitDataType } from "./navigation.mjs";
+import { astroClientRouterPath, leptosAssetScript, leptosWasmInitiator, replacementHomeURL, svelteKitDataType } from "./navigation.mjs";
 
 function address(value) {
   try { const url = new URL(value); return { scheme: url.protocol, path: ["http:", "https:", "ws:", "wss:"].includes(url.protocol) ? url.pathname : null }; }
@@ -299,8 +299,7 @@ export class PlatformLifecycle {
     cdp.on("Network.webSocketClosed", (e) => record("Network.webSocketClosed", { request: e.requestId, at: e.timestamp }));
     cdp.on("Network.requestWillBeSent", (e) => {
       const leptosInitiator = this.leptosScripts && e.request.method === "POST" ? leptosWasmInitiator(e, this.leptosScripts) : null;
-      const nuxtHome = this.contextConfiguration.nuxtHome === true;
-      const markedHome = nuxtHome || this.contextConfiguration.replacementHome === true;
+      const markedHome = this.contextConfiguration.replacementHome === true;
       const opening = (this.contextConfiguration.leptosHome || markedHome)
         && e.type === "Document" && e.frameId === this.target?.target
         ? URL.parse(e.request.url) : null;
@@ -315,7 +314,7 @@ export class PlatformLifecycle {
         ...(markedHome && loopback && opening.href === opening.origin + opening.pathname
           && /^\/marketplace\/(en-US|fr-FR|de-DE)\/item_[1-9]\d*$/.test(opening.pathname)
           ? { marketplaceLoopbackPort: Number(opening.port || 80) } : {}),
-        ...(markedHome && opening && replacementHomeURL(e.request.url, nuxtHome ? nuxtCleanupHome : undefined)
+        ...(markedHome && opening && replacementHomeURL(e.request.url)
           ? { replacementHome: true } : {}),
         document: { ...address(e.documentURL), urlSha256: urlHash(e.documentURL) }, sameDocumentOrigin: sameOrigin(e.request.url, e.documentURL), initiator: { type: e.initiator?.type ?? null, ...address(e.initiator?.url), urlSha256: urlHash(e.initiator?.url), sameDocumentOrigin: sameOrigin(e.initiator?.url, e.documentURL), line: e.initiator?.lineNumber ?? null,
           request: e.initiator?.requestId ?? null }, redirectStatus: e.redirectResponse?.status ?? null,
