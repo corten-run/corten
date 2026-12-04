@@ -6,11 +6,20 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { chromium } from "@playwright/test";
 import { waitForInitialReactHydration } from "./journey.mjs";
+import { replacementHomeURL } from "./navigation.mjs";
 import { hotwireResourceObserverSource, installResourceObserver, ResourceAudit } from "./resources.mjs";
 import { hotwireResourceOwners, PlatformLifecycle } from "./lifecycle.mjs";
 import { astroClientRouterPath } from "./navigation.mjs";
 import { nativeDOM, nativeForm, observeNetwork } from "./observe.mjs";
 import { readRetiredDOM } from "./retired.mjs";
+
+test("React Marketplace cleanup names only the exact marked loopback Home URL", () => {
+  const home = "http://127.0.0.1:8099/";
+  assert.equal(replacementHomeURL(home + "?marketplace-cleanup=1"), true);
+  for (const url of [home, home + "?marketplace-cleanup=0", home + "?marketplace-cleanup=1&x=2",
+    home + "?marketplace-cleanup=1#fragment", "http://foreign.example/?marketplace-cleanup=1"])
+    assert.equal(replacementHomeURL(url), false, url);
+});
 
 test("initial React snapshot waits for the hydration commit within the action budget", async () => {
   const browser = await chromium.launch({ headless: true });

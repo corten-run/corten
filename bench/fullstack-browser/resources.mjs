@@ -402,7 +402,7 @@ export class ResourceAudit {
     const found = after.scopes.find((s) => s.scope === before.scope);
     return { scope: before.scope, owned: found?.owned ?? null, connected: found?.connected ?? null, basis: "Document-start native primitive ledger", probeAvailable: Boolean(found) };
   }
-  async cleanup({ timeoutMs, observationMs, network, runtimeErrors, leptosHome = false, svelteKit = false, hotwire = false }) {
+  async cleanup({ timeoutMs, observationMs, network, runtimeErrors, leptosHome = false, svelteKit = false, hotwire = false, home = "/" }) {
     const evidence = { outcome: "failed", before: null, navigation: null, retired: null, probe: null, after: null, failures: [] };
     let handle;
     const offset = network.rows.length;
@@ -414,9 +414,10 @@ export class ResourceAudit {
       if (hotwire) evidence.hotwireRuntimeBefore = await this.lifecycle.hotwireResourceReceipt(evidence.before);
       handle = await this.retain(evidence.before);
       if (!handle) throw new Error("No native marketplace scope remains to retire");
-      const anchor = this.page.locator('header a[href="/"]').first();
+      const anchor = this.page.locator(`header a[href=${JSON.stringify(home)}]`).first();
       if (!await anchor.count()) throw new Error("No native navigation-away link is available for cleanup");
       const from = this.page.url();
+      const destination = new URL(home, from).href;
       const document = evidence.before.document;
       let leptosAction;
       if (leptosHome) {
@@ -449,7 +450,7 @@ export class ResourceAudit {
           }
         } catch (e) {
           if (e instanceof DocumentRootNotReady) {
-            if (e.realm === evidence.before.realm || e.url !== URL.parse(evidence.navigation.path, from)?.href
+            if (e.realm === evidence.before.realm || e.url !== destination
               || (pendingRealm && e.realm !== pendingRealm)) throw new Error("Cleanup landing document changed before root readiness");
             pendingRealm = e.realm; after = undefined;
           } else if (!e.message.includes("Execution context was destroyed")) throw e;
@@ -478,6 +479,7 @@ export class ResourceAudit {
           await network.settle(offset, landingDeadline);
           const settledAt = performance.now();
           if (settledAt > landingDeadline) throw new Error("Cleanup landing exceeded the request deadline");
+          if (home !== "/" && this.page.url() !== destination) throw new Error("Wrong native Marketplace cleanup destination");
           evidence.landingSettledAt = settledAt;
         }
         if (this.lifecycle && evidence.before.realm !== after?.realm) evidence.platformProbe = await this.lifecycle.probeRealm(evidence.before.realm);

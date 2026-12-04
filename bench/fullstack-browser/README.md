@@ -761,7 +761,8 @@ resource or framework transport checks. An eligible full-document cleanup still 
 settled, clean live landing through the terminal window; the dead DOM and counts are not
 invented. See [the JS replacement proof and its limits](LIFECYCLE.md#js-enabled-document-replacement).
 
-TanStack Start and React Router serve Home as a fresh document without Marketplace scripts. In their JS cases,
+TanStack Start and React Router link to `/?marketplace-cleanup=1` from Marketplace as a fresh document without scripts.
+Chromium must observe that exact Home request; ordinary `/` still hydrates for the separate Fullstack timing runner. In their JS cases,
 the exact global listener registrations on Window and Document must stay stable at both
 checkpoints of each action within one proved document, and again just before Home. The
 Marketplace scope must stay live and unchanged within that document. React Router has the

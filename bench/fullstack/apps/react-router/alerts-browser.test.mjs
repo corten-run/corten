@@ -96,11 +96,12 @@ test("hydrated alerts keep their document without installing route discovery; Ho
       "lazy discovery installed a document-wide mutation observer during the hydrated journey");
     await document.dispose();
     const [home] = await Promise.all([
-      page.waitForResponse((r) => r.request().isNavigationRequest() && r.url() === base + "/"),
+      page.waitForResponse((r) => r.request().isNavigationRequest() && r.url() === base + "/?marketplace-cleanup=1"),
       page.getByRole("link", { name: "Card Market", exact: true }).click(),
     ]);
     assert.equal(home.status(), 200);
     assert.equal(home.request().resourceType(), "document");
     assert.doesNotMatch(await home.text(), /<script\b/i);
+    await expect(page.locator("h1")).toHaveText("Popular items");
   } finally { await browser.close(); }
 });
