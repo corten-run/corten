@@ -1,10 +1,15 @@
-import { readFileSync } from "node:fs";
-import { bounded, replaceProbeSource, withProbeCleanup } from "./reload-probe.mjs";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { bounded, probeSourcePath, replaceProbeSource, withProbeCleanup } from "./reload-probe.mjs";
 
 // The smallest common edit on the two real home pages. The untimed first edit
 // makes both headings literals before any timed save, without changing the titles.
 export const heading = "Popular items";
 export const fixturePath = "examples/card-market/fixtures/smoke.json";
+export const nextConfig = "bench/fullstack/apps/nextjs/tsconfig.json";
+const nextLock = "bench/fullstack/apps/nextjs/package-lock.json";
 export const pair = Object.freeze([
   Object.freeze({
     app: "corten", path: "examples/card-market/src/app.rs",
@@ -15,6 +20,95 @@ export const pair = Object.freeze([
     anchor: `<h1>${heading}</h1>`, literal: "",
   }),
 ]);
+
+/** @param {ReturnType<typeof import('./reload-probe.mjs').linkedProbeGit>} git */
+export function pairedCheckout(git) {
+  const changed = "The paired reload checkout has tracked changes other than the unstaged Next.js TypeScript config";
+  const diffArgs = ["diff", "--raw", "-z", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=none"];
+  const commit = git(["rev-parse", "--verify", "HEAD"]);
+  const indexPaths = git(["ls-files", "-v", "-z"]).split("\0").filter(Boolean);
+  if (indexPaths.some((row) => !row.startsWith("H "))) {
+    throw new Error("The paired reload checkout has hidden or unmerged index paths");
+  }
+  if (git([...diffArgs, "--cached", "--ita-visible-in-index", commit, "--"])) throw new Error(changed);
+  // Allow repository line-ending normalization, not filters that can hide different source bytes.
+  const transforming = ["filter", "ident", "working-tree-encoding"];
+  const paths = Buffer.from(indexPaths.map((row) => row.slice(2) + "\0").join(""));
+  const attrs = git(["check-attr", "--stdin", "-z", ...transforming], paths).split("\0");
+  // check-attr prints the same value for a literal filter name and its no-filter sentinel.
+  const ambiguousDriver = git(["config", "--null", "--name-only", "--list"]).split("\0")
+    .some((key) => /^filter\.(unset|unspecified)\.(clean|process)$/.test(key));
+  if (ambiguousDriver || attrs.length !== indexPaths.length * transforming.length * 3 + 1 ||
+      attrs.some((value, i) => i % 3 === 2 && value !== "unspecified" && value !== "unset")) {
+    throw new Error("The paired reload checkout has content-transforming Git attributes on tracked inputs");
+  }
+  // Seed a private index without cached file stats, so same-size, same-mtime edits still get read.
+  const dir = mkdtempSync(join(tmpdir(), "corten-paired-index-"));
+  let refusal;
+  try {
+    const index = join(dir, "index");
+    const usingSnapshot = (/** @type {string[]} */ args) => git([
+      "-c", "core.fsmonitor=false", "-c", "core.sparseCheckout=false", ...args,
+    ], undefined, index);
+    usingSnapshot(["read-tree", "--no-sparse-checkout", commit]);
+    const diff = usingSnapshot([...diffArgs, "--"]);
+    if (diff) {
+      const [change, path, extra] = diff.split("\0");
+      if (path !== nextConfig || !/^:(\d+) \1 [0-9a-f]+ [0-9a-f]+ M$/.test(change) || extra !== "") {
+        throw new Error(changed);
+      }
+    }
+  } catch (error) {
+    refusal = { error };
+    throw error;
+  } finally {
+    try {
+      rmSync(dir, { recursive: true });
+    } catch (error) {
+      if (refusal) throw new AggregateError([refusal.error, error], "The probe also failed while removing its temporary Git index", { cause: refusal.error });
+      throw error;
+    }
+  }
+  return commit;
+}
+
+const sha256 = (/** @type {Buffer} */ bytes) => createHash("sha256").update(bytes).digest("hex");
+
+/** @param {string} root @param {ReturnType<typeof import('./reload-probe.mjs').linkedProbeGit>} git */
+function pairedInputs(root, git) {
+  const commit = pairedCheckout(git);
+  const tracked = (/** @type {string} */ path) => {
+    const file = probeSourcePath(root, path);
+    const bytes = readFileSync(file);
+    if (git(["hash-object", `--path=${path}`, "--stdin"], bytes) !== git(["rev-parse", `${commit}:${path}`])) {
+      throw new Error(`The captured probe input ${path} differs from the committed source`);
+    }
+    return { file, bytes };
+  };
+  const fixture = tracked(fixturePath).bytes;
+  const tools = {
+    cargoLock: sha256(tracked("Cargo.lock").bytes),
+    nextLock: sha256(tracked(nextLock).bytes),
+    // Next dev may rewrite this file. Compare the effective bytes instead of HEAD.
+    nextTypeScriptConfig: sha256(readFileSync(probeSourcePath(root, nextConfig))),
+  };
+  return { commit, tracked, fixture, fixtureSha256: sha256(fixture), tools };
+}
+
+/** Do not publish samples until the run has restored its sources and the inputs still agree.
+ * @template T
+ * @param {string} root @param {ReturnType<typeof import('./reload-probe.mjs').linkedProbeGit>} git
+ * @param {(inputs: ReturnType<typeof pairedInputs>) => Promise<T>} run */
+export async function withPairedCheckout(root, git, run) {
+  const before = pairedInputs(root, git);
+  const result = await run(before);
+  const after = pairedInputs(root, git);
+  if (before.commit !== after.commit || before.fixtureSha256 !== after.fixtureSha256 ||
+      JSON.stringify(before.tools) !== JSON.stringify(after.tools)) {
+    throw new Error("The checkout, fixture, or build inputs changed during the probe");
+  }
+  return result;
+}
 
 /** @param {typeof pair[number]} input @param {Buffer} original */
 export function headingEdit(input, original) {
