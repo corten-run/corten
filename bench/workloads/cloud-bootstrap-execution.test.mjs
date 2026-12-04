@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -282,29 +282,54 @@ test("the marked boot command installs and reloads only its fixed SSH drop-in", 
   mkdirSync(directory);
   const script = preloginBootCommand(preloginUserDataFor(true)).replaceAll("/run/systemd/system", join(root, "run/systemd/system"))
     .replaceAll("/etc/ssh/sshd_config.d", directory).replaceAll("/usr/sbin/sshd", "sshd");
-  function run(active) {
-    return spawnSync("/bin/sh", [], { input: `systemctl() {
-      printf 'systemctl: %s\\n' "$*"
-      if test "$1" = is-active; then return ${active ? 0 : 1}; fi
+  function run({ active = true, status = active ? 0 : 3, check = 0, reload = 0, replace = false } = {}) {
+    return spawnSync("/bin/sh", [], { input: `timeout() {
+      test "$1 $2 $3" = '-k 2s 5s' || return 125
+      shift 3; "$@"
     }
-    sshd() { printf 'sshd: %s\\n' "$*"; }
+    systemctl() {
+      printf 'systemctl: %s\\n' "$*"
+      if test "$1" = is-active; then return ${status}; fi
+      if test "$1" = reload; then
+        ${replace ? `rm -- '${dropIn}'; printf 'replacement\\n' > '${dropIn}'` : ":"}
+        return ${reload}
+      fi
+    }
+    sshd() { printf 'sshd: %s\\n' "$*"; return ${check}; }
     ${script}`, encoding: "utf8", timeout: 3000 });
   }
-  const inactive = run(false);
+  const inactive = run({ active: false });
   assert.equal(inactive.status, 0, inactive.stderr);
   assert.doesNotMatch(inactive.stdout, /sshd:|reload ssh/);
   assert.equal(readFileSync(dropIn, "utf8"), "ClientAliveInterval 10\nClientAliveCountMax 2\n");
   const removeVolatile = () => rmSync(join(root, "run/systemd/system/user@0.service.d/90-corten-benchmark.conf"));
   removeVolatile();
-  const active = run(true);
+  const existing = run();
+  assert.equal(existing.status, 0, existing.stderr);
+  assert.doesNotMatch(existing.stdout, /sshd:|reload ssh/);
+  removeVolatile();
+  rmSync(dropIn);
+  const active = run();
   assert.equal(active.status, 0, active.stderr);
   assert.match(active.stdout, /sshd: -t\nsystemctl: reload ssh\.service\n$/);
   removeVolatile();
   writeFileSync(dropIn, "ClientAliveInterval 0\n");
-  const collision = run(true);
-  assert.equal(collision.status, 1);
+  const collision = run();
+  assert.equal(collision.status, 0, collision.stderr);
+  assert.match(collision.stderr, /Optional benchmark SSH keepalive was not confirmed/);
   assert.doesNotMatch(collision.stdout, /reload ssh/);
   assert.equal(readFileSync(dropIn, "utf8"), "ClientAliveInterval 0\n");
+  for (const [mode, options] of [["status timeout", { status: 124 }], ["validation", { check: 1 }], ["reload", { reload: 1 }],
+    ["replacement", { reload: 1, replace: true }]]) {
+    removeVolatile(); rmSync(dropIn, { force: true });
+    const failed = run(options);
+    assert.equal(failed.status, 0, mode);
+    assert.match(failed.stderr, /Optional benchmark SSH keepalive was not confirmed/, mode);
+    if (mode === "validation") assert.doesNotMatch(failed.stdout, /reload ssh/, mode);
+    if (mode === "replacement") assert.equal(readFileSync(dropIn, "utf8"), "replacement\n");
+    else assert.equal(existsSync(dropIn), false, mode);
+    assert.deepEqual(readdirSync(directory), mode === "replacement" ? ["00-corten-benchmark-keepalive.conf"] : [], mode);
+  }
 });
 
 function executeRootManager(t, script, { mode = "drain", marker = true, prior, quiet } = {}) {

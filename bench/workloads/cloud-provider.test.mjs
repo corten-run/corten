@@ -47,7 +47,7 @@ test("only a dedicated create sends fixed prelogin data; no command supplies use
   const marked = preloginUserDataFor(true);
   assert.ok(marked.startsWith(preloginUserData));
   assert.match(marked, /'ClientAliveInterval 10' 'ClientAliveCountMax 2'/);
-  assert.match(marked, /\/usr\/sbin\/sshd -t\n {6}systemctl reload ssh\.service/);
+  assert.match(marked, /timeout -k 2s 5s \/usr\/sbin\/sshd -t && timeout -k 2s 5s systemctl reload ssh\.service/);
   for (const [mode, args] of [["dedicated", create], ["legacy", create.with(7, "sfo2")],
     ["dedicated+ssh-keepalive", create], ["json-c32-generator-v1+ssh-keepalive", create.with(5, "c-32").with(7, "sfo2")]]) {
     const posts = [];

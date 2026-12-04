@@ -16,22 +16,31 @@ export function providerBaseMode(mode) {
 }
 // Apply on a fresh guest before the workload starts. The root-session gate, not
 // an sshd configuration read, still determines whether provisioning can proceed.
-const keepaliveUserData = preloginUserData + `    ssh_dir=/etc/ssh/sshd_config.d
-    test -d "$ssh_dir"
-    test ! -L "$ssh_dir"
-    ssh_dropin="$ssh_dir/00-corten-benchmark-keepalive.conf"
-    keepalive() { printf '%s\\n' 'ClientAliveInterval 10' 'ClientAliveCountMax 2'; }
-    test ! -L "$ssh_dropin"
-    if test -e "$ssh_dropin"; then
-      test -f "$ssh_dropin"
-      keepalive | cmp -s -- "$ssh_dropin" -
-    else
-      ( set -C; keepalive > "$ssh_dropin" )
-    fi
-    if systemctl is-active --quiet ssh.service; then
-      /usr/sbin/sshd -t
-      systemctl reload ssh.service
-    fi
+const keepaliveUserData = preloginUserData + `    ssh_keepalive() (
+      ssh_dir=/etc/ssh/sshd_config.d
+      test -d "$ssh_dir" && test ! -L "$ssh_dir" || exit 1
+      ssh_dropin="$ssh_dir/00-corten-benchmark-keepalive.conf"
+      ssh_stage=$(mktemp -- "$ssh_dir/.corten-benchmark-keepalive.XXXXXXXX") || exit 1
+      trap 'rm -f -- "$ssh_stage"' EXIT
+      printf '%s\\n' 'ClientAliveInterval 10' 'ClientAliveCountMax 2' > "$ssh_stage" || exit 1
+      test ! -L "$ssh_dropin" || exit 1
+      if test -e "$ssh_dropin"; then
+        test -f "$ssh_dropin" && cmp -s -- "$ssh_stage" "$ssh_dropin" || exit 1
+        exit 0
+      fi
+      ln -T -- "$ssh_stage" "$ssh_dropin" || exit 1
+      ssh_apply() {
+        if timeout -k 2s 5s systemctl is-active --quiet ssh.service; then
+          timeout -k 2s 5s /usr/sbin/sshd -t && timeout -k 2s 5s systemctl reload ssh.service
+        else
+          test "$?" -eq 3
+        fi
+      }
+      ssh_apply && exit 0
+      test ! -L "$ssh_dropin" && test "$ssh_stage" -ef "$ssh_dropin" && rm -f -- "$ssh_dropin"
+      exit 1
+    )
+    if ! ssh_keepalive; then printf '%s\\n' 'Optional benchmark SSH keepalive was not confirmed' >&2; fi
 `;
 export const preloginUserDataFor = (sshKeepalive) => sshKeepalive === true ? keepaliveUserData : preloginUserData;
 export const providerUserData = (mode) => mode === "legacy" ? undefined : preloginUserDataFor(keepaliveMode(mode));

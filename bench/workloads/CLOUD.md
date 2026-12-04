@@ -2935,9 +2935,11 @@ Browser use fixed cloud-config with `ClientAliveInterval 10` and
 `ClientAliveCountMax 2` to help OpenSSH close connections whose clients no
 longer answer. This does not close healthy idle connections, and the job still
 requires zero root sessions. The operating system's running listener determines
-whether keepalives take effect. The new host state records `sshKeepalive: true`
-so retirement binds the exact create payload. There is no change to existing
-hosts, offline handoff, or benchmark job, packer or unit bytes.
+whether keepalives take effect. A conflict or an unsuccessful bounded check or
+reload does not fail cloud-init; the hook rolls back only a drop-in it installed.
+The new host state records `sshKeepalive: true` so retirement binds the create
+payload, not whether the listener applied it. Existing hosts, offline handoff,
+and benchmark job, packer and unit bytes are unchanged.
 
 Both this handoff and the preceding `"after-start"` handoff keep the same
 quiet interval. The last login before the drain starts the
