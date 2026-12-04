@@ -94,9 +94,10 @@ export function serveProviderWorker(dependencies = {}) {
           return { format: "module", source, shortCircuit: true };
         } });
         const engine = await import(pathToFileURL(join(directory, "cloud-provider-engine.mjs")).href);
-        ({ providerFailure, pendingCreate, quarantineCensusTargets } = await import(pathToFileURL(join(directory, "cloud-options.mjs")).href));
+        const options = await import(pathToFileURL(join(directory, "cloud-options.mjs")).href);
+        ({ providerFailure, pendingCreate, quarantineCensusTargets } = options);
         const contract = await import(pathToFileURL(join(directory, "cloud-contract.mjs")).href);
-        host = contract.providerCreateHost(message.createMode); catalogCommand = contract.fleetCatalogCommand;
+        host = contract.providerCreateHost(options.providerBaseMode(message.createMode)); catalogCommand = contract.fleetCatalogCommand;
         const { createProviderEngine } = engine;
         ({ isSettledAccountFailure, isSettledCatalogFailure } = engine);
         run = createProviderEngine({ ...dependencies, repo: process.cwd(), interrupted: () => closing, createMode: message.createMode }); result = "ready";

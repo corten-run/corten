@@ -5,7 +5,7 @@ import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { benchPackagePaths, controller, publicError, sealedWithdrawal } from "./droplet.mjs";
 import { digest, regular, resolveStateRoot } from "./cloud-local.mjs";
-import { absentCollectionCandidate, absentCollectionPolicy, controllerFailure, controllerState, full, parseDropletArgs, providerFailure, routeStages,
+import { absentCollectionCandidate, absentCollectionPolicy, bootstrapProviderMode, controllerFailure, controllerState, full, parseDropletArgs, providerFailure, routeStages,
   sealedCollectionCandidate, sealedCollectionPolicy, unsentCreate, unsentDelete } from "./cloud-options.mjs";
 import { controlCheckpoint, shellTransport } from "./cloud-transport.mjs";
 import { sourceUrl } from "./cloud-remote.mjs";
@@ -540,8 +540,9 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
   if (options.group !== undefined) {
     const bytes = regular(resolve(options.fleet), 1024 * 1024);
     assert.equal(digest(bytes), plan.subject.fleetSha256, "approved fleet bytes changed");
-    providerRun = providerFactory({ repo, interrupted, createMode: fleetCreateMode(options.group,
-      requireStagedFleet(JSON.parse(bytes)), admission?.placement?.region) });
+    const fleet = requireStagedFleet(JSON.parse(bytes));
+    providerRun = providerFactory({ repo, interrupted,
+      createMode: bootstrapProviderMode(fleetCreateMode(options.group, fleet, admission?.placement?.region), fleet) });
   }
   let entered = false;
   const absenceOnly = plan.subject.recovery?.policy === absentCollectionPolicy ? plan.subject.recovery : undefined;
