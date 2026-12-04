@@ -57,7 +57,10 @@ test("planning lists the paired reload probe separately from official inventory 
     assert.deepEqual(p.standaloneDiagnostics, [
       { id: "paired-save-to-reload", entry: "bench/fullstack/paired-reload.mjs", apps: ["corten", "nextjs"] },
     ]);
-    assert.equal(p.retainedFamilies.find(({ id }) => id === "save-to-reload").status, "not-implemented");
+    assert.deepEqual(p.retainedFamilies.find(({ id }) => id === "save-to-reload"), {
+      id: "save-to-reload", status: "not-implemented",
+      reason: "No grouped save-to-reload harness is implemented. The standalone diagnostics do not supply group evidence.",
+    });
     assert.ok(!p.retainedFamilies.some(({ id }) => id === "paired-save-to-reload"));
   }
 });
