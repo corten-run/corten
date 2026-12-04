@@ -183,6 +183,7 @@ test("the prior Solid 2 graph replays only with its own registry and native comp
   const result = evaluateLatestStable(prior);
   assert.equal(result.valid, true, JSON.stringify(result.errors));
   assert.equal(result.observation.packages["@solidjs/compiler"].version, "2.0.2");
+  assert.equal(result.observation.packages["@remix-run/test"].version, "1.2.0");
   assert.ok(result.candidates.every((row) => row.latestStableEligible));
   assert.equal(result.groupComparisonEligible, false);
 
@@ -205,7 +206,7 @@ test("the pinned prior policy still excludes Solid and cannot be paired with the
   assert.equal(solid.reason, unsupportedSolidReason);
   assert.equal(solid.latestStableEligible, false);
   assert.equal(Object.hasOwn(result.observation.packages, "@solidjs/compiler"), false);
-  invalid({ ...candidateInputs(), policy: prior.policy }, "manifest:babel-preset-solid:non-exact-or-shadowed-root");
+  invalid({ ...candidateInputs(), policy: prior.policy }, "manifest:unreviewed-overrides");
 });
 
 for (const [what, edit, error] of [
@@ -247,7 +248,7 @@ test("production builder recomputes candidate-specific latest targets without in
   assert.equal(result.groupComparisonEligible, false);
   const { packages } = result.observation;
   for (const [name, version] of Object.entries({ "@babel/core": "8.1.5", "@babel/parser": "8.1.5", "solid-js": "2.0.4",
-    "@solidjs/web": "2.0.4", "@solidjs/compiler": "2.0.3", vue: "3.5.47", "@vue/compiler-sfc": "3.5.47", svelte: "5.60.1", remix: "3.3.0", "@remix-run/test": "1.2.0" }))
+    "@solidjs/web": "2.0.4", "@solidjs/compiler": "2.0.3", vue: "3.5.47", "@vue/compiler-sfc": "3.5.47", svelte: "5.60.2", remix: "3.4.0", "@remix-run/test": "1.2.1" }))
     assert.equal(packages[name].version, version, name);
   const esbuilds = (row) => row.dependencies.filter((d) => d.package === "esbuild");
   const root = { path: "node_modules/esbuild", package: "esbuild", version: "0.28.2" };
@@ -323,7 +324,7 @@ for (const [name, key, edit] of [
   ["lock duplicate framework", "lockfile", (p) => { p.packages["node_modules/somewhere/node_modules/react"] = { version: "19.3.1" }; }],
   ["unrelated nested esbuild", "lockfile", (p) => { p.packages["node_modules/remix/node_modules/esbuild"] = { version: "0.28.2" }; }],
   ["forged Remix test range", "lockfile", (p) => { p.packages["node_modules/@remix-run/test"].dependencies.esbuild = "^0.28.0"; }],
-  ["unreviewed Remix test release", "lockfile", (p) => { p.packages["node_modules/@remix-run/test"].version = "1.2.1"; }],
+  ["unreviewed Remix test release", "lockfile", (p) => { p.packages["node_modules/@remix-run/test"].version = "1.2.2"; }],
   ["forged Solid web peer", "lockfile", (p) => { p.packages["node_modules/@solidjs/web"].peerDependencies["solid-js"] = "^1.9.16 || ^2.0.3"; }],
   ["missing native compiler archive checksum", "lockfile", (p) => { delete p.packages["node_modules/@solidjs/compiler-linux-x64-gnu"].integrity; }],
   ["unpublished compiler archive", "lockfile", (p) => { p.packages["node_modules/@solidjs/compiler"].resolved = "https://example.test/compiler.tgz"; }],

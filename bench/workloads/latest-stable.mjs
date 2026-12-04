@@ -115,7 +115,7 @@ function evaluateLegacy(input = {}) {
 // Reviewed primary-registry observation supplied on 2026-12-04 UTC. These facts
 // cannot be advanced by editing a policy date, a lock or an authored verdict.
 // New observations require source review; this is not a network latest resolver.
-const currentObservedAt = "2026-12-04T01:36:48.997Z";
+const currentObservedAt = "2026-12-04T03:27:02.285Z";
 const priorCompilerObservedAt = "2026-11-22T19:13:18.740Z";
 const previousObservedAt = "2026-11-17T14:50:31.991Z";
 const priorSolid2 = Object.freeze({
@@ -125,7 +125,7 @@ const priorSolid2 = Object.freeze({
 });
 const reviewedSolid2 = Object.freeze({
   metadata: "aa32cc040bf5399466d5800160036e74ab39d62bf91750dd2ed0b6fc501fd2d8",
-  observedAt: "2026-12-04T01:36:48.997Z",
+  observedAt: "2026-12-04T03:27:00.814Z",
   version: solidCompilerVersion,
 });
 const solid2Roots = Object.freeze(["@solidjs/compiler", "@solidjs/web", "esbuild", "solid-js"]);
@@ -156,15 +156,15 @@ const reviewedRegistry = Object.freeze({
   "esbuild": ["0.28.2", "7a6838097b106ef5d8877fd543a1e25c46e5eb1730945fb7e57bc467c12c7c8c"],
   "react": ["19.3.1", "ecf8c02b9096a7813842d87fae50a707a8809c5c3d0ec6b359ac51d40188ff6f"],
   "react-dom": ["19.3.1", "2d72d7d33a8b0fea5614e1b415d06470877efa8eebbdf638cee04e5b83c2c7a5"],
-  "remix": ["3.3.0", "a9a2909f0f864315f895a393aa861a92220ad8645e3db46d0bc1e0e4a14b72cc"],
+  "remix": ["3.4.0", "780d6858ff8b09575c82c95e79c5a7d82c2d1cee4f4dbeed97e9f95cfe039075"],
   "solid-js": ["2.0.4", "507ab3336d6855ace8b57dca83543003201ef7dd09d87ffb6f5f05271b243de4"],
-  "svelte": ["5.60.1", "d3d1eb145ebe16590fd9eaae3b320ab9c55efef34072fedbe7ceb2b9d29c23f8"],
+  "svelte": ["5.60.2", "2bf90cabc79ed2234f398b92a4e6dfcc918c48bf0f7990f2162073332df5ee62"],
   "vue": ["3.5.47", "0406e8424a13508ada65f8fddda83eec9291f2026120aec46c8cc726d5f22990"],
   "@vue/compiler-sfc": ["3.5.47", "9f7f171771a7393e2ad5f8a22df12bb3eb826ff5ba21cf2aff96dae27358686b"],
   "@babel/parser": ["8.1.5", "7faed9ba1efcdf55205e561cf8862b149c9df1046b82d85ac0ce62d153146a4c"],
   "babel-plugin-jsx-dom-expressions": ["0.40.14", "5b401b6520332ddd9fac5dc2d285e31d8bffa6d14b2c6e02dbf81e5174ce3ed5"],
   "@solidjs/web": ["2.0.4", "3cd639b41ee56abd24e1cf18f1dc315021965dd08c4584a8f9f7f248a4a46de5"],
-  "@remix-run/test": ["1.2.0", "ead3050b1573b90332c09ec7f2e8e3f5ee611e352d87a6c4da7aab7e33d0104e"],
+  "@remix-run/test": ["1.2.1", "8fde009da5fa564ed6dce0fa21b54d4f5249059c5a27b3079a4545778daf04bf"],
 });
 const priorCompilerRegistry = Object.freeze({
   "@babel/core": ["8.1.3", "752efc828684eb735e3e212bb5f7cc3a00cc715758aebbef2b353c3a1ebf223f"],
@@ -285,7 +285,7 @@ function evaluateCandidates(input) {
     "tooling:parser-lock-mismatch");
     need(lock?.lockfileVersion === 3 && lock.packages?.[""], "lockfile:invalid-shape");
     need(manifest && typeof manifest === "object" && !Array.isArray(manifest), "manifest:invalid-shape");
-    const remixTestVersion = reviewedRegistry["@remix-run/test"][0];
+    const remixTestVersion = observations["@remix-run/test"]?.version;
     // Keep the private test tool in its published range and outside
     // GHSA-g7r4-m6w7-qqqr, without changing the actual benchmark bundler.
     const overrides = previous ? { "@remix-run/test": { esbuild: "$esbuild" } }
