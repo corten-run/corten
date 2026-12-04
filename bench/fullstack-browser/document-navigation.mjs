@@ -32,6 +32,16 @@ export const accountsForActionResources = (proof, action) => proof?.initialDocum
   || proof?.astroDocumentResources?.includes(action);
 export const usesReplacementDocumentResources = (app) => app === "tanstack-start" || app === "react-router";
 
+function exactReplacementHome(journal, requests, retiring, at, landing) {
+  const matches = requests.filter(({ dispatch, terminal }) => dispatch.frame === retiring?.frame
+    && dispatch.loader === retiring?.loader && dispatch.type === "Document" && dispatch.path?.startsWith("/marketplace/")
+    && dispatch.scheme === "http:" && terminal.event === "Network.loadingFinished"
+    && ordered(dispatch.receivedAt, terminal.receivedAt, at));
+  return journal.contextConfiguration?.replacementHome === true && matches.length === 1
+    && digest(matches[0].dispatch.replacementHomeSha256) && landing.replacementHome === true
+    && landing.sameDocumentOrigin === true && matches[0].dispatch.replacementHomeSha256 === landing.urlSha256;
+}
+
 // Only these two hydration call paths in reviewed emitted bodies are known.
 // CDP uses byte offsets for Wasm and zero-based line/column for JavaScript.
 const leptosBootstrap = {
@@ -658,11 +668,13 @@ export function replayDocumentNavigation(e, profile, { observationMs, maxCleanup
         && d.frame === binding.frame && d.loader === binding.loader && d.identityObservation?.uniqueId === binding.uniqueId
         && ordered(at, binding.observedAt, after.at, d.observedAt, d.identityObservation.startedAt, d.identityObservation.finishedAt, b.terminalStartedAt));
       need(documents.length === 1, "Replacement parser observation not bound to its observed scope/document");
+      let retiring;
       if (before) {
         const actual = replacedRealm(before, after);
         need(actual, "Same-realm work cannot use the document replacement alternative");
         same(retirement, actual, "Retention summary differs from resource replacement");
         const proof = validatePlatformRetirement(j, { realm: before.realm, retiredAt: at, observationMs });
+        retiring = proof.binding;
         need(proof.outcome === "proved" && proof.replacement.binding.realm === after.realm && proof.replacement.commit.path === path
           && ordered(at, proof.replacement.commit.receivedAt, binding.observedAt, after.at), proof.reasons.join("; ") || "Replacement proof does not bind the next observed realm");
       }
@@ -678,7 +690,7 @@ export function replayDocumentNavigation(e, profile, { observationMs, maxCleanup
       if (path === "/") {
         need(docs.length === 1 && final.response?.status === 200, "Cleanup landing must be one successful HTML document");
         if (usesReplacementDocumentResources(e.architecture))
-          need(final.dispatch.replacementHome === true, "Exact Marketplace cleanup landing not observed");
+          need(exactReplacementHome(j, network.requests, retiring, at, final.dispatch), "Exact Marketplace cleanup landing not observed");
       }
       const proven = new Map();
       for (const nativeRequest of native) {
@@ -959,7 +971,8 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
         && statuses.includes(final.response?.status) && docs.every((r) => r.dispatch.request === final.dispatch.request)
         && docs.slice(0, -1).every((r) => r.terminal.event === "native-redirect"), "JS replacement requires one observed document chain to the action destination");
       if (landing && usesReplacementDocumentResources(e.architecture))
-        need(docs.length === 1 && final.dispatch.replacementHome === true, "Exact Marketplace cleanup landing not observed");
+        need(docs.length === 1 && exactReplacementHome(j, network.requests, proof.binding, at, final.dispatch),
+          "Exact Marketplace cleanup landing not observed");
       let canceled;
       if (observedLandingCancellation && cortenLanding && !lateHome) {
         // The already reconciled network supplies exactly one sample at each

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { intentionalDisabledPreload, isScriptPreload } from "../catalog/check.mjs";
 import { nativeOriginId, responseDateHash } from "./cancellations.mjs";
-import { astroClientRouterPath, leptosAssetScript, leptosWasmInitiator, replacementHomeURL, svelteKitDataType } from "./navigation.mjs";
+import { astroClientRouterPath, leptosAssetScript, leptosWasmInitiator, replacementHome, replacementHomeURL, svelteKitDataType } from "./navigation.mjs";
 
 function address(value) {
   try { const url = new URL(value); return { scheme: url.protocol, path: ["http:", "https:", "ws:", "wss:"].includes(url.protocol) ? url.pathname : null }; }
@@ -298,15 +298,21 @@ export class PlatformLifecycle {
     cdp.on("Network.webSocketClosed", (e) => record("Network.webSocketClosed", { request: e.requestId, at: e.timestamp }));
     cdp.on("Network.requestWillBeSent", (e) => {
       const leptosInitiator = this.leptosScripts && e.request.method === "POST" ? leptosWasmInitiator(e, this.leptosScripts) : null;
-      const opening = this.contextConfiguration.leptosHome && e.type === "Document" && e.frameId === this.target?.target
+      const opening = (this.contextConfiguration.leptosHome || this.contextConfiguration.replacementHome === true)
+        && e.type === "Document" && e.frameId === this.target?.target
         ? URL.parse(e.request.url) : null;
+      const loopback = opening?.protocol === "http:" && opening.hostname === "127.0.0.1"
+        && !opening.username && !opening.password;
       const data = this.contextConfiguration.svelteKitData === true && e.frameId === this.target?.target && e.type === "Fetch" && e.request.method === "GET"
         && svelteKitDataDestination(e.request.url);
       const astroInitiator = astroHistory ? this.astroFetchCaller(e) : null;
       record("Network.requestWillBeSent", { request: e.requestId, frame: e.frameId ?? null, loader: e.loaderId, type: e.type, method: e.request.method, at: e.timestamp, wall: e.wallTime * 1000, ...address(e.request.url), urlSha256: urlHash(e.request.url),
-        ...(opening?.protocol === "http:" && opening.hostname === "127.0.0.1" && opening.pathname !== "/"
+        ...(this.contextConfiguration.leptosHome && opening?.protocol === "http:" && opening.hostname === "127.0.0.1" && opening.pathname !== "/"
           ? { homeUrlSha256: urlHash(opening.origin + "/") } : {}),
-        ...(e.type === "Document" && replacementHomeURL(e.request.url) ? { replacementHome: true } : {}),
+        ...(this.contextConfiguration.replacementHome === true && loopback && opening.pathname.startsWith("/marketplace/")
+          ? { replacementHomeSha256: urlHash(opening.origin + replacementHome) } : {}),
+        ...(this.contextConfiguration.replacementHome === true && opening && replacementHomeURL(e.request.url)
+          ? { replacementHome: true } : {}),
         document: { ...address(e.documentURL), urlSha256: urlHash(e.documentURL) }, sameDocumentOrigin: sameOrigin(e.request.url, e.documentURL), initiator: { type: e.initiator?.type ?? null, ...address(e.initiator?.url), urlSha256: urlHash(e.initiator?.url), sameDocumentOrigin: sameOrigin(e.initiator?.url, e.documentURL), line: e.initiator?.lineNumber ?? null,
           request: e.initiator?.requestId ?? null }, redirectStatus: e.redirectResponse?.status ?? null,
         redirectHasExtraInfo: e.redirectHasExtraInfo,

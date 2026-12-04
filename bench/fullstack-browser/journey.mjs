@@ -233,7 +233,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     lifecycle = new PlatformLifecycle(cdp, await browser.newBrowserCDPSession(), { javaScriptEnabled: profile.js,
       ...(traceLeptos ? { leptosHome: true } : {}), ...(leptosWrites ? { leptosWrites } : {}),
       ...(traceSvelteKit ? { svelteKitData: true } : {}), ...(traceHotwire ? { hotwireHome: true } : {}),
-      ...(traceAstro ? { astroHistory: true } : {}) }); await lifecycle.enable();
+      ...(traceAstro ? { astroHistory: true } : {}),
+      ...(usesReplacementDocumentResources(app) ? { replacementHome: true } : {}) }); await lifecycle.enable();
     network.attachCDP(cdp, lifecycle);
     resources = new ResourceAudit(page, cdp, profile.js, lifecycle);
     await lifecycle.enableDomains(); await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
