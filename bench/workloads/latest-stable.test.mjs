@@ -308,7 +308,10 @@ for (const [name, key, edit] of [
   ["invented unsupported peer", "policy", (p) => { p.unsupported = { app: "react", reason: unsupportedSolidReason }; }],
   ["unsupported field missing", "policy", (p) => { delete p.unsupported; }],
   ["new compiler source missing", "policy", (p) => { delete p.solid2; }],
-  ["new compiler source not exact", "policy", (p) => { p.solid2.raw += " "; }],
+  ["new compiler source bytes differ despite a matching length", "policy", (p) => {
+    p.solid2.raw += " ";
+    p.solid2.bytes = Buffer.byteLength(p.solid2.raw);
+  }],
   ["unknown schema", "policy", (p) => { p.schema = "benchmark-latest-stable-policy/v3"; }],
   ["manifest alternate version", "manifest", (p) => { p.devDependencies.react = "19.0.0"; }],
   ["manifest alternate resolution", "manifest", (p) => { p.dependencies = { react: "19.3.1" }; }],
