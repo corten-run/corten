@@ -1,4 +1,4 @@
-import { base, engine, seen, check, driverStep, reportChecksAfter, withCleanup, withPage } from "./helpers.mjs";
+import { base, engine, seen, check, driverStep, deliverFixture, reportChecksAfter, watchRoute, withCleanup, withPage } from "./helpers.mjs";
 
 export async function dataClients(page, browser) {
   // Without the page's cookie: the three stocks a first visit watches.
@@ -12,12 +12,13 @@ export async function dataClients(page, browser) {
   const talk = (/** @type {string} */ url) =>
     new Promise((resolve) => {
       const socket = new WebSocket(url);
-      socket.onopen = () => socket.send("ACME");
+      let opened = false;
+      socket.onopen = () => { opened = true; socket.send("ACME"); };
       socket.onmessage = (e) => {
         resolve(e.data);
         socket.close();
       };
-      socket.onerror = () => resolve("refused");
+      socket.onerror = () => resolve(opened ? "failed after opening" : "refused");
       setTimeout(() => resolve("no answer"), 4000);
     });
   const quotesUrl = `${base.replace(/^http/, "ws")}/quotes`;
@@ -25,16 +26,18 @@ export async function dataClients(page, browser) {
   check("a WebSocket from the page's own origin is sent the stock it names", quoted.startsWith("{") && JSON.parse(quoted).id === "ACME", quoted);
   const name = "other-origin data client";
   const url = "http://other.test/";
-  await reportChecksAfter((record) => withPage(browser, name, (elsewhere) => withCleanup(async () => {
-    await driverStep(`${name}: install its route`, elsewhere.route(url,
-      (route) => route.fulfill({ contentType: "text/html", body: "<title>Other</title>" })));
-    await driverStep(`${name}: open the other origin`, elsewhere.goto(url, { timeout: 10_000 }), 10_000);
-    const crossed = await driverStep(`${name}: read its WebSocket refusal`, elsewhere.evaluate(talk, quotesUrl));
-    record("another site's page cannot open it", crossed === "refused", String(crossed));
-  }, async () => {
-    // CI's Firefox once stalled here (#317). Let go of the route before closing its
-    // context, and name both steps so an unacknowledged close cannot look like a pass.
-    seen(`[${engine}] (step) closing the other site's page`);
-    await driverStep(`${name}: remove its routes`, elsewhere.unrouteAll({ behavior: "ignoreErrors" }));
-  })));
+  await reportChecksAfter((record) => withPage(browser, name, (elsewhere) => {
+    const fixture = watchRoute(elsewhere, name, url,
+      (route) => deliverFixture(`${name}: deliver the page`, route, { contentType: "text/html", body: "<title>Other</title>" }));
+    return withCleanup(async () => {
+      await fixture.install();
+      await driverStep(`${name}: open the other origin`, elsewhere.goto(url, { timeout: 10_000 }), 10_000);
+      const crossed = await driverStep(`${name}: read its WebSocket refusal`, elsewhere.evaluate(talk, quotesUrl));
+      record("another site's page cannot open it", crossed === "refused", String(crossed));
+    }, async () => {
+      // CI's Firefox once stalled here (#317). Drain the route before closing the context.
+      seen(`[${engine}] (step) closing the other site's page`);
+      await fixture.remove();
+    });
+  }));
 }
