@@ -2184,11 +2184,14 @@ where
                     // client gets the answers before it and no part of this one, as with hyper;
                     // otherwise what it has is cut short. After a failed read those answers go
                     // only as far as the transport takes them without waiting.
-                    Err(_) if conn.unwrite() => {
-                        conn.end_with(End::Cut).await;
+                    Err(error) => {
+                        // Dropped before the wait below, so it takes no room in the future.
+                        drop(error);
+                        if conn.unwrite() {
+                            conn.end_with(End::Cut).await;
+                        }
                         return None;
                     }
-                    Err(_) => return None,
                 }
             } else if conn.feed.is_some() && conn.finish_empty().await.is_err() {
                 // As for a response with a body, a reset can cancel an empty answer while the
