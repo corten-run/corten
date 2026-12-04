@@ -12236,6 +12236,7 @@ rules something out.
     arrive after the first read on the no-wait path, or after the limit, can still cause a
     reset. The socket test requires a complete answer followed by EOF rather than counting a
     reset as a close.
+    `a_closing_answer_still_queued_to_send_is_not_reset_by_unread_input` fails without the drain.
 
     On a runtime with no clock (built with `enable_io()` alone) making a timer panics. A server
     of the own connection asks once, as it starts, whether its runtime has one, by making a

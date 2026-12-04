@@ -4466,6 +4466,45 @@ async fn a_closing_answer_is_followed_by_eof_even_with_unread_input() {
     served.stop().await;
 }
 
+/// A closing answer is delivered whole when unread input is behind its request, even where most
+/// of it is still in the server's send queue as the connection closes. Closing a socket with
+/// unread input resets it, and the reset drops what the kernel had yet to send; a socket whose
+/// input was read and dropped first ends with the FIN its shutdown sent, and the kernel goes on
+/// delivering the answer after the server has let go of it. So the client here takes in only a
+/// few KiB of a larger answer and reads nothing until the server has closed the socket, which
+/// it knows when a second connection is served under a cap of one (`Watched` closes the socket
+/// before giving its place back).
+#[tokio::test]
+async fn a_closing_answer_still_queued_to_send_is_not_reset_by_unread_input() {
+    const SIZE: usize = 256 * 1024;
+    let body = Bytes::from(vec![b'x'; SIZE]);
+    let large = move || {
+        let body = body.clone();
+        async move { body }
+    };
+    let table = Table::new().route("/", get(|| async { "hi" })).route("/large", get(large));
+    let served = Served::start(App::new(Routes::from(table)).max_connections(1), true).await;
+    // Set before connecting, so the window the client offers is a few KiB from the start.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.set_recv_buffer_size(4096).unwrap();
+    let mut client = socket.connect(served.addr).await.unwrap();
+    // Past the server's first read, so some is still unread in the kernel at the close, and well
+    // under what a close reads past.
+    let unread = GET.repeat(228);
+    let request = format!("GET /large HTTP/1.1\r\n{HOST}connection: close\r\n\r\n{unread}");
+    client.write_all(request.as_bytes()).await.unwrap();
+    let got = served.closed(format!("GET / HTTP/1.1\r\n{HOST}connection: close\r\n\r\n")).await;
+    assert_eq!(statuses(&got), [200], "the first connection has closed: {got}");
+    let mut wire = Vec::new();
+    let read = tokio::time::timeout(SOON, client.read_to_end(&mut wire)).await.expect("the answer ends");
+    assert!(read.is_ok(), "clean EOF, not a reset, after {} bytes: {read:?}", wire.len());
+    let head = find(&wire, b"\r\n\r\n").expect("a whole head") + 4;
+    assert!(wire.starts_with(b"HTTP/1.1 200 "), "{}", String::from_utf8_lossy(&wire[..head]));
+    assert_eq!(wire.len() - head, SIZE, "the whole body");
+    assert!(wire[head..].iter().all(|&byte| byte == b'x'));
+    served.stop().await;
+}
+
 #[tokio::test]
 async fn a_client_that_leaves_without_its_body_releases_its_handler_or_stream() {
     for framing in ["content-length: 5", "transfer-encoding: chunked"] {
