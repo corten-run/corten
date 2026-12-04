@@ -1320,16 +1320,19 @@ test("Rust CI reuses only a green exact main base for an audited prose diff", as
   }
 });
 
-test("Rust reuse for standalone Node adapters requires one audited app and a verified base", async t => {
+test("Rust reuse for standalone Node adapters requires an audited app group and a verified base", async t => {
   const { cwd, git, write, commit, merge } = fixture(t);
   const astro = "bench/fullstack/apps/astro/";
   const nuxt = "bench/fullstack/apps/nuxt/";
   const svelte = "bench/fullstack/apps/sveltekit/";
+  const react = "bench/fullstack/apps/react-router/";
+  const tanstack = "bench/fullstack/apps/tanstack-start/";
   const manifest = astro + "package.json";
   const lock = astro + "package-lock.json";
   const guide = "bench/fullstack/README.md";
   const refresh = "bench/fullstack/server-refresh.md";
-  for (const app of [astro, nuxt, svelte]) for (const name of ["package.json", "package-lock.json"]) write(app + name);
+  const pair = [react + "package.json", react + "package-lock.json", tanstack + "package.json", tanstack + "package-lock.json"];
+  for (const app of [astro, nuxt, svelte, react, tanstack]) for (const name of ["package.json", "package-lock.json"]) write(app + name);
   for (const path of [guide, refresh, "package.json", "package-lock.json", "bench/package-lock.json", "Cargo.lock", ".node-version"]) write(path);
   const base = commit();
   const plan = (paths, applyMode, branch = "codex/bench-input-fixture") => {
@@ -1351,15 +1354,20 @@ test("Rust reuse for standalone Node adapters requires one audited app and a ver
     return Response.json({ workflow_runs: [verified] });
   };
   for (const paths of [[manifest, lock, refresh, "changelog.d/pr-123-1.md"], [nuxt + "package-lock.json", refresh],
-    [svelte + "package.json", svelte + "package-lock.json", guide]]) {
+    [svelte + "package.json", svelte + "package-lock.json", guide],
+    [react + "package-lock.json", refresh], [tanstack + "package.json", refresh],
+    [...pair, refresh, "changelog.d/pr-123-1.md"]]) {
     assert.equal(await canReuseRust(plan(paths), cwd, green), true, paths.join(", "));
   }
-  const pure = plan([lock]);
+  const pure = plan(pair);
   assert.equal(await canReuseRust(pure, cwd, async () => Response.json({ workflow_runs: [] })), false);
   for (const [paths, change, branch] of [
     [[manifest, nuxt + "package-lock.json"]], [[refresh]], [[manifest, "bench/fullstack/other.md"]],
     [[manifest, "bench/workloads/multicore/README.md"]], [[manifest, astro + "src/App.astro"]], [[manifest, guide]],
     [[manifest, "bench/fullstack/apps/nextjs/package.json"]],
+    [[...pair, manifest]], [[...pair, guide]], [[...pair, tanstack + "src/router.tsx"]],
+    [[...pair, ".node-version"]],
+    [pair, () => git("update-index", "--chmod=+x", react + "package-lock.json")],
     ...["package.json", "package-lock.json", "bench/package-lock.json", "Cargo.lock", ".node-version",
       ".github/workflows/ci.yml", "crates/corten/src/lib.rs", "scripts/build-js.mjs"].map(path => [[manifest, path]]),
     [[lock], () => { chmodSync(join(cwd, lock), 0o755); git("update-index", "--chmod=+x", lock); }],
@@ -1378,6 +1386,20 @@ test("Rust reuse for standalone Node adapters requires one audited app and a ver
     let called = false;
     assert.equal(await canReuseRust(env, cwd, async url => { called = true; return green(url); }), false, paths.join(", "));
     assert.equal(called, false, paths.join(", "));
+  }
+});
+
+test("React Router and TanStack package edits retain their own Catalog parity and Evidence", () => {
+  const react = "bench/fullstack/apps/react-router/package-lock.json";
+  const tanstack = "bench/fullstack/apps/tanstack-start/package-lock.json";
+  const notes = ["bench/fullstack/server-refresh.md", "changelog.d/pr-123-1.md"];
+  for (const [inputs, expected] of [[[react], ["react-router"]], [[tanstack], ["tanstack-start"]],
+    [[react, tanstack], ["react-router", "tanstack-start"]]]) {
+    const paths = [...inputs, ...notes];
+    assert.deepEqual(selectScope(allApps, inputs), { apps: allApps.filter(app => expected.includes(app)), json: false });
+    assert.deepEqual(selectScope(allApps, paths),
+      { apps: allApps.filter(app => app === "corten" || expected.includes(app)), json: true });
+    assert.equal(selectEvidence(paths), true);
   }
 });
 
