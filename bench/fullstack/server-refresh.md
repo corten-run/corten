@@ -403,3 +403,11 @@ submission, and navigation. React, Vite, the Node image, app code and workload
 definitions keep their existing pins or bytes. The framework and its resolved
 dependencies change future builds and compiled assets, not the inputs of saved
 results or pinned reservations. No performance effect was measured.
+
+## FastAPI framework patch (2026-12-04)
+
+The FastAPI benchmark app takes [FastAPI 0.165.1](https://github.com/fastapi/fastapi/releases/tag/0.165.1),
+which fixes multiple upload pickers in Swagger UI and updates translations.
+The app retains Uvicorn, OpenTelemetry and the Python image pins. The FastAPI
+patch changes a future build input, not a saved result or pinned reservation.
+No performance effect was measured.
