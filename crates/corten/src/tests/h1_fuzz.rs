@@ -139,8 +139,11 @@
 //!    RFC 9112 section 7.1 to where the walk ends, not only as hyper's more lenient reader takes
 //!    it; and behind a client's half-close, own leaves no whole request of the stream unanswered,
 //!    and no bytes the request parser refuses as a head unrefused: any the common parser refuses,
-//!    whole or not, and a whole head longer than the limit, with a target that is no URI, or with
-//!    framing that parser refuses.
+//!    whole or not, a whole head longer than the limit, with a target that is no URI, or with
+//!    framing that parser refuses, and bytes not yet a whole head that reach the limit, the empty
+//!    lines before them counted. The walk does not hold the connection's limits on a body's
+//!    extensions and trailers, nor the class its 400 to more than 32 bytes of empty lines before a
+//!    head short of the limit ([`bodies_in_the_grammar`], [`refused_as_a_head`]).
 //!
 //! The servers of a run are on one thread, the run's own, over pipes in memory, with tokio's time
 //! paused: a client that waits for the server to go quiet waits until every task is idle, not for
@@ -1463,7 +1466,7 @@ fn cut_short(request: &httparse::Request<'_, '_>, body: &[u8]) -> bool {
 /// a whole trailer line is a field line, and the sizes add up without wrapping; a size the end cut
 /// still fits in a size, a size line the end cut, finished in as few bytes as it can be (an
 /// extension the end cut made whole as shortly as it can be, then the CRLF), ends with its chunk
-/// behind it at an offset this walk holds (a `usize`, a bound of this walker's and not of the
+/// data behind it at an offset this walk holds (a `usize`, a bound of this walker's and not of the
 /// connection's reader or of RFC 9112 section 7.1), and any other line the end cut is the start
 /// of one some bytes behind could finish: extensions as the grammar has them
 /// ([`extensions_begun`]), or a field line ([`field_line_begun`]), or, cut at its CR, which only
@@ -1475,8 +1478,9 @@ fn chunks_cut_short(body: &[u8]) -> bool {
         let digits = rest.iter().take_while(|byte| byte.is_ascii_hexdigit()).count();
         let size = (digits > 0).then(|| usize::from_str_radix(std::str::from_utf8(&rest[..digits]).ok()?, 16).ok()).flatten();
         // Whether the size line the end cut, finished in `line` bytes, the fewest it can take, and
-        // its chunk behind it still end at an offset this walk holds (a `usize`): a bound of this
-        // walker's offsets, not of the connection's reader nor of RFC 9112 section 7.1.
+        // its chunk data behind it still end at an offset this walk holds (a `usize`): a bound of
+        // this walker's offsets on the end of the chunk data, not of the chunk with its CRLF, nor
+        // of the connection's reader nor of RFC 9112 section 7.1.
         let fits = |line: usize, size: usize| at.checked_add(line).and_then(|data| data.checked_add(size)).is_some();
         if digits == rest.len() {
             // A size line cut in its size: more digits can finish it while it is still a size, and
@@ -1739,13 +1743,21 @@ async fn answered_on(
     own.after.0.is_empty() || (replay.after == own.after && replay.closed_after == own.closed_after && !replay.closed)
 }
 
-/// Whether the request parser (`crate::h1::head`, `scan` and `build`) refuses `head`, the bytes
-/// from where a request begins, as a head under `limit`, the stream's limit on one: bytes the
-/// common parser refuses, whole or not (more than 100 lines among them, which it refuses before
-/// the head is whole), or a whole head longer than the limit, with a target that is no URI
-/// ([`::http::Uri`], which holds no target longer than the parser's 414 takes), or with framing
-/// that parser refuses ([`framed`]). Its checks of the method, the names and the values refuse no
-/// byte the common parser takes (`a_head_the_request_parser_refuses_is_read_as_it_reads_one`).
+/// Whether Corten's connection refuses `head`, the bytes from where a request begins, as a head
+/// under `limit`, the stream's limit on one, as its request parser (`crate::h1::head`, `scan` and
+/// `build`) reads them: bytes the common parser refuses, whole or not (more than 100 lines among
+/// them, which it refuses before the head is whole), or a whole head longer than the limit, with
+/// a target that is no URI ([`::http::Uri`], which holds no target longer than that parser takes;
+/// at both of the gate's limits a longer one is a head too large, the 431), or with framing that
+/// parser refuses ([`framed`]); or bytes not yet a whole head that reach the limit, the empty
+/// lines before them counted, which the connection refuses without waiting for the rest
+/// (`crate::h1`, `Conn::parse` and `Conn::drop_empty_lines`): its 431, its 501 where a method
+/// fills the limit, or its 431 for empty lines that fill it. Its checks of the method, the names
+/// and the values refuse no byte the common parser takes
+/// (`a_head_the_request_parser_refuses_is_read_as_it_reads_one`). Not held: more than 32 bytes of
+/// empty lines before a head short of the limit, which the connection refuses with its 400 and
+/// hyper's takes as RFC 9112 section 2.2 lets it, so a regression there would answer as hyper's
+/// does, which no class can see.
 fn refused_as_a_head(head: &[u8], limit: usize) -> bool {
     let mut fields = [httparse::EMPTY_HEADER; 100];
     let mut request = httparse::Request::new(&mut fields);
@@ -1753,7 +1765,9 @@ fn refused_as_a_head(head: &[u8], limit: usize) -> bool {
         Ok(httparse::Status::Complete(end)) => {
             end > limit || request.path.is_none_or(|target| target.parse::<::http::Uri>().is_err()) || framed(&request).is_none()
         }
-        Ok(httparse::Status::Partial) => false,
+        // The common parser passes over the empty lines before a request line, so `head` holds
+        // them: they count against the limit as the connection counts them.
+        Ok(httparse::Status::Partial) => head.len() >= limit,
         Err(_) => true,
     }
 }
@@ -1782,8 +1796,14 @@ fn left_a_body(sent: &[u8], answered: usize) -> bool {
 /// walk ends it: no body, or the length its head says, or chunks whole in the grammar of RFC 9112
 /// section 7.1 ([`chunked_in_the_grammar`]). Framing that parser refuses, and a chunked body hyper's
 /// reader takes or walks past unread that breaks that grammar, are refused by Corten's connection,
-/// which closes behind them and answers nothing on. The connection's limits on a body's extensions
-/// and trailers are not held here.
+/// which closes behind them and answers nothing on. Not held: the connection's limits on a body's
+/// extensions (16 KiB of them in a body) and trailers (100 lines, and the limit on a head in
+/// bytes), so a body in the grammar that passes one is walked as whole where the connection
+/// refuses it. No body the gate makes comes near the first two (at most six chunks with an
+/// extension of eight bytes or fewer each, and three trailers of a few bytes, four where the one
+/// edit a stream may have repeats a line, [`chunks`], [`CHUNKED`], [`mutate`]); one reaches the
+/// third only where that edit swaps a request's long line (up to 1,500 bytes) in among a body's
+/// trailers, under the lower limit on a head.
 fn bodies_in_the_grammar(sent: &[u8], requests: usize) -> bool {
     (0..requests).all(|before| {
         let (Some(at), Some(next)) = (unanswered_from(sent, before), unanswered_from(sent, before + 1)) else { return false };
@@ -1983,7 +2003,8 @@ fn switch_difference(sent: &[u8], hyper: &Outcome, own: &Outcome) -> Option<Swit
         return None;
     }
     // Framing the request parser refuses is refused before a route sees the request, with its 400,
-    // or its 431 for a length above `u64::MAX - 2`, so no tunnel is replaced, with or without an
+    // or its 431 where the first `Content-Length` line says `u64::MAX - 1` or `u64::MAX` (a length
+    // that does not fit 64 bits is a 400), so no tunnel is replaced, with or without an
     // interim answer (RFC 9112 section 6.3). A `CONNECT` has no content (RFC 9110 section 9.3.6);
     // this checks only that both connections frame the bytes behind its head as they would any
     // request's.
@@ -4207,8 +4228,9 @@ fn refused_connect_listed(connect: &str, interim: &str) -> Option<&'static str> 
 
 /// A refused `CONNECT` is of the fifth class only where the request parser takes the framing of
 /// its head, with a `100 Continue` before the refusal or without one: framing that parser refuses
-/// is refused before any route sees the request, with its 400, or its 431 for a length above
-/// `u64::MAX - 2`, and no tunnel is replaced (RFC 9112 section 6.3; code review 4, third round).
+/// is refused before any route sees the request, with its 400, or its 431 where the first
+/// `Content-Length` line says `u64::MAX - 1` or `u64::MAX` (a length that does not fit 64 bits is a
+/// 400), and no tunnel is replaced (RFC 9112 section 6.3; code review 4, third round).
 /// The same `CONNECT`s framed as that parser takes them, and one framing no body, are the control:
 /// a check of how both connections frame the bytes behind a `CONNECT`'s head, which RFC 9110
 /// section 9.3.6 gives no content.
@@ -4396,10 +4418,10 @@ fn a_chunk_size_past_the_end_of_memory_is_not_cut_short() {
 
 /// Framing the request parser refuses frames no body (`crate::h1::head`), and the gate reads it as
 /// that parser does at both of its edges (code review 2 and security review 2, third round): a
-/// length above `u64::MAX - 2`, which it refuses as too large, frames nothing, and a last coding is
-/// `chunked` only in visible ASCII with spaces and tabs trimmed from it, not once Unicode white
-/// space is. It also refuses chunks on HTTP/1.0, and the last `Transfer-Encoding` line decides
-/// (security review 3, third round).
+/// length of `u64::MAX - 1` or `u64::MAX`, which it refuses as too large, frames nothing, and a
+/// last coding is `chunked` only in visible ASCII with spaces and tabs trimmed from it, not once
+/// Unicode white space is. It also refuses chunks on HTTP/1.0, and the last `Transfer-Encoding`
+/// line decides (security review 3, third round).
 #[test]
 fn framing_the_request_parser_refuses_frames_no_body() {
     let cut = |line: &str, head: &str, body: &str| {
@@ -4510,11 +4532,79 @@ async fn a_head_the_request_parser_refuses_left_unrefused_behind_a_half_close_is
     assert!(wrong.is_empty(), "(answered on, Corten's refusal): {wrong:?}");
 }
 
+/// Behind a client's half-close, a head not yet whole that reaches the limit on a head is refused
+/// by Corten's connection without waiting for the rest (its 431, or its 501 where the method fills
+/// the limit; RFC 9112 section 3), so an outcome that answers the requests before it and closes
+/// without that refusal is not listed by [`judged`] (code should-fix 1 and security low 1, fifth
+/// round): the security review's stream, a value of 700 bytes with no line end behind two answered
+/// requests; a head as long as the limit; and a method that fills it. Each is checked and named on
+/// its own, and Corten's connection is shown to refuse each. A head a byte short of the limit,
+/// which Corten's connection, finding the client's end, closes behind unanswered as hyper's does,
+/// stays listed: the control. Empty lines alone fill no limit the gate sends under (more than 32
+/// bytes of them are refused first), so they, and the rest, are shown against Corten's connection
+/// at limits small enough: [`refused_as_a_head`] reads each head not yet whole as that connection
+/// does, a byte past what each needs and a byte short of it.
+#[tokio::test(start_paused = true)]
+async fn an_unfinished_head_at_the_limit_left_unrefused_behind_a_half_close_is_not_listed() {
+    let first = "GET / HTTP/1.1\r\nhost: localhost\r\n\r\nGET /json HTTP/1.1\r\nhost: localhost\r\n\r\n";
+    let begun = "GET /seen HTTP/1.1\r\nhost: localhost\r\nx-long: ";
+    let long = |length: usize| format!("{begun}{}", "a".repeat(length - begun.len()));
+    // The verdict on an outcome that answers the two requests before `last` and closes, behind
+    // hyper's close after the first answer, and the refusal Corten's own connection sends.
+    let unrefused = async |last: &str| {
+        let stream = Stream { index: 1, writes: vec![format!("{first}{last}").into_bytes()], closes: true, pipe: WIDE };
+        let own = exchange(&serve(true, limit(1)), &stream).await;
+        let hyper = closed_with(before_answer(&own.before.0, 1).unwrap());
+        let unrefused = closed_with(before_answer(&own.before.0, 2).unwrap_or(&own.before.0));
+        assert_eq!(answers(&unrefused.before.0).len(), 2, "{own:?}");
+        let refusal = answers(&own.before.0).get(2).copied().filter(|answer| own.closed && !answer.apps);
+        (verdict_of(&stream, &hyper, &unrefused, None).await, refusal.map(|answer| answer.status))
+    };
+    let short = unrefused(&long(limit(1) - 1)).await;
+    assert_eq!(short, (Verdict::Listed(ANSWERED_ON), None), "a head a byte short of the limit");
+    let cases = [
+        ("the security review's head", format!("{begun}{}", "a".repeat(700)), 431),
+        ("a head as long as the limit", long(limit(1)), 431),
+        ("a method that fills the limit", "A".repeat(limit(1)), 501),
+    ];
+    let mut wrong = Vec::new();
+    for (name, last, status) in cases {
+        let (verdict, refusal) = unrefused(&last).await;
+        if matches!(verdict, Verdict::Listed(_)) || refusal != Some(status) {
+            wrong.push((name, verdict, refusal));
+        }
+    }
+    assert!(wrong.is_empty(), "(verdict, Corten's refusal): {wrong:?}");
+    // Each head not yet whole, at a limit it reaches and one a byte longer.
+    let unfinished = [
+        ("a head", "POST /a<b HTTP/1.1\r\nhost: loc".to_owned()),
+        ("a method", "A".repeat(32)),
+        ("empty lines", "\r\n".repeat(4)),
+        ("empty lines and a head", "\r\n\r\nGET / HT".to_owned()),
+    ];
+    let mut unlike = Vec::new();
+    for (name, head) in unfinished {
+        for limit in [head.len(), head.len() + 1] {
+            let stream = Stream { index: 1, writes: vec![head.clone().into_bytes()], closes: true, pipe: WIDE };
+            let own = exchange(&serve(true, limit), &stream).await;
+            let refused = own.closed && answers(&own.before.0).iter().any(|answer| !answer.apps);
+            if refused != refused_as_a_head(head.as_bytes(), limit) || refused != (limit == head.len()) {
+                unlike.push((name, limit, own));
+            }
+        }
+    }
+    assert!(unlike.is_empty(), "read otherwise than Corten's connection reads it: {unlike:?}");
+}
+
 /// [`refused_as_a_head`] reads a head as the request parser does at each of its edges (code
 /// should-fix 2 and security low 2, fourth round): a target no longer than a URI holds and one
 /// byte longer, which the gate's limits on a head also refuse and a wide limit does not; a head as
 /// long as the limit and one byte longer; 100 lines and 101, whole or not; a target that is no URI;
-/// framing that parser refuses. A head not yet whole shows nothing. And the parser's checks of a
+/// framing that parser refuses. A head not yet whole is refused once it reaches the limit, and a
+/// byte short of it is not (code should-fix 1 and security low 1, fifth round): a head, a method
+/// that fills the limit, empty lines that fill it, and empty lines with a head behind them, each
+/// named on its own. The wide-limit cases show the URI's own refusal of a long target; at the
+/// gate's limits on a head such a target is a head too large first. And the parser's checks of a
 /// method, a name and a value, with the `http` types, refuse no byte the common parser takes, so
 /// they add no refusal of their own.
 #[test]
@@ -4525,6 +4615,7 @@ fn a_head_the_request_parser_refuses_is_read_as_it_reads_one() {
     let ordinary = head("/seen", "");
     let longest = format!("/{}", "a".repeat(usize::from(u16::MAX) - 2));
     assert_eq!(longest.len(), usize::from(u16::MAX - 1), "the parser's longest target");
+    let unfinished = "POST /a<b HTTP/1.1\r\nhost: loc".to_owned();
     let cases = [
         ("a head the parser takes", ordinary.clone(), WIDE_LIMIT, false),
         ("the longest target a URI holds", head(&longest, ""), WIDE_LIMIT, false),
@@ -4535,7 +4626,12 @@ fn a_head_the_request_parser_refuses_is_read_as_it_reads_one() {
         ("100 lines", head("/seen", &"x: 1\r\n".repeat(98)), WIDE_LIMIT, false),
         ("101 lines", head("/seen", &"x: 1\r\n".repeat(99)), WIDE_LIMIT, true),
         ("101 lines, the head not yet whole", format!("POST /seen HTTP/1.1\r\n{}", "x: 1\r\n".repeat(101)), WIDE_LIMIT, true),
-        ("a head not yet whole", "POST /a<b HTTP/1.1\r\nhost: loc".to_owned(), 8, false),
+        ("a head not yet whole, a byte short of the limit", unfinished.clone(), unfinished.len() + 1, false),
+        ("a head not yet whole, as long as the limit", unfinished.clone(), unfinished.len(), true),
+        ("a head not yet whole, past the limit", unfinished.clone(), unfinished.len() - 1, true),
+        ("a method that fills the limit", "A".repeat(32), 32, true),
+        ("empty lines that fill the limit", "\r\n".repeat(4), 8, true),
+        ("empty lines and a head not yet whole that reach the limit", "\r\n\r\nGET / HT".to_owned(), 12, true),
         ("framing the parser refuses", head("/seen", "transfer-encoding: gzip\r\n"), WIDE_LIMIT, true),
         ("a malformed line", head("/seen", "bad line\r\n"), WIDE_LIMIT, true),
     ];
