@@ -361,19 +361,25 @@ function evaluateCandidates(input) {
         // A latest root/compiler retains the dependency declarations actually
         // published for that version. Internal dependencies are supported pins,
         // not new independent latest targets (e.g. Vue's Babel parser 7).
-        if (observations[name]?.version === pkg.version) for (const kind of dependencyKinds) {
-          need(canonical(pkg[kind] ?? {}) === canonical(observations[name][kind] ?? {}), `lockfile:${name}:${kind}-differs-from-registry`);
+        const observed = observations[name];
+        if (observed?.version === pkg.version) {
+          for (const kind of dependencyKinds) need(canonical(pkg[kind] ?? {}) === canonical(observed[kind] ?? {}),
+            `lockfile:${name}:${kind}-differs-from-registry`);
+          if (!previous && !priorCompiler && ["svelte", "vue", "@vue/compiler-sfc"].includes(name)) {
+            need(pkg.resolved === observed.dist.tarball && pkg.integrity === observed.dist.integrity,
+              `lockfile:${name}:unreviewed-browser-archive`);
+          }
         }
-        const hold = !previous && (path === remixTest ? heldRemixTest : path === "node_modules/remix" ? heldRemix : null);
+        const hold = !previous && (name === "@remix-run/test" ? heldRemixTest : name === "remix" ? heldRemix : null);
         if (hold) {
-          const label = path === remixTest ? "remix-test" : "remix";
-          need(pkg.version === hold.version && pkg.resolved === hold.resolved
+          const label = hold === heldRemixTest ? "remix-test" : "remix";
+          const installPath = hold === heldRemixTest ? remixTest : "node_modules/remix";
+          need(path === installPath && pkg.version === hold.version && pkg.resolved === hold.resolved
             && pkg.integrity === hold.integrity, `lockfile:unreviewed-${label}-archive`);
           const edges = Object.fromEntries(dependencyKinds.map((kind) => [kind, pkg[kind] ?? {}]));
           need(sha256(canonical(edges)) === hold.dependencySha256, `lockfile:unreviewed-${label}-dependencies`);
         }
         if (usesSolid2 && roots.solid.includes(name) && (name !== "esbuild" || pkg.version === observations.esbuild.version)) {
-          const observed = observations[name];
           need(observed?.version === pkg.version && pkg.resolved === observed.dist.tarball
             && pkg.integrity === observed.dist.integrity, `lockfile:${name}:unreviewed-solid-2-archive`);
         }

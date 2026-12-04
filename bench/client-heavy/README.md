@@ -199,8 +199,9 @@ because the 3.4.0 refresh fails the strict repeat-mount check
 ([#2729 Remix 3.4.0 leaves reachable detached DOM in the Client-heavy repeat-mount check](https://github.com/corten-run/corten/issues/2729)).
 Its registry observation still records 3.4.0, so it is not eligible as latest
 stable. The other supported browser candidate/build roots and Vue's SFC compiler
-match their observed latest stable versions. This is freshness of those explicit
-targets, not native qualification. Published supported internal dependency pins
+match their observed latest stable versions; the refreshed Svelte, Vue and SFC
+locks also match the reviewed archive URLs and digests. This is freshness of
+those explicit targets, not native qualification. Published supported internal dependency pins
 remain intact, including Vue's Babel parser 7 dependency; this does not invent
 a requirement that every transitive package independently use its latest release.
 Every actual consumer of the existing explicit Babel-core target still inherits

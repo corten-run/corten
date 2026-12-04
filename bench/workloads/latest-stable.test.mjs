@@ -245,6 +245,32 @@ test("the held Remix root requires its reviewed archive", () => {
   }), "lockfile:unreviewed-remix-archive");
 });
 
+test("moving the held Remix test tool and its CLI under Remix cannot evade review", () => {
+  invalid(mutateCandidate("lockfile", ({ packages }) => {
+    const parent = "node_modules/remix";
+    for (const name of ["@remix-run/cli", "@remix-run/test"]) {
+      const path = `node_modules/${name}`;
+      packages[`${parent}/${path}`] = packages[path];
+      delete packages[path];
+    }
+    const nested = packages[`${parent}/node_modules/@remix-run/test`];
+    nested.integrity = packages[parent].integrity;
+    delete nested.dependencies.esbuild;
+    delete packages["node_modules/@remix-run/test/node_modules/esbuild"];
+  }), "lockfile:unreviewed-remix-test-archive");
+});
+
+const priorBrowserPackages = JSON.parse(inputsAt("ba58578c786cecb1bab6d387a1f4a8c10b98dd4f").lockfile).packages;
+for (const name of ["svelte", "vue", "@vue/compiler-sfc"]) for (const field of ["resolved", "integrity"]) {
+  test(`the refreshed ${name} lock refuses earlier archive ${field} under the new version`, () => {
+    invalid(mutateCandidate("lockfile", ({ packages }) => {
+      const path = `node_modules/${name}`;
+      assert.notEqual(packages[path][field], priorBrowserPackages[path][field]);
+      packages[path][field] = priorBrowserPackages[path][field];
+    }), `lockfile:${name}:unreviewed-browser-archive`);
+  });
+}
+
 test("production builder recomputes candidate-specific latest targets without inventing latest-all-transitives or native qualification", () => {
   const input = candidateInputs(), result = evaluateLatestStable(input);
   assert.equal(result.schema, candidateLatestStableSchema); assert.equal(result.valid, true, JSON.stringify(result.errors));
