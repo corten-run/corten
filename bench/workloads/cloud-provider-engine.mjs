@@ -10,7 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { debuglog } from "node:util";
 import { url as inspectorUrl } from "node:inspector";
 import { controlCheckpoint, controlEnvironment } from "./cloud-transport.mjs";
-import { fleetCatalogCommand, fleetCatalogSlugs, preloginUserData, providerCreateHost } from "./cloud-contract.mjs";
+import { fleetCatalogCommand, fleetCatalogSlugs, providerCreateHost, providerUserData } from "./cloud-contract.mjs";
 import { catalogClosureDetails, providerDiagnostic, providerFailure, quarantineCensusTargets, unsentDelete } from "./cloud-options.mjs";
 
 const origin = "https://api.digitalocean.com";
@@ -561,8 +561,9 @@ export function createProviderEngine({ repo, spawn = spawnSync, connect = httpsR
         assert.equal(command[13], `corten-bench,corten-bench-groups,corten-bench-groups-run-${command[3].slice(-16)}`);
         const sshKey = Number(command[11]); assert.ok(positive(sshKey), "bounded numeric SSH key ID required");
         mutationStarted = mutationPending = true;
+        const userData = providerUserData(createMode);
         const result = await call("create", "POST", "/v2/droplets", { name: command[3], size: host.size, region: host.region, image: host.image,
-          ssh_keys: [sshKey], tags: command[13].split(","), ...(createMode === "legacy" ? {} : { user_data: preloginUserData }) }, 202);
+          ssh_keys: [sshKey], tags: command[13].split(","), ...(userData === undefined ? {} : { user_data: userData }) }, 202);
         code = "create-response";
         if (!positive(result?.droplet?.id)) refuseCreate({ code });
         code = "create-link";

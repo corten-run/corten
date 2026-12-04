@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { bootstrapWorkspaceScript, fleetPlan, preloginUserData, reservation, selection } from "./cloud-contract.mjs";
+import { bootstrapWorkspaceScript, fleetPlan, preloginUserData, preloginUserDataFor, reservation, selection } from "./cloud-contract.mjs";
 import { commit } from "./cloud-fixtures.mjs";
 import { controlRequest, guardianSha256, guardianSource } from "./cloud-control-runtime.mjs";
 import { failedNativeScript, setupEvidence, terminalSetupScript, unusedBootstrap, unusedEvidence, unusedHostScript, verifyUnusedEvidence } from "./cloud-retirement.mjs";
@@ -563,9 +563,9 @@ test("setup evidence binds expected exit, fixed script, preserved hashes and bou
   assert.equal(setupEvidence(proof, state, script, 1, 985000, 1015000).exitCode, 1);
 });
 
-function firstGroupSetupState(offline = false) {
-  const single = offline ? { group: "json-api", checkout: fileURLToPath(new URL("../..", import.meta.url)),
-    indexSha256: "b".repeat(64), offlineHandoff: true } : undefined;
+function firstGroupSetupState(offline = false, sshKeepalive = false) {
+  const single = offline || sshKeepalive ? { group: "json-api", checkout: fileURLToPath(new URL("../..", import.meta.url)),
+    indexSha256: "b".repeat(64), ...(offline ? { offlineHandoff: true } : { sshKeepalive: true }) } : undefined;
   const fleet = fleetPlan({ round: "r21", commit, token: "f".repeat(16), sshKey: "42",
     provider: { accountId: "user:synthetic", context: "synthetic-control" },
     tokens: Object.fromEntries(selection().groups.filter(({ group }) => !single || group === single.group)
@@ -575,6 +575,22 @@ function firstGroupSetupState(offline = false) {
   return { ...reservation({ round: "r21", commit, token, group, fleet }), id: "123", ip: "192.0.2.10", status: "running",
     archiveSha256: "a".repeat(64), evidenceSha256: "b".repeat(64) };
 }
+
+test("all dedicated retirement probes bind the selected prelogin user data", () => {
+  for (const marked of [false, true]) {
+    const state = { ...firstGroupSetupState(false, marked), quietBootstrap: "prelogin", control: {
+      schema: "benchmark-control-ledger/v1", helperSha256: guardianSha256, sealed: [], ledger: [],
+      monitor: { schema: "benchmark-supervised-control/v1", id: "b".repeat(32), phase: "pending" },
+    } };
+    state.control.ledger.push({ localTerminal: true, code: 0, request: controlRequest(state, "ssh", ["true"], 30000, "bootstrap") });
+    const data = preloginUserDataFor(marked), other = preloginUserDataFor(!marked);
+    for (const script of [unusedHostScript(state), terminalSetupScript(state, 1),
+      failedNativeScript(state, null, null, { roots: ["/bench/campaign"], host: {} })]) {
+      assert.ok(script.includes(`hashlib.sha256(data(instance, 'user-data.txt', ${data.length})).hexdigest() == '${digest(data)}'`));
+      assert.ok(!script.includes(digest(other)));
+    }
+  }
+});
 
 test("only new dedicated reservations require the exact fixed boot data in all three custody probes", {
   skip: process.platform !== "linux",

@@ -2930,6 +2930,16 @@ file's bytes, type, ownership and mode, atomically replaces it with the conditio
 on the binding, and reloads systemd. Neither condition stops an existing
 manager or changes SSH, PAM or session ownership.
 
+For a new monitored single-group continuation attempt, add
+`--bootstrap-ssh-keepalive` to `--prepare` to let OpenSSH close connections
+whose clients no longer answer. The opt-in saves `single.sshKeepalive: true`
+and selects fixed cloud-config with `ClientAliveInterval 10` and
+`ClientAliveCountMax 2`. This does not close a healthy idle connection or change
+the requirement for zero root sessions. It cannot be added at detach or used
+with `--offline-handoff`. Unmarked reservations keep their original create body;
+neither form changes the benchmark job, packer or unit. Retirement checks the
+exact cloud-config selected by the saved reservation.
+
 Both this handoff and the preceding `"after-start"` handoff keep the same
 quiet interval. The last login before the drain starts the
 unit. After that start is acknowledged, the controller opens no SSH session for

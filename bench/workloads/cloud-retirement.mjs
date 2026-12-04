@@ -6,7 +6,7 @@ import { dirname, join, posix } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { digest, evidenceEnvelope, evidenceFileIdentity, fileHash, physical, pinEvidenceTree, regular, scanEvidenceLines, treeHash, verifiedEvidenceTree } from "./cloud-local.mjs";
 import { bootstrapMarker, remoteFiles } from "./cloud-remote.mjs";
-import { bootstrapWorkspaceScript, portableEvidenceSegment, preloginUserData, savedLoadLayout, savedPlacement, stagedFleet } from "./cloud-contract.mjs";
+import { bootstrapWorkspaceScript, portableEvidenceSegment, preloginUserDataFor, savedLoadLayout, savedPlacement, stagedFleet } from "./cloud-contract.mjs";
 import { sealedMonitor, settledMonitor } from "./cloud-control-stream.mjs";
 import { quote } from "./cloud-transport.mjs";
 import { acknowledgedBootstrapSeal, guardianSha256, guardianSource, knownGuardianSource, savedGuardianSource } from "./cloud-control-runtime.mjs";
@@ -698,7 +698,7 @@ function failedNativeArchiveEvidence(local, state, grouped, readGrouped, verifyT
 // never imported, invoked, followed through links, or promoted to valid evidence.
 const inodeInfo = `def info(s):
     return [s.st_dev, s.st_ino, s.st_mode, s.st_nlink, s.st_size, s.st_mtime_ns, s.st_ctime_ns]`;
-const cloudInstanceProof = (prelogin) => `cloud_binding = None
+const cloudInstanceProof = (userData) => `cloud_binding = None
 
 def cloud_instance():
     global cloud_binding
@@ -733,7 +733,7 @@ def cloud_instance():
         instance = directory(directory(cloud, 'instances'), host_id)
         instance_id = data(directory(cloud, 'data'), 'instance-id', 64)
         assert instance_id in [host_id.encode('ascii'), (host_id + '\\n').encode('ascii')]
-        ${prelogin ? `assert hashlib.sha256(data(instance, 'user-data.txt', ${preloginUserData.length})).hexdigest() == '${digest(preloginUserData)}'` : "assert data(instance, 'user-data.txt', 0) == b''"}
+        ${userData ? `assert hashlib.sha256(data(instance, 'user-data.txt', ${userData.length})).hexdigest() == '${digest(userData)}'` : "assert data(instance, 'user-data.txt', 0) == b''"}
         for parent, name, fd, before in reversed(entries):
             assert before == info(os.fstat(fd)) == info(os.stat(name, dir_fd=parent, follow_symlinks=False))
         binding = [before for parent, name, fd, before in entries]
@@ -808,7 +808,7 @@ def small(path, limit):
         return data
     finally:
         os.close(fd)
-${cloudInstanceProof(state.quietBootstrap === "prelogin")}
+${cloudInstanceProof(state.quietBootstrap === "prelogin" ? preloginUserDataFor(state.fleet?.single?.sshKeepalive) : undefined)}
 
 def command(args):
     r = subprocess.run(args, capture_output=True, text=True, timeout=5)
@@ -1497,9 +1497,9 @@ ${interrupted ? `    sftp = os.stat('/usr/lib/openssh/sftp-server')
 
 // Use the same descriptor-bound instance-ID and user-data proof before
 // accepting a new host as unused or failed during setup.
-const preloginDataProof = `import re
+const preloginDataProof = (state) => `import re
 ${inodeInfo}
-${cloudInstanceProof(true)}
+${cloudInstanceProof(preloginUserDataFor(state.fleet?.single?.sshKeepalive))}
 cloud_instance()`;
 
 export function unusedHostScript(state, { bootstrap = false, legacyTimestamp = false } = {}) {
@@ -1573,7 +1573,7 @@ r = subprocess.run(['systemctl', 'list-jobs', '--no-legend', '--no-pager'], capt
 assert r.returncode == 0 and r.stdout.strip() == ''
 r = subprocess.run(['cloud-init', 'status', '--format', 'json'], capture_output=True, text=True, timeout=5)
 assert r.returncode == 0 and json.loads(r.stdout)['status'] == 'done'
-${state.quietBootstrap === "prelogin" ? preloginDataProof : `user_data = pathlib.Path('/var/lib/cloud/instance/user-data.txt')
+${state.quietBootstrap === "prelogin" ? preloginDataProof(state) : `user_data = pathlib.Path('/var/lib/cloud/instance/user-data.txt')
 assert not user_data.exists() or user_data.stat().st_size == 0`}
 parent_pid = os.getppid()
 assert parent_pid > 1 and parent_pid != os.getpid()
@@ -1799,7 +1799,7 @@ r = subprocess.run(['systemctl', 'list-jobs', '--no-legend', '--no-pager'], capt
 assert r.returncode == 0 and r.stdout.strip() == ''
 r = subprocess.run(['cloud-init', 'status', '--format', 'json'], capture_output=True, text=True, timeout=5)
 assert r.returncode == 0 and json.loads(r.stdout)['status'] == 'done'
-${state.quietBootstrap === "prelogin" ? preloginDataProof : `user_data = pathlib.Path('/var/lib/cloud/instance/user-data.txt')
+${state.quietBootstrap === "prelogin" ? preloginDataProof(state) : `user_data = pathlib.Path('/var/lib/cloud/instance/user-data.txt')
 if os.path.lexists(user_data):
     regular(user_data, 0)`}
 if os.path.lexists('/run/docker.sock') or os.path.lexists('/run/containerd/containerd.sock'):

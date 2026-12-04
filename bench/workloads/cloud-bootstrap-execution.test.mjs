@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { bootstrapWorkspaceScript, fleetPlan, installBenchmarkUnit, preloginUserData, remoteFiles, reservation } from "./cloud-contract.mjs";
+import { bootstrapWorkspaceScript, fleetPlan, installBenchmarkUnit, preloginUserData, preloginUserDataFor, remoteFiles, reservation } from "./cloud-contract.mjs";
 import { controlRequest, guardianSha256 } from "./cloud-control-runtime.mjs";
 import { digest } from "./cloud-local.mjs";
 import { remoteFiles as productionFiles } from "./cloud-remote.mjs";
@@ -268,9 +268,43 @@ function preloginBootCommand(data) {
   const lines = data.split("\n");
   assert.deepEqual(lines.splice(0, 3), ["#cloud-config", "bootcmd:", "  - |"]);
   assert.equal(lines.pop(), "");
-  assert.ok(lines.length && lines.every(line => /^    \S[^\r]*$/.test(line)));
+  assert.ok(lines.length && lines.every(line => /^ {4,}\S[^\r]*$/.test(line)));
   return lines.map(line => line.slice(4)).join("\n") + "\n";
 }
+
+test("the marked boot command installs and reloads only its fixed SSH drop-in", {
+  skip: process.platform !== "linux",
+}, (t) => {
+  const root = mkdtempSync(join(tmpdir(), "corten-ssh-keepalive-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const directory = join(root, "sshd_config.d"), dropIn = join(directory, "00-corten-benchmark-keepalive.conf");
+  mkdirSync(directory);
+  const script = preloginBootCommand(preloginUserDataFor(true)).replaceAll("/run/systemd/system", join(root, "run/systemd/system"))
+    .replaceAll("/etc/ssh/sshd_config.d", directory).replaceAll("/usr/sbin/sshd", "sshd");
+  function run(active) {
+    return spawnSync("/bin/sh", [], { input: `systemctl() {
+      printf 'systemctl: %s\\n' "$*"
+      if test "$1" = is-active; then return ${active ? 0 : 1}; fi
+    }
+    sshd() { printf 'sshd: %s\\n' "$*"; }
+    ${script}`, encoding: "utf8", timeout: 3000 });
+  }
+  const inactive = run(false);
+  assert.equal(inactive.status, 0, inactive.stderr);
+  assert.doesNotMatch(inactive.stdout, /sshd:|reload ssh/);
+  assert.equal(readFileSync(dropIn, "utf8"), "ClientAliveInterval 10\nClientAliveCountMax 2\n");
+  const removeVolatile = () => rmSync(join(root, "run/systemd/system/user@0.service.d/90-corten-benchmark.conf"));
+  removeVolatile();
+  const active = run(true);
+  assert.equal(active.status, 0, active.stderr);
+  assert.match(active.stdout, /sshd: -t\nsystemctl: reload ssh\.service\n$/);
+  removeVolatile();
+  writeFileSync(dropIn, "ClientAliveInterval 0\n");
+  const collision = run(true);
+  assert.equal(collision.status, 1);
+  assert.doesNotMatch(collision.stdout, /reload ssh/);
+  assert.equal(readFileSync(dropIn, "utf8"), "ClientAliveInterval 0\n");
+});
 
 function executeRootManager(t, script, { mode = "drain", marker = true, prior, quiet } = {}) {
   const root = mkdtempSync(join(tmpdir(), "corten-root-manager-"));

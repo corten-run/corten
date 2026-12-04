@@ -11,7 +11,7 @@ import test from "node:test";
 import { createProviderEngine as providerTransport, isSettledAccountFailure, isSettledCatalogFailure } from "./cloud-engine-test-fixture.mjs";
 import { providerTransport as workerTransport } from "./cloud-provider.mjs";
 import { context, harness, syntheticPlacement } from "./cloud-fixtures.mjs";
-import { fleetCatalogCommand, fleetRegion, preloginUserData, tags } from "./cloud-contract.mjs";
+import { fleetCatalogCommand, fleetRegion, preloginUserData, preloginUserDataFor, tags } from "./cloud-contract.mjs";
 
 const credential = "SYNTHETIC_ONLY_CREDENTIAL_A";
 const account = ["account", "get", "--output", "json", "--context", context];
@@ -43,7 +43,12 @@ test("provider engine refuses cross-mode or unbound create before consuming cred
 });
 
 test("only a dedicated create sends fixed prelogin data; no command supplies user data", async () => {
-  for (const [mode, args] of [["dedicated", create], ["legacy", create.with(7, "sfo2")]]) {
+  const marked = preloginUserDataFor(true);
+  assert.ok(marked.startsWith(preloginUserData));
+  assert.match(marked, /'ClientAliveInterval 10' 'ClientAliveCountMax 2'/);
+  assert.match(marked, /\/usr\/sbin\/sshd -t\n {6}systemctl reload ssh\.service/);
+  for (const [mode, args] of [["dedicated", create], ["legacy", create.with(7, "sfo2")],
+    ["dedicated+ssh-keepalive", create], ["json-c32-generator-v1+ssh-keepalive", create.with(5, "c-32").with(7, "sfo2")]]) {
     const posts = [];
     const run = providerTransport({ repo: resolve("."), createMode: mode, spawn, request({ method, body }) {
       if (method === "POST") { posts.push(body); return publishedCreate(); }
@@ -54,7 +59,7 @@ test("only a dedicated create sends fixed prelogin data; no command supplies use
     await run(args, 60000);
     assert.equal(posts.length, 1);
     if (mode === "legacy") assert.ok(!Object.hasOwn(posts[0], "user_data"));
-    else assert.equal(posts[0].user_data, preloginUserData);
+    else assert.equal(posts[0].user_data, mode.endsWith("+ssh-keepalive") ? marked : preloginUserData);
   }
 });
 

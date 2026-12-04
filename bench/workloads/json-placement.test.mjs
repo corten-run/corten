@@ -73,6 +73,25 @@ test("without the marker the json-api fleet, reservation and job keep the defaul
   for (const row of full.jobs) assert.equal(row.loadLayout, row.group === "catalog-page" ? "c16-generator-v1" : undefined);
 });
 
+test("the keepalive opt-in is only for a saved monitored single and leaves the workload files alone", () => {
+  const args = ["r90", "--continuation-root", resolve("state"), "--group", "json-api"];
+  const prepare = ["--prepare", "--commit", "a".repeat(40), "--ssh-key", "42", "--account-id", "team:synthetic", "--context", "synthetic"];
+  assert.equal(parseFleetArgs([...args, ...prepare, "--bootstrap-ssh-keepalive"])["bootstrap-ssh-keepalive"], true);
+  assert.throws(() => parseFleetArgs([...args, "--detach", "--print-approval", "--bootstrap-ssh-keepalive"]), /monitored single-group preparation/);
+  assert.throws(() => parseFleetArgs([...args, ...prepare, "--offline-handoff", "--bootstrap-ssh-keepalive"]), /monitored single-group preparation/);
+  assert.throws(() => single("json-api", { sshKeepalive: true, offlineHandoff: true }), /monitored reservation/);
+  assert.throws(() => single("json-api", { sshKeepalive: false }), /monitored reservation/);
+  assert.throws(() => contract.providerCreateHost("legacy+ssh-keepalive"), /dedicated allocation/);
+  const original = single("json-api", { loadLayout: c32Layout });
+  const marked = single("json-api", { loadLayout: c32Layout, sshKeepalive: true });
+  assert.equal(contract.fleetProviderCreateMode("json-api", original), c32Layout);
+  assert.equal(contract.fleetProviderCreateMode("json-api", marked), c32Layout + "+ssh-keepalive");
+  assert.deepEqual(contract.providerCreateHost(contract.fleetProviderCreateMode("json-api", marked)), c32);
+  assert.notEqual(original.fleetSha256, marked.fleetSha256);
+  assert.deepEqual(contract.remoteFiles(state(marked)), contract.remoteFiles(state(original)));
+  assert.deepEqual(remoteFiles(state(marked)), remoteFiles(state(original)));
+});
+
 test("a saved fleet cannot drop, add or change the marker apart from its job placement", () => {
   const wide = single("json-api", { loadLayout: layout }), narrow = single("json-api");
   for (const change of [(b) => { delete b.single.loadLayout; }, (b) => { delete b.jobs[0].host; delete b.jobs[0].loadLayout; },
