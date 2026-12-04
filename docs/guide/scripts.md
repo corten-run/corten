@@ -21,7 +21,8 @@ The preview is ordinary JavaScript: `export function count(total)` with
 `@param {HTMLOutputElement} total`. Add `--write` to create `click_counter.js` next to
 the Rust source or append the handler to it. A duplicate declaration is refused. Fill in
 the body yourself; the command never regenerates it. Node must be on PATH to check module
-syntax; the command does not run your script or import its dependencies.
+syntax; the command does not run your script or import its dependencies. A script that
+may contain `export *` needs a hand-written handler to avoid shadowing a re-export.
 
 Use this for direct element calls in a top-level owning `#[component(js)]` function
 with optional `refs()` bindings followed by one unconditional `html!` block. It names
