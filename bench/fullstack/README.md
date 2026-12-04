@@ -2865,8 +2865,10 @@ and disables the HTTP cache through request interception. Local dev SSE and WebS
 allowed. The saved samples include the write, native development rebuild/update, and Playwright
 visibility polling. They are not first-paint timestamps, production timings, or measurements of
 equal build work. The probe checks for tracked changes before sampling and after restoring both
-edits. An unstaged rewrite of the Next.js TypeScript config is the only allowed change; its
-effective bytes must match at both checks. Index flags that hide tracked changes are refused.
+edits. It compares contents through a temporary Git index without cached file metadata or
+replacement refs. An unstaged rewrite of the Next.js TypeScript config is the only allowed
+change; its effective bytes must match at both checks. Index flags that hide tracked changes
+are refused.
 The receipt records the checkout, declared fixture digest and observed shelf, lock digests,
 effective Next TypeScript config digest, browser, Node, host platform, sampling order and raw
 samples. It does not identify the running server binaries or observe edits made and reverted

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -109,6 +109,44 @@ test("paired reload checks tracked source even if the Git filesystem monitor mis
   writeFileSync(join(linked, other), "export default { reactStrictMode: false };\n");
   assert.equal(checkout(status), "", "ordinary Git status should miss the fixture change");
   assert.throws(() => pairedCheckout(checkout), /has tracked changes other than/);
+});
+
+test("paired reload checks contents when the size and modification time did not change", (t) => {
+  const { linked, checkout, other } = pairedGitFixture(t);
+  const file = join(linked, other);
+  const stamp = new Date("2020-01-01T00:00:00.000Z");
+  utimesSync(file, stamp, stamp);
+  checkout(["config", "core.trustctime", "false"]);
+  checkout(["config", "core.checkStat", "minimal"]);
+  checkout(["update-index", "--refresh"]);
+  const clean = statSync(file);
+  writeFileSync(file, "export default [];\n");
+  utimesSync(file, stamp, stamp);
+  const changed = statSync(file);
+  assert.equal(changed.size, clean.size);
+  assert.equal(changed.mtimeMs, clean.mtimeMs);
+  assert.equal(checkout(["status", "--porcelain=v2"]), "", "ordinary Git status should miss the fixture change");
+  assert.throws(() => pairedCheckout(checkout), /has tracked changes other than/);
+});
+
+test("paired reload binds its fixture to the named commit instead of replacement refs", async (t) => {
+  const { linked, checkout, commit, files } = pairedGitFixture(t);
+  const file = join(linked, fixturePath);
+  writeFileSync(file, '{"replacement": true}\n');
+  checkout(["add", "--", fixturePath]);
+  const tree = checkout(["write-tree"]);
+  const replacement = checkout(["-c", "user.name=Probe test", "-c", "user.email=probe@example.invalid",
+    "commit-tree", tree, "-m", "replacement"]);
+  checkout(["replace", commit, replacement]);
+  writeFileSync(file, files[fixturePath]);
+  checkout(["add", "--", fixturePath]);
+  const replacedFixture = execFileSync("git", ["show", `${commit}:${fixturePath}`],
+    { cwd: linked, env: fixtureGitEnv(), encoding: "utf8", timeout: 5000 });
+  assert.equal(replacedFixture.trim(), '{"replacement": true}');
+  await withPairedCheckout(linked, checkout, async ({ commit: stated, fixture }) => {
+    assert.equal(stated, commit);
+    assert.equal(fixture.toString("utf8"), files[fixturePath]);
+  });
 });
 
 test("paired reload restores both sources and withholds samples when checked inputs change during the run", async (t) => {

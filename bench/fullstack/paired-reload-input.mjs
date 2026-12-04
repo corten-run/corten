@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { bounded, probeSourcePath, replaceProbeSource, withProbeCleanup } from "./reload-probe.mjs";
 
 // The smallest common edit on the two real home pages. The untimed first edit
@@ -21,20 +23,32 @@ export const pair = Object.freeze([
 
 /** @param {ReturnType<typeof import('./reload-probe.mjs').linkedProbeGit>} git */
 export function pairedCheckout(git) {
-  const status = git(["-c", "core.fsmonitor=false", "status", "--porcelain=v2", "-z", "--untracked-files=no",
-    "--ignore-submodules=none", "--no-renames"]);
-  for (const row of status.split("\0").filter(Boolean)) {
-    const [kind, state, submodule, headMode, indexMode, worktreeMode, , , ...path] = row.split(" ");
-    if (kind !== "1" || state !== ".M" || submodule !== "N..." || headMode !== indexMode ||
-        worktreeMode !== indexMode || path.join(" ") !== nextConfig) {
-      throw new Error("The paired reload checkout has tracked changes other than the unstaged Next.js TypeScript config");
-    }
-  }
-  // The status check cannot see paths hidden by assume-unchanged or skip-worktree.
+  const changed = "The paired reload checkout has tracked changes other than the unstaged Next.js TypeScript config";
+  const diffArgs = ["diff", "--raw", "-z", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=none"];
+  const commit = git(["rev-parse", "--verify", "HEAD"]);
   if (git(["ls-files", "-v", "-z"]).split("\0").some((row) => row && !row.startsWith("H "))) {
     throw new Error("The paired reload checkout has hidden or unmerged index paths");
   }
-  return git(["rev-parse", "--verify", "HEAD"]);
+  if (git([...diffArgs, "--cached", commit, "--"])) throw new Error(changed);
+  // Seed a private index without cached file stats, so same-size, same-mtime edits still get read.
+  const dir = mkdtempSync(join(tmpdir(), "corten-paired-index-"));
+  try {
+    const index = join(dir, "index");
+    const usingSnapshot = (/** @type {string[]} */ args) => git([
+      "-c", "core.fsmonitor=false", "-c", "core.sparseCheckout=false", ...args,
+    ], undefined, index);
+    usingSnapshot(["read-tree", "--no-sparse-checkout", commit]);
+    const diff = usingSnapshot([...diffArgs, "--"]);
+    if (diff) {
+      const [change, path, extra] = diff.split("\0");
+      if (path !== nextConfig || !/^:(\d+) \1 [0-9a-f]+ [0-9a-f]+ M$/.test(change) || extra !== "") {
+        throw new Error(changed);
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+  return commit;
 }
 
 const sha256 = (/** @type {Buffer} */ bytes) => createHash("sha256").update(bytes).digest("hex");
