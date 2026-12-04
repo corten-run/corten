@@ -44,7 +44,7 @@ export async function selectApparatusTools(get, repository, repositoryId, key) {
     const run = await get(`${api}/runs/${origin.id}`, {});
     if (trustedRun(run, repositoryId) && run.run_attempt === 1 &&
         origin.id === run.id && origin.head_sha === run.head_sha) {
-      return { artifact: artifact.id, run: run.id };
+      return { artifact: artifact.id, run: run.id, sha256: artifact.digest.slice(7) };
     }
   }
   // A burst of PR artifacts can hide a main export, and successful reruns have
@@ -63,7 +63,7 @@ export async function selectApparatusTools(get, repository, repositoryId, key) {
     const [artifact] = artifacts;
     const origin = artifactOrigin(artifact, name, repositoryId);
     if (origin?.id !== run.id || origin.head_sha !== run.head_sha) continue;
-    return { artifact: artifact.id, run: run.id };
+    return { artifact: artifact.id, run: run.id, sha256: artifact.digest.slice(7) };
   }
   return null;
 }
@@ -88,6 +88,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log("Benchmark Evidence artifact lookup unavailable; using signed Git source");
   }
   if (match) {
-    appendFileSync(GITHUB_OUTPUT, `artifact=${match.artifact}\nrun=${match.run}\n`);
+    appendFileSync(GITHUB_OUTPUT, `artifact=${match.artifact}\nrun=${match.run}\nsha256=${match.sha256}\n`);
   }
 }
