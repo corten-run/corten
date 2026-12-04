@@ -291,21 +291,41 @@ async fn if_match_uses_the_static_representation_the_app_will_send() {
 
 #[cfg(feature = "compress")]
 #[tokio::test]
-async fn a_wildcard_revalidation_uses_the_selected_files_tag() {
+async fn revalidation_uses_the_selected_files_tag() {
     let app = App::new(Routes::new()).assets(Captions).router();
-    let request = || Request::get(CAPTIONS_URL).header(header::ACCEPT_ENCODING, "zstd");
-    let whole = app.clone().oneshot(request().body(Body::empty()).unwrap()).await.unwrap();
-    assert_eq!(whole.headers()[header::CONTENT_ENCODING], "zstd");
-    let tag = &whole.headers()[header::ETAG];
-    let revalidate = request().header(header::IF_MATCH, "*").header(header::IF_NONE_MATCH, tag).body(Body::empty()).unwrap();
-    let res = app.oneshot(revalidate).await.unwrap();
-    assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
-    assert_eq!(&res.headers()[header::ETAG], tag);
+    for coding in [None, Some("identity"), Some("zstd;q=0, br;q=0, gzip;q=0"), Some("zstd")] {
+        let request = || {
+            let request = Request::get(CAPTIONS_URL);
+            if let Some(coding) = coding {
+                request.header(header::ACCEPT_ENCODING, coding)
+            } else {
+                request
+            }
+        };
+        let whole = app.clone().oneshot(request().body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(whole.status(), StatusCode::OK);
+        assert_eq!(
+            whole.headers().get(header::CONTENT_ENCODING).and_then(|value| value.to_str().ok()),
+            coding.filter(|&coding| coding == "zstd")
+        );
+        let tag = &whole.headers()[header::ETAG];
+        for wildcard in [false, true] {
+            let mut revalidate = request().header(header::IF_NONE_MATCH, tag);
+            if wildcard {
+                revalidate = revalidate.header(header::IF_MATCH, "*");
+            }
+            let res = app.clone().oneshot(revalidate.body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
+            assert_eq!(&res.headers()[header::ETAG], tag);
+            assert_eq!(res.headers().get(header::VARY), whole.headers().get(header::VARY));
+            assert!(res.into_body().collect().await.unwrap().to_bytes().is_empty());
+        }
+    }
 }
 
 #[cfg(feature = "compress")]
 #[tokio::test]
-async fn if_match_respects_the_assets_actual_coding_after_middleware() {
+async fn static_conditions_respect_the_assets_actual_coding_after_middleware() {
     struct AdjustCoding {
         strip_request: bool,
     }
@@ -331,8 +351,14 @@ async fn if_match_respects_the_assets_actual_coding_after_middleware() {
         let ordinary = app.clone().oneshot(request().body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(ordinary.headers().contains_key(header::CONTENT_ENCODING), strip_request);
         let ask = request().header(header::IF_MATCH, identity).body(Body::empty()).unwrap();
-        let res = app.oneshot(ask).await.unwrap();
+        let res = app.clone().oneshot(ask).await.unwrap();
         outcomes.push((res.status(), res.headers()[header::ETAG] == ordinary.headers()[header::ETAG]));
+        let tag = &ordinary.headers()[header::ETAG];
+        let req = request().header(header::IF_NONE_MATCH, tag).body(Body::empty()).unwrap();
+        let not_modified = app.oneshot(req).await.unwrap();
+        assert_eq!(not_modified.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(&not_modified.headers()[header::ETAG], tag);
+        assert!(not_modified.into_body().collect().await.unwrap().to_bytes().is_empty());
     }
     assert_eq!(
         outcomes,
@@ -355,14 +381,24 @@ async fn middleware_content_does_not_inherit_an_asset_precondition() {
     }
 
     let app = App::new(Routes::new()).assets(Captions).middleware(ReplaceBody).router();
+    let plain = App::new(Routes::new()).assets(Captions).router();
+    let whole = plain.oneshot(Request::get(CAPTIONS_URL).body(Body::empty()).unwrap()).await.unwrap();
+    let tag = &whole.headers()[header::ETAG];
     let req = Request::get(CAPTIONS_URL)
         .header(header::ACCEPT_ENCODING, "zstd")
         .header(header::IF_MATCH, "\"other-file\"")
         .body(Body::empty())
         .unwrap();
-    let res = app.oneshot(req).await.unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), "middleware answer");
+    let revalidate = Request::get(CAPTIONS_URL)
+        .header(header::ACCEPT_ENCODING, "zstd")
+        .header(header::IF_NONE_MATCH, tag)
+        .body(Body::empty())
+        .unwrap();
+    for request in [req, revalidate] {
+        let res = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), "middleware answer");
+    }
 }
 
 #[cfg(feature = "compress")]

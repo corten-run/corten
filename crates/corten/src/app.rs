@@ -1570,7 +1570,7 @@ impl<M: Middleware> App<M> {
         }
         if let Some(assets) = &assets {
             own.prefixes.push(assets.mount_prefix());
-            routes = routes.merge(assets.app_routes());
+            routes = routes.merge(assets.app_routes(Plain::<M>::has_middleware(&())));
         }
         // The icon browsers ask for on their own, unless a route of the app's matches the path
         // (a catch-all or a parameter one too, whatever its methods), as the router would pick it.
