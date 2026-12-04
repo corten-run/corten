@@ -1853,7 +1853,12 @@ three runs:
     inputs the same: checkout commit or launcher upload hash, tier/edge, repeat count, CPU sets,
     memory cap, storage driver and optional build loops. Start a new name if those differ or the
     old rows do not record them.
-    Old rows remain readable. A checkout must have no tracked edits. The full-stack launcher
+    Old rows remain readable. A checkout must have no tracked edits. `build.mjs` uses Git and
+    `tar` to stage its Docker contexts from the named commit before measuring anything. Local
+    untracked files, Git attributes outside the commit, and inherited tar options cannot change
+    those contexts; each uses its own committed `.dockerignore`. Start a new
+    round to use this source rule instead of adding to older local-checkout rows. The separate
+    warm Docker-build and editor diagnostics are not part of this snapshot. The full-stack launcher
     hashes a fresh upload once before unpacking it. On a reused host, `--from` requires that
     stamp and uses the existing extracted files without uploading the caller's current tree.
     On that path conformance records the image commit as unknown, not the caller's commit.
