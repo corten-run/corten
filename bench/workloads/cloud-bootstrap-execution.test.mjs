@@ -301,13 +301,12 @@ test("marked early boot checks the actual SSH config before the service or socke
       esac
     }
     sshd() {
-      test "$1 $2" = '-G -f' || return 126
-      if test "$3" = '${base}'; then
-        test -f '${dropIn}' || return 126
+      test "$#" = 3 && test "$1 $2" = '-G -f' || return 126
+      grep -Fxq 'Include ${directory}/*.conf' "$3" || return 126
+      if test -f '${dropIn}'; then
+        if grep -Fq 'Include ${directory}/.corten-benchmark-keepalive.' "$3"; then return 126; fi
       else
-        test ! -e '${dropIn}' || return 126
         grep -Fq 'Include ${directory}/.corten-benchmark-keepalive.' "$3" || return 126
-        grep -Fxq 'Include ${directory}/*.conf' "$3" || return 126
       fi
       printf '%s\\n' 'checked real include order' >&2
       printf 'clientaliveinterval %s\\nclientalivecountmax %s\\n' ${interval} ${count}
@@ -336,6 +335,7 @@ test("marked early boot checks the actual SSH config before the service or socke
     ["service active", { service: "active" }], ["socket active", { socket: "active" }],
     ["parser refusal", { check: 1 }], ["not included", { config: "# no include\n" }],
     ["mixed settings", { count: 1, config: `ClientAliveCountMax 1\n${include}` }],
+    ["root match", { config: `${include}Match User root\n  ClientAliveInterval 0\n` }],
     ["duplicate include", { config: include.repeat(2) }],
   ]) {
     removeVolatile(); rmSync(dropIn, { force: true });
@@ -346,7 +346,20 @@ test("marked early boot checks the actual SSH config before the service or socke
     assert.equal(existsSync(dropIn), false, mode);
     assert.deepEqual(readdirSync(directory), [], mode);
     assert.equal(readFileSync(base, "utf8"), options.config ?? include, mode);
+    if (mode === "root match") assert.doesNotMatch(failed.stderr, /checked real include order/);
   }
+  const later = join(directory, "99-later.conf");
+  for (const config of [" \tmaTCh=User root\n ClientAliveInterval 0\n", "Include /other/ssh.conf\n"]) {
+    removeVolatile();
+    writeFileSync(later, config);
+    const unsupported = run();
+    assert.equal(unsupported.status, 0);
+    assert.match(unsupported.stderr, /Optional benchmark SSH keepalive was not confirmed/);
+    assert.doesNotMatch(unsupported.stderr, /checked real include order/);
+    assert.deepEqual(readdirSync(directory), ["99-later.conf"]);
+    assert.equal(readFileSync(later, "utf8"), config);
+  }
+  rmSync(later);
   removeVolatile();
   const earlier = join(directory, "00-before.conf");
   writeFileSync(earlier, "ClientAliveCountMax 1\n");

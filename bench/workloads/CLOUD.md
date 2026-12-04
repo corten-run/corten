@@ -2940,8 +2940,8 @@ step in early `bootcmd`. Ubuntu orders that cloud-init service before `sshd.serv
 The hook only runs while both the service and socket report inactive. It checks
 the two fixed directives at their actual position in Noble's drop-in include,
 without waiting for host keys. It installs them without replacing an existing
-file only after that check. A different include layout, an earlier drop-in,
-or an unsuccessful check warns but does not fail cloud-init. The hook does not
+file only after that check. A different include layout, a `Match` block, an
+earlier drop-in or an unsuccessful check warns but does not fail cloud-init. The hook does not
 reload SSH or remove a published drop-in.
 The new host state records `sshKeepalive: true` so retirement binds the create
 payload, not whether the listener applied it. Existing hosts, offline handoff,
