@@ -80,6 +80,31 @@ const text = (v) => typeof v === "string" && v.length > 0;
 const digest = (v) => typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
 const one = (rows) => rows.length === 1 ? rows[0] : null;
 
+// The quiet resource checkpoint is separate from the sealed native inventory.
+// Bind the independently proved Home dispatch to the document still live there.
+function requireNuxtHomeAtSeal(j, binding, landing) {
+  const { events, boundaries: b, target } = j;
+  const inventory = one(events.filter((r) => r.event === "Target.getTargets" && r.phase === "terminal"));
+  const { frame, loader, context, uniqueId } = binding;
+  const page = one(inventory.targets.filter((r) => r.target === frame));
+  const current = one(inventory.observedContexts.filter((r) => r.frame === frame && r.default === true));
+  const commit = one(events.filter((r) => r.event === "Page.frameNavigated" && r.frame === frame && r.loader === loader));
+  const created = one(events.filter((r) => r.event === "Runtime.executionContextCreated" && r.default === true
+    && r.frame === frame && r.context === context && r.uniqueId === uniqueId));
+  need(frame === target.target && text(target.context) && page?.type === "page" && page.context === target.context
+    && page.path === landing.path && page.scheme === "http:" && page.urlSha256 === landing.urlSha256
+    && current?.context === context && current.uniqueId === uniqueId
+    && commit?.parent === null && ordered(landing.receivedAt, commit.receivedAt, created?.receivedAt, binding.observedAt,
+      b.terminalStartedAt, inventory.startedAt, inventory.receivedAt, b.endedAt)
+    && !events.slice(events.indexOf(commit) + 1).some((r) => r.receivedAt <= b.endedAt && (
+      r.event === "Runtime.executionContextsCleared"
+      || r.event === "Runtime.executionContextDestroyed" && (r.context === context || r.uniqueId === uniqueId)
+      || r.event === "Runtime.executionContextCreated" && r !== created && (r.context === context || r.uniqueId === uniqueId || r.default && r.frame === frame)
+      || r.event === "Target.targetDestroyed" && r.target === frame
+      || ["Page.frameNavigated", "Page.frameDetached"].includes(r.event) && r.frame === frame)),
+  "Nuxt marked Home did not remain the live document through the seal");
+}
+
 function bodyMatches(events, ns, realm, commit, path, urlSha256, bodySha256, at, firstExecutionAt = at) {
   const d = one(events.filter((r) => r.event === "Network.requestWillBeSent"
     && r.frame === realm.frame && r.loader === realm.loader && r.path === path));
@@ -761,7 +786,10 @@ export function replayDocumentNavigation(e, profile, { observationMs, maxCleanup
         if (nuxtLanding || usesReplacementDocumentResources(e.architecture))
           need(exactReplacementHome(j, network.requests, retiring, before.document.path, at, final.dispatch, home === nuxtCleanupHome ? home : undefined),
             "Exact Marketplace cleanup landing not observed");
-        if (nuxtLanding) need(!native.some(({ dispatch }) => dispatch.type === "Script"), "Nuxt cleanup Home dispatched a script");
+        if (nuxtLanding) {
+          need(!native.some(({ dispatch }) => dispatch.type === "Script"), "Nuxt cleanup Home dispatched a script");
+          requireNuxtHomeAtSeal(j, binding, final.dispatch);
+        }
       }
       const proven = new Map();
       for (const nativeRequest of native) {
@@ -1073,7 +1101,7 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
         && r.dispatch.method === "GET" && r.dispatch.sameDocumentOrigin === true && r.dispatch.initiator?.type === "parser"
         && r.dispatch.initiator.urlSha256 === final.dispatch.urlSha256 && r.response?.status >= 200 && r.response.status < 300),
       "JS landing has work other than the successful document and its ordinary parser assets");
-      return { binding, native: current };
+      return { binding, native: current, document: final.dispatch };
     }
     const actions = [];
     for (const [i, row] of rows.entries()) {
@@ -1128,7 +1156,10 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
         at: c.navigation.at, end: c.landingSettledAt, path: home, method: "GET", requests: c.requests, statuses: [200], landing: true, cortenLanding });
       if (astroLanding) need(!landing.native.some(({ dispatch: r }) => r.type === "Script" && /^\/_astro\/ClientRouter\.astro_/.test(r.path)),
         "Astro Home loaded ClientRouter");
-      if (nuxtLanding) need(!landing.native.some(({ dispatch }) => dispatch.type === "Script"), "Nuxt cleanup Home dispatched a script");
+      if (nuxtLanding) {
+        need(!landing.native.some(({ dispatch }) => dispatch.type === "Script"), "Nuxt cleanup Home dispatched a script");
+        requireNuxtHomeAtSeal(j, landing.binding, landing.document);
+      }
       if (cortenLanding) verifyCortenLanding(j, c, landing, firstAfter);
     } else need(!nuxtLanding && (c?.outcome === "observed" || observedCleanupFailure && c?.outcome === "failed"),
       "JS cleanup lacks a live same-document probe or a proved replacement");

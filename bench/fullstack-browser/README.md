@@ -840,8 +840,13 @@ update detection for future builds, including Catalog. It is an app-input change
 not a timeout change or a recommendation for apps that use deployment updates.
 Browser replay requires the exact compiled submit wrappers and five document-owned
 listeners from the delivered runtime body and live default context. It requires the
-same registrations until observed retirement and a quiet, script-free, marked Home.
-Unknown listeners, timers, and network traffic are not exempt.
+same registrations until observed retirement. For marked Home, replay binds the
+exact destination and live document through the terminal seal, rejects Script
+requests, and checks that the resource checkpoints show no live registrations.
+The separate [Nuxt HTTP test](../fullstack/apps/nuxt/marketplace-http.test.mjs)
+checks for no script tags in the marked Home response, including inline scripts;
+the Browser parser receipt does not enumerate inline scripts. Unknown listeners,
+timers, and network traffic are not exempt.
 
 Every invocation also writes `captures/<app>.json` (`browser-journey-capture/v1`) and
 `captures/manifest.json` (`native-browser-strict-export/v1`). `capture.mjs` projects only

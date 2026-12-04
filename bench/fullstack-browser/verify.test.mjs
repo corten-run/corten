@@ -31,7 +31,7 @@ import { PlatformLifecycle } from "./lifecycle.mjs";
 import { installResourceObserver, ResourceAudit } from "./resources.mjs";
 import { beginBindingWindow, finishBindingWindow } from "./binding-window.mjs";
 import { runJourney } from "./journey.mjs";
-import { oldHomeCancellation, replayCortenActionResources, replayJSReplacement, usesReplacementDocumentResources } from "./document-navigation.mjs";
+import { oldHomeCancellation, replayCortenActionResources, replayDocumentNavigation, replayJSReplacement, usesReplacementDocumentResources } from "./document-navigation.mjs";
 import { nuxtSubmitMissing } from "./navigation.mjs";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../.."), script = join(repo, "bench/fullstack-browser/verify.mjs");
@@ -1095,6 +1095,64 @@ test("JS document replacement qualifies independently of same-document retiremen
     assert.equal(tampered.outcome, "invalid");
     assert.match(tampered.invalid.join("; "), /stored JS document replacement proof differs/i);
   });
+});
+
+for (const js of [true, false]) test(`Nuxt marked Home must stay in its native document through the seal (JS ${js})`, { timeout: 60000 }, async (t) => {
+  // Use the real marked loopback fixture and native journal, not the Nuxt
+  // application/write fixtures. Enable the Nuxt terminal URL receipt on it.
+  const { inventory } = PlatformLifecycle.prototype;
+  t.mock.method(PlatformLifecycle.prototype, "inventory", async function (phase, ...args) {
+    if (phase === "terminal") this.contextConfiguration.nuxtDocumentResources = true;
+    return await inventory.call(this, phase, ...args);
+  });
+  const profile = plan.cases.find((p) => p.key === `fixture-en-US-desktop-${js ? "js" : "no-js"}`);
+  const replay = (e) => (js ? replayJSReplacement : replayDocumentNavigation)(e, profile, settings);
+  await documentFixture(profile, ({ evidence }) => {
+    const good = { ...evidence, architecture: "nuxt" };
+    const positive = replay(good);
+    assert.equal(positive.outcome, "proved", positive.reason);
+    const terminal = (e) => e.platformLifecycle.events.find((r) => r.event === "Target.getTargets" && r.phase === "terminal");
+    const { target: frame } = good.platformLifecycle.target;
+    const target = (e) => terminal(e).targets.find((r) => r.target === frame);
+    const document = good.platformLifecycle.documents.find((r) => r.observer === good.nativeCleanup.landingResources.observer);
+    assert.equal(target(good).urlSha256, document.identityObservation.documentSha256);
+    const port = good.platformLifecycle.events.find((r) => r.event === "Network.requestWillBeSent"
+      && r.path === profile.steps.at(-1).path && r.marketplaceLoopbackPort)?.marketplaceLoopbackPort;
+    assert.ok(port);
+
+    const unmarked = structuredClone(good);
+    target(unmarked).urlSha256 = sha256(`http://127.0.0.1:${port}/`);
+    assert.notEqual(target(unmarked).urlSha256, target(good).urlSha256);
+
+    const replaced = structuredClone(good), journal = replaced.platformLifecycle, inventoryRow = terminal(replaced);
+    const contexts = inventoryRow.observedContexts.filter((r) => r.frame === frame);
+    assert.ok(contexts.some((r) => r.default && r.uniqueId === document.identityObservation.uniqueId));
+    const context = { frame, context: Math.max(...journal.events.map((r) => r.context).filter(Number.isInteger)) + 1,
+      uniqueId: "blank-default", default: true };
+    const receivedAt = inventoryRow.startedAt;
+    const blank = [
+      ...contexts.map(({ context, uniqueId }) => ({ event: "Runtime.executionContextDestroyed", context, uniqueId, receivedAt })),
+      { event: "Page.frameNavigated", frame, loader: "blank-loader", parent: null, navigationType: "Navigation", scheme: "about:", path: null, receivedAt },
+      { event: "Runtime.executionContextCreated", ...context, receivedAt },
+    ];
+    journal.events.splice(journal.events.indexOf(inventoryRow), 0, ...blank);
+    inventoryRow.observedContexts = [...inventoryRow.observedContexts.filter((r) => r.frame !== frame), context];
+    Object.assign(target(replaced), { scheme: "about:", path: null, urlSha256: sha256("about:blank") });
+
+    const afterInventory = structuredClone(good), tail = afterInventory.platformLifecycle;
+    assert.ok(terminal(afterInventory).receivedAt < tail.boundaries.endedAt);
+    tail.events.splice(tail.events.indexOf(terminal(afterInventory)) + 1, 0,
+      ...blank.map((r) => ({ ...r, receivedAt: tail.boundaries.endedAt })));
+    const results = [unmarked, replaced, afterInventory].map((view) => {
+      const { outcome, reason } = replay(view);
+      return [outcome, reason];
+    });
+    assert.deepEqual(results, [
+      ["unknown", "Nuxt marked Home did not remain the live document through the seal"],
+      ["unknown", "Nuxt marked Home did not remain the live document through the seal"],
+      ["unknown", "Nuxt marked Home did not remain the live document through the seal"],
+    ], "unmarked terminal URL; about:blank replaced Home before or after terminal inventory");
+  }, { app: "tanstack-start" });
 });
 
 test("JS initial document resources qualify only with native destruction and exact target receipts", { timeout: 60000 }, async (t) => {

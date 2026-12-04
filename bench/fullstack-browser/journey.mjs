@@ -235,7 +235,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       ...(traceLeptos ? { leptosHome: true } : {}), ...(leptosWrites ? { leptosWrites } : {}),
       ...(traceSvelteKit ? { svelteKitData: true } : {}), ...(traceHotwire ? { hotwireHome: true } : {}),
       ...(traceAstro ? { astroHistory: true } : {}),
-      ...(traceNuxt ? { nuxtDocumentResources: true } : {}),
+      ...(app === "nuxt" ? { nuxtDocumentResources: true } : {}),
       ...(app === "nuxt" || usesReplacementDocumentResources(app) ? { replacementHome: true } : {}) }); await lifecycle.enable();
     network.attachCDP(cdp, lifecycle);
     resources = new ResourceAudit(page, cdp, profile.js, lifecycle);
