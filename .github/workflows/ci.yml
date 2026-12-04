@@ -17,6 +17,10 @@ on:
         description: For patch/X.Y.Z, exact full SHA of the merged patch candidate
         required: false
         type: string
+      cold_apparatus_tools:
+        description: Build the browser benchmark apparatus tools from signed Git source
+        type: boolean
+        default: false
   workflow_call:
 
 # Only direct PRs share a ref group, even on reruns. Main runs must not cancel one another:
@@ -398,7 +402,7 @@ jobs:
           - group: benchmark-checks
             parts: npm-check
           # The marketplace browser oracle and the native apparatus run in the Git-capable
-          # test-tools image, which only this group builds (in the step "Playwright's image").
+          # test-tools image, which only this group assembles.
           - group: benchmark-apparatus
             parts: marketplace-oracle group-apparatus
           - group: chromium-examples
@@ -523,15 +527,67 @@ jobs:
       # the Ubuntu mirror on every run, and when the mirror slowed to a few KB/s the step stalled
       # until it was cancelled. `--network host` reaches the example servers at localhost.
       # The group that runs only `npm-check` uses no browser, so it pulls no image.
+      - name: Pin the browser benchmark apparatus base
+        id: apparatus-base
+        if: contains(env.PARTS, ' group-apparatus ') && steps.apparatus-scope.outputs.decision != 'skip'
+        run: |
+          tag="mcr.microsoft.com/playwright:v$(node -p 'require("@playwright/test/package.json").version')-noble"
+          timeout -k 5s 150s docker pull --platform linux/amd64 "$tag"
+          base=$(timeout -k 5s 10s docker image inspect --format '{{index .RepoDigests 0}}' "$tag")
+          [[ "$base" =~ ^mcr\.microsoft\.com/playwright@sha256:[0-9a-f]{64}$ ]]
+          printf 'base=%s\n' "$base" >> "$GITHUB_OUTPUT"
+      - name: Find a matching Benchmark Evidence install on main
+        id: apparatus-install
+        if: >-
+          contains(env.PARTS, ' group-apparatus ') && steps.apparatus-base.outputs.base != '' &&
+          !(github.event_name == 'workflow_dispatch' && inputs.cold_apparatus_tools)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAYWRIGHT_BASE: ${{ steps.apparatus-base.outputs.base }}
+        run: |
+          if ! key=$(bash scripts/benchmark-evidence-tools.sh input-key "$PLAYWRIGHT_BASE"); then
+            echo 'Benchmark Evidence artifact key unavailable; using signed Git source'
+            exit 0
+          fi
+          node scripts/ci-apparatus-tools.mjs "$key"
+      - name: Download the verified main-run Git install
+        id: apparatus-download
+        if: contains(env.PARTS, ' group-apparatus ') && steps.apparatus-install.outputs.artifact != ''
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.apparatus-install.outputs.run }}
+          artifact-ids: ${{ steps.apparatus-install.outputs.artifact }}
+          path: ${{ runner.temp }}/apparatus-git
+          digest-mismatch: error
+      - name: Assemble the browser benchmark apparatus tools
+        if: contains(env.PARTS, ' group-apparatus ') && steps.apparatus-base.outputs.base != ''
+        env:
+          PLAYWRIGHT_BASE: ${{ steps.apparatus-base.outputs.base }}
+          INSTALL_DOWNLOAD: ${{ steps.apparatus-download.outcome }}
+          INSTALL_RUN: ${{ steps.apparatus-install.outputs.run }}
+        run: |
+          recipe=bench/workloads/test-tools.Dockerfile
+          flags=(--platform linux/amd64 --build-arg "PLAYWRIGHT_IMAGE=$PLAYWRIGHT_BASE" -f "$recipe" -t corten-playwright-tools)
+          if [ "$INSTALL_DOWNLOAD" = success ]; then
+            install="$RUNNER_TEMP/apparatus-git/git-install.tar.gz"
+            [[ -s "$install" && ! -L "$install" ]]
+            echo "Reusing the Git install from verified Benchmark Evidence run $INSTALL_RUN"
+            timeout -k 5s 2m docker build "${flags[@]}" --build-arg GIT_TOOLING=git-reused "$RUNNER_TEMP/apparatus-git"
+          else
+            echo 'Building apparatus tools from signed Git source'
+            docker build "${flags[@]}" .
+          fi
       - name: Playwright's image
         if: env.PARTS != ' npm-check ' && steps.apparatus-scope.outputs.decision != 'skip'
         run: |
-          image="mcr.microsoft.com/playwright:v$(node -p 'require("@playwright/test/package.json").version')-noble"
-          docker pull "$image"
-          # Only the apparatus checks replay immutable Git sources; the other groups use the base.
           if [[ "$PARTS" == *" group-apparatus "* ]]; then
-            docker build --build-arg PLAYWRIGHT_IMAGE="$image" -f bench/workloads/test-tools.Dockerfile -t corten-playwright-tools .
             image="corten-playwright-tools"
+          else
+            image="mcr.microsoft.com/playwright:v$(node -p 'require("@playwright/test/package.json").version')-noble"
+            docker pull "$image"
           fi
           run="docker run --rm --network host --ipc host -v $PWD:/src -w /src"
           echo "PLAYWRIGHT=$run $image" >> "$GITHUB_ENV"
