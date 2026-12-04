@@ -13030,9 +13030,12 @@ rules something out.
     two of them, or one before a `CONNECT` that did not ask for it, is not taken
     (`a_continue_before_a_refused_connect_is_listed_only_where_the_connect_asked_for_it`). No cut
     refusal is taken behind such an interim answer. With that interim answer or without one, the
-    `CONNECT`'s head frames its body as the request parser takes framing, or frames none: framing
-    that parser refuses is refused with its 400 before a route sees the request, so no tunnel is
-    replaced (`a_refused_connect_is_listed_only_with_framing_the_request_parser_takes`).
+    `CONNECT`'s head frames the bytes behind it as the request parser takes framing, or frames
+    none: framing that parser refuses is refused before a route sees the request, with its 400,
+    or its 431 for a length above `u64::MAX - 2`, so no tunnel is replaced
+    (`a_refused_connect_is_listed_only_with_framing_the_request_parser_takes`). RFC 9110 section
+    9.3.6 gives a `CONNECT` no content; this is a check that both connections frame the bytes
+    behind its head as they would any request's, not content the RFC permits.
     A refusal hyper cut there of a head that reaches the
     limit, with the other of the first class's two statuses (stream 28203 of the long run
     below: 400 begun by hyper, 431 whole from Corten), is of the first class only where the
@@ -13183,7 +13186,10 @@ rules something out.
     trailers: each whole size line in the grammar, each whole trailer line a field line, the sizes
     adding up without wrapping, and the line the end cut one that some bytes behind could still
     finish: a size that still fits in a size, and with its line finished as shortly as it can be
-    and its chunk behind it still within what memory can address, and a line cut at its CR, which
+    (a cut extension made whole as shortly as it can be: a value behind its `=`, an escaped byte
+    and a quote behind a backslash) and its chunk behind it still at an offset the gate's walk
+    holds, a `usize` (a bound of that walker, not of the connection's reader nor of RFC 9112
+    section 7.1), and a line cut at its CR, which
     only its LF can follow, already whole; a body that breaks its framing where it stops, framing
     that parser refuses, or a head framed both ways, is not cut short:
     `a_body_is_cut_short_only_where_bytes_behind_could_finish_it`,
@@ -13250,9 +13256,10 @@ rules something out.
     once this connection's close is taken there, the stream is still held to the class's rule
     for the refused answer, and listed or failed, never counted alike
     (`a_size_line_the_last_request_finished_behind_hypers_close_is_listed_or_fails`). That
-    answer is not held to say it closes: it was whole before the gate's last request finished the
-    refused line, so this connection wrote it before it knew it would close, and RFC 9112
-    section 9.6 asks for the close option only of a server that knows.
+    answer is not held to say it closes: what this connection sent of it had all gone out before
+    the gate's last request finished the refused line (its head, with a body cut or still
+    streaming behind it, or nothing at all), so it wrote any head before it knew it would close,
+    and RFC 9112 section 9.6 asks for the close option only of a server that knows.
     A stream in which Corten is laxer is never of either class otherwise
     (`the_judge_names_each_kind_of_difference`
     holds the judge to both, including differences in earlier headers and bodies and partial
@@ -13303,9 +13310,13 @@ rules something out.
     `an_answer_more_behind_the_apps_own_close_is_not_listed`); no request it answered asks to
     close, each further request
     Corten's answered is whole in what was sent by its framing and none but the last asks to
-    close, each chunked body among the requests walked is one this connection reads too and not
-    only one hyper's more lenient reader takes (no size line outside the grammar and no bare LF
-    among its trailers, which this connection refuses and closes behind;
+    close, each of the requests walked is framed as the request parser takes framing and ends
+    where the walk ends it, and each chunked body among them is whole in the grammar of RFC 9112
+    section 7.1 and not only as hyper's more lenient reader takes it or walked past it unread: each
+    size line a size in hexadecimal digits, the extensions the grammar has and a CRLF, each chunk
+    its bytes and a CRLF, each trailer a field line and a CRLF, and an empty line, a CRLF alone
+    (framing that parser refuses, and such a body that breaks the grammar, this connection refuses
+    and closes behind; its limits on a body's extensions and trailers are not held there;
     `an_answer_more_behind_a_body_outside_the_grammar_is_not_listed`), and those requests, sent
     alone to hyper's connection in one write over a wide pipe,
     are answered with exactly Corten's bytes, and its answer and close to the gate's last
@@ -13313,17 +13324,20 @@ rules something out.
     and Corten's closed behind its answers with no whole request of the stream left behind them
     unanswered (RFC 9112 section 9.6;
     `a_whole_request_left_unanswered_behind_a_half_close_is_listed_by_neither_class`), nor
-    bytes the common parser refuses as a head, whole or not, left unrefused (section 2.2;
-    `a_malformed_head_left_unrefused_behind_a_half_close_is_not_answered_on`), nor a whole head
-    whose framing the request parser refuses (sections 2.2 and 6.3;
-    `a_head_whose_framing_the_parser_refuses_left_unrefused_behind_a_half_close_is_not_answered_on`),
-    or the
+    bytes the request parser refuses as a head left unrefused (sections 2.2 and 6.3): any the
+    common parser refuses, whole or not
+    (`a_malformed_head_left_unrefused_behind_a_half_close_is_not_answered_on`), more than 100
+    lines among them, and a whole head longer than the limit on a head, with a target that is no
+    URI (one longer than a URI holds among them, the parser's 414), or with framing that parser
+    refuses, with a cut body behind it or none
+    (`a_head_the_request_parser_refuses_left_unrefused_behind_a_half_close_is_not_answered_on`,
+    `a_head_the_request_parser_refuses_is_read_as_it_reads_one`), or the
     last request it answered asked to close and hyper's closes behind it alone too, or Corten's
     closed behind an answer given before that
     request's body had all come and hyper's, given the same requests in the stream's own writes
     over its pipe, sends the same bytes and closes too, or Corten's last answer is its own 400 to
-    bytes the common parser refuses as a head, which hyper's refuses alone with the same bytes
-    and closes behind. An
+    bytes the common parser refuses as a head for a reason other than too many lines (which are a
+    head too large), which hyper's refuses alone with the same bytes and closes behind. An
     answer of another body, a connection kept where hyper's alone closes, or a refusal not
     closed behind, is not of the class
     (`requests_answered_on_behind_hyper_close_are_listed_only_as_hyper_answers_them_alone`).
@@ -13903,9 +13917,9 @@ rules something out.
     of more than spaces and tabs; a whole head whose framing that parser refuses, left
     unrefused behind a half-close; a refused `CONNECT` with no interim answer whose framing that
     parser refuses; a chunk size that fits in a size but whose chunk, with its line finished,
-    would run past what memory can address; and an answer more of the tenth class behind a
-    chunked body only hyper's more lenient reader takes. Not real, and their tests stay: chunks
-    on HTTP/1.0, the order of `Transfer-Encoding` lines, an `Expect` line other than the first,
+    would run past the offsets the gate's walk holds; and an answer more of the tenth class
+    behind a chunked body only hyper's more lenient reader takes. Not real, and their tests stay:
+    chunks on HTTP/1.0, the order of `Transfer-Encoding` lines, an `Expect` line other than the first,
     and a target the URI parser refuses, which the check of the version, the last line's
     coding, the check of every expectation and the target's parse already held; and the refused
     answer of a size line the gate's last request finished, which need not say it closes
@@ -13919,9 +13933,41 @@ rules something out.
     stream by stream against the earlier run, no stream moved; the nine more seeds and the fixed
     seeds the earlier batches recorded give the same totals and fail none. A batch of 64 at
     fresh seeds (3900000037 and every 67,489th after it, 37,818 streams a seed, all features)
-    has no stream that fails, and no class passes its bound at any seed. Over the batch the
-    head-limit, cut and `CONNECT` classes together are one stream in 471, the half-close class
+    has no stream that fails, and every class is inside its bound at each seed. Over the batch
+    the head-limit, cut and `CONNECT` classes together are one stream in 471, the half-close class
     one in 321, and the stricter classes and the tenth one in 4,718 at most (the third class).
+
+    A fourth pair of reviews (`1504f561e`), one for security and one of the code, again found no
+    defect of the connection. Each finding was built as a unit test against the gate's functions,
+    through the judge where a review had traced it by reading, and run before any change. Real,
+    and each a negative control now: the tenth class walked a request by the presence of a
+    `Transfer-Encoding` line and its body by hyper's lenient reading of chunks, so an answer more
+    behind a chunked body this connection refuses and hyper's had walked past unread was listed
+    (a bare LF ending a size line, a byte no extension has, a second number or `0x` behind a size,
+    a CR in an extension, a trailer with no colon); the walk now holds each request to its framing
+    as the request parser takes it and each chunked body to the grammar of RFC 9112 section 7.1, to
+    where the walk ends, and a request with a length and chunks behind hyper's close is a negative
+    too. Behind a half-close, a whole head that parser refuses for its target (no URI, or longer
+    than one holds), its length against the limit, or more than 100 lines, left unrefused with a
+    cut body behind it, was listed, each refused by this connection; and a cut extension was taken
+    as finished in its CRLF alone, without the value its `=` needs or the escaped byte and quote a
+    backslash needs, where those bytes carry its chunk past the walker's offsets. Wording: a
+    refused `CONNECT`'s framing is a 400 or, for a length above `u64::MAX - 2`, a 431, and its
+    framing is a check of how both connections read it, not content; the answer a refused line
+    behind the gate's last request leaves need only have gone out; and the 400 to bytes the
+    common parser refuses excepts too many lines. The method, name and value checks of the
+    request parser refuse no byte the common parser takes in those places, shown byte by byte.
+    Each condition this round added was then taken out in turn, each shape of the walk named on
+    its own: each fails its test but one, the walk's end being the one `chunked` gives, which
+    cannot fail where every line the strict walk read ends in a CRLF, as `chunked` then reads the
+    same lines. `0x5` stays held with the check of extensions or of trailers taken out, since each
+    refuses it. With those changes the canonical run gives the same totals with each feature set
+    and, read stream by stream against the earlier run, no stream moved; the nine more seeds and
+    the fixed seeds the earlier batches recorded give the same totals and fail none. A batch of 64
+    at fresh seeds (1700000033 and every 69,137th after it, 37,818 streams a seed, all features)
+    has no stream that fails, and every class is inside its bound at each seed. Over the batch the
+    head-limit, cut and `CONNECT` classes together are one stream in 447, the half-close class one
+    in 320, and the stricter classes and the tenth one in 4,755 at most (the third class).
 
     Hosted coverage starts at the merge that adds the long run to required CI. The required
     run normally tests the pull request's candidate merge as it stood when checked, and runs again
