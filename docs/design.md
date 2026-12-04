@@ -14529,7 +14529,11 @@ rules something out.
     merged onto it, built with all features and with the default ones, each with the stream
     trace (999 streams moved to the ninth class, none other moved, none failed), each compared
     stream by stream with the same build's 2026-12-03 run on `72b3003c3` or on the change
-    merged onto it.
+    merged onto it;
+    2026-12-04, `a_closing_answer_still_queued_to_send_is_not_reset_by_unread_input` with a
+    12 KiB answer, which a new socket's default send buffer holds whole: 20 of 20 runs passed
+    at `96f3a16eb` (the change merged onto `main` at `f59c35042`), 20 of 20 were reset after
+    4,096 bytes there with the drain disabled, and 20 of 20 the same on `main` at `f59c35042`.
 
 ## Rules
 

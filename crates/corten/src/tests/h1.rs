@@ -4476,7 +4476,11 @@ async fn a_closing_answer_is_followed_by_eof_even_with_unread_input() {
 /// before giving its place back).
 #[tokio::test]
 async fn a_closing_answer_still_queued_to_send_is_not_reset_by_unread_input() {
-    const SIZE: usize = 256 * 1024;
+    // The server must queue the whole answer and shut its side before it closes, without the
+    // client reading: so the answer fits well inside the send buffer Linux gives a new TCP socket
+    // by default (16 KiB, the middle value of `tcp_wmem`, which only grows from there unless an
+    // app sets it), and is still three times what the client's 4 KiB receive buffer takes in.
+    const SIZE: usize = 12 * 1024;
     let body = Bytes::from(vec![b'x'; SIZE]);
     let large = move || {
         let body = body.clone();
