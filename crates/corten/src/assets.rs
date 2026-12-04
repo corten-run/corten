@@ -860,6 +860,14 @@ impl Assets {
                 etag(file.hash, None)
             }
         };
+        // If-Match names the selected representation before any weaker validator or range.
+        let conditions = headers.get_all(header::IF_MATCH);
+        let mut tags = conditions.iter().map(HeaderValue::as_bytes);
+        if tags.next().is_some_and(|first| !if_match(first, tags, etag.as_bytes())) {
+            let mut res = crate::cache::unshared((StatusCode::PRECONDITION_FAILED, [(header::ETAG, etag)]).into_response());
+            res.extensions_mut().insert(crate::page::AsIs);
+            return res;
+        }
         // Compared weakly, as RFC 9110 has `If-None-Match` compared: a proxy that marks the tag
         // weak (`W/`), a list of tags or `*` still gets the 304.
         let opaque = etag.as_bytes().strip_prefix(b"W/").unwrap_or(etag.as_bytes());
@@ -877,10 +885,10 @@ impl Assets {
         // from ranges, and every deploy renames every file, so refusing an old URL would stop a
         // cached page's clip for every Safari visitor until it reloads. The trade: while a fleet
         // runs two versions, or across a deploy between two ranges, a file whose bytes changed can
-        // be answered from either version at either URL, so a client that sends `If-Range` gets
-        // the whole file and one that does not may join ranges of two versions (sending other
-        // versions' URLs whole prevented that, and Safari would not play them). A file whose bytes
-        // did not change has the same tag and bytes in both. The favicon's URL outlives every
+        // be answered from either version at either URL, so a client with the old tag gets the
+        // whole file with `If-Range` and a `412` with `If-Match`; without a strong validator it
+        // may join ranges (sending other versions' URLs whole prevented that, and Safari would not
+        // play them). A file whose bytes did not change has the same tag and bytes in both. The favicon's URL outlives every
         // deploy under a weak tag, so it is sent whole. `If-Range` holds for the strong tag
         // compared byte for byte, so a weak tag or a date never matches (RFC 9110's strong
         // comparison; the files have no date). No `Accept-Ranges`: a browser asks for a range
@@ -916,6 +924,18 @@ impl Assets {
         crate::compress::encoded_headers(res.headers_mut(), file.content_type, coding);
         res
     }
+}
+
+#[cold]
+fn if_match<'a>(first: &'a [u8], mut rest: impl Iterator<Item = &'a [u8]>, etag: &[u8]) -> bool {
+    if first.trim_ascii() == b"*" {
+        // The wildcard names any existing file, but is not a member of a tag list.
+        return rest.next().is_none();
+    }
+    std::iter::once(first)
+        .chain(rest)
+        .try_fold(false, |found, line| crate::cache::names_strong(line, etag).map(|matched| found || matched))
+        .unwrap_or(false)
 }
 
 /// What a URL a file is asked for at names, which decides its tag and whether it is sent in part.
@@ -1290,6 +1310,10 @@ mod tests {
     use http::Request;
     use tower::ServiceExt;
 
+    async fn body(res: Response) -> Bytes {
+        http_body_util::BodyExt::collect(res.into_body()).await.unwrap().to_bytes()
+    }
+
     /// A file's tag is its hash in 16 hex digits, quoted, with each coding's tag after a `-`.
     #[test]
     fn an_etag_is_the_hash_in_hex_and_the_coding() {
@@ -1402,7 +1426,6 @@ mod tests {
             }
             app.clone().oneshot(req.body(Body::empty()).unwrap())
         };
-        let body = |res: Response| async move { http_body_util::BodyExt::collect(res.into_body()).await.unwrap().to_bytes() };
         let whole = get(&[]).await.unwrap();
         assert_eq!(whole.status(), StatusCode::OK);
         assert!(!whole.headers().contains_key(header::ACCEPT_RANGES), "a range is answered, not advertised");
@@ -1509,21 +1532,24 @@ mod tests {
         let assets = Arc::new(Assets::load(&root, "/assets").unwrap());
         let app = crate::Router::from(assets.routes());
         let url = assets.url("en.vtt");
-        let get = |encodings: &str| {
-            let req = Request::get(&url).header(header::RANGE, "bytes=0-9").header(header::ACCEPT_ENCODING, encodings);
+        let get = |encodings: &str, tag: Option<&HeaderValue>| {
+            let mut req = Request::get(&url).header(header::RANGE, "bytes=0-9").header(header::ACCEPT_ENCODING, encodings);
+            if let Some(tag) = tag {
+                req = req.header(header::IF_MATCH, tag);
+            }
             app.clone().oneshot(req.body(Body::empty()).unwrap())
         };
-        let cold = get("br").await.unwrap();
+        let cold = get("br", None).await.unwrap();
         assert_eq!(cold.status(), StatusCode::PARTIAL_CONTENT, "before its compressed forms exist, the file is sent as stored");
         assert!(!cold.headers().contains_key(header::CONTENT_ENCODING));
         assets.files["en.vtt"].body.wait();
-        let encoded = get("br").await.unwrap();
+        let encoded = get("br", None).await.unwrap();
         assert_eq!(
             (encoded.status(), &encoded.headers()[header::CONTENT_ENCODING]),
             (StatusCode::OK, &HeaderValue::from_static("br"))
         );
         assert!(!encoded.headers().contains_key(header::ACCEPT_RANGES) && !encoded.headers().contains_key(header::CONTENT_RANGE));
-        let plain = get("identity").await.unwrap();
+        let plain = get("identity", None).await.unwrap();
         assert_eq!(
             (plain.status(), &plain.headers()[header::CONTENT_TYPE]),
             (StatusCode::PARTIAL_CONTENT, &HeaderValue::from_static("text/vtt; charset=utf-8"))
@@ -1533,6 +1559,14 @@ mod tests {
             "accept-encoding",
             "a shared cache keeps the 206 from a client that takes brotli"
         );
+        let wrong = get("br", Some(&plain.headers()[header::ETAG])).await.unwrap();
+        assert_eq!(wrong.status(), StatusCode::PRECONDITION_FAILED);
+        assert_eq!(wrong.headers()[header::ETAG], encoded.headers()[header::ETAG]);
+        assert!(!wrong.headers().contains_key(header::CONTENT_RANGE));
+        assert!(body(wrong).await.is_empty());
+        let matched = get("br", Some(&encoded.headers()[header::ETAG])).await.unwrap();
+        assert_eq!(matched.status(), StatusCode::OK);
+        assert_eq!(matched.headers()[header::CONTENT_ENCODING], "br");
     }
 
     /// Through compression as `App` applies it, a range of a compressible file sent as it is stored
@@ -1556,6 +1590,86 @@ mod tests {
             let body = http_body_util::BodyExt::collect(res.into_body()).await.unwrap().to_bytes();
             assert_eq!(body, captions.as_bytes()[100..1300], "{encodings}: a slice large enough to compress");
         }
+    }
+
+    #[tokio::test]
+    async fn a_file_checks_if_match_before_if_none_match_and_range() {
+        let video = "0123456789".repeat(10);
+        let root = dir("if-match", &[("clip.mp4", &video)]);
+        let assets = Arc::new(Assets::load(&root, "/assets").unwrap());
+        let current = assets.url("clip.mp4");
+        let old = current.replacen(assets.version(), "000000000000", 1);
+        let app = crate::Router::from(assets.routes());
+        let ask = |method, path: &str, lines: &[(http::HeaderName, &str)]| {
+            let mut request = Request::builder().method(method).uri(path);
+            for (name, value) in lines {
+                request = request.header(name, *value);
+            }
+            app.clone().oneshot(request.body(Body::empty()).unwrap())
+        };
+        let tag = ask(Method::GET, &current, &[]).await.unwrap().headers()[header::ETAG].clone();
+        let strong = tag.to_str().unwrap();
+        let weak = format!("W/{strong}");
+        let list = format!("\"other,tag\", {weak}, {strong}");
+        let malformed = format!("{strong}, not-a-tag");
+
+        for path in [&current, &old] {
+            for lines in [
+                &[(header::IF_MATCH, "\"old\""), (header::RANGE, "bytes=0-3")][..],
+                &[(header::IF_MATCH, &weak), (header::IF_NONE_MATCH, strong)],
+                &[(header::IF_MATCH, "\"old\""), (header::RANGE, "bytes=100-199")],
+                &[(header::IF_MATCH, &malformed)],
+                &[(header::IF_MATCH, "*"), (header::IF_MATCH, "\"old\"")],
+            ] {
+                let res = ask(Method::GET, path, lines).await.unwrap();
+                assert_eq!(res.status(), StatusCode::PRECONDITION_FAILED, "{path}: {lines:?}");
+                assert_eq!(res.headers()[header::ETAG], tag);
+                assert!(!res.headers().contains_key(header::CONTENT_RANGE));
+                assert!(res.extensions().get::<crate::page::AsIs>().is_some());
+                assert!(res.extensions().get::<crate::cache::Unshared>().is_some());
+                assert!(body(res).await.is_empty());
+            }
+            for matching in [strong, "*", &list] {
+                let res = ask(Method::GET, path, &[(header::IF_MATCH, matching), (header::RANGE, "bytes=0-3")]).await.unwrap();
+                assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT, "{path}: {matching}");
+                assert_eq!(res.headers()[header::CONTENT_RANGE], "bytes 0-3/100");
+                assert_eq!(body(res).await, "0123");
+            }
+        }
+        let multiple =
+            ask(Method::GET, &old, &[(header::IF_MATCH, "\"old\""), (header::IF_MATCH, strong), (header::RANGE, "bytes=0-3")]);
+        assert_eq!(multiple.await.unwrap().status(), StatusCode::PARTIAL_CONTENT);
+        let matched = ask(Method::GET, &old, &[(header::IF_MATCH, strong), (header::IF_NONE_MATCH, strong)]).await.unwrap();
+        assert_eq!(matched.status(), StatusCode::NOT_MODIFIED);
+        let head = ask(Method::HEAD, &old, &[(header::IF_MATCH, "\"old\"")]).await.unwrap();
+        assert_eq!(head.status(), StatusCode::PRECONDITION_FAILED);
+        assert!(body(head).await.is_empty());
+        let missing = current.replace("clip.mp4", "missing.mp4");
+        assert_eq!(ask(Method::GET, &missing, &[(header::IF_MATCH, "*")]).await.unwrap().status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn only_if_match_star_accepts_the_fixed_favicons_weak_tag() {
+        let root = dir("favicon-if-match", &[("favicon.svg", "<svg/>")]);
+        let assets = Arc::new(Assets::load(&root, "/assets").unwrap());
+        let app = crate::Router::from(favicon(Some(&assets)));
+        let ask = |tag: Option<&str>| {
+            let mut req = Request::get(FAVICON_PATH);
+            if let Some(tag) = tag {
+                req = req.header(header::IF_MATCH, tag);
+            }
+            app.clone().oneshot(req.body(Body::empty()).unwrap())
+        };
+        let served = ask(None).await.unwrap();
+        let tag = served.headers()[header::ETAG].clone();
+        let weak = tag.to_str().unwrap();
+        for request_tag in [weak, weak.strip_prefix("W/").unwrap()] {
+            let res = ask(Some(request_tag)).await.unwrap();
+            assert_eq!(res.status(), StatusCode::PRECONDITION_FAILED);
+            assert_eq!(res.headers()[header::ETAG], tag);
+            assert!(body(res).await.is_empty());
+        }
+        assert_eq!(ask(Some("*")).await.unwrap().status(), StatusCode::OK);
     }
 
     /// The fixed icon's content is unchanged when its background-compressed form becomes ready.

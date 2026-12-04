@@ -1827,6 +1827,10 @@ instead, whatever its methods: one written as that path, or one with a parameter
 `If-None-Match` is (weakly, a list or `*`), so a proxy that marks it weak still gets a 304.
 The fixed icon uses a weak content tag that stays the same when its background-compressed
 forms become ready; versioned files retain their encoding-specific tags.
+`If-Match` is checked first, before `If-None-Match` or a range: `*` matches an existing file,
+and a list must include its selected encoding's strong tag. A mismatch is a bare, unshared `412`
+with the selected ETag, not the app's error page. The fixed icon's weak tag matches no tag in a
+list, so only `*` can satisfy its `If-Match`.
 
 A file is sent with the type its extension names: scripts, styles, HTML, JSON and source maps,
 web manifests, images, fonts, `wasm`, video (`mp4`, `webm`), captions (`vtt`), text
@@ -1840,8 +1844,9 @@ file, as RFC 9110 allows. `If-Range` keeps the range only while it names the fil
 ETag, and a `HEAD` is answered whole. An old version's URL is answered the same way from this
 version's file, so a page left open across a deploy still plays and seeks its clip (Safari on iOS
 plays media only from ranges); while a fleet runs two versions, or when a deploy lands between two
-ranges, a player that sends no `If-Range` may join ranges of a clip whose bytes changed. A file
-sent compressed is sent whole, since the
+ranges, a player that sends no strong validator may join ranges of a clip whose bytes changed. An
+old tag in `If-Range` asks for the whole new file; in `If-Match`, it instead refuses the changed
+file with a `412`. A file sent compressed is sent whole, since the
 compressed bytes' offsets are not the file's, and so is the favicon, whose URL outlives every
 deploy. No answer sends `Accept-Ranges`: browsers ask for a range without it
 ([design Choice 37](../design.md#choice-asset-ranges)). The PWA's service worker leaves a range,
