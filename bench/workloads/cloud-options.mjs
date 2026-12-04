@@ -1,7 +1,78 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
-import { roundName, savedLoadLayout, savedPlacement, selection, terminalUnit, validateState } from "./cloud-contract.mjs";
+import { preloginUserData, roundName, savedLoadLayout, savedPlacement, selection, stagedFleet, terminalUnit, validateState } from "./cloud-contract.mjs";
+
+export const useBootstrapSshKeepalive = (fleet) => stagedFleet(fleet) && !!fleet.single && !fleet.single.offlineHandoff
+  && ["json-api", "fullstack-browser"].includes(fleet.single.group);
+const keepaliveSuffix = "+ssh-keepalive";
+const keepaliveMode = (mode) => typeof mode === "string" && mode.endsWith(keepaliveSuffix);
+export const bootstrapProviderMode = (mode, fleet) => useBootstrapSshKeepalive(fleet) ? mode + keepaliveSuffix : mode;
+export function providerBaseMode(mode) {
+  if (!keepaliveMode(mode)) return mode;
+  const base = mode.slice(0, -keepaliveSuffix.length);
+  assert.ok(base && base !== "legacy" && !base.includes("+"), "SSH keepalive requires a dedicated allocation");
+  return base;
+}
+// On the supported Ubuntu image the early cloud-init service precedes sshd.
+// The root-session gate still determines whether provisioning can proceed.
+const keepaliveUserData = preloginUserData + `    ssh_keepalive() (
+      for ssh_unit in ssh.service ssh.socket; do
+        ssh_state=$(timeout -k 2s 5s systemctl show --property=ActiveState --value "$ssh_unit") || exit 1
+        test "$ssh_state" = inactive || exit 1
+      done
+      ssh_dir=/etc/ssh/sshd_config.d
+      test -d "$ssh_dir" && test ! -L "$ssh_dir" || exit 1
+      ssh_dropin="$ssh_dir/00-corten-benchmark-keepalive.conf"
+      ssh_base=/etc/ssh/sshd_config
+      test -f "$ssh_base" && test ! -L "$ssh_base" || exit 1
+      ssh_stage=$(mktemp -- "$ssh_dir/.corten-benchmark-keepalive.XXXXXXXX") || exit 1
+      ssh_probe=
+      trap 'rm -f -- "$ssh_stage"; test -z "$ssh_probe" || rm -f -- "$ssh_probe"' EXIT
+      printf '%s\\n' 'ClientAliveInterval 10' 'ClientAliveCountMax 2' > "$ssh_stage" || exit 1
+      test ! -L "$ssh_dropin" || exit 1
+      ssh_publish=1
+      if test -e "$ssh_dropin"; then
+        test -f "$ssh_dropin" && cmp -s -- "$ssh_stage" "$ssh_dropin" || exit 1
+        ssh_publish=0
+      fi
+      # Only the stock include layout, without connection-specific Match
+      # settings, can use the keyless global configuration check.
+      export LC_ALL=C
+      set -- "$ssh_base"
+      for ssh_file in "$ssh_dir"/*.conf; do
+        test -e "$ssh_file" || test -L "$ssh_file" || continue
+        test -f "$ssh_file" && test ! -L "$ssh_file" && test "$#" -lt 16 || exit 1
+        test "$ssh_publish" = 0 || test "$ssh_dropin" \\< "$ssh_file" || exit 1
+        set -- "$@" "$ssh_file"
+      done
+      ssh_probe=$(mktemp -- "$ssh_dir/.corten-benchmark-probe.XXXXXXXX") || exit 1
+      timeout -k 2s 5s awk -v expected_include="Include $ssh_dir/*.conf" -v stage="$ssh_stage" -v publish="$ssh_publish" '
+        {
+          keyword = $0
+          sub(/^[[:space:]]*/, "", keyword)
+          if (keyword ~ /^#|^$/) { if (FILENAME == ARGV[1]) print; next }
+          if (keyword !~ /^[[:alpha:]][[:alnum:]]*([[:space:]=]|$)/) { rejected=1; exit }
+          sub(/[[:space:]=].*$/, "", keyword)
+          keyword = tolower(keyword)
+        }
+        keyword == "match" { rejected=1; exit }
+        keyword == "include" {
+          if (FILENAME != ARGV[1] || $0 != expected_include || ++count != 1) { rejected=1; exit }
+          if (publish) print "Include " stage
+        }
+        FILENAME == ARGV[1] { print }
+        END { exit(rejected || count != 1) }
+      ' "$@" > "$ssh_probe" || exit 1
+      ssh_config=$(timeout -k 2s 5s /usr/sbin/sshd -G -f "$ssh_probe") || exit 1
+      printf '%s\\n' "$ssh_config" | grep -Fxq 'clientaliveinterval 10' || exit 1
+      printf '%s\\n' "$ssh_config" | grep -Fxq 'clientalivecountmax 2' || exit 1
+      test "$ssh_publish" = 0 || ln -T -- "$ssh_stage" "$ssh_dropin"
+    )
+    if ! ssh_keepalive; then printf '%s\\n' 'Optional benchmark SSH keepalive was not confirmed' >&2; fi
+`;
+export const preloginUserDataFor = (sshKeepalive) => sshKeepalive === true ? keepaliveUserData : preloginUserData;
+export const providerUserData = (mode) => mode === "legacy" ? undefined : preloginUserDataFor(keepaliveMode(mode));
 
 // A disposition of one fenced DELETE, not a diagnostic or permission to retry.
 export const unsentDelete = Object.freeze({ status: 1, stdout: "", stderr: "", deleteNotDispatched: true });
@@ -205,10 +276,13 @@ function reappearance(r) {
 }
 export function controllerState(s, round, options) {
   validateState(s, round, options);
+  if (Object.hasOwn(s, "sshKeepalive"))
+    assert.ok(s.sshKeepalive === true && useBootstrapSshKeepalive(s.fleet) && s.quietBootstrap === "prelogin" && s.control?.monitor,
+      "SSH keepalive requires monitored prelogin custody");
   const allowed = ["schema", "round", "commit", "token", "name", "tag", "unit", "host", "selection", "createdAt", "status", "id", "ip",
     "createIntentAt", "archiveSha256", "evidenceSha256", "extractionAttempts", "evidence", "evidenceOutcome", "collectedAt", "deletionIntentAt", "destroyedAt",
     "fullGroupQualified", "exitCode", "validation", "auditIntent", "auditIntents", "provider", "group", "fleet", "retirement", "pendingRetirement", "bootstrapReady", "preBootstrapTerminal", "mixedCancellation", "control", "benchPackage", "gitSource", "trixieUpstream", "quietBootstrap", "remainingPlacement", "launchHostKeySha256", "createErrored", "createPending", "createContradicted",
-    "skipHostChromium", "rootSessionDiagnostic", "boundedBootstrapApt", "nobleSecurityMirror"];
+    "skipHostChromium", "rootSessionDiagnostic", "boundedBootstrapApt", "nobleSecurityMirror", "sshKeepalive"];
   assert.ok(Object.keys(s).every((k) => allowed.includes(k)), "unknown controller state field");
   providerIdentity(s.provider);
   if (s.fleet) assert.deepEqual(s.provider, s.fleet.provider, "fleet account/context differs");
