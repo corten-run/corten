@@ -16,7 +16,7 @@ checking the reported numbers, not native replay or qualification.
 | Lean catalog page | [04cfdc13c](https://github.com/corten-run/corten/commit/04cfdc13cd1787eb9329651e4327233420f9a86f) | 2026-11-30 | [Throughput, CPU, memory, latency, cold start and pass ranges](r145/catalog-page/report.md). All eight measured; six passed every phase. |
 | JSON API | | | No verified result yet |
 | Localized marketplace | [28cdc5bc7](https://github.com/corten-run/corten/commit/28cdc5bc7ec3a48cb0db7288f9d448becfdff81f) | 2026-11-26 | [Localized pages and locale-neutral JSON](r84/localized-marketplace/report.md). Eight adapters passed the feature gate; load failures are marked by phase. |
-| Mixed production | | | No verified result yet |
+| Mixed production | [c610af4f6](https://github.com/corten-run/corten/commit/c610af4f6090bad7ba3b38aa206f15ff0ef9bd57) | 2026-12-02 | [Matched production journeys, CPU and memory](r173/mixed-production/report.md). All 477 functional checks and 54 eligible steady passes are represented. |
 | Fullstack browser | | | No verified result yet |
 | Client-heavy | [8b4e863b1](https://github.com/corten-run/corten/commit/8b4e863b15020d720b22d5cf1665f9ae16b2473a) | 2026-11-26 | [Browser journey timings](r87/client-heavy/report.md). Six contenders passed; action-level ranges, not an overall ranking. |
 | Live delivery | [424ff420c](https://github.com/corten-run/corten/commit/424ff420cdfdbbd0dc201f1b1da363a799c0c566) | 2026-11-28 | [Browser delivery and fan-out latency](r123/live-delivery/report.md). Eight adapters passed; one repeat, not a ranking. |
@@ -57,6 +57,12 @@ Live Delivery's [evidence record](r123/live-delivery/provenance.json) links the 
 inputs for two qualification scenarios per adapter and 24 fan-out cells. Group by
 adapter and client count and round the visible latency p95 to one decimal place.
 Every expected effect was delivered; the single repeats are not ranked.
+
+Mixed Production's [evidence record](r173/mixed-production/provenance.json) links the
+compact inputs for the matched Django ASGI and Spring WebFlux recipe. The report
+compares three steady passes within each adapter and data source. Attempt rates
+include expected rejections, cancellations and deadlines; they are not successful
+response rates or maximum capacity.
 
 Hardening's [evidence record](r112/hardening/provenance.json) links the compact
 export of all 108 cells. Group by adapter, data source, deployment, and phase to
