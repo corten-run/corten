@@ -281,8 +281,8 @@ test("the marked boot command installs and reloads only its fixed SSH drop-in", 
   const directory = join(root, "sshd_config.d"), dropIn = join(directory, "00-corten-benchmark-keepalive.conf");
   mkdirSync(directory);
   const script = preloginBootCommand(preloginUserDataFor(true)).replaceAll("/run/systemd/system", join(root, "run/systemd/system"))
-    .replaceAll("/etc/ssh/sshd_config.d", directory).replaceAll("/usr/sbin/sshd", "sshd");
-  function run({ active = true, status = active ? 0 : 3, check = 0, reload = 0, replace = false } = {}) {
+    .replaceAll("/etc/ssh/sshd_config.d", directory).replaceAll("/usr/sbin/sshd", "sshd").replaceAll("/run/sshd", join(root, "run/sshd"));
+  function run({ status = 0, check = 0, reload = 0, edit = null } = {}) {
     return spawnSync("/bin/sh", [], { input: `timeout() {
       test "$1 $2 $3" = '-k 2s 5s' || return 125
       shift 3; "$@"
@@ -291,27 +291,34 @@ test("the marked boot command installs and reloads only its fixed SSH drop-in", 
       printf 'systemctl: %s\\n' "$*"
       if test "$1" = is-active; then return ${status}; fi
       if test "$1" = reload; then
-        ${replace ? `rm -- '${dropIn}'; printf 'replacement\\n' > '${dropIn}'` : ":"}
+        ${edit === "replace" ? `rm -- '${dropIn}'; printf 'replacement\\n' > '${dropIn}'`
+      : edit === "in-place" ? `printf 'replacement\\n' > '${dropIn}'` : ":"}
         return ${reload}
       fi
     }
-    sshd() { printf 'sshd: %s\\n' "$*"; return ${check}; }
+    sshd() {
+      IFS= read -r candidate && IFS= read -r base || return 126
+      test "$*" = '-t -f /dev/stdin' && test ! -e '${dropIn}' && test -f "\${candidate#Include }" &&
+        test "$base" = 'Include /etc/ssh/sshd_config' || return 126
+      printf 'validated before publication\\n'; return ${check};
+    }
     ${script}`, encoding: "utf8", timeout: 3000 });
   }
-  const inactive = run({ active: false });
+  const inactive = run({ status: 3 });
   assert.equal(inactive.status, 0, inactive.stderr);
-  assert.doesNotMatch(inactive.stdout, /sshd:|reload ssh/);
+  assert.match(inactive.stdout, /validated before publication\nsystemctl: is-active/);
+  assert.doesNotMatch(inactive.stdout, /reload ssh/);
   assert.equal(readFileSync(dropIn, "utf8"), "ClientAliveInterval 10\nClientAliveCountMax 2\n");
   const removeVolatile = () => rmSync(join(root, "run/systemd/system/user@0.service.d/90-corten-benchmark.conf"));
   removeVolatile();
   const existing = run();
   assert.equal(existing.status, 0, existing.stderr);
-  assert.doesNotMatch(existing.stdout, /sshd:|reload ssh/);
+  assert.doesNotMatch(existing.stdout, /validated before publication|reload ssh/);
   removeVolatile();
   rmSync(dropIn);
   const active = run();
   assert.equal(active.status, 0, active.stderr);
-  assert.match(active.stdout, /sshd: -t\nsystemctl: reload ssh\.service\n$/);
+  assert.match(active.stdout, /validated before publication\nsystemctl: is-active .*\nsystemctl: reload ssh\.service\n$/);
   removeVolatile();
   writeFileSync(dropIn, "ClientAliveInterval 0\n");
   const collision = run();
@@ -319,16 +326,17 @@ test("the marked boot command installs and reloads only its fixed SSH drop-in", 
   assert.match(collision.stderr, /Optional benchmark SSH keepalive was not confirmed/);
   assert.doesNotMatch(collision.stdout, /reload ssh/);
   assert.equal(readFileSync(dropIn, "utf8"), "ClientAliveInterval 0\n");
-  for (const [mode, options] of [["status timeout", { status: 124 }], ["validation", { check: 1 }], ["reload", { reload: 1 }],
-    ["replacement", { reload: 1, replace: true }]]) {
+  for (const [mode, options] of [["status timeout", { status: 124 }], ["validation", { check: 1 }],
+    ["validation before inactive or activating", { check: 1, status: 3 }], ["reload", { reload: 1 }],
+    ["replacement", { reload: 1, edit: "replace" }], ["changed in place", { reload: 1, edit: "in-place" }]]) {
     removeVolatile(); rmSync(dropIn, { force: true });
     const failed = run(options);
     assert.equal(failed.status, 0, mode);
     assert.match(failed.stderr, /Optional benchmark SSH keepalive was not confirmed/, mode);
-    if (mode === "validation") assert.doesNotMatch(failed.stdout, /reload ssh/, mode);
-    if (mode === "replacement") assert.equal(readFileSync(dropIn, "utf8"), "replacement\n");
+    if (options.check) assert.doesNotMatch(failed.stdout, /is-active|reload ssh/, mode);
+    if (options.edit) assert.equal(readFileSync(dropIn, "utf8"), "replacement\n");
     else assert.equal(existsSync(dropIn), false, mode);
-    assert.deepEqual(readdirSync(directory), mode === "replacement" ? ["00-corten-benchmark-keepalive.conf"] : [], mode);
+    assert.deepEqual(readdirSync(directory), options.edit ? ["00-corten-benchmark-keepalive.conf"] : [], mode);
   }
 });
 

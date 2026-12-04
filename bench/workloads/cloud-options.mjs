@@ -22,22 +22,28 @@ const keepaliveUserData = preloginUserData + `    ssh_keepalive() (
       ssh_dropin="$ssh_dir/00-corten-benchmark-keepalive.conf"
       ssh_stage=$(mktemp -- "$ssh_dir/.corten-benchmark-keepalive.XXXXXXXX") || exit 1
       trap 'rm -f -- "$ssh_stage"' EXIT
-      printf '%s\\n' 'ClientAliveInterval 10' 'ClientAliveCountMax 2' > "$ssh_stage" || exit 1
+      ssh_settings() { printf '%s\\n' 'ClientAliveInterval 10' 'ClientAliveCountMax 2'; }
+      ssh_settings > "$ssh_stage" || exit 1
       test ! -L "$ssh_dropin" || exit 1
       if test -e "$ssh_dropin"; then
         test -f "$ssh_dropin" && cmp -s -- "$ssh_stage" "$ssh_dropin" || exit 1
         exit 0
       fi
+      # sshd -t requires its runtime directory, even before ssh.service starts.
+      test ! -L /run/sshd || exit 1
+      test -d /run/sshd || mkdir -m 0755 -- /run/sshd || exit 1
+      printf 'Include %s\\nInclude /etc/ssh/sshd_config\\n' "$ssh_stage" | timeout -k 2s 5s /usr/sbin/sshd -t -f /dev/stdin || exit 1
       ln -T -- "$ssh_stage" "$ssh_dropin" || exit 1
-      ssh_apply() {
-        if timeout -k 2s 5s systemctl is-active --quiet ssh.service; then
-          timeout -k 2s 5s /usr/sbin/sshd -t && timeout -k 2s 5s systemctl reload ssh.service
-        else
-          test "$?" -eq 3
-        fi
-      }
-      ssh_apply && exit 0
-      test ! -L "$ssh_dropin" && test "$ssh_stage" -ef "$ssh_dropin" && rm -f -- "$ssh_dropin"
+      if timeout -k 2s 5s systemctl is-active --quiet ssh.service; then
+        timeout -k 2s 5s systemctl reload ssh.service && exit 0
+      else
+        # The checked file stays available to a service that is not active yet.
+        test "$?" -ne 3 || exit 0
+      fi
+      if test ! -L "$ssh_dropin" && test "$ssh_stage" -ef "$ssh_dropin" &&
+        test "$(stat -c '%u:%g:%a' -- "$ssh_dropin")" = 0:0:600 && ssh_settings | cmp -s -- "$ssh_dropin" -; then
+        rm -f -- "$ssh_dropin"
+      fi
       exit 1
     )
     if ! ssh_keepalive; then printf '%s\\n' 'Optional benchmark SSH keepalive was not confirmed' >&2; fi
