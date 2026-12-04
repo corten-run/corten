@@ -933,7 +933,7 @@ impl Assets {
 #[cold]
 fn precondition_failed(etag: HeaderValue) -> Response {
     let mut res = crate::cache::unshared((StatusCode::PRECONDITION_FAILED, [(header::ETAG, etag)]).into_response());
-    crate::Cache::no_store().apply(&mut res);
+    crate::cache::Cache::no_store().apply(&mut res);
     res.extensions_mut().insert(crate::page::AsIs);
     res
 }
