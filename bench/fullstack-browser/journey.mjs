@@ -7,7 +7,7 @@ import { architecture, classifyDisabledPreloads, LeptosSubmitTeardownError, nati
   sanitizeNative, visibleDOM, observedContext, closeObservedContext } from "./observe.mjs";
 import { UpstreamAudit, reconcileUpstream, upstreamReadFailures } from "./upstream.mjs";
 import { reconcileRequests } from "./ledger.mjs";
-import { accountsForActionResources, cleanupObserved, cortenHoverReleaseAt, replayDocumentNavigation, replayJSReplacement,
+import { accountsForActionResources, astroEnhancedAction, cleanupObserved, cortenHoverReleaseAt, replayDocumentNavigation, replayJSReplacement,
   replayHotwireDocumentResources, replayLeptosDocumentResources, replaySvelteKitDocumentResources, unattributedCleanup,
   usesReplacementDocumentResources } from "./document-navigation.mjs";
 import { comparePage } from "../marketplace/check.mjs";
@@ -44,7 +44,6 @@ function lateHomeBinding(evidence, events) {
 }
 
 const nativeNetworkEvent = ({ event }) => event.startsWith("Network.") || event === "native-response-body" || event === "native-document-body";
-const astroRouteActions = new Set(["navigate", "filter", "sort", "show-all", "accepted-write", "invalid-email", "invalid-price"]);
 
 // A semantic DOM observation, not an application-provided "hydrated" mark.
 export function semanticSignature() {
@@ -198,10 +197,11 @@ export async function runJourney({ browser, app, base, profile, records, readbac
   const context = await observedContext(browser, { javaScriptEnabled: profile.js, viewport: environment.viewport, serviceWorkers: "block", reducedMotion: "reduce" }, observation, "application");
   if (observation) evidence.context = observation.byContext.get(context).id;
   const traceCortenLanding = app === "corten" && profile.js;
+  const traceAstro = app === "astro" && profile.js;
   const traceLeptos = app === "leptos" && profile.js;
   const traceSvelteKit = app === "sveltekit" && profile.js;
   const traceHotwire = app === "rails" && profile.js;
-  if (!traceCortenLanding && !traceLeptos && !traceSvelteKit && !traceHotwire) await context.addInitScript(installResourceObserver);
+  if (!traceCortenLanding && !traceAstro && !traceLeptos && !traceSvelteKit && !traceHotwire) await context.addInitScript(installResourceObserver);
   context.setDefaultTimeout(settings.actionTimeoutMs); context.setDefaultNavigationTimeout(settings.actionTimeoutMs);
   let network, lifecycle, resources, bindings, documentResources;
   const runtimeErrors = [];
@@ -232,11 +232,13 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     }
     lifecycle = new PlatformLifecycle(cdp, await browser.newBrowserCDPSession(), { javaScriptEnabled: profile.js,
       ...(traceLeptos ? { leptosHome: true } : {}), ...(leptosWrites ? { leptosWrites } : {}),
-      ...(traceSvelteKit ? { svelteKitData: true } : {}), ...(traceHotwire ? { hotwireHome: true } : {}) }); await lifecycle.enable();
+      ...(traceSvelteKit ? { svelteKitData: true } : {}), ...(traceHotwire ? { hotwireHome: true } : {}),
+      ...(traceAstro ? { astroHistory: true } : {}) }); await lifecycle.enable();
     network.attachCDP(cdp, lifecycle);
     resources = new ResourceAudit(page, cdp, profile.js, lifecycle);
     await lifecycle.enableDomains(); await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
-    if (traceCortenLanding) await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})(true);`);
+    if (traceCortenLanding || traceAstro)
+      await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})(true);`, traceAstro ? "astro" : undefined);
     if (traceLeptos) await lifecycle.observeLeptosRegistrations(leptosResourceObserverSource);
     if (traceSvelteKit) await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})("sveltekit");`, "sveltekit");
     if (traceHotwire) await lifecycle.observeCortenRegistrations(hotwireResourceObserverSource, "hotwire");
@@ -300,7 +302,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       try {
         let response;
         try {
-          if (profile.js && evidence.architecture === "astro" && astroRouteActions.has(step.kind))
+          if (traceAstro && evidence.architecture === "astro" && astroEnhancedAction(step.kind))
             astroBefore = await readAstroAnnouncement(page, deadline);
           response = step.kind === "initial" ? await page.goto(base + step.path, { waitUntil: "load" })
             : await dispatch(page, step, astroBefore ? deadline : undefined);
@@ -384,6 +386,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
         if (releaseAt && releaseAt < deadline && performance.now() < releaseAt)
           await new Promise((resolve) => setTimeout(resolve, Math.ceil(releaseAt - performance.now())));
       }
+      if (traceAstro && row.resourcesAtDOM?.unattributedDetails?.length)
+        row.astroRuntimeAtDOM = await lifecycle.documentResourceReceipt(row.resourcesAtDOM);
       if (traceSvelteKit && row.resourcesAtDOM?.unattributedDetails?.length)
         row.svelteKitRuntimeAtDOM = await lifecycle.svelteKitResourceReceipt(row.resourcesAtDOM);
       if (traceHotwire && row.resourcesAtDOM?.unattributedDetails?.length)
@@ -392,6 +396,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       lifecycle.recordDocument(row.dom, row.resources);
       if (traceCortenLanding && row.resources.unattributedDetails?.length)
         row.cortenRuntimeResources = await lifecycle.cortenResourceReceipt(row.resources);
+      if (traceAstro && row.resources.unattributedDetails?.length)
+        row.astroRuntimeResources = await lifecycle.documentResourceReceipt(row.resources);
       if (traceSvelteKit && row.resources.unattributedDetails?.length)
         row.svelteKitRuntimeResources = await lifecycle.svelteKitResourceReceipt(row.resources);
       if (traceHotwire && row.resources.unattributedDetails?.length)
@@ -578,7 +584,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
   if (usesReplacementDocumentResources(app) && profile.js) {
     if (evidence.jsDocumentNavigationProof?.replacementDocumentResources?.length !== profile.steps.length)
       evidence.gaps.push("Document resource proof unavailable");
-  } else if (evidence.steps.some((row) => row.resources && Object.values(row.resources.unattributed).some(Boolean)
+  } else if (traceAstro ? evidence.jsDocumentNavigationProof?.astroDocumentResources?.length !== profile.steps.length
+    : evidence.steps.some((row) => row.resources && Object.values(row.resources.unattributed).some(Boolean)
     && !(traceLeptos || traceSvelteKit || traceHotwire ? documentResources?.actions.includes(row.action.id)
       : accountsForActionResources(evidence.jsDocumentNavigationProof, row.action.id))))
     evidence.gaps.push("Native resources without provable marketplace ownership remain in the document-start ledger");

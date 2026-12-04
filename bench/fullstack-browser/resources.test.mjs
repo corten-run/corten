@@ -8,6 +8,7 @@ import { chromium } from "@playwright/test";
 import { waitForInitialReactHydration } from "./journey.mjs";
 import { hotwireResourceObserverSource, installResourceObserver, ResourceAudit } from "./resources.mjs";
 import { hotwireResourceOwners, PlatformLifecycle } from "./lifecycle.mjs";
+import { astroClientRouterPath } from "./navigation.mjs";
 import { nativeDOM, nativeForm, observeNetwork } from "./observe.mjs";
 import { readRetiredDOM } from "./retired.mjs";
 
@@ -261,6 +262,81 @@ navigation.currentEntry.addEventListener("dispose", () => {});`;
     await page.evaluate(() => navigation.currentEntry.addEventListener("dispose", () => {}));
     assert.equal(await lifecycle.cortenResourceReceipt(await resources.checkpoint()), null, "an unrelated executing script must not borrow the recorded module");
   } finally { await browser.close(); }
+});
+
+test("Astro can still prove its module after many harness evaluations", { timeout: 30000 }, async () => {
+  const browser = await chromium.launch({ headless: true });
+  const script = 'window.addEventListener("popstate", () => {});';
+  try {
+    const context = await browser.newContext(), page = await context.newPage();
+    await page.route("http://127.0.0.1/**", (route) => new URL(route.request().url()).pathname === "/router.mjs"
+      ? route.fulfill({ contentType: "text/javascript", body: script })
+      : route.fulfill({ contentType: "text/html", body: '<article class=marketplace></article><script type=module src="/router.mjs"></script>' }));
+    const cdp = await context.newCDPSession(page), lifecycle = new PlatformLifecycle(cdp);
+    await lifecycle.enable(); await lifecycle.enableDomains();
+    await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})(true);`, "astro");
+    const resources = new ResourceAudit(page, cdp, true, lifecycle);
+    await page.goto("http://127.0.0.1/marketplace/en-US/item_1");
+    const receipt = () => resources.checkpoint().then((sample) => lifecycle.documentResourceReceipt(sample));
+    const before = await receipt();
+    assert.equal(before?.scriptSha256, createHash("sha256").update(script).digest("hex"));
+    for (let i = 0; i < 140; i++) await page.evaluate(String(i));
+    assert.deepEqual((await receipt())?.registrations, before.registrations);
+    await page.evaluate(() => window.addEventListener("load", () => {}));
+    assert.equal(await receipt(), null, "a harness callback must not borrow the module identity");
+  } finally { await browser.close(); }
+});
+
+test("Astro's native fetch caller must be the served module, not a separate script with its URL", { timeout: 30000 }, async () => {
+  const start = "/marketplace/en-US/item_1", destination = "/marketplace/en-US/item_2";
+  const source = `window.addEventListener("popstate", () => {});
+    window.getItem = async () => {
+      const path = ${JSON.stringify(destination)};
+      await (await fetch(path)).text();
+      history.pushState({}, "", path);
+    };`;
+  const sha256 = (text) => createHash("sha256").update(text).digest("hex");
+  const server = createServer((req, res) => req.url === astroClientRouterPath
+    ? res.writeHead(200, { "content-type": "text/javascript" }).end(source)
+    : res.writeHead(200, { "content-type": "text/html" }).end(`<article class="marketplace"></article><script type="module" src="${astroClientRouterPath}"></script>`));
+  server.listen(0, "127.0.0.1"); await once(server, "listening");
+  let browser;
+  try {
+    browser = await chromium.launch();
+    const page = await browser.newPage(), cdp = await page.context().newCDPSession(page);
+    const lifecycle = new PlatformLifecycle(cdp, null, { javaScriptEnabled: true, astroHistory: true });
+    const network = observeNetwork(page), calls = [];
+    cdp.on("Network.requestWillBeSent", (e) => {
+      if (e.type === "Fetch" && new URL(e.request.url).pathname === destination)
+        calls.push(e.initiator.stack.callFrames.find((frame) => frame.url.endsWith(astroClientRouterPath)));
+    });
+    await lifecycle.enable(); network.attachCDP(cdp, lifecycle); await lifecycle.enableDomains();
+    await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})(true);`, "astro");
+    const audit = new ResourceAudit(page, cdp, true, lifecycle), origin = `http://127.0.0.1:${server.address().port}`;
+    await page.goto(origin + start);
+    await network.drain();
+    const receipt = await lifecycle.documentResourceReceipt(await audit.checkpoint());
+    await page.evaluate(({ destination, url }) => (0, eval)(`fetch(${JSON.stringify(destination)}).then((r) => r.text())\n//# sourceURL=${url}`),
+      { destination, url: origin + astroClientRouterPath });
+    await page.evaluate(() => globalThis.getItem());
+    await cdp.send("Page.getNavigationHistory");
+    const [other, genuine] = lifecycle.events.filter((e) => e.event === "Network.requestWillBeSent" && e.type === "Fetch" && e.path === destination);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].url, calls[1].url);
+    assert.notEqual(calls[0].scriptId, calls[1].scriptId);
+    assert.equal(other.astroInitiator, undefined, "identical displayed URL cannot credit another script ID");
+    const served = lifecycle.events.find((e) => e.event === "native-response-body" && e.urlSha256 === sha256(calls[0].url));
+    assert.equal(genuine.astroInitiator?.scriptId, calls[1].scriptId);
+    assert.equal(genuine.astroInitiator.scriptId, receipt.scriptId);
+    assert.equal(genuine.astroInitiator.scriptSha256, sha256(source));
+    assert.equal(genuine.astroInitiator.scriptSha256, served.bodySha256);
+    assert.equal(genuine.astroInitiator.uniqueId, receipt.uniqueId);
+    const [final, duplicate] = lifecycle.events.filter((e) => e.event === "Page.navigatedWithinDocument");
+    assert.equal(duplicate, undefined);
+    assert.equal(final?.navigationType, "historyApi");
+    assert.equal(final.loader, receipt.loader);
+    assert.equal(final.urlSha256, sha256(origin + destination));
+  } finally { await browser?.close(); server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); }
 });
 
 test("Corten hover timer receipts bind a one-shot clock until it is released", { timeout: 30000 }, async () => {

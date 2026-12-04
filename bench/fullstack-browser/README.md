@@ -590,9 +590,19 @@ new route announcer to contain text and the native view transition to end, withi
 existing action deadline. The visible-change timestamp is taken before this wait.
 The prior announcement and action dispatch share that deadline. Each poll reads
 the realm and announcement together without retaining the old node or taking a
-resource-ownership sample.
-No-JavaScript and document replacements keep their existing checks. This changes
-when the stable DOM is read, not request attribution, DOM mutation refusal or cleanup.
+resource-ownership sample. ClientRouter's seven persistent registrations must
+match the exact served module and live document at both action checkpoints.
+An enhanced action cannot replace the document. For item-route reads, the
+first native fetch caller after the harness wrapper must have the same parsed
+script ID and live context as the ClientRouter at both checkpoints, with a
+digest matching its served response in that loader. A bounded prefix of
+history updates at the old address may precede the one exact destination
+before the DOM checkpoint; no further history events are admitted through
+the settled identity read. The first Home sample must be clear
+of unassigned work, and no ClientRouter script may load on Home.
+The final action's live and retired scope inventory must still match at the
+pre-Home sample. Retired roots must be empty, and Home uses an ordinary document
+navigation to a layout without ClientRouter. No-JavaScript keeps its existing checks.
 
 `mutationProbes` captures separate real HTTP POSTs through the same cookie jar after the
 journey: a foreign Origin, cross-site Fetch Metadata, and a missing record. It discovers the

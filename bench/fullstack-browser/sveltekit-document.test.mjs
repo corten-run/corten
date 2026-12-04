@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { nativeOriginId } from "./cancellations.mjs";
-import { replaySvelteKitDocumentResources, replaySvelteKitDocumentSample } from "./document-navigation.mjs";
+import { replayAstroActionResources, replayAstroDocumentSample, replaySvelteKitDocumentResources, replaySvelteKitDocumentSample } from "./document-navigation.mjs";
 
 const router = "a013bd32d197e2f76230fcf737ddfe497cdfeb5a0759aabffc8056ea511326a6", url = "a".repeat(64);
 
@@ -36,6 +36,70 @@ function fixture(clock = false) {
 function check({ j, sample, receipt, window }) {
   return replaySvelteKitDocumentSample(j, sample, receipt, window);
 }
+
+test("Astro admits only its seven exact live document registrations", () => {
+  const bodySha256 = "66a6c95bd79142c05edb86db0c10b4306d2e7549985150be120c005b47e41865";
+  function astro() {
+    const input = fixture();
+    input.dispatch.path = "/_astro/ClientRouter.astro_astro_type_script_index_0_lang.DEtyyQH2.js";
+    input.body.bodySha256 = bodySha256;
+    const sites = [
+      ["window", 12034], ["window", 12065], ["window", 12092], ["window", 12164], ["window", 12276],
+      ["document", 12976], ["document", 13581],
+    ];
+    input.receipt.registrations = sites.map(([target, column], i) => ["listeners", i + 1, target === "window" ? 1 : 2, target, 0, column]);
+    input.receipt.scriptSha256 = bodySha256;
+    input.receipt.urlSha256 = url;
+    input.sample.unattributed.listeners = 7;
+    input.sample.unattributed.timers = 0;
+    input.sample.unattributedDetails = input.receipt.registrations.map(([kind, ...rest]) => ({ kind, documentTarget: rest.slice(0, 3) }));
+    return input;
+  }
+  const read = ({ j, sample, receipt, window }) => replayAstroDocumentSample(j, sample, receipt, window);
+  assert.equal(read(astro()), true);
+  for (const change of [
+    ({ body }) => { body.bodySha256 = "b".repeat(64); },
+    ({ receipt }) => { receipt.registrations[0][5]++; },
+    ({ receipt }) => { receipt.registrations[0][2] = 2; },
+    ({ receipt }) => { receipt.registrations.pop(); },
+    ({ sample }) => { sample.unattributed.timers = 1; },
+    ({ sample }) => { sample.unattributedDetails.pop(); },
+    ({ receipt }) => { receipt.loader = "other"; },
+    ({ j }) => { j.events.push({ event: "Runtime.executionContextDestroyed", context: 2, uniqueId: "unique", receivedAt: 40 }); },
+  ]) {
+    const input = astro();
+    change(input);
+    assert.equal(read(input), false);
+  }
+  const { j, sample, receipt } = astro();
+  const docPath = "/marketplace/en-US/item_1";
+  const clean = { subscriptions: 0, connections: 0, listeners: 0, timers: 0, pendingTasks: 0 };
+  const row = (id, t, inventory) => {
+    const scope = inventory.at(-1);
+    const scopes = inventory.map((name) => ({ scope: name, connected: name === scope, owned: clean }));
+    const snapshot = (key, at) => ({ ...sample, scope, scopes, at, observer: id + key, document: { path: docPath } });
+    const a = snapshot("-dom", t + 1), b = snapshot("-settled", t + 3);
+    j.documents.push({ observer: id, path: docPath, scope, realm: receipt.realm, frame: receipt.frame, loader: receipt.loader,
+      identityObservation: { uniqueId: receipt.uniqueId } });
+    return { action: { id, path: docPath }, dom: { observer: id }, dispatchStartedAt: t, resourcesAtDOM: a, resources: b,
+      astroRuntimeAtDOM: { ...receipt, scope, observer: a.observer, observedAt: t + 2 },
+      astroRuntimeResources: { ...receipt, scope, observer: b.observer, observedAt: t + 4 } };
+  };
+  j.documents = [];
+  const rows = [row("a", 35, ["first"]), row("b", 40, ["first", "second"]), row("c", 45, ["first", "second", "third"])];
+  const before = structuredClone({ ...rows.at(-1).resources, at: 50, observer: "before-home" });
+  const cleanup = { before, navigation: { at: 55 } };
+  const replay = () => replayAstroActionResources(j, rows, cleanup, 7);
+  assert.deepEqual(replay(), ["a", "b", "c"]);
+  before.unattributed.timers = 1;
+  assert.deepEqual(replay(), [], "Home may not discard an unknown timer from the old document");
+  before.unattributed.timers = 0;
+  rows[2].astroRuntimeAtDOM.observedAt = 49.5;
+  assert.deepEqual(replay(), [], "the DOM receipt must precede the settled snapshot");
+  rows[2].astroRuntimeAtDOM.observedAt = 47;
+  for (const state of [rows[2].resourcesAtDOM, rows[2].resources]) state.scopes = state.scopes.slice(1);
+  assert.deepEqual(replay(), [], "a retained scope cannot disappear from both reads");
+});
 
 test("accepts reviewed document registrations from their exact delivered module", () => {
   assert.equal(check(fixture()), true);

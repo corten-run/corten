@@ -639,7 +639,9 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
   if (profile.js && cell.outcome === "captured" && e.steps.some((row) => row.retired?.owned === null))
     need(jsNavigation?.outcome === "proved", "Captured JS replacement lacks native proof");
   if (cell.outcome === "captured") {
-    if (leptos) need(leptos.actions.length === profile.steps.length, "Leptos Window listener proof unavailable");
+    if (app === "astro" && profile.js)
+      need(jsNavigation?.astroDocumentResources?.length === profile.steps.length, "Astro document registration proof unavailable");
+    else if (leptos) need(leptos.actions.length === profile.steps.length, "Leptos Window listener proof unavailable");
     else if (svelteKit) need(svelteKit.actions.length === profile.steps.length, "SvelteKit document registration proof unavailable");
     else if (usesReplacementDocumentResources(app) && profile.js)
       need(jsNavigation?.replacementDocumentResources?.length === profile.steps.length, "Document resource proof unavailable");
