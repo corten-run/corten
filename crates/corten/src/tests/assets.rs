@@ -191,7 +191,14 @@ async fn a_matching_static_range_agrees_with_the_late_app_path() {
     struct Pass;
     impl crate::Middleware for Pass {
         async fn call(&self, req: crate::http::Request, next: impl crate::Next) -> Response {
-            next.run(req).await
+            let identity_range = !req.headers().contains_key(header::ACCEPT_ENCODING)
+                && req.headers().get(header::RANGE).is_some_and(|range| range == "bytes=0-1023");
+            let response = next.run(req).await;
+            if identity_range {
+                assert_eq!(response.status(), StatusCode::OK);
+                assert!(!response.headers().contains_key(header::CONTENT_RANGE));
+            }
+            response
         }
     }
 
@@ -223,6 +230,40 @@ async fn a_matching_static_range_agrees_with_the_late_app_path() {
         let late = late.into_body().collect().await.unwrap().to_bytes();
         assert_eq!(&early[..], &vec![b'x'; length]);
         assert_eq!(early, late);
+    }
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn a_matching_static_range_still_obeys_middleware_and_other_validators() {
+    struct RemoveRange;
+    impl crate::Middleware for RemoveRange {
+        async fn call(&self, mut req: crate::http::Request, next: impl crate::Next) -> Response {
+            req.headers_mut().remove(header::RANGE);
+            next.run(req).await
+        }
+    }
+
+    let plain = App::new(policy_url::router()).assets(Captions).router();
+    let staged = App::new(policy_url::router()).assets(Captions).middleware(RemoveRange).router();
+    let whole = plain.clone().oneshot(Request::get(CAPTIONS_URL).body(Body::empty()).unwrap()).await.unwrap();
+    let tag = &whole.headers()[header::ETAG];
+    let range = || Request::get(CAPTIONS_URL).header(header::IF_MATCH, tag).header(header::RANGE, "bytes=0-1023");
+
+    let partial = plain.clone().oneshot(range().body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(partial.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(partial.headers()[header::CONTENT_RANGE], "bytes 0-1023/2048");
+
+    for (app, request, status, length) in [
+        (staged, range(), StatusCode::OK, 2048),
+        (plain.clone(), range().header(header::IF_NONE_MATCH, tag), StatusCode::NOT_MODIFIED, 0),
+        (plain, range().header(header::IF_RANGE, "\"an-old-tag\""), StatusCode::OK, 2048),
+    ] {
+        let response = app.oneshot(request.body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(response.status(), status);
+        assert_eq!(response.headers()[header::ETAG], tag);
+        assert!(!response.headers().contains_key(header::CONTENT_RANGE));
+        assert_eq!(response.into_body().collect().await.unwrap().to_bytes(), vec![b'x'; length]);
     }
 }
 
