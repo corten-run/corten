@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, globSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
 import test from "node:test";
@@ -13,6 +13,7 @@ import { sourceRoots } from "../bench/workloads/isolated/contract.mjs";
 import { eventPaths, mainPushBase, selectEvidence, selectKernel, selectRequestCost, selectScope } from "./benchmark-scope.mjs";
 import { LIMIT, LIST, run as checkBenchSize } from "./bench-size.mjs";
 import { canReuseRust } from "./ci-rust-scope.mjs";
+import { runExampleSmoke } from "./ci-example-scope.mjs";
 import { fixtureGitEnv } from "./fixture-git.mjs";
 import { selectApparatusTools, selectLeptosTools } from "./ci-apparatus-tools.mjs";
 
@@ -1532,13 +1533,174 @@ test("Browser CI scopes the workload suite, retaining its Python requirement and
   }
 });
 
+test("example browser groups omit only audited placement changes in the verified PR merge", async t => {
+  const { cwd, env, git, write, commit, rename, merge } = fixture(t);
+  const audited = ["bench/placement/model.mjs", "bench/placement/pilot.mjs", "bench/placement/stats.test.mjs", "bench/placement/README.md"];
+  const note = "changelog.d/branch-placement-1.md";
+  const current = () => ({ ...env, ...prEvent(git("rev-parse", "HEAD")),
+    EXAMPLE_PR_BASE: git("rev-parse", "HEAD^1"), EXAMPLE_PR_HEAD: git("rev-parse", "HEAD^2") });
+  for (const file of audited) write(file);
+  const fork = commit();
+  write("examples/watchlist/src/main.rs");
+  commit();
+  git("switch", "--quiet", "--detach", fork);
+  for (const file of [...audited, note]) write(file, "topic\n");
+  const topic = commit();
+  merge(topic);
+  const event = current();
+  assert.equal(await runExampleSmoke(event, cwd), false, "base-only example change is not the PR diff");
+  const script = fileURLToPath(new URL("./ci-example-scope.mjs", import.meta.url));
+  assert.equal(execFileSync(process.execPath, [script], { cwd, env: event, encoding: "utf8" }).trim(), "skip");
+
+  const clone = mkdtempSync(join(tmpdir(), "corten-example-checkout-"));
+  t.after(() => rmSync(clone, { recursive: true, force: true }));
+  for (const depth of ["1", "2"]) {
+    execFileSync("git", ["clone", "--quiet", "--depth", depth, pathToFileURL(cwd).href, depth], { cwd: clone, env });
+    assert.equal(await runExampleSmoke(event, join(clone, depth)), depth === "1", `fetch depth ${depth}`);
+  }
+  for (const overrides of [
+    { EXAMPLE_PR_BASE: topic }, { EXAMPLE_PR_HEAD: event.EXAMPLE_PR_BASE }, { EXAMPLE_PR_HEAD: undefined }, { GITHUB_SHA: topic },
+    { GITHUB_EVENT_NAME: "workflow_dispatch" }, { GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/tags/v1.0.0" },
+    { GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main" },
+  ]) assert.equal(await runExampleSmoke({ ...event, ...overrides }, cwd), true);
+
+  git("switch", "--quiet", "--detach", "main");
+  rename(audited[0], "scripts/smoke/placement.mjs");
+  merge(commit());
+  assert.equal(await runExampleSmoke(current(), cwd), true, "rename out of the allowlist");
+
+  git("switch", "--quiet", "--detach", "main");
+  rename("scripts/smoke/placement.mjs", audited[0]);
+  merge(commit());
+  assert.equal(await runExampleSmoke(current(), cwd), true, "rename into the allowlist still removes a shared path");
+
+  for (const path of ["examples/watchlist/src/main.rs", "scripts/smoke.mjs", "crates/corten/src/lib.rs",
+    ".github/workflows/ci.yml", ".node-version", "package-lock.json", "bench/placement/serve.mjs", "changelog.d/not-a-fragment.md"]) {
+    git("switch", "--quiet", "--detach", "main");
+    write(path, "mixed change\n");
+    write(audited[0], "audited change\n");
+    merge(commit());
+    assert.equal(await runExampleSmoke(current(), cwd), true, path);
+  }
+  git("switch", "--quiet", "--detach", "main");
+  write(note);
+  merge(commit());
+  assert.equal(await runExampleSmoke(current(), cwd), true, "changelog without an audited placement edit");
+});
+
+test("the workflow wires example omission only to the example jobs and accounts for omitted checks", () => {
+  const { jobs } = parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8"));
+  const { steps } = jobs.smoke;
+  const example = steps.find(step => step.id === "example-scope");
+  assert.equal(example.if, undefined, "preflight is not a conditional smoke part");
+  assert.equal(example.env.EXAMPLE_GROUP, "${{ matrix.group }}");
+  assert.equal(example.env.EXAMPLE_PR_BASE, "${{ github.event.pull_request.base.sha }}");
+  assert.equal(example.env.EXAMPLE_PR_HEAD, "${{ github.event.pull_request.head.sha }}");
+  assert.match(example.run, /decision=\$\(node scripts\/ci-example-scope\.mjs\) \|\| decision=run/);
+  const guarded = ["Playwright's image", "watchlist", "watchlist under corten dev",
+    "card-market", "ui-gallery", "corten-site", "seller-desk", "deck-builder", "auction-room", "listings-feed"];
+  assert.deepEqual(steps.filter(step => step.if?.includes("steps.example-scope.outputs.decision != 'skip'")).map(step => step.name), guarded);
+  const ignored = readFileSync(new URL(".dockerignore", root), "utf8").trim().split(/\r?\n/);
+  assert.ok(ignored.includes("bench") && !ignored.some(line => line.trimStart().startsWith("!")), "root example builds exclude bench");
+  const recipes = new Set();
+  for (const step of steps.filter(step => guarded.includes(step.name))) {
+    for (const match of step.run.matchAll(/docker build[^\n]* -f (examples\/[a-z-]+\/Dockerfile) /g)) {
+      recipes.add(match[1]);
+      assert.ok(!existsSync(new URL(`${match[1]}.dockerignore`, root)), `example context inherits .dockerignore: ${match[1]}`);
+    }
+  }
+  assert.deepEqual([...recipes].sort(), ["auction-room", "card-market", "corten-site", "deck-builder", "listings-feed",
+    "seller-desk", "ui-gallery", "watchlist"].map(app => `examples/${app}/Dockerfile`));
+  const verdict = steps.at(-1);
+  assert.equal(verdict.env.EXAMPLE_DECISION, "${{ steps.example-scope.outputs.decision }}");
+  const firefox = jobs.smoke.strategy.matrix.include.find(group => group.group === "firefox-feeds");
+  assert.equal(firefox.parts, "watchlist-firefox auction-room listings-feed listings-resources");
+  const resourceTest = "node --test examples/listings-feed/bench/resources.test.mjs";
+  const resource = steps.find(step => step.run?.includes(resourceTest));
+  assert.equal(resource.if, "contains(env.PARTS, ' listings-resources ')");
+  assert.equal(resource.run.trim(), `${resourceTest}\necho listings-resources >> "$RUNNER_TEMP/ran"`);
+  assert.match(verdict.run, /if \[ "\$EXAMPLE_DECISION" = skip \]; then[^]*chromium-examples\|webkit-gallery\) test ! -e "\$RUNNER_TEMP\/ran" ;;/);
+  assert.match(verdict.run, /firefox-feeds\) test "\$\(cat "\$RUNNER_TEMP\/ran"\)" = listings-resources ;;/);
+});
+
+test("the example scope step trusts only unchanged tooling and never omits another group", {
+  skip: process.platform === "win32" && "requires Linux Bash",
+}, t => {
+  const { cwd, env, git, write, commit, merge } = fixture(t, { cumulative: false });
+  const { jobs } = parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8"));
+  const { run } = jobs.smoke.steps.find(step => step.id === "example-scope");
+  const files = ["ci-example-scope.mjs", "benchmark-scope.mjs"];
+  write("bench/placement/pilot.mjs");
+  const noTooling = commit();
+  for (const file of files) write(`scripts/${file}`, readFileSync(new URL(file, import.meta.url), "utf8"));
+  commit();
+  const topic = () => git("switch", "--quiet", "--detach", "main");
+  const output = join(cwd, "output");
+  const invoke = (head, overrides = {}) => {
+    const shell = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", `
+      node() { printf 'executed\\n' >&2; "$FIXTURE_NODE" "$@"; }
+      ${run}`], {
+      cwd, env: { ...env, ...prEvent(git("rev-parse", "HEAD")), EXAMPLE_PR_BASE: git("rev-parse", "HEAD^1"), EXAMPLE_PR_HEAD: head,
+        EXAMPLE_GROUP: "chromium-examples", GITHUB_OUTPUT: output, FIXTURE_NODE: process.execPath, ...overrides },
+      encoding: "utf8", timeout: 10_000,
+    });
+    assert.equal(shell.status, 0, shell.error ?? shell.stderr);
+    return { executed: shell.stderr.includes("executed\n"), decision: readFileSync(output, "utf8").trim() };
+  };
+  const check = (head, overrides, decision, executed = false) => {
+    write("output", "");
+    assert.deepEqual(invoke(head, overrides), { executed, decision });
+    rmSync(output);
+  };
+
+  topic();
+  write("bench/placement/pilot.mjs", "placement-only\n");
+  const positive = commit();
+  merge(positive);
+  for (const group of ["chromium-examples", "firefox-feeds", "webkit-gallery"]) {
+    check(positive, { EXAMPLE_GROUP: group }, "decision=skip", true);
+  }
+  check(positive, { EXAMPLE_GROUP: "benchmark-apparatus" }, "");
+  check(positive, { EXAMPLE_PR_BASE: noTooling }, "decision=run");
+  const resource = jobs.smoke.steps.find(step => step.name === "Listings Feed resource fixtures");
+  const verdict = jobs.smoke.steps.at(-1);
+  const verifyFirefox = run => spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", run], {
+    cwd: fileURLToPath(root), env: { ...env, RUNNER_TEMP: cwd, EXAMPLE_DECISION: "skip", SMOKE_GROUP: "firefox-feeds",
+      FIXTURE_NODE: process.execPath }, encoding: "utf8", timeout: 10_000,
+  });
+  const missing = verifyFirefox(verdict.run);
+  assert.equal(missing.status, 1, missing.error ?? missing.stdout + missing.stderr);
+  const retained = verifyFirefox(`node() { "$FIXTURE_NODE" "$@"; }\n${resource.run}\n${verdict.run}`);
+  assert.equal(retained.status, 0, retained.error ?? retained.stdout + retained.stderr);
+  assert.equal(readFileSync(join(cwd, "ran"), "utf8"), "listings-resources\n");
+  assert.match(retained.stdout, /Skipped firefox-feeds browser tests/);
+  write("ran", "listings-resources\nlistings-feed\n");
+  const extra = verifyFirefox(verdict.run);
+  assert.equal(extra.status, 1, extra.error ?? extra.stdout + extra.stderr);
+  rmSync(join(cwd, "ran"));
+  for (const file of files) {
+    const path = `scripts/${file}`;
+    write(path, 'console.log("skip");\n');
+    check(positive, {}, "decision=run");
+    git("restore", "--", path); // Restore only the file written above in this private Git fixture.
+  }
+  for (const file of files) {
+    topic();
+    const path = `scripts/${file}`;
+    write(path, 'console.log("skip");\n');
+    const changed = commit();
+    merge(changed);
+    check(changed, {}, "decision=run");
+  }
+});
+
 test("Browser CI accounts for a scoped apparatus omission without marking skipped parts as run", () => {
   const { jobs } = parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8"));
   const { steps, strategy } = jobs.smoke;
   const apparatus = strategy.matrix.include.find(group => group.group === "benchmark-apparatus");
   assert.equal(apparatus.parts, "marketplace-oracle group-apparatus");
   const checkout = steps.find(step => step.uses?.startsWith("actions/checkout@"));
-  assert.match(checkout.with["fetch-depth"], /matrix\.group == 'benchmark-apparatus' && github\.event_name == 'pull_request' && '2'/);
+  assert.match(checkout.with["fetch-depth"], /github\.event_name == 'pull_request' && '2'/);
   const gate = steps.find(step => step.id === "apparatus-scope");
   assert.equal(gate.if, "contains(env.PARTS, ' group-apparatus ')");
   assert.equal(gate.env.CORTEN_BENCH_SIZE_BASE, "${{ github.event.pull_request.base.sha }}");
@@ -1548,7 +1710,8 @@ test("Browser CI accounts for a scoped apparatus omission without marking skippe
   assert.ok(steps.indexOf(install) > steps.indexOf(gate));
   assert.equal(install.if, undefined);
   assert.equal(install.env.APPARATUS_DECISION, "${{ steps.apparatus-scope.outputs.decision }}");
-  assert.equal(install.run.trim(), 'if [ "$APPARATUS_DECISION" != skip ]; then\n  npm ci\nfi');
+  assert.equal(install.env.EXAMPLE_DECISION, "${{ steps.example-scope.outputs.decision }}");
+  assert.equal(install.run.trim(), 'if [ "$APPARATUS_DECISION" != skip ] && [ "$EXAMPLE_DECISION" != skip ]; then\n  npm ci\nfi');
   const omitted = ["npm --prefix bench ci", "Playwright's image", "Marketplace browser oracle", "Native workload group apparatus"];
   for (const name of omitted) {
     const step = steps.find(step => (step.name ?? step.run) === name);
@@ -1908,6 +2071,28 @@ test("Browser CI conditions still account for every part at the aggregate gate",
   const conditioned = steps.filter(step => step.if != null);
   assert.deepEqual(conditioned.filter(step => !partTokens(step.if).length), [], "no unnamed conditions");
   assert.deepEqual([...new Set(conditioned.flatMap(step => partTokens(step.if)))].sort(), grouped);
+});
+
+test("the hosted browser aggregate shell rejects an unnamed conditional step", {
+  skip: process.platform === "win32" && "requires hosted Bash and yq",
+}, t => {
+  if (process.env.GITHUB_ACTIONS !== "true" && spawnSync("yq", ["--version"]).status !== 0) return t.skip("requires hosted yq");
+  const text = readFileSync(new URL(".github/workflows/ci.yml", root), "utf8");
+  const { jobs } = parse(text);
+  const { cwd, env, write } = fixture(t, { cumulative: false });
+  const invoke = yaml => {
+    write(".github/workflows/ci.yml", yaml);
+    return spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", jobs.browser.steps[1].run], {
+      cwd, env, encoding: "utf8", timeout: 10_000,
+    });
+  };
+  const good = invoke(text);
+  assert.equal(good.status, 0, good.error ?? good.stdout + good.stderr);
+  const marker = "        id: example-scope\n";
+  assert.ok(text.includes(marker));
+  const bad = invoke(text.replace(marker, `${marker}        if: matrix.group == 'chromium-examples'\n`));
+  assert.equal(bad.status, 1, bad.error ?? bad.stdout + bad.stderr);
+  assert.match(bad.stdout, /steps with a condition that names no part: Scope the example browser tests/);
 });
 
 test("PR diff excludes base-only changes and includes both sides of an app rename without an API lookup", async t => {
