@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash } from "node:crypto";
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { gzipSync, gunzipSync } from "node:zlib";
-import { runLiveAdapters, verifyArtifact } from "./parity.mjs";
-import { liveRuntimeSources, observeLiveRuntime } from "./runtime-observations.mjs";
+import { liveRuntimeSources, runLiveAdapters, verifyArtifact } from "./parity.mjs";
+import { observeLiveRuntime } from "./runtime-observations.mjs";
 import { verifyRound } from "./verify.mjs";
 import { verifyFanout } from "./fanout.mjs";
 
@@ -60,6 +61,19 @@ test("standalone Live replay binds version observations to the verified round an
 test("the isolated Live path refuses runtime observations before Docker or output", async () => {
   await assert.rejects(runLiveAdapters({ group: "live-delivery", isolated: true, runtimeObservations: true },
     { spawn() { assert.fail("must not start a command"); } }), /runtime observations are standalone only/);
+});
+
+test("the standalone capture refuses parser bytes that differ from the file it records", async () => {
+  // The ordinary parser is already cached. Change only the bytes served to the new capture.
+  const hooks = registerHooks({ load(url, context, next) {
+    const result = next(url, context);
+    return url.includes("/bench/catalog/runtime-version.mjs?corten-live-runtime=")
+      ? { ...result, source: Buffer.concat([Buffer.from(result.source), Buffer.from("\n// changed during load\n")]) } : result;
+  } });
+  try {
+    await assert.rejects(runLiveAdapters({ group: "live-delivery", runtimeObservations: true },
+      { spawn() { assert.fail("must not start a command"); } }), /source differs from the loaded module/);
+  } finally { hooks.deregister(); }
 });
 
 const containerId = "a".repeat(64), imageId = `sha256:${"b".repeat(64)}`;

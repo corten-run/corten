@@ -1,11 +1,9 @@
 import assert from "node:assert/strict";
 import { runtimeImageId, validRuntimeObservation } from "../catalog/apparatus.mjs";
 import { observeRuntime } from "../catalog/runtime-version.mjs";
+import { liveRuntimeSources } from "./parity.mjs";
 
 const schema = "native-live-runtime-observations/v1";
-export const liveRuntimeSources = Object.freeze([
-  "bench/live/runtime-observations.mjs", "bench/catalog/runtime-version.mjs", "bench/catalog/apparatus.mjs",
-]);
 const exact = (value, keys) => value && typeof value === "object" && !Array.isArray(value)
   && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 const containerIdentity = (id) => typeof id === "string" && /^[0-9a-f]{64}$/.test(id);

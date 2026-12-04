@@ -54,7 +54,7 @@ const exact = (value, keys, at) => {
 const snapshotPins = freeze({
   ...(!clientParser ? { "bench/client-heavy/run.mjs": "71fc21c81f109b4ae43eb6585c675fe3e9eb49fa526de57ab20e8d4f48edbb8e" } : {}),
   // The standalone runtime observation flag does not change any grouped recipe/defaults.
-  "bench/live/parity.mjs": "56bd9b7ba328674f24af180988729d55d64b1a2894a7b37be6afb5e7dcf4081f",
+  "bench/live/parity.mjs": "f69eab8885a991bc2eab936cc3ab69ee7ca6149bbfa20e9af2e4fe8225309798",
 });
 const clientSourceRoots = Object.freeze([...(clientParser?.sourceRoots ?? [])]);
 export const sourceRoots = Object.freeze([...new Set(["Cargo.toml", "Cargo.lock", "package.json", "package-lock.json", ".dockerignore", ".gitignore",

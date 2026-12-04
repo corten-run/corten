@@ -176,7 +176,8 @@ container and image recorded by the journeys and runs a bounded version command
 before removing the container. Replay checks the round, commit, and exact
 image and container for each app with a verified journey. The receipt stores
 only normalized versions or a fixed unavailable reason, never command output.
-It also binds the probe and parser source hashes from the plan. The source diff
+It also binds the bytes Node loaded for the probe and parser, using fresh module
+identities instead of reusing a previously loaded Catalog parser. The source diff
 includes local changes to the shared version parser on opted-in rounds.
 Compiled apps without a supported probe report unavailable; a cancellation
 before the probe does not infer a version. These are observations from the

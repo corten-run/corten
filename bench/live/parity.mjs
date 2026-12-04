@@ -26,6 +26,47 @@ import { liveWorkloadClock, liveWorkloadEndFile, liveWorkloadEndSchema } from ".
 const here = dirname(fileURLToPath(import.meta.url)), root = resolve(here, "../..");
 const nativeInstanceFormat = '{"Id":{{json .Id}},"Image":{{json .Image}},"NetworkSettings":{"Ports":{{json .NetworkSettings.Ports}}}}';
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
+export const liveRuntimeSources = Object.freeze([
+  "bench/live/runtime-observations.mjs", "bench/catalog/runtime-version.mjs", "bench/catalog/apparatus.mjs",
+]);
+const runtimeSourceHashes = async () => Object.fromEntries(await Promise.all(liveRuntimeSources.map(async (path) =>
+  [path, hash(await readFile(join(root, path)))])));
+let runtimePreparation;
+async function loadRuntimeObservations() {
+  const { registerHooks } = await import("node:module");
+  const suffix = `?corten-live-runtime=${randomUUID()}`;
+  const urls = new Map(liveRuntimeSources.map((path) => {
+    const url = pathToFileURL(join(root, path)).href;
+    return [url, url + suffix];
+  }));
+  const paths = new Map([...urls.values()].map((url, i) => [url, liveRuntimeSources[i]]));
+  const loaded = new Map();
+  // Use distinct module identities so an ordinary Catalog import cannot supply a cached parser.
+  // Hash the source handed to Node, not a later read of the file.
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      const result = next(specifier, context);
+      const url = paths.has(context.parentURL) && urls.get(result.url);
+      return url ? { ...result, url } : result;
+    },
+    load(url, context, next) {
+      const result = next(url, context), path = paths.get(url);
+      if (path) {
+        assert.equal(result.format, "module", "Live runtime observation source must be a module");
+        const source = result.source;
+        assert.ok(typeof source === "string" || ArrayBuffer.isView(source) || source instanceof ArrayBuffer,
+          "Live runtime observation module source is unavailable");
+        loaded.set(path, hash(source instanceof ArrayBuffer ? Buffer.from(source) : source));
+      }
+      return result;
+    },
+  });
+  try {
+    const runtime = await import(paths.keys().next().value);
+    assert.ok(liveRuntimeSources.every((path) => loaded.has(path)), "Live runtime observation import did not load the complete source");
+    return { runtime, sources: Object.fromEntries(liveRuntimeSources.map((path) => [path, loaded.get(path)])) };
+  } finally { hooks.deregister(); }
+}
 async function executableHash(path) {
   const digest = createHash("sha256");
   for await (const bytes of createReadStream(path)) digest.update(bytes);
@@ -305,7 +346,9 @@ export async function runLiveAdapters({ group, out, requested, build, round, pro
   { spawn = spawnSync, chromium, signal: testSignal, journey = browserJourney, fanout = fanoutJourney } = {}) {
   assert.equal(typeof runtimeObservations, "boolean", "invalid Live runtime observation option");
   assert.ok(!runtimeObservations || !isolated, "Live runtime observations are standalone only");
-  const runtime = runtimeObservations ? await import("./runtime-observations.mjs") : null;
+  const prepared = runtimeObservations ? await (runtimePreparation ??= loadRuntimeObservations()) : null;
+  const runtime = prepared?.runtime;
+  if (prepared) assert.deepEqual(await runtimeSourceHashes(), prepared.sources, "Live runtime observation source differs from the loaded module");
   const identity = process.env[browserDockerGateEnv];
   const dockerGate = identity === undefined ? undefined : { fd: browserDockerGateChildFd, identity };
   if (dockerGate) {
@@ -321,10 +364,8 @@ export async function runLiveAdapters({ group, out, requested, build, round, pro
   await mkdir(out, { recursive: false }); // Evidence is never silently overwritten.
   const commit = command("git", ["rev-parse", "HEAD"]);
   const diff = command("git", ["diff", "HEAD", "--", "bench/live", "bench/recoverable-live",
-    ...(runtime?.liveRuntimeSources.filter((path) => !path.startsWith("bench/live/")) ?? []),
+    ...(prepared ? liveRuntimeSources.filter((path) => !path.startsWith("bench/live/")) : []),
     ":(exclude)bench/live/results", ":(exclude)bench/live/evidence", ":(exclude)bench/recoverable-live/results"]);
-  const runtimeSourceHashes = async () => Object.fromEntries(await Promise.all(runtime.liveRuntimeSources.map(async (path) =>
-    [path, hash(await readFile(join(root, path)))])));
   const code = { runner: hash(await readFile(fileURLToPath(import.meta.url))),
     verifier: hash(await readFile(join(here, "verify.mjs"))),
     oracle: hash(await readFile(join(here, "../workloads/live.mjs"))),
@@ -334,7 +375,7 @@ export async function runLiveAdapters({ group, out, requested, build, round, pro
     nativeHttp: hash(await readFile(join(here, "native-http.mjs"))) };
   const plan = { schema: "native-live-plan/v2", group, round: round ?? basename(out), startedAt: new Date().toISOString(), apps: selectedApps(group), requested: apps,
     profile, measurement: measure ? fanoutProfile : null, ...(isolated ? { isolated: true } : {}),
-    ...(runtime ? { runtimeObservations: true, runtimeObservationSources: await runtimeSourceHashes() } : {}),
+    ...(prepared ? { runtimeObservations: true, runtimeObservationSources: prepared.sources } : {}),
     inventory: inventory(group, profile), workload, scenarios: scenarios(group), settings: scenarios(group).map((s) => settingsFor(group, s, profile)),
     commit, diffSha256: hash(diff), code, contractSha256: contractSha256(group),
     environment: { hostname: hostname(), platform: platform(), release: release(), arch: arch(), cpus: cpus().length, node: process.version },
