@@ -1,1 +1,1 @@
-The [benchmark controller](../bench/workloads/CLOUD.md#independent-group-continuation) can read an existing stopped JSON audit receipt after Windows reuses a recorded process ID, without removing old locks or accepting an uncertain owner.
+- Benchmark preparation no longer stalls when Windows reuses a process ID from a verified stopped JSON audit. See [#2758 A reused Windows process ID blocks new benchmark groups when reading a stopped JSON audit receipt](https://github.com/corten-run/corten/issues/2758).
