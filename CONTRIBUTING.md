@@ -381,6 +381,9 @@ matrix and fails if a required group fails.
 Add new watchlist runtime checks to the matching area in [`scripts/smoke/`](scripts/smoke/),
 and new gallery checks to the matching widget or area in [`examples/ui-gallery/smoke/`](examples/ui-gallery/smoke/).
 The entry points order the areas, including those that share pages, routes, or listeners.
+Name and bound browser-driver setup and cleanup calls. Put a case's private page in an owned
+context with `withPage`; remove its routes before closing it, even when the check fails. A case
+using a shared page should remove only its own fixtures, not close the shared page.
 
 A browser smoke that goes five minutes without finishing a check stops itself (`scripts/stall.mjs`),
 printing the last check it finished and, for the runtime's smoke, the requests still loading; give a
