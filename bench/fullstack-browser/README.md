@@ -841,7 +841,8 @@ not a timeout change or a recommendation for apps that use deployment updates.
 Browser replay requires the exact compiled submit wrappers and five document-owned
 listeners from the delivered runtime body and live default context. It requires the
 same registrations until observed retirement. For marked Home, replay binds the
-exact destination and live document through the terminal seal, rejects Script
+exact destination and live document through the terminal seal, rejects any
+main-frame URL change after landing and any landing Script
 requests, and checks that the resource checkpoints show no live registrations.
 The separate [Nuxt HTTP test](../fullstack/apps/nuxt/marketplace-http.test.mjs)
 checks for no script tags in the marked Home response, including inline scripts;

@@ -88,7 +88,8 @@ function requireNuxtHomeAtSeal(j, binding, landing) {
   const commit = one(events.filter((r) => r.event === "Page.frameNavigated" && r.frame === frame && r.loader === loader));
   const created = one(events.filter((r) => r.event === "Runtime.executionContextCreated" && r.default === true
     && r.frame === frame && r.context === context && r.uniqueId === uniqueId));
-  need(frame === target.target && text(target.context) && page?.type === "page" && page.context === target.context
+  need(j.contextConfiguration.nuxtDocumentResources === true
+    && frame === target.target && text(target.context) && page?.type === "page" && page.context === target.context
     && page.path === landing.path && page.scheme === "http:" && page.urlSha256 === landing.urlSha256
     && current?.context === context && current.uniqueId === uniqueId
     && commit?.parent === null && ordered(landing.receivedAt, commit.receivedAt, created?.receivedAt, binding.observedAt,
@@ -98,7 +99,7 @@ function requireNuxtHomeAtSeal(j, binding, landing) {
       || r.event === "Runtime.executionContextDestroyed" && (r.context === context || r.uniqueId === uniqueId)
       || r.event === "Runtime.executionContextCreated" && r !== created && (r.context === context || r.uniqueId === uniqueId || r.default && r.frame === frame)
       || r.event === "Target.targetDestroyed" && r.target === frame
-      || ["Page.frameNavigated", "Page.frameDetached"].includes(r.event) && r.frame === frame)),
+      || ["Page.frameNavigated", "Page.frameDetached", "Page.navigatedWithinDocument"].includes(r.event) && r.frame === frame)),
   "Nuxt marked Home did not remain the live document through the seal");
 }
 

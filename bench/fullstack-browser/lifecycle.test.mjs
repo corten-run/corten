@@ -60,6 +60,20 @@ test("Hotwire Home records exact prefetch evidence and a bounded history address
   }
 });
 
+test("Nuxt records a main-frame history event even when its private URL cannot be retained", async () => {
+  const page = new EventEmitter();
+  page.send = async () => ({ targetInfo: { targetId: "page", type: "page" } });
+  const journal = new PlatformLifecycle(page, null, { javaScriptEnabled: true, nuxtDocumentResources: true });
+  await journal.enable();
+  page.emit("Page.frameNavigated", { frame: { id: "page", loaderId: "loader", url: "http://127.0.0.1:8080/" } });
+  page.emit("Page.navigatedWithinDocument", { frameId: "unrelated", navigationType: "historyApi", url: "http://127.0.0.1:8080/" });
+  page.emit("Page.navigatedWithinDocument", { frameId: "page", navigationType: "historyApi", url: "http://127.0.0.1:8080/?secret=never-store-this" });
+  const recorded = journal.snapshot().events.filter((e) => e.event === "Page.navigatedWithinDocument");
+  assert.deepEqual(recorded.map(({ frame, loader, navigationType, path, urlSha256 }) => [frame, loader, navigationType, path, urlSha256]),
+    [["page", "loader", "historyApi", null, null]]);
+  assert.ok(!JSON.stringify(recorded).includes("never-store-this"));
+});
+
 test("Hotwire retains private registrations from the pinned module startup, not a later restart", () => {
   const script = { scriptId: "turbo", isModule: true, hasSourceURL: false, url: "http://127.0.0.1:8080/assets/turbo.min-9fd88cd5.js",
     hash: "a804016a11b9c74e12a034fd8db8f5b3672c34f886d08bb801c91688e21bea7f" };

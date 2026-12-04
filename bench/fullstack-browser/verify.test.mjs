@@ -1099,11 +1099,11 @@ test("JS document replacement qualifies independently of same-document retiremen
 
 for (const js of [true, false]) test(`Nuxt marked Home must stay in its native document through the seal (JS ${js})`, { timeout: 60000 }, async (t) => {
   // Use the real marked loopback fixture and native journal, not the Nuxt
-  // application/write fixtures. Enable the Nuxt terminal URL receipt on it.
-  const { inventory } = PlatformLifecycle.prototype;
-  t.mock.method(PlatformLifecycle.prototype, "inventory", async function (phase, ...args) {
-    if (phase === "terminal") this.contextConfiguration.nuxtDocumentResources = true;
-    return await inventory.call(this, phase, ...args);
+  // application/write fixtures. Enable the Nuxt URL and transition capture.
+  const { enable } = PlatformLifecycle.prototype;
+  t.mock.method(PlatformLifecycle.prototype, "enable", async function (...args) {
+    this.contextConfiguration.nuxtDocumentResources = true;
+    return await enable.apply(this, args);
   });
   const profile = plan.cases.find((p) => p.key === `fixture-en-US-desktop-${js ? "js" : "no-js"}`);
   const replay = (e) => (js ? replayJSReplacement : replayDocumentNavigation)(e, profile, settings);
@@ -1143,7 +1143,12 @@ for (const js of [true, false]) test(`Nuxt marked Home must stay in its native d
     assert.ok(terminal(afterInventory).receivedAt < tail.boundaries.endedAt);
     tail.events.splice(tail.events.indexOf(terminal(afterInventory)) + 1, 0,
       ...blank.map((r) => ({ ...r, receivedAt: tail.boundaries.endedAt })));
-    const results = [unmarked, replaced, afterInventory].map((view) => {
+    const history = structuredClone(good), historyJournal = history.platformLifecycle, historyInventory = terminal(history);
+    historyJournal.events.splice(historyJournal.events.indexOf(historyInventory) + 1, 0, {
+      event: "Page.navigatedWithinDocument", frame, loader: document.loader, navigationType: "historyApi",
+      scheme: "http:", path: "/", urlSha256: target(unmarked).urlSha256, receivedAt: historyJournal.boundaries.endedAt,
+    });
+    const results = [unmarked, replaced, afterInventory, history].map((view) => {
       const { outcome, reason } = replay(view);
       return [outcome, reason];
     });
@@ -1151,7 +1156,8 @@ for (const js of [true, false]) test(`Nuxt marked Home must stay in its native d
       ["unknown", "Nuxt marked Home did not remain the live document through the seal"],
       ["unknown", "Nuxt marked Home did not remain the live document through the seal"],
       ["unknown", "Nuxt marked Home did not remain the live document through the seal"],
-    ], "unmarked terminal URL; about:blank replaced Home before or after terminal inventory");
+      ["unknown", "Nuxt marked Home did not remain the live document through the seal"],
+    ], "unmarked URL at inventory or the same document later; about:blank before or after inventory");
   }, { app: "tanstack-start" });
 });
 
