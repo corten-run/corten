@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
 import { classifyNoJSRequests, nativeNetworkRequests } from "./lifecycle.mjs";
-import { svelteKitDataProof, svelteKitDataType } from "./navigation.mjs";
+import { astroClientRouterPath, svelteKitDataProof, svelteKitDataType } from "./navigation.mjs";
 import { nativeOriginId } from "./cancellations.mjs";
 import { encodedSha256 } from "./json-records.mjs";
 
@@ -106,7 +106,7 @@ function bindSameDocumentReads(evidence, network) {
   need(Array.isArray(steps), "Same-document parser URL requires an action ledger");
   const initial = steps[0]?.dom?.native;
   const astro = evidence.architecture === "astro" && evidence.environment?.js === true && initial?.markers?.astro === true
-    && Array.isArray(initial.scriptPaths) && initial.scriptPaths.some((path) => typeof path === "string" && /^\/_astro\/ClientRouter\.astro_/.test(path));
+    && Array.isArray(initial.scriptPaths) && initial.scriptPaths.includes(astroClientRouterPath);
   const clock = svelteKit || hotwire || astro ? nativeRequestClock(j.events) : null;
   // The native requests are Fetches; the semantic transports are not interchangeable.
   const transport = evidence.architecture === "corten" || astro ? "fetch"
@@ -208,6 +208,17 @@ function bindSameDocumentReads(evidence, network) {
     "Same-document parser URL does not bind to the action, original Document or observation window");
     need(!svelteKit || clock?.startedAfter(request, row.dispatchStartedAt), "SvelteKit item request did not start after the action");
     need(!astro || clock?.startedAfter(request, row.dispatchStartedAt), "Astro item request did not start after the action");
+    if (astro) {
+      const histories = j.events.filter((r) => r.event === "Page.navigatedWithinDocument" && r.frame === doc.frame
+        && row.dispatchStartedAt <= r.receivedAt && r.receivedAt <= row.resourcesAtDOM.at);
+      const [history] = histories, router = row.astroRuntimeAtDOM?.urlSha256;
+      need(j.contextConfiguration?.astroHistory === true && hash.test(router) && request.dispatch.astroInitiator === router
+        && histories.length === 1 && history.navigationType === "historyApi" && history.loader === doc.loader
+        && history.scheme === request.dispatch.scheme && history.path === doc.path
+        && history.urlSha256 === doc.identityObservation.documentSha256
+        && ordered(request.terminal.receivedAt, history.receivedAt, row.resourcesAtDOM.at),
+      "Astro item fetch lacks a ClientRouter initiator and bound address change");
+    }
     const html = (r) => r?.method === "GET" && r.resource === "fetch" && typeof r.type === "string" && /^text\/html(?:\s*;|$)/i.test(r.type);
     const rows = Array.isArray(row.requests) ? row.requests.filter(svelteKit ? data : html) : [];
     const assigned = rows[0];

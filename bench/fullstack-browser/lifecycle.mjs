@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { intentionalDisabledPreload, isScriptPreload } from "../catalog/check.mjs";
 import { nativeOriginId, responseDateHash } from "./cancellations.mjs";
-import { leptosAssetScript, leptosWasmInitiator, svelteKitDataType } from "./navigation.mjs";
+import { astroClientRouterPath, leptosAssetScript, leptosWasmInitiator, svelteKitDataType } from "./navigation.mjs";
 
 function address(value) {
   try { const url = new URL(value); return { scheme: url.protocol, path: ["http:", "https:", "ws:", "wss:"].includes(url.protocol) ? url.pathname : null }; }
@@ -278,18 +278,19 @@ export class PlatformLifecycle {
     cdp.on("Page.frameNavigated", ({ frame: f, type }) => {
       const row = record("Page.frameNavigated", { frame: f.id, parent: f.parentId ?? null, loader: f.loaderId, navigationType: type ?? null, ...address(f.url) }); this.frames.set(f.id, row);
     });
-    if (this.contextConfiguration.leptosHome || this.contextConfiguration.svelteKitData || this.contextConfiguration.hotwireHome === true)
+    const astroHistory = this.contextConfiguration.astroHistory === true;
+    if (this.contextConfiguration.leptosHome || this.contextConfiguration.svelteKitData || this.contextConfiguration.hotwireHome === true || astroHistory)
       cdp.on("Page.navigatedWithinDocument", ({ frameId, navigationType, url }) => {
       const destination = URL.parse(url), loader = this.frames.get(frameId)?.loader;
       if (frameId !== this.target?.target) return;
       const home = destination?.protocol === "http:" && destination.hostname === "127.0.0.1" && destination.href === destination.origin + "/";
-      const svelteKit = this.contextConfiguration.svelteKitData === true && destination?.protocol === "http:"
+      const itemHistory = (this.contextConfiguration.svelteKitData === true || astroHistory) && destination?.protocol === "http:"
         && destination.hostname === "127.0.0.1" && !destination.username && !destination.password && !destination.hash
         && /^\/(?:marketplace\/(?:en-US|fr-FR|de-DE)\/item_[1-9]\d*)?$/.test(destination.pathname);
       record("Page.navigatedWithinDocument", { frame: frameId, loader: loader ?? null,
         navigationType: ["historyApi", "fragment", "other"].includes(navigationType) ? navigationType : null,
-        path: home || svelteKit ? destination.pathname : null, scheme: home || svelteKit ? "http:" : null,
-        urlSha256: home || svelteKit ? urlHash(destination.href) : null });
+        path: home || itemHistory ? destination.pathname : null, scheme: home || itemHistory ? "http:" : null,
+        urlSha256: home || itemHistory ? urlHash(destination.href) : null });
     });
     cdp.on("Page.frameDetached", (e) => record("Page.frameDetached", { frame: e.frameId, reason: e.reason }));
     cdp.on("Network.webSocketCreated", (e) => record("Network.webSocketCreated", { request: e.requestId, ...address(e.url) }));
@@ -301,6 +302,12 @@ export class PlatformLifecycle {
         ? URL.parse(e.request.url) : null;
       const data = this.contextConfiguration.svelteKitData === true && e.frameId === this.target?.target && e.type === "Fetch" && e.request.method === "GET"
         && svelteKitDataDestination(e.request.url);
+      const frames = astroHistory && e.frameId === this.target?.target && e.type === "Fetch" && e.request.method === "GET"
+        && e.initiator?.type === "script" ? e.initiator.stack?.callFrames : null;
+      // The resource observer wraps fetch; skip only that anonymous frame.
+      const frameURL = frames?.[frames[0]?.url === "" && frames[0]?.functionName === "globalThis.fetch" ? 1 : 0]?.url;
+      const astroInitiator = frameURL && address(frameURL).path === astroClientRouterPath && sameOrigin(frameURL, e.documentURL)
+        ? urlHash(frameURL) : null;
       record("Network.requestWillBeSent", { request: e.requestId, frame: e.frameId ?? null, loader: e.loaderId, type: e.type, method: e.request.method, at: e.timestamp, wall: e.wallTime * 1000, ...address(e.request.url), urlSha256: urlHash(e.request.url),
         ...(opening?.protocol === "http:" && opening.hostname === "127.0.0.1" && opening.pathname !== "/"
           ? { homeUrlSha256: urlHash(opening.origin + "/") } : {}),
@@ -308,6 +315,7 @@ export class PlatformLifecycle {
           request: e.initiator?.requestId ?? null }, redirectStatus: e.redirectResponse?.status ?? null,
         redirectHasExtraInfo: e.redirectHasExtraInfo,
         ...(data ? { svelteKitDestination: data } : {}),
+        ...(astroInitiator ? { astroInitiator } : {}),
         ...(leptosInitiator ? { leptosInitiator } : {}),
         redirectResponse: e.redirectResponse ? { ...address(e.redirectResponse.url), urlSha256: urlHash(e.redirectResponse.url), status: e.redirectResponse.status, timing: responseTiming(e.redirectResponse) } : null });
     });

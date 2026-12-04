@@ -7,7 +7,7 @@ import { architecture, classifyDisabledPreloads, LeptosSubmitTeardownError, nati
   sanitizeNative, visibleDOM, observedContext, closeObservedContext } from "./observe.mjs";
 import { UpstreamAudit, reconcileUpstream, upstreamReadFailures } from "./upstream.mjs";
 import { reconcileRequests } from "./ledger.mjs";
-import { accountsForActionResources, cleanupObserved, cortenHoverReleaseAt, replayDocumentNavigation, replayJSReplacement,
+import { accountsForActionResources, astroEnhancedAction, cleanupObserved, cortenHoverReleaseAt, replayDocumentNavigation, replayJSReplacement,
   replayHotwireDocumentResources, replayLeptosDocumentResources, replaySvelteKitDocumentResources, unattributedCleanup } from "./document-navigation.mjs";
 import { comparePage } from "../marketplace/check.mjs";
 import { labels } from "../marketplace/records.mjs";
@@ -43,7 +43,6 @@ function lateHomeBinding(evidence, events) {
 }
 
 const nativeNetworkEvent = ({ event }) => event.startsWith("Network.") || event === "native-response-body" || event === "native-document-body";
-const astroRouteActions = new Set(["navigate", "filter", "sort", "show-all", "accepted-write", "invalid-email", "invalid-price"]);
 
 // A semantic DOM observation, not an application-provided "hydrated" mark.
 export function semanticSignature() {
@@ -212,7 +211,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     }
     lifecycle = new PlatformLifecycle(cdp, await browser.newBrowserCDPSession(), { javaScriptEnabled: profile.js,
       ...(traceLeptos ? { leptosHome: true } : {}), ...(leptosWrites ? { leptosWrites } : {}),
-      ...(traceSvelteKit ? { svelteKitData: true } : {}), ...(traceHotwire ? { hotwireHome: true } : {}) }); await lifecycle.enable();
+      ...(traceSvelteKit ? { svelteKitData: true } : {}), ...(traceHotwire ? { hotwireHome: true } : {}),
+      ...(traceAstro ? { astroHistory: true } : {}) }); await lifecycle.enable();
     network.attachCDP(cdp, lifecycle);
     resources = new ResourceAudit(page, cdp, profile.js, lifecycle);
     await lifecycle.enableDomains(); await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
@@ -281,7 +281,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       try {
         let response;
         try {
-          if (profile.js && evidence.architecture === "astro" && astroRouteActions.has(step.kind))
+          if (traceAstro && evidence.architecture === "astro" && astroEnhancedAction(step.kind))
             astroBefore = await readAstroAnnouncement(page, deadline);
           response = step.kind === "initial" ? await page.goto(base + step.path, { waitUntil: "load" })
             : await dispatch(page, step, astroBefore ? deadline : undefined);

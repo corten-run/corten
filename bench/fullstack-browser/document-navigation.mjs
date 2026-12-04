@@ -7,6 +7,7 @@ import { readbackEntries, reconcileNativeNetwork, reconcileRequests, semanticReq
 import { replayPeerApplicability, replayWorkerAbsence } from "./native-lifetimes.mjs";
 import { reconcileUpstream } from "./upstream.mjs";
 import { nativeOriginId } from "./cancellations.mjs";
+import { astroClientRouterPath } from "./navigation.mjs";
 
 const keys = ["subscriptions", "connections", "listeners", "timers", "pendingTasks"];
 const empty = (counts) => counts && Object.keys(counts).length === keys.length && keys.every((key) => counts[key] === 0);
@@ -120,9 +121,10 @@ function moduleDocumentBinding(j, sample, receipt, start, end, throughSeal) {
 // This proves one resource snapshot only. It cannot settle navigation,
 // retirement, the request ledger, or the cell verdict.
 const astroRouter = "66a6c95bd79142c05edb86db0c10b4306d2e7549985150be120c005b47e41865";
-const astroRouterPath = "/_astro/ClientRouter.astro_astro_type_script_index_0_lang.DEtyyQH2.js";
 // Zero-based CDP columns for five Window and two Document registrations.
 const astroSites = new Set(["window:12034", "window:12065", "window:12092", "window:12164", "window:12276", "document:12976", "document:13581"]);
+const astroEnhancedActions = new Set(["navigate", "filter", "sort", "show-all", "accepted-write", "invalid-email", "invalid-price"]);
+export const astroEnhancedAction = (kind) => astroEnhancedActions.has(kind);
 
 export function replayAstroDocumentSample(j, sample, receipt, { start, end }) {
   const counts = sample?.unattributed, details = sample?.unattributedDetails, registrations = receipt?.registrations;
@@ -132,7 +134,7 @@ export function replayAstroDocumentSample(j, sample, receipt, { start, end }) {
     || receipt.scriptSha256 !== astroRouter || !digest(receipt.urlSha256)) return false;
   const binding = moduleDocumentBinding(j, sample, receipt, start, end, false);
   if (!binding || !bodyMatches(binding.events, binding.ns, binding.realm, binding.commit,
-    astroRouterPath, receipt.urlSha256, astroRouter, sample.at)) return false;
+    astroClientRouterPath, receipt.urlSha256, astroRouter, sample.at)) return false;
   const sites = new Set(), ids = new Set(), targets = new Map();
   for (const [i, entry] of registrations.entries()) {
     if (!Array.isArray(entry) || entry.length !== 6) return false;
@@ -944,6 +946,8 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
       same(row.action, profile.steps[i], "Wrong action in JS replacement journey");
       const before = rows[i - 1]?.resources, after = row.resources;
       const mandatory = ["reset", "missing", "return"].includes(row.action.kind);
+      if (e.architecture === "astro" && astroEnhancedAction(row.action.kind))
+        need(before?.realm && before.realm === after?.realm, "Astro enhanced action replaced its document");
       if (!before?.realm || !after?.realm || before.realm === after.realm) {
         need(!mandatory && row.retired?.owned !== null, "Expected document replacement or same-document resource counts unavailable");
         continue;
@@ -969,7 +973,8 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
       need(lateHome || network.requests.every((r) => r.dispatch.receivedAt <= c.landingSettledAt),
         "Native request dispatched after JS cleanup landing settled");
       const cortenLanding = e.architecture === "corten" && Object.hasOwn(c, "cortenRuntimeLanding");
-      const firstAfter = observedLandingCancellation || lateHome ? c.after : null;
+      const astroLanding = e.architecture === "astro";
+      const firstAfter = astroLanding || observedLandingCancellation || lateHome ? c.after : null;
       if (firstAfter) {
         const otherCheckpoints = [e.resourceBaseline, ...rows.flatMap((row) => [row.dom, row.document, row.resourcesAtDOM, row.resources]),
           ...readbackEntries(e).map(([sample]) => sample), c.before, c.landingResources, c.terminalResources, ...(j.documents ?? [])];
@@ -981,10 +986,13 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
       }
       for (const s of [c.landingResources, c.terminalResources, ...(firstAfter ? [firstAfter] : [])])
         need(s.scriptExecutionEnabled === true && s.document?.path === "/" && (cortenLanding || empty(s.unattributed)) && s.unsupported?.length === 0
+          && (!astroLanding || isDeepStrictEqual(s.unattributedDetails, []))
           && s.scopes?.length === 1 && s.scopes[0].scope === s.scope && s.scopes[0].connected === true && empty(s.scopes[0].owned),
         "Live JS landing retains resources or has unknown ownership");
       const landing = replacement({ before: c.before, after: c.after, observer: c.landingResources.observer, retirement: c.retired,
         at: c.navigation.at, end: c.landingSettledAt, path: "/", method: "GET", requests: c.requests, statuses: [200], landing: true, cortenLanding });
+      if (astroLanding) need(!landing.native.some(({ dispatch: r }) => r.type === "Script" && /^\/_astro\/ClientRouter\.astro_/.test(r.path)),
+        "Astro Home loaded ClientRouter");
       if (cortenLanding) verifyCortenLanding(j, c, landing, firstAfter);
     } else need(c?.outcome === "observed" || observedCleanupFailure && c?.outcome === "failed",
       "JS cleanup lacks a live same-document probe or a proved replacement");

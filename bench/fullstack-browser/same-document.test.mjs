@@ -7,7 +7,7 @@ import { reconciledRouteOrigins, reconcileNativeNetwork } from "./ledger.mjs";
 import { encodedSha256 } from "./json-records.mjs";
 import { classifyNoJSRequests, replacedRealm, svelteKitDataDestination, validatePlatformRetirement } from "./lifecycle.mjs";
 import { replayPeerApplicability, replayWorkerAbsence } from "./native-lifetimes.mjs";
-import { navigationDestination } from "./navigation.mjs";
+import { astroClientRouterPath, navigationDestination } from "./navigation.mjs";
 
 const hash = (s) => createHash("sha256").update(s).digest("hex");
 const origin = "http://example.test";
@@ -35,8 +35,9 @@ function fixture({ sameDocument = true, js = true, architecture = "corten", svel
   const target = { target: "page", context: "browser-context", type: "page", scheme: "about:", path: null };
   const namespace = { event: "native-network-observer", namespaceKind: "observer-assigned", observerSession: "network", targetId: "page", receivedAt: 7 };
   const svelteKit = architecture === "sveltekit", astro = architecture === "astro";
+  const astroURL = hash(origin + astroClientRouterPath);
   const journal = { schema: "native-browser-platform-lifetimes/v2", target, contextConfiguration: { javaScriptEnabled: js,
-    ...(svelteKit ? { svelteKitData: true } : {}), ...(hotwireHome ? { hotwireHome: true } : {}) },
+    ...(svelteKit ? { svelteKitData: true } : {}), ...(hotwireHome ? { hotwireHome: true } : {}), ...(astro ? { astroHistory: true } : {}) },
     boundaries: { startedAt: 10, applicationStartedAt: 11, terminalStartedAt: 500, endedAt: 800 }, observationFailures: [],
     coverage: { runtime: true, pageFrames: true, pageNetwork: true, browserTargetDiscovery: true }, realms: [], documents: [], events: [] };
   const { documents, events } = journal;
@@ -65,6 +66,7 @@ function fixture({ sameDocument = true, js = true, architecture = "corten", svel
     const at = clock(start + (timedRoute ? 3.5 : 2)), requestTime = clock(start + (timedRoute ? 4 : 3));
     const dispatch = { request, frame, loader, type, method: "GET", scheme, path: requestPath, urlSha256, at,
       ...(data ? { svelteKitDestination: { path, urlSha256: pageHash } } : {}),
+      ...(astro && !commit ? { astroInitiator: astroURL } : {}),
       document: { path: docURL.pathname, scheme, urlSha256: hash(docURL.href) }, sameDocumentOrigin: true,
       initiator: { type: type === "Fetch" ? "script" : "other", sameDocumentOrigin: false }, redirectStatus: null };
     add("Network.requestWillBeSent", start + 2, dispatch);
@@ -81,7 +83,7 @@ function fixture({ sameDocument = true, js = true, architecture = "corten", svel
     add(commit ? "native-document-body" : "native-response-body", start + 12,
       { observerSession: namespace.observerSession, targetId: namespace.targetId, originId, hop: 0, request, dispatchAt: at, frame, loader, urlSha256,
         method: "GET", status: 200, dateSha256: null, bodySha256, bytes: 6, queuedAt: start + 9, startedAt: start + 10 });
-    if (data || turbo) add("Page.navigatedWithinDocument", start + 13, { frame, loader, navigationType: "historyApi", path, scheme, urlSha256: pageHash });
+    if (data || turbo || astro && !commit) add("Page.navigatedWithinDocument", start + 13, { frame, loader, navigationType: "historyApi", path, scheme, urlSha256: pageHash });
     if (commit) documentOrigin = { requestId: originId, sha256: bodySha256 };
     const observer = `dom-${num}`, scope = `scope-${num}`, publicURL = { path, query: Object.fromEntries(url.searchParams) };
     const transport = commit ? "document" : architecture === "hotwire" ? "turbo" : data && path !== "/" ? "router" : "fetch";
@@ -91,9 +93,10 @@ function fixture({ sameDocument = true, js = true, architecture = "corten", svel
     const resourcesAtDOM = { at: start + 15, realm, scope, scriptExecutionEnabled: js };
     ledger.push(semantic);
     steps.push({ action: { id: kind, kind, path, query }, dispatchStartedAt: start, requests: [structuredClone(semantic)], resourcesAtDOM,
+      ...(astro && !commit ? { astroRuntimeAtDOM: { urlSha256: astroURL } } : {}),
       dom: { observer, scope, url: publicURL, action: kind, extractionComplete: true, originatingResponse: documentOrigin,
         ...(kind === "initial" && architecture === "hotwire" ? { native: { turbo: true, turboDisabled: false } } : {}),
-        ...(kind === "initial" && astro ? { native: { markers: { astro: true }, scriptPaths: ["/_astro/ClientRouter.astro_control.js"] } } : {}) },
+        ...(kind === "initial" && astro ? { native: { markers: { astro: true }, scriptPaths: [astroClientRouterPath] } } : {}) },
       resources: { ...resourcesAtDOM, at: start + 17 } });
     documents.push({ observer, scope, realm, frame, loader, path, observedAt: start + 18, hasMetaCsp: false, preloads: [], assets: [],
       identityObservation: { uniqueId, documentSha256: pageHash, startedAt: start + 19, finishedAt: start + 20 } });
@@ -305,6 +308,10 @@ test("Astro binds ClientRouter HTML fetches to the action and original Document"
   assert.equal(proof.cleanup, false);
   for (const [name, mutate, reason] of [
     ["missing ClientRouter", ({ evidence }) => { evidence.steps[0].dom.native.scriptPaths = []; }, /supported action ledger architecture/],
+    ["unrelated fetch initiator", ({ journal }) => { requestEvents(journal)[0].astroInitiator = hash("/unrelated.js"); }, /lacks a ClientRouter initiator/],
+    ["missing native history", ({ journal }) => {
+      journal.events = journal.events.filter((e) => e.event !== "Page.navigatedWithinDocument");
+    }, /lacks a ClientRouter initiator/],
     ["other response", ({ evidence }) => { evidence.steps[1].requests[0].bodySha256 = hash("different"); }, /differs from its final ledger row/],
     ["request starts before the action", ({ journal }) => {
       const [dispatch] = requestEvents(journal);
@@ -321,6 +328,14 @@ test("Astro binds ClientRouter HTML fetches to the action and original Document"
     assert.match(replay.reasons.join("; "), reason);
     assert.equal(reconciledRouteOrigins(replay, run.journal, encodedSha256(run.journal)), null);
   });
+});
+
+test("Astro does not credit a full-document fallback for an enhanced action", () => {
+  const { evidence, profile, settings } = productionReplay({ architecture: "astro" });
+  evidence.steps.at(-1).action.kind = profile.steps.at(-1).kind = "navigate";
+  const proof = replayJSReplacement(evidence, profile, settings);
+  assert.equal(proof.outcome, "unknown");
+  assert.equal(proof.reason, "Astro enhanced action replaced its document");
 });
 
 test("SvelteKit changing the live URL needs both the data response and the native history event", async (t) => {

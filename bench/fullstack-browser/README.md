@@ -589,6 +589,10 @@ The prior announcement and action dispatch share that deadline. Each poll reads
 the realm and announcement together without retaining the old node or taking a
 resource-ownership sample. ClientRouter's seven persistent registrations must
 match the exact served module and live document at both action checkpoints.
+An enhanced action cannot replace the document. For item-route reads, the
+native fetch initiator binds to that module and a native history event binds
+the resulting address to the action. The first Home sample must be clear
+of unassigned work, and no ClientRouter script may load on Home.
 The final action's live and retired scope inventory must still match at the
 pre-Home sample. Retired roots must be empty, and Home uses an ordinary document
 navigation to a layout without ClientRouter. No-JavaScript keeps its existing checks.
