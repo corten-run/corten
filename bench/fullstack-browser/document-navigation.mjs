@@ -7,7 +7,7 @@ import { readbackEntries, reconcileNativeNetwork, reconcileRequests, semanticReq
 import { replayPeerApplicability, replayWorkerAbsence } from "./native-lifetimes.mjs";
 import { reconcileUpstream } from "./upstream.mjs";
 import { nativeOriginId } from "./cancellations.mjs";
-import { astroClientRouterPath } from "./navigation.mjs";
+import { astroClientRouterPath, astroClientRouterSha256 } from "./navigation.mjs";
 
 const keys = ["subscriptions", "connections", "listeners", "timers", "pendingTasks"];
 const empty = (counts) => counts && Object.keys(counts).length === keys.length && keys.every((key) => counts[key] === 0);
@@ -120,7 +120,6 @@ function moduleDocumentBinding(j, sample, receipt, start, end, throughSeal) {
 
 // This proves one resource snapshot only. It cannot settle navigation,
 // retirement, the request ledger, or the cell verdict.
-const astroRouter = "66a6c95bd79142c05edb86db0c10b4306d2e7549985150be120c005b47e41865";
 // Zero-based CDP columns for five Window and two Document registrations.
 const astroSites = new Set(["window:12034", "window:12065", "window:12092", "window:12164", "window:12276", "document:12976", "document:13581"]);
 const astroEnhancedActions = new Set(["navigate", "filter", "sort", "show-all", "accepted-write", "invalid-email", "invalid-price"]);
@@ -131,10 +130,10 @@ export function replayAstroDocumentSample(j, sample, receipt, { start, end }) {
   if (!isDeepStrictEqual(counts, { subscriptions: 0, connections: 0, listeners: astroSites.size, timers: 0, pendingTasks: 0 })
     || !Array.isArray(details) || details.length !== astroSites.size
     || !Array.isArray(registrations) || registrations.length !== astroSites.size
-    || receipt.scriptSha256 !== astroRouter || !digest(receipt.urlSha256)) return false;
+    || receipt.scriptSha256 !== astroClientRouterSha256 || !digest(receipt.urlSha256)) return false;
   const binding = moduleDocumentBinding(j, sample, receipt, start, end, false);
   if (!binding || !bodyMatches(binding.events, binding.ns, binding.realm, binding.commit,
-    astroClientRouterPath, receipt.urlSha256, astroRouter, sample.at)) return false;
+    astroClientRouterPath, receipt.urlSha256, astroClientRouterSha256, sample.at)) return false;
   const sites = new Set(), ids = new Set(), targets = new Map();
   for (const [i, entry] of registrations.entries()) {
     if (!Array.isArray(entry) || entry.length !== 6) return false;

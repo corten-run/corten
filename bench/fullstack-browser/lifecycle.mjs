@@ -302,12 +302,7 @@ export class PlatformLifecycle {
         ? URL.parse(e.request.url) : null;
       const data = this.contextConfiguration.svelteKitData === true && e.frameId === this.target?.target && e.type === "Fetch" && e.request.method === "GET"
         && svelteKitDataDestination(e.request.url);
-      const frames = astroHistory && e.frameId === this.target?.target && e.type === "Fetch" && e.request.method === "GET"
-        && e.initiator?.type === "script" ? e.initiator.stack?.callFrames : null;
-      // The resource observer wraps fetch; skip only that anonymous frame.
-      const frameURL = frames?.[frames[0]?.url === "" && frames[0]?.functionName === "globalThis.fetch" ? 1 : 0]?.url;
-      const astroInitiator = frameURL && address(frameURL).path === astroClientRouterPath && sameOrigin(frameURL, e.documentURL)
-        ? urlHash(frameURL) : null;
+      const astroInitiator = astroHistory ? this.astroFetchCaller(e) : null;
       record("Network.requestWillBeSent", { request: e.requestId, frame: e.frameId ?? null, loader: e.loaderId, type: e.type, method: e.request.method, at: e.timestamp, wall: e.wallTime * 1000, ...address(e.request.url), urlSha256: urlHash(e.request.url),
         ...(opening?.protocol === "http:" && opening.hostname === "127.0.0.1" && opening.pathname !== "/"
           ? { homeUrlSha256: urlHash(opening.origin + "/") } : {}),
@@ -490,6 +485,27 @@ export class PlatformLifecycle {
         scripts: [describe(observer, observer.hash), describe(glue, glue.hash), describe(wasm, createHash("sha256").update(bytes).digest("hex"))] });
     } catch { /* Incomplete native observations do not account for a registration. */ }
   }
+  astroFetchCaller(e) {
+    if (e.frameId !== this.target?.target || this.frames.get(e.frameId)?.loader !== e.loaderId
+      || e.type !== "Fetch" || e.request.method !== "GET" || e.initiator?.type !== "script") return null;
+    const frames = e.initiator.stack?.callFrames;
+    const first = frames?.[0];
+    const document = URL.parse(e.documentURL);
+    if (!first || !document || document.protocol !== "http:" || document.hostname !== "127.0.0.1") return null;
+    const live = [...this.contexts.values()].filter((c) => c.live && c.default && c.frame === e.frameId);
+    if (live.length !== 1) return null;
+    const [{ context, uniqueId }] = live, scripts = this.cortenScripts?.get(context);
+    // Skip the fetch wrapper only when its exact parsed script is our observer.
+    const wrapper = scripts?.get(first.scriptId);
+    const wrapped = wrapper && first.url === "" && first.functionName === "globalThis.fetch"
+      && wrapper.hash === this.cortenObserverHash;
+    const caller = frames[wrapped ? 1 : 0], script = scripts?.get(caller?.scriptId);
+    const expected = document.origin + astroClientRouterPath;
+    if (!script || typeof script.scriptId !== "string" || !/^\d{1,16}$/.test(script.scriptId)
+      || script.executionContextId !== context || script.isModule !== true || script.hasSourceURL !== false
+      || script.url !== expected || caller.url !== expected || typeof script.hash !== "string" || !/^[a-f0-9]{64}$/.test(script.hash)) return null;
+    return { scriptId: script.scriptId, context, uniqueId, urlSha256: urlHash(script.url), scriptSha256: script.hash };
+  }
   async observeCortenRegistrations(source, mode) {
     this.moduleRegistrationMode = mode === "sveltekit" || mode === "hotwire" ? mode : null;
     const registrationEvent = this.moduleRegistrationMode ? "sveltekit-document-registration" : "corten-resource-registration";
@@ -525,6 +541,10 @@ export class PlatformLifecycle {
         ?.slice(0, this.moduleRegistrationMode === "hotwire" ? 10 : 3)
         .map(({ scriptId, lineNumber, columnNumber }) => ({ scriptId, lineNumber, columnNumber })) ?? [] });
     });
+    if (this.contextConfiguration.astroHistory === true && mode === "astro") {
+      this.cortenDebugger ??= boundedSend(this.cdp, "Debugger.enable");
+      await this.cortenDebugger;
+    }
     await boundedSend(this.cdp, "Page.addScriptToEvaluateOnNewDocument", { source });
   }
   async cortenResourceReceipt(sample) {
@@ -575,6 +595,7 @@ export class PlatformLifecycle {
             frames[i][depth[i]].columnNumber, urlHash(runtimes[i].url), runtimes[i].hash]), ...(startup.length ? { startup } : {}) };
       }
       return { ...binding, observedAt: performance.now(), observer: sample.observer, scope: sample.scope, scriptSha256: runtime.hash,
+        ...(this.contextConfiguration.astroHistory === true ? { scriptId: runtime.scriptId } : {}),
         urlSha256: urlHash(runtime.url), registrations: active.map(({ kind, documentTarget }, i) => [kind, ...documentTarget, frames[i][2].lineNumber, frames[i][2].columnNumber]) };
     } catch { return null; }
   }

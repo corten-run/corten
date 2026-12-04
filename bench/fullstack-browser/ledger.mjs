@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
 import { classifyNoJSRequests, nativeNetworkRequests } from "./lifecycle.mjs";
-import { astroClientRouterPath, svelteKitDataProof, svelteKitDataType } from "./navigation.mjs";
+import { astroClientRouterPath, astroClientRouterSha256, svelteKitDataProof, svelteKitDataType } from "./navigation.mjs";
 import { nativeOriginId } from "./cancellations.mjs";
 import { encodedSha256 } from "./json-records.mjs";
 
@@ -210,12 +210,26 @@ function bindSameDocumentReads(evidence, network) {
     need(!astro || clock?.startedAfter(request, row.dispatchStartedAt), "Astro item request did not start after the action");
     if (astro) {
       const histories = j.events.filter((r) => r.event === "Page.navigatedWithinDocument" && r.frame === doc.frame
-        && row.dispatchStartedAt <= r.receivedAt && r.receivedAt <= row.resourcesAtDOM.at);
-      const history = histories.at(-1), router = row.astroRuntimeAtDOM?.urlSha256;
+        && row.dispatchStartedAt <= r.receivedAt && r.receivedAt <= doc.identityObservation.finishedAt);
+      const history = histories.at(-1), initiator = request.dispatch.astroInitiator;
+      const scripts = network.requests.filter(({ dispatch: d }) => d.frame === doc.frame && d.loader === doc.loader && d.path === astroClientRouterPath);
+      const [script] = scripts, realm = j.realms.find((r) => r.realm === doc.realm);
+      const matchesCaller = (receipt) => receipt?.realm === doc.realm && receipt.scope === doc.scope
+        && receipt.frame === doc.frame && receipt.loader === doc.loader && isDeepStrictEqual(initiator, {
+          scriptId: receipt.scriptId, context: receipt.context, uniqueId: receipt.uniqueId,
+          urlSha256: receipt.urlSha256, scriptSha256: receipt.scriptSha256,
+        });
       // ClientRouter may update history state at the original address before
       // the one change to the new URL. An intermediate destination is not proved.
-      need(j.contextConfiguration?.astroHistory === true && hash.test(router) && request.dispatch.initiator?.type === "script"
-        && request.dispatch.astroInitiator === router && history && histories.length <= 3
+      need(j.contextConfiguration?.astroHistory === true && request.dispatch.initiator?.type === "script"
+        && typeof initiator?.scriptId === "string" && /^\d{1,16}$/.test(initiator.scriptId)
+        && initiator.context === realm?.context && initiator.uniqueId === doc.identityObservation.uniqueId
+        && matchesCaller(row.astroRuntimeAtDOM) && matchesCaller(row.astroRuntimeResources)
+        && scripts.length === 1 && script.dispatch.type === "Script" && script.dispatch.method === "GET"
+        && script.dispatch.redirectStatus === null && script.dispatch.sameDocumentOrigin === true && script.response?.status === 200
+        && script.dispatch.urlSha256 === initiator.urlSha256 && initiator.scriptSha256 === astroClientRouterSha256
+        && script.body?.bodySha256 === initiator.scriptSha256 && ordered(script.body.receivedAt, request.dispatch.receivedAt)
+        && history && histories.length <= 3
         && histories.every((r) => r.navigationType === "historyApi" && r.loader === doc.loader && r.scheme === request.dispatch.scheme)
         && before.identityObservation.documentSha256 !== doc.identityObservation.documentSha256
         && histories.slice(0, -1).every((r) => r.path === before.path && r.urlSha256 === before.identityObservation.documentSha256)
