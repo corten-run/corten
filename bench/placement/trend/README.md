@@ -64,4 +64,5 @@ them. Whoever makes the run keeps that directory under the tag `evidence/trend-<
 
 | run | base | head | workloads: lower bound to bound, `main` against the release | reading |
 | --- | --- | --- | --- | --- |
+| 2026-12-03 | v0.3.1 [`907da923b`](https://github.com/corten-run/corten/commit/907da923b9088fde5f433be20d61613e41d91777) | [`380ead3e1`](https://github.com/corten-run/corten/commit/380ead3e1af3b3a5dd54561882cfe887e2ddd688) | `plain` not read: the gated part was not resolved: plain-pilot/results sizes no K for plain: the workload is not read across placements under this plan; `unstaged` -1.67% to -0.78%, median -1.26%, K = 26, A/A resolved | not read: `plain` |
 | 2026-11-26 | v0.2.0 [`a833b4e3e`](https://github.com/corten-run/corten/commit/a833b4e3e55033c5fa179f50cb9291d190aeedfb) | [`056aba61c`](https://github.com/corten-run/corten/commit/056aba61c56cce4b2672b8f299b4961e476654ef) | `plain` -6.53% to -5.77%, median -6.17%, K = 60, A/A resolved, answers differ as recorded; `unstaged` -1.84% to -0.96%, median -1.62%, K = 28, A/A resolved | pass: no rise of +2.00% shown |
