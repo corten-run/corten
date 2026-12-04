@@ -35,12 +35,16 @@ export function pairedCheckout(git) {
   const transforming = ["filter", "ident", "working-tree-encoding"];
   const paths = Buffer.from(indexPaths.map((row) => row.slice(2) + "\0").join(""));
   const attrs = git(["check-attr", "--stdin", "-z", ...transforming], paths).split("\0");
-  if (attrs.length !== indexPaths.length * transforming.length * 3 + 1 ||
+  // check-attr prints the same value for a literal filter name and its no-filter sentinel.
+  const ambiguousDriver = git(["config", "--null", "--name-only", "--list"]).split("\0")
+    .some((key) => /^filter\.(unset|unspecified)\.(clean|process)$/.test(key));
+  if (ambiguousDriver || attrs.length !== indexPaths.length * transforming.length * 3 + 1 ||
       attrs.some((value, i) => i % 3 === 2 && value !== "unspecified" && value !== "unset")) {
     throw new Error("The paired reload checkout has content-transforming Git attributes on tracked inputs");
   }
   // Seed a private index without cached file stats, so same-size, same-mtime edits still get read.
   const dir = mkdtempSync(join(tmpdir(), "corten-paired-index-"));
+  let refusal;
   try {
     const index = join(dir, "index");
     const usingSnapshot = (/** @type {string[]} */ args) => git([
@@ -54,8 +58,16 @@ export function pairedCheckout(git) {
         throw new Error(changed);
       }
     }
+  } catch (error) {
+    refusal = { error };
+    throw error;
   } finally {
-    rmSync(dir, { recursive: true });
+    try {
+      rmSync(dir, { recursive: true });
+    } catch (error) {
+      if (refusal) throw new AggregateError([refusal.error, error], "The probe also failed while removing its temporary Git index", { cause: refusal.error });
+      throw error;
+    }
   }
   return commit;
 }

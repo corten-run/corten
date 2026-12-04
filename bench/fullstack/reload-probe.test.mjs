@@ -129,14 +129,16 @@ test("paired reload checks contents when the size and modification time did not 
   assert.throws(() => pairedCheckout(checkout), /has tracked changes other than/);
 });
 
-test("paired reload refuses a Git clean filter that would hide a tracked source change", (t) => {
+test("paired reload refuses Git clean filters that would hide a tracked source change", (t) => {
   const { primary, linked, checkout, other } = pairedGitFixture(t);
-  writeFileSync(join(primary, ".git", "info", "attributes"), `${other} filter=hide-change\n`);
-  checkout(["config", "filter.hide-change.clean", "printf 'export default {};\\n'"]);
   const content = Buffer.from("export default { reactStrictMode: false };\n");
   writeFileSync(join(linked, other), content);
-  assert.equal(checkout(["hash-object", `--path=${other}`, "--stdin"], content), checkout(["rev-parse", `HEAD:${other}`]));
-  assert.throws(() => pairedCheckout(checkout), /content-transforming Git attributes/);
+  for (const name of ["hide-change", "unset", "unspecified"]) {
+    writeFileSync(join(primary, ".git", "info", "attributes"), `${other} filter=${name}\n`);
+    checkout(["config", `filter.${name}.clean`, "printf 'export default {};\\n'"]);
+    assert.equal(checkout(["hash-object", `--path=${other}`, "--stdin"], content), checkout(["rev-parse", `HEAD:${other}`]));
+    assert.throws(() => pairedCheckout(checkout), /content-transforming Git attributes/, name);
+  }
 });
 
 test("paired reload distinguishes untracked output from an intent-to-add index entry", (t) => {
@@ -146,6 +148,30 @@ test("paired reload distinguishes untracked output from an intent-to-add index e
   assert.equal(pairedCheckout(checkout), commit);
   checkout(["add", "--intent-to-add", "--", newPath]);
   assert.throws(() => pairedCheckout(checkout), /has tracked changes other than/);
+});
+
+test("paired reload preserves its source refusal when temporary index cleanup fails", (t) => {
+  const { linked, checkout, other } = pairedGitFixture(t);
+  writeFileSync(join(linked, other), "export default { reactStrictMode: false };\n");
+  const remove = rmSync;
+  const failure = new Error("temporary index cleanup failed");
+  const hook = t.mock.method(fs, "rmSync", (dir, options) => {
+    remove(dir, options);
+    if (String(dir).startsWith(join(tmpdir(), "corten-paired-index-"))) throw failure;
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => pairedCheckout(checkout), (error) => {
+      assert.ok(error instanceof AggregateError);
+      assert.equal(error.errors[1], failure);
+      assert.equal(error.errors[0], error.cause);
+      assert.match(error.errors[0].message, /has tracked changes other than/);
+      return true;
+    });
+  } finally {
+    hook.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 
 test("paired reload binds its fixture to the named commit instead of replacement refs", async (t) => {
