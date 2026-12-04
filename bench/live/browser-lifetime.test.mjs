@@ -567,12 +567,17 @@ test(gatedRemovalTest, { skip: process.platform !== "linux", timeout: 65000 }, a
   assert.equal(probe(), 0, "peer must be able to acquire the gate after the adapter settles");
 });
 
-for (const stage of ["scenario", "fanout", "fanout-lag"]) test(`production cancellation retains completed ${stage} prefix and never retries`, async (t) => {
+for (const [stage, runtimeObservations] of [
+  ["scenario", false], ["fanout", false], ["fanout-lag", false],
+  ["scenario", true], ["fanout", true], ["empty", true],
+]) test(runtimeObservations ? `Live runtime replay refuses observations after cancellation at ${stage}`
+  : `production cancellation retains completed ${stage} prefix and never retries`, async (t) => {
   const { out, history, spawn } = await runnerFixture(t);
   const stop = new AbortController(), attempts = [];
   const publisherLag = { sequence: 2, lagMs: 500.25, previousSendMs: 500.25 };
   let closed = 0;
-  await assert.rejects(runLiveAdapters({ ...options, out, measure: stage !== "scenario" }, {
+  if (stage === "empty") stop.abort(new Error("controlled stop"));
+  await assert.rejects(runLiveAdapters({ ...options, out, measure: stage.startsWith("fanout"), runtimeObservations }, {
     spawn, signal: stop.signal, chromium: { async launch() { return { async close() { closed++; }, isConnected: () => closed === 0 }; } },
     async journey(_browser, _base, _input, settings, port) {
       assert.equal(port.directory, "aspnet");
@@ -589,10 +594,33 @@ for (const stage of ["scenario", "fanout", "fanout-lag"]) test(`production cance
       throw new Error("synthetic in-flight fanout failed");
     },
   }), /controlled stop/);
-  assert.deepEqual(history, ["start:aspnet", "remove:aspnet"]); assert.equal(closed, 1);
-  assert.deepEqual(attempts, stage === "scenario" ? ["normal"] : ["normal", "slow-reader", 1]);
   const replay = await verifyRound(out);
   assert.equal(replay.cancelled, true); assert.equal(replay.readyForLoad, false);
+  if (runtimeObservations) {
+    const file = join(out, "runtime-observations.json"), receipt = JSON.parse(await readFile(file));
+    const { provenance: { imageId, containerId } } = await readArtifact(
+      stage === "empty" ? fileURLToPath(new URL("./evidence/native-delivery/", import.meta.url)) : out, "aspnet-normal.json.gz");
+    const invented = { imageId, containerId, observation: { status: "observed", imageId, engine: "dotnet",
+      netCoreInstalled: "99.88.77", aspNetCoreInstalled: "99.88.77" } };
+    if (stage === "empty") {
+      assert.deepEqual(history, []); assert.equal(closed, 0);
+      assert.deepEqual(replay.runtimeObservations, {});
+      const planFile = join(out, "plan.json"), plan = JSON.parse(await readFile(planFile));
+      receipt.sources[liveRuntimeSources[1]] = "b".repeat(64);
+      plan.runtimeObservationSources = receipt.sources;
+      plan.code.runtimeObservations = liveRuntimeBinding(plan);
+      await writeFile(planFile, JSON.stringify(plan));
+      await writeFile(file, JSON.stringify(receipt));
+      assert.deepEqual((await verifyRound(out)).runtimeObservations, {});
+    } else assert.deepEqual(replay.runtimeObservations, { aspnet: { imageId, containerId,
+      observation: { status: "unavailable", reason: "capture-not-completed" } } });
+    receipt.apps.aspnet = invented;
+    await writeFile(file, JSON.stringify(receipt));
+    await assert.rejects(verifyRound(out), /Live runtime observation (round or inventory differs|differs from the retained work)/);
+    if (stage === "empty") return;
+  }
+  assert.deepEqual(history, ["start:aspnet", "remove:aspnet"]); assert.equal(closed, 1);
+  assert.deepEqual(attempts, stage === "scenario" ? ["normal"] : ["normal", "slow-reader", 1]);
   assert.deepEqual(replay.unqualified, []);
   assert.deepEqual(replay.notAttempted.express, { scenarios: ["normal", "slow-reader"], clients: [] });
   assert.equal((await readArtifact(out, "aspnet-normal.json.gz")).schema, "native-live-evidence/v1");

@@ -36,15 +36,16 @@ export function verifyLiveRuntimeReceipt(receipt, plan, expected) {
     && receipt.group === plan.group && receipt.round === plan.round && receipt.commit === plan.commit
     && exact(receipt.apps, [...expected.keys()]), "Live runtime observation round or inventory differs");
   assert.ok(isDeepStrictEqual(receipt.sources, plan.runtimeObservationSources), "Live runtime observation sources differ");
-  for (const [app, { imageId, containerId, interrupted }] of expected) {
+  for (const [app, { imageId, containerId, notReached, interrupted }] of expected) {
     const row = receipt.apps[app];
     assert.ok(exact(row, ["imageId", "containerId", "observation"]) && runtimeImageId(imageId)
       && containerIdentity(containerId) && row.imageId === imageId && row.containerId === containerId,
     "Live runtime observation image or container differs");
     const observation = row.observation;
-    assert.ok(validRuntimeObservation(observation, app, imageId) || (interrupted && exact(observation, ["status", "reason"])
-      && observation.status === "unavailable" && observation.reason === "capture-not-completed"),
-    "Live runtime observation fields differ");
+    const incomplete = exact(observation, ["status", "reason"]) && observation.status === "unavailable"
+      && observation.reason === "capture-not-completed";
+    assert.ok(incomplete ? interrupted : !notReached && validRuntimeObservation(observation, app, imageId),
+      "Live runtime observation differs from the retained work");
   }
   return receipt.apps;
 }

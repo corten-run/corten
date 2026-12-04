@@ -180,6 +180,10 @@ The saved journeys bind the round and the probe and parser manifest. A fresh
 Node process checks the parser bytes before loading them, without inheriting
 the runner's loaders or module cache. The source diff includes local changes to
 the shared version parser on opted-in rounds.
+If cancellation leaves no saved journey, the receipt is empty and cannot
+independently establish the probe source or report a version. Replay refuses
+a version when a retained journey or fan-out prefix proves that the probe
+could not have run.
 Compiled apps without a supported probe report unavailable; a cancellation
 before the probe does not infer a version. These are observations from the
 running image instance, not compiler versions or load qualification. The

@@ -106,10 +106,6 @@ export async function verifyRound(directory) {
         : capturedPasses === plan.scenarios.length ? "passed" : "not-run", "scenario coverage flag hides retained evidence");
       assert.equal(cell.reason, `${capturedPasses}/${scenarios(plan.group).length} bounded native browser journeys passed; no load qualification`);
       if (!startupFailure && qualified.length === plan.scenarios.length) passedApps.push(entry.app);
-      if (observedRuntimes && qualified.length) {
-        const { imageId, containerId } = qualified[0].provenance;
-        observedRuntimes.set(entry.app, { imageId, containerId, interrupted: cancelled || Boolean(startupFailure) });
-      }
     } else if (supported && (!cancelled || startupFailure)) {
       assert.ok(startupFailure, "missing native startup failure evidence");
       assert.equal(cell.parity, "failed");
@@ -166,6 +162,12 @@ export async function verifyRound(directory) {
     } else {
       assert.equal(cell.measurement, "not-run");
       assert.equal(cell.measurementArtifact, undefined);
+    }
+    if (observedRuntimes && qualified.length) {
+      const { imageId, containerId } = qualified[0].provenance;
+      const notReached = Boolean(startupFailure) || artifacts.length < plan.scenarios.length || teardownRefused
+        || Boolean(expectsMeasurement && measuredCount < fanoutProfile.clients.length);
+      observedRuntimes.set(entry.app, { imageId, containerId, notReached, interrupted: cancelled || notReached });
     }
     if (cancelled && supported) {
       const scenarios = plan.scenarios.slice(artifacts.length);
