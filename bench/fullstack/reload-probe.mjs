@@ -14,7 +14,7 @@ export function linkedProbeGit(root, env = process.env) {
   /** @param {string[]} argv @param {Buffer} [input] @param {string} [isolatedIndex] */
   const git = (argv, input, isolatedIndex) => execFileSync("git", ["--no-replace-objects", ...argv], {
     cwd: root, env: isolatedIndex ? { ...clean, GIT_INDEX_FILE: isolatedIndex } : clean,
-    encoding: "utf8", timeout: isolatedIndex ? 30_000 : 5000, input,
+    encoding: "utf8", maxBuffer: 8 * 1024 * 1024, timeout: isolatedIndex ? 30_000 : 5000, input,
   }).trim();
   if (realpathSync(git(["rev-parse", "--show-toplevel"])) !== realpathSync(root) ||
       git(["rev-parse", "--path-format=absolute", "--git-dir"]) === git(["rev-parse", "--path-format=absolute", "--git-common-dir"])) {

@@ -2866,14 +2866,15 @@ allowed. The saved samples include the write, native development rebuild/update,
 visibility polling. They are not first-paint timestamps, production timings, or measurements of
 equal build work. The probe checks for tracked changes before sampling and after restoring both
 edits. It compares contents through a temporary Git index without cached file metadata or
-replacement refs. An unstaged rewrite of the Next.js TypeScript config is the only allowed
-change; its effective bytes must match at both checks. Index flags that hide tracked changes
-are refused.
+replacement refs. Normal line-ending normalization is allowed; other Git content transformations
+on tracked files are refused. An unstaged rewrite of the Next.js TypeScript config is the only
+allowed change; its effective bytes must match at both checks. Index flags that hide tracked
+changes and intent-to-add files are refused.
 The receipt records the checkout, declared fixture digest and observed shelf, lock digests,
 effective Next TypeScript config digest, browser, Node, host platform, sampling order and raw
-samples. It does not identify the running server binaries or observe edits made and reverted
-between checks. Record the actual dev commands, toolchain versions, host and cache conditions
-beside it. This command does not publish a baseline.
+samples. It does not verify untracked inputs or the running server binaries, or observe edits
+made and reverted between checks. Record the actual dev commands, toolchain versions, host and
+cache conditions beside it. This command does not publish a baseline.
 
 No other editor or build should write in the worktree. The probe restores both originals after
 success or handled failure when it still owns their bytes, and emits no receipt if either restore

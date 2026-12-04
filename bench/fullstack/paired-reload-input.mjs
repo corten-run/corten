@@ -26,10 +26,19 @@ export function pairedCheckout(git) {
   const changed = "The paired reload checkout has tracked changes other than the unstaged Next.js TypeScript config";
   const diffArgs = ["diff", "--raw", "-z", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=none"];
   const commit = git(["rev-parse", "--verify", "HEAD"]);
-  if (git(["ls-files", "-v", "-z"]).split("\0").some((row) => row && !row.startsWith("H "))) {
+  const indexPaths = git(["ls-files", "-v", "-z"]).split("\0").filter(Boolean);
+  if (indexPaths.some((row) => !row.startsWith("H "))) {
     throw new Error("The paired reload checkout has hidden or unmerged index paths");
   }
-  if (git([...diffArgs, "--cached", commit, "--"])) throw new Error(changed);
+  if (git([...diffArgs, "--cached", "--ita-visible-in-index", commit, "--"])) throw new Error(changed);
+  // Allow repository line-ending normalization, not filters that can hide different source bytes.
+  const transforming = ["filter", "ident", "working-tree-encoding"];
+  const paths = Buffer.from(indexPaths.map((row) => row.slice(2) + "\0").join(""));
+  const attrs = git(["check-attr", "--stdin", "-z", ...transforming], paths).split("\0");
+  if (attrs.length !== indexPaths.length * transforming.length * 3 + 1 ||
+      attrs.some((value, i) => i % 3 === 2 && value !== "unspecified" && value !== "unset")) {
+    throw new Error("The paired reload checkout has content-transforming Git attributes on tracked inputs");
+  }
   // Seed a private index without cached file stats, so same-size, same-mtime edits still get read.
   const dir = mkdtempSync(join(tmpdir(), "corten-paired-index-"));
   try {

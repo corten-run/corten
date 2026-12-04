@@ -66,7 +66,7 @@ function pairedGitFixture(t) {
   git(["add", "--", ...Object.keys(files)]);
   git(["-c", "user.name=Probe test", "-c", "user.email=probe@example.invalid", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "test"]);
   git(["worktree", "add", "--quiet", "--detach", linked]);
-  return { linked, checkout: linkedProbeGit(linked, env), commit: git(["rev-parse", "HEAD"]), files, other };
+  return { primary, linked, checkout: linkedProbeGit(linked, env), commit: git(["rev-parse", "HEAD"]), files, other };
 }
 
 test("paired reload admits only an unstaged Next config rewrite in the linked checkout", (t) => {
@@ -126,6 +126,25 @@ test("paired reload checks contents when the size and modification time did not 
   assert.equal(changed.size, clean.size);
   assert.equal(changed.mtimeMs, clean.mtimeMs);
   assert.equal(checkout(["status", "--porcelain=v2"]), "", "ordinary Git status should miss the fixture change");
+  assert.throws(() => pairedCheckout(checkout), /has tracked changes other than/);
+});
+
+test("paired reload refuses a Git clean filter that would hide a tracked source change", (t) => {
+  const { primary, linked, checkout, other } = pairedGitFixture(t);
+  writeFileSync(join(primary, ".git", "info", "attributes"), `${other} filter=hide-change\n`);
+  checkout(["config", "filter.hide-change.clean", "printf 'export default {};\\n'"]);
+  const content = Buffer.from("export default { reactStrictMode: false };\n");
+  writeFileSync(join(linked, other), content);
+  assert.equal(checkout(["hash-object", `--path=${other}`, "--stdin"], content), checkout(["rev-parse", `HEAD:${other}`]));
+  assert.throws(() => pairedCheckout(checkout), /content-transforming Git attributes/);
+});
+
+test("paired reload distinguishes untracked output from an intent-to-add index entry", (t) => {
+  const { linked, checkout, commit } = pairedGitFixture(t);
+  const newPath = "late-source.ts";
+  writeFileSync(join(linked, newPath), "export default {};\n");
+  assert.equal(pairedCheckout(checkout), commit);
+  checkout(["add", "--intent-to-add", "--", newPath]);
   assert.throws(() => pairedCheckout(checkout), /has tracked changes other than/);
 });
 
