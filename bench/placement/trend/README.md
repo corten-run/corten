@@ -1,15 +1,15 @@
 # The trend: `main` against the last release
 
-One row a run, the newest first. A run reads `main` against the last release across placements,
-so that costs that each passed do not add up unseen
+One row a run, the newest first. A run tries to read `main` against the last release across
+placements, so that costs that each passed do not add up unseen
 ([CONTRIBUTING.md](../../../CONTRIBUTING.md#pull-requests), Pull requests, item 2.1, Trend;
 [design Choice 76](../../../docs/design.md#choice-counted-or-measured)). It is made with the
 [placement kit](../README.md#the-trend) from the one plan in [`plan.json`](plan.json), by one
 command, `node bench/placement/trend.mjs <run dir>`, which adds the row. A table with no row
 means no run's row has been published here, not that nobody has made a run.
 
-A row gates nothing: no pull request waits on it and no release is refused by it. It reads
-every change since the release together and attributes a cost to none of them.
+A row gates nothing: no pull request waits on it and no release is refused by it. For a workload
+it reads, it reads every change since the release together and attributes a cost to none of them.
 
 | Column | What it is |
 | --- | --- |
@@ -42,7 +42,7 @@ fails any of them makes its workload "not read". The run's directory keeps the d
 (`expect-<workload>.txt`) and the digests (`bodies-<workload>.txt`) for whoever reads the row.
 
 The threshold is the plan's, +2% on the lower bound. It was a proposal until 2026-11-27, when
-the maintainer settled it at that figure, given the first row below
+the maintainer settled it at that figure, given the 2026-11-26 row below
 ([design Choice 76](../../../docs/design.md#choice-counted-or-measured) records the ruling). It
 rests on two things. In the first run, of 2026-11-26, both A/As resolved: each A/A's bound, as
 recorded and with its labels swapped, was +0.62% and +0.31% on `plain` at K = 60 and +0.47% and
@@ -50,11 +50,11 @@ recorded and with its labels swapped, was +0.62% and +0.31% on `plain` at K = 60
 what that run read between two builds that are the same. And 2% is the figure the maintainer
 accepted on 2026-11-25, as a proposal, for what a release may carry over the one before it,
 there of the request-cost kit's counts of instructions in a case and not of cycles. Those are
-one run's bounds, not a limit on what a run of this plan can show, and one run does not show
-what rise a release can carry: the threshold is a ruling, not a measured line, and it gates
-nothing. It is read again once four weekly rows are in the table below. The threshold is not
-the +1% a measured change is held to: that is
-read on the bound, and the kit's own page for a gated part still prints that reading (a pilot's
+the first run's bounds, not a limit on what a run of this plan can show. The 2026-12-03 row adds
+a reading for `unstaged` only. Neither run shows what rise a release can carry: the threshold
+is a ruling, not a measured line, and it gates nothing. It is read again once four weekly rows
+are in the table below. The threshold is not the +1% a measured change is held to: that is read
+on the bound, and the kit's own page for a gated part still prints that reading (a pilot's
 reads nothing: it sizes K). For a run past the threshold the command drafts an issue with the
 pull requests merged since the row before it, or since the release when the draft says so, and
 opens nothing.

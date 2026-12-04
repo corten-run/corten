@@ -888,10 +888,12 @@ establish a general ranking.
       since the row before when the run's head descends from that row's commit, and since the
       release otherwise, and opens nothing. A run that is not past it has not shown the cost
       to be under +2%. A row reads the one commit of `main` it names against the release it
-      names (the first, of 2026-11-26, `056aba61c` against `v0.2.0`) and no change merged after
-      that commit, and a release takes the kit's counts of its candidate
-      against the last release whenever no row reads that candidate
-      ([RELEASING.md](RELEASING.md#readiness-checkpoints) says which row does).
+      names and no change merged after that commit. The 2026-11-26 row reads both workloads at
+      `056aba61c` against `v0.2.0`. The 2026-12-03 row reads only `unstaged` at `380ead3e1`
+      against `v0.3.1` and says nothing about the cost of `plain`. A release takes the kit's
+      counts of its candidate against the last release whenever no row reads that candidate
+      with every workload read ([RELEASING.md](RELEASING.md#readiness-checkpoints) gives the
+      full rule).
 
       A reading published under the rule as it stood before this paragraph was on `main` stays
       published, is never withdrawn and is read by the rule it was made under. One that was not

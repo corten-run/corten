@@ -9758,6 +9758,16 @@ rules something out.
     represents: a relink can vary data's place in a line without varying every function's place
     there. The bounds describe the declared placements, not every layout a linker can produce.
 
+    The trend's second run reopened [design Choice 76](#choice-counted-or-measured) and this
+    Choice. Its ordinary `plain` pilot read all 100 placements but failed the lag-1 test with
+    p = 0.045. Each of the two permutation tests for pilot eligibility rejects at p < 0.05.
+    Even with independent placements, either test can reject by chance, leaving that
+    workload unread in that week's row. With calibrated tests and no dependence, the cutoff
+    gives an estimated false rejection rate of about 5% for each test, not a measured rate
+    for the kit or a rate for the two tests together. The `plain` pilot might be such a
+    rejection. One run cannot tell chance from real dependence. The rule stands: the pilot
+    sized nothing and the eligible `unstaged` pilot could still size its own gated part.
+
     For catalog `page` and `json`, no tool reads the image across placements. A matched probe
     can read the changed request path, but the native counts still matter: that probe may miss
     costs specific to the image, and a count that cannot distinguish a change from its own
@@ -9834,9 +9844,13 @@ rules something out.
     three-second turns and eight pairs per placement. This A/A did not size or decide a gated
     run. The records are under `evidence/placement-noise-c9f3d7c90`); platform (rustc and LLD's
     section and alignment behavior, validated on the recorded versions; the map checks
-    layout rather than assuming every shift equals the pad); reasoned (more pairs on one binary
-    narrow the reading around that binary's own offset; phase-balanced relinks and same-run A/A
-    address different sources of variation);
+    layout rather than assuming every shift equals the pad); measured (one trend run under
+    `evidence/trend-2026-12-03`: `plain` read 100 of 100 pilot placements but its placement
+    medians gave lag-1 r1 -0.21, p = 0.045, and Spearman rho 0.085, p = 0.402, with a standard
+    deviation of 1.50%. It sized no K. The eligible `unstaged` pilot sized K = 26 and that
+    gated A/A resolved. This does not establish how often either result recurs); reasoned
+    (more pairs on one binary narrow the reading around that binary's own offset;
+    phase-balanced relinks and same-run A/A address different sources of variation);
     bet (the pads represent relevant real builds even though they keep neighbours; pad costs
     cancel between sides, including when their second pad sizes differ; line phase is enough
     to vary the relevant data placement; one- and two-pad spreads and sizing transfer; the
@@ -9922,9 +9936,11 @@ rules something out.
     default band while every probe workload of its plan meets its margin across placements, or
     a later reading finds on either target a cost a change brought in under it, so a probe does
     not stand in for the image; the kinds of change Pull requests has measured change, or
-    [design Choice 76](#choice-counted-or-measured) is reopened, so what this gate reads does;
-    or the release binary's own
-    placement is asked to be checked.
+    [design Choice 76](#choice-counted-or-measured) is reopened in a way that changes what this
+    gate reads (the trend's first unread workload changed no pull request's reading); another
+    ordinary pilot on the same workload and otherwise matching setup fails a run-order test,
+    so look for dependence that recurs before changing how a pilot sizes K; or the release
+    binary's own placement is asked to be checked.
 
     Last checked: 2026-11-22 for the source pads of each side of
     [#1955 Give a kept answer again with three fewer allocations](https://github.com/corten-run/corten/pull/1955)
@@ -10035,7 +10051,11 @@ rules something out.
     before that switch becomes the default is decided by its placement run alone. No run was
     made for that reopening, and the measurements above keep their dates;
     2026-12-01, the four turn-shape noise blocks on main `c9f3d7c90`, with plans, saved
-    readings and analysis at `115e9e7ca` (tag `evidence/placement-noise-c9f3d7c90`).
+    readings and analysis at `115e9e7ca` (tag `evidence/placement-noise-c9f3d7c90`);
+    2026-12-03, the trend's second run at `d970c2478` (`evidence/trend-2026-12-03`), the
+    `plain` pilot's report and refusal to size K, the two run-order tests in `pilot.mjs` at
+    `380ead3e1`, and the `unstaged` gated report's K and A/A bounds. The rules for sizing and
+    reading are unchanged.
 
 73. <a id="choice-no-native-components"></a>**An `html!` component is drawn by a browser engine,
     not compiled to a native toolkit.** A component is HTML from `html!`, a stylesheet scoped at
@@ -10342,11 +10362,10 @@ rules something out.
     placements against the last release, is the run
     [#2113 Nothing reads main's cycles a request across placements over time, so small costs that each pass can add up unseen](https://github.com/corten-run/corten/issues/2113)
     asks for: [`bench/placement`](../bench/placement/README.md#the-trend) has its plan, its
-    command and the page a run adds a row to, whose first row is the first run, of 2026-11-26
-    (The trend's first run, below). It gates no pull
-    request, for the reason
-    [design Choice 72](#choice-placement-runs) gives against gating a release: it reads every
-    change since that release together and cannot attribute a cost to one.
+    command and the page a run adds a row to. The 2026-11-26 row reads both workloads and the
+    2026-12-03 row reads only `unstaged`. It gates no pull request, for the reason
+    [design Choice 72](#choice-placement-runs) gives against gating a release: for each workload
+    it reads every change since that release together and cannot attribute a cost to one.
 
     The performance verdict and the decision to ship a necessary fix answer different
     questions. Under the [correctness-cost policy](../CONTRIBUTING.md#accepting-a-correctness-cost),
@@ -10436,16 +10455,16 @@ rules something out.
     budget is seen by no required reading of its pull request, the catalog's `page` and `json`
     included, which only the measured way counts. Two things guard that. The list sends changes
     to the measured way, and the author says why the counted way applies, which the review
-    accepts, as a negative control's declaration is accepted. The trend reads
-    what is left as it adds up (twenty costs at the budget are about 10% more instructions),
-    one row a run, the first of 2026-11-26. A release takes the kit's counts of its candidate
-    against
-    the last release's tag, which anyone can take in minutes and which read instructions, not
-    cycles, unless a row of the trend reads the commit of `main` that candidate is made from
-    against that tag with every workload read
+    accepts, as a negative control's declaration is accepted. The trend looks for what is left
+    as it adds up (twenty costs at the budget are about 10% more instructions), one row a run,
+    on the workloads each run can read. A release takes the kit's counts of its candidate
+    against the last release's tag, which anyone can take in minutes and which read
+    instructions, not cycles, unless a row of the trend reads the commit of `main` that
+    candidate is made from against that tag with every workload read
     ([RELEASING.md](../RELEASING.md#readiness-checkpoints)): a row of an earlier commit, of
-    another release or with a workload not read stands in for no count, and none does for a
-    release-preparation pull request that changes code a request runs. One kind on the
+    another release or with a workload not read stands in for no count. The 2026-12-03 row
+    therefore stands in for no count. No row does for a release-preparation pull request that
+    changes code a request runs. One kind on the
     list cannot be told from a diff, a future's size. The test `staged_page_future_sizes`
     prints the stage's and the handler's, the only futures any test in the repository sizes,
     so a change that edits an `async` body gives those two for base and head, and that a
@@ -10552,6 +10571,28 @@ rules something out.
     The Choice decides as it did, the count gating and the trend reporting, and under Revisit
     when the condition the ruling met gives way to the next: four weekly rows in the trend's
     table, when the threshold is read again against what those runs resolved and read.
+
+    The trend's second run. It read `main` at `380ead3e1` against `v0.3.1` at `907da923b`,
+    started 2026-12-03T18:33:28Z and ended 2026-12-04T00:17:25Z with exit 3 (tag
+    `evidence/trend-2026-12-03`, commit `d970c2478`). The dry run exited 0 and read nothing.
+    Whoever made the run records that the host was fresh, `setup.sh` prepared it and it was
+    left alone while the command ran. The tag does not keep the setup output.
+
+    This run first met the condition that a trend row leaves a workload unread. The `plain`
+    pilot was ineligible and sized no K, so there was no gated part
+    ([design Choice 72](#choice-placement-runs) gives the pilot's figures). The answer check
+    before the turns recorded a difference in the two commits' shell key (`corten-shell`),
+    the script hash in the content security policy and the body: both bodies were 6,124 bytes.
+    The difference was recorded, not reviewed, and it was the pilot's ineligibility, not
+    the difference, that left `plain` unread. The `unstaged` answers were alike. For `unstaged`,
+    cycles a request, user and kernel, were -1.67% by the lower bound and -0.78% by the bound,
+    with a median of -1.26% at K = 26. Its A/A resolved with a lower bound of -0.29% and a bound
+    of +0.47% as recorded, and -0.46% and +0.29% with the labels swapped.
+
+    The Choice stands. The row reports the `unstaged` reading and says nothing about the cost
+    of `plain`. It is not a pass and cannot replace release counts. The unread workload leaves
+    a gap in what accumulated costs the trend can show, not a reason to read past the kit's
+    rule or change the threshold. The next condition is under Revisit when, below.
 
     The idle floor. On 2026-11-27 the maintainer raised the least a rise of idle memory is
     allowed from one page to four. The question put was what should happen with
@@ -10735,12 +10776,12 @@ rules something out.
     binary and never to be compared with another's; the kit's probe builds against the last
     release's tag often enough for a release's count to be taken, which was not tried; the
     trend is made, weekly and before a release, before counted costs add up past what a
-    release can carry, its plan, command and page being in the placement kit and one such run
-    made, of 2026-11-26, with every workload read; its threshold, `main` at least +2% over the
+    release can carry. Two runs are kept, one reading both workloads and one only `unstaged`,
+    which does not establish that coverage; its threshold, `main` at least +2% over the
     release on a workload by the lower bound of its cycles, which the maintainer settled on
     2026-11-27, is the rise worth an issue, and a smaller one is not, which no run shows:
-    that run's A/A bounds, +0.31% to +0.62%, are what one run resolved
-    and not what rise a release can carry, the 2% above being of instruction counts between
+    the first run's A/A bounds, +0.31% to +0.62%, are what it resolved and not what rise a
+    release can carry, the 2% above being of instruction counts between
     releases; and the placement kit's example
     probe, on the two workloads the trend's plan takes from it, shows what costs around the
     handler add up to, though two requests to one probe do not take every path a counted change
@@ -10773,8 +10814,11 @@ rules something out.
     requests, read from four hosted jobs' logs and, for one reading of 4,096 and the one of
     12,288, given by two descriptions of another host and not read from a log; the
     default band and the estimate of a reading across placements, which are
-    [design Choice 72](#choice-placement-runs)'s; and the trend's first run, one run under the
-    tag `evidence/trend-2026-11-26`, every workload read and both A/As resolved); measured
+    [design Choice 72](#choice-placement-runs)'s; and the two trend runs, kept under
+    `evidence/trend-2026-11-26` and `evidence/trend-2026-12-03`. Both workloads and their A/As
+    resolved in the first. In the second, only `unstaged` was read, from -1.67% to -0.78%
+    at K = 26 with its A/A resolved. This does not show what the second run would have read
+    on `plain`); measured
     ([#2431 Count a protocol switch and a close, one connection a request, in the request-cost kit](https://github.com/corten-run/corten/pull/2431):
     two earlier local runs of the four turnover rows of the hosted plan, three instruction windows a row
     on each side and one checksum per run. On `fa9146420`, the two sides' medians differed by
@@ -10847,17 +10891,14 @@ rules something out.
     or the budget is too wide; the trend moves past its threshold with every change since the
     last release counted inside the budget; the trend's table holds four weekly rows, when its
     threshold, settled at +2% on the lower bound by the maintainer on 2026-11-27, is read
-    again against what those runs resolved and read, since one run's A/A bounds are all of it
-    that was measured (this entry first named the trend's first run with every workload read,
-    which the run of 2026-11-26 met, showing what a run of the plan resolves and not what rise
-    a release can carry, and then the maintainer settling the threshold, which the ruling of
-    2026-11-27 met: The trend's first run and The threshold settled, above); a run of the trend leaves a workload not
-    read, whatever its row gives as the reason (the probe does not build at the release's tag,
-    the kit refuses
-    a side, a pilot sizes no K, a part does not complete, a comparison has no bound, an A/A
-    does not resolve, a placement answers with another body), so nothing read what this Choice
-    leans on the trend to read; a release is
-    made with no trend reading against the
+    again against what those runs resolved and read, including which workloads they left
+    unread (this entry first named the trend's first run with every workload read, which the
+    run of 2026-11-26 met, showing what a run of the plan resolves and not what rise a release
+    can carry, and then the maintainer settling the threshold, which the ruling of 2026-11-27
+    met: The trend's first run and The threshold settled, above); another row leaves the same
+    workload unread, or one row leaves all workloads unread, so check what accumulated costs
+    the trend has not been able to read (the first unread workload was `plain` on 2026-12-03);
+    a release is made with no trend reading against the
     one before it and no such count, so the guard this Choice leans on is not there; a future
     no test sizes is found to have grown under a counted change; repeats of one binary differ
     by more than a quarter of the budget in a kept-connection case, or the medians of three
@@ -10999,7 +11040,11 @@ rules something out.
     three pilots of its base, `ace12e5c2`, against itself (`own-http1-bodies-2277/own-http1-bodies/run/get-pilot`,
     `post-pilot` and `pipeline-pilot` under `evidence/own-http1-bodies-2277`) read again for the
     spread and the fit above, and its runner's `log/status` there for the duration, from
-    2026-11-29T15:51:27Z to 2026-11-30T05:24:05Z (no new run).
+    2026-11-29T15:51:27Z to 2026-11-30T05:24:05Z (no new run);
+    2026-12-03, the second trend row and its evidence at `d970c2478` (`evidence/trend-2026-12-03`):
+    the run and dry run exits, times, resolved plan, `plain` pilot and sizing refusal,
+    the answer difference and the `unstaged` gated report's recorded change and both directions
+    of its A/A. The run was not repeated.
 
 77. <a id="choice-deadline-timer"></a>**A connection keeps one timer for its requests' deadlines.**
     A request's deadline needs a timer once its handler waits

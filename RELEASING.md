@@ -34,13 +34,13 @@ keeping or changing the cadence. No schedule is in effect until approved.
    [the trend's page](bench/placement/trend/README.md) has a row to cite in their place: its
    base is the last release's tag, its head is the commit of `main` to which the candidate
    adds that pull request alone, and every workload is read. The row stands in for the counts
-   only when that pull request adds no change to code a request runs. The first row, of
-   2026-11-26, reads `main` at `056aba61c` against `v0.2.0`, so a candidate made from a later
-   commit of `main` has no such row until a run reads that commit. A row past its threshold is
-   no gate. The first release to record the counts is
-   the baseline:
-   the changes before it were not counted. From the release after it, a case that counts over
-   2% more is no gate: it reopens
+   only when that pull request adds no change to code a request runs. The 2026-11-26 row reads
+   both workloads at `056aba61c` against `v0.2.0`. The 2026-12-03 row reads only `unstaged` at
+   `380ead3e1` against `v0.3.1`; it says nothing about the cost of `plain` and cannot stand in
+   for the counts, even for a candidate made from that head. When no row meets the conditions
+   above, take the candidate and tag counts. A row past its threshold is no gate. The first
+   release to record the counts is the baseline: the changes before it were not counted.
+   From the release after it, a case that counts over 2% more is no gate: it reopens
    [design Choice 76](docs/design.md#choice-counted-or-measured).
 3. Make the changelog explain what users get and what they need to do. Ship related breaking
    changes as one coherent upgrade, with updated guides and migration steps, not successive
