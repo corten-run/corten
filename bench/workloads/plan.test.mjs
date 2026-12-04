@@ -50,3 +50,14 @@ test("documented group and retained evidence matrices are generated from the reg
   const doc = readFileSync(new URL("README.md", import.meta.url), "utf8");
   assert.equal(doc, documentedCoverage(doc), "run node bench/workloads/docs.mjs");
 });
+
+test("planning lists the paired reload probe separately from official inventory and coverage", () => {
+  for (const name of groupNames) {
+    const p = plan(name);
+    assert.deepEqual(p.standaloneDiagnostics, [
+      { id: "paired-save-to-reload", entry: "bench/fullstack/paired-reload.mjs", apps: ["corten", "nextjs"] },
+    ]);
+    assert.equal(p.retainedFamilies.find(({ id }) => id === "save-to-reload").status, "not-implemented");
+    assert.ok(!p.retainedFamilies.some(({ id }) => id === "paired-save-to-reload"));
+  }
+});
