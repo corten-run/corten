@@ -3061,8 +3061,8 @@ impl<S: Steps> Layer<S> {
         if let Some(prefetched) = &mut prefetched {
             prefetched.answered = true;
         }
-        // The outer route's `Allow` (the router adds it to a method that route lacks) would list
-        // methods the path does not have: none has any here, whatever answered.
+        // A matched path outside this API has no methods in the API. Say so with an empty
+        // `Allow`, regardless of which stage answered.
         if foreign {
             res.headers_mut().insert(header::ALLOW, http::HeaderValue::from_static(""));
         }

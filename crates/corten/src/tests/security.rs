@@ -137,6 +137,29 @@ async fn on_the_wire<M: crate::Middleware>(
     (addr, stop, server)
 }
 
+#[tokio::test]
+async fn a_host_refusal_does_not_advertise_the_routes_methods() {
+    for own in [false, true] {
+        let app = App::new(wire_url::router()).policy(crate::security::Policy::new().host("shop.example")).own_http1(own);
+        let (addr, stop, server) = on_the_wire(app).await;
+        for path in ["/spec", "/lane/spec"] {
+            for (host, expected_status, expected_allow) in [("shop.example", 405, Some("GET,HEAD")), ("other.example", 421, None)]
+            {
+                let request = format!("OPTIONS {path} HTTP/1.1\r\nHost: {host}\r\n\r\n");
+                let (status, head, _) = Wire::to(addr).await.ask(request.as_bytes()).await;
+                let allow = head.lines().filter_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("allow").then(|| value.trim())
+                });
+                assert_eq!(status, expected_status, "{own} {host} {path}");
+                assert!(allow.eq(expected_allow), "unexpected Allow header: {own} {host} {path}");
+            }
+        }
+        stop.send(()).unwrap();
+        server.await.unwrap().unwrap();
+    }
+}
+
 /// What RFC 9112 3.2 has a server answer `400`, sent over a connection byte for byte: an
 /// HTTP/1.1 request with no `Host` line, any with more than one, or with one that is not a host
 /// and maybe a port. Each is refused before anything of the app runs, at a route through the
