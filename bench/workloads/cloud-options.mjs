@@ -14,9 +14,11 @@ export function providerBaseMode(mode) {
   assert.ok(base && base !== "legacy" && !base.includes("+"), "SSH keepalive requires a dedicated allocation");
   return base;
 }
-// Apply on a fresh guest before the workload starts. The root-session gate, not
-// an sshd configuration read, still determines whether provisioning can proceed.
-const keepaliveUserData = preloginUserData + `    ssh_keepalive() (
+// Run after cloud-init's SSH host-key module. Leave the early root-manager bootcmd
+// intact; the root-session gate still determines whether provisioning can proceed.
+const keepaliveUserData = preloginUserData + `runcmd:
+  - |
+    ssh_keepalive() (
       ssh_dir=/etc/ssh/sshd_config.d
       test -d "$ssh_dir" && test ! -L "$ssh_dir" || exit 1
       ssh_dropin="$ssh_dir/00-corten-benchmark-keepalive.conf"

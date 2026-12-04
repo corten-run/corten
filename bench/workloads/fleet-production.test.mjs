@@ -982,7 +982,8 @@ function externalFailureFixture(p) {
     assert.equal(await fleetMain([...args(r, g), "--detach", "--print-approval"], deps), 3);
     return [...args(r, g), "--detach", "--approve-reviewed-merged-ready", p.output.at(-1).approvalSha256];
   };
-  async function seed(group = "json-api", round = "r20", posted = false, orphaned = false, auditSelection, { stoppedAuditWait = false, source = commit } = {}) {
+  async function seed(group = "json-api", round = "r20", posted = false, orphaned = false, auditSelection,
+    { stoppedAuditWait = false, source = commit, sshKeepalive = false } = {}) {
     const seedDeps = source === commit ? p.deps : { ...p.deps,
       spawn: (binary, argv) => binary === "git" && argv[0] === "rev-parse" && argv[1] === "HEAD"
         ? { status: 0, stdout: source } : p.deps.spawn(binary, argv),
@@ -1005,8 +1006,10 @@ function externalFailureFixture(p) {
       createIntentAt: at, provider: manifest.provider, fullGroupQualified: false };
     const monitor = { schema: "benchmark-supervised-control/v1", id: monitorId };
     const markedCatalog = posted && group === "catalog-page";
-    const state = posted ? { ...initial, skipHostChromium: true, status: "creating", createPending: { dropletId: "701", actionId: "801" },
+    const state = posted ? { ...initial, ...(group !== "fullstack-browser" ? { skipHostChromium: true } : {}),
+      status: "creating", createPending: { dropletId: "701", actionId: "801" },
       ...(markedCatalog ? { quietBootstrap: "prelogin", rootSessionDiagnostic: true, boundedBootstrapApt: true } : {}),
+      ...(sshKeepalive ? { quietBootstrap: "prelogin", sshKeepalive: true } : {}),
       control: { schema: "benchmark-control-ledger/v1", helperSha256: guardianSha256, ledger: [], sealed: [],
         monitor: { ...monitor, phase: "pending" } } } : { ...initial, status: "running",
       id: "701", ip: "192.0.2.1",
@@ -1138,9 +1141,13 @@ function externalFailureFixture(p) {
         fs.writeFileSync(statePath, JSON.stringify({ ...state, boundedBootstrapApt: false }));
         assert.throws(() => externalFailedHostBinding(fleet), /bounded bootstrap APT/);
       }
+      if (sshKeepalive) {
+        fs.writeFileSync(statePath, JSON.stringify({ ...state, sshKeepalive: false }));
+        assert.throws(() => externalFailedHostBinding(fleet), /SSH keepalive requires monitored prelogin custody/);
+      }
       const { monitor, ...unmonitoredControl } = state.control;
       fs.writeFileSync(statePath, JSON.stringify({ ...state, control: unmonitoredControl }));
-      assert.throws(() => externalFailedHostBinding(fleet), markedCatalog
+      assert.throws(() => externalFailedHostBinding(fleet), markedCatalog || sshKeepalive
         ? /quiet bootstrap requires a registered group/ : /pending unregistered monitor/);
       fs.writeFileSync(statePath, JSON.stringify(state));
       const artifact = path.join(local, "monitor-registration.json");
@@ -1433,17 +1440,19 @@ test("retained orphan receipt survives a proved reuse of its stopped Windows own
   } }), /external failure receipt changed during replay/);
 });
 
-for (const kind of ["attempt", "posted create", "marked Catalog create", "orphaned supervisor"])
-for (const scenario of kind === "marked Catalog create" ? ["absent", "renamed old ID"]
+for (const kind of ["attempt", "posted create", "marked Catalog create", "keepalive JSON create", "keepalive Browser create", "orphaned supervisor"])
+for (const scenario of kind === "marked Catalog create" || kind.startsWith("keepalive ") ? ["absent", "renamed old ID"]
   : ["absent", "renamed old ID", "old tag on a different ID", "incomplete census", "late recovery"]) {
   test(`external failed ${kind} before create: ${scenario}`, { timeout: 60000 }, async (t) => {
     const target = "hardening", next = "r21", p = fixture(t, "ssh-late", target), root = p.h.base;
     p.deps.plan = (options, deps) => productionPlan(options, { ...deps, roleCheck: () => [] });
     fs.writeFileSync(path.join(root, "index.json"), "[]");
     const { prepare, approve, seed } = externalFailureFixture(p);
-    const markedCatalog = kind === "marked Catalog create";
-    const { old, local, state } = await seed(markedCatalog ? "catalog-page" : "json-api", "r20",
-      markedCatalog || kind === "posted create", kind === "orphaned supervisor");
+    const markedCatalog = kind === "marked Catalog create", sshKeepalive = kind.startsWith("keepalive ");
+    const oldGroup = markedCatalog ? "catalog-page" : kind === "keepalive Browser create" ? "fullstack-browser" : "json-api";
+    const { old, local, state, receiptFile } = await seed(oldGroup, "r20",
+      markedCatalog || sshKeepalive || kind === "posted create", kind === "orphaned supervisor", undefined, { sshKeepalive });
+    if (sshKeepalive) assert.equal(readExternalFailedHost(readFleet(old, "r20")).externalFailureSha256, fileHash(receiptFile));
     const custody = treeHash(old);
     assert.equal(await prepare(next, target), 3);
     const approved = await approve(next, target), recovery = path.join(local, "stream-recovery.lock");

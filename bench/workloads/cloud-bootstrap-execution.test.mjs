@@ -268,21 +268,31 @@ function rootManagerStages(script, quiet = false) {
 function preloginBootCommand(data) {
   const lines = data.split("\n");
   assert.deepEqual(lines.splice(0, 3), ["#cloud-config", "bootcmd:", "  - |"]);
+  return cloudCommand(lines);
+}
+
+function cloudCommand(lines) {
   assert.equal(lines.pop(), "");
   assert.ok(lines.length && lines.every(line => /^ {4,}\S[^\r]*$/.test(line)));
   return lines.map(line => line.slice(4)).join("\n") + "\n";
 }
 
-test("the marked boot command installs and reloads only its fixed SSH drop-in", {
+test("marked first boot validates and reloads its fixed SSH drop-in after host keys", {
   skip: process.platform !== "linux",
 }, (t) => {
   const root = mkdtempSync(join(tmpdir(), "corten-ssh-keepalive-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const directory = join(root, "sshd_config.d"), dropIn = join(directory, "00-corten-benchmark-keepalive.conf");
   mkdirSync(directory);
-  const script = preloginBootCommand(preloginUserDataFor(true)).replaceAll("/run/systemd/system", join(root, "run/systemd/system"))
+  const marked = preloginUserDataFor(true), [boot, ssh, ...extras] = marked.split("\nruncmd:\n  - |\n");
+  assert.deepEqual(extras, []);
+  assert.equal(boot + "\n", preloginUserData);
+  assert.ok(ssh, "marked first boot must run SSH validation after key generation");
+  const early = preloginBootCommand(boot + "\n").replaceAll("/run/systemd/system", join(root, "run/systemd/system"));
+  const script = cloudCommand(ssh.split("\n"))
     .replaceAll("/etc/ssh/sshd_config.d", directory).replaceAll("/usr/sbin/sshd", "sshd").replaceAll("/run/sshd", join(root, "run/sshd"));
-  function run({ status = 0, check = 0, reload = 0, edit = null } = {}) {
+  const hostKey = join(root, "host-key");
+  function run({ status = 0, check = 0, reload = 0, edit = null, command = script } = {}) {
     return spawnSync("/bin/sh", [], { input: `timeout() {
       test "$1 $2 $3" = '-k 2s 5s' || return 125
       shift 3; "$@"
@@ -297,29 +307,33 @@ test("the marked boot command installs and reloads only its fixed SSH drop-in", 
       fi
     }
     sshd() {
+      test -s '${hostKey}' || return 1
       IFS= read -r candidate && IFS= read -r base || return 126
       test "$*" = '-t -f /dev/stdin' && test ! -e '${dropIn}' && test -f "\${candidate#Include }" &&
         test "$base" = 'Include /etc/ssh/sshd_config' || return 126
       printf 'validated before publication\\n'; return ${check};
     }
-    ${script}`, encoding: "utf8", timeout: 3000 });
+    ${command}`, encoding: "utf8", timeout: 3000 });
   }
+  const firstBoot = run({ command: early });
+  assert.equal(firstBoot.status, 0, firstBoot.stderr);
+  assert.equal(firstBoot.stdout, "systemctl: daemon-reload\n");
+  assert.equal(firstBoot.stderr, "");
+  assert.equal(existsSync(dropIn), false);
+  assert.ok(existsSync(join(root, "run/systemd/system/user@0.service.d/90-corten-benchmark.conf")));
+  writeFileSync(hostKey, "synthetic key generated in cloud-init network stage\n");
   const inactive = run({ status: 3 });
   assert.equal(inactive.status, 0, inactive.stderr);
   assert.match(inactive.stdout, /validated before publication\nsystemctl: is-active/);
   assert.doesNotMatch(inactive.stdout, /reload ssh/);
   assert.equal(readFileSync(dropIn, "utf8"), "ClientAliveInterval 10\nClientAliveCountMax 2\n");
-  const removeVolatile = () => rmSync(join(root, "run/systemd/system/user@0.service.d/90-corten-benchmark.conf"));
-  removeVolatile();
   const existing = run();
   assert.equal(existing.status, 0, existing.stderr);
   assert.doesNotMatch(existing.stdout, /validated before publication|reload ssh/);
-  removeVolatile();
   rmSync(dropIn);
   const active = run();
   assert.equal(active.status, 0, active.stderr);
   assert.match(active.stdout, /validated before publication\nsystemctl: is-active .*\nsystemctl: reload ssh\.service\n$/);
-  removeVolatile();
   writeFileSync(dropIn, "ClientAliveInterval 0\n");
   const collision = run();
   assert.equal(collision.status, 0, collision.stderr);
@@ -329,7 +343,7 @@ test("the marked boot command installs and reloads only its fixed SSH drop-in", 
   for (const [mode, options] of [["status timeout", { status: 124 }], ["validation", { check: 1 }],
     ["validation before inactive or activating", { check: 1, status: 3 }], ["reload", { reload: 1 }],
     ["replacement", { reload: 1, edit: "replace" }], ["changed in place", { reload: 1, edit: "in-place" }]]) {
-    removeVolatile(); rmSync(dropIn, { force: true });
+    rmSync(dropIn, { force: true });
     const failed = run(options);
     assert.equal(failed.status, 0, mode);
     assert.match(failed.stderr, /Optional benchmark SSH keepalive was not confirmed/, mode);
