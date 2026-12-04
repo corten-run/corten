@@ -47,7 +47,7 @@ const keepaliveUserData = preloginUserData + `    ssh_keepalive() (
         set -- "$@" "$ssh_file"
       done
       ssh_probe=$(mktemp -- "$ssh_dir/.corten-benchmark-probe.XXXXXXXX") || exit 1
-      timeout -k 2s 5s awk -v include="Include $ssh_dir/*.conf" -v stage="$ssh_stage" -v publish="$ssh_publish" '
+      timeout -k 2s 5s awk -v expected_include="Include $ssh_dir/*.conf" -v stage="$ssh_stage" -v publish="$ssh_publish" '
         {
           keyword = $0
           sub(/^[[:space:]]*/, "", keyword)
@@ -58,7 +58,7 @@ const keepaliveUserData = preloginUserData + `    ssh_keepalive() (
         }
         keyword == "match" { rejected=1; exit }
         keyword == "include" {
-          if (FILENAME != ARGV[1] || $0 != include || ++count != 1) { rejected=1; exit }
+          if (FILENAME != ARGV[1] || $0 != expected_include || ++count != 1) { rejected=1; exit }
           if (publish) print "Include " stage
         }
         FILENAME == ARGV[1] { print }
