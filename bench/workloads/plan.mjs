@@ -7,7 +7,7 @@ import { cpuSettings, phases } from "../catalog/contract.mjs";
 import { groupDescriptor } from "../catalog/group.mjs";
 import { descriptor as jsonDescriptor } from "../json-api/contract.mjs";
 import { coverage } from "./evidence.mjs";
-import { definition, groupNames, registrySchema, retainedFamilies, selectedApps, validateInventory } from "./registry.mjs";
+import { definition, groupNames, registrySchema, retainedFamilies, selectedApps, standaloneDiagnostics, validateInventory } from "./registry.mjs";
 import { deploymentPlan } from "./deployments.mjs";
 import { runnerFor } from "./run.mjs";
 import { catalogFleetPlacement } from "./cloud-contract.mjs";
@@ -55,7 +55,10 @@ export function plan(name, evidence = []) {
       status: "native-apparatus-requires-complete-qualification", scope: nativeScope[name],
       settings: "Discover the native runner's effective options and save them with raw evidence; no settings or passing results are inferred here.",
       cloud: "not-integrated; this native runner does not launch or collect droplets" },
+    retainedFamiliesNote: "retainedFamilies and deploymentIntent.retainedFamilies preserve historical wording. " +
+      "No grouped save-to-reload harness is implemented. Standalone diagnostics do not supply group evidence.",
     retainedFamilies,
+    standaloneDiagnostics,
   };
 }
 export function markdown() {
