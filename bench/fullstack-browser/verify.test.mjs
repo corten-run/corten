@@ -288,6 +288,7 @@ async function documentFixture(profile, check, {
     if (url.pathname === "/close-cleanup") return send(200, "text/plain", "Closing work finished");
     if (url.pathname === "/probe-post" && ["GET", "POST"].includes(req.method)) return send(200, "text/plain", "Cleanup work finished");
     if (url.pathname === "/fixture.css") return send(200, "text/css", "body{color:black}");
+    if (busyLanding && url.pathname === "/busy-landing.js") return send(200, "text/javascript", "setInterval(() => {}, 1000);");
     if (url.pathname === "/fixture.js" || leptosFault && url.pathname === "/fixture-leptos.js") return send(200, "text/javascript", `
       if (${exactDocument}) {
         window.__hydratedAt = performance.now();
@@ -309,7 +310,6 @@ async function documentFixture(profile, check, {
         };
         document.querySelector("header a")?.setAttribute("onclick", "window.leaveWithListener();return false");
       }
-      if (location.pathname === "/" && ${busyLanding}) setInterval(() => {}, 1000);
       window.filter = async (form) => {
         const url = new URL(form.action), params = new URLSearchParams(new FormData(form));
         url.search = params;
@@ -326,7 +326,8 @@ async function documentFixture(profile, check, {
       const pageRuntime = runtime && (url.pathname === "/" || runtimeActions) ? runtimeTags : "";
       const home = url.pathname === "/";
       const markedHome = home && cleanupHref !== "/" && url.pathname + url.search === cleanupHref;
-      return send(home ? 200 : 404, "text/html", `<!doctype html><head>${markedHome ? styles : assets}${pageRuntime}</head><body><h1>${home ? "Landing" : "Not found"}</h1></body>`);
+      const busyScript = markedHome && busyLanding ? '<script defer src="/busy-landing.js"></script>' : "";
+      return send(home ? 200 : 404, "text/html", `<!doctype html><head>${markedHome ? styles : assets}${pageRuntime}${busyScript}</head><body><h1>${home ? "Landing" : "Not found"}</h1></body>`);
     }
     if (!session) {
       const id = randomUUID();
@@ -1177,7 +1178,7 @@ test("JS journey with real live landing work survives saved replay only as unsup
     const replayed = result.cells.find((c) => c.app === app && c.case === profile.key);
     assert.equal(replayed.outcome, "unsupported");
     assert.ok(replayed.blocked.some((r) => /Native JS document replacement unproved: Live JS landing retains resources/.test(r)));
-  }, { busyLanding: true });
+  }, { app: "react-router", busyLanding: true });
 });
 
 test("saved JS cleanup cannot hide a real post-settlement GET in a same-document action", { timeout: 60000 }, async (t) => {
