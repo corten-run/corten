@@ -1114,7 +1114,12 @@ fn finish_range(res: &mut Response, value: &[u8]) -> bool {
             let at = content_range(&range, len);
             let bytes = bytes.slice(range);
             *res.status_mut() = StatusCode::PARTIAL_CONTENT;
-            *res.body_mut() = crate::http::Body::from(bytes);
+            let body = res.body_mut();
+            if let Some(held) = body.held_mut() {
+                *held = bytes;
+            } else {
+                *body = crate::http::Body::from(bytes);
+            }
             let headers = res.headers_mut();
             headers.remove(header::CONTENT_LENGTH);
             headers.insert(header::CONTENT_RANGE, at);

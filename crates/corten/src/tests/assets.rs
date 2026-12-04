@@ -269,6 +269,31 @@ async fn a_matching_static_range_still_obeys_middleware_and_other_validators() {
 
 #[cfg(feature = "compress")]
 #[tokio::test]
+async fn a_late_static_range_does_not_slice_a_wrapped_body() {
+    struct Wrap;
+    impl crate::Middleware for Wrap {
+        async fn call(&self, req: crate::http::Request, next: impl crate::Next) -> Response {
+            let (parts, body) = next.run(req).await.into_parts();
+            // Change how the same bytes are held, not the representation or its tag.
+            let bytes = body.collect().await.unwrap().to_bytes();
+            Response::from_parts(parts, Body::new(http_body_util::Full::new(bytes)))
+        }
+    }
+
+    let app = App::new(policy_url::router()).assets(Captions).middleware(Wrap).router();
+    let whole = app.clone().oneshot(Request::get(CAPTIONS_URL).body(Body::empty()).unwrap()).await.unwrap();
+    let tag = &whole.headers()[header::ETAG];
+    let request =
+        Request::get(CAPTIONS_URL).header(header::IF_MATCH, tag).header(header::RANGE, "bytes=2-4").body(Body::empty()).unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::ETAG], tag);
+    assert!(!response.headers().contains_key(header::CONTENT_RANGE));
+    assert_eq!(&response.into_body().collect().await.unwrap().to_bytes()[..], &[b'x'; 2048]);
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
 async fn late_static_refusals_cannot_be_shared() {
     let app = App::new(policy_url::router())
         .assets(Captions)
