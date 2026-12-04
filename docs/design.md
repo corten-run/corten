@@ -3991,9 +3991,11 @@ rules something out.
     version's or an old one's, for a file sent unencoded answers one range as a `206` with its
     `Content-Range`, a range the file cannot hold as a bare `416`, and `If-Range` keeps the range only for
     the tag of the bytes sent, compared byte for byte. First `If-Match` must hold (RFC 9110): an exact
-    strong tag of the selected encoding in the list or `*` for an existing file. Otherwise a bare,
-    unshared `412` carries the selected tag without sending those bytes or running the error page.
-    The fixed favicon has a weak tag, so only `*` can satisfy its `If-Match`. An old version's URL is answered
+    strong tag of the selected encoding in the list or `*` for an existing file. Otherwise a bare
+    `412` carries the selected tag and `private, no-store` without sending those bytes or running
+    the error page. The fixed favicon and a whole file compressed as it is sent have weak tags,
+    so only `*` can satisfy their `If-Match`; an unencoded range keeps the unencoded file's strong
+    tag. An old version's URL is answered
     from this version's file, `no-cache`, under that file's strong tag, so a page still holding an
     old version's URLs after a deploy (a tab left open, a page a cache kept) still plays and seeks
     its clip: every deploy renames every file, so refusing those ranges would stop the clip for

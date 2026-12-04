@@ -136,6 +136,70 @@ async fn a_range_through_the_app_is_answered_as_the_file_server_answers_it() {
     assert_eq!(whole.into_body().collect().await.unwrap().to_bytes().len(), icon_bytes.len());
 }
 
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn if_match_uses_the_static_representation_the_app_will_send() {
+    use ::http::Method;
+
+    struct Captions;
+    impl crate::assets::Embed for Captions {
+        const DIR: &'static str = "";
+        const OWNER: &'static str = "tests::assets::Captions";
+        const FILES: &'static [(&'static str, &'static [u8])] = &[("captions.vtt", &[b'x'; 2048])];
+    }
+    let app = App::new(policy_url::router()).assets(Captions).error_page(asset_error_page, ()).router();
+    let ask = |method, headers: &[(http::HeaderName, &str)]| {
+        let mut req = Request::builder().method(method).uri("/assets/000000000000/captions.vtt");
+        for (name, value) in headers {
+            req = req.header(name, *value);
+        }
+        app.clone().oneshot(req.body(Body::empty()).unwrap())
+    };
+    let identity = ask(Method::GET, &[]).await.unwrap();
+    assert_eq!(identity.status(), StatusCode::OK);
+    let identity_tag = identity.headers()[header::ETAG].to_str().unwrap();
+    let zstd = ask(Method::GET, &[(header::ACCEPT_ENCODING, "zstd")]).await.unwrap();
+    assert_eq!(zstd.headers()[header::CONTENT_ENCODING], "zstd");
+    let zstd_tag = zstd.headers()[header::ETAG].to_str().unwrap();
+    assert_eq!(zstd_tag.strip_prefix("W/"), Some(identity_tag));
+
+    for method in [Method::GET, Method::HEAD] {
+        for tag in [identity_tag, zstd_tag] {
+            let res = ask(
+                method.clone(),
+                &[(header::ACCEPT_ENCODING, "zstd"), (header::IF_MATCH, tag), (header::IF_NONE_MATCH, identity_tag)],
+            )
+            .await
+            .unwrap();
+            assert_eq!(res.status(), StatusCode::PRECONDITION_FAILED, "{method} {tag}");
+            assert_eq!(res.headers()[header::ETAG], zstd_tag);
+            assert_eq!(res.headers()[header::CACHE_CONTROL], "private, no-store");
+            assert!(res.into_body().collect().await.unwrap().to_bytes().is_empty(), "no file or error page");
+        }
+    }
+    let whole = ask(Method::GET, &[(header::ACCEPT_ENCODING, "zstd"), (header::IF_MATCH, "*")]).await.unwrap();
+    assert_eq!(whole.status(), StatusCode::OK);
+    assert_eq!(whole.headers()[header::CONTENT_ENCODING], "zstd");
+    for range in [
+        [(header::RANGE, "items=0-1"), (header::IF_RANGE, identity_tag)],
+        [(header::RANGE, "bytes=0-1023"), (header::IF_RANGE, "\"stale\"")],
+    ] {
+        let headers = [(header::ACCEPT_ENCODING, "zstd"), (header::IF_MATCH, identity_tag), range[0].clone(), range[1].clone()];
+        let refused = ask(Method::GET, &headers).await.unwrap();
+        assert_eq!(refused.status(), StatusCode::PRECONDITION_FAILED);
+        assert_eq!(refused.headers()[header::ETAG], zstd_tag);
+    }
+
+    let range =
+        ask(Method::GET, &[(header::ACCEPT_ENCODING, "zstd"), (header::IF_MATCH, identity_tag), (header::RANGE, "bytes=0-1023")])
+            .await
+            .unwrap();
+    assert_eq!(range.status(), StatusCode::PARTIAL_CONTENT);
+    assert!(!range.headers().contains_key(header::CONTENT_ENCODING));
+    assert_eq!(range.headers()[header::ETAG], identity_tag);
+    assert_eq!(range.into_body().collect().await.unwrap().to_bytes().as_ref(), &[b'x'; 1024]);
+}
+
 /// An API at `/` leaves `/favicon.ico` to Corten, the icon or the empty 404 whatever the client
 /// accepts, unless the API has a route there (#1056).
 #[tokio::test]

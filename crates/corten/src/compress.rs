@@ -620,7 +620,7 @@ impl Precompressed {
     /// could use a compressed form starts making them; it and any request before they are done
     /// get the identity bytes (which `apply` compresses at the fast level).
     pub fn pick(&self, headers: &HeaderMap) -> (Bytes, Option<Coding>) {
-        if !compressible(crate::api::media_type(self.content_type)) || (self.identity.len() as u64) < MIN_SIZE {
+        if !self.worth_coding() {
             return (self.identity.clone(), None);
         }
         let Some(coding) = accepted(headers, &[Coding::Brotli, Coding::Gzip]) else {
@@ -630,6 +630,16 @@ impl Precompressed {
             Some((bytes, coding)) => (bytes, Some(coding)),
             None => (self.identity.clone(), None),
         }
+    }
+
+    fn worth_coding(&self) -> bool {
+        compressible(crate::api::media_type(self.content_type)) && (self.identity.len() as u64) >= MIN_SIZE
+    }
+
+    /// Whether a whole identity file of these bytes would be encoded by the app's final pass.
+    /// Its stored form, if picked, and a range both bypass that pass.
+    pub(crate) fn compresses_on_send(&self, headers: &HeaderMap) -> bool {
+        self.worth_coding() && negotiate(headers).any()
     }
 
     /// The form made for `coding` (brotli, or gzip for anything else), or `None` until it is

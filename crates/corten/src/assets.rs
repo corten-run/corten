@@ -849,7 +849,7 @@ impl Assets {
         let etag = if url == Url::Fixed {
             // Its URL is revalidated: keep the same weak content tag while background
             // compression changes the encoded bytes. Versioned files keep per-coding tags.
-            HeaderValue::try_from(format!("W/\"{:016x}\"", file.hash)).expect("hex tag")
+            weak_etag(file.hash)
         } else {
             #[cfg(feature = "compress")]
             {
@@ -860,13 +860,27 @@ impl Assets {
                 etag(file.hash, None)
             }
         };
+        #[cfg(feature = "compress")]
+        let ranged = url != Url::Fixed && coding.is_none() && method == Method::GET;
+        #[cfg(not(feature = "compress"))]
+        let ranged = url != Url::Fixed && method == Method::GET;
         // If-Match names the selected representation before any weaker validator or range.
         let conditions = headers.get_all(header::IF_MATCH);
         let mut tags = conditions.iter().map(HeaderValue::as_bytes);
-        if tags.next().is_some_and(|first| !if_match(first, tags, etag.as_bytes())) {
-            let mut res = crate::cache::unshared((StatusCode::PRECONDITION_FAILED, [(header::ETAG, etag)]).into_response());
-            res.extensions_mut().insert(crate::page::AsIs);
-            return res;
+        if let Some(first) = tags.next() {
+            // The app can still compress a whole identity body as it sends it. Its tag is
+            // weak then, unlike a stored coding or an identity range the app does not encode.
+            #[cfg(feature = "compress")]
+            let weak = (url != Url::Fixed
+                && coding.is_none()
+                && file.body.compresses_on_send(headers)
+                && requested_range(headers, &etag, body.len(), ranged).is_none())
+            .then(|| weak_etag(file.hash));
+            #[cfg(not(feature = "compress"))]
+            let weak: Option<HeaderValue> = None;
+            if !if_match(first, tags, weak.as_ref().unwrap_or(&etag).as_bytes()) {
+                return precondition_failed(weak.unwrap_or(etag));
+            }
         }
         // Compared weakly, as RFC 9110 has `If-None-Match` compared: a proxy that marks the tag
         // weak (`W/`), a list of tags or `*` still gets the 304.
@@ -893,17 +907,7 @@ impl Assets {
         // compared byte for byte, so a weak tag or a date never matches (RFC 9110's strong
         // comparison; the files have no date). No `Accept-Ranges`: a browser asks for a range
         // unprompted (#1133).
-        #[cfg(feature = "compress")]
-        let ranged = url != Url::Fixed && coding.is_none() && method == Method::GET;
-        #[cfg(not(feature = "compress"))]
-        let ranged = url != Url::Fixed && method == Method::GET;
-        let range = match ranged.then(|| headers.get(header::RANGE)).flatten() {
-            Some(value) => {
-                let holds = headers.get(header::IF_RANGE).is_none_or(|tag| *tag == etag);
-                holds.then(|| byte_range(value.as_bytes(), body.len())).flatten()
-            }
-            None => None,
-        };
+        let range = requested_range(headers, &etag, body.len(), ranged);
         let head = [
             (header::CONTENT_TYPE, HeaderValue::from_static(file.content_type)),
             (header::CACHE_CONTROL, cache),
@@ -927,6 +931,14 @@ impl Assets {
 }
 
 #[cold]
+fn precondition_failed(etag: HeaderValue) -> Response {
+    let mut res = crate::cache::unshared((StatusCode::PRECONDITION_FAILED, [(header::ETAG, etag)]).into_response());
+    crate::Cache::no_store().apply(&mut res);
+    res.extensions_mut().insert(crate::page::AsIs);
+    res
+}
+
+#[cold]
 fn if_match<'a>(first: &'a [u8], mut rest: impl Iterator<Item = &'a [u8]>, etag: &[u8]) -> bool {
     if first.trim_ascii() == b"*" {
         // The wildcard names any existing file, but is not a member of a tag list.
@@ -936,6 +948,21 @@ fn if_match<'a>(first: &'a [u8], mut rest: impl Iterator<Item = &'a [u8]>, etag:
         .chain(rest)
         .try_fold(false, |found, line| crate::cache::names_strong(line, etag).map(|matched| found || matched))
         .unwrap_or(false)
+}
+
+fn weak_etag(hash: u64) -> HeaderValue {
+    HeaderValue::try_from(format!("W/\"{hash:016x}\"")).expect("hex tag")
+}
+
+fn requested_range(
+    headers: &HeaderMap,
+    etag: &HeaderValue,
+    len: usize,
+    ranged: bool,
+) -> Option<Result<std::ops::Range<usize>, ()>> {
+    let value = ranged.then(|| headers.get(header::RANGE)).flatten()?;
+    let holds = headers.get(header::IF_RANGE).is_none_or(|tag| tag == etag);
+    holds.then(|| byte_range(value.as_bytes(), len)).flatten()
 }
 
 /// What a URL a file is asked for at names, which decides its tag and whether it is sent in part.
