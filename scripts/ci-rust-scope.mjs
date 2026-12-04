@@ -7,13 +7,16 @@ const modified = /^:100644 100644 [0-9a-f]+ [0-9a-f]+ M$/;
 const added = /^:000000 100644 0+ [0-9a-f]+ A$/;
 const changedTree = /^:(?:040000 040000 [0-9a-f]+ [0-9a-f]+ M|000000 040000 0+ [0-9a-f]+ A)$/;
 // These package inputs are consumed by the standalone adapter builds, not the Rust jobs.
-const adapters = new Map(["astro", "nuxt", "sveltekit"].flatMap(app => ["package.json", "package-lock.json"]
-  .map(file => [`bench/fullstack/apps/${app}/${file}`, app])));
-const adapterNote = new Map([
-  ["astro", "bench/fullstack/server-refresh.md"],
-  ["nuxt", "bench/fullstack/server-refresh.md"],
-  ["sveltekit", "bench/fullstack/README.md"],
-]);
+const serverRefresh = "bench/fullstack/server-refresh.md";
+const fullstackGuide = "bench/fullstack/README.md";
+const groups = [
+  { apps: ["astro"], companion: serverRefresh },
+  { apps: ["nuxt"], companion: serverRefresh },
+  { apps: ["sveltekit"], companion: fullstackGuide },
+  { apps: ["react-router", "tanstack-start"], companion: serverRefresh },
+];
+const adapters = new Map(groups.flatMap(group => group.apps.flatMap(app => ["package.json", "package-lock.json"]
+  .map(file => [`bench/fullstack/apps/${app}/${file}`, group]))));
 
 function allowedDiff(diff, lane) {
   const fields = diff.split("\0");
@@ -21,7 +24,7 @@ function allowedDiff(diff, lane) {
   const trees = new Set();
   const parents = new Set();
   let hasGuide = false;
-  let app;
+  let group;
   let companion;
   for (let i = 0; i < fields.length; i += 2) {
     const [mode, path] = [fields[i], fields[i + 1]];
@@ -41,17 +44,17 @@ function allowedDiff(diff, lane) {
       continue;
     }
     if (!modified.test(mode)) return false;
-    const adapter = adapters.get(path);
-    if (adapter) {
-      if (app && app !== adapter) return false;
-      app = adapter;
-    } else if (!companion && (path === "bench/fullstack/README.md" || path === "bench/fullstack/server-refresh.md")) {
+    const input = adapters.get(path);
+    if (input) {
+      if (group && group !== input) return false;
+      group = input;
+    } else if (!companion && (path === fullstackGuide || path === serverRefresh)) {
       companion = path;
     } else return false;
   }
   // Every changed directory must contain an audited change. A file-only diff hides empty trees.
   if (trees.size !== parents.size || [...trees].some(path => !parents.has(path))) return false;
-  return lane === "prose-only" ? hasGuide : !!app && (!companion || adapterNote.get(app) === companion);
+  return lane === "prose-only" ? hasGuide : !!group && (!companion || group.companion === companion);
 }
 
 function laneOf(branch) {
