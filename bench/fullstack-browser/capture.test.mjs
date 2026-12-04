@@ -87,12 +87,16 @@ test("Leptos projection requires the same exact server-action refusals as saved 
 });
 
 const nuxtRegistrationMissing = "Nuxt document registration and retirement proof unavailable";
-function nuxtCapture(folder) {
+function sealedNuxtCell(folder) {
   const reader = openEvidence(folder), saved = JSON.parse(readFileSync(join(folder, "summary.json"), "utf8"));
   assert.equal(saved.native.manifest.sha256, reader.manifest.sha256);
   const index = saved.effectivePlan.cases.findIndex((p) => p.key === "fixture-en-US-desktop-js");
   const profile = saved.effectivePlan.cases[index], app = "nuxt";
-  const good = cellReader(saved, reader)(saved.cells[app][index], app);
+  return { index, profile, app, saved, cell: cellReader(saved, reader)(saved.cells[app][index], app) };
+}
+
+function nuxtCapture(folder) {
+  const { index, profile, app, saved, cell: good } = sealedNuxtCell(folder);
   assert.equal(good.outcome, "captured");
   assert.equal(good.evidence.jsDocumentNavigationProof.nuxtDocumentResources.length, profile.steps.length);
   const raw = { ...saved, cells: emptyCells(saved.effectivePlan) };
@@ -140,11 +144,53 @@ test("a disappearing binding form cannot open an orphan native clock", async () 
       return cdp.send(method, args);
     } };
     const lifecycle = { sampleNativeClock: (phase) => clocks.push(phase), realms: new Map([["realm", { uniqueId: "context" }]]) };
+    const stages = [];
     await assert.rejects(beginBindingWindow(protocol, lifecycle,
-      { checkpoint: () => ({ observer: "observed", realm: "realm", scope: "scope", at: 0 }) }, { action: "write" }));
+      { checkpoint: () => ({ observer: "observed", realm: "realm", scope: "scope", at: 0 }) }, { action: "write" }, (stage) => stages.push(stage)),
+    /Pre-dispatch mounted form selector matched no node/);
     assert.deepEqual(clocks, []);
+    assert.deepEqual(stages, ["native realm", "CDP document read", "CDP form selector", "CDP form selector found no node"]);
   } finally { await browser.close(); }
 });
+
+test("Nuxt records a bounded failure when the full journey loses the native form",
+  { skip: !process.env.BROWSER_NUXT_FORM_LOST_EVIDENCE, timeout: 180000 }, () => {
+    const { cell } = sealedNuxtCell(process.env.BROWSER_NUXT_FORM_LOST_EVIDENCE);
+    const row = cell.evidence.steps.find((r) => r.action.kind === "accepted-write");
+    assert.equal(cell.outcome, "failed");
+    assert.equal(cell.qualificationPassed, false);
+    assert.equal(row.bindingWindow ?? null, null);
+    assert.ok(row.failures.includes("Nuxt pre-dispatch form observation unavailable: CDP form selector found no node"));
+    assert.ok(!row.requests.some((request) => request.method === "POST"));
+    assert.equal(cell.evidence.cleanup.contextClosed, true);
+  });
+
+test("Nuxt closes the application context before terminal observation on unconfirmed submit teardown",
+  { skip: !process.env.BROWSER_NUXT_TEARDOWN_EVIDENCE, timeout: 180000 }, () => {
+    const { cell, profile, app, saved } = sealedNuxtCell(process.env.BROWSER_NUXT_TEARDOWN_EVIDENCE);
+    const { evidence } = cell, row = evidence.steps.at(-1);
+    assert.equal(cell.outcome, "failed");
+    assert.equal(cell.qualificationPassed, false);
+    assert.equal(row.action.kind, "accepted-write");
+    assert.equal(row.dom, null);
+    assert.equal(row.readback, null);
+    assert.equal(evidence.cleanup.contextClosed, true);
+    assert.equal(evidence.platformLifecycle.boundaries.terminalStartedAt ?? null, null);
+    assert.ok(row.failures.includes("Nuxt submit observer teardown unconfirmed"));
+    const blocked = [], replay = (value) => replayCell(value, profile, app, saved, fixture, (reason) => blocked.push(reason), new Map());
+    replay(cell);
+    assert.ok(blocked.includes("Lifecycle target inventory incomplete"));
+    for (const corrupt of [
+      (c) => { c.evidence.cleanup.contextClosed = false; },
+      (c) => { c.outcome = "captured"; },
+      (c) => { c.evidence.steps.at(-1).failures = ["Unrelated failure"]; },
+      (c) => { c.evidence.platformLifecycle.events.findLast((e) =>
+        e.event === "Target.targetDestroyed" && e.target === c.evidence.platformLifecycle.target.target).target = "unrelated"; },
+    ]) {
+      const invalid = structuredClone(cell); corrupt(invalid);
+      assert.throws(() => replay(invalid), /Unbound or inconsistent native binding-clock phase/);
+    }
+  });
 
 test("Nuxt JS rejection probes stop at the empty store after a refused submit", async () => {
   const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");

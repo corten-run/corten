@@ -46,19 +46,26 @@ export function nuxtActionWriteEndpoint(row, request, evidence, caseKey) {
 }
 
 // Harness observations only. No application callback or constructor is invoked.
-export async function beginBindingWindow(cdp, lifecycle, resources, identity) {
+export async function beginBindingWindow(cdp, lifecycle, resources, identity, stage = () => {}) {
   const window = { id: randomUUID(), ...identity, startedAt: performance.now() };
+  stage("native realm");
   const { observer, realm, scope, at } = await resources.checkpoint();
   window.resources = { observer, realm, scope, at };
   window.native = structuredClone(lifecycle.realms.get(window.resources.realm));
   assert.ok(window.native?.uniqueId && window.resources.scope, "Pre-dispatch native realm/scope association unavailable");
   window.target = structuredClone(lifecycle.target);
+  stage("CDP document read");
   const document = await cdp.send("DOM.getDocument", { depth: 0 });
+  stage("CDP form selector");
   const found = await cdp.send("DOM.querySelector", { nodeId: document.root.nodeId, selector: bindingFormSelector });
+  if (found?.nodeId === 0) stage("CDP form selector found no node");
+  assert.ok(Number.isSafeInteger(found?.nodeId) && found.nodeId > 0, "Pre-dispatch mounted form selector matched no node");
+  stage("CDP form description");
   const { node } = await cdp.send("DOM.describeNode", { nodeId: found.nodeId, depth: 0 });
   assert.ok(node.localName === "form" && Number.isSafeInteger(node.backendNodeId) && node.backendNodeId > 0,
     "Pre-dispatch mounted form unavailable");
   window.form = { backendNodeId: node.backendNodeId, observedAt: performance.now(), selector: bindingFormSelector };
+  stage("native clock sample");
   await lifecycle.sampleNativeClock(`binding-${window.id}-before`);
   return window;
 }
@@ -130,7 +137,7 @@ export function replayActionBinding(enhancement, artifact, evidence, row, caseKe
 
 // Failed/unsupported captures also retain their clock samples. Validate their
 // action window without turning the absence of an enhancement into a proof.
-export function validateBindingClockPhase(sample, evidence, caseKey, journal = evidence.platformLifecycle) {
+export function validateBindingClockPhase(sample, evidence, caseKey, journal = evidence.platformLifecycle, interruptedAt = null) {
   try {
     assert.equal(sample.event, "native-clock-sample");
     const match = /^binding-(.+)-(before|after)-native-clock$/.exec(sample.phase);
@@ -153,17 +160,18 @@ export function validateBindingClockPhase(sample, evidence, caseKey, journal = e
     assert.ok(pair.every((r) => Number.isFinite(r.at) && r.at >= 0) && pair[0].at <= pair[1].at);
     const initial = journal.events.find((r) => r.event === "native-clock-sample" && r.phase === "initial-native-clock");
     const terminal = journal.events.find((r) => r.event === "native-clock-sample" && r.phase === "terminal-native-clock" && r.startedAt >= w.finishedAt);
-    assert.ok(Number.isFinite(initial?.at) && Number.isFinite(terminal?.at) && initial.at <= pair[0].at && pair[1].at <= terminal.at);
+    assert.ok(Number.isFinite(initial?.at) && initial.at <= pair[0].at);
+    if (interruptedAt === null) assert.ok(Number.isFinite(terminal?.at) && pair[1].at <= terminal.at);
     const clocks = journal.events.filter((r) => r.event === "native-clock-sample");
     assert.equal(clocks.filter((r) => r.phase === "initial-native-clock").length, 1);
-    assert.equal(clocks.filter((r) => r.phase === "terminal-native-clock").length, 1);
+    assert.equal(clocks.filter((r) => r.phase === "terminal-native-clock").length, interruptedAt === null ? 1 : 0);
     assert.ok(clocks.every((r) => [r.at, r.startedAt, r.receivedAt].every((v) => Number.isFinite(v) && v >= 0) && r.startedAt <= r.receivedAt));
     // Each CDP timestamp happened somewhere inside its own host round-trip.
     // All samples must admit one offset between those two monotonic clocks.
     const offsetLow = Math.max(...clocks.map((r) => r.at - r.receivedAt / 1000));
     const offsetHigh = Math.min(...clocks.map((r) => r.at - r.startedAt / 1000));
     assert.ok(offsetLow <= offsetHigh + 0.000001);
-    assert.ok(journal.boundaries.applicationStartedAt <= w.startedAt && row.dispatchStartedAt <= journal.boundaries.endedAt);
+    assert.ok(journal.boundaries.applicationStartedAt <= w.startedAt && row.dispatchStartedAt <= (interruptedAt ?? journal.boundaries.endedAt));
     assert.deepEqual(w.target, journal.target);
     assert.equal(journal.realms.filter((r) => isDeepStrictEqual(r, w.native)).length, 1);
     assert.equal(w.native.realm, w.resources.realm);

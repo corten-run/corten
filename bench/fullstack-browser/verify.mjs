@@ -234,7 +234,7 @@ function storeReads(e, profile, summary, app, endpoints, block, nativeProof) {
   if (!nativeProof?.readbacks) block("Independent readback endpoint/context/source binding is not independently bundled; custom target paths are never opened");
 }
 
-function observationTiming(e, block, profile, app) {
+function observationTiming(e, block, profile, app, interruptedAt) {
   let latest = e.clock.startedAt, previous = e.clock.startedAt;
   const windows = [];
   const durationKeys = ["dispatchMs", "visibleChangeObservedMs", "settledObservedMs"];
@@ -288,10 +288,10 @@ function observationTiming(e, block, profile, app) {
       latest = Math.max(latest, at);
     }
   }
-  return Math.max(latest, receiptChronology(e, windows, block, profile, app));
+  return Math.max(latest, receiptChronology(e, windows, block, profile, app, interruptedAt));
 }
 
-function receiptChronology(e, windows, block, { key: caseKey, js }, app) {
+function receiptChronology(e, windows, block, { key: caseKey, js }, app, interruptedAt) {
   const origin = e.clock.startedAt, missing = (v) => v === null || v === undefined;
   for (const row of e.steps.filter((r) => r.formBefore?.enhancement?.bindingProof)) {
     if (!validateBindingWindow(row.formBefore.enhancement, e, row, row.bindingWindow?.case))
@@ -360,7 +360,7 @@ function receiptChronology(e, windows, block, { key: caseKey, js }, app) {
           if (r.phase?.startsWith("initial")) order(received, b.startedAt, "Initial lifecycle inventory/clock");
           else if (r.phase?.startsWith("terminal")) order(b.terminalStartedAt, started, "Terminal lifecycle inventory/clock");
           else if (r.event === "native-clock-sample" && r.phase?.startsWith("binding-"))
-            need(validateBindingClockPhase(r, e, caseKey, saved), "Unbound or inconsistent native binding-clock phase");
+            need(validateBindingClockPhase(r, e, caseKey, saved, interruptedAt), "Unbound or inconsistent native binding-clock phase");
           else if (r.event === "native-clock-sample" && r.phase?.startsWith("leptos-")) {
             const rows = e.steps.filter((row) => row.action?.input && r.phase === `leptos-${row.action.id}-native-clock`);
             need((application || saved.events.indexOf(r) < j.events.length) && app === "leptos" && js && rows.length === 1
@@ -523,7 +523,18 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
   if (e.functionalChecksPassed === undefined) block("Functional checks interrupted before aggregate observation");
   same(e.environment, { ...settings.profiles[profile.device], js: profile.js }, "Native environment differs from profile");
   need(e.clock?.origin === "node.performance.now" && finite(e.clock.startedAt), "Native observation clock missing/malformed");
-  const latestObservation = observationTiming(e, block, profile, app);
+  const last = e.steps.at(-1), journal = e.platformLifecycle, teardown = "Nuxt submit observer teardown unconfirmed";
+  // Closing a possibly armed listener takes precedence over collecting a terminal clock.
+  // The exact page target's destruction bounds receipts only for this interrupted failure.
+  const destroyed = app === "nuxt" && profile.js && cell.outcome === "failed" && cell.qualificationPassed === false
+    && e.functionalChecksPassed !== true && !e.domChecksPassed && e.failures.includes(teardown) && e.cleanup?.contextClosed === true
+    && e.steps.length < profile.steps.length && last?.action?.input && last.failures?.includes(teardown) && last.dom === null && last.readback === null
+    && !last.resourcesAtDOM && !e.mutationProbes && !e.nativeCleanup && journal?.boundaries?.terminalStartedAt === undefined
+    && journal?.boundaries?.endedAt === undefined && text(journal?.target?.target) && Array.isArray(journal.events)
+    ? journal.events.filter((r) => r?.event === "Target.targetDestroyed" && r.target === journal.target.target) : [];
+  const interruptedAt = destroyed.length === 1 && finite(destroyed[0].receivedAt) && finite(last.dispatchStartedAt)
+    && destroyed[0].receivedAt >= last.dispatchStartedAt ? destroyed[0].receivedAt : null;
+  const latestObservation = observationTiming(e, block, profile, app, interruptedAt);
   storeReads(e, profile, summary, app, endpoints, block, nativeProof);
   if (e.resourceBaseline) { resource(e.resourceBaseline); same(e.resourceBaseline.scriptExecutionEnabled, profile.js, "Baseline JS configuration differs from profile"); }
   else block("Native resource baseline missing");
