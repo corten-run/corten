@@ -13,31 +13,44 @@ export async function dataClients(page, browser) {
     new Promise((resolve) => {
       const socket = new WebSocket(url);
       let opened = false;
-      socket.onopen = () => { opened = true; socket.send("ACME"); };
-      socket.onmessage = (e) => {
-        resolve(e.data);
-        socket.close();
+      /** @param {string} outcome @param {string} [text] */
+      const finish = (outcome, text) => {
+        clearTimeout(timer);
+        socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null;
+        if (socket.readyState < WebSocket.CLOSING) socket.close();
+        resolve({ outcome, text });
       };
-      socket.onerror = () => resolve(opened ? "failed after opening" : "refused");
-      setTimeout(() => resolve("no answer"), 4000);
+      const timer = setTimeout(() => finish("no answer"), 4000);
+      socket.onopen = () => { opened = true; socket.send("ACME"); };
+      socket.onmessage = (e) => finish("message", String(e.data));
+      socket.onerror = () => finish(opened ? "failed after opening" : "refused");
+      socket.onclose = () => finish(opened ? "closed after opening" : "closed before opening");
     });
   const quotesUrl = `${base.replace(/^http/, "ws")}/quotes`;
-  const quoted = String(await driverStep("data client: read its WebSocket quote", page.evaluate(talk, quotesUrl)));
-  check("a WebSocket from the page's own origin is sent the stock it names", quoted.startsWith("{") && JSON.parse(quoted).id === "ACME", quoted);
+  const quote = await driverStep("data client: read its WebSocket quote", page.evaluate(talk, quotesUrl));
+  const quoted = quote.text ?? "";
+  check("a WebSocket from the page's own origin is sent the stock it names", quote.outcome === "message" && quoted.startsWith("{") && JSON.parse(quoted).id === "ACME", quoted || quote.outcome);
   const name = "other-origin data client";
   const url = "http://other.test/";
-  await reportChecksAfter((record) => withPage(browser, name, (elsewhere) => {
-    const fixture = watchRoute(elsewhere, name, url,
-      (route) => deliverFixture(`${name}: deliver the page`, route, { contentType: "text/html", body: "<title>Other</title>" }));
-    return withCleanup(async () => {
+  await reportChecksAfter((record) => withPage(browser, name, async (elsewhere) => {
+    let served = false;
+    const fixture = watchRoute(elsewhere, name, url, async (route) => {
+      await deliverFixture(`${name}: deliver the page`, route, { contentType: "text/html", body: "<title>Other</title>" });
+      served = true;
+    });
+    await withCleanup(async () => {
       await fixture.install();
       await driverStep(`${name}: open the other origin`, elsewhere.goto(url, { timeout: 10_000 }), 10_000);
-      const crossed = await driverStep(`${name}: read its WebSocket refusal`, elsewhere.evaluate(talk, quotesUrl));
-      record("another site's page cannot open it", crossed === "refused", String(crossed));
-    }, async () => {
-      // CI's Firefox once stalled here (#317). Drain the route before closing the context.
-      seen(`[${engine}] (step) closing the other site's page`);
-      await fixture.remove();
-    });
+    }, fixture.remove);
+    if (!served) throw new Error(`${name}: its route did not serve the page`);
+    const fixturePage = await driverStep(`${name}: verify the fixture document`,
+      elsewhere.evaluate(() => ({ origin: location.origin, title: document.title })));
+    if (fixturePage.origin !== new URL(url).origin || fixturePage.title !== "Other") {
+      throw new Error(`${name}: the fixture document was not loaded`);
+    }
+    const crossed = await driverStep(`${name}: read its WebSocket refusal`, elsewhere.evaluate(talk, quotesUrl));
+    record("another site's page cannot open it", crossed.outcome === "refused", crossed.outcome);
+    // CI's Firefox once stalled while closing this page's context (#317).
+    seen(`[${engine}] (step) closing the other site's page`);
   }));
 }

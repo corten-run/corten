@@ -5,7 +5,8 @@ import { dataClients } from "./data-clients.mjs";
 
 const never = () => new Promise(() => {});
 
-for (const stalled of ["route", "unroute", "close", "reply", "post-open", null]) test(`other-origin data client: ${stalled ?? "successful cleanup"}`, async (t) => {
+for (const mode of ["route", "unroute", "close", "reply", "missing-route", "wrong-document",
+  "post-open", "refused-message", "quote-timeout", "success"]) test(`data client: ${mode}`, async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const logs = [];
   t.mock.method(console, "log", (line) => logs.push(line));
@@ -14,35 +15,66 @@ for (const stalled of ["route", "unroute", "close", "reply", "post-open", null])
   }) }));
   const calls = [];
   const { promise: response, reject: rejectResponse } = Promise.withResolvers();
+  const sockets = [];
+  const original = Object.getOwnPropertyDescriptor(globalThis, "WebSocket");
+  Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: class {
+    static CLOSING = 2;
+    readyState = 0;
+    writes = [];
+    shared = sockets.length === 0;
+    constructor() {
+      sockets.push(this);
+      if (this.shared && mode === "quote-timeout") return;
+      queueMicrotask(() => {
+        if (!this.shared && !["post-open", "refused-message"].includes(mode)) {
+          this.onerror();
+          return;
+        }
+        this.readyState = 1;
+        this.onopen();
+      });
+    }
+    send(text) {
+      this.writes.push(text);
+      queueMicrotask(() => {
+        if (!this.shared && mode === "post-open") this.onerror();
+        else this.onmessage({ data: this.shared ? '{"id":"ACME"}' : "refused" });
+      });
+    }
+    close() { this.readyState = 3; }
+  } });
+  t.after(() => Object.defineProperty(globalThis, "WebSocket", original));
   let handle;
-  const remove = () => { calls.push("unroute"); return stalled === "unroute" ? never() : Promise.resolve(); };
-  if (stalled === "post-open") {
-    const original = Object.getOwnPropertyDescriptor(globalThis, "WebSocket");
-    Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: class {
-      constructor() { queueMicrotask(() => { this.onopen(); this.onerror(); }); }
-      send() {}
-    } });
-    t.after(() => Object.defineProperty(globalThis, "WebSocket", original));
-  }
-  const shared = { async evaluate() { return '{"id":"ACME"}'; }, async close() { calls.push("close shared"); } };
+  const shared = { async evaluate(talk, url) { return talk(url); }, async close() { calls.push("close shared"); } };
   const elsewhere = {
-    route(match, handler) { assert.equal(match, "http://other.test/"); handle = handler; calls.push("route"); return stalled === "route" ? never() : Promise.resolve(); },
+    route(match, handler) { assert.equal(match, "http://other.test/"); handle = handler; calls.push("route"); return mode === "route" ? never() : Promise.resolve(); },
     async goto() {
       calls.push("goto");
-      if (stalled === "reply") void handle({
-        fulfill() { calls.push("fulfill"); return response; },
+      if (mode !== "missing-route") void handle({
+        fulfill(options) {
+          assert.match(options.body, /<title>Other<\/title>/);
+          calls.push("fulfill");
+          return mode === "reply" ? response : Promise.resolve();
+        },
         async abort() { calls.push("abort"); },
       }).catch(() => {});
     },
-    async evaluate(talk, url) { return stalled === "post-open" ? talk(url) : "refused"; },
-    unroute(match, handler) { assert.equal(match, "http://other.test/"); assert.equal(handler, handle); return remove(); },
+    async evaluate(fn, url) {
+      if (url) { calls.push("probe"); return fn(url); }
+      return { origin: mode === "wrong-document" ? "http://watch.test" : "http://other.test", title: "Other" };
+    },
+    unroute(match, handler) {
+      assert.equal(match, "http://other.test/"); assert.equal(handler, handle);
+      calls.push("unroute");
+      return mode === "unroute" ? never() : Promise.resolve();
+    },
     context() { return context; },
   };
   const context = {
     async newPage() { return elsewhere; },
     async close() {
       calls.push("close owned");
-      if (stalled === "close") await never();
+      if (mode === "close") await never();
       calls.push("closed owned");
     },
   };
@@ -54,26 +86,44 @@ for (const stalled of ["route", "unroute", "close", "reply", "post-open", null])
     unroute: ["remove route", 5000],
     close: ["close context", 30_000],
   };
-  if (expected[stalled]) {
-    const [step, ms] = expected[stalled];
+  if (expected[mode]) {
+    const [step, ms] = expected[mode];
     assert.equal(logs.some((line) => line.includes("another site's page cannot open it")), false);
     assert.equal(calls.includes("closed owned"), false);
     t.mock.timers.tick(ms);
     assert.equal(await Promise.race([result, nextTurn("still pending")]),
       `other-origin data client: ${step} timed out after ${ms} ms`);
-  } else if (stalled === "reply") {
-    rejectResponse(new Error("fixture delivery rejected"));
+  } else if (mode === "reply") {
     assert.ok(!logs.some((line) => line.startsWith("ok") && line.includes("another site's page")));
+    assert.ok(!calls.includes("probe"));
+    rejectResponse(new Error("fixture delivery rejected"));
     assert.equal(await Promise.race([result, nextTurn("still pending")]), "other-origin data client: deliver the page failed");
+  } else if (["missing-route", "wrong-document"].includes(mode)) {
+    assert.equal(await result, mode === "missing-route" ? "other-origin data client: its route did not serve the page"
+      : "other-origin data client: the fixture document was not loaded");
   } else {
+    if (mode === "quote-timeout") {
+      assert.equal(sockets[0].readyState, 0);
+      t.mock.timers.tick(4000);
+    }
     assert.equal(await Promise.race([result, nextTurn("still pending")]), "resolved");
   }
+  const probed = ["close", "post-open", "refused-message", "quote-timeout", "success"].includes(mode);
   assert.deepEqual(calls, [
-    "route", ...(stalled === "route" ? [] : ["goto"]), ...(stalled === "reply" ? ["fulfill"] : []),
-    "unroute", ...(stalled === "reply" ? ["abort"] : []), "close owned",
-    ...(stalled === "close" ? [] : ["closed owned"]),
+    "route", ...(mode === "route" ? [] : ["goto"]), ...(["route", "missing-route"].includes(mode) ? [] : ["fulfill"]),
+    "unroute", ...(mode === "reply" ? ["abort"] : []), ...(probed ? ["probe"] : []), "close owned",
+    ...(mode === "close" ? [] : ["closed owned"]),
   ]);
   const crossCheck = logs.find((line) => line.includes("another site's page cannot open it"));
-  if (stalled === "route") assert.equal(crossCheck, undefined);
-  else assert.match(crossCheck, stalled ? /^FAIL / : /^ok /);
+  if (!probed) assert.equal(crossCheck, undefined);
+  else assert.match(crossCheck, ["close", "post-open", "refused-message"].includes(mode) ? /^FAIL / : /^ok /);
+  assert.equal(sockets.length, probed ? 2 : 1);
+  for (const socket of sockets) {
+    assert.equal(socket.readyState, 3);
+    assert.equal(socket.onopen, null);
+    assert.equal(socket.onmessage, null);
+    assert.equal(socket.onerror, null);
+    assert.equal(socket.onclose, null);
+  }
+  assert.deepEqual(sockets[0].writes, mode === "quote-timeout" ? [] : ["ACME"]);
 });
