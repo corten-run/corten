@@ -173,8 +173,9 @@ optional changelog notes or the no-JavaScript Watchlist driver's own unit test w
 It still runs the ordinary Rust and example-browser gates and remaining host fixture checks.
 Conversely, the example groups omit their browser runs for a verified pull request merge that
 changes only the exact placement analysis paths in `scripts/ci-example-scope.mjs` and optional
-changelog notes. The ordinary repository check still runs placement tests, and the benchmark
-apparatus keeps its own scope. Pushes, manual runs and unknown diffs run all the suites.
+changelog notes. The ordinary repository check still runs placement tests, the Firefox group still
+runs the Listings Feed resource fixtures, and the benchmark apparatus keeps its own scope. Pushes,
+manual runs and unknown diffs run all the suites.
 The Fullstack guide and the
 paired-counter files listed in the [Catalog guide](bench/catalog/README.md) have the same scope;
 the counter tests run in `npm run check`. Unlisted workload files can be shared parity inputs. Other files

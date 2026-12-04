@@ -1613,7 +1613,14 @@ test("the workflow wires example omission only to the example jobs and accounts 
     "seller-desk", "ui-gallery", "watchlist"].map(app => `examples/${app}/Dockerfile`));
   const verdict = steps.at(-1);
   assert.equal(verdict.env.EXAMPLE_DECISION, "${{ steps.example-scope.outputs.decision }}");
-  assert.match(verdict.run, /if \[ "\$EXAMPLE_DECISION" = skip \]; then[^]*chromium-examples\|firefox-feeds\|webkit-gallery\) ;;[^]*test ! -e "\$RUNNER_TEMP\/ran"[^]*fi/);
+  const firefox = jobs.smoke.strategy.matrix.include.find(group => group.group === "firefox-feeds");
+  assert.equal(firefox.parts, "watchlist-firefox auction-room listings-feed listings-resources");
+  const resourceTest = "node --test examples/listings-feed/bench/resources.test.mjs";
+  const resource = steps.find(step => step.run?.includes(resourceTest));
+  assert.equal(resource.if, "contains(env.PARTS, ' listings-resources ')");
+  assert.equal(resource.run.trim(), `${resourceTest}\necho listings-resources >> "$RUNNER_TEMP/ran"`);
+  assert.match(verdict.run, /if \[ "\$EXAMPLE_DECISION" = skip \]; then[^]*chromium-examples\|webkit-gallery\) test ! -e "\$RUNNER_TEMP\/ran" ;;/);
+  assert.match(verdict.run, /firefox-feeds\) test "\$\(cat "\$RUNNER_TEMP\/ran"\)" = listings-resources ;;/);
 });
 
 test("the example scope step trusts only unchanged tooling and never omits another group", {
@@ -1655,6 +1662,22 @@ test("the example scope step trusts only unchanged tooling and never omits anoth
   }
   check(positive, { EXAMPLE_GROUP: "benchmark-apparatus" }, "");
   check(positive, { EXAMPLE_PR_BASE: noTooling }, "decision=run");
+  const resource = jobs.smoke.steps.find(step => step.name === "Listings Feed resource fixtures");
+  const verdict = jobs.smoke.steps.at(-1);
+  const verifyFirefox = run => spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", run], {
+    cwd: fileURLToPath(root), env: { ...env, RUNNER_TEMP: cwd, EXAMPLE_DECISION: "skip", SMOKE_GROUP: "firefox-feeds",
+      FIXTURE_NODE: process.execPath }, encoding: "utf8", timeout: 10_000,
+  });
+  const missing = verifyFirefox(verdict.run);
+  assert.equal(missing.status, 1, missing.error ?? missing.stdout + missing.stderr);
+  const retained = verifyFirefox(`node() { "$FIXTURE_NODE" "$@"; }\n${resource.run}\n${verdict.run}`);
+  assert.equal(retained.status, 0, retained.error ?? retained.stdout + retained.stderr);
+  assert.equal(readFileSync(join(cwd, "ran"), "utf8"), "listings-resources\n");
+  assert.match(retained.stdout, /Skipped firefox-feeds browser tests/);
+  write("ran", "listings-resources\nlistings-feed\n");
+  const extra = verifyFirefox(verdict.run);
+  assert.equal(extra.status, 1, extra.error ?? extra.stdout + extra.stderr);
+  rmSync(join(cwd, "ran"));
   for (const file of files) {
     const path = `scripts/${file}`;
     write(path, 'console.log("skip");\n');
