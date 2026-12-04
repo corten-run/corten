@@ -92,6 +92,7 @@ jobs:
       main-run: ${{ steps.main-tools.outputs.run }}
       main-base: ${{ steps.main-tools.outputs.base }}
       main-key: ${{ steps.main-tools.outputs.key }}
+      main-sha256: ${{ steps.main-tools.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -183,19 +184,23 @@ jobs:
           run-id: ${{ needs.evidence-tools.outputs.main-run }}
           artifact-ids: ${{ needs.evidence-tools.outputs.main-artifact }}
           path: ${{ runner.temp }}/main-evidence-git
-          digest-mismatch: error
+          # Check the retained ZIP against the lookup's expected digest before extraction below.
+          # Transport failure can use signed source; complete but invalid bytes must fail.
+          skip-decompress: true
+          digest-mismatch: warn
       - name: Verify the install and prepare the Git-capable Playwright image
         env:
           DOWNLOAD_OUTCOME: ${{ steps.download.outcome }}
           MAIN_DOWNLOAD_OUTCOME: ${{ steps.download-main.outcome }}
           MAIN_PLAYWRIGHT_BASE: ${{ needs.evidence-tools.outputs.main-base }}
           MAIN_TOOL_KEY: ${{ needs.evidence-tools.outputs.main-key }}
+          MAIN_TOOL_SHA256: ${{ needs.evidence-tools.outputs.main-sha256 }}
           PLAYWRIGHT_BASE: ${{ needs.evidence-tools.outputs.base }}
           TOOL_BINDING: ${{ needs.evidence-tools.outputs.binding }}
           TOOL_SHA256: ${{ needs.evidence-tools.outputs.sha256 }}
         run: |
           if [[ "$MAIN_DOWNLOAD_OUTCOME" == success ]]; then
-            bash scripts/benchmark-evidence-tools.sh reuse-main "$RUNNER_TEMP/main-evidence-git" "$MAIN_PLAYWRIGHT_BASE" "$MAIN_TOOL_KEY"
+            bash scripts/benchmark-evidence-tools.sh reuse-main "$RUNNER_TEMP/main-evidence-git" "$MAIN_PLAYWRIGHT_BASE" "$MAIN_TOOL_KEY" "$MAIN_TOOL_SHA256"
           elif [[ "$DOWNLOAD_OUTCOME" == success ]]; then
             bash scripts/benchmark-evidence-tools.sh reuse "$RUNNER_TEMP/evidence-git" "$PLAYWRIGHT_BASE" "$TOOL_BINDING" "$TOOL_SHA256"
           else

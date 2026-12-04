@@ -558,13 +558,16 @@ workflow with `cold_tools`.
 Framework CI's browser benchmark apparatus and direct Benchmark Evidence pull requests
 search for that same recipe key and accept only artifacts from completed, successful
 Benchmark Evidence runs on this repository's `main` pushes. They download by immutable run
-and artifact ID and require GitHub's archive digest check before rebuilding the final
-image and running its partial-clone check. A different base digest or declared recipe
-misses the old key. On a miss, a Benchmark Evidence PR can use a fresh same-run signed
-export; if a download is unavailable, each suite builds from signed Git source within
-its existing deadline. A PR that reuses a main install does not export it again. Direct
-main pushes continue producing independent signed exports. No PR or dispatched artifact
-can seed another run. Dispatch CI on `main` with `cold_apparatus_tools` to force its signed
+and artifact ID. Framework CI requires the download action's digest check; Benchmark
+Evidence checks the retained ZIP against the digest from the verified run's artifact
+metadata before extracting the single install. A downloaded archive that fails this
+check is refused, not rebuilt cold. Both rebuild the final image and run its partial-clone
+check. A different base digest or declared recipe misses the old key, so the first PR
+with a changed key needs a fresh same-run signed export. If a download is unavailable,
+each suite builds from signed Git source within its existing deadline. A PR that reuses
+a main install does not export it again. Direct main pushes continue producing independent
+signed exports. No PR or dispatched artifact can seed another run. Dispatch CI on
+`main` with `cold_apparatus_tools` to force its signed
 build even when a matching artifact exists; cold apparatus CI does not publish an
 install. Neither setup path skips browser or saved-source checks.
 

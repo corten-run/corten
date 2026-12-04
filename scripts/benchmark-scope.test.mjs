@@ -1558,10 +1558,11 @@ function stub(runs, listing, first = [], find = assert.fail) {
 }
 
 const single = value => ({ total_count: 1, artifacts: [value] });
+const verifiedArtifact = { artifact: artifact.id, run: run.id, sha256: artifact.digest.slice(7) };
 
 test("only a successful same-repository main push can supply the immutable artifact ID", async () => {
   const { calls, select } = stub([run], () => single(artifact));
-  assert.deepEqual(await select(), { artifact: artifact.id, run: run.id });
+  assert.deepEqual(await select(), verifiedArtifact);
   assert.deepEqual(calls, [
     { endpoint: `repos/${repository}/actions/artifacts`,
       query: { name: `evidence-git-v1-${key}-1`, per_page: "20" } },
@@ -1601,7 +1602,7 @@ test("mismatched, expired and ambiguous artifacts cannot supply a download", asy
 test("the bounded rerun lookup can skip a nonmatching newer attempt", async () => {
   const { calls, select } = stub([{ ...run, id: 51 }, run, run, run, run], endpoint =>
     endpoint.endsWith("/29/artifacts") ? single(artifact) : { total_count: 0, artifacts: [] });
-  assert.deepEqual(await select(), { artifact: artifact.id, run: run.id });
+  assert.deepEqual(await select(), verifiedArtifact);
   assert.equal(calls.length, 4);
   const bounded = stub(Array(6).fill(run), () => ({ total_count: 0, artifacts: [] }));
   assert.equal(await bounded.select(), null);
@@ -1618,7 +1619,7 @@ test("the first-attempt artifact lookup is independent of newer runs that never 
     [exportOf(11, { head_branch: "pr" }), exportOf(12, { id: 70 }), exportOf(13), exportOf(14)],
     endpoint => endpoint.endsWith("/70") ? { ...run, id: 70, event: "pull_request", run_attempt: 1 }
       : { ...run, run_attempt: 1 });
-  assert.deepEqual(await select(), { artifact: 13, run: run.id });
+  assert.deepEqual(await select(), { ...verifiedArtifact, artifact: 13 });
   assert.deepEqual(calls.map(({ endpoint }) => endpoint.replace(`repos/${repository}/actions/`, "")),
     ["artifacts", "runs/70", "runs/29"]);
   const earlierAttempt = stub([], assert.fail, [exportOf(13)], () => run);
@@ -1630,7 +1631,7 @@ test("PR artifacts cannot hide the recent main export from the fallback lookup",
   const mainArtifact = { ...artifact, name: `evidence-git-v1-${key}-1` };
   const prArtifact = { ...mainArtifact, workflow_run: { ...mainArtifact.workflow_run, head_branch: "pr" } };
   const { calls, select } = stub([main], () => single(mainArtifact), Array(20).fill(prArtifact));
-  assert.deepEqual(await select(), { artifact: artifact.id, run: run.id });
+  assert.deepEqual(await select(), verifiedArtifact);
   assert.deepEqual(calls.map(({ endpoint }) => endpoint.replace(`repos/${repository}/actions/`, "")),
     ["artifacts", "workflows/benchmark-evidence.yml/runs", "runs/29/artifacts"]);
 });
