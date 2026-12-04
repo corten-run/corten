@@ -345,7 +345,7 @@ export function report(s, { convergence = null } = {}) {
   }
   if (candidates.some((app) => Object.hasOwn(s.apps[app], "runtimeObservation"))) {
     const observed = candidates.filter((app) => s.apps[app].runtimeObservation.status === "observed").length;
-    lines.push("", `Runtime evidence: ${observed}/${candidates.length} candidate images reported installed versions after timing. See \`${runtimeObservationsFile}\`${split ? " in each native part" : ""} for versions or unavailable reasons. This is not a running-process trace.`);
+    lines.push("", `Runtime evidence: ${observed}/${candidates.length} ${split ? "distinct candidate adapters" : "candidate images"} reported installed versions after timing. See \`${runtimeObservationsFile}\`${split ? " in each native part" : ""} for versions or unavailable reasons. This is not a running-process trace.`);
   }
   const warnings = [];
   if (s.options.duration < 60) warnings.push(`Short ${s.options.duration}s phase windows (${s.options.warmup}s warmup): variability and sampling limits matter; not comparable to manual 60s phases with 30s warmup.`);

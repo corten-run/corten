@@ -6,6 +6,7 @@ const runtimeOwner = "run.corten.marketplace.runtime";
 const noProxy = ["HTTP", "HTTPS", "NO", "FTP", "ALL"].flatMap(prefix =>
   ["--env", `${prefix}_PROXY=`, "--env", `${prefix.toLowerCase()}_proxy=`]);
 const unbound = () => Object.assign(new Error("Marketplace runtime probe container not bound"), { code: "CATALOG_PROBE_UNBOUND" });
+const cleanupUnconfirmed = () => new Error("Marketplace runtime probe cleanup unconfirmed");
 
 // Only call after the last timed pass. Docker output is private; retain just the normalized rows.
 export async function captureRuntimeObservations(summary, docker, {
@@ -15,7 +16,7 @@ export async function captureRuntimeObservations(summary, docker, {
   const { commit, runId, options, apps } = summary;
   const startedAt = stamp();
   let owned;
-  async function probe(app, { image, argv: [entrypoint, ...args], timeout, maxStdoutBytes }) {
+  async function probe(app, { image, argv: [entrypoint, ...args], timeout, maxStdoutBytes }, created) {
     // Use a separate label from the timed runner's resources, including for the attempt scan.
     owned ??= ownedResources({ docker, runId, owner: runtimeOwner, clock, timeout: 5000,
       labels: ["--label", "agent.owner=codex", "--label", `agent.task=${runId}`],
@@ -27,27 +28,27 @@ export async function captureRuntimeObservations(summary, docker, {
       ...(entrypoint === "frankenphp" ? ["--cap-add=NET_BIND_SERVICE"] : []), "--security-opt=no-new-privileges",
       ...noProxy, "--cpus=1", "--memory=256m", "--pids-limit=256", "--entrypoint", entrypoint, image, ...args,
     ], `${runId}-runtime-${app}`);
-    try {
-      const before = await owned.inspect(id);
-      if (before.Image !== image || before.State?.Status !== "created") throw unbound();
-      const output = await owned.docker(["start", "-a", id], { timeout, maxStdoutBytes });
-      const after = await owned.inspect(id);
-      if (after.Image !== image || after.State?.Status !== "exited" || after.State.ExitCode !== 0) throw unbound();
-      return output;
-    } finally {
-      await owned.remove(id);
-    }
+    created(id);
+    const before = await owned.inspect(id);
+    if (before.Image !== image || before.State?.Status !== "created") throw unbound();
+    const output = await owned.docker(["start", "-a", id], { timeout, maxStdoutBytes });
+    const after = await owned.inspect(id);
+    if (after.Image !== image || after.State?.Status !== "exited" || after.State.ExitCode !== 0) throw unbound();
+    return output;
   }
   const rows = [];
   try {
     for (const app of options.apps) {
       const image = apps[app].imageId;
-      const observation = await observeRuntime((spec) => probe(app, spec), { app, image });
+      let container;
+      const observation = await observeRuntime((spec) => probe(app, spec, (id) => { container = id; }), { app, image });
+      // An ordinary probe failure allows the next app; a probe not confirmed removed does not.
+      if (container && !(await owned.remove(container))) throw cleanupUnconfirmed();
       rows.push([app, { imageId: image, observation }]);
     }
   } finally {
     if (owned && !(await owned.teardown()).complete) {
-      throw new Error("Marketplace runtime probe cleanup unconfirmed");
+      throw cleanupUnconfirmed();
     }
   }
   return { schema: runtimeObservationsSchema, commit, runId, startedAt, finishedAt: stamp(), apps: Object.fromEntries(rows) };

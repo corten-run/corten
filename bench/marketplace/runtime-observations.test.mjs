@@ -141,3 +141,15 @@ test("a late create is reconciled before returning; uncertain create or removal 
     await assert.rejects(p.capture(), { message: "Marketplace runtime probe cleanup unconfirmed" });
   }
 });
+
+test("an unconfirmed probe removal stops before another app starts, and teardown still runs", async () => {
+  const p = probeDocker({ failedRemoval: true,
+    attachError: Object.assign(new Error("PrivateCanary"), { exit: { expired: true } }) });
+  const input = { ...summary, options: { apps: ["nextjs", "nuxt"] }, apps: {
+    nextjs: summary.apps.nextjs, nuxt: { imageId: id("3") },
+  } };
+  await assert.rejects(p.capture(input), { message: "Marketplace runtime probe cleanup unconfirmed" });
+  assert.equal(p.calls.filter(({ args }) => args[0] === "create").length, 1);
+  assert.equal(p.calls.filter(({ args }) => args[0] === "start").length, 1);
+  assert.ok(p.calls.filter(({ args }) => args[0] === "rm").length > 1, "teardown retries owned removal");
+});
