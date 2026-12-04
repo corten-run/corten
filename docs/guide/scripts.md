@@ -7,6 +7,31 @@ markup calls them, by name, with the elements and values they use. There is no c
 object, no context and no lifecycle class: a handler is a function, and its arguments say
 everything it touches.
 
+### Starting a handler
+
+Write the call in the markup first. For example, given
+`on:click={js::count(total)}` in `ClickCounter` and `<output ref={total}>`,
+preview the missing function:
+
+```sh
+corten stub src/views.rs ClickCounter::count
+```
+
+The preview is ordinary JavaScript: `export function count(total)` with
+`@param {HTMLOutputElement} total`. Add `--write` to create `click_counter.js` next to
+the Rust source or append the handler to it. A duplicate declaration is refused. Fill in
+the body yourself; the command never regenerates it. Node must be on PATH to check module
+syntax; the command does not run your script or import its dependencies.
+
+Use this for direct element calls in a top-level owning `#[component(js)]` function
+with optional `refs()` bindings followed by one unconditional `html!` block. It names
+parameters in call order and infers `event`, `target`, `signal` and refs bound to a
+single element. It examines only that component. For conflicting call sites, conditional
+markup, forwarded refs, typed events or Rust values, write the signature by hand.
+Either way, `corten check` checks the same markup and JavaScript.
+
+### A complete handler
+
 ```rust,ignore
 // src/views/offer_list.rs
 #[component(js)]
