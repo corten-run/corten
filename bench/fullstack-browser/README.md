@@ -589,7 +589,8 @@ The prior announcement and action dispatch share that deadline. Each poll reads
 the realm and announcement together without retaining the old node or taking a
 resource-ownership sample. ClientRouter's seven persistent registrations must
 match the exact served module and live document at both action checkpoints.
-Retired roots still have to be empty, and Home uses an ordinary document
+The final action's live and retired scope inventory must still match at the
+pre-Home sample. Retired roots must be empty, and Home uses an ordinary document
 navigation to a layout without ClientRouter. No-JavaScript keeps its existing checks.
 
 `mutationProbes` captures separate real HTTP POSTs through the same cookie jar after the

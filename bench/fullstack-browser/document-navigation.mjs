@@ -150,6 +150,8 @@ export function replayAstroActionResources(j, rows, cleanup, actionTimeoutMs) {
   const observers = new Set(), live = new Map(), scopes = new Map(), actions = [];
   for (const [i, row] of rows.entries()) {
     const samples = [[row.resourcesAtDOM, row.astroRuntimeAtDOM], [row.resources, row.astroRuntimeResources]];
+    if (!ordered(row.resourcesAtDOM?.at, row.astroRuntimeAtDOM?.observedAt,
+      row.resources?.at, row.astroRuntimeResources?.observedAt)) return [];
     const start = row.dispatchStartedAt;
     const end = Math.min(start + actionTimeoutMs, rows[i + 1]?.dispatchStartedAt ?? cleanup.before?.at);
     const doc = one(j.documents.filter((doc) => doc.observer === row.dom?.observer));
@@ -172,6 +174,11 @@ export function replayAstroActionResources(j, rows, cleanup, actionTimeoutMs) {
     }
     actions.push(row.action.id);
   }
+  const last = rows.at(-1), before = cleanup.before;
+  if (!last || !before || !text(before.observer) || observers.has(before.observer) || !sameScope(before, last.resources)
+    || before.scriptExecutionEnabled !== true || !ordered(last.astroRuntimeResources.observedAt, before.at, cleanup.navigation?.at)
+    || ["document", "scopes", "unattributed", "unattributedDetails", "unsupported"].some((key) =>
+      !isDeepStrictEqual(before[key], last.resources[key]))) return [];
   return actions;
 }
 

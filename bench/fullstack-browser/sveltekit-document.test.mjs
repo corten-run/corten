@@ -87,8 +87,16 @@ test("Astro admits only its seven exact live document registrations", () => {
   };
   j.documents = [];
   const rows = [row("a", 35, ["first"]), row("b", 40, ["first", "second"]), row("c", 45, ["first", "second", "third"])];
-  const replay = () => replayAstroActionResources(j, rows, { before: { at: 50 } }, 7);
+  const before = structuredClone({ ...rows.at(-1).resources, at: 50, observer: "before-home" });
+  const cleanup = { before, navigation: { at: 55 } };
+  const replay = () => replayAstroActionResources(j, rows, cleanup, 7);
   assert.deepEqual(replay(), ["a", "b", "c"]);
+  before.unattributed.timers = 1;
+  assert.deepEqual(replay(), [], "Home may not discard an unknown timer from the old document");
+  before.unattributed.timers = 0;
+  rows[2].astroRuntimeAtDOM.observedAt = 49.5;
+  assert.deepEqual(replay(), [], "the DOM receipt must precede the settled snapshot");
+  rows[2].astroRuntimeAtDOM.observedAt = 47;
   for (const state of [rows[2].resourcesAtDOM, rows[2].resources]) state.scopes = state.scopes.slice(1);
   assert.deepEqual(replay(), [], "a retained scope cannot disappear from both reads");
 });

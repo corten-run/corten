@@ -1,0 +1,1 @@
+- Fullstack Browser checks Astro's same-document actions against its served router module and verifies cleanup across a real Home document navigation. See [the Browser evidence guide](../bench/fullstack-browser/README.md).
