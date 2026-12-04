@@ -12246,8 +12246,10 @@ rules something out.
     the app's own, every one) and still open when shutdown begins waits for the grace period on
     a timer, and so does `app::run` itself; making that timer panics on such a runtime and ends
     that task with its report, once for each such connection and once for the server. A
-    connection still in its step when shutdown begins ends there, without a timer, and does not
-    panic. That was so before this change, which leaves it as it was. Without a clock the connection makes no timer. There
+    connection whose step is still pending when its task sees that shutdown has begun ends
+    there, without a timer, and does not panic; a step that has finished by then, even one that
+    finished after shutdown began, is past its step, since the task polls the step first. That
+    was so before this change, which leaves it as it was. Without a clock the connection makes no timer. There
     is no quiet bound: after a known FIN or at the discard cap, a handler or stream that waits
     holds the connection until it answers or ends (a handler with a deadline is answered 500
     there, as that item says, and one with `deadline(None)` is held without bound), and only a
