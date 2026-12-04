@@ -136,6 +136,42 @@ async fn a_range_through_the_app_is_answered_as_the_file_server_answers_it() {
     assert_eq!(whole.into_body().collect().await.unwrap().to_bytes().len(), icon_bytes.len());
 }
 
+#[tokio::test]
+async fn a_rebuilt_static_refusal_does_not_draw_the_error_page() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static ERROR_PAGES: AtomicUsize = AtomicUsize::new(0);
+
+    async fn count_error(failure: Failure, req: Req) -> HtmlResult {
+        ERROR_PAGES.fetch_add(1, Ordering::Relaxed);
+        asset_error_page(failure, req).await
+    }
+
+    struct Rebuild;
+    impl crate::Middleware for Rebuild {
+        async fn call(&self, req: crate::http::Request, next: impl crate::Next) -> Response {
+            let (mut parts, body) = next.run(req).await.into_parts();
+            parts.extensions.clear();
+            Response::from_parts(parts, body)
+        }
+    }
+
+    let css = App::new(policy_url::router()).assets(RefusedStatic).middleware(Rebuild).error_page(count_error, ()).router();
+    let icon = App::new(policy_url::router()).assets(IconStatic).middleware(Rebuild).error_page(count_error, ()).router();
+    for (app, path) in [(css, "/assets/000000000000/style.css"), (icon, "/favicon.ico")] {
+        let request = || Request::get(path).header(header::ACCEPT, "text/html");
+        let whole = app.clone().oneshot(request().body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(whole.status(), StatusCode::OK);
+        let tag = whole.headers()[header::ETAG].clone();
+        let req = request().header(header::IF_MATCH, "\"earlier-file\"").body(Body::empty()).unwrap();
+        let refused = app.oneshot(req).await.unwrap();
+        assert_eq!(refused.status(), StatusCode::PRECONDITION_FAILED);
+        assert_eq!(refused.headers()[header::ETAG], tag);
+        assert_eq!(refused.headers()[header::CACHE_CONTROL], "private, no-store");
+        assert!(refused.into_body().collect().await.unwrap().to_bytes().is_empty());
+    }
+    assert_eq!(ERROR_PAGES.load(Ordering::Relaxed), 0);
+}
+
 #[cfg(feature = "compress")]
 struct Captions;
 
@@ -322,7 +358,11 @@ async fn wrapping_or_rebuilding_the_same_response_keeps_the_assets_conditions() 
             (header::IF_MATCH, "\"other-file\"".parse().unwrap(), StatusCode::PRECONDITION_FAILED),
             (header::IF_NONE_MATCH, tag.clone(), StatusCode::NOT_MODIFIED),
         ] {
-            let res = app.clone().oneshot(request().header(name, value).body(Body::empty()).unwrap()).await.unwrap();
+            let mut req = request().header(&name, value);
+            if name == header::IF_NONE_MATCH {
+                req = req.header(header::IF_MATCH, "*");
+            }
+            let res = app.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
             assert_eq!(res.status(), status);
             assert_eq!(res.headers()[header::ETAG], tag);
             assert!(res.into_body().collect().await.unwrap().to_bytes().is_empty());

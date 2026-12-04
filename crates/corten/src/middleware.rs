@@ -228,7 +228,6 @@ pub(crate) type Stack = Arc<[Arc<dyn Erased>]>;
 pub(crate) struct Ends<'a> {
     pub(crate) route: Option<crate::router::Route>,
     pub(crate) signal: &'a crate::Signal,
-    #[cfg(feature = "compress")]
     pub(crate) asset: Option<&'a std::sync::OnceLock<Box<crate::assets::PendingMatch>>>,
 }
 
@@ -364,7 +363,6 @@ impl<F: Future<Output = Response>> Future for Keyed<'_, F> {
             if res.extensions().get::<crate::cache::Unrepeatable>().is_some() {
                 keyed(this.ends.signal);
             }
-            #[cfg(feature = "compress")]
             if let Some(slot) = this.ends.asset {
                 // Remember the check before middleware can rebuild the answer without extensions.
                 if let Some(pending) = crate::assets::PendingMatch::take(res) {

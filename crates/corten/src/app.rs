@@ -1566,7 +1566,7 @@ impl<M: Middleware> App<M> {
             .any(|routes| crate::route::chosen(routes, favicon).is_some());
         if !taken {
             own.exact.push(favicon);
-            routes = routes.merge(crate::assets::favicon(assets.as_ref()));
+            routes = routes.merge(crate::assets::favicon(assets.as_ref(), true));
         }
         // An unstaged route is not where Corten's own paths are (`/corten/`, the assets, the health
         // checks, the PWA's files and offline page, an API's or area's companions): one that can
@@ -2908,20 +2908,18 @@ impl<S: Steps> Layer<S> {
         let accepts_coding = coding.any();
         #[cfg(not(feature = "compress"))]
         let accepts_coding = cache::accepts_a_coding(pending.get().headers());
-        #[cfg(feature = "compress")]
         let asset = std::sync::OnceLock::new();
-        let res = self
-            .secure(
-                pending,
-                route,
-                accepts_coding,
-                scope,
-                #[cfg(feature = "compress")]
-                &asset,
-            )
-            .await;
+        let res = self.secure(pending, route, accepts_coding, scope, &asset).await;
         #[cfg(feature = "compress")]
         let res = crate::compress::finish(res, coding, asset.into_inner()).await;
+        #[cfg(not(feature = "compress"))]
+        let res = {
+            let mut res = res;
+            if let Some(pending) = asset.into_inner() {
+                crate::assets::finish_match(&pending, &mut res, false);
+            }
+            res
+        };
         res
     }
 
@@ -2933,7 +2931,7 @@ impl<S: Steps> Layer<S> {
         route: Route,
         accepts_coding: bool,
         scope: Option<&Scope>,
-        #[cfg(feature = "compress")] asset: &std::sync::OnceLock<Box<crate::assets::PendingMatch>>,
+        asset: &std::sync::OnceLock<Box<crate::assets::PendingMatch>>,
     ) -> Response {
         let req = pending.get();
         let headers = req.headers();
@@ -3053,12 +3051,7 @@ impl<S: Steps> Layer<S> {
         let mut prefetched = (mount.is_none() && page::is_prefetch(req.headers())).then(|| page::Prefetched::new(req.uri()));
         // The route and the stages' signal, which the route's answer marks as it comes back past
         // the middleware when it drew a form's new submit key, from whatever thread polled it.
-        let ends = crate::middleware::Ends {
-            route,
-            signal: &watch.0,
-            #[cfg(feature = "compress")]
-            asset: own.then_some(asset),
-        };
+        let ends = crate::middleware::Ends { route, signal: &watch.0, asset: own.then_some(asset) };
         // The middleware of the area or API the request is in, where one has some. Taken after
         // the signal, so it is dropped before it: `Next` holds both for one lifetime.
         let steps = self.steps.scope(scope);

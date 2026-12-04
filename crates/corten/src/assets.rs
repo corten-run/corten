@@ -218,7 +218,7 @@ const NO_FAVICON_CACHE: HeaderValue = HeaderValue::from_static("public, max-age=
 /// directory's `favicon.ico` (`image/x-icon`), else its `favicon.svg` (`image/svg+xml`), each
 /// with its ETag and a day's cache; with neither, a 404 with no body and an hour's cache. Chosen
 /// once, at startup, and no layout read or page runs for it (#1056).
-pub(crate) fn favicon(assets: Option<&Arc<Assets>>) -> Table {
+pub(crate) fn favicon(assets: Option<&Arc<Assets>>, staged: bool) -> Table {
     let icon = assets.and_then(|assets| {
         let path = ["favicon.ico", "favicon.svg"].into_iter().find(|path| assets.files.contains_key(*path))?;
         Some((assets.clone(), path))
@@ -229,7 +229,7 @@ pub(crate) fn favicon(assets: Option<&Arc<Assets>>) -> Table {
             let icon = icon.clone();
             async move {
                 match icon {
-                    Some((assets, path)) => assets.serve(path, &method, &headers, FAVICON_CACHE, Url::Fixed, false),
+                    Some((assets, path)) => assets.serve(path, &method, &headers, FAVICON_CACHE, Url::Fixed, staged),
                     None => {
                         let mut res = (StatusCode::NOT_FOUND, [(header::CACHE_CONTROL, NO_FAVICON_CACHE)]).into_response();
                         res.extensions_mut().insert(crate::page::AsIs);
@@ -248,6 +248,7 @@ struct File {
     body: crate::compress::Precompressed,
     content_type: &'static str,
     hash: u64,
+    identity_tag: HeaderValue,
     #[cfg(feature = "compress")]
     stored_tags: [std::sync::OnceLock<HeaderValue>; 2],
 }
@@ -625,6 +626,7 @@ impl Assets {
                     body,
                     content_type,
                     hash,
+                    identity_tag: etag(hash, None),
                     #[cfg(feature = "compress")]
                     stored_tags: Default::default(),
                 },
@@ -874,15 +876,7 @@ impl Assets {
     /// The file at `path`, asked for at a URL of the kind `url`. None there: a `404` no file
     /// answered, marked as the router's own is (`crate::cache::Unshared`), since the app's error
     /// page drawn in its place may be about who is asking.
-    fn serve(
-        &self,
-        path: &str,
-        method: &Method,
-        headers: &HeaderMap,
-        cache: HeaderValue,
-        url: Url,
-        #[cfg_attr(not(feature = "compress"), allow(unused_variables))] staged: bool,
-    ) -> Response {
+    fn serve(&self, path: &str, method: &Method, headers: &HeaderMap, cache: HeaderValue, url: Url, staged: bool) -> Response {
         let Some(file) = self.files.get(path) else {
             return crate::cache::unshared(StatusCode::NOT_FOUND.into_response());
         };
@@ -899,12 +893,12 @@ impl Assets {
             {
                 match coding {
                     Some(coding) => file.stored_tag(&body, coding),
-                    None => etag(file.hash, None),
+                    None => file.identity_tag.clone(),
                 }
             }
             #[cfg(not(feature = "compress"))]
             {
-                etag(file.hash, None)
+                file.identity_tag.clone()
             }
         };
         #[cfg(feature = "compress")]
@@ -919,13 +913,14 @@ impl Assets {
         // A whole identity file can still be encoded after middleware returns. Neither the
         // request headers here nor the response headers here decide that last encoding.
         #[cfg(feature = "compress")]
-        let late = staged
-            && url != Url::Fixed
+        let may_encode = url != Url::Fixed
             && coding.is_none()
-            && (matches!(strong, Some(FileMatch::Strong | FileMatch::Miss)) || not_modified)
+            && (strong == Some(FileMatch::Strong) || (strong == Some(FileMatch::Any) && not_modified))
             && (body.len() as u64) >= crate::compress::MIN_SIZE;
         #[cfg(not(feature = "compress"))]
-        let late = false;
+        let may_encode = false;
+        // An App refusal is sent after error rendering, even if middleware discarded extensions.
+        let late = staged && (strong == Some(FileMatch::Miss) || may_encode);
         if !late && strong == Some(FileMatch::Miss) {
             return precondition_failed(etag);
         }
@@ -952,12 +947,11 @@ impl Assets {
         // compared byte for byte, so a weak tag or a date never matches (RFC 9110's strong
         // comparison; the files have no date). No `Accept-Ranges`: a browser asks for a range
         // unprompted (#1133).
-        #[cfg(feature = "compress")]
         let condition = late.then(|| PendingMatch {
             strong,
             not_modified,
             etag: etag.clone(),
-            range: range_header(headers, &etag, ranged).cloned(),
+            range: may_encode.then(|| range_header(headers, &etag, ranged).cloned()).flatten(),
         });
         let range = (!late)
             .then(|| range_header(headers, &etag, ranged).and_then(|value| byte_range(value.as_bytes(), body.len())))
@@ -967,7 +961,6 @@ impl Assets {
             (header::CACHE_CONTROL, cache),
             (header::ETAG, etag),
         ];
-        #[allow(unused_mut)]
         let mut res = match range {
             None => (head, body).into_response(),
             Some(Ok(range)) => {
@@ -979,11 +972,9 @@ impl Assets {
             Some(Err(())) => return unsatisfiable(body.len()),
         };
         #[cfg(feature = "compress")]
-        {
-            crate::compress::encoded_headers(res.headers_mut(), file.content_type, coding);
-            if let Some(condition) = condition {
-                res.extensions_mut().insert(Box::new(condition));
-            }
+        crate::compress::encoded_headers(res.headers_mut(), file.content_type, coding);
+        if let Some(condition) = condition {
+            res.extensions_mut().insert(Box::new(condition));
         }
         res
     }
@@ -1035,7 +1026,6 @@ fn match_list<'a>(first: &'a [u8], mut rest: impl Iterator<Item = &'a [u8]>, eta
 
 /// An App asset still awaiting its final representation. Its tag also identifies the same file
 /// when middleware wraps the body without changing the representation.
-#[cfg(feature = "compress")]
 #[derive(Clone)]
 pub(crate) struct PendingMatch {
     strong: Option<FileMatch>,
@@ -1044,7 +1034,6 @@ pub(crate) struct PendingMatch {
     range: Option<HeaderValue>,
 }
 
-#[cfg(feature = "compress")]
 impl PendingMatch {
     pub(crate) fn take(res: &mut Response) -> Option<Box<Self>> {
         res.extensions_mut().remove::<Box<Self>>()
@@ -1054,7 +1043,6 @@ impl PendingMatch {
 /// Resolve the conditions on the whole response first (RFC 9110 §14.2), then apply a range
 /// only to a whole, unencoded response that would be sent. Middleware that supplies another
 /// representation must change or remove the file's tag, just as it must on an ordinary GET.
-#[cfg(feature = "compress")]
 pub(crate) fn finish_match(condition: &PendingMatch, res: &mut Response, encoded: bool) -> bool {
     if res.status() != StatusCode::OK || res.headers().get(header::ETAG) != Some(&condition.etag) {
         return false;
@@ -1066,6 +1054,7 @@ pub(crate) fn finish_match(condition: &PendingMatch, res: &mut Response, encoded
     *res.status_mut() = if refused { StatusCode::PRECONDITION_FAILED } else { StatusCode::NOT_MODIFIED };
     *res.body_mut() = crate::http::Body::empty();
     let headers = res.headers_mut();
+    #[cfg(feature = "compress")]
     if encoded {
         crate::compress::weaken_etag(headers);
     }
@@ -1082,7 +1071,6 @@ pub(crate) fn finish_match(condition: &PendingMatch, res: &mut Response, encoded
     true
 }
 
-#[cfg(feature = "compress")]
 fn finish_range(res: &mut Response, value: &[u8]) -> bool {
     // Leave a wrapped or already encoded body alone rather than unpacking it to cut bytes.
     if res.headers().contains_key(header::CONTENT_ENCODING) || res.headers().contains_key(header::CONTENT_RANGE) {
@@ -1859,7 +1847,7 @@ mod tests {
     async fn only_if_match_star_accepts_the_fixed_favicons_weak_tag() {
         let root = dir("favicon-if-match", &[("favicon.svg", "<svg/>")]);
         let assets = Arc::new(Assets::load(&root, "/assets").unwrap());
-        let app = crate::Router::from(favicon(Some(&assets)));
+        let app = crate::Router::from(favicon(Some(&assets), false));
         let ask = |tag: Option<&str>| {
             let mut req = Request::get(FAVICON_PATH);
             if let Some(tag) = tag {
@@ -1886,7 +1874,7 @@ mod tests {
         let svg = format!("<svg>{}</svg>", "<path d=\"M0 0h1v1\"/>".repeat(200));
         let root = dir("favicon-compression", &[("favicon.svg", &svg)]);
         let assets = Arc::new(Assets::load(&root, "/assets").unwrap());
-        let app = crate::Router::from(favicon(Some(&assets)));
+        let app = crate::Router::from(favicon(Some(&assets), false));
         let request = |tag: Option<HeaderValue>| {
             let mut req = Request::get(FAVICON_PATH).header(header::ACCEPT_ENCODING, "gzip, deflate");
             if let Some(tag) = tag {
