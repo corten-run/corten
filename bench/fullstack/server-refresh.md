@@ -383,3 +383,13 @@ The Astro app's build also takes the
 keeping the 24.x declaration line. Only that lock entry changes; the `undici-types`,
 TypeScript, Astro, and Node adapter pins are unchanged. This updates a future
 build input, not a timing result or an existing reservation.
+
+## React Router and TanStack Start build tools (2026-12-03)
+
+The two apps move from Vite 8.3.8 to [Vite 8.4.1](https://www.npmjs.com/package/vite/v/8.4.1).
+TanStack Start also takes the [Vite React plugin 6.3.1](https://www.npmjs.com/package/@vitejs/plugin-react/v/6.3.1),
+up from 6.3.0. Their framework pins, Node image, application code, and workload
+definitions are unchanged. The compiler and its lock dependencies are different
+inputs to future builds, so name the change when comparing build costs or compiled
+assets. Saved results and reservations retain their measured inputs. This refresh
+does not establish a performance change.
