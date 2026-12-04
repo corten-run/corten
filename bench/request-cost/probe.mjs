@@ -334,7 +334,7 @@ export async function send(connection, name, count, depth = 1, reads) {
  * @param {string} name @param {number} port @param {number} count @param {number} [patience]
  * @param {{ deadline?: AbortSignal, pace?: typeof TURNOVER_ALLOCATION_PACE, headRead?: (socket: net.Socket) => Promise<void> }} [how] */
 export async function sendEach(name, port, count, patience = 30_000, { deadline, pace, headRead } = {}) {
-  const { request: wire, afterPost } = /** @type {typeof cases[string]} */ (cases[name]);
+  const { request: wire, afterPost, quiet } = /** @type {typeof cases[string]} */ (cases[name]);
   const request = wire(port);
   const bounds = afterPost && postReadBounds(request);
   /** @type {Buffer | undefined} */
@@ -354,7 +354,8 @@ export async function sendEach(name, port, count, patience = 30_000, { deadline,
         else await waitForSocketRead(socket, patience, signal);
         if (socket.errored) throw socket.errored;
         socket.write(request.subarray(bounds.head));
-      } else socket.write(request);
+      } else if (quiet) socket.end(request);
+      else socket.write(request);
       const chunks = [];
       let size = 0;
       for await (const chunk of socket) {
