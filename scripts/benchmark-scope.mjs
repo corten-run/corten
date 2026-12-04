@@ -15,8 +15,8 @@ const workloadFilesForCortenOnly = new Set(["README.md", "docs.mjs", "plan.test.
   "cloud-failed-native.test.mjs", "cloud-fleet.test.mjs", "cloud-grouped-failure.test.mjs", "cloud-preplan-archive.test.mjs",
   "cloud-production.test.mjs", "cloud-provider-worker.test.mjs", "cloud-public-errors.test.mjs", "cloud-recovery.test.mjs",
   "cloud-setup-recovery.test.mjs"].map(name => "bench/workloads/" + name));
-const fullstackCounterFiles = new Set(["README.md", "count-pairs.mjs", "count-perf.mjs", "count-pairs.test.mjs", "round.test.mjs"]
-  .map(name => "bench/fullstack/" + name));
+const fullstackStandaloneFiles = new Set(["README.md", "build.mjs", "droplet.mjs", "count-pairs.mjs", "count-perf.mjs",
+  "count-pairs.test.mjs", "round.test.mjs"].map(name => "bench/fullstack/" + name));
 const browserDOMVerifier = "bench/fullstack-browser/native-browser-dom.mjs";
 const browserDOMFiles = new Set([browserDOMVerifier, "bench/fullstack-browser/native-responses.test.mjs",
   "bench/fullstack-browser/README.md"]);
@@ -63,7 +63,7 @@ export function selectScope(allApps, paths) {
     if (notCatalogInputs.has(path)) continue;
     if (matches(path, rustInputs) || matches(path, ["bench/catalog/corten"])) {
       selected.add("corten");
-    } else if (workloadFilesForCortenOnly.has(path) || fullstackCounterFiles.has(path) || browserDOMFiles.has(path)
+    } else if (workloadFilesForCortenOnly.has(path) || fullstackStandaloneFiles.has(path) || browserDOMFiles.has(path)
       || path === "bench/catalog/README.md"
       || path === "bench/catalog/cleanup.test.mjs"
       || path === "bench/fullstack/server-refresh.md"

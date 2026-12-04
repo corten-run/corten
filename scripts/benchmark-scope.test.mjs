@@ -272,6 +272,21 @@ test("the standalone paired counter does not select unrelated Catalog parity bui
   assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/native-trace-cost.mjs"]), { apps: allApps, json: true });
 });
 
+test("standalone Fullstack build and droplet tooling keep Corten parity and the evidence gates", () => {
+  const paths = ["bench/fullstack/build.mjs", "bench/fullstack/droplet.mjs"];
+  const expected = { apps: ["corten"], json: true };
+  for (const path of paths) {
+    assert.deepEqual(selectScope(allApps, [path]), expected, path);
+    assert.equal(selectEvidence([path]), true, path);
+    assert.equal(selectKernel([path]), true, path);
+    assert.deepEqual(selectScope(allApps, [path + ".bak"]), { apps: allApps, json: true }, path);
+  }
+  assert.deepEqual(selectScope(allApps, paths), expected);
+  assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/apps/astro/package-lock.json"]),
+    { apps: ["corten", "astro"], json: true });
+  assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/check-app.mjs"]), { apps: allApps, json: true });
+});
+
 test("the server refresh note keeps Corten, JSON and the affected apps without widening their scope", () => {
   const note = "bench/fullstack/server-refresh.md";
   assert.deepEqual(selectScope(allApps, [note]), { apps: ["corten"], json: true });
