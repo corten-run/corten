@@ -13146,7 +13146,10 @@ rules something out.
     request it answers is one it refuses by the second, third, sixth, seventh or eighth class's
     rule, which hyper without the half-close reads), the stream is of the ninth class only where
     the replay is held to this connection as that class holds hyper, by the refused request's
-    bytes and the connection's own count (`half_close_held_behind_a_stricter_refusal`).
+    bytes and the connection's own count, and the answers before the refused one, walked by
+    their framing as behind a refused CONNECT, answer exactly the requests before it: none cut
+    short of its length, and no tunnel opened (`half_close_held_behind_a_stricter_refusal`,
+    `half_close_behind_a_stricter_refusal_walks_the_answers_before_it_by_their_framing`).
     Anything else fails as before: this connection answering
     anything hyper's own rules would not answer a client that stays, sending less than that,
     or keeping its connection. `a_half_close_is_listed_only_where_a_replay_without_it_holds_owns_bytes_exact`

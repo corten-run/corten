@@ -108,9 +108,9 @@
 //!    instead ([`half_close_held_behind_a_refused_connect`]), the two classes together and
 //!    nothing else; where it is a request own refuses by a stricter class's rule (the second and
 //!    third above, and the size line, empty lines and long method of `docs/design.md`) and
-//!    hyper, without the half-close, reads, the replay is held to own as that class holds hyper
-//!    ([`half_close_held_behind_a_stricter_refusal`]). It holds only while hyper is compared; once it is not, fixed tests hold
-//!    the rule (`tests::h1`, `a_client_that_closes_its_side_behind_whole_requests_is_answered_each`).
+//!    hyper, without the half-close, reads, the replay is held to own as that class holds hyper,
+//!    behind answers walked by their framing ([`half_close_held_behind_a_stricter_refusal`]). It
+//!    holds only while hyper is compared; once it is not, fixed tests hold the rule (`tests::h1`, `a_client_that_closes_its_side_behind_whole_requests_is_answered_each`).
 //! 7. Own answers requests behind the point where hyper's connection closed, each read whole
 //!    and hyper's gives the same requests sent alone the same answers ([`answered_on`]); where own
 //!    answered the last before its body had all come and closed behind, hyper's is given them in
@@ -1227,15 +1227,21 @@ fn half_close_held_behind_a_refused_connect(sent: &[u8], hyper: &Outcome, replay
 /// half-close, reads. `stricter` is that class as [`run`] finds it, by the refused request's bytes
 /// and Corten's own count of the rule's refusals, and the replay is held to own as [`judge`] holds
 /// hyper to own for a stream of that class: the bytes before the refused answer exact, the answer
-/// complete and the close behind it. The two classes together and nothing else.
+/// complete and the close behind it. The two classes together and nothing else. As for the other
+/// half-close compositions, the answers before the refused one are walked by their framing over
+/// `sent`, the replay's own writes ([`framed_replies`]), and must answer exactly the requests
+/// before the refused one: not an answer cut short of its length, nor a successful `CONNECT`.
 fn half_close_held_behind_a_stricter_refusal(
+    sent: &[u8],
     hyper: &Outcome,
     replay: &Outcome,
     own: &Outcome,
     stricter: Option<Refused>,
 ) -> bool {
-    stricter.is_some_and(|(class, ..)| {
-        stops_behind_a_half_close(hyper, own) && judge(replay, own, false, stricter) == Verdict::Listed(class)
+    stricter.is_some_and(|(class, index, _)| {
+        stops_behind_a_half_close(hyper, own)
+            && before_answer(&replay.wire(), index).is_some_and(|prior| framed_replies(sent, prior, false) == Some(index))
+            && judge(replay, own, false, stricter) == Verdict::Listed(class)
     })
 }
 
@@ -2506,7 +2512,7 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
                     replayed = true;
                     found.half_close_connects += 1;
                     Verdict::Listed(HALF_CLOSE)
-                } else if half_close_held_behind_a_stricter_refusal(&theirs, &replay, &ours, stricter) {
+                } else if half_close_held_behind_a_stricter_refusal(&sent, &theirs, &replay, &ours, stricter) {
                     replayed = true;
                     Verdict::Listed(HALF_CLOSE)
                 } else {
@@ -3885,6 +3891,30 @@ fn half_close_replay_rejects_an_incomplete_prefix_or_a_framed_interim_reply() {
         let replay = closed(&format!("HTTP/1.1 100 Continue\r\n{field}\r\n\r\n{final_reply}"));
         assert!(!half_close_held(sent, &closed(""), &replay, &replay, index), "{field}");
     }
+}
+
+/// Behind a stricter refusal, the half-close class walks the answers before the refused one by
+/// their framing, as it walks them behind a refused `CONNECT`: the same bytes in the replay and
+/// own's outcome do not hold a stream where the answer before the refusal is cut short of its
+/// length, or opened a tunnel. A whole answer there is the control.
+#[test]
+fn half_close_behind_a_stricter_refusal_walks_the_answers_before_it_by_their_framing() {
+    let closed = |before: &str| Outcome { before: before.into(), closed: true, after: Sent::default(), closed_after: true };
+    let refused = "HTTP/1.1 400 Bad Request\r\nconnection: close\r\ncontent-length: 0\r\n\r\n";
+    let read = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok";
+    let chunked = "POST /read HTTP/1.1\r\nhost: localhost\r\ntransfer-encoding: chunked\r\n\r\n5 \r\nhello\r\n0\r\n\r\n";
+    let get = "GET /a HTTP/1.1\r\nhost: localhost\r\n\r\n";
+    let connect = "CONNECT localhost:443 HTTP/1.1\r\nhost: localhost:443\r\n\r\n";
+    let stricter = Some((CHUNK_LINE, 1, false));
+    let held = |first: &str, prior: &str| {
+        let sent = format!("{first}{chunked}");
+        let own = closed(&format!("{prior}{refused}"));
+        let replay = split_reply(&format!("{prior}{read}"), "");
+        half_close_held_behind_a_stricter_refusal(sent.as_bytes(), &closed(""), &replay, &own, stricter)
+    };
+    assert!(held(get, "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nhi"), "a whole answer before the refusal");
+    assert!(!held(get, "HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nhi"), "an answer shorter than its length");
+    assert!(!held(connect, "HTTP/1.1 200 OK\r\n\r\n"), "a tunnel opened before the refusal");
 }
 
 /// The half-close class holds a stream only where hyper's bytes behind a half-close are the start of
