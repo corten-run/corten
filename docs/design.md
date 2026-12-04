@@ -13639,7 +13639,7 @@ rules something out.
     with its 431 and hyper's with its 400. That is the first class's own difference, so the
     first class takes a narrow-pipe stream whose wide replays differ by that class alone too.
 
-    Built at `2144d287f`, the second batch was run again and none failed, and a third batch of
+    With the gate so changed, the second batch was run again and none failed, and a third batch of
     64 (7300000019 and every 61,813th after it) failed one stream, 18093 of seed 7300865401: a
     byte the stream's edits added inside a body left unread pushed that body's last byte past
     its length, and Corten's connection, which reads such a body to its end, read that byte as
@@ -13647,6 +13647,26 @@ rules something out.
     hyper's answers the same bytes sent alone. The tenth class asked that the stream end where
     the request before the last ended, so it now takes the last request as read with whatever
     the stream left before it, still held to hyper's answer to those bytes.
+
+    The half-close change then had more rounds of review, to `260dce305`, and `main` moved on to
+    `216fd847b`, so the flip was merged with both again (`1f60e24e0`) and the gate's changes for
+    the earlier merge were carried over. Those rounds made the ninth class walk the answers
+    before a refused CONNECT by their framing; its composition with a stricter refusal (above)
+    now walks the answers before the refused one the same way (`15ccd8c7b`). The canonical run,
+    with the stream trace, in release builds without link-time optimization, gives the earlier
+    merge's totals in both builds: with all features 256,094 alike and 1,724 listed (233, 8, 59,
+    321, 112, 28, 0, 3, 960 and 0; 33 refusals and one limit refusal held by a replay, and no
+    half-close behind a refused CONNECT), and without `compress` 256,128 alike and 1,690 listed
+    (233, 8, 59, 287, 112, 28, 0, 3, 960 and 0; 35, 1 and none); none failed. Read stream by
+    stream against the earlier merge's run, built the same way, no stream moved in either build.
+    Against the change's own run at `260dce305`, which gives the pins it gave at `cca2d12d9`,
+    78 streams moved with all features and 77 without, and each is one the earlier merge's
+    account names (above): the first class's eight in and five out, the eight refused tunnels,
+    235290, 42170 and 145079 (and with `compress` 206003), the fourteen streams that stay in the
+    fourth class with another cut or replay, the 38 streams of the ninth class now alike, and
+    120458. Each stream the batches at fresh seeds failed on is still of the class the gate's
+    changes list it in (`the_streams_other_seeds_failed_on_are_listed_by_their_class`), and the
+    nine more seeds at 30,000 streams fail none, in release builds with each feature set.
 
     Hosted coverage starts at the merge that adds the long run to required CI. The required
     run normally tests the pull request's candidate merge as it stood when checked, and runs again
@@ -14867,14 +14887,20 @@ rules something out.
     2026-12-03, `bench/request-cost` on `72b3003c35` against `1d2f5d63ad`, above, and the
     library tests with the default features, with all features and with the own connection
     forced at `1d2f5d63ad`;
-    2026-12-03, the default flip merged with the half-close change (`0b28e2e6c`): the canonical
-    long gate with the stream trace in debug builds with all features and with the default
-    ones, read stream by stream against the change's own run at `cca2d12d9`, and with the gate
-    as changed for the merge at `b131e9791`, the same totals in release builds with LTO off
-    with each feature set and in a debug build with all features, the nine more seeds at 30,000
-    streams in release builds with each
-    feature set, and 256 seeds no list had held at 30,000 streams in release builds with all
-    features (four batches of 64, each run again at `b131e9791` with none failing), above.
+    2026-12-03, the default flip merged with `main` at `9b16b4e75` and the half-close change at
+    `cca2d12d9`: the canonical long gate with the stream trace in debug builds with all features
+    and with the default ones, read stream by stream against the change's own run at
+    `cca2d12d9`, and with the gate as changed for that merge, the same totals in release builds
+    with LTO off with each feature set and in a debug build with all features, the nine more
+    seeds at 30,000 streams in release builds with each feature set, and 256 seeds no list had
+    held at 30,000 streams in release builds with all features (four batches of 64, each run
+    again with the gate's last changes for that merge, with none failing), above;
+    2026-12-03, the flip merged again with `main` at `216fd847b` and the change at `260dce305`
+    (`1f60e24e0`), with the gate's changes carried over and the framing walk behind a stricter
+    refusal (`15ccd8c7b`): the canonical long gate with the stream trace in release builds with
+    LTO off with each feature set, read stream by stream against the earlier merge's run and
+    the change's own run at `260dce305`, each built the same way, the gate's fixed cases, and
+    the nine more seeds at 30,000 streams with each feature set, above.
 
 ## Rules
 
