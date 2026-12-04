@@ -1250,8 +1250,12 @@ impl<M: Middleware> App<M> {
     /// the limit, and its connection is closed; that answer is the HTTP server's, with no body
     /// and none of Corten's headers, since no request was read to give it them, and a client
     /// still sending the rest may see the connection reset instead. A URL past it gets the same
-    /// 431; with the limit raised above 64 KiB, a URL over 64 KiB gets 414. It also bounds a
-    /// chunked body's trailers. With [`App::header_timeout`] and [`App::max_connections`] it
+    /// 431; with the limit raised above 64 KiB, a URL over 64 KiB gets 414. On Corten's own
+    /// connection ([`App::own_http1`]), a head whose method alone fills the limit, less any empty
+    /// lines before it, and is longer than any registered method gets `501 Not Implemented`
+    /// instead, as HTTP asks of a method longer than any the server implements ([the guide's
+    /// rule](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#cortens-own-connection),
+    /// item 18). It also bounds a chunked body's trailers. With [`App::header_timeout`] and [`App::max_connections`] it
     /// bounds what clients that never finish a request can hold. Raise it for an app whose
     /// requests carry more (many or large cookies, long query strings); a request also has at
     /// most 100 headers.

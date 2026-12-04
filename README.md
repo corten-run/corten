@@ -172,6 +172,8 @@ export function count(total) {
 
 `js::count` exists because the script exports `count`, and it takes `total` because the JSDoc
 says an `HTMLOutputElement` and the ref is on an `<output>`. Either mismatch is a compile error.
+When writing a new handler, [`corten stub`](docs/guide/scripts.md#starting-a-handler) can generate
+its parameters and JSDoc from the call. The script stays plain JavaScript.
 
 ## How it works
 

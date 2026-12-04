@@ -5,9 +5,142 @@ import { createServer } from "node:http";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { chromium } from "@playwright/test";
-import { installResourceObserver, ResourceAudit } from "./resources.mjs";
-import { PlatformLifecycle } from "./lifecycle.mjs";
-import { observeNetwork } from "./observe.mjs";
+import { hotwireResourceObserverSource, installResourceObserver, ResourceAudit } from "./resources.mjs";
+import { hotwireResourceOwners, PlatformLifecycle } from "./lifecycle.mjs";
+import { nativeDOM, nativeForm, observeNetwork } from "./observe.mjs";
+import { readRetiredDOM } from "./retired.mjs";
+
+test("same-document Leptos Home waits for the shelf and reads the declaration from the retired form", { timeout: 15000 }, async () => {
+  const path = "/marketplace/en-US/item_1", marker = "data-leptos-alert-action", endpoint = "/api/marketplace-alert";
+  const server = createServer((req, res) => {
+    if (req.url === "/shelf") {
+      setTimeout(() => res.writeHead(200, { "content-type": "text/plain" }).end("Shelf ready"), 500);
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><html lang="en-US">
+      <header><a href="/">Home</a></header><main><article class="marketplace">
+      <h1>Item</h1>
+      <section class="marketplace__listings"><form><label>Seller<input name="seller"></label>
+        <label>Sort<select name="sort"><option>Default</option></select></label><button type="submit">Apply</button></form>
+        <table><tbody></tbody></table></section>
+      <section class="marketplace__offers"><table><tbody></tbody></table></section>
+      <section class="marketplace__details"><dl></dl><p>Description</p></section>
+      <section class="marketplace__contents"></section><section class="marketplace__included"></section>
+      <section class="marketplace__alert"><form method="post" action="${path}?seller=&amp;sort=asc" ${marker}="${endpoint}">
+        <label>Email<input name="email"></label><label>Target<input name="target_price"></label><button type="submit">Submit</button>
+      </form></section><p class="marketplace__message"></p></article></main>
+      <script>
+      // The real live reader recognizes the declaration; there is no submit handler.
+      // wasm_bindgen
+      document.querySelector("a").addEventListener("click", async (event) => {
+        event.preventDefault(); history.pushState(null, "", "/");
+        document.querySelector("article").remove();
+        const label = await (await fetch("/shelf", { method: "POST" })).text();
+        const shelf = document.createElement("ul"), item = document.createElement("li");
+        shelf.className = "item-list__list"; item.textContent = label;
+        shelf.append(item); document.querySelector("main").append(shelf);
+      });
+      </script>`);
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  let browser;
+  try {
+    browser = await chromium.launch();
+    const context = await browser.newContext();
+    await context.addInitScript(installResourceObserver, "leptos");
+    const page = await context.newPage(), cdp = await context.newCDPSession(page);
+    const network = observeNetwork(page);
+    const url = `http://127.0.0.1:${server.address().port}${path}`;
+    const action = url + "?seller=&sort=asc";
+    await page.goto(url);
+    await page.waitForLoadState("networkidle");
+    const root = await page.locator("article.marketplace").elementHandle();
+    const native = await page.evaluate(nativeDOM);
+    const live = await nativeForm(page, native, "leptos", true);
+    assert.equal(live.leptosAction, endpoint);
+    assert.equal(live.enhancement.transport, "fetch");
+    const cleanup = await new ResourceAudit(page, cdp, true).cleanup({
+      timeoutMs: 3000, observationMs: 10, network, runtimeErrors: [], leptosHome: true,
+    });
+    assert.equal(cleanup.after.unattributed.pendingTasks, 0);
+    assert.deepEqual(cleanup.requests.map((r) => [r.path, r.status, r.completed]), [["/shelf", 200, true]]);
+    assert.deepEqual(cleanup.probe.requests, []);
+    assert.equal(cleanup.outcome, "observed", cleanup.failures.join("; "));
+    assert.equal(cleanup.domError, undefined);
+    assert.deepEqual(cleanup.dom.form, {
+      method: live.method, action: live.action, fields: live.fields,
+      enhancement: { path: live.enhancement.path, transport: live.enhancement.transport },
+    });
+    assert.equal(cleanup.dom.enhancementUnavailable, false);
+    const actionSha256 = createHash("sha256").update(action).digest("hex");
+    assert.equal(cleanup.leptosBeforeActionSha256, actionSha256);
+    assert.equal(cleanup.dom.leptosActionSha256, actionSha256);
+    const metadata = { path, locale: "en-US", leptos: { document: url, action } };
+    const read = (data = metadata) => root.evaluate(readRetiredDOM, data);
+    assert.equal((await read({ path, locale: "en-US" })).form.enhancement, null, "no JS or another adapter must not interpret the marker");
+    const update = (name, value) => root.evaluate((article, [key, next]) => {
+      const form = article.querySelector(".marketplace__alert form");
+      if (next === null) form.removeAttribute(key);
+      else form.setAttribute(key, next);
+    }, [name, value]);
+    await update("wire:submit", "save");
+    assert.equal((await read()).enhancementUnavailable, true, "unknown live bindings stay unavailable");
+    await update("wire:submit", null);
+    for (const changed of [null, "/api/other", "https://other.invalid" + endpoint]) {
+      await update(marker, changed);
+      await assert.rejects(read(), /Retired Leptos form declaration changed/);
+    }
+    await update(marker, endpoint);
+    for (const changed of [null, "https://other.invalid" + path, path, path + "?seller=changed&sort=asc", "/marketplace/en-US/item_2"]) {
+      await update("action", changed);
+      await assert.rejects(read(), /Retired (?:native form action|Leptos form declaration) changed/);
+    }
+    await update("action", action);
+    await update("method", "get");
+    await assert.rejects(read(), /Retired Leptos form declaration changed/);
+    await root.dispose();
+  } finally {
+    await browser?.close();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("the Leptos Window probe observes a real retained callback mutating the old root", { timeout: 30000 }, async () => {
+  const server = createServer((_, res) => res.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html>
+    <header><a href="/">Home</a></header><article class="marketplace"></article>
+    <script>
+    const old = document.querySelector("article");
+    window.addEventListener("click", () => {});
+    window.addEventListener("popstate", () => {});
+    window.addEventListener("click", (e) => {
+      if (e.target === window && !old.isConnected) old.dataset.retained = "yes";
+    });
+    document.querySelector("a").addEventListener("click", (e) => {
+      e.preventDefault(); history.pushState(null, "", "/"); old.remove();
+    });
+    </script>`)).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  let browser;
+  try {
+    browser = await chromium.launch();
+    const context = await browser.newContext();
+    await context.addInitScript(installResourceObserver, "leptos");
+    const page = await context.newPage(), cdp = await context.newCDPSession(page);
+    const network = observeNetwork(page);
+    await page.goto(`http://127.0.0.1:${server.address().port}/marketplace/en-US/item_1`);
+    const cleanup = await new ResourceAudit(page, cdp, true).cleanup({ timeoutMs: 3000, observationMs: 10, network, runtimeErrors: [] });
+    assert.equal(cleanup.outcome, "failed");
+    assert.match(cleanup.failures.join(" "), /Retired native DOM changed/);
+    assert.equal(cleanup.retired.connected, false);
+    assert.equal(cleanup.after.unattributed.listeners, 3);
+    assert.equal(cleanup.probe.resources.unattributed.listeners, 3);
+    assert.deepEqual(cleanup.probe.windowEvents, ["click", "popstate"]);
+    assert.notEqual(cleanup.probe.beforeSha256, cleanup.probe.immediateSha256);
+  } finally {
+    await browser?.close();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
 
 test("unattributed details omit a collected listener target and keep a live one", { timeout: 30000 }, async () => {
   const browser = await chromium.launch({ headless: true });
@@ -146,6 +279,124 @@ test("Corten hover timer receipts bind a one-shot clock until it is released", {
     assert.equal(receipt?.scriptSha256, createHash("sha256").update(script).digest("hex"));
     assert.deepEqual(receipt.registrations.find((r) => r[0] === "timers").slice(3), ["one-shot-clock", 1, 17]);
     assert.equal(await lifecycle.cortenResourceReceipt({ ...active, observer: "fixture-with-interval" }), null);
+  } finally { await browser.close(); }
+});
+
+test("SvelteKit registration receipts bind each live listener and one-shot timer to its own module", { timeout: 30000 }, async () => {
+  const browser = await chromium.launch({ headless: true });
+  const modules = {
+    "/router.mjs": 'window.addEventListener("popstate", () => {}); setTimeout(() => {}, 3600000);',
+    "/forms.mjs": 'document.addEventListener("reset", () => {});',
+  };
+  try {
+    const context = await browser.newContext(), page = await context.newPage();
+    await page.route("http://127.0.0.1/**", (route) => {
+      const path = new URL(route.request().url()).pathname;
+      return Object.hasOwn(modules, path) ? route.fulfill({ contentType: "text/javascript", body: modules[path] })
+        : route.fulfill({ contentType: "text/html",
+          body: '<article class=marketplace></article><script type=module src="/router.mjs"></script><script type=module src="/forms.mjs"></script>' });
+    });
+    const cdp = await context.newCDPSession(page), lifecycle = new PlatformLifecycle(cdp);
+    await lifecycle.enable(); await lifecycle.enableDomains();
+    await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})("sveltekit");`, "sveltekit");
+    const resources = new ResourceAudit(page, cdp, true, lifecycle);
+    await page.goto("http://127.0.0.1/marketplace/en-US/item_1");
+    const sample = await resources.checkpoint(), receipt = await lifecycle.svelteKitResourceReceipt(sample);
+    const digest = source => createHash("sha256").update(source).digest("hex");
+    assert.equal(receipt?.observer, sample.observer);
+    assert.deepEqual(receipt.registrations.map(([kind, , , target, , , , hash]) => [kind, target, hash]), [
+      ["listeners", "window", digest(modules["/router.mjs"])],
+      ["timers", "one-shot-clock", digest(modules["/router.mjs"])],
+      ["listeners", "document", digest(modules["/forms.mjs"])],
+    ]);
+    await page.evaluate(() => {
+      // Chromium reports each unique evaluated expression to the debugger. None
+      // is the installed observer or an executing module that can prove a registration.
+      for (let i = 0; i < 150; i++) new Function(`return ${i}`)();
+    });
+    const afterEvaluations = await lifecycle.svelteKitResourceReceipt(await resources.checkpoint());
+    assert.deepEqual(afterEvaluations?.registrations, receipt.registrations);
+    await page.evaluate(() => { window.badTimer = setInterval(() => {}, 3600000); });
+    assert.equal(await lifecycle.svelteKitResourceReceipt(await resources.checkpoint()), null);
+    await page.evaluate(() => {
+      clearInterval(window.badTimer);
+      window.badTimer = setTimeout(() => {}, 3600000);
+    });
+    assert.equal(await lifecycle.svelteKitResourceReceipt(await resources.checkpoint()), null,
+      "an unbound console or inline caller cannot borrow a known module");
+  } finally { await browser.close(); }
+});
+
+test("Hotwire claims the exact current owner, not another callback from the same code", { timeout: 30000 }, async () => {
+  const browser = await chromium.launch({ headless: true });
+  const turbo = `function create() {
+    const clickCaptured = () => {};
+    window.addEventListener("click", clickCaptured);
+    return { clickCaptured };
+  }
+  window.Turbo = { session: { linkClickObserver: create() } };
+  window.otherObserver = create();
+  class AlertFrame extends HTMLElement {
+    constructor() {
+      super();
+      const linkClicked = () => {};
+      this.delegate = { linkInterceptor: { linkClicked } };
+      document.addEventListener("turbo:click", linkClicked);
+    }
+  }
+  customElements.define("turbo-frame", AlertFrame);`;
+  const stimulus = `const mutationObserver = new MutationObserver(() => {});
+    mutationObserver.observe(document.documentElement, { childList: true, subtree: true });
+    window.Stimulus = { router: { scopeObserver: { valueListObserver: { tokenListObserver: { attributeObserver: { elementObserver: { mutationObserver } } } } } } };`;
+  try {
+    const context = await browser.newContext(), page = await context.newPage();
+    await page.route("http://127.0.0.1/**", (route) => {
+      const path = new URL(route.request().url()).pathname;
+      if (path === "/turbo.mjs" || path === "/stimulus.mjs")
+        return route.fulfill({ contentType: "text/javascript", body: path === "/turbo.mjs" ? turbo : stimulus });
+      return route.fulfill({ contentType: "text/html",
+        body: '<article class=marketplace><turbo-frame id=marketplace-alert></turbo-frame></article><script type=module src="/turbo.mjs"></script><script type=module src="/stimulus.mjs"></script>' });
+    });
+    const cdp = await context.newCDPSession(page), lifecycle = new PlatformLifecycle(cdp);
+    await lifecycle.enable(); await lifecycle.enableDomains();
+    await lifecycle.observeCortenRegistrations(hotwireResourceObserverSource, "hotwire");
+    const resources = new ResourceAudit(page, cdp, true, lifecycle);
+    await page.goto("http://127.0.0.1/marketplace/en-US/item_1");
+    const sample = await resources.checkpoint(), receipt = await lifecycle.hotwireResourceReceipt(sample);
+    const digest = source => createHash("sha256").update(source).digest("hex");
+    assert.equal(receipt?.observer, sample.observer);
+    assert.deepEqual(receipt.registrations.map(([kind, , , target, , , , hash]) => [kind, target, hash]), [
+      ["listeners", "window", digest(turbo)],
+      ["listeners", "window", digest(turbo)],
+      ["listeners", "document", digest(turbo)],
+      ["subscriptions", "document-element", digest(stimulus)],
+    ]);
+    const [stock, other, frame, observer] = receipt.registrations;
+    assert.deepEqual(stock.slice(3), other.slice(3), "Negative must register the same event from the same call site");
+    const names = snapshot => snapshot.hotwireOwnerClaims.map(([id, slot]) => [id, hotwireResourceOwners[slot][2]]);
+    assert.deepEqual(names(sample), [[stock[1], "turbo.linkClickObserver.clickCaptured"], [frame[1], "frame.linkInterceptor.linkClicked"],
+      [observer[1], "stimulus.router.scopeObserver.valueListObserver.tokenListObserver.attributeObserver.elementObserver.mutationObserver"]]);
+    assert.equal(await lifecycle.svelteKitResourceReceipt(sample), null);
+    await page.evaluate(() => {
+      window.Turbo.session = { linkClickObserver: window.otherObserver };
+      document.querySelector("turbo-frame").remove();
+    });
+    const replaced = await resources.checkpoint();
+    assert.deepEqual(names(replaced), [[observer[1], "stimulus.router.scopeObserver.valueListObserver.tokenListObserver.attributeObserver.elementObserver.mutationObserver"]]);
+    assert.ok(replaced.unattributedDetails.some(({ documentTarget }) => documentTarget?.[0] === frame[1]),
+      "The removed frame listener must remain visible as unclassified work");
+    await page.route("**/clock.mjs", (route) => route.fulfill({
+      contentType: "text/javascript", body: "setTimeout(() => {}, 3600000);",
+    }));
+    await page.evaluate(async () => { await import("/clock.mjs"); });
+    const timed = await resources.checkpoint();
+    const active = timed.unattributedDetails.filter(({ kind }) => kind === "timers");
+    assert.equal(active.length, 1);
+    const clock = await lifecycle.hotwireResourceReceipt({ ...timed, unattributedDetails: active });
+    assert.deepEqual(clock?.registrations, [["timers", ...active[0].documentTarget, 0, 0,
+      digest("http://127.0.0.1/clock.mjs"), digest("setTimeout(() => {}, 3600000);")]]);
+    await page.evaluate(() => window.addEventListener("click", () => {}));
+    assert.equal(await lifecycle.hotwireResourceReceipt(await resources.checkpoint()), null);
   } finally { await browser.close(); }
 });
 
@@ -452,7 +703,9 @@ test("native cleanup samples a newly committed document only when its root is re
   } finally { await browser.close(); }
 });
 
-test("early root retirement cannot hide an unowned in-flight cleanup fetch", { timeout: 30000 }, async () => {
+for (const scenario of ["ordinary", "Hotwire settled", "Hotwire still in-flight", "Hotwire transient contradiction"])
+test(`${scenario} cleanup stores the early in-flight fetch without accepting unfinished work`, { timeout: 30000 }, async () => {
+  const hotwire = scenario !== "ordinary";
   let release;
   const pending = new Promise((resolve) => { release = resolve; });
   const server = createServer(async (req, res) => {
@@ -460,7 +713,7 @@ test("early root retirement cannot hide an unowned in-flight cleanup fetch", { t
     res.setHeader("content-type", "text/html");
     res.end(`<!doctype html><header><a href="/">Away</a></header><article class="marketplace"></article><script>
       document.querySelector('header a').addEventListener('click', event => {
-        event.preventDefault(); document.querySelector('article').remove(); fetch('/cleanup');
+        event.preventDefault(); history.pushState({}, '', '/'); document.querySelector('article').remove(); fetch('/cleanup');
       }, { once: true });
     </script>`);
   });
@@ -470,21 +723,50 @@ test("early root retirement cannot hide an unowned in-flight cleanup fetch", { t
     browser = await chromium.launch({ headless: true });
     const context = await browser.newContext(); await context.addInitScript(installResourceObserver);
     const page = await context.newPage(), network = observeNetwork(page);
-    await page.goto(`http://127.0.0.1:${server.address().port}`);
-    const resources = new ResourceAudit(page, await context.newCDPSession(page), true);
+    await page.goto(`http://127.0.0.1:${server.address().port}/marketplace/en-US/item_1`);
+    const lifecycle = hotwire ? { async bindRealm() {}, async hotwireResourceReceipt() { return null; } } : null;
+    const resources = new ResourceAudit(page, await context.newCDPSession(page), true, lifecycle);
     // Release only after a snapshot actually observes detachment and pending work.
     // A later completion must not erase that first complete retirement receipt.
     const checkpoint = resources.checkpoint.bind(resources);
+    let detached = 0, contradicted;
     resources.checkpoint = async () => {
       const snapshot = await checkpoint();
-      if (snapshot.scopes.some((s) => !s.connected)) release();
+      const retired = snapshot.scopes.find((s) => !s.connected);
+      if (retired) {
+        if (scenario !== "Hotwire still in-flight") release();
+        if (++detached === 2 && scenario === "Hotwire transient contradiction") {
+          retired.owned.listeners = 1;
+          snapshot.unattributed.timers = 1;
+          snapshot.unattributedDetails.push({ kind: "timers", source: ["at Window.<anonymous>",
+            "at Re.refresh (/assets/turbo.min-9fd88cd5.js:19:1288)"] });
+          contradicted = snapshot;
+        }
+      }
       return snapshot;
     };
-    const cleanup = await resources.cleanup({ timeoutMs: 5000, observationMs: 25, network, runtimeErrors: [] });
-    assert.equal(cleanup.outcome, "failed", JSON.stringify(cleanup));
-    assert.equal(cleanup.after.unattributed.pendingTasks, 1, JSON.stringify(cleanup));
-    assert.match(cleanup.failures.join("; "), /Unattributed native resources/);
-    assert.ok(cleanup.after.unattributedDetails.some((e) => e.kind === "pendingTasks" && e.source.some((s) => s.includes("fetch"))));
+    const cleanup = await resources.cleanup({ timeoutMs: scenario === "Hotwire still in-flight" ? 2000 : 5000,
+      observationMs: 25, network, runtimeErrors: [], hotwire });
+    const early = hotwire ? cleanup.hotwireDetachedResources : cleanup.after;
+    assert.equal(early.unattributed.pendingTasks, 1);
+    assert.ok(early.unattributedDetails.some((e) => e.kind === "pendingTasks" && e.source.some((s) => s.includes("fetch"))));
+    if (scenario === "Hotwire settled") {
+      assert.equal(cleanup.outcome, "observed", cleanup.failures.join("; "));
+      assert.equal(cleanup.after.unattributed.pendingTasks, 0);
+      assert.equal(cleanup.after.scope, early.scope);
+      assert.ok(cleanup.after.at > early.at);
+      assert.ok(cleanup.requests.some((r) => r.path === "/cleanup" && r.completed));
+    } else if (scenario === "Hotwire transient contradiction") {
+      assert.ok(contradicted, "Expected to observe the retired listener at the single settle");
+      assert.equal(cleanup.after, contradicted);
+      assert.equal(cleanup.outcome, "failed");
+      assert.match(cleanup.failures.join("; "), /Unattributed native resources/);
+    } else {
+      assert.equal(cleanup.outcome, "failed");
+      assert.equal(cleanup.after, early);
+      assert.match(cleanup.failures.join("; "), hotwire ? /Native request completion not observed/ : /Unattributed native resources/);
+    }
+    release();
     await context.close();
   } finally {
     release(); if (browser) await browser.close();

@@ -1,7 +1,9 @@
 import { performance } from "node:perf_hooks";
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { intentionalDisabledPreload, isScriptPreload } from "../catalog/check.mjs";
 import { nativeOriginId, responseDateHash } from "./cancellations.mjs";
+import { leptosAssetScript, leptosWasmInitiator, svelteKitDataType } from "./navigation.mjs";
 
 function address(value) {
   try { const url = new URL(value); return { scheme: url.protocol, path: ["http:", "https:", "ws:", "wss:"].includes(url.protocol) ? url.pathname : null }; }
@@ -12,6 +14,185 @@ const targetInfo = (t) => ({ target: t.targetId, context: t.browserContextId ?? 
 const notFound = (message) => /Protocol error \(Runtime\.evaluate\): (?:uniqueContextId not found|Cannot find context with specified (?:unique )?id)$/.test(message ?? "");
 const sameOrigin = (a, b) => { try { return new URL(a).origin === new URL(b).origin; } catch { return false; } };
 const urlHash = (value) => typeof value === "string" ? createHash("sha256").update(value).digest("hex") : null;
+function turboPurpose(headers) {
+  if (!headers || typeof headers !== "object" || Array.isArray(headers)) return "unavailable";
+  const keys = Object.keys(headers).filter((name) => name.toLowerCase() === "x-sec-purpose");
+  if (!keys.length) return "absent";
+  return keys.length === 1 && headers[keys[0]] === "prefetch" ? "prefetch" : "unavailable";
+}
+export function svelteKitDataDestination(value) {
+  const url = URL.parse(value);
+  if (url?.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.username || url.password || url.hash
+    || !/^\/(?:marketplace\/(?:en-US|fr-FR|de-DE)\/item_[1-9]\d*\/)?__data\.json$/.test(url.pathname)) return null;
+  // Retain a digest of the destination, never the URL or its query.
+  const mask = /^x-sveltekit-invalidated=[01]{1,16}$/;
+  const path = url.pathname.slice(0, -"/__data.json".length) || "/";
+  const trailing = "x-sveltekit-trailing-slash=1", fields = url.search.slice(1).split("&").filter(Boolean);
+  const query = fields.filter((field) => !mask.test(field) && field !== trailing);
+  if (fields.filter((field) => mask.test(field)).length > 1
+    || fields.filter((field) => field === trailing).length !== (path === "/" ? 1 : 0)
+    || (path === "/" ? query.length > 0 : query.some((field) => !/^(?:seller|sort|offers)=[^&]+$/.test(field)))) return null;
+  return { path, urlSha256: urlHash(url.origin + path + (query.length ? "?" + query.join("&") : "")) };
+}
+// The frozen replay source set excludes resources.mjs. Capture checks this
+// pin against the exact source it sends, and replay checks the saved receipt.
+export const leptosObserverSha256 = "e898ea24c6bd3a29b312a94a756eb6f44133a1c82a3681a29b5dadf5ced4ba1a";
+export const hotwireObserverSha256 = "c06d0125690702f449d4a9f224dc37719204582030bdd4cdef5e6987288fb3e3";
+const hotwireTurboSha256 = "a804016a11b9c74e12a034fd8db8f5b3672c34f886d08bb801c91688e21bea7f";
+const hotwireStimulusSha256 = "65673dff8b9041eb1d415c9648f261b64e59031f8dab3fb9ed60b820a10058eb";
+export const hotwireModulePaths = Object.freeze({
+  [hotwireTurboSha256]: "/assets/turbo.min-9fd88cd5.js",
+  [hotwireStimulusSha256]: "/assets/stimulus.min-4b1e420e.js",
+});
+// Target, event, and the exact callback field (or MutationObserver instance).
+// "frame" is the connected alert frame of the snapshot, never a retained frame.
+export const hotwireResourceOwners = Object.freeze([
+  ["document", "readystatechange", "turbo.pageObserver.interpretReadyState"],
+  ["window", "pagehide", "turbo.pageObserver.pageWillUnload"],
+  ["window", "turbo:before-cache", "turbo.cacheObserver.removeTemporaryElements"],
+  ["document-element", "click", "turbo.formLinkClickObserver.linkInterceptor.clickCaptured"],
+  ["document-element", "click", "turbo.formLinkClickObserver.linkInterceptor.clickBubbled"],
+  ["window", "click", "turbo.linkClickObserver.clickCaptured"],
+  ["window", "click", "turbo.linkClickObserver.clickBubbled"],
+  ["document", "submit", "turbo.formSubmitObserver.submitCaptured"],
+  ["document", "submit", "turbo.formSubmitObserver.submitBubbled"],
+  ["window", "scroll", "turbo.scrollObserver.onScroll"],
+  ["window", "turbo:before-fetch-response", "turbo.streamObserver.inspectFetchResponse"],
+  ["document-element", "click", "turbo.frameRedirector.linkInterceptor.clickBubbled"],
+  ["document", "turbo:click", "turbo.frameRedirector.linkInterceptor.linkClicked"],
+  ["document", "turbo:before-visit", "turbo.frameRedirector.linkInterceptor.willVisit"],
+  ["document-element", "submit", "turbo.frameRedirector.formSubmitObserver.submitCaptured"],
+  ["document-element", "submit", "turbo.frameRedirector.formSubmitObserver.submitBubbled"],
+  ["window", "popstate", "turbo.history.onPopState"],
+  ["document-element", null, "stimulus.router.scopeObserver.valueListObserver.tokenListObserver.attributeObserver.elementObserver.mutationObserver"],
+  ["document", "turbo:click", "frame.linkInterceptor.linkClicked"],
+  ["document", "turbo:before-visit", "frame.linkInterceptor.willVisit"],
+].map(Object.freeze));
+export function hotwireTurboStartupFrames(script, callers, target) {
+  if (script?.hash !== hotwireTurboSha256 || script.isModule !== true || script.hasSourceURL !== false
+    || !/^http:\/\/127\.0\.0\.1(?::[1-9]\d{0,4})?\/assets\/turbo\.min-9fd88cd5\.js$/.test(script.url)
+    || !Array.isArray(callers) || !callers.every((f) => f.scriptId === script.scriptId)) return null;
+  const sites = callers.map(({ lineNumber, columnNumber }) => [lineNumber, columnNumber]);
+  return hotwireStartupSite(sites, target) ? sites : null;
+}
+function hotwireStartupSite(sites, target) {
+  // Three private prefetch callbacks install through the module's automatic start.
+  // Turbo.stop/start later uses the same first four call sites, but not its module entry.
+  if (target === "document" && sites.length === 5 && Array.isArray(sites[0]) && sites[0].length === 2
+    && sites[0][0] === 18 && [17429, 17509, 17589].includes(sites[0][1])
+    && JSON.stringify(sites.slice(1)) === "[[18,17117],[18,33224],[18,40053],[27,82]]") return true;
+  // This form listener is installed directly when the same module is evaluated.
+  return target === "window" && JSON.stringify(sites) === "[[27,2347]]";
+}
+
+// Zero-based CDP sites of the callbacks in hotwireResourceOwners, in role order.
+const hotwireOwnerSites = [
+  [18, 21959], [18, 22024], [18, 13812], [4, 21485], [4, 21760], [4, 21485], [4, 21760], [4, 17614], [4, 17896],
+  [18, 22756], [18, 24176], [4, 20410], [4, 20463], [4, 20521], [4, 17614], [4, 17896], [18, 15384],
+  [3, 5707], [4, 20463], [4, 20521],
+];
+const hotwireGroups = [[0], [1], [2], [3, 4], [5, 6], [7, 8], [9], [10], [11], [12], [13], [14, 15], [16], [17]];
+
+// Prove the row-to-registration bijection within one sample. The caller also
+// has to bind the modules to the realm's response bodies and check its lifetime.
+export function hotwireRegistrationSet(sample, receipt, framePresent) {
+  const details = sample?.unattributedDetails, claims = sample?.hotwireOwnerClaims, counts = sample?.unattributed;
+  const rows = receipt?.registrations, startup = receipt?.startup;
+  if (typeof framePresent !== "boolean" || !Array.isArray(details) || !Array.isArray(rows) || rows.length !== details.length
+    || !Array.isArray(claims) || !Array.isArray(startup) || startup.length !== 4 || rows.length !== claims.length + 4
+    || claims.length > hotwireOwnerSites.length || rows.length < 18 || !counts || Object.keys(counts).length !== 5
+    || sample.unsupported?.length !== 0 || counts.subscriptions !== 1 || counts.listeners !== rows.length - 1
+    || counts.connections !== 0 || counts.timers !== 0 || counts.pendingTasks !== 0) return null;
+  const owners = new Map(), early = new Map(), roles = new Set(), earlySites = new Set();
+  const ids = new Map(), targets = new Map(), modules = new Map();
+  for (const pair of claims) {
+    if (!Array.isArray(pair) || pair.length !== 2) return null;
+    const [id, role] = pair;
+    if (!Number.isSafeInteger(role) || !hotwireOwnerSites[role] || roles.has(role) || owners.has(id)) return null;
+    owners.set(id, role); roles.add(role);
+  }
+  if (!hotwireGroups.every((group) => group.some((role) => roles.has(role)))
+    || roles.has(18) !== framePresent || roles.has(19) !== framePresent) return null;
+  for (const pair of startup) {
+    if (!Array.isArray(pair) || pair.length !== 2 || early.has(pair[0]) || owners.has(pair[0]) || !Array.isArray(pair[1])) return null;
+    early.set(...pair);
+  }
+  for (const [i, row] of rows.entries()) {
+    if (!Array.isArray(row) || row.length !== 8) return null;
+    const [kind, id, target, type, line, column, url, body] = row;
+    const detail = details[i], binding = detail?.documentTarget;
+    if (kind !== detail?.kind || binding?.length !== 3 || id !== binding[0] || target !== binding[1] || type !== binding[2]
+      || !Number.isSafeInteger(id) || id < 1 || !Number.isSafeInteger(target) || target < 1 || ids.has(id)
+      || typeof url !== "string" || !/^[a-f0-9]{64}$/.test(url)) return null;
+    const role = owners.get(id), stack = early.get(id);
+    if (role === undefined) {
+      if (!stack || kind !== "listeners" || body !== hotwireTurboSha256 || !hotwireStartupSite(stack, type)
+        || stack[0][0] !== line || stack[0][1] !== column || earlySites.has(column)) return null;
+      earlySites.add(column);
+    } else {
+      const [expectedLine, expectedColumn] = hotwireOwnerSites[role];
+      if (type !== hotwireResourceOwners[role][0] || line !== expectedLine || column !== expectedColumn
+        || kind !== (role === 17 ? "subscriptions" : "listeners")
+        || body !== (role === 17 ? hotwireStimulusSha256 : hotwireTurboSha256)) return null;
+    }
+    if (targets.has(type) && targets.get(type) !== target || modules.has(body) && modules.get(body) !== url) return null;
+    targets.set(type, target); modules.set(body, url);
+    ids.set(id, [kind, target, type, line, column, body, role ?? null]);
+  }
+  return new Set(targets.values()).size === targets.size ? { ids, targets, modules } : null;
+}
+function hotwireTimers(sample) {
+  const timers = Array.isArray(sample?.unattributedDetails) && sample.unattributedDetails.filter((row) => row?.kind === "timers");
+  return timers && sample.unattributed?.timers === timers.length ? timers : null;
+}
+function hotwireTimerSite(timer, target) {
+  const caller = timer?.source?.[1];
+  return timer && timer.documentTarget?.[2] === target && typeof caller === "string"
+    ? caller.match(/\/assets\/turbo\.min-9fd88cd5\.js:(\d+:\d+)\)?$/)?.[1] : null;
+}
+export function hotwireRenderFramePending(sample) {
+  const timers = hotwireTimers(sample);
+  return timers?.length === 1 && hotwireTimerSite(timers[0]) === "5:2670";
+}
+export function hotwireProgressPending(sample) {
+  const timers = hotwireTimers(sample);
+  if (!timers?.length) return false;
+  const sites = new Set();
+  for (const timer of timers) {
+    const site = hotwireTimerSite(timer);
+    if (!["19:1085", "19:859", "19:1288"].includes(site) || sites.has(site)) return false;
+    sites.add(site);
+  }
+  return true;
+}
+export function hotwireHomeTimers(sample) {
+  const timers = hotwireTimers(sample), sites = new Set();
+  if (!timers || !Number.isFinite(sample.at)) return null;
+  let hidden = null;
+  for (const timer of timers) {
+    const site = hotwireTimerSite(timer, "one-shot-clock") ?? hotwireTimerSite(timer);
+    // Prefetch, hidden-document next frame, or progress refresh respectively.
+    if (!(timer.documentTarget?.[2] === "one-shot-clock" ? ["5:12070", "5:2741"] : ["19:1288"]).includes(site)
+      || sites.has(site)) return null;
+    if (site === "5:2741") {
+      const target = timer.documentTarget;
+      if (!Array.isArray(target) || target.length !== 3 || !target.slice(0, 2).every((n) => Number.isSafeInteger(n) && n > 0)
+        || !/^\s*at \/assets\/turbo\.min-9fd88cd5\.js:5:2741$/.test(timer.source[1])) return null;
+      hidden = timer;
+    }
+    sites.add(site);
+  }
+  return { count: sites.size, hidden, prefetchReleaseAt: sites.has("5:12070") ? sample.at + 100 : null };
+}
+export function hotwireHiddenClockRegistration(hidden, receipt, verified, details) {
+  // This exact Turbo module location calls setTimeout with a literal zero.
+  const url = verified?.modules.get(hotwireTurboSha256);
+  const [id, target] = hidden.documentTarget;
+  return Boolean(url && receipt?.observerSha256 === hotwireObserverSha256 && receipt.startup === undefined
+    && !verified.ids.has(id) && ![...verified.ids.values()].some((row) => row[1] === target)
+    && !details.some((row) => row !== hidden && (row?.documentTarget?.[0] === id || row?.documentTarget?.[1] === target))
+    && isDeepStrictEqual(receipt.registrations, [["timers", ...hidden.documentTarget, 4, 2740, url, hotwireTurboSha256]]));
+}
 const relationTokens = (rel) => rel.toLowerCase().split(/[\t\n\f\r ]+/);
 const wasmDeclaration = (p) => p.as === "fetch" && p.unconditional === true
   && /\.wasm$/.test(p.path) && relationTokens(p.rel).includes("preload");
@@ -48,7 +229,7 @@ function parserURLs() {
     assets: [...document.querySelectorAll('link[rel~="stylesheet"][href],img[src]')].map((el) => ({
       type: el.localName === "link" ? "Stylesheet" : "Image", ...asset(el.localName === "link" ? el.href : el.currentSrc || el.src) })) };
 }
-async function boundedSend(session, method, params, timeoutMs = 1000) {
+export async function boundedSend(session, method, params, timeoutMs = 1000) {
   let timer;
   try { return await Promise.race([session.send(method, params), new Promise((_, reject) => {
     timer = setTimeout(() => reject(new Error(`${method} observation deadline exceeded`)), timeoutMs);
@@ -66,6 +247,22 @@ export class PlatformLifecycle {
     cdp.on("Inspector.detached", (e) => this.observationFailures.push({ phase: "inspector-detached", at: performance.now(), error: e.reason }));
     targets?.on("Target.targetCrashed", (e) => this.observationFailures.push({ phase: "target-crashed", at: performance.now(), target: e.targetId }));
     const record = (event, fields) => { const row = { event, receivedAt: performance.now(), ...fields }; this.events.push(row); return row; };
+    if (this.contextConfiguration.leptosWrites) {
+      this.leptosScripts = new Map();
+      this.leptosScriptReads = new Set();
+      let observedScripts = 0;
+      cdp.on("Debugger.scriptParsed", (script) => {
+        const parsed = leptosAssetScript(script, this.contexts.get(script.executionContextId));
+        if (!parsed || parsed.frame !== this.target?.target || observedScripts >= 64) return;
+        observedScripts++;
+        const { url, ...binding } = parsed;
+        const row = record("leptos-asset-script", { ...binding, urlSha256: urlHash(url) });
+        this.leptosScripts.set(row.script, row);
+        const read = this.readLeptosScript(row);
+        this.leptosScriptReads.add(read);
+        void read.finally(() => this.leptosScriptReads.delete(read));
+      });
+    }
     cdp.on("Runtime.executionContextCreated", ({ context: c }) => {
       const row = record("Runtime.executionContextCreated", { context: c.id, uniqueId: c.uniqueId, frame: c.auxData?.frameId ?? null, default: c.auxData?.isDefault === true });
       this.contexts.set(c.id, { ...row, live: true });
@@ -81,18 +278,41 @@ export class PlatformLifecycle {
     cdp.on("Page.frameNavigated", ({ frame: f, type }) => {
       const row = record("Page.frameNavigated", { frame: f.id, parent: f.parentId ?? null, loader: f.loaderId, navigationType: type ?? null, ...address(f.url) }); this.frames.set(f.id, row);
     });
+    if (this.contextConfiguration.leptosHome || this.contextConfiguration.svelteKitData || this.contextConfiguration.hotwireHome === true)
+      cdp.on("Page.navigatedWithinDocument", ({ frameId, navigationType, url }) => {
+      const destination = URL.parse(url), loader = this.frames.get(frameId)?.loader;
+      if (frameId !== this.target?.target) return;
+      const home = destination?.protocol === "http:" && destination.hostname === "127.0.0.1" && destination.href === destination.origin + "/";
+      const svelteKit = this.contextConfiguration.svelteKitData === true && destination?.protocol === "http:"
+        && destination.hostname === "127.0.0.1" && !destination.username && !destination.password && !destination.hash
+        && /^\/(?:marketplace\/(?:en-US|fr-FR|de-DE)\/item_[1-9]\d*)?$/.test(destination.pathname);
+      record("Page.navigatedWithinDocument", { frame: frameId, loader: loader ?? null,
+        navigationType: ["historyApi", "fragment", "other"].includes(navigationType) ? navigationType : null,
+        path: home || svelteKit ? destination.pathname : null, scheme: home || svelteKit ? "http:" : null,
+        urlSha256: home || svelteKit ? urlHash(destination.href) : null });
+    });
     cdp.on("Page.frameDetached", (e) => record("Page.frameDetached", { frame: e.frameId, reason: e.reason }));
     cdp.on("Network.webSocketCreated", (e) => record("Network.webSocketCreated", { request: e.requestId, ...address(e.url) }));
     cdp.on("Network.webSocketHandshakeResponseReceived", (e) => record("Network.webSocketHandshakeResponseReceived", { request: e.requestId, at: e.timestamp, status: e.response.status }));
     cdp.on("Network.webSocketClosed", (e) => record("Network.webSocketClosed", { request: e.requestId, at: e.timestamp }));
     cdp.on("Network.requestWillBeSent", (e) => {
+      const leptosInitiator = this.leptosScripts && e.request.method === "POST" ? leptosWasmInitiator(e, this.leptosScripts) : null;
+      const opening = this.contextConfiguration.leptosHome && e.type === "Document" && e.frameId === this.target?.target
+        ? URL.parse(e.request.url) : null;
+      const data = this.contextConfiguration.svelteKitData === true && e.frameId === this.target?.target && e.type === "Fetch" && e.request.method === "GET"
+        && svelteKitDataDestination(e.request.url);
       record("Network.requestWillBeSent", { request: e.requestId, frame: e.frameId ?? null, loader: e.loaderId, type: e.type, method: e.request.method, at: e.timestamp, wall: e.wallTime * 1000, ...address(e.request.url), urlSha256: urlHash(e.request.url),
+        ...(opening?.protocol === "http:" && opening.hostname === "127.0.0.1" && opening.pathname !== "/"
+          ? { homeUrlSha256: urlHash(opening.origin + "/") } : {}),
         document: { ...address(e.documentURL), urlSha256: urlHash(e.documentURL) }, sameDocumentOrigin: sameOrigin(e.request.url, e.documentURL), initiator: { type: e.initiator?.type ?? null, ...address(e.initiator?.url), urlSha256: urlHash(e.initiator?.url), sameDocumentOrigin: sameOrigin(e.initiator?.url, e.documentURL), line: e.initiator?.lineNumber ?? null,
           request: e.initiator?.requestId ?? null }, redirectStatus: e.redirectResponse?.status ?? null,
         redirectHasExtraInfo: e.redirectHasExtraInfo,
+        ...(data ? { svelteKitDestination: data } : {}),
+        ...(leptosInitiator ? { leptosInitiator } : {}),
         redirectResponse: e.redirectResponse ? { ...address(e.redirectResponse.url), urlSha256: urlHash(e.redirectResponse.url), status: e.redirectResponse.status, timing: responseTiming(e.redirectResponse) } : null });
     });
     cdp.on("Network.requestWillBeSentExtraInfo", (e) => record("Network.requestWillBeSentExtraInfo", { request: e.requestId, at: e.connectTiming?.requestTime ?? null,
+      ...(this.contextConfiguration.hotwireHome === true ? { turboPurpose: turboPurpose(e.headers) } : {}),
       ...(this.contextConfiguration.javaScriptEnabled === false ? {
         noSpeculativePurpose: e.headers !== null && typeof e.headers === "object" && !Array.isArray(e.headers)
           && !Object.keys(e.headers).some((key) => /^(sec-purpose|purpose)$/i.test(key)),
@@ -107,6 +327,23 @@ export class PlatformLifecycle {
     cdp.on("Network.loadingFailed", (e) => record("Network.loadingFailed", { request: e.requestId, at: e.timestamp, canceled: e.canceled === true, errorText: e.errorText, blockedReason: e.blockedReason ?? null }));
     for (const event of ["Target.targetCreated", "Target.targetInfoChanged"]) targets?.on(event, ({ targetInfo: t }) => record(event, targetInfo(t)));
     targets?.on("Target.targetDestroyed", (e) => record("Target.targetDestroyed", { target: e.targetId }));
+  }
+  async readLeptosScript(row) {
+    const startedAt = performance.now(), max = 16 * 1024 ** 2;
+    try {
+      const { scriptSource, bytecode } = await boundedSend(this.cdp, "Debugger.getScriptSource", { scriptId: row.script });
+      const context = this.contexts.get(row.context);
+      if (!context?.live || context.uniqueId !== row.uniqueId || this.leptosScripts.get(row.script) !== row) return;
+      const raw = row.kind === "wasm" ? bytecode : scriptSource;
+      if (typeof raw !== "string" || !raw.length || raw.length > max) return;
+      const code = Buffer.from(raw, row.kind === "wasm" ? "base64" : "utf8");
+      if (!code.length || code.length > max || row.kind === "wasm" && code.toString("base64") !== raw) return;
+      const sha256 = createHash("sha256").update(code).digest("hex");
+      row.code = { startedAt, finishedAt: performance.now(), sha256, bytes: code.length };
+    } catch { /* Unsupported or expired source observation cannot prove this script. */ }
+  }
+  async drainLeptosScripts() {
+    await Promise.all(this.leptosScriptReads);
   }
   async enable() {
     const { targetInfo: t } = await this.cdp.send("Target.getTargetInfo");
@@ -128,13 +365,16 @@ export class PlatformLifecycle {
     try {
       if (!this.discovery) throw new Error("Browser target discovery unavailable");
       const { targetInfos } = await boundedSend(this.targets, "Target.getTargets", undefined, timeoutMs);
-      sink.events.push({ event: "Target.getTargets", phase, startedAt, receivedAt: performance.now(), targets: targetInfos.map(targetInfo),
+      const targets = targetInfos.map((t) => ({ ...targetInfo(t),
+        ...(phase === "terminal" && (this.contextConfiguration.svelteKitData || this.contextConfiguration.hotwireHome === true)
+          && t.targetId === this.target?.target ? { urlSha256: urlHash(t.url) } : {}) }));
+      sink.events.push({ event: "Target.getTargets", phase, startedAt, receivedAt: performance.now(), targets,
         observedContexts: [...this.contexts.values()].filter((c) => c.live).map(({ context, uniqueId, frame, default: isDefault }) => ({ context, uniqueId, frame, default: isDefault })),
         contextInventoryBasis: "Runtime.enable enumeration and continuous created/destroyed/cleared events" });
     } catch (error) { sink.observationFailures.push({ phase, at: performance.now(), error: error.message }); }
   }
   async enableDomains() {
-    for (const domain of ["Runtime", "Page", "Network"]) {
+    for (const domain of ["Runtime", "Page", "Network", ...(this.leptosScripts ? ["Debugger"] : [])]) {
       await boundedSend(this.cdp, `${domain}.enable`); this.domains.add(domain);
       this.events.push({ event: "domain-enabled", domain, receivedAt: performance.now() });
     }
@@ -144,12 +384,13 @@ export class PlatformLifecycle {
     await this.sampleNativeClock("initial");
     await this.inventory("initial"); this.boundaries.startedAt = performance.now();
   }
-  async sampleNativeClock(phase, sink = this, timeoutMs = 1000) {
+  async sampleNativeClock(phase, sink = this, timeoutMs = 1000, includeNavigationStart = false) {
     const startedAt = performance.now();
     try {
       const { metrics } = await boundedSend(this.cdp, "Performance.getMetrics", undefined, timeoutMs);
       const at = metrics.find((m) => m.name === "Timestamp")?.value ?? null;
-      sink.events.push({ event: "native-clock-sample", phase: `${phase}-native-clock`, startedAt, receivedAt: performance.now(), at });
+      const navigation = includeNavigationStart ? { navigationStart: metrics.find((m) => m.name === "NavigationStart")?.value ?? null } : {};
+      sink.events.push({ event: "native-clock-sample", phase: `${phase}-native-clock`, startedAt, receivedAt: performance.now(), at, ...navigation });
     } catch (error) { sink.observationFailures.push({ phase: `${phase}-native-clock`, at: performance.now(), error: error.message }); }
   }
   async captureLateHomeAnchor(deadline, binding) {
@@ -176,8 +417,77 @@ export class PlatformLifecycle {
     return { startedAt, sealedAt, deadline, eventCount, clock, census };
   }
   markApplicationStart() { this.boundaries.applicationStartedAt = performance.now(); }
-  async observeCortenRegistrations(source) {
+  async observeLeptosRegistrations(source) {
+    const observerSha256 = urlHash(source);
+    if (observerSha256 !== leptosObserverSha256) throw new Error("Leptos document-start observer source differs from replay pin");
+    const registrations = this.leptosRegistrations = new Map(), scripts = new Map();
+    this.leptosListenerScripts = scripts;
+    this.leptosObservedRealms = new Set();
+    this.leptosObserverHash = observerSha256;
+    const clear = () => { registrations.clear(); scripts.clear(); };
+    this.cdp.on("Runtime.executionContextsCleared", clear);
+    this.cdp.on("Runtime.executionContextDestroyed", ({ executionContextId: id }) => { registrations.delete(id); scripts.delete(id); });
+    this.cdp.on("Debugger.scriptParsed", (script) => {
+      const id = script.executionContextId, context = this.contexts.get(id);
+      if (!context?.live || !context.default || context.frame !== this.target.target) return;
+      if (!scripts.has(id)) scripts.set(id, new Map());
+      const rows = scripts.get(id);
+      if (rows.size <= 128) rows.set(script.scriptId, { ...script, receivedAt: performance.now() });
+    });
+    this.cdp.on("Runtime.consoleAPICalled", ({ type, args, executionContextId: id, stackTrace }) => {
+      const context = this.contexts.get(id);
+      if (type !== "debug" || args.length !== 9 || args[0]?.value !== "leptos-window-registration"
+        || !context?.live || !context.default || context.frame !== this.target.target) return;
+      const [, realm, registration, target, kind, eventType, capture, once, signal] = args.map((arg) => arg.value);
+      if (typeof realm !== "string" || !/^[a-f0-9]{32}$/.test(realm) || ![registration, target].every((n) => Number.isSafeInteger(n) && n > 0)
+        || kind !== "window" || !["click", "popstate"].includes(eventType) || ![capture, once, signal].every((v) => typeof v === "boolean")) return;
+      if (!registrations.has(id)) registrations.set(id, []);
+      const rows = registrations.get(id);
+      if (rows.length <= 2) {
+        const row = { event: "leptos-window-registration", realm, context: id, uniqueId: context.uniqueId, frame: context.frame,
+          registration, target, eventType, capture, once, signal, receivedAt: performance.now(),
+          frames: stackTrace?.callFrames?.slice(0, 9).map(({ scriptId, lineNumber, columnNumber }) => [scriptId, lineNumber, columnNumber]) ?? [] };
+        rows.push(row); this.events.push(row);
+      }
+    });
+    if (!this.domains.has("Debugger")) await boundedSend(this.cdp, "Debugger.enable");
+    await boundedSend(this.cdp, "Page.addScriptToEvaluateOnNewDocument", { source });
+    this.events.push({ event: "leptos-window-observer", sha256: this.leptosObserverHash, receivedAt: performance.now() });
+  }
+  async captureLeptosBootstrap(sample) {
+    if (this.leptosObservedRealms.has(sample.realm) || !sample.document?.path.startsWith("/marketplace/")) return;
+    this.leptosObservedRealms.add(sample.realm);
+    const binding = this.realms.get(sample.realm), rows = this.leptosRegistrations.get(binding?.context);
+    const parsed = this.leptosListenerScripts.get(binding?.context);
+    if (rows?.length !== 2 || !parsed || parsed.size > 128 || rows.some((row) => row.frames.length !== 9 || row.realm !== sample.realm)) return;
+    const [observer, glue, wasm] = [0, 1, 4].map((index) => parsed.get(rows[0].frames[index][0]));
+    if (observer?.hash !== this.leptosObserverHash || observer.scriptLanguage !== "JavaScript" || observer.url
+      || glue?.scriptLanguage !== "JavaScript" || glue.isModule !== true || address(glue.url).path !== "/pkg/item_page.js"
+      || wasm?.scriptLanguage !== "WebAssembly" || address(wasm.url).path !== "/pkg/item_page.wasm"
+      || new Set([observer.scriptId, glue.scriptId, wasm.scriptId]).size !== 3
+      || [observer, glue, wasm].some((script) => script.hasSourceURL !== false || script.executionContextId !== binding.context)) return;
+    const startedAt = performance.now();
+    try {
+      // scriptParsed.hash for a Wasm script hashes its empty JS source, not its bytecode.
+      const { scriptSource, bytecode } = await boundedSend(this.cdp, "Debugger.getScriptSource", { scriptId: wasm.scriptId });
+      if (scriptSource !== "" || typeof bytecode !== "string" || bytecode.length > 4 * 1024 ** 2) return;
+      const bytes = Buffer.from(bytecode, "base64");
+      if (!bytes.subarray(0, 8).equals(Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]))) return;
+      const context = this.contexts.get(binding.context), receivedAt = performance.now();
+      if (!context?.live || context.uniqueId !== binding.uniqueId || this.frames.get(binding.frame)?.loader !== binding.loader
+        || receivedAt - startedAt > 1000 || this.leptosRegistrations.get(binding.context) !== rows || rows.length !== 2) return;
+      const describe = ({ scriptId, scriptLanguage, isModule, hasSourceURL, url, receivedAt: parsedAt }, sha256) =>
+        ({ scriptId, scriptLanguage, isModule, hasSourceURL, urlSha256: url ? urlHash(url) : null, parsedAt, sha256 });
+      this.events.push({ event: "leptos-window-bootstrap", ...binding, sample: sample.observer, startedAt, receivedAt,
+        scripts: [describe(observer, observer.hash), describe(glue, glue.hash), describe(wasm, createHash("sha256").update(bytes).digest("hex"))] });
+    } catch { /* Incomplete native observations do not account for a registration. */ }
+  }
+  async observeCortenRegistrations(source, mode) {
+    this.moduleRegistrationMode = mode === "sveltekit" || mode === "hotwire" ? mode : null;
+    const registrationEvent = this.moduleRegistrationMode ? "sveltekit-document-registration" : "corten-resource-registration";
     this.cortenObserverHash = urlHash(source);
+    if (this.moduleRegistrationMode === "hotwire" && this.cortenObserverHash !== hotwireObserverSha256)
+      throw new Error("Hotwire document-start observer differs from its replay pin");
     this.cortenRegistrations = new Map();
     this.cortenScripts = new Map();
     this.cdp.on("Runtime.executionContextsCleared", () => { this.cortenRegistrations.clear(); this.cortenScripts.clear(); });
@@ -187,32 +497,48 @@ export class PlatformLifecycle {
     this.cdp.on("Debugger.scriptParsed", (script) => {
       const id = script.executionContextId, context = this.contexts.get(id);
       if (!context?.live || !context.default || context.frame !== this.target.target) return;
+      // Transient harness evaluations cannot be the observer or a native module caller.
+      if (this.moduleRegistrationMode && (script.hasSourceURL
+        || !(script.isModule && script.url || script.hash === this.cortenObserverHash))) return;
       if (!this.cortenScripts.has(id)) this.cortenScripts.set(id, new Map());
       const scripts = this.cortenScripts.get(id);
       if (scripts.size <= 128) scripts.set(script.scriptId, script);
     });
     this.cdp.on("Runtime.consoleAPICalled", ({ type, args, executionContextId, stackTrace }) => {
       const context = this.contexts.get(executionContextId);
-      if (type !== "debug" || args.length !== 4 || args[0]?.value !== "corten-resource-registration"
+      if (type !== "debug" || args.length !== 4 || args[0]?.value !== registrationEvent
         || !context?.live || !context.default || context.frame !== this.target.target) return;
       const [, registration, target, kind] = args.map((arg) => arg.value);
       if (![registration, target].every((n) => Number.isSafeInteger(n) && n > 0)
         || !["document", "window", "navigation", "document-element", "history-entry", "one-shot-clock"].includes(kind)) return;
       if (!this.cortenRegistrations.has(executionContextId)) this.cortenRegistrations.set(executionContextId, []);
       const rows = this.cortenRegistrations.get(executionContextId);
-      if (rows.length <= 64) rows.push({ target: [registration, target, kind], frames: stackTrace?.callFrames?.slice(0, 3)
+      if (rows.length <= 64) rows.push({ target: [registration, target, kind], frames: stackTrace?.callFrames
+        ?.slice(0, this.moduleRegistrationMode === "hotwire" ? 10 : 3)
         .map(({ scriptId, lineNumber, columnNumber }) => ({ scriptId, lineNumber, columnNumber })) ?? [] });
     });
     await boundedSend(this.cdp, "Page.addScriptToEvaluateOnNewDocument", { source });
   }
   async cortenResourceReceipt(sample) {
+    return this.moduleRegistrationMode ? null : this.documentResourceReceipt(sample);
+  }
+  async svelteKitResourceReceipt(sample) {
+    return this.moduleRegistrationMode === "sveltekit" ? this.documentResourceReceipt(sample) : null;
+  }
+  async hotwireResourceReceipt(sample) {
+    return this.moduleRegistrationMode === "hotwire" ? this.documentResourceReceipt(sample) : null;
+  }
+  async documentResourceReceipt(sample) {
     const binding = this.realms.get(sample.realm);
     const traces = this.cortenRegistrations?.get(binding?.context);
     const active = sample.unattributedDetails;
     if (!traces?.length || traces.length > 64 || !Array.isArray(active) || !active.length || active.length > 64
       || active.some((row) => !Array.isArray(row.documentTarget))) return null;
     const wanted = active.map(({ documentTarget }) => traces.filter(({ target }) => target.every((v, i) => v === documentTarget[i])));
-    if (wanted.some((rows) => rows.length !== 1 || rows[0].frames.length !== 3)) return null;
+    const hotwire = this.moduleRegistrationMode === "hotwire";
+    // Hotwire wraps listener/observer registration once more, but not setTimeout.
+    const depth = active.map(({ kind }) => hotwire ? (kind === "timers" ? 3 : 4) : 2);
+    if (wanted.some((rows, i) => rows.length !== 1 || rows[0].frames.length <= depth[i])) return null;
     const frames = wanted.map(([row]) => row.frames);
     try {
       // Enumerates existing scripts, including the init script and the module
@@ -221,22 +547,36 @@ export class PlatformLifecycle {
       await this.cortenDebugger;
       const scripts = this.cortenScripts.get(binding.context);
       if (!scripts || scripts.size > 128) return null;
-      const runtime = scripts.get(frames[0][2].scriptId);
-      if (!runtime?.isModule || runtime.hasSourceURL || runtime.executionContextId !== binding.context || !runtime.url
-        || frames.some(([entry, wrapper, caller]) => entry.scriptId !== wrapper.scriptId || caller.scriptId !== runtime.scriptId
-          || scripts.get(entry.scriptId)?.executionContextId !== binding.context || scripts.get(entry.scriptId)?.hash !== this.cortenObserverHash)) return null;
+      const runtimes = frames.map((calls, i) => scripts.get(calls[depth[i]].scriptId));
+      const [runtime] = runtimes;
+      if (runtimes.some((script) => !script?.isModule || script.hasSourceURL || script.executionContextId !== binding.context || !script.url
+        || !this.moduleRegistrationMode && script !== runtime)
+        || frames.some((calls, i) => calls.slice(0, depth[i]).some((call) => call.scriptId !== calls[0].scriptId)
+          || scripts.get(calls[0].scriptId)?.executionContextId !== binding.context
+          || scripts.get(calls[0].scriptId)?.hash !== this.cortenObserverHash)) return null;
       const context = this.contexts.get(binding.context);
       if (!context?.live || context.uniqueId !== binding.uniqueId || this.frames.get(binding.frame)?.loader !== binding.loader) return null;
+      if (this.moduleRegistrationMode) {
+        const startup = hotwire ? active.flatMap(({ kind, documentTarget }, i) => {
+          const sites = kind === "listeners" && hotwireTurboStartupFrames(runtimes[i], frames[i].slice(depth[i]), documentTarget[2]);
+          return sites ? [[documentTarget[0], sites]] : [];
+        }) : [];
+        return { ...binding, observedAt: performance.now(), observer: sample.observer, scope: sample.scope,
+          ...(hotwire ? { observerSha256: this.cortenObserverHash } : {}),
+          registrations: active.map(({ kind, documentTarget }, i) => [kind, ...documentTarget, frames[i][depth[i]].lineNumber,
+            frames[i][depth[i]].columnNumber, urlHash(runtimes[i].url), runtimes[i].hash]), ...(startup.length ? { startup } : {}) };
+      }
       return { ...binding, observedAt: performance.now(), observer: sample.observer, scope: sample.scope, scriptSha256: runtime.hash,
         urlSha256: urlHash(runtime.url), registrations: active.map(({ kind, documentTarget }, i) => [kind, ...documentTarget, frames[i][2].lineNumber, frames[i][2].columnNumber]) };
     } catch { return null; }
   }
-  recordDocument(dom, resources) {
+  recordDocument(dom, resources, historyHome = null) {
     const binding = this.realms.get(resources?.realm);
     if (!binding || !dom?.observer || dom.scope !== resources.scope) return;
     const doc = { observedAt: performance.now(), observer: dom.observer, realm: resources.realm, scope: resources.scope,
       frame: binding.frame, loader: binding.loader, path: dom.url.path, hasMetaCsp: dom.native?.hasMetaCsp ?? null,
-      preloads: structuredClone(dom.native?.preloads ?? []), assets: structuredClone(dom.native?.assets ?? []) };
+      preloads: structuredClone(dom.native?.preloads ?? []), assets: structuredClone(dom.native?.assets ?? []),
+      ...(historyHome ? { historyHome } : {}) };
     this.documents.push(doc);
     const startedAt = performance.now();
     const pending = boundedSend(this.cdp, "Runtime.evaluate", { expression: `(${parserURLs.toString()})()`, uniqueContextId: binding.uniqueId, returnByValue: true, silent: true }).then((result) => {
@@ -251,11 +591,18 @@ export class PlatformLifecycle {
     }).catch(() => { this.observationFailures.push({ phase: "parser-url-identity", at: performance.now(), error: "Native parser URL identity observation unavailable or changed" }); });
     this.pendingDocuments.push(pending); return pending;
   }
-  async finishObservation({ observationMs = 250, realms = [] } = {}) {
+  async finishObservation({ observationMs = 250, realms = [] } = {}, beforeSeal) {
     await Promise.all(this.pendingDocuments);
     this.boundaries.terminalStartedAt = performance.now();
     await new Promise((resolve) => setTimeout(resolve, observationMs));
     for (const realm of new Set(realms)) await this.probeRealm(realm);
+    if (beforeSeal) {
+      // A Node timer can wake before the entire observation interval elapsed.
+      const deadline = this.boundaries.terminalStartedAt + observationMs;
+      for (let remaining; (remaining = deadline - performance.now()) > 0;)
+        await new Promise((resolve) => setTimeout(resolve, Math.ceil(remaining)));
+      await beforeSeal();
+    }
     await this.sampleNativeClock("terminal");
     await this.inventory("terminal"); this.boundaries.endedAt = performance.now();
     return this.snapshot();
@@ -334,7 +681,7 @@ function redirectTerminal(prior, continuation, identities) {
   return { event: "native-redirect", status: r.status, receivedAt: continuation.receivedAt, at: continuation.at, response: structuredClone(r) };
 }
 
-function networkCoverage(journal, requests, sockets = [], routeReads = []) {
+function networkCoverage(journal, requests, sockets = [], routeReads = [], historyHomes = []) {
   const reasons = [], events = journal.events, b = journal.boundaries ?? {};
   const text = (value) => typeof value === "string" && value.length > 0;
   const path = (value) => text(value) && value.startsWith("/");
@@ -430,15 +777,30 @@ function networkCoverage(journal, requests, sockets = [], routeReads = []) {
           || e.event === "Runtime.executionContextCreated" && (e.context === binding.context || e.default === true && e.frame === doc.frame)
           || e.event === "Runtime.executionContextDestroyed" && (e.context === binding.context || e.uniqueId === binding.uniqueId)
           || e.event === "Runtime.executionContextsCleared"))) return null;
+    const svelteKit = journal.contextConfiguration.svelteKitData === true;
+    const hotwireHome = journal.contextConfiguration.hotwireHome === true && doc.path === "/";
+    if (hotwireHome && svelteKit) return null;
     const candidates = requests.filter(({ dispatch: d }) => d.frame === doc.frame && d.loader === doc.loader
-      && d.urlSha256 === doc.identityObservation.documentSha256 && d.receivedAt >= before.identityObservation.finishedAt
+      && (svelteKit ? d.svelteKitDestination?.urlSha256 : d.urlSha256) === doc.identityObservation.documentSha256
+      && d.receivedAt >= before.identityObservation.finishedAt
       && d.receivedAt <= doc.observedAt);
-    if (candidates.length !== 1) return null;
-    const request = candidates[0], { dispatch: d, response: r, terminal: t } = request;
-    if (d.type !== "Fetch" || d.method !== "GET" || d.redirectStatus !== null || d.path !== doc.path || d.scheme !== origin.scheme
+    // A speculative Turbo GET can have the same URL as the navigation. Its
+    // request remains in the native ledger and never supplies the parser read.
+    const purpose = ({ dispatch }) => {
+      const rows = events.filter((e) => e.event === "Network.requestWillBeSentExtraInfo" && e.request === dispatch.request);
+      return rows.length === 1 ? rows[0].turboPurpose : undefined;
+    };
+    if (hotwireHome && (candidates.length > 2 || candidates.some((candidate) => !["absent", "prefetch"].includes(purpose(candidate))))) return null;
+    const navigations = hotwireHome ? candidates.filter((candidate) => purpose(candidate) === "absent") : candidates;
+    if (navigations.length !== 1) return null;
+    const request = navigations[0], { dispatch: d, response: r, terminal: t } = request;
+    const dataPath = (doc.path === "/" ? "" : doc.path) + "/__data.json";
+    const matchesType = svelteKit ? svelteKitDataType : (type) => typeof type === "string" && /^text\/html(?:\s*;|$)/i.test(type);
+    if (d.type !== "Fetch" || d.method !== "GET" || d.redirectStatus !== null || d.path !== (svelteKit ? dataPath : doc.path)
+      || d.scheme !== origin.scheme
       || d.sameDocumentOrigin !== true || d.document?.urlSha256 !== before.identityObservation.documentSha256
       || d.document?.scheme !== origin.scheme || d.document?.path !== before.path
-      || r?.status !== 200 || typeof r.mime !== "string" || !/^text\/html(?:\s*;|$)/i.test(r.mime) || t?.event !== "Network.loadingFinished"
+      || r?.status !== 200 || !matchesType(r.mime) || t?.event !== "Network.loadingFinished"
       || requests.filter(({ dispatch }) => dispatch.request === d.request).length !== 1) return null;
     const stack = events.filter((e) => e.event === "Network.requestWillBeSentExtraInfo" && e.request === d.request);
     const bodies = events.filter((e) => ["native-response-body", "native-document-body"].includes(e.event) && e.request === d.request);
@@ -452,6 +814,16 @@ function networkCoverage(journal, requests, sockets = [], routeReads = []) {
       || ![body.queuedAt, body.startedAt, body.receivedAt].every(finite)
       || !(t.receivedAt <= body.queuedAt && body.queuedAt <= body.startedAt && body.startedAt <= body.receivedAt
         && body.receivedAt <= doc.observedAt && body.receivedAt - body.queuedAt <= 1000)) return null;
+    if (svelteKit || hotwireHome) {
+      const histories = events.filter((e) => e.event === "Page.navigatedWithinDocument" && (hotwireHome
+        ? e.receivedAt >= before.identityObservation.finishedAt && e.receivedAt <= b.endedAt
+        : e.frame === doc.frame && e.receivedAt > before.identityObservation.finishedAt && e.receivedAt <= doc.observedAt));
+      const [h] = histories;
+      if (svelteKit && d.svelteKitDestination.path !== doc.path || histories.length !== 1 || h.frame !== doc.frame || h.navigationType !== "historyApi"
+        || h.loader !== doc.loader || h.scheme !== d.scheme || h.path !== doc.path || h.urlSha256 !== doc.identityObservation.documentSha256
+        || t.receivedAt > h.receivedAt || h.receivedAt > doc.observedAt) return null;
+      return { before, doc, document, request, ...(hotwireHome ? { hotwireHistory: h } : { svelteKitHistory: h }) };
+    }
     return { before, doc, document, request };
   }
   if (!Array.isArray(journal.documents)) reasons.push("Native parser inventory unavailable");
@@ -469,7 +841,38 @@ function networkCoverage(journal, requests, sockets = [], routeReads = []) {
     const documents = bound ? finishedDocuments.filter(({ dispatch: d }) => d.frame === doc.frame && d.loader === doc.loader
       && d.path === doc.path && d.urlSha256 === identity.documentSha256) : [];
     const prior = previous.get(doc.frame), document = documents[0];
-    if (matched.length === 1 && documents.length === 1
+    if (doc.historyHome !== undefined) {
+      const { clickedAt, seenAt } = doc.historyHome ?? {};
+      const before = prior?.doc;
+      // Capture records only main-target history. A wrong frame or a detour
+      // after the last parser read cannot hide an extra event before the seal.
+      const history = events.filter((e) => e.event === "Page.navigatedWithinDocument"
+        && e.receivedAt >= before?.observedAt && e.receivedAt <= b.endedAt);
+      const [landing] = history;
+      const created = bound ? events.filter((e) => e.event === "Runtime.executionContextCreated" && e.default === true
+        && e.context === binding.context && e.uniqueId === binding.uniqueId && e.frame === doc.frame) : [];
+      if (!bound || journal.contextConfiguration?.leptosHome !== true || journal.contextConfiguration.javaScriptEnabled !== true
+        || journal.coverage?.runtime !== true
+        || !events.some((e) => e.event === "domain-enabled" && e.domain === "Runtime" && e.receivedAt <= b.startedAt)
+        || doc !== journal.documents.at(-1) || doc.path !== "/" || doc.frame !== journal.target?.target
+        || !before || before.path === "/" || before.loader !== doc.loader || before.realm !== doc.realm || before.scope === doc.scope
+        || before.identityObservation?.uniqueId !== identity.uniqueId || !inventories.has(prior.document)
+        || created.length !== 1 || !Number.isInteger(binding.context) || !finite(created[0].receivedAt) || !finite(binding.observedAt)
+        || created[0].receivedAt > binding.observedAt || binding.observedAt > before.observedAt
+        || ![clickedAt, seenAt].every(finite) || before.identityObservation.finishedAt > clickedAt
+        || seenAt > doc.observedAt || !landing || history.length !== 1 || landing.receivedAt < clickedAt || landing.receivedAt > seenAt
+        || landing.frame !== doc.frame || landing.navigationType !== "historyApi" || landing.loader !== doc.loader || landing.scheme !== "http:"
+        || landing.path !== "/" || landing.urlSha256 !== identity.documentSha256 || matched.length || documents.length
+        || landing.urlSha256 !== prior.document.dispatch.homeUrlSha256
+        || events.some((e) => e !== created[0] && e.receivedAt >= created[0].receivedAt && e.receivedAt <= identity.finishedAt
+          && (["Page.frameNavigated", "Page.frameDetached"].includes(e.event) && e.frame === doc.frame
+            || e.event === "Runtime.executionContextsCleared"
+            || e.event === "Runtime.executionContextCreated" && (e.context === binding.context || e.uniqueId === binding.uniqueId
+              || e.frame === doc.frame && e.default === true)
+            || e.event === "Runtime.executionContextDestroyed" && (e.context === binding.context || e.uniqueId === binding.uniqueId))))
+        reasons.push("Leptos Home has no bound same-document history observation");
+      else historyHomes.push({ before, doc, document: prior.document });
+    } else if (matched.length === 1 && documents.length === 1
       && (!prior || prior.document !== document || prior.doc.identityObservation.documentSha256 === identity.documentSha256)) {
       inventories.add(document);
       previous.set(doc.frame, { doc, document });
@@ -507,9 +910,9 @@ export function replacedRealm(before, after) {
 // Reuse the native redirect/clock/commit coverage rules without interpreting
 // JavaScript or assigning a Playwright request to a native dispatch.
 export function nativeNetworkRequests(journal, preNetworkBlocks = new Set()) {
-  const requests = [], reasons = [], routeReads = [], live = new Map(), events = journal?.events, b = journal?.boundaries;
+  const requests = [], reasons = [], routeReads = [], historyHomes = [], live = new Map(), events = journal?.events, b = journal?.boundaries;
   if (!Array.isArray(events) || !b || ![b.startedAt, b.applicationStartedAt, b.terminalStartedAt, b.endedAt].every((v, i, all) => Number.isFinite(v) && v >= 0 && (!i || all[i - 1] <= v)))
-    return { requests, routeReads, reasons: ["Native network journal/window unavailable"] };
+    return { requests, routeReads, historyHomes, reasons: ["Native network journal/window unavailable"] };
   const identities = redirectDispatchIdentities(events);
   for (const e of events) {
     if (e.event === "Network.requestWillBeSent" && ["http:", "https:"].includes(e.scheme)) {
@@ -554,8 +957,8 @@ export function nativeNetworkRequests(journal, preNetworkBlocks = new Set()) {
         || requestTime !== undefined && requestTime !== e.at) reasons.push("Native/network-stack dispatch clock identity differs");
     });
   }
-  reasons.push(...networkCoverage(journal, requests, [], routeReads));
-  return { requests, routeReads, reasons: [...new Set(reasons)] };
+  reasons.push(...networkCoverage(journal, requests, [], routeReads, historyHomes));
+  return { requests, routeReads, historyHomes, reasons: [...new Set(reasons)] };
 }
 
 // This proof is deliberately separate from the shared DOM/event-probe oracle.

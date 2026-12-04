@@ -11,11 +11,13 @@
 #   from two. An unsuccessful build leaves its error or timeout's status and timing at
 #   <directory>/<side>/unbuilt (see compare.mjs's STOPPED) and fails nothing here.
 #   Exit status 1, with nothing built, when there is no merge base.
-# bash job.sh read <directory> <cpu>
+# bash job.sh read <directory> <cpu> [--reuse-identical]
 #   Each build's switch capability, then the kept answers and readings (including idle) on both
 #   sides, then the turnover answers and readings. `compare.mjs --readings` names the runs.
 #   Each runs on base then head, the probe held to <cpu>. Clears both builds' previous evidence
 #   first. A build with `unbuilt` is not run at all, whatever it left.
+#   With --reuse-identical, check fresh checksums and, for matching probes, the capability
+#   records. Record the selected collection mode and collect head alone only when both agree.
 #   Just before launching timeout, sample the clock and skip the run if it is at or past
 #   STOP_AT (seconds since the epoch, required); otherwise the limit is the time left at that
 #   sample, at most 120 seconds, with 10 seconds' grace before KILL. A run that fails or is
@@ -27,7 +29,7 @@
 #   answer captures, request counts or allocation profiles. Never reuses a diagnostic directory.
 set -eo pipefail
 
-usage() { echo "usage: bash job.sh build <directory> | bash job.sh read <directory> <cpu> | bash job.sh diagnose <directory> <cpu> <new-diagnostic-directory>" >&2; exit 2; }
+usage() { echo "usage: bash job.sh build <directory> | bash job.sh read <directory> <cpu> [--reuse-identical] | bash job.sh diagnose <directory> <cpu> <new-diagnostic-directory>" >&2; exit 2; }
 kit=$(cd "$(dirname "$0")" && pwd -P)
 builds=${2:-}
 
@@ -47,7 +49,9 @@ run_timed() {
 
 case "${1:-}" in
 build)
-  [ $# -eq 2 ] || usage
+  [ $# -eq 2 ] && [ -n "$builds" ] || usage
+  # This invocation can replace the build records underneath earlier readings.
+  rm -f -- "$builds/collection"
   # The checkout's second parent is the head, and the merge base of its parents is where the
   # head left the base's branch.
   base=$(git merge-base 'HEAD^1' 'HEAD^2') || base=
@@ -60,6 +64,7 @@ build)
     commit=$base
     if [ "$side" = head ]; then commit=$head; fi
     mkdir -p "$builds/$side"
+    rm -f -- "$builds/$side/unbuilt" "$builds/$side/sha256"
     echo "$commit" > "$builds/$side/commit"
     began=$SECONDS
     status=0
@@ -82,7 +87,11 @@ build)
   ;;
 read|diagnose)
   mode=$1
-  if [ "$mode" = read ]; then [ $# -eq 3 ] || usage; else [ $# -eq 4 ] || usage; fi
+  if [ "$mode" = read ]; then
+    [ $# -eq 3 ] || { [ $# -eq 4 ] && [ "$4" = --reuse-identical ]; } || usage
+  else
+    [ $# -eq 4 ] || usage
+  fi
   cpu=$3
   : "${STOP_AT:?job.sh $mode: STOP_AT is not set}"
   # A build's probe, or nothing: for a build with `unbuilt`, though a build that was stopped
@@ -106,6 +115,7 @@ read|diagnose)
     return "$status"
   }
   output=$builds
+  sides=(base head)
   if [ "$mode" = read ]; then
     plan=readings
     node "$kit/compare.mjs" --readings > "$output/$plan"
@@ -113,6 +123,7 @@ read|diagnose)
     kept=${groups%% *}
     turnover=${groups#* }
     IFS=, read -r -a cases <<< "$kept,$turnover"
+    rm -f -- "$builds/collection"
     # Clear both sides before looking for a probe or checking the cutoff. Keep unrelated captures,
     # commits, checksums and build logs.
     for side in base head; do
@@ -126,20 +137,54 @@ read|diagnose)
       done < "$output/$plan"
       rm -f -- "${evidence[@]}"
     done
+    for side in base head; do
+      binary=$(probe "$side")
+      if [ -n "$binary" ] && [ -f "$binary.own-http1" ]; then cp "$binary.own-http1" "$builds/$side/own-http1"; fi
+    done
+    if [ "${4:-}" = --reuse-identical ]; then
+      declare -A digests=([base]=unbuilt [head]=unbuilt)
+      # Build failures keep their ordinary report. An executable that contradicts its build's
+      # saved checksum is not evidence for either a single reading or a two-build comparison.
+      for side in base head; do
+        binary=$(probe "$side")
+        if [ -z "$binary" ]; then
+          if [ -f "$builds/$side/unbuilt" ]; then continue; fi
+          echo "::error::the $side build has no executable probe" >&2
+          exit 1
+        fi
+        digest=$(sha256sum < "$binary")
+        digests[$side]=${digest%% *}
+        if ! printf '%s\n' "${digests[$side]}" | cmp -s -- - "$builds/$side/sha256"; then
+          echo "::error::the $side probe does not match its build checksum" >&2
+          exit 1
+        fi
+      done
+      if [ "${digests[base]}" != unbuilt ] && [ "${digests[base]}" = "${digests[head]}" ]; then
+        # The kit uses this sidecar when invoking the same bytes with the own HTTP/1 switch.
+        # Both probes use the same kit, CPU, allocator and environment in this job.
+        capability=$builds/head/own-http1
+        if ! cmp -s -- "$builds/base/own-http1" "$capability" ||
+           ! { printf 'with\n' | cmp -s -- - "$capability" || printf 'without\n' | cmp -s -- - "$capability"; }; then
+          echo "::error::identical probes do not have matching valid HTTP/1 capability records" >&2
+          exit 1
+        fi
+        printf 'single %s %s\n' "${digests[head]}" "$(cat "$capability")" > "$builds/collection"
+        sides=(head)
+        echo "Both builds produced the same verified probe; collecting one set of readings."
+      else
+        printf 'pair %s %s\n' "${digests[base]}" "${digests[head]}" > "$builds/collection"
+      fi
+    fi
     capture_answers() {
       local group=$1 side binary started=$SECONDS
       [ -n "$group" ] || return 0
-      for side in base head; do
+      for side in "${sides[@]}"; do
         binary=$(probe "$side")
         [ -n "$binary" ] || continue
         within node "$kit/count.mjs" "$binary" --cpu "$cpu" --answers "$builds/$side/answers" --cases "$group" < /dev/null || echo "::warning::not every answer from $side"
       done
       answers_seconds=$((answers_seconds + SECONDS - started))
     }
-    for side in base head; do
-      binary=$(probe "$side")
-      if [ -n "$binary" ] && [ -f "$binary.own-http1" ]; then cp "$binary.own-http1" "$builds/$side/own-http1"; fi
-    done
     answers_seconds=0
     capture_answers "$kept"
   else
@@ -174,7 +219,7 @@ read|diagnose)
   began=$SECONDS
   turnover_started=no
   while read -r file script options; do
-    # The plan puts turnover readings last. Take their captures on both sides just before them.
+    # The plan puts turnover readings last. Take their captures just before them.
     if [ "$mode" = read ] && [ "$turnover_started" = no ] && [ "$script" = count.mjs ]; then
       name=${file#*-}
       case ",$turnover," in
@@ -186,7 +231,7 @@ read|diagnose)
           ;;
       esac
     fi
-    for side in base head; do
+    for side in "${sides[@]}"; do
       if [ "$mode" = diagnose ]; then
         binary=${diagnostic_probes[$side]}
       else

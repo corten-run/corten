@@ -565,7 +565,7 @@ async fn compare_listed(
     if !(hyper.after.0.is_empty() && own.after.0.is_empty()) {
         bytes.extend_from_slice(last_request(stream.index).as_bytes());
     }
-    let stricter = class_by_bytes(&bytes, &own).filter(|(found, ..)| *found == class);
+    let stricter = class_by_bytes(&bytes, &own, HEAD_LIMIT).filter(|(found, ..)| *found == class);
     assert_eq!(judge(&hyper, &own, false, stricter), Verdict::Listed(class), "{label}:\n  hyper {hyper:?}\n  own   {own:?}");
     let calls = servers.each_ref().map(Server::take_calls);
     let hyper_label = format!("{label}, hyper");

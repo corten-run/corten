@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomUUID } from "node:crypto";
 import { chromium } from "@playwright/test";
-import { dispatch, readStore, semanticSignature, waitForSemanticChange, readAstroAnnouncement, waitForAstroRoute, observedFrame } from "./journey.mjs";
+import { afterHotwireRenderFrame, dispatch, readStore, semanticSignature, waitForSemanticChange, readAstroAnnouncement, waitForAstroRoute, observedFrame } from "./journey.mjs";
 import { inspectScopedBinding } from "./scopes.mjs";
 import { nativeDOM, nativeForm, observeNetwork } from "./observe.mjs";
 import { nuxtWriteEndpoint } from "./navigation.mjs";
@@ -273,6 +273,36 @@ test("reading the Astro announcement does not retain the replaced body", { timeo
       } finally { await page.close(); }
     }
   } finally { await browser.close(); }
+});
+
+test("Hotwire waits one real frame for the pinned render site without adopting a changed scope", async () => {
+  const pending = { realm: "realm", scope: "scope", document: { path: "/marketplace/en-US/item_1" }, at: performance.now(),
+    unattributed: { timers: 1 }, unattributedDetails: [{ kind: "timers", source: ["at test", "at a (/assets/turbo.min-9fd88cd5.js:5:2670)"] }] };
+  const noTimer = { ...pending, unattributed: { timers: 0 }, unattributedDetails: [] };
+  const foreign = { ...pending, unattributedDetails: [{ kind: "timers", source: ["at test", "at a (/assets/foreign.js:5:2670)"] }] };
+  let frames = 0, reads = 0;
+  const page = { async evaluate() { frames++; } };
+  const resources = { async checkpoint() { reads++; return { ...noTimer, at: performance.now() }; } };
+  assert.equal(await afterHotwireRenderFrame(page, resources, foreign, performance.now() + 5000), foreign);
+  assert.equal(await afterHotwireRenderFrame(page, resources, noTimer, performance.now() + 5000), noTimer);
+  assert.deepEqual([frames, reads], [0, 0]);
+  assert.equal((await afterHotwireRenderFrame(page, resources, pending, performance.now() + 5000)).unattributed.timers, 0);
+  assert.deepEqual([frames, reads], [1, 1]);
+  await assert.rejects(afterHotwireRenderFrame(page, { async checkpoint() { return { ...noTimer, scope: "new" }; } }, pending,
+    performance.now() + 5000), /Hotwire render scope changed/);
+  await assert.rejects(afterHotwireRenderFrame(page, resources, pending, performance.now() - 1), /exceeded the action deadline/);
+});
+
+test("Hotwire waits for pinned progress timers to clear, but never waits out another timer", async () => {
+  const timer = (site) => ({ kind: "timers", source: ["at test", `at progress (/assets/turbo.min-9fd88cd5.js:19:${site})`] });
+  const sample = (...sites) => ({ realm: "realm", scope: "scope", document: { path: "/marketplace/en-US/item_1" }, at: performance.now(),
+    unattributed: { timers: sites.length }, unattributedDetails: sites.map(timer) });
+  const page = { async evaluate() {} }, first = sample(1085, 859), released = sample(), unknown = sample(1288, 1289);
+  const snapshots = [sample(1288), released];
+  const resources = { async checkpoint() { assert.ok(snapshots.length); return snapshots.shift(); } };
+  assert.equal(await afterHotwireRenderFrame(page, resources, first, performance.now() + 1000), released);
+  assert.equal(snapshots.length, 0);
+  assert.equal(await afterHotwireRenderFrame(page, resources, unknown, performance.now() + 1000), unknown);
 });
 
 test("CDP reads TanStack's mounted lexical binding without submitting or saving scope contents", { timeout: 30000 }, async () => {

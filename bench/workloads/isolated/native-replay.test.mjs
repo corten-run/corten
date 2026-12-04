@@ -9,7 +9,7 @@ import { mock, test } from "node:test";
 import { contractSha256, groupNames, selectedApps } from "../registry.mjs";
 import { productionFixture } from "../../json-api/production-fixtures.mjs";
 import { descriptor as jsonDescriptor } from "../../json-api/contract.mjs";
-import { apparatusSources } from "../../catalog/apparatus.mjs";
+import { apparatusSources, runtimeApparatusSources, runtimeRawSchema } from "../../catalog/apparatus.mjs";
 import { cpuSettings } from "../../catalog/contract.mjs";
 
 const seams = new Map();
@@ -116,6 +116,21 @@ test("catalog worker source receipts must match the bound commit even after full
   assert.equal((await inspectNative(f.binding, f.folder)).status, "invalid");
   save(proof); rmSync(join(f.folder, "apparatus-source.json"));
   assert.equal((await inspectNative(f.binding, f.folder)).status, "blocked");
+});
+
+test("new Catalog runtime evidence binds the probe source in the measured checkout", async (t) => {
+  const f = fixture(t, "catalog-page"), hash = (text) => createHash("sha256").update(text).digest("hex");
+  const files = Object.fromEntries(runtimeApparatusSources.map((path) => [path, hash(path)]));
+  const text = JSON.stringify({ schema: "catalog-apparatus-source/v1", commit: f.summary.commit, files });
+  f.binding.sources = { commit: f.summary.commit, files: Object.entries(files).map(([path, sha256]) => ({ path, sha256 })) };
+  f.summary.savedEvidence = { schema: runtimeRawSchema, apparatusSourceSha256: hash(text) };
+  writeFileSync(join(f.folder, "apparatus-source.json"), text);
+  writeFileSync(join(f.folder, "summary.json"), JSON.stringify(f.summary));
+  action = "normal";
+  assert.equal((await inspectNative(f.binding, f.folder)).status, "verified");
+  const probe = f.binding.sources.files.find((row) => row.path === "bench/catalog/runtime-version.mjs");
+  probe.sha256 = hash("other probe source");
+  assert.equal((await inspectNative(f.binding, f.folder)).status, "invalid");
 });
 
 test("client registered replay uses the same saved verifier for v2, v3 and v4, never unknown schemas", async (t) => {

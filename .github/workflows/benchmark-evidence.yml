@@ -12,6 +12,10 @@ on:
         description: Run only the native Linux check
         type: boolean
         default: false
+      cold_tools:
+        description: Build each Evidence suite's tools from signed source instead of sharing the Git install
+        type: boolean
+        default: false
       docker_exit_control:
         description: Also exercise the experimental Docker cgroup exit control
         type: boolean
@@ -71,9 +75,44 @@ jobs:
           GITHUB_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
         run: node scripts/benchmark-scope.mjs evidence-cumulative-v1
 
-  evidence:
+  evidence-tools:
     needs: scope
-    if: needs.scope.outputs.run == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.native_only)
+    if: needs.scope.outputs.run == 'true' && !(github.event_name == 'workflow_dispatch' && (inputs.native_only || inputs.cold_tools))
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      base: ${{ steps.export.outputs.base }}
+      binding: ${{ steps.export.outputs.binding }}
+      sha256: ${{ steps.export.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - id: export
+        continue-on-error: true
+        run: bash scripts/benchmark-evidence-tools.sh export "$RUNNER_TEMP/evidence-git"
+      - id: upload
+        if: steps.export.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: evidence-git-v1-${{ steps.export.outputs.input_key }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/evidence-git/git-install.tar.gz
+          retention-days: 2
+          compression-level: 0
+          if-no-files-found: error
+
+  evidence:
+    needs: [scope, evidence-tools]
+    # An unavailable/expired handoff must not skip the suites or require rerunning their siblings.
+    if: >-
+      ${{ !cancelled() && needs.scope.result == 'success' && needs.scope.outputs.run == 'true'
+      && !(github.event_name == 'workflow_dispatch' && inputs.native_only) }}
     name: benchmark evidence (${{ matrix.suite }})
     runs-on: ubuntu-26.04
     timeout-minutes: 40
@@ -100,11 +139,28 @@ jobs:
       - run: npm --prefix bench ci
       - run: npm --prefix bench/browser ci
         if: matrix.suite == 'browser'
-      - name: Prepare the existing Git-capable Playwright test image
+      - id: download
+        name: Download the immutable Git install from this run
+        if: needs.evidence-tools.result == 'success' && needs.evidence-tools.outputs.artifact != ''
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.evidence-tools.outputs.artifact }}
+          path: ${{ runner.temp }}/evidence-git
+      - name: Verify the install and prepare the Git-capable Playwright image
+        env:
+          DOWNLOAD_OUTCOME: ${{ steps.download.outcome }}
+          PLAYWRIGHT_BASE: ${{ needs.evidence-tools.outputs.base }}
+          TOOL_BINDING: ${{ needs.evidence-tools.outputs.binding }}
+          TOOL_SHA256: ${{ needs.evidence-tools.outputs.sha256 }}
         run: |
-          image="mcr.microsoft.com/playwright:v$(node -p 'require("@playwright/test/package.json").version')-noble"
-          docker pull "$image"
-          docker build --build-arg PLAYWRIGHT_IMAGE="$image" -f bench/workloads/test-tools.Dockerfile -t corten-evidence-tools .
+          if [[ "$DOWNLOAD_OUTCOME" == success ]]; then
+            bash scripts/benchmark-evidence-tools.sh reuse "$RUNNER_TEMP/evidence-git" "$PLAYWRIGHT_BASE" "$TOOL_BINDING" "$TOOL_SHA256"
+          else
+            echo "::notice::No same-run Git install downloaded; using the cold build."
+            bash scripts/benchmark-evidence-tools.sh cold
+          fi
       - name: Run serial evidence controls as the checkout owner
         env:
           SUITE: ${{ matrix.suite }}

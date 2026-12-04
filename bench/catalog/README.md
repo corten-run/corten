@@ -298,7 +298,7 @@ attempts or passing checks.
 
 Grouped campaigns additionally use `verify.mjs FOLDER cN FULL_COMMIT`, run from a checkout of
 FULL_COMMIT (for example `git worktree add --detach <dir> FULL_COMMIT`), to replay
-`catalog-saved-evidence/v2`, `catalog-saved-evidence/v3` or `catalog-saved-evidence/v4` observations without running Docker, Git or a browser.
+`catalog-saved-evidence/v2` through `catalog-saved-evidence/v5` observations without running Docker, Git or a browser.
 This schema requires the selected k6 image, platform and actual executable version;
 older evidence is not retroactively assigned that identity.
 The native producer preserves the fixture, checker receipts, native build/image
@@ -368,6 +368,14 @@ are installed shared runtimes, not evidence of which version the host resolved. 
 Elixir, OTP major and ERTS from the release and, when the file is present, the OTP patch used to
 build the release as `otpBuild`. Older Phoenix images without that file report no OTP patch.
 See [build-toolchain evidence](../workloads/deployments.md#build-toolchain-evidence-in-native-images).
+
+New timed Catalog group attempts also save `runtime-observations.json`. The same
+image probes run only after every timed window, or after the functional gate if
+it stops timing. The receipt covers every selected app and binds each entry to
+its built image ID and the measured commit. A failed or unsupported probe records
+an unavailable reason; a probe cleanup failure still fails normal cleanup. Raw
+replay checks the inventory, fields and artifact digest, and a verified report
+points to the receipt. Older rounds do not require or gain these observations.
 The flag is not available on grouped or timed runs; these observations do not qualify a result.
 
 Catalog Contract and the Catalog observer diagnostic run on hosted Ubuntu 26.04. This is the
@@ -548,8 +556,9 @@ remain independent and unchanged.
 
 ### Fixed upstream workers
 
-New explicit group runs write `catalog-saved-evidence/v4` and
-`catalog-timed-phase/v2`. The version selects `node-cluster-2/v1`: exactly two
+New explicit timed group runs write `catalog-saved-evidence/v5` and
+`catalog-timed-phase/v2`. The worker-aware evidence (also used by old v4 rounds)
+selects `node-cluster-2/v1`: exactly two
 long-lived Node request workers and one coordinator, all inside the unchanged
 2-CPU/512-MiB upstream container. Each Node process has a 64-MiB V8 old-space cap;
 this is not an increase in container memory. There is no respawn, retry,
@@ -739,11 +748,19 @@ parity, which imports it. Benchmark Evidence and the kernel checks still run for
 three paths. Other Fullstack Browser files use the shared-input rule.
 
 The Leptos and Topcoat `Cargo.lock` files, Rails `Gemfile.lock` and `README.md`, and
-Laravel `composer.lock` under `bench/live/apps` belong to separate Live builds.
+Laravel `composer.lock`, `Dockerfile`, `README.md` and `test/inputs.mjs` under
+`bench/live/apps` belong to separate Live builds and their checks.
 They do not select the Catalog harness, parity or JSON jobs; the scope job still runs.
 The corresponding locks under `bench/fullstack/apps` still select their adapters.
 Benchmark Evidence and the kernel checks still see these files. Other files under
 `bench/live` use the shared-input rule except the Corten lock listed above.
+
+The workload-only `bench/workloads/deployments.test.mjs`,
+`bench/workloads/cloud-account-settlement.test.mjs` and the settlement test's
+`cloud-account-settlement-fixture.mjs` do not select Catalog harness, parity or JSON
+jobs. The tests still run in `npm run check:workloads`; all three paths still select
+Benchmark Evidence and the kernel checks. The production deployment and account
+code still use the shared-input rule.
 
 The runner creates the shared upstream container with `--pull=missing`. Docker reuses
 the pinned Node image for the requested platform or downloads it within the ten-minute

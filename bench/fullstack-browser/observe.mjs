@@ -5,11 +5,11 @@ import { intentionalDisabledPreload, isScriptPreload } from "../catalog/check.mj
 import { discoverReactEndpoint } from "./bindings.mjs";
 import { observeBindingLinks } from "./binding-links.mjs";
 import { inspectScopedBinding } from "./scopes.mjs";
-import { singleFetchData } from "./navigation.mjs";
+import { leptosFormEnhancement, leptosPayloadSha256, singleFetchData, svelteKitDataLimit, svelteKitDataProof, svelteKitDataType } from "./navigation.mjs";
 import { NativeNetworkAudit, responseDateHash } from "./cancellations.mjs";
 import { performance } from "node:perf_hooks";
 import { installResourceObserver, ResourceAudit } from "./resources.mjs";
-import { PlatformLifecycle } from "./lifecycle.mjs";
+import { boundedSend, PlatformLifecycle, svelteKitDataDestination } from "./lifecycle.mjs";
 import { collectBrowserDOM } from "./native-browser-dom.mjs";
 import { retainBrowserDOMProjection } from "./native-responses.mjs";
 
@@ -51,6 +51,13 @@ export function observeNetwork(page) {
     const row = { id: randomUUID(), ...publicURL(request.url()), scheme: new URL(request.url()).protocol, urlSha256: sha256(request.url()), method: request.method(), transport: transportOf(request),
       resource: request.resourceType(), status: null, completed: false, input: null, components: [], failure: null, bytes: null, bodySha256: null, type: null, encoding: null, hasCsp: false };
     rows.push(row); byRequest.set(request, row); byId.set(row.id, request); bindings.set(request, formBinding);
+    if (row.method === "POST" && row.resource === "fetch" && formBinding?.leptosAction === row.path
+      && formBinding.enhancement?.path === row.path) {
+      try {
+        const frame = request.frame();
+        if (frame === page.mainFrame()) row.leptos = { documentSha256: sha256(frame.url()), at: null, payloadSha256: leptosPayloadSha256(request) };
+      } catch { /* An unavailable native frame leaves the write unproved. */ }
+    }
     notify();
     track((async () => {
       let input = publicInput(request, formBinding);
@@ -74,6 +81,7 @@ export function observeNetwork(page) {
     const row = byRequest.get(request), response = await request.response();
     if (!row || !response) return;
     row.completed = true;
+    if (row.leptos) row.leptos.at = request.timing().startTime;
     const size = await request.sizes();
     // responseBodySize is the encoded body, not the decoded body. Header sizes
     // are Playwright's HTTP size estimate, not TLS/link-layer traffic.
@@ -92,10 +100,15 @@ export function observeNetwork(page) {
         row.transport = "router";
       }
     }
-    if (row.transport === "router" && /\/__data\.json$/.test(row.path) && /^application\/json\b/.test(row.type ?? "")) {
+    const destination = row.method === "GET" && row.status === 200 && row.resource === "fetch" && svelteKitDataType(row.type)
+      && svelteKitDataDestination(request.url());
+    if (destination && row.transport === (destination.path === "/" ? "fetch" : "router") && body.length <= svelteKitDataLimit) {
       try {
         const value = JSON.parse(body.toString("utf8"));
-        if (value.type === "data" && Array.isArray(value.nodes)) row.nativeData = { framework: "sveltekit", type: value.type, nodes: value.nodes.map((node) => node?.type ?? null) };
+        if (value?.type !== "data" || !Array.isArray(value.nodes) || value.nodes.length > 16) return;
+        const nodes = value.nodes.map((node) => node === null ? null : node?.type ?? undefined);
+        const data = { framework: "sveltekit", type: value.type, nodes };
+        if (svelteKitDataProof(data, body.length)) row.nativeData = data;
       } catch { /* A malformed native payload is retained, never normalized. */ }
     }
   })().finally(notify)); });
@@ -125,6 +138,98 @@ export function observeNetwork(page) {
       }
       throw new Error("Native request completion not observed within the action deadline");
     } };
+}
+
+export class LeptosSubmitTeardownError extends Error {
+  constructor() { super("Leptos submit observer teardown unconfirmed"); }
+}
+
+export async function observeLeptosSubmit(page, formReceipt) {
+  const expected = formReceipt?.enhancement?.documentSha256;
+  if (!expected) return null;
+  let cdp, objectId, possiblyArmed = false;
+  const call = async (functionDeclaration) => (await boundedSend(cdp, "Runtime.callFunctionOn",
+    { functionDeclaration, objectId, returnByValue: true, silent: true })).result?.value;
+  const finish = async () => {
+    if (!cdp) return null;
+    try {
+      if (!possiblyArmed) return null;
+      const result = objectId && await call("function () { return this.finish(); }").catch(() => null);
+      if (result?.removed !== true) throw new LeptosSubmitTeardownError();
+      return result.receipt;
+    } finally {
+      const session = cdp;
+      cdp = null;
+      // Transport detach cannot prove listener removal or hold up context closure.
+      void Promise.resolve().then(() => session.detach()).catch(() => {});
+    }
+  };
+  // The page's JavaScript can rewrite both an Event instance and its main-world
+  // prototype. Listen in an isolated world and read the native timestamp in flight.
+  const arm = () => {
+      const form = document.querySelector(".marketplace__alert form");
+      if (!(form instanceof HTMLFormElement)) return null;
+      const url = location.href;
+      const current = () => form.isConnected && location.href === url && document.querySelector(".marketplace__alert form") === form;
+      const declaration = () => {
+        const action = new URL(form.action);
+        return current() && action.origin === location.origin
+          ? { method: form.method.toUpperCase(), path: action.pathname, action: action.href,
+            endpoint: form.getAttribute("data-leptos-alert-action"), url } : null;
+      };
+      const observed = declaration();
+      if (!observed) return null;
+      const elapsedMs = Object.getOwnPropertyDescriptor(Event.prototype, "timeStamp").get;
+      const timeOrigin = performance.timeOrigin;
+      let count = 0, submit = null;
+      const read = (event) => {
+        count = Math.min(count + 1, 2);
+        const declared = declaration(), buttons = form.querySelectorAll('[type="submit"]');
+        if (event instanceof SubmitEvent && event.isTrusted && event.target === form
+          && buttons.length === 1 && event.submitter === buttons[0] && buttons[0].form === form
+          && declared?.method === observed.method && declared.action === observed.action
+          && declared.endpoint === observed.endpoint && event.cancelable) submit = { event, declared, at: elapsedMs.call(event), prevented: null };
+      };
+      // Snapshot during propagation. The Event can acquire defaultPrevented
+      // later, even after its default action has already run.
+      const cancellation = (event) => {
+        if (submit?.event === event && event.eventPhase === Event.BUBBLING_PHASE)
+          submit.prevented = event.defaultPrevented;
+      };
+      form.addEventListener("submit", read, { capture: true, passive: true });
+      window.addEventListener("submit", cancellation, { passive: true });
+      return { observed, finish: () => {
+        form.removeEventListener("submit", read, true);
+        window.removeEventListener("submit", cancellation);
+        const receipt = count === 1 && submit && submit.prevented !== null && current()
+          ? { ...submit.declared, timeOrigin, elapsedMs: submit.at, prevented: submit.prevented } : null;
+        return { removed: true, receipt };
+      } };
+  };
+  try {
+    cdp = await page.context().newCDPSession(page);
+    const { frameTree } = await boundedSend(cdp, "Page.getFrameTree");
+    const { executionContextId: contextId } = await boundedSend(cdp, "Page.createIsolatedWorld",
+      { frameId: frameTree.frame.id, worldName: "corten-leptos-submit" });
+    possiblyArmed = true; // A lost reply cannot prove these listeners were never installed.
+    const { result, exceptionDetails } = await boundedSend(cdp, "Runtime.evaluate", { expression: `(${arm.toString()})()`, contextId, silent: true });
+    if (!exceptionDetails && result?.subtype === "null" && result.value === null) possiblyArmed = false;
+    objectId = result?.objectId;
+    const observed = objectId && await call("function () { return this.observed; }");
+    if (observed && sha256(observed.url) === expected && observed.method === formReceipt.method
+      && observed.path === formReceipt.action && observed.endpoint === formReceipt.leptosAction) {
+      const formNode = randomUUID(), formActionSha256 = sha256(observed.action);
+      return { form: { ...formReceipt, enhancement: { ...formReceipt.enhancement, formNode, formActionSha256 } },
+        finish: async () => {
+          const receipt = await finish();
+          return receipt && { formNode, formActionSha256: sha256(receipt.action), method: receipt.method,
+            endpoint: receipt.endpoint, documentSha256: sha256(receipt.url), at: receipt.timeOrigin + receipt.elapsedMs,
+            timeOrigin: receipt.timeOrigin, elapsedMs: receipt.elapsedMs, prevented: receipt.prevented, preventionBasis: "window-bubble" };
+        } };
+    }
+  } catch { /* No mounted form binding. */ }
+  await finish();
+  return null;
 }
 
 // Read native bindings, never install a common navigation/form implementation.
@@ -168,6 +273,8 @@ export function nativeDOM() {
       reactRouter: /__reactRouter/.test(inline), sveltekit: /__sveltekit/.test(inline), astro: Boolean(document.querySelector('meta[name="generator"][content^="Astro"]')) || scriptPaths.some((s) => /^\/_astro\/ClientRouter\.astro_/.test(s)),
       tanstack: /\$TSR|__TSR|tsr-stream/.test(inline), leptos: scriptPaths.some((s) => /leptos|hydrate/.test(s)) || /\.wasm|wasm_bindgen/.test(inline) },
     form: form ? { method: form.method.toUpperCase(), action: new URL(form.action).pathname,
+      ...(form.getAttribute("data-leptos-alert-action") === "/api/marketplace-alert"
+        && new URL(form.action).origin === location.origin ? { leptosAction: "/api/marketplace-alert" } : {}),
       fields: [...form.elements].map((el) => el.name).filter(Boolean),
       models: Object.fromEntries([...form.elements].filter((el) => ["email", "target_price"].includes(el.name)).map((el) => [el.name,
         [...el.attributes].find((a) => /^wire:model(?:\.|$)/.test(a.name))?.value ?? null])),
@@ -179,6 +286,8 @@ export function nativeDOM() {
 }
 export async function nativeForm(page, native, app, js, cdp, inspect = true, bindingWindow = null) {
   const form = native.form;
+  if (form && js && app === "leptos" && native.markers?.leptos)
+    form.enhancement = leptosFormEnhancement(form, page.url());
   if (form && js && inspect && app === "nextjs") {
     const observed = await observeBindingLinks(cdp, ".marketplace__alert form", page.url(), bindingWindow);
     const diagnostics = [];

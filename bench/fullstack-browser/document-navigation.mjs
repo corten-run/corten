@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { replacedRealm, validatePlatformRetirement } from "./lifecycle.mjs";
+import { hotwireModulePaths, hotwireObserverSha256, hotwireHiddenClockRegistration, hotwireHomeTimers, hotwireProgressPending, hotwireRegistrationSet, hotwireRenderFramePending,
+  leptosObserverSha256, replacedRealm, validatePlatformRetirement } from "./lifecycle.mjs";
 import { readbackEntries, reconcileNativeNetwork, reconcileRequests, semanticRequestKey } from "./ledger.mjs";
 import { replayPeerApplicability, replayWorkerAbsence } from "./native-lifetimes.mjs";
 import { reconcileUpstream } from "./upstream.mjs";
+import { nativeOriginId } from "./cancellations.mjs";
 
 const keys = ["subscriptions", "connections", "listeners", "timers", "pendingTasks"];
 const empty = (counts) => counts && Object.keys(counts).length === keys.length && keys.every((key) => counts[key] === 0);
@@ -12,9 +15,472 @@ const same = (a, b, reason) => need(isDeepStrictEqual(a, b), reason);
 const ordered = (...times) => times.every((t, i) => Number.isFinite(t) && t >= 0 && (!i || t >= times[i - 1]));
 const sameScope = (a, b) => a?.realm === b?.realm && a?.scope === b?.scope;
 
+// The terminal return is to a bare item URL, but its native Leptos POST
+// declaration includes both default controls. No other query is admitted here.
+export function leptosCleanupAction(documentURL, { path, locale }) {
+  const url = URL.parse(documentURL);
+  const item = /^\/marketplace\/(en-US|fr-FR|de-DE)\/item_[1-9]\d*$/.exec(path);
+  if (!item || item[1] !== locale || !url || url.pathname !== path || url.protocol !== "http:" || url.hostname !== "127.0.0.1"
+    || url.username || url.password || url.href !== url.origin + path) return null;
+  return url.href + "?seller=&sort=asc";
+}
+
 export const oldHomeCancellation = "Chromium canceled the retired Corten document's Home GET during cleanup";
 export const accountsForActionResources = (proof, action) => proof?.initialDocumentResources?.includes(action)
   || proof?.cortenDocumentResources?.includes(action);
+
+// Only these two hydration call paths in reviewed emitted bodies are known.
+// CDP uses byte offsets for Wasm and zero-based line/column for JavaScript.
+const leptosBootstrap = {
+  glue: "fa8ee094351a26a476ee1fd20e3bb8d1d11f421a41472d57396204c3c99cdced",
+  wasm: "1f27b3a52dc241690fe4efe035756325ede6cac7f7e5f38abeca9cca118b2e22",
+  sites: [1497, 20476, 1475, 797731, 530332, 469205, 469554, 1071530, 1676],
+};
+export const unattributedCleanup = "Unattributed native resources prevent page-ownership qualification";
+
+// Call sites from the pinned Marketplace build, not a framework-wide allowance.
+// The CDP source hash must also match the exact response body in this loader.
+const router = "a013bd32d197e2f76230fcf737ddfe497cdfeb5a0759aabffc8056ea511326a6";
+const forms = "e639ea28cd815a4a289be806a19604c97aae505570ff30c2bd2a4f960891e4c9";
+const paths = {
+  [router]: "/_app/immutable/chunks/Cc7E-Fh2.js",
+  [forms]: "/_app/immutable/chunks/BPuo5_N9.js",
+};
+const sites = new Map([
+  ...[18407, 18637, 18731, 20568, 21486, 21751].map((column) => [`listeners:window:2:${column}:${router}`, "router"]),
+  ...[15694, 16055, 16089, 18812, 20015].map((column) => [`listeners:document-element:2:${column}:${router}`, "router"]),
+  [`listeners:document:0:30213:${forms}`, "forms"],
+  [`timers:one-shot-clock:1:18304:${router}`, "version-check"],
+  [`timers:one-shot-clock:2:19872:${router}`, "navigation"],
+]);
+const positive = (n) => Number.isSafeInteger(n) && n > 0;
+const text = (v) => typeof v === "string" && v.length > 0;
+const digest = (v) => typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
+const one = (rows) => rows.length === 1 ? rows[0] : null;
+
+function bodyMatches(events, ns, realm, commit, path, urlSha256, bodySha256, at) {
+  const d = one(events.filter((r) => r.event === "Network.requestWillBeSent"
+    && r.frame === realm.frame && r.loader === realm.loader && r.path === path));
+  if (!d || d.type !== "Script" || d.method !== "GET" || d.redirectStatus !== null || d.sameDocumentOrigin !== true
+    || d.urlSha256 !== urlSha256 || !text(d.request)) return false;
+  const rows = events.filter((r) => r.request === d.request);
+  const find = (event) => one(rows.filter((r) => r.event === event));
+  const r = find("Network.responseReceived"), f = find("Network.loadingFinished"), body = find("native-response-body");
+  return d === find(d.event) && r?.status === 200 && r.type === "Script" && r.frame === realm.frame && r.loader === realm.loader
+    && f && !rows.some((r) => r.event === "Network.loadingFailed") && body?.observerSession === ns.observerSession
+    && body.targetId === ns.targetId && body.originId === nativeOriginId(ns, d, 0) && body.hop === 0
+    && body.dispatchAt === d.at && body.frame === realm.frame && body.loader === realm.loader
+    && body.method === "GET" && body.status === 200 && body.urlSha256 === urlSha256 && body.bodySha256 === bodySha256
+    && positive(body.bytes) && body.bytes <= 1024 ** 2 && body.receivedAt - body.queuedAt <= 1000
+    && ordered(commit.receivedAt, d.receivedAt, r.receivedAt, f.receivedAt, body.queuedAt, body.startedAt, body.receivedAt, at);
+}
+
+function moduleDocumentBinding(j, sample, receipt, start, end, throughSeal) {
+  const b = j?.boundaries, events = j?.events;
+  if (j?.schema !== "native-browser-platform-lifetimes/v2" || j.contextConfiguration?.javaScriptEnabled !== true
+    || j.coverage?.runtime !== true || j.coverage.pageFrames !== true || j.coverage.pageNetwork !== true
+    || !Array.isArray(events) || events.length > 100000 || !Array.isArray(j.realms)
+    || !sample || !receipt || !text(sample.observer) || !text(sample.scope)
+    || !text(sample.realm) || sample.scriptExecutionEnabled !== true || sample.unsupported?.length !== 0
+    || !ordered(b?.applicationStartedAt, start, sample.at, receipt.observedAt, end, b?.endedAt)
+    || sample.observer !== receipt.observer || sample.scope !== receipt.scope || sample.realm !== receipt.realm) return null;
+  const realm = one(j.realms.filter((r) => r.realm === sample.realm));
+  const ns = one(events.filter((r) => r.event === "native-network-observer"));
+  if (!realm || !ns || realm.frame !== j.target?.target || ns.targetId !== realm.frame || ns.namespaceKind !== "observer-assigned"
+    || !text(ns.observerSession) || !ordered(ns.receivedAt, b.startedAt) || !text(realm.loader) || !text(realm.uniqueId) || !positive(realm.context)
+    || ["context", "uniqueId", "frame", "loader"].some((key) => receipt[key] !== realm[key])) return null;
+  if (throughSeal) {
+    const terminal = one(events.filter((r) => r.event === "Target.getTargets" && r.phase === "terminal"));
+    if (!terminal || !ordered(receipt.observedAt, terminal.startedAt, terminal.receivedAt, b.endedAt)
+      || !Array.isArray(terminal.targets) || !Array.isArray(terminal.observedContexts)) return null;
+    const page = one(terminal.targets.filter((r) => r?.target === realm.frame));
+    const context = one(terminal.observedContexts.filter((r) => r?.frame === realm.frame && r.default === true));
+    const home = j.documents?.at(-1);
+    if (page?.type !== "page" || !text(j.target.context) || page.context !== j.target.context || page.path !== "/"
+      || page.scheme !== "http:" || !digest(page.urlSha256) || page.urlSha256 !== home?.identityObservation?.documentSha256
+      || home.path !== "/" || home.scope !== sample.scope || home.realm !== realm.realm
+      || home.frame !== realm.frame || home.loader !== realm.loader || home.identityObservation.uniqueId !== realm.uniqueId
+      || !ordered(home.observedAt, home.identityObservation.startedAt, home.identityObservation.finishedAt, sample.at)
+      || context?.context !== realm.context || context.uniqueId !== realm.uniqueId) return null;
+  }
+  const commit = one(events.filter((r) => r.event === "Page.frameNavigated" && r.frame === realm.frame && r.loader === realm.loader));
+  const created = one(events.filter((r) => r.event === "Runtime.executionContextCreated" && r.default === true
+    && r.context === realm.context && r.uniqueId === realm.uniqueId && r.frame === realm.frame));
+  const liveUntil = throughSeal ? b.endedAt : receipt.observedAt;
+  if (commit?.parent !== null || !created || !ordered(b.applicationStartedAt, commit.receivedAt, created.receivedAt, realm.observedAt, sample.at)
+    || events.some((r) => r !== created && created.receivedAt <= r.receivedAt && r.receivedAt <= liveUntil
+      && (r.event === "Runtime.executionContextsCleared"
+        || r.event === "Target.targetDestroyed" && r.target === realm.frame
+        || r.event === "Runtime.executionContextDestroyed" && (r.context === realm.context || r.uniqueId === realm.uniqueId)
+        || r.event === "Runtime.executionContextCreated" && (r.context === realm.context || r.default && r.frame === realm.frame)
+        || ["Page.frameNavigated", "Page.frameDetached"].includes(r.event) && r.frame === realm.frame))) return null;
+  return { events, ns, realm, commit };
+}
+
+// This proves one resource snapshot only. It cannot settle navigation,
+// retirement, the request ledger, or the cell verdict.
+export function replaySvelteKitDocumentSample(j, sample, receipt, { start, end, settled, throughSeal = false }) {
+  const counts = sample?.unattributed, active = sample?.unattributedDetails;
+  if (typeof settled !== "boolean" || !Array.isArray(active) || !Array.isArray(receipt?.registrations)
+    || active.length !== receipt.registrations.length || active.length < 12 || active.length > 14
+    || counts?.subscriptions !== 0 || counts?.connections !== 0 || counts?.pendingTasks !== 0 || Object.keys(counts).length !== 5
+    || counts.listeners !== active.filter((row) => row?.kind === "listeners").length
+    || counts.timers !== active.length - counts.listeners) return false;
+  const binding = moduleDocumentBinding(j, sample, receipt, start, end, throughSeal);
+  if (!binding) return false;
+  const { events, ns, realm, commit } = binding;
+  const seen = new Set(), ids = new Set(), targets = new Map(), bodies = new Map(), kinds = [];
+  for (const [i, tuple] of receipt.registrations.entries()) {
+    if (!Array.isArray(tuple) || tuple.length !== 8) return false;
+    const [kind, id, target, type, line, column, url, body] = tuple;
+    const detail = active[i], key = `${kind}:${type}:${line}:${column}:${body}`, site = sites.get(key);
+    if (!site || seen.has(key) || ids.has(id) || !positive(id) || !positive(target) || !digest(url)
+      || settled && site === "navigation" || !Number.isSafeInteger(line) || !Number.isSafeInteger(column)
+      || detail?.kind !== kind || detail.documentTarget?.length !== 3
+      || [id, target, type].some((v, k) => v !== detail.documentTarget[k])) return false;
+    // The listeners on Window and the document element must really share
+    // their respective target; the clocks each have their own identity.
+    if (kind === "listeners") {
+      if (targets.has(type) && targets.get(type) !== target) return false;
+      targets.set(type, target);
+    }
+    if (!bodies.has(body)) {
+      if (!bodyMatches(events, ns, realm, commit, paths[body], url, body, sample.at)) return false;
+      bodies.set(body, url);
+    } else if (bodies.get(body) !== url) return false;
+    kinds.push(site); seen.add(key); ids.add(id);
+  }
+  return kinds.filter((kind) => kind === "router").length === 11 && kinds.includes("version-check")
+    && new Set(targets.values()).size === targets.size;
+}
+
+// Existing action/retirement, request and DOM checks still run. These are
+// only the SvelteKit document registrations, not page-owned resources.
+export function replaySvelteKitDocumentResources(e, profile, { actionTimeoutMs, observationMs, maxCleanupMs }, app) {
+  const refused = { actions: [], cleanup: false };
+  if (app !== "sveltekit" || e?.architecture !== app || profile.js !== true) return refused;
+  const j = e.platformLifecycle, b = j?.boundaries, c = e.nativeCleanup, rows = e.steps;
+  const identities = new Map(), observers = new Set();
+  function checkpoint(sample, receipt, path, start, end, settled, throughSeal = false) {
+    if (!sample || observers.has(sample.observer) || sample.document?.path !== path
+      || !Array.isArray(sample.scopes) || sample.scopes.some((s) => !text(s?.scope))
+      || new Set(sample.scopes.map((s) => s.scope)).size !== sample.scopes.length
+      || sample.scopes.filter((s) => s.scope === sample.scope && s.connected === true).length !== 1
+      || sample.scopes.some((s) => s.scope !== sample.scope && (s.connected !== false || !empty(s.owned)))
+      || !replaySvelteKitDocumentSample(j, sample, receipt, { start, end, settled, throughSeal })) return false;
+    observers.add(sample.observer);
+    for (const [kind, id, target, type, line, column, , body] of receipt.registrations) {
+      // Each navigation can start its own copy of this short timer. The
+      // settled checkpoint still requires it to have gone.
+      if (sites.get(`${kind}:${type}:${line}:${column}:${body}`) === "navigation") continue;
+      const key = JSON.stringify([sample.realm, kind, type, line, column, body]);
+      const value = JSON.stringify([id, target]);
+      if (identities.has(key) && value !== identities.get(key)) return false;
+      identities.set(key, value);
+    }
+    return true;
+  }
+  if (j?.contextConfiguration?.svelteKitData !== true || j.observationFailures?.length !== 0
+    || !Array.isArray(rows) || !rows.length || rows.length !== profile.steps.length) return refused;
+  for (const [i, row] of rows.entries()) {
+    const first = row.resourcesAtDOM, last = row.resources, start = row.dispatchStartedAt;
+    const end = Math.min(start + actionTimeoutMs, rows[i + 1]?.dispatchStartedAt ?? c?.before?.at);
+    if (!isDeepStrictEqual(row.action, profile.steps[i]) || !first || !last || !sameScope(first, last) || last.scope !== row.dom?.scope
+      || !checkpoint(first, row.svelteKitRuntimeAtDOM, row.action.path, start, last.at, false)
+      || !checkpoint(last, row.svelteKitRuntimeResources, row.action.path, first.at, end, true)) return refused;
+  }
+  const actions = rows.map((row) => row.action.id), last = rows.at(-1), p = c?.probe, final = c?.svelteKitSettledResources;
+  const cleanup = Boolean(p && c.dom && c.navigation?.via === "native-header-link" && c.navigation.path === "/"
+    && final && c.after && c.released && c.before && sameScope(c.before, last.resources)
+    && c.before.realm === c.after.realm && c.before.scope !== c.after.scope && sameScope(c.after, c.released) && sameScope(c.after, final)
+    && c.retired?.probeAvailable === true && c.retired.scope === c.before.scope && c.retired.connected === false
+    && p.kind === "retired-page-event" && p.scope === c.before.scope && c.dom.scope === c.before.scope
+    && empty(c.retired.owned) && empty(p.owned) && empty(p.afterResources)
+    && digest(p.beforeSha256) && p.beforeSha256 === p.immediateSha256 && p.beforeSha256 === p.afterSha256
+    && Array.isArray(p.dispatched) && p.dispatched.length === 0 && p.requests?.length === 0 && p.errors?.length === 0
+    && ordered(last.resources.at, c.before.at, c.navigation.at, c.after.at, c.released.at, p.at, p.afterAt, b.terminalStartedAt, final.at, b.endedAt)
+    && p.afterAt - p.at >= observationMs && final.at - b.terminalStartedAt >= observationMs
+    && c.released.at - c.navigation.at <= maxCleanupMs
+    && checkpoint(c.before, c.svelteKitRuntimeBefore, last.action.path, last.resources.at, c.navigation.at, true)
+    && checkpoint(c.after, c.svelteKitRuntimeAfter, "/", c.navigation.at, c.released.at, false)
+    && checkpoint(c.released, c.svelteKitRuntimeReleased, "/", c.after.at, p.at, false)
+    && checkpoint(final, c.svelteKitRuntimeSettled, "/", b.terminalStartedAt + observationMs, b.endedAt, true, true)
+    && [c.after, c.released, final].every((sample) => sample.scopes.some((s) => s.scope === c.before.scope && s.connected === false && empty(s.owned))));
+  return { actions, cleanup };
+}
+
+export function hotwireTransientInventory(sample, settled, timers, pendingTasks = 0) {
+  const details = sample?.unattributedDetails;
+  return Array.isArray(sample?.scopes) && isDeepStrictEqual(sample.scopes, settled.scopes)
+    && Array.isArray(details) && details.filter((r) => r?.kind === "timers").length === timers
+    && details.filter((r) => r?.kind === "pendingTasks").length === pendingTasks
+    && isDeepStrictEqual(sample.unattributed, { ...settled.unattributed, timers, pendingTasks })
+    && isDeepStrictEqual(details.filter((r) => r?.kind !== "timers" && r?.kind !== "pendingTasks"), settled.unattributedDetails);
+}
+
+export function replayHotwireDocumentResources(e, profile, { actionTimeoutMs, observationMs, maxCleanupMs }, app) {
+  const proof = { actions: [], cleanup: false, reason: "Hotwire resource checkpoints unavailable" };
+  const j = e?.platformLifecycle, b = j?.boundaries, c = e?.nativeCleanup, rows = e?.steps;
+  if (app !== "rails" || e?.architecture !== "hotwire" || profile.js !== true || j?.contextConfiguration?.hotwireHome !== true
+    || j.observationFailures?.length !== 0 || !Array.isArray(rows) || !rows.length || rows.length !== profile.steps.length) return proof;
+  const realms = new Map(), observers = new Set();
+  function checkpoint(sample, receipt, path, framePresent, start, end, throughSeal = false) {
+    if (sample?.document?.path !== path || receipt?.observerSha256 !== hotwireObserverSha256 || observers.has(sample.observer)
+      || !Array.isArray(sample.scopes) || !sample.scopes.every((s) => text(s?.scope))
+      || new Set(sample.scopes.map((s) => s.scope)).size !== sample.scopes.length
+      || sample.scopes.filter((s) => s.scope === sample.scope && s.connected === true).length !== 1
+      || sample.scopes.some((s) => s.scope !== sample.scope && (s.connected !== false || !empty(s.owned)))
+      || path === "/" && !empty(sample.scopes.find((s) => s.scope === sample.scope)?.owned)) return false;
+    const binding = moduleDocumentBinding(j, sample, receipt, start, end, throughSeal);
+    const set = hotwireRegistrationSet(sample, receipt, framePresent);
+    if (!binding || !set) return false;
+    observers.add(sample.observer);
+    const { events, ns, realm, commit } = binding;
+    if (!realms.has(realm.realm)) {
+      for (const [body, url] of set.modules) if (!bodyMatches(events, ns, realm, commit, hotwireModulePaths[body], url, body, sample.at)) return false;
+      realms.set(realm.realm, { ...set, stable: new Map() });
+    }
+    const saved = realms.get(realm.realm);
+    if (!isDeepStrictEqual(set.targets, saved.targets) || !isDeepStrictEqual(set.modules, saved.modules)) return false;
+    for (const [id, identity] of set.ids) {
+      if (saved.ids.has(id) && !isDeepStrictEqual(saved.ids.get(id), identity)) return false;
+      saved.ids.set(id, identity);
+      const [, , , line, column, , role] = identity;
+      // Captured/bubbled pairs get new registrations during Turbo navigation.
+      const key = role === null ? `startup:${line}:${column}` : [3, 4, 5, 6, 7, 8, 14, 15].includes(role) ? null
+        : role >= 18 ? `${sample.scope}:${role}` : `owner:${role}`;
+      if (key !== null) {
+        if (saved.stable.has(key) && saved.stable.get(key) !== id) return false;
+        saved.stable.set(key, id);
+      }
+    }
+    return true;
+  }
+  const early = (sample, settled, path, start) => sample?.document?.path === path && sameScope(sample, settled)
+    && sample.scriptExecutionEnabled === true && sample.unsupported?.length === 0 && text(sample.observer)
+    && !observers.has(sample.observer) && ordered(start, sample.at, settled.at)
+    && isDeepStrictEqual(sample.hotwireOwnerClaims, settled.hotwireOwnerClaims);
+  for (const [i, row] of rows.entries()) {
+    const first = row.resourcesAtDOM, last = row.resources, start = row.dispatchStartedAt, path = row.action?.path;
+    const end = Math.min(start + actionTimeoutMs, rows[i + 1]?.dispatchStartedAt ?? c?.before?.at);
+    const framePresent = row.action?.kind !== "missing", before = row.hotwireRenderBefore;
+    if (!isDeepStrictEqual(row.action, profile.steps[i]) || !first || !last || !sameScope(first, last) || last.scope !== row.dom?.scope
+      || !checkpoint(first, row.hotwireRuntimeAtDOM, path, framePresent, start, last.at)
+      || !checkpoint(last, row.hotwireRuntimeResources, path, framePresent, first.at, end)
+      || before !== undefined && !(early(before, first, path, start) && (hotwireRenderFramePending(before) || hotwireProgressPending(before))
+        && hotwireTransientInventory(before, first, before.unattributed.timers)))
+      return { ...proof, reason: `Hotwire cannot replay action ${i + 1} resource ownership` };
+    if (before) observers.add(before.observer);
+  }
+  const last = rows.at(-1), p = c?.probe, final = c?.hotwireSettledResources, home = c?.hotwireHomeResources;
+  const after = c?.after, detached = c?.hotwireDetachedResources;
+  proof.actions = rows.map((row) => row.action.id);
+  proof.reason = "Hotwire Home cleanup cannot replay its resource ownership";
+  if (!(p && c.dom && c.navigation?.via === "native-header-link" && c.navigation.path === "/"
+    && final && home && after && c.released && c.before && sameScope(c.before, last.resources)
+    && c.before.realm === after.realm && c.before.scope !== after.scope
+    && c.retired?.probeAvailable === true && c.retired.scope === c.before.scope && c.retired.connected === false
+    && p.kind === "retired-page-event" && p.scope === c.before.scope && c.dom.scope === c.before.scope
+    && empty(c.retired.owned) && empty(p.owned) && empty(p.afterResources)
+    && digest(p.beforeSha256) && p.beforeSha256 === p.immediateSha256 && p.beforeSha256 === p.afterSha256
+    && Array.isArray(p.dispatched) && p.dispatched.length === 0 && p.requests?.length === 0 && p.errors?.length === 0
+    && ordered(last.resources.at, c.before.at, c.navigation.at, after.at, c.released.at, p.at, p.afterAt, p.resources?.at,
+      home.at, b?.terminalStartedAt, final.at, b?.endedAt)
+    && p.afterAt - p.at >= observationMs && final.at - b.terminalStartedAt >= observationMs
+    && c.released.at - c.navigation.at <= maxCleanupMs
+    && checkpoint(c.before, c.hotwireRuntimeBefore, last.action.path, true, last.resources.at, c.navigation.at)
+    && checkpoint(after, c.hotwireRuntimeAfter, "/", false, c.navigation.at, c.released.at)
+    && checkpoint(c.released, c.hotwireRuntimeReleased, "/", false, after.at, p.at)
+    && checkpoint(p.resources, p.hotwireRuntime, "/", false, p.afterAt, home.at)
+    && checkpoint(home, c.hotwireRuntimeHome, "/", false, p.resources.at, b.terminalStartedAt)
+    && checkpoint(final, c.hotwireRuntimeSettled, "/", false, b.terminalStartedAt + observationMs, b.endedAt, true)
+    && [after, c.released, p.resources, home, final].every((sample) => sameScope(sample, after)
+      && sample.scopes.some((s) => s.scope === c.before.scope && s.connected === false && empty(s.owned))))) return proof;
+  const possible = detached?.unattributed, knownTimers = hotwireHomeTimers(detached);
+  const hidden = c.hotwireRuntimeHidden;
+  const tasks = detached?.unattributedDetails?.filter((r) => r.kind === "pendingTasks");
+  if (!(early(detached, after, "/", c.navigation.at) && [0, 1].includes(possible?.pendingTasks)
+    && tasks?.length === possible.pendingTasks
+    && knownTimers && (knownTimers.prefetchReleaseAt === null || knownTimers.prefetchReleaseAt <= after.at)
+    && (knownTimers.hidden ? moduleDocumentBinding(j, detached, hidden, c.navigation.at, after.at, false)
+      && hotwireHiddenClockRegistration(knownTimers.hidden, hidden, realms.get(detached.realm), detached.unattributedDetails) : hidden === undefined)
+    && hotwireTransientInventory(detached, after, knownTimers.count, tasks.length)
+    && tasks.every((task) => /\/assets\/turbo\.min-9fd88cd5\.js:5:7238\)?$/.test(task.source?.[1] ?? "")))) return proof;
+  return { ...proof, cleanup: true, reason: null };
+}
+
+
+// Independent of whole-document request reconciliation: naming these two
+// listeners cannot settle a parser read, another primitive, or a dead realm.
+export function replayLeptosDocumentResources(e, profile, { actionTimeoutMs, observationMs, maxCleanupMs }, app) {
+  const proof = { actions: [], cleanup: false };
+  if (app !== "leptos" || e?.architecture !== "leptos" || profile.js !== true) return proof;
+  const j = e.platformLifecycle, c = e.nativeCleanup, b = j?.boundaries, events = j?.events;
+  const rows = e.steps, realms = new Map(), samples = new Set();
+  const hash = (v) => typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
+  const id = (v) => typeof v === "string" && v.length > 0;
+  const positive = (n) => Number.isSafeInteger(n) && n > 0;
+  const exactly = (both) => both.length === 1 && both[0];
+  try {
+    need(j?.schema === "native-browser-platform-lifetimes/v2" && j.contextConfiguration?.javaScriptEnabled === true
+      && j.coverage?.runtime === true && j.coverage.pageFrames === true && j.coverage.pageNetwork === true
+      && j.observationFailures?.length === 0 && Array.isArray(events)
+      && ordered(b.startedAt, b.applicationStartedAt, b.terminalStartedAt, b.endedAt, e.requestLedgerEndedAt)
+      && b.endedAt - b.terminalStartedAt >= observationMs
+      && events.every((r) => ordered(r.receivedAt, b.endedAt)
+        && (r.finishedAt === undefined || ordered(r.receivedAt, r.finishedAt, b.endedAt))), "Incomplete Leptos listener observation");
+    const observer = exactly(events.filter((v) => v.event === "leptos-window-observer"));
+    need(observer?.sha256 === leptosObserverSha256 && ordered(observer.receivedAt, b.startedAt), "Missing Leptos document-start observer");
+    const namespace = exactly(events.filter((v) => v.event === "native-network-observer"));
+    need(namespace?.namespaceKind === "observer-assigned" && id(namespace.observerSession)
+      && id(namespace.targetId) && namespace.targetId === j.target?.target
+      && ordered(namespace.receivedAt, b.startedAt), "Missing Leptos body observer namespace");
+    const clocks = ["initial", "terminal"].map((phase) => exactly(events.filter((r) =>
+      r.event === "native-clock-sample" && r.phase === phase + "-native-clock")));
+    const [firstClock, lastClock] = clocks;
+    need(clocks.every((r) => r && ordered(r.at) && ordered(r.startedAt, r.receivedAt))
+      && ordered(firstClock.at, lastClock.at)
+      && ordered(firstClock.receivedAt, b.startedAt, b.terminalStartedAt, lastClock.startedAt, lastClock.receivedAt, b.endedAt)
+      && Math.max(...clocks.map((r) => r.at - r.receivedAt / 1000)) <= Math.min(...clocks.map((r) => r.at - r.startedAt / 1000)),
+    "Unresolved Leptos native clock");
+    const latestOffset = Math.min(...clocks.map((r) => r.at - r.startedAt / 1000));
+    function asset(path, type, script, realm, commit, firstSample, start) {
+      const match = exactly(events.filter((r) => r.event === "Network.requestWillBeSent" && r.frame === realm.frame && r.loader === realm.loader && r.path === path));
+      need(match && match.type === type && match.sameDocumentOrigin === true && match.method === "GET" && match.redirectStatus === null
+        && match.urlSha256 === script.urlSha256 && hash(script.urlSha256) && id(match.request)
+        && events.filter((r) => r.event === match.event && r.request === match.request).length === 1,
+      "Unmatched Leptos bootstrap request");
+      const observe = (event) => exactly(events.filter((r) => r.event === event && r.request === match.request));
+      const response = observe("Network.responseReceived"), terminal = observe("Network.loadingFinished"), body = observe("native-response-body");
+      const stack = observe("Network.requestWillBeSentExtraInfo");
+      const headers = stack?.at + response?.timing?.receiveHeadersEnd / 1000;
+      need(response?.status === 200 && response.type === type && response.frame === realm.frame && response.loader === realm.loader
+        && events.every((r) => r.event !== "Network.loadingFailed" || r.request !== match.request)
+        && terminal && stack && stack.at === response.timing?.requestTime
+        && ordered(firstClock.at, match.at, stack.at, headers, terminal.at, lastClock.at) && ordered(match.at, response.at)
+        // The highest feasible offset gives the earliest possible host dispatch.
+        && match.at >= start / 1000 + latestOffset
+        && [match, stack, response, terminal].every((r) => ordered(firstClock.at, r.at, Math.min(lastClock.at, r.receivedAt / 1000 + latestOffset)))
+        && (type !== "Other" || response.mime === "application/wasm"), "Unproved Leptos bootstrap response");
+      need(body && body.originId === nativeOriginId(namespace, match, 0) && body.observerSession === namespace.observerSession
+        && body.targetId === namespace.targetId && body.hop === 0 && body.dispatchAt === match.at
+        && [body.frame, body.loader, body.method, body.status, body.urlSha256, body.bodySha256].every((v, i) =>
+          v === [realm.frame, realm.loader, "GET", 200, script.urlSha256, script.sha256][i])
+        && positive(body.bytes) && body.bytes <= 3 * 1024 ** 2
+        && ordered(commit.receivedAt, match.receivedAt, response.receivedAt, terminal.receivedAt, body.queuedAt, body.startedAt, body.receivedAt, firstSample.at)
+        && body.receivedAt - body.queuedAt <= 1000 && response.receivedAt <= script.parsedAt, "Unmatched Leptos bootstrap body");
+    }
+    function observeRealm(sample, start, end) {
+      const realm = exactly(j.realms.filter((r) => r.realm === sample.realm));
+      const boot = exactly(events.filter((r) => r.event === "leptos-window-bootstrap" && r.realm === sample.realm));
+      need(realm && boot && ["realm", "context", "uniqueId", "frame", "loader", "observedAt"].every((k) => boot[k] === realm[k])
+        && id(realm.uniqueId) && positive(realm.context) && realm.frame === namespace.targetId && id(realm.loader)
+        && boot.sample === sample.observer && ordered(start, realm.observedAt, sample.at, boot.startedAt, boot.receivedAt, end)
+        && boot.receivedAt - boot.startedAt <= 1000, "Missing Leptos bootstrap in its native realm");
+      const commit = exactly(events.filter((r) => r.event === "Page.frameNavigated" && r.frame === realm.frame && r.loader === realm.loader));
+      const context = exactly(events.filter((r) => r.event === "Runtime.executionContextCreated" && r.context === realm.context
+        && r.uniqueId === realm.uniqueId && r.default === true && r.frame === realm.frame));
+      need(commit?.path === sample.document.path && commit.parent === null && context && ordered(start, commit.receivedAt, context.receivedAt, realm.observedAt),
+        "Leptos bootstrap lacks a real document commit");
+      const [init, glue, wasm] = boot.scripts ?? [];
+      need(boot.scripts?.length === 3 && new Set(boot.scripts.map((s) => s.scriptId)).size === 3
+        && boot.scripts.every((s) => id(s.scriptId) && s.hasSourceURL === false && ordered(context.receivedAt, s.parsedAt, realm.observedAt))
+        && init.scriptLanguage === "JavaScript" && init.isModule === false && init.urlSha256 === null && init.sha256 === observer.sha256
+        && glue.scriptLanguage === "JavaScript" && glue.isModule === true && glue.sha256 === leptosBootstrap.glue
+        && wasm.scriptLanguage === "WebAssembly" && wasm.isModule === false && wasm.sha256 === leptosBootstrap.wasm, "Unexpected Leptos caller code");
+      asset("/pkg/item_page.js", "Script", glue, realm, commit, sample, start);
+      asset("/pkg/item_page.wasm", "Other", wasm, realm, commit, sample, start);
+      const registrations = events.filter((r) => r.event === "leptos-window-registration" && (r.realm === sample.realm || r.uniqueId === realm.uniqueId));
+      need(registrations.length === 2 && registrations[0].target === registrations[1].target
+        && registrations[0].registration < registrations[1].registration, "Changed Leptos listener registrations");
+      const [a, h, w, x, y, click, popstate, z, enter] = leptosBootstrap.sites;
+      const details = registrations.map((r, i) => {
+        const type = ["click", "popstate"][i], [top, ...callers] = r.frames ?? [];
+        need(r.realm === sample.realm && r.context === realm.context && r.frame === realm.frame && r.uniqueId === realm.uniqueId
+          && r.eventType === type && r.capture === false && r.once === false && r.signal === false && positive(r.registration) && positive(r.target)
+          && top?.length === 3 && top[0] === init.scriptId && ordered(top[1]) && ordered(top[2])
+          && ordered(Math.max(init.parsedAt, glue.parsedAt, wasm.parsedAt), r.receivedAt, realm.observedAt),
+        "Unmatched Leptos Window registration");
+        const g = glue.scriptId, m = wasm.scriptId;
+        same(callers, [[g, 1, a], [g, 1, h], [g, 1, w], [m, 0, x], [m, 0, y], [m, 0, i ? popstate : click], [m, 0, z], [g, 0, enter]],
+          "Unmatched Leptos bootstrap call sites");
+        return [r.eventType, r.registration, r.target, "window"];
+      });
+      return { realm, context, details };
+    }
+    const liveAt = ({ realm, context }, at) => !events.some((r) => context.receivedAt < r.receivedAt && r.receivedAt <= at && (
+      r.event === "Runtime.executionContextsCleared"
+      || r.event === "Runtime.executionContextDestroyed" && (r.context === realm.context || r.uniqueId === realm.uniqueId)
+      || r.event === "Runtime.executionContextCreated" && (r.context === realm.context || r.default && r.frame === realm.frame)
+      || ["Page.frameNavigated", "Page.frameDetached"].includes(r.event) && r.frame === realm.frame));
+    function checkpoint(sample, path, start, end) {
+      need(sample?.scriptExecutionEnabled === true && id(sample.observer) && !samples.has(sample.observer)
+        && sample.document?.path === path && ordered(start, sample.at, end) && sample.unsupported?.length === 0
+        && sample.scopes?.filter((s) => s.scope === sample.scope && s.connected === true).length === 1
+        && sample.scopes.every((s) => s.scope === sample.scope || s.connected === false && empty(s.owned)),
+      "Missing or dirty Leptos resource checkpoint");
+      samples.add(sample.observer);
+      same(sample.unattributed, { subscriptions: 0, connections: 0, listeners: 2, timers: 0, pendingTasks: 0 },
+        "Other Leptos resources remain unattributed");
+      if (!realms.has(sample.realm)) realms.set(sample.realm, observeRealm(sample, start, end));
+      const bound = realms.get(sample.realm);
+      need(liveAt(bound, sample.at), "Leptos listener document was replaced");
+      same(sample.unattributedDetails.map((r) => r.kind === "listeners" && [r.leptosEvent, ...r.documentTarget]),
+        bound.details, "Leptos Window listener identities changed");
+    }
+    need(Array.isArray(rows) && rows.length === profile.steps.length && rows.length > 0, "Leptos journey incomplete");
+    for (const [i, row] of rows.entries()) {
+      const start = row.dispatchStartedAt, dom = row.resourcesAtDOM, settled = row.resources;
+      const end = Math.min(start + actionTimeoutMs, rows[i + 1]?.dispatchStartedAt ?? c?.before?.at);
+      same(row.action, profile.steps[i], "Wrong action in Leptos listener journey");
+      need(dom?.scope && sameScope(dom, settled) && dom.scope === row.dom?.scope && row.dom?.url?.path === row.action.path
+        && ordered(rows[i - 1]?.resources.at ?? b.applicationStartedAt, start)
+        && (i === 0 || rows[i - 1].resources.realm === dom.realm || !realms.has(dom.realm)), "Leptos listener action changed documents without a fresh observation");
+      checkpoint(dom, row.action.path, start, end);
+      checkpoint(settled, row.action.path, dom.at, end);
+    }
+    proof.actions = rows.map((r) => r.action.id);
+    // Full replacement must pass its existing retirement and landing checks.
+    // This only accounts for Window registrations while Home is in the same document.
+    const lastRow = rows.at(-1), last = lastRow.resources, probe = c?.probe;
+    need(sameScope(last, c?.before) && c?.after?.realm === last.realm && c.after.scope !== last.scope
+      && sameScope(c.after, c.released) && sameScope(c.after, probe?.resources) && sameScope(c.after, c.terminalResources)
+      && c.navigation?.path === "/" && c.navigation.via === "native-header-link" && c.retired?.scope === last.scope
+      && c.retired.connected === false && c.retired.probeAvailable === true && empty(c.retired.owned)
+      && c.dom?.scope === last.scope && !c.domError && !c.dom.enhancementUnavailable
+      && [c.after, c.released, probe.resources, c.terminalResources].every((s) =>
+        s.scopes.some((row) => row.scope === last.scope && row.connected === false && empty(row.owned))
+        && s.scopes.some((row) => row.scope === s.scope && empty(row.owned))), "Leptos Home cannot prove same-document retirement");
+    const form = lastRow.dom.native?.form, port = form?.enhancement?.port;
+    const document = Number.isInteger(port) && port >= 1 && port <= 65535
+      ? new URL(lastRow.action.path, `http://127.0.0.1:${port}`).href : null;
+    const action = document && leptosCleanupAction(document, c.before.document);
+    const parser = exactly(j.documents?.filter((row) => row.observer === lastRow.dom.observer) ?? []);
+    const digest = (value) => createHash("sha256").update(value).digest("hex");
+    need(action && lastRow.action.kind === "return" && profile.locale === c.before.document.locale
+      && form.action === lastRow.action.path && form.method === "POST" && form.leptosAction === "/api/marketplace-alert"
+      && parser?.scope === last.scope && parser.realm === last.realm && parser.path === lastRow.action.path
+      && ordered(parser.observedAt, c.before.at, c.navigation.at)
+      && digest(document) === parser.identityObservation?.documentSha256 && digest(document) === form.enhancement.documentSha256
+      && c.leptosBeforeActionSha256 === digest(action) && c.dom.leptosActionSha256 === c.leptosBeforeActionSha256,
+    "Leptos retired form action differs from the connected native declaration");
+    need(probe.kind === "retired-page-event" && probe.scope === last.scope && empty(probe.owned) && empty(probe.afterResources)
+      && hash(probe.beforeSha256) && probe.beforeSha256 === probe.immediateSha256 && probe.beforeSha256 === probe.afterSha256
+      && probe.dispatched?.length === 0 && probe.requests?.length === 0 && probe.errors?.length === 0
+      && ordered(last.at, c.before.at, c.navigation.at, c.after.at, c.detachedAt, c.released.at, probe.at, probe.afterAt, probe.resources.at,
+        b.terminalStartedAt, c.terminalResources.at, lastClock.startedAt, b.endedAt)
+      && c.after.at - c.navigation.at <= maxCleanupMs
+      && c.terminalResources.at - b.terminalStartedAt >= observationMs
+      && probe.afterAt - probe.at >= observationMs, "Unclean Leptos cleanup probe");
+    same(probe.windowEvents, ["click", "popstate"], "Leptos Window callbacks were not probed");
+    checkpoint(c.before, last.document.path, last.at, c.navigation.at);
+    for (const s of [c.after, c.released, probe.resources, c.terminalResources])
+      checkpoint(s, "/", c.navigation.at, b.endedAt);
+    need(liveAt(realms.get(last.realm), b.endedAt), "Leptos Home document was replaced before the terminal seal");
+    proof.cleanup = true;
+  } catch { /* Missing or contradictory evidence leaves the resources unattributed. */ }
+  return proof;
+}
 
 function canceledHomeRequest({ dispatch: d, response: r, terminal: t, body, hop }, old, destroyedAt, start, offsetHigh, landing) {
   const nativeStart = start / 1000 + offsetHigh;

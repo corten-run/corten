@@ -16,7 +16,8 @@
 //
 // A count is one run of the probe under callgrind: any uncounted first request, 240 warm-up
 // requests, then the 1,000 that are counted. Kept cases use one connection (or write `--depth`
-// at a time); turnover cases send one request on each connection and include accept and close.
+// at a time); turnover cases include accept and close. Post-body turnover cases send a pair
+// on each connection and report the cost per connection, not per individual request.
 // Each window has a callgrind dump before those 1,000 and one after (`counted` in probe.mjs).
 // Kept cases count the serving thread alone and refuse work off it beyond the clock's ticks.
 // Turnover cases count all threads, including the clock forgetting closed connections. A run
@@ -64,10 +65,10 @@ if (values.answers !== undefined && values.json) throw new Error("--json is of a
 const reps = whole("reps", values.reps ?? "3");
 const port = whole("port", values.port);
 const cpu = values.cpu;
-// Four turnover captures use at most 4 x 10 s of the hosted batch's 120 s, aside from cleanup.
-const TURNOVER_CAPTURE_MS = 10_000;
+const CAPTURE_MS = 10_000;
 // The case's column: 14 wide, as it was before any case's name was longer, or the longest's and two.
-const width = Math.max(14, ...names.map((name) => name.length + 2));
+const label = (/** @type {string} */ name) => cases[name]?.afterPost ? `${name} (per connection)` : name;
+const width = Math.max(14, ...names.map((name) => label(name).length + 2));
 
 const scratch = mkdtempSync(join(tmpdir(), "request-cost-"));
 try {
@@ -92,8 +93,8 @@ async function count() {
       return;
     }
     const turnover = cases[name]?.turnover;
-    const readings = windows.map(({ serving, seconds, others, threads, watchFrees, watchProfiles }) => ({
-      instructions: turnover ? serving + others : serving, seconds, others, threads, ...(turnover && { serving, watchFrees, watchProfiles }),
+    const readings = windows.map(({ serving, seconds, others, threads, watchFrees, watchProfiles, postReads }) => ({
+      instructions: turnover ? serving + others : serving, seconds, others, threads, ...(turnover && { serving, watchFrees, watchProfiles }), ...(postReads && { postReads }),
     }));
     const counts = readings.map(({ instructions }) => Math.round(each(instructions, depth)));
     // The longest window, and the most the other threads ran in one, with how many they were.
@@ -101,7 +102,7 @@ async function count() {
     const most = windows.reduce((a, b) => (b.others > a.others ? b : a));
     const measured = { ...of("instructions", name), counts, median: median(counts), windows: readings };
     const split = turnover ? ` (serving + others per window; warm/count watch frees: ${windows.map(({ serving, others, watchFrees }) => `${serving} + ${others}; ${watchFrees?.warm}/${watchFrees?.counted}`).join(", ")})` : "";
-    console.log(values.json ? JSON.stringify(measured) : row([name, median(counts), Math.min(...counts), Math.max(...counts), seconds, `${most.others} in ${most.threads}`, ...counts]) + split);
+    console.log(values.json ? JSON.stringify(measured) : row([label(name), median(counts), Math.min(...counts), Math.max(...counts), seconds, `${most.others} in ${most.threads}`, ...counts]) + split);
   });
 }
 
@@ -144,26 +145,27 @@ async function allocations() {
     const frees = serving.frees + others.frees;
     // Every case allocates for each request: fewer means the profile is not of the requests.
     if (allocations < requests) throw new Error(`${name}: the profile holds ${allocations} allocations for ${requests} requests`);
-    const { watchFrees, watchProfiles, pace } = window;
-    const measured = { ...of("allocations", name), allocations, frees, calls, ...(turnover && { serving, others, watchFrees, watchProfiles, pace }) };
+    const { watchFrees, watchProfiles, pace, postReads } = window;
+    const measured = { ...of("allocations", name), allocations, frees, calls, ...(turnover && { serving, others, watchFrees, watchProfiles, pace }), ...(postReads && { postReads }) };
     const byCall = Object.entries(calls).sort().map(([call, count]) => `${call}=${two(count)}`).join(" ");
-    const split = turnover ? ` (${allocations} allocation calls in ${measured.requests} requests; allocations/frees a request: serving ${two(serving.allocations)}/${two(serving.frees)}, others ${two(others.allocations)}/${two(others.frees)}; warm/count watch frees: ${watchFrees?.warm}/${watchFrees?.counted})` : "";
-    console.log(values.json ? JSON.stringify(measured) : name.padEnd(width) + two(allocations).padStart(12) + two(frees).padStart(10) + "  " + byCall + split);
+    const unit = postReads ? "connection" : "request";
+    const split = turnover ? ` (${allocations} allocation calls in ${measured.requests} ${unit}s; allocations/frees per ${unit}: serving ${two(serving.allocations)}/${two(serving.frees)}, others ${two(others.allocations)}/${two(others.frees)}; warm/count watch frees: ${watchFrees?.warm}/${watchFrees?.counted})` : "";
+    console.log(values.json ? JSON.stringify(measured) : label(name).padEnd(width) + two(allocations).padStart(12) + two(frees).padStart(10) + "  " + byCall + split);
   });
 }
 
 /** @param {string[]} selected @param {string} what @param {(name: string) => Promise<void>} take */
-async function forCases(selected, what, take) {
+async function forCases(selected, what, take, captureAll = false) {
   const failed = [];
   for (const name of selected) {
     try {
       await take(name);
     } catch (error) {
-      if (!cases[name]?.turnover || selected.length === 1) throw error;
+      if ((!captureAll && !cases[name]?.turnover) || selected.length === 1) throw error;
       failed.push(`${name}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
-  if (failed.length) throw new Error(`turnover ${what} failed:\n${failed.join("\n")}`);
+  if (failed.length) throw new Error(`${captureAll ? "" : "turnover "}${what} failed:\n${failed.join("\n")}`);
 }
 
 async function answers(/** @type {string} */ directory) {
@@ -175,34 +177,38 @@ async function answers(/** @type {string} */ directory) {
   // Preserve the order within each group, but leave every kept capture before a turnover
   // capture can spend time waiting for a probe or its EOF.
   const ordered = [...names.filter((name) => !cases[name]?.turnover), ...names.filter((name) => cases[name]?.turnover)];
-  await forCases(ordered, "captures", (name) => capture(directory, name));
+  await forCases(ordered, "captures", (name) => capture(directory, name), true);
 }
 
 /** @param {string} directory @param {string} name */
 async function capture(directory, name) {
   const { configuration, hosts, own, accessLog, turnover } = /** @type {typeof cases[string]} */ (cases[name]);
-  const deadline = turnover ? AbortSignal.timeout(TURNOVER_CAPTURE_MS) : undefined;
+  const deadline = AbortSignal.timeout(CAPTURE_MS);
   let probe;
   try {
     probe = await start(binary, configuration, { cpu, port, hosts, own, accessLog, deadline });
-    const destination = join(directory, `${name}.http`);
-    if (deadline) {
-      const bytes = await sendEach(name, port, 3, TURNOVER_CAPTURE_MS, { deadline });
-      await probe.stop();
-      deadline.throwIfAborted();
-      writeFileSync(destination, bytes);
+    let bytes;
+    if (turnover) {
+      bytes = await sendEach(name, port, 3, CAPTURE_MS, { deadline });
     } else {
-      const connection = await connect(name, port);
-      if (name === "screen-json") {
-        connection.write(screenDocument(port));
-        const wrong = unexpectedScreenDocument(await connection.answer());
-        if (wrong) throw new Error(`screen-json document control: ${wrong}`);
+      const connection = await connect(name, port, undefined, deadline);
+      try {
+        if (name === "screen-json") {
+          connection.write(screenDocument(port));
+          const wrong = unexpectedScreenDocument(await connection.answer());
+          if (wrong) throw new Error(`screen-json document control: ${wrong}`);
+        }
+        bytes = await send(connection, name, 3);
+        await connection.finishCapture();
+      } finally {
+        connection.socket.destroy();
       }
-      writeFileSync(destination, await send(connection, name, 3));
-      await connection.close();
     }
+    await probe.stop();
+    deadline.throwIfAborted();
+    writeFileSync(join(directory, `${name}.http`), bytes);
   } catch (error) {
-    if (deadline?.aborted) throw new Error(`capture did not finish within ${TURNOVER_CAPTURE_MS / 1000} s`);
+    if (deadline.aborted) throw new Error(`capture did not finish within ${CAPTURE_MS / 1000} s`);
     if (!(error instanceof WithoutOwnHttp1)) throw error;
     writeFileSync(join(directory, `${name}.unsupported`), `${error.message}\n`);
   } finally {

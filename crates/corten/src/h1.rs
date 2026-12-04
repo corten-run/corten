@@ -158,6 +158,9 @@ const READ: usize = 8192;
 /// The most room a read is offered, once reads have filled what they were offered and were taken
 /// in pieces that large (heads, under a limit the app raised).
 const READ_MOST: usize = 256 * 1024;
+/// How many bytes of empty lines may come before a request line ([`Conn::drop_empty_lines`]):
+/// sixteen CRLFs.
+const EMPTY_LINES: usize = 32;
 /// The largest allocation a read buffer has while its connection waits for a request with
 /// nothing unread: one that may be larger (it grew for a head near the app's limit) is freed
 /// there.
@@ -187,6 +190,9 @@ const TURN: u32 = 16;
 std::thread_local! {
     /// How many nonempty heads this thread's connections have tried to parse.
     pub(crate) static PARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many heads of this thread's connections were refused for more empty lines before
+    /// them than [`EMPTY_LINES`], which hyper takes: the gate lists a stream that has one.
+    pub(crate) static EMPTIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The most room an [`Inbox`] of this thread's connections has held, for a test of the bound.
     pub(crate) static HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The most room a read buffer of this thread had that was made for a look, which had none.
@@ -468,7 +474,8 @@ impl Drop for Out {
 struct Conn<I> {
     io: I,
     inbox: Inbox,
-    /// How many bytes of an unfinished head have been scanned, or zero for a new head.
+    /// How many bytes of an unfinished head have been scanned, the empty lines dropped before it
+    /// included as hyper holds them, or zero for a new head.
     partial: usize,
     /// The read that brought the last of those bytes filled what it was offered and no read has
     /// waited since, so the bytes the next read brings came with them ([`Conn::parse`]).
@@ -478,7 +485,8 @@ struct Conn<I> {
     indices: Vec<head::Indices>,
     /// The header map of the last answer, emptied, for the next request.
     cached: Option<HeaderMap>,
-    /// [`crate::App::max_request_head`].
+    /// [`crate::App::max_request_head`], less the empty lines dropped before the head being read
+    /// while they are held ([`Conn::drop_empty_lines`]).
     limit: usize,
     /// Answers written and not yet sent; the first `sent` bytes have gone to the IO. Kept from
     /// one answer to the next with the room they made it take, up to [`OUT_KEPT`] (`Conn::rest`).
@@ -494,6 +502,11 @@ struct Conn<I> {
     /// Complete answers since the last successful drain and flush. A partially sent batch
     /// still counts in full; no need to track where each answer ends.
     ahead: u8,
+    /// How many bytes of empty lines before the head being read were dropped
+    /// ([`Conn::drop_empty_lines`]), up to [`EMPTY_LINES`].
+    dropped: u8,
+    /// The last three of those bytes, for hyper's look through them ([`head::lines_end`]).
+    tail: [u8; 3],
     /// Bytes have gone to the IO, or an answer has ended, since its last flush completed.
     unflushed: bool,
     /// The last send waited for the IO to take more ([`Conn::poll_send`]).
@@ -572,6 +585,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
             gone: 0,
             begun: 0,
             ahead: 0,
+            dropped: 0,
+            tail: [0; 3],
             unflushed: false,
             stalled: false,
             left: false,
@@ -587,18 +602,40 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
         &mut self,
         service: &mut S,
     ) -> Result<Option<(Asked, S::Future)>, Refusal> {
-        let bytes = self.inbox.data();
+        let mut bytes = self.inbox.data();
         if bytes.is_empty() {
             return Ok(None);
         }
+        let mut ended = false;
+        // One comparison for a head with no empty lines before it: the bytes below a CR are
+        // looked at again out of line ([`Conn::drop_empty_lines`]).
+        if bytes[0] <= b'\r' {
+            ended = self.drop_empty_lines()?;
+            bytes = self.inbox.data();
+            if bytes.is_empty() {
+                // hyper has parsed them and looks again from here, as for any unfinished head.
+                self.partial = usize::from(self.dropped);
+                self.together = self.inbox.filled;
+                return Ok(None);
+            }
+        }
         #[cfg(test)]
         PARSED.set(PARSED.get() + 1);
+        // The dropped lines count against the limit as they do in hyper, which parses them with
+        // the head they are before: `limit` is without them while they are held, and `dropped`,
+        // read only where a head was unfinished, counts them.
         let found = match self.partial {
             // A head found unfinished is looked through again when its end may have come, as
             // hyper looks (`is_complete_fast`), so one sent a few bytes at a time is not parsed
-            // for each piece.
-            0 => head::scan(bytes, self.limit, &mut self.indices)?,
-            had if head::may_be_whole(bytes, had) => head::scan(bytes, self.limit, &mut self.indices)?,
+            // for each piece. hyper's look takes in the empty lines it holds before the head,
+            // where a pair of them is an end ([`head::lines_end`]).
+            0 => head::scan(bytes, self.limit, &mut self.indices),
+            had if ended
+                || (self.dropped != 0 && head::lines_end(self.tail, usize::from(self.dropped), &[], had))
+                || head::may_be_whole(bytes, had.saturating_sub(usize::from(self.dropped))) =>
+            {
+                head::scan(bytes, self.limit, &mut self.indices)
+            }
             // And once more without its end where hyper would have had these bytes in the read
             // that brought the ones before them: its first read is of `READ` bytes and this
             // connection's of `FIRST`, and what is wrong in a head is refused when a parse sees
@@ -608,19 +645,27 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
             // bytes of a head that came at once is refused here as there. A head of that length
             // that is right is parsed once more than its end alone would have it parsed only if
             // it is longer than two reads.
-            had if self.together && had < READ => head::scan(&bytes[..bytes.len().min(READ)], self.limit, &mut self.indices)?,
-            _ => None,
+            had if self.together && had < READ => {
+                head::scan(&bytes[..bytes.len().min(READ - usize::from(self.dropped))], self.limit, &mut self.indices)
+            }
+            _ => Ok(None),
+        };
+        let found = match found {
+            Ok(found) => found,
+            Err(why) => return Err(head::refused(bytes, self.limit, why)),
         };
         let Some(scanned) = found else {
             // A head that reaches the limit unfinished is refused without waiting for the rest.
             if bytes.len() >= self.limit {
-                return Err(Refusal::TooLarge);
+                return Err(head::too_large(bytes, self.limit));
             }
-            self.partial = bytes.len();
+            self.partial = usize::from(self.dropped) + bytes.len();
             self.together = self.inbox.filled;
             return Ok(None);
         };
         self.partial = 0;
+        // The next head has the whole limit again.
+        self.limit += usize::from(std::mem::take(&mut self.dropped));
         let bytes = self.inbox.take(scanned.len);
         let http11 = scanned.http11;
         let mut body = None;
@@ -634,6 +679,69 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
             service.call(http::Request::from_parts(parts, Body::empty()))
         };
         Ok(Some((asked, answering)))
+    }
+
+    /// Drops the empty lines (CRLF, or a bare LF) before a request line, which RFC 9112 2.2 lets
+    /// a server ignore, so a client that sends them a byte at a time does not have them parsed
+    /// again with each byte; a CR that is the last byte read waits for what follows it. More
+    /// than [`EMPTY_LINES`] bytes of them before one head are refused (400) and end the
+    /// connection, where hyper takes them up to the limit on a head; as many as the limit is a
+    /// head too large (431, [`Refusal::LinesTooLarge`]), and comes first. Both are answered
+    /// whatever follows the lines (`Conn::refuse`). Neither is read past: the walk stops at
+    /// the first line beyond either. They are still hyper's
+    /// unread bytes, and its unfinished head's ([`Conn::nothing_unread`], `partial`). `true` where
+    /// hyper, looking again for the end of a head it found unfinished, finds one among them.
+    /// While they are held, `limit` is without them, as they count against it in hyper, and a
+    /// method behind them is measured against what they leave of it ([`head::too_large`]); a
+    /// head found behind them gives them back ([`Conn::parse`]). Nothing is done where the first
+    /// byte unread, below a CR, is neither a CR nor an LF.
+    #[cold]
+    #[inline(never)]
+    fn drop_empty_lines(&mut self) -> Result<bool, Refusal> {
+        let bytes = self.inbox.data();
+        if !matches!(bytes[0], b'\r' | b'\n') {
+            return Ok(false);
+        }
+        let before = usize::from(self.dropped);
+        // Read no further than the first line past the cap, or than what is left of the limit.
+        let most = (EMPTY_LINES + 1 - before).min(self.limit);
+        let mut at = 0;
+        while at < most {
+            match bytes[at..] {
+                [b'\n', ..] => at += 1,
+                [b'\r', b'\n', ..] => at += 2,
+                _ => break,
+            }
+        }
+        // Lines that fill the limit are what hyper holds of a head too large, which it refuses
+        // when what it holds reaches the limit, whether more of them follow or not.
+        if at >= self.limit {
+            return Err(Refusal::LinesTooLarge);
+        }
+        let dropped = before + at;
+        if dropped > EMPTY_LINES {
+            #[cfg(test)]
+            EMPTIED.set(EMPTIED.get() + 1);
+            return Err(Refusal::EmptyLines);
+        }
+        let ended = self.partial != 0 && head::lines_end(self.tail, before, &bytes[..at], self.partial);
+        self.tail = std::array::from_fn(|byte| match (dropped + byte).checked_sub(3) {
+            Some(place) if place >= before => bytes[place - before],
+            Some(place) => self.tail[place + 3 - before],
+            None => 0,
+        });
+        self.dropped = dropped as u8;
+        // Less than the limit (above): some of it is left for the head behind them.
+        self.limit -= at;
+        self.inbox.skip(at);
+        Ok(ended)
+    }
+
+    /// Nothing the client has sent waits to be read: the empty lines dropped before a head are
+    /// as unread as they are in hyper's buffer, where they wait for the head behind them.
+    #[inline]
+    fn nothing_unread(&self) -> bool {
+        self.inbox.is_empty() && self.dropped == 0
     }
 
     /// Writes everything written so far to the IO and flushes it. Pending: the IO has no room,
@@ -720,12 +828,12 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
                 return Poll::Ready(Err(error));
             }
         }
-        if closing.load(Relaxed) && (!first || self.inbox.is_empty()) {
+        if closing.load(Relaxed) && (!first || self.nothing_unread()) {
             return Poll::Ready(Ok(0));
         }
         // What is unread is part of a head, shorter than the limit (`parse`).
         let read = self.inbox.poll_fill(&mut self.io, cx, self.limit);
-        if self.stalled && self.inbox.is_empty() && matches!(read, Poll::Ready(Ok(0))) {
+        if self.stalled && self.nothing_unread() && matches!(read, Poll::Ready(Ok(0))) {
             self.left = true;
             return read;
         }
@@ -780,7 +888,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
     /// could not be read to its end (`ends`): nothing more is read of that client, by hyper
     /// either, which so never learns that it left, and its request is answered.
     fn poll_left(&mut self, cx: &mut Context<'_>) -> io::Result<()> {
-        if self.inbox.is_empty() && self.feed.is_none() && !self.ends {
+        if self.nothing_unread() && self.feed.is_none() && !self.ends {
             match self.inbox.poll_look(&mut self.io, cx) {
                 Poll::Ready(Ok(0)) => {
                     self.left = true;
@@ -1503,9 +1611,12 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Conn<I> {
 
     /// Answers a head that is refused, after the answers before it, and closes. A client that
     /// speaks HTTP/2 is not answered, as hyper does not answer it: what is unread, where hyper
-    /// looks, begins with what such a client opens its connection with.
+    /// looks, begins with what such a client opens its connection with; but a refusal of the
+    /// empty lines before a head, more than are taken (400) or as many as the limit (431), is
+    /// answered whatever is behind them, so a preface the read brought with them does not change
+    /// it, and those lines are not walked again to look ([`Refusal::of_lines`]).
     async fn refuse(&mut self, refusal: Refusal) {
-        if !head::speaks_h2(self.inbox.data()) {
+        if refusal.of_lines() || !head::speaks_h2(self.inbox.data()) {
             head::tick();
             self.lend();
             head::refuse(&mut self.out, refusal.status(), self.http11);
