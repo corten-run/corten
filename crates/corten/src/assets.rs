@@ -837,7 +837,7 @@ impl Assets {
 
     /// The route serving files without App's final compression pass.
     #[cfg(test)]
-    fn routes(self: &Arc<Self>) -> Table {
+    pub(crate) fn routes(self: &Arc<Self>) -> Table {
         self.file_routes(false)
     }
 
@@ -922,7 +922,7 @@ impl Assets {
         let late = staged
             && url != Url::Fixed
             && coding.is_none()
-            && (strong.is_some() || not_modified)
+            && (matches!(strong, Some(FileMatch::Strong | FileMatch::Miss)) || not_modified)
             && (body.len() as u64) >= crate::compress::MIN_SIZE;
         #[cfg(not(feature = "compress"))]
         let late = false;
@@ -982,7 +982,7 @@ impl Assets {
         {
             crate::compress::encoded_headers(res.headers_mut(), file.content_type, coding);
             if let Some(condition) = condition {
-                res.extensions_mut().insert(condition);
+                res.extensions_mut().insert(Box::new(condition));
             }
         }
         res
@@ -1037,25 +1037,31 @@ fn match_list<'a>(first: &'a [u8], mut rest: impl Iterator<Item = &'a [u8]>, eta
 /// when middleware wraps the body without changing the representation.
 #[cfg(feature = "compress")]
 #[derive(Clone)]
-struct PendingMatch {
+pub(crate) struct PendingMatch {
     strong: Option<FileMatch>,
     not_modified: bool,
     etag: HeaderValue,
     range: Option<HeaderValue>,
 }
 
+#[cfg(feature = "compress")]
+impl PendingMatch {
+    pub(crate) fn take(res: &mut Response) -> Option<Box<Self>> {
+        res.extensions_mut().remove::<Box<Self>>()
+    }
+}
+
 /// Resolve the conditions on the whole response first (RFC 9110 §14.2), then apply a range
 /// only to a whole, unencoded response that would be sent. Middleware that supplies another
 /// representation must change or remove the file's tag, just as it must on an ordinary GET.
 #[cfg(feature = "compress")]
-pub(crate) fn finish_match(res: &mut Response, encoded: bool) -> bool {
-    let Some(condition) = res.extensions_mut().remove::<PendingMatch>() else { return false };
+pub(crate) fn finish_match(condition: &PendingMatch, res: &mut Response, encoded: bool) -> bool {
     if res.status() != StatusCode::OK || res.headers().get(header::ETAG) != Some(&condition.etag) {
         return false;
     }
     let refused = condition.strong == Some(FileMatch::Miss) || (encoded && condition.strong == Some(FileMatch::Strong));
     if !refused && !condition.not_modified {
-        return !encoded && condition.range.is_some_and(|value| finish_range(res, value.as_bytes()));
+        return !encoded && condition.range.as_ref().is_some_and(|value| finish_range(res, value.as_bytes()));
     }
     *res.status_mut() = if refused { StatusCode::PRECONDITION_FAILED } else { StatusCode::NOT_MODIFIED };
     *res.body_mut() = crate::http::Body::empty();
@@ -1785,7 +1791,7 @@ mod tests {
             let req = Request::get(&url).header(header::RANGE, "bytes=100-1299").header(header::ACCEPT_ENCODING, encodings);
             let req = req.body(Body::empty()).unwrap();
             let coding = crate::compress::negotiate(req.headers());
-            let res = crate::compress::finish(app.clone().oneshot(req).await.unwrap(), coding, false).await;
+            let res = crate::compress::finish(app.clone().oneshot(req).await.unwrap(), coding, None).await;
             assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT, "{encodings}");
             assert!(!res.headers().contains_key(header::CONTENT_ENCODING), "{encodings}: a range is never encoded");
             let body = http_body_util::BodyExt::collect(res.into_body()).await.unwrap().to_bytes();
@@ -1890,7 +1896,7 @@ mod tests {
             async move {
                 let coding = crate::compress::negotiate(req.headers());
                 let res = app.oneshot(req).await?;
-                Ok::<_, std::convert::Infallible>(crate::compress::finish(res, coding, false).await)
+                Ok::<_, std::convert::Infallible>(crate::compress::finish(res, coding, None).await)
             }
         };
         let cold = request(None).await.unwrap();

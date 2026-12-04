@@ -8066,7 +8066,7 @@ async fn compression_leaves_empty_and_drained_bodies_uncoded() {
     assert_eq!(drained.frame().await.unwrap().unwrap().into_data().unwrap(), "held");
     for body in [Body::empty(), drained] {
         let res = Response::builder().header(header::CONTENT_TYPE, "text/plain").body(body).unwrap();
-        let answer = finish(res, accepts, false).await;
+        let answer = finish(res, accepts, None).await;
         assert_eq!(answer.status(), StatusCode::OK);
         assert_eq!(answer.headers()[header::VARY], "accept-encoding");
         assert!(!answer.headers().contains_key(header::CONTENT_ENCODING));

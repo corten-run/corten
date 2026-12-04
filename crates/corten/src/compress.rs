@@ -289,7 +289,7 @@ pub(crate) fn negotiate(headers: &HeaderMap) -> Accepts {
 
 /// `res` compressed for what the request accepts when it is worth it: a body compressed before
 /// ([`Stored`]) is sent in the form made for it, anything else is compressed now.
-pub(crate) async fn finish(mut res: Response, accepts: Accepts, check_asset: bool) -> Response {
+pub(crate) async fn finish(mut res: Response, accepts: Accepts, pending: Option<Box<crate::assets::PendingMatch>>) -> Response {
     let coding = accepts.now();
     // Another server's answer goes on as it came: its encoding is the upstream's (#205).
     if res.extensions().get::<crate::answer::Relayed>().is_some() {
@@ -322,14 +322,14 @@ pub(crate) async fn finish(mut res: Response, accepts: Accepts, check_asset: boo
         || headers.contains_key(header::CONTENT_RANGE)
         || matches!(res.status(), StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED)
     {
-        if check_asset {
-            crate::assets::finish_match(&mut res, false);
+        if let Some(pending) = pending {
+            crate::assets::finish_match(&pending, &mut res, false);
         }
         return res;
     }
     vary(res.headers_mut());
     let coding = coding.filter(|_| res.body().size_hint().exact().is_some_and(|n| n >= MIN_SIZE));
-    if check_asset && crate::assets::finish_match(&mut res, coding.is_some()) {
+    if pending.is_some_and(|pending| crate::assets::finish_match(&pending, &mut res, coding.is_some())) {
         return res;
     }
     let Some(coding) = coding else { return res };
@@ -764,7 +764,7 @@ mod tests {
         async fn oneshot(self, req: Request) -> Result<Response, std::convert::Infallible> {
             let coding = negotiate(req.headers());
             let res = tower::ServiceExt::oneshot(self.0, req).await?;
-            Ok(finish(res, coding, false).await)
+            Ok(finish(res, coding, None).await)
         }
     }
 

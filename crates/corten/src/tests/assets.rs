@@ -204,6 +204,16 @@ async fn if_match_uses_the_static_representation_the_app_will_send() {
     assert!(!range.headers().contains_key(header::CONTENT_ENCODING));
     assert_eq!(range.headers()[header::ETAG], identity_tag);
     assert_eq!(range.into_body().collect().await.unwrap().to_bytes().as_ref(), &[b'x'; 1024]);
+    for wildcard in [false, true] {
+        let mut headers = vec![(header::ACCEPT_ENCODING, "zstd"), (header::RANGE, "bytes=0-1023")];
+        if wildcard {
+            headers.push((header::IF_MATCH, "*"));
+        }
+        let part = ask(Method::GET, &headers).await.unwrap();
+        assert_eq!(part.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(part.headers()[header::CONTENT_RANGE], "bytes 0-1023/2048");
+        assert!(!part.headers().contains_key(header::CONTENT_ENCODING));
+    }
     let unsatisfied = ask(Method::GET, &[(header::IF_MATCH, identity_tag), (header::RANGE, "bytes=4096-")]).await.unwrap();
     assert_eq!(unsatisfied.status(), StatusCode::RANGE_NOT_SATISFIABLE);
     assert_eq!(unsatisfied.headers()[header::CONTENT_RANGE], "bytes */2048");
@@ -288,28 +298,45 @@ async fn middleware_content_does_not_inherit_an_asset_precondition() {
 
 #[cfg(feature = "compress")]
 #[tokio::test]
-async fn a_stream_wrapper_keeps_the_assets_conditions() {
-    struct WrapBody;
+async fn wrapping_or_rebuilding_the_same_response_keeps_the_assets_conditions() {
+    struct WrapBody {
+        rebuild: bool,
+    }
     impl crate::Middleware for WrapBody {
         async fn call(&self, req: crate::http::Request, next: impl crate::Next) -> Response {
-            let (parts, body) = next.run(req).await.into_parts();
+            let (mut parts, body) = next.run(req).await.into_parts();
+            if self.rebuild {
+                parts.extensions.clear();
+            }
             Response::from_parts(parts, Body::from_stream(body.into_data_stream()))
         }
     }
 
-    let app = App::new(Routes::new()).assets(Captions).middleware(WrapBody).router();
-    let request = || Request::get(CAPTIONS_URL);
-    let whole = app.clone().oneshot(request().body(Body::empty()).unwrap()).await.unwrap();
-    let tag = whole.headers()[header::ETAG].clone();
-    assert_eq!(whole.into_body().collect().await.unwrap().to_bytes().as_ref(), &[b'x'; 2048]);
-    for (name, value, status) in [
-        (header::IF_MATCH, "\"other-file\"".parse().unwrap(), StatusCode::PRECONDITION_FAILED),
-        (header::IF_NONE_MATCH, tag.clone(), StatusCode::NOT_MODIFIED),
-    ] {
-        let res = app.clone().oneshot(request().header(name, value).body(Body::empty()).unwrap()).await.unwrap();
-        assert_eq!(res.status(), status);
-        assert_eq!(res.headers()[header::ETAG], tag);
-        assert!(res.into_body().collect().await.unwrap().to_bytes().is_empty());
+    for rebuild in [false, true] {
+        let app = App::new(Routes::new()).assets(Captions).middleware(WrapBody { rebuild }).router();
+        let request = || Request::get(CAPTIONS_URL);
+        let whole = app.clone().oneshot(request().body(Body::empty()).unwrap()).await.unwrap();
+        let tag = whole.headers()[header::ETAG].clone();
+        assert_eq!(whole.into_body().collect().await.unwrap().to_bytes().as_ref(), &[b'x'; 2048]);
+        for (name, value, status) in [
+            (header::IF_MATCH, "\"other-file\"".parse().unwrap(), StatusCode::PRECONDITION_FAILED),
+            (header::IF_NONE_MATCH, tag.clone(), StatusCode::NOT_MODIFIED),
+        ] {
+            let res = app.clone().oneshot(request().header(name, value).body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(res.status(), status);
+            assert_eq!(res.headers()[header::ETAG], tag);
+            assert!(res.into_body().collect().await.unwrap().to_bytes().is_empty());
+        }
+        for wildcard in [false, true] {
+            let mut req = request().header(header::RANGE, "bytes=0-1023");
+            if wildcard {
+                req = req.header(header::IF_MATCH, "*");
+            }
+            let part = app.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(part.status(), StatusCode::PARTIAL_CONTENT);
+            assert_eq!(part.headers()[header::CONTENT_RANGE], "bytes 0-1023/2048");
+            assert_eq!(part.into_body().collect().await.unwrap().to_bytes().as_ref(), &[b'x'; 1024]);
+        }
     }
 }
 

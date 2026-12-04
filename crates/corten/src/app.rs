@@ -2908,15 +2908,33 @@ impl<S: Steps> Layer<S> {
         let accepts_coding = coding.any();
         #[cfg(not(feature = "compress"))]
         let accepts_coding = cache::accepts_a_coding(pending.get().headers());
-        let res = self.secure(pending, route, accepts_coding, scope).await;
         #[cfg(feature = "compress")]
-        let res = crate::compress::finish(res, coding, scope.is_none_or(|scope| scope.own)).await;
+        let asset = std::sync::OnceLock::new();
+        let res = self
+            .secure(
+                pending,
+                route,
+                accepts_coding,
+                scope,
+                #[cfg(feature = "compress")]
+                &asset,
+            )
+            .await;
+        #[cfg(feature = "compress")]
+        let res = crate::compress::finish(res, coding, asset.into_inner()).await;
         res
     }
 
     /// The security policy around the request: the host and same-origin checks first, the
     /// headers last.
-    async fn secure(&self, mut pending: Inbound<'_>, route: Route, accepts_coding: bool, scope: Option<&Scope>) -> Response {
+    async fn secure(
+        &self,
+        mut pending: Inbound<'_>,
+        route: Route,
+        accepts_coding: bool,
+        scope: Option<&Scope>,
+        #[cfg(feature = "compress")] asset: &std::sync::OnceLock<Box<crate::assets::PendingMatch>>,
+    ) -> Response {
         let req = pending.get();
         let headers = req.headers();
         let mut origin = Origin::new(headers);
@@ -3035,7 +3053,12 @@ impl<S: Steps> Layer<S> {
         let mut prefetched = (mount.is_none() && page::is_prefetch(req.headers())).then(|| page::Prefetched::new(req.uri()));
         // The route and the stages' signal, which the route's answer marks as it comes back past
         // the middleware when it drew a form's new submit key, from whatever thread polled it.
-        let ends = crate::middleware::Ends { route, signal: &watch.0 };
+        let ends = crate::middleware::Ends {
+            route,
+            signal: &watch.0,
+            #[cfg(feature = "compress")]
+            asset: own.then_some(asset),
+        };
         // The middleware of the area or API the request is in, where one has some. Taken after
         // the signal, so it is dropped before it: `Next` holds both for one lifetime.
         let steps = self.steps.scope(scope);
