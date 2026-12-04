@@ -32,6 +32,15 @@ Callgrind counts user-space instructions only: it does not see the kernel. A cou
 reads work, not speed: it decides a change item 2 has counted, and of one it has measured
 item 2 asks for cycles under load as well, which this kit does not give.
 
+To count a rendered router `405` in process, use the same `router_cost` test binary with
+`--ignored --exact rendered_method_refusal_cost`: `ROUTER_REQUESTS=1200` and again with
+`ROUTER_REQUESTS=200`. Subtract the totals and divide by 1,000. This sends `OPTIONS` to a
+matched staged GET route, checks one `Allow: GET,HEAD` line and a rendered HTML error page,
+then reads each counted answer's body to completion. Use the same fixture source on both
+commits. This measures neither an early refusal nor socket work or latency. Report the default
+staged GET (`--ignored --exact request_cost`, with `ROUTER_TARGET` unset) alongside the 405.
+Do not subtract that GET's count from the 405: the two cases do different work.
+
 ## The cases
 
 Each case measures one request unless the table names a request pair. The `api` and `pages`
