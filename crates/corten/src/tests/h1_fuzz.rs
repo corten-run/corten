@@ -29,7 +29,8 @@
 //!
 //! After a stream, if the server has not closed, one more request is sent that every server
 //! answers: where a server took the stream's last message to end shows in whether, and how, that
-//! request is answered.
+//! request is answered. What a server sends behind it, and its close, are compared even where the
+//! server closed before that request had gone out whole ([`exchange_capturing`]).
 //!
 //! **What fails the gate**, for any stream:
 //! 1. Corten's own connection is laxer than hyper's: it answers more requests than hyper does, or
@@ -366,6 +367,9 @@ pub(super) async fn exchange(connect: &tokio::sync::mpsc::UnboundedSender<Duplex
 struct Exchange<T = Outcome> {
     outcome: T,
     submitted: Vec<u8>,
+    /// How many bytes of the last request the pipe accepted: none where it was not sent, fewer
+    /// than all where the server closed while it was being sent.
+    probe: usize,
 }
 
 async fn observed_exchange(connect: &tokio::sync::mpsc::UnboundedSender<DuplexStream>, stream: &Stream) -> Exchange {
@@ -374,7 +378,10 @@ async fn observed_exchange(connect: &tokio::sync::mpsc::UnboundedSender<DuplexSt
 
 /// Sends a stream to a server, each write once the server has done all it will with the one
 /// before, then the last request if the connection is still open and the client's side of it is.
-/// Keep the input the pipe accepted, not the planned writes after an error.
+/// Keep the input the pipe accepted, not the planned writes after an error. What the server sent
+/// once the last request began, and whether it closed, are kept even where that request did not
+/// go out whole: a server that answers the part it read and closes is seen doing so, whether or
+/// not it reads the rest before it closes. How much of the request went out is `probe`.
 async fn exchange_capturing<T>(
     connect: &tokio::sync::mpsc::UnboundedSender<DuplexStream>,
     stream: &Stream,
@@ -419,14 +426,17 @@ async fn exchange_capturing<T>(
     }
     let (first, closed) = Received::quiet(&received).await;
     let cut = first.len();
-    let (all, closed_after) =
-        if !closed && !stream.closes && submit(&mut client, last_request(stream.index).as_bytes(), &mut submitted).await {
-            Received::quiet(&received).await
-        } else {
-            (first, closed)
-        };
+    let mut probe = 0;
+    let (all, closed_after) = if !closed && !stream.closes {
+        let before = submitted.len();
+        submit(&mut client, last_request(stream.index).as_bytes(), &mut submitted).await;
+        probe = submitted.len() - before;
+        Received::quiet(&received).await
+    } else {
+        (first, closed)
+    };
     reader.abort();
-    Exchange { outcome: capture(cut, &all, closed, closed_after), submitted }
+    Exchange { outcome: capture(cut, &all, closed, closed_after), submitted, probe }
 }
 
 /// Mask `Date` on the whole wire once, then split it at the mapped snapshot offset so that
@@ -435,6 +445,14 @@ fn capture(cut: usize, all: &[u8], closed: bool, closed_after: bool) -> Outcome 
     let (mut before, cut) = undated_at(all, cut);
     let after = before.split_off(cut);
     Outcome { before: Sent(before), closed, after: Sent(after), closed_after }
+}
+
+/// The bytes the judge reads a stream's requests from: the stream, then the last request as far
+/// as it went out to a connection that sent anything behind it. Bytes of it that went to neither
+/// such connection cannot describe a request one of them answered or refused.
+fn sent_behind(stream: &Stream, exchanges: [&Exchange; 2]) -> Vec<u8> {
+    let probe = exchanges.iter().filter(|side| !side.outcome.after.0.is_empty()).map(|side| side.probe).max().unwrap_or(0);
+    [stream.bytes().as_slice(), &last_request(stream.index).as_bytes()[..probe]].concat()
 }
 
 /// One answer in what a server sent: its status, and whether the app made it (the server's own
@@ -2102,6 +2120,8 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
         let theirs = observed_exchange(hyper, &stream).await;
         let ours = observed_exchange(own, &stream).await;
         let (hyper_sent, own_sent) = (&theirs.submitted[..], &ours.submitted[..]);
+        let sent = sent_behind(&stream, [&theirs, &ours]);
+        let probes = (theirs.probe, ours.probe);
         let (theirs, ours) = (theirs.outcome, ours.outcome);
         let counted = counts()
             .into_iter()
@@ -2110,10 +2130,6 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
             .find_map(|((now, then), class)| (now != then).then_some(class));
         found.streams += 1;
         found.last_replied += usize::from(!ours.after.0.is_empty());
-        let mut sent = stream.bytes();
-        if !(theirs.after.0.is_empty() && ours.after.0.is_empty()) {
-            sent.extend_from_slice(last_request(index).as_bytes());
-        }
         let limit = limits[index % 2];
         let stricter = counted.and_then(|counted| class_by_bytes(&sent, &ours, limit).filter(|(class, ..)| *class == counted));
         let long_and_malformed = match stricter {
@@ -2208,10 +2224,13 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
             let sent = String::from_utf8_lossy(&stream.bytes()).into_owned();
             let writes: Vec<usize> = stream.writes.iter().map(Vec::len).collect();
             format!(
-                "stream {index} (seed {seed}, head limit {}): {what}\n  sent {sent:?}\n  in writes of {writes:?}, closed behind: {}, over a pipe of {} bytes\n  hyper: {theirs:?}\n  own:   {ours:?}",
+                "stream {index} (seed {seed}, head limit {}): {what}\n  sent {sent:?}\n  in writes of {writes:?}, closed behind: {}, over a pipe of {} bytes; of the last request's {} bytes, hyper's pipe took {} and own's {}\n  hyper: {theirs:?}\n  own:   {ours:?}",
                 limits[index % 2],
                 stream.closes,
-                stream.pipe
+                stream.pipe,
+                last_request(index).len(),
+                probes.0,
+                probes.1
             )
         };
         match verdict {
@@ -2647,6 +2666,40 @@ async fn an_unsent_header_cannot_justify_a_400() {
     assert_eq!(replay.submitted, planned);
     let evidence = limit_and_grammar((&replay.outcome, &replay.submitted), ours, LIMIT, &wide_hyper).await;
     assert!(!evidence, "the 431 replay cannot supply the 400's grammar evidence");
+}
+
+/// A server that refuses the head the last request takes past the limit, and closes before the
+/// rest of that request has gone, is compared by what it sent and by its close, not by the
+/// snapshot taken before the request: hyper sends 431 and closes with the request part unsent
+/// over a pipe that holds 64 bytes, and Corten's connection sends the same. Only the part of the
+/// request that went out to a connection that answered behind it is read as sent.
+#[tokio::test(start_paused = true)]
+async fn an_answer_to_a_last_request_cut_short_by_its_close_is_compared() {
+    const LIMIT: usize = 700;
+    const START: &str = "GET / HTTP/1.1\r\nhost: localhost\r\nx-long: ";
+    let head = format!("{START}{}", "a".repeat(LIMIT - START.len() - 10)).into_bytes();
+    let stream = Stream { index: 20_625, writes: vec![head.clone()], closes: false, pipe: 64 };
+    let theirs = observed_exchange(&serve(false, LIMIT), &stream).await;
+    let ours = observed_exchange(&serve(true, LIMIT), &stream).await;
+    let last = last_request(stream.index);
+    assert!(theirs.probe < last.len(), "hyper took {} of the last request's {} bytes", theirs.probe, last.len());
+    for outcome in [&theirs.outcome, &ours.outcome] {
+        assert!(outcome.before.0.is_empty() && !outcome.closed, "{outcome:?}");
+        assert!(empty_refusal(&outcome.after.0, 431) && outcome.closed_after, "{outcome:?}");
+    }
+    assert_eq!(judge(&theirs.outcome, &ours.outcome, false, None), Verdict::Same);
+
+    let taken = |outcome: &Outcome, probe| Exchange { outcome: outcome.clone(), submitted: Vec::new(), probe };
+    let silent = Outcome { after: Sent::default(), closed_after: false, ..theirs.outcome.clone() };
+    let part = &last.as_bytes()[..theirs.probe];
+    let cases = [
+        ([taken(&theirs.outcome, theirs.probe), taken(&silent, last.len())], part),
+        ([taken(&theirs.outcome, theirs.probe), taken(&theirs.outcome, last.len())], last.as_bytes()),
+        ([taken(&silent, theirs.probe), taken(&silent, last.len())], b"".as_slice()),
+    ];
+    for ([hyper, own], probe) in &cases {
+        assert_eq!(sent_behind(&stream, [hyper, own]), [head.as_slice(), probe].concat());
+    }
 }
 
 #[tokio::test(start_paused = true)]
