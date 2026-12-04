@@ -211,10 +211,15 @@ function bindSameDocumentReads(evidence, network) {
     if (astro) {
       const histories = j.events.filter((r) => r.event === "Page.navigatedWithinDocument" && r.frame === doc.frame
         && row.dispatchStartedAt <= r.receivedAt && r.receivedAt <= row.resourcesAtDOM.at);
-      const [history] = histories, router = row.astroRuntimeAtDOM?.urlSha256;
-      need(j.contextConfiguration?.astroHistory === true && hash.test(router) && request.dispatch.astroInitiator === router
-        && histories.length === 1 && history.navigationType === "historyApi" && history.loader === doc.loader
-        && history.scheme === request.dispatch.scheme && history.path === doc.path
+      const history = histories.at(-1), router = row.astroRuntimeAtDOM?.urlSha256;
+      // ClientRouter may update history state at the original address before
+      // the one change to the new URL. An intermediate destination is not proved.
+      need(j.contextConfiguration?.astroHistory === true && hash.test(router) && request.dispatch.initiator?.type === "script"
+        && request.dispatch.astroInitiator === router && history && histories.length <= 3
+        && histories.every((r) => r.navigationType === "historyApi" && r.loader === doc.loader && r.scheme === request.dispatch.scheme)
+        && before.identityObservation.documentSha256 !== doc.identityObservation.documentSha256
+        && histories.slice(0, -1).every((r) => r.path === before.path && r.urlSha256 === before.identityObservation.documentSha256)
+        && history.path === doc.path
         && history.urlSha256 === doc.identityObservation.documentSha256
         && ordered(request.terminal.receivedAt, history.receivedAt, row.resourcesAtDOM.at),
       "Astro item fetch lacks a ClientRouter initiator and bound address change");

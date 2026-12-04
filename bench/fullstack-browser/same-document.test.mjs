@@ -79,6 +79,10 @@ function fixture({ sameDocument = true, js = true, architecture = "corten", svel
       journal.realms.push(binding);
     }
     add("Network.loadingFinished", start + 9, { request, at: clock(start + 9) });
+    if (astro && !commit) {
+      for (const delta of [10, 11]) add("Page.navigatedWithinDocument", start + delta,
+        { frame, loader, navigationType: "historyApi", path: docURL.pathname, scheme, urlSha256: hash(docURL.href) });
+    }
     const originId = nativeOriginId(namespace, dispatch, 0), bodySha256 = hash(`html-${num}`);
     add(commit ? "native-document-body" : "native-response-body", start + 12,
       { observerSession: namespace.observerSession, targetId: namespace.targetId, originId, hop: 0, request, dispatchAt: at, frame, loader, urlSha256,
@@ -311,6 +315,9 @@ test("Astro binds ClientRouter HTML fetches to the action and original Document"
     ["unrelated fetch initiator", ({ journal }) => { requestEvents(journal)[0].astroInitiator = hash("/unrelated.js"); }, /lacks a ClientRouter initiator/],
     ["missing native history", ({ journal }) => {
       journal.events = journal.events.filter((e) => e.event !== "Page.navigatedWithinDocument");
+    }, /lacks a ClientRouter initiator/],
+    ["intermediate route", ({ journal }) => {
+      journal.events.find((e) => e.event === "Page.navigatedWithinDocument").urlSha256 = hash(origin + "/other");
     }, /lacks a ClientRouter initiator/],
     ["other response", ({ evidence }) => { evidence.steps[1].requests[0].bodySha256 = hash("different"); }, /differs from its final ledger row/],
     ["request starts before the action", ({ journal }) => {
