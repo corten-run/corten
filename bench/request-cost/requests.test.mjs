@@ -7,7 +7,7 @@ import { Answers, OWN, cases, countCases, masked, named, recorded, screenDocumen
 
 test("pipelined counts omit split, turnover and HTTP/1.0 cases and refuse them when named", () => {
   assert.deepEqual(countCases(undefined, 1), Object.keys(cases));
-  const notPipelined = /^(?:(?:switch|close|get-10|empty-leading-lines|(?:long|short)-method-head|post-long-(?:many-fields|method-byte)|many-request-fields)(?:-own)?|get-10-log-own|quiet-timeout(?:-10)?-own|half-close-reply-own|abandoned-upload-cap-own)$/;
+  const notPipelined = /^(?:(?:switch|close|get-10|empty-leading-lines|(?:long|short)-method-head|post-long-(?:many-fields|method-byte)|many-request-fields)(?:-own)?|get-10-log-own|quiet-timeout(?:-10)?-own|half-close-reply-own|abandoned-upload-cap-own|closing-drain-own)$/;
   assert.deepEqual(countCases(undefined, 16), Object.keys(cases).filter((name) => !name.includes("-split") && !notPipelined.test(name)));
   for (const name of ["get-10", "get-10-own", "get-10-log-own"]) {
     assert.throws(() => countCases(`get,${name}`, 16), /does not pipeline HTTP\/1\.0/);
@@ -15,7 +15,7 @@ test("pipelined counts omit split, turnover and HTTP/1.0 cases and refuse them w
   for (const name of ["unstaged-any-long-split", "unstaged-any-long-split-own"]) {
     assert.throws(() => countCases(`get,${name}`, 16), /one split head at a time/);
   }
-  for (const name of ["switch", "switch-own", "close", "close-own", "quiet-timeout-own", "quiet-timeout-10-own", "half-close-reply-own", "abandoned-upload-cap-own"]) {
+  for (const name of ["switch", "switch-own", "close", "close-own", "quiet-timeout-own", "quiet-timeout-10-own", "half-close-reply-own", "abandoned-upload-cap-own", "closing-drain-own"]) {
     assert.throws(() => countCases(`get,${name}`, 16), /one request per connection/);
   }
 });
@@ -257,10 +257,11 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "quiet-timeout-10-own": ["quiet", `GET /wait HTTP/1.0\r\n${host}\r\n`, "close", "fin-1.0", "own"],
     "half-close-reply-own": ["fin-reply", `GET /wait HTTP/1.1\r\n${host}\r\n`, "close", "fin-before-reply", "own"],
     "abandoned-upload-cap-own": ["discard", `POST /discard HTTP/1.1\r\n${host}Content-Length: 32768\r\nExpect: 100-continue\r\n\r\nx${"y".repeat(24 * 1024)}`, "close", "discard-upload", "own"],
+    "closing-drain-own": ["switch", `GET /socket HTTP/1.1\r\n${host}Connection: close\r\n\r\n${`GET /socket HTTP/1.1\r\n${host}\r\n`.repeat(128)}`, "close", "closing-drain", "own"],
   };
   assert.deepEqual(
     Object.fromEntries(
-      Object.entries(cases).map(([name, { configuration, hosts, own, accessLog, request, before, afterPost, turnover, quiet, replyAfterFin, discardUpload }]) => [name, [configuration, request(8123).latin1Slice(), ...(hosts === undefined ? [] : [hosts]), ...(turnover ? [turnover] : []), ...(quiet ? [`fin-${quiet}`] : []), ...(replyAfterFin ? ["fin-before-reply"] : []), ...(discardUpload ? ["discard-upload"] : []), ...(afterPost ? ["after-post"] : []), ...(own ? ["own"] : []), ...(before ? [before] : []), ...(accessLog ? ["log"] : [])]]),
+      Object.entries(cases).map(([name, { configuration, hosts, own, accessLog, request, before, afterPost, turnover, quiet, replyAfterFin, discardUpload, closingDrain }]) => [name, [configuration, request(8123).latin1Slice(), ...(hosts === undefined ? [] : [hosts]), ...(turnover ? [turnover] : []), ...(quiet ? [`fin-${quiet}`] : []), ...(replyAfterFin ? ["fin-before-reply"] : []), ...(discardUpload ? ["discard-upload"] : []), ...(closingDrain ? ["closing-drain"] : []), ...(afterPost ? ["after-post"] : []), ...(own ? ["own"] : []), ...(before ? [before] : []), ...(accessLog ? ["log"] : [])]]),
     ),
     all,
   );

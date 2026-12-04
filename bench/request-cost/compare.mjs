@@ -64,6 +64,7 @@ import { COUNTED, FLOOR_WORD, TURNOVER_ALLOCATION_PACE, WARM, checkIdleSample, i
 import { REFUSAL, builtWithoutOwnHttp1 } from "./own-http1.mjs";
 import { cases, postReadBounds, recorded } from "./requests.mjs";
 import { discardPlan } from "./abandoned-upload.mjs";
+import { closingDrainPlan } from "./closing-drain.mjs";
 
 /** Idle readings taken on each build, and the counts of a case `count.mjs` takes in a run. */
 export const RUNS = 3;
@@ -164,12 +165,17 @@ export function figure(text, expect, refused) {
   const scenario = cases[String(expect.case)];
   const turnover = scenario?.turnover;
   const witnessed = (/** @type {any} */ reading) => {
-    if (!scenario?.afterPost && !scenario?.replyAfterFin && !scenario?.discardUpload) return true;
-    const receipt = scenario.discardUpload ? reading.discardReads : scenario.replyAfterFin ? reading.finReply : reading.postReads;
+    const receipt = scenario?.closingDrain ? reading.drainReads : scenario?.discardUpload ? reading.discardReads
+      : scenario?.replyAfterFin ? reading.finReply : scenario?.afterPost ? reading.postReads : null;
+    if (!scenario?.afterPost && !scenario?.replyAfterFin && !scenario?.discardUpload && !scenario?.closingDrain) return true;
     if (receipt?.case !== expect.case || !Number.isSafeInteger(receipt.port) || receipt.port < 1 || receipt.port > 65535) return false;
     if (scenario.discardUpload) {
       const { head, first, tail } = discardPlan(receipt.port);
       return receipt.head === head && receipt.first === first && receipt.tail === tail && receipt.connections === WARM + found.requests;
+    }
+    if (scenario.closingDrain) {
+      const { head, tail } = closingDrainPlan(receipt.port);
+      return receipt.head === head && receipt.tail === tail && receipt.connections === WARM + found.requests;
     }
     const request = scenario.request(receipt.port);
     if (scenario.replyAfterFin) return receipt.requestBytes === request.length && receipt.connections === WARM + found.requests;

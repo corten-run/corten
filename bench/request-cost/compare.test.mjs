@@ -15,6 +15,7 @@ import { RUNS, STOPPED, allocatorReport, compare, declared, figure, over, readin
 import { WARM, median } from "./figures.mjs";
 import { cases, postReadBounds } from "./requests.mjs";
 import { discardPlan } from "./abandoned-upload.mjs";
+import { closingDrainPlan } from "./closing-drain.mjs";
 import { answer } from "./test-answer.mjs";
 
 const CASES = Object.keys(cases).length;
@@ -85,12 +86,13 @@ function printed(file, measured, page = 4_096) {
   const post = scenario?.afterPost ? { postReads: { case: of.case, port, head, end, starts: Array(WARM + of.requests).fill(0) } } : {};
   const fin = scenario?.replyAfterFin ? { finReply: { case: of.case, port, requestBytes: scenario.request(port).length, connections: WARM + of.requests } } : {};
   const discard = scenario?.discardUpload ? { discardReads: { case: of.case, port, ...discardPlan(port), connections: WARM + of.requests } } : {};
+  const drain = scenario?.closingDrain ? { drainReads: { case: of.case, port, ...closingDrainPlan(port), connections: WARM + of.requests } } : {};
   if (of.kind === "instructions") {
     const counts = /** @type {number[]} */ (measured);
     const others = turnover ? 100_243 : 243;
     const windows = counts.map((each) => {
       const instructions = each * of.requests;
-      return { instructions, seconds: turnover ? 2.2 : 0.9, others, threads: 1, ...(turnover && { serving: instructions - others, watchFrees, watchProfiles }), ...post, ...fin, ...discard };
+      return { instructions, seconds: turnover ? 2.2 : 0.9, others, threads: 1, ...(turnover && { serving: instructions - others, watchFrees, watchProfiles }), ...post, ...fin, ...discard, ...drain };
     });
     return JSON.stringify({ ...of, counts, median: median(counts), windows }) + "\n";
   }
@@ -101,7 +103,7 @@ function printed(file, measured, page = 4_096) {
       serving: { allocations, frees: frees - otherFrees, calls: { malloc: allocations, free: frees - otherFrees } },
       others: { allocations: 0, frees: otherFrees }, watchFrees, watchProfiles, pace: { batch: 160, pauseMs: 1250 },
     };
-    return JSON.stringify({ ...of, allocations, frees, calls: { free: frees, malloc: allocations }, ...split, ...post, ...fin, ...discard }) + "\n";
+    return JSON.stringify({ ...of, allocations, frees, calls: { free: frees, malloc: allocations }, ...split, ...post, ...fin, ...discard, ...drain }) + "\n";
   }
   const grown = /** @type {number} */ (measured) * page;
   // Resident memory is whole pages, so the reading before is one too, in either page size.
@@ -231,6 +233,21 @@ test("every retained abandoned-upload count binds the cap and staged reads for t
       { ...receipt, port: "8080" }, { ...receipt, head: receipt.head - 1 }, { ...receipt, first: 2 },
       { ...receipt, tail: receipt.tail - 1 }, { ...receipt, connections: receipt.connections - 1 }]) {
       last.discardReads = wrong;
+      assert.equal(figure(JSON.stringify(run), expect[file]), null, file + ": incomplete or unbound");
+    }
+  }
+});
+
+test("every retained closing-drain reading witnesses its exact queued pipeline on the entire window", () => {
+  const name = "closing-drain-own";
+  for (const [file, measured] of [[`count-${name}.json`, [20_000, 20_000, 20_002]], [`allocations-${name}.json`, [16_000, 16_000]]]) {
+    const run = JSON.parse(printed(file, measured));
+    assert.ok(figure(JSON.stringify(run), expect[file]), file + ": complete");
+    const last = (run.windows ?? [run]).at(-1);
+    const receipt = last.drainReads;
+    for (const wrong of [undefined, { ...receipt, case: "close-own" }, { ...receipt, port: 80 }, { ...receipt, port: "8080" },
+      { ...receipt, head: receipt.head - 1 }, { ...receipt, tail: receipt.tail - 1 }, { ...receipt, connections: receipt.connections - 1 }]) {
+      last.drainReads = wrong;
       assert.equal(figure(JSON.stringify(run), expect[file]), null, file + ": incomplete or unbound");
     }
   }

@@ -2,6 +2,7 @@
 // into answers.
 import zlib from "node:zlib";
 import { abandonedUpload, CONTINUE } from "./abandoned-upload.mjs";
+import { closingPipeline } from "./closing-drain.mjs";
 
 /** The header lines a browser sends with a navigation (Firefox 140's). */
 const BROWSER = [
@@ -103,10 +104,11 @@ const prefill = (/** @type {RegExp} */ input) => new RegExp(PREFILL_START.source
  * `quiet` sends a FIN immediately after the request and expects the quiet bound's 503 at that HTTP version.
  * `replyAfterFin` sends the same FIN but requires a successful reply and a syscall witness in the count.
  * `discardUpload` checks the quiet 503 at the upload cap without sending FIN.
+ * `closingDrain` sends a closing request and a queued pipeline, then FIN; only the first reply is expected.
  * `afterPost` requires the kept `post` answer before the closing answer, on each connection.
  * `keep10` sends one request at a time on a kept HTTP/1.0 connection and requires that mode in the answer.
  * `accessLog` enables `App::access_log` and the probe's access event sink (`PROBE_ACCESS_LOG=1`).
- * @typedef {{ configuration: "api" | "pages" | "public-page" | "screen" | "switch" | "answers" | "rebuilt" | "prefills" | "short-head" | "quiet" | "fin-reply" | "discard", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, afterPost?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string, status?: 204 | 400 | 431 | 501 | 503, allow?: string }} Case
+ * @typedef {{ configuration: "api" | "pages" | "public-page" | "screen" | "switch" | "answers" | "rebuilt" | "prefills" | "short-head" | "quiet" | "fin-reply" | "discard", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, afterPost?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string, status?: 204 | 400 | 431 | 501 | 503, allow?: string }} Case
  * @type {Record<string, Case>}
  */
 const off = {
@@ -250,6 +252,10 @@ export const cases = {
   "abandoned-upload-cap-own": {
     configuration: "discard", own: true, turnover: "close", discardUpload: true, status: 503, body: "",
     request: (port) => { const { head, first, tail } = abandonedUpload(port, true); return Buffer.concat([head, first, tail]); },
+  },
+  "closing-drain-own": {
+    configuration: "switch", own: true, turnover: "close", closingDrain: true, body: "ok",
+    request: (port) => { const { head, tail } = closingPipeline(port); return Buffer.from(head + tail); },
   },
 };
 

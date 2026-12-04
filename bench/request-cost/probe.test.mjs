@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Connection, send, sendEach } from "./probe.mjs";
 import { abandonedUpload, checkDiscardReads, CONTINUE, expectContinue } from "./abandoned-upload.mjs";
+import { checkClosingDrains } from "./closing-drain.mjs";
 import { checkFinReplies } from "./fin-reply.mjs";
 import { cases, postReadBounds } from "./requests.mjs";
 import { checkPostReads, checkSplitReads, followReads } from "./split-reads.mjs";
@@ -43,6 +44,39 @@ const data = read("[sync] --> Success(0x25)");
 const eof = read("[sync] --> Success(0x0)");
 const write = (result = "[sync] --> Success(0x2)", fd = 4) => `SYSCALL[7,1](20) sys_writev ( ${fd}, 0x123, 1 ) ${result}`;
 const plan = { requestBytes: 37, connections: 1 };
+
+test("a closing drain proves the direct kernel read after writing and shutting the same socket", async () => {
+  const plan = { head: 37, tail: 4099, connections: 1 };
+  const shutdown = "SYSCALL[7,1](48) sys_shutdown ( 4, 1 ) [sync] --> Success(0x0)";
+  const first = read("[sync] --> Success(39)");
+  const one = read("[sync] --> Success(1)", 4, 1);
+  const rest = read("[sync] --> Success(4096)");
+  const complete = [accept, first, write(), shutdown, one, rest, eof, close];
+  assert.deepEqual(await checkClosingDrains(complete, plan), plan);
+  const two = { ...plan, connections: 2 };
+  assert.deepEqual(await checkClosingDrains([...complete, ...complete], two), two);
+  const other = complete.map((line, at) => at === 0 ? line.replace("Success(0x4)", "Success(0x5)") : line.replace("( 4", "( 5"));
+  const overlap = [...complete.slice(0, -2), ...other.slice(0, -2), ...complete.slice(-2), ...other.slice(-2)];
+  assert.deepEqual(await checkClosingDrains(overlap, two), two);
+  await assert.rejects(checkClosingDrains([...complete.slice(0, -1), ...complete], two), /reused a socket before closing it/);
+  await assert.rejects(checkClosingDrains([...complete.slice(0, -1), ...other], two), /lacks a completed socket close on connection 1/);
+  await assert.rejects(checkClosingDrains(complete, two), /accepted 1 of 2/);
+  for (const [lines, why] of [
+    [[accept, first, write(), one, rest, shutdown, eof, close], /did not shut its write side.*before draining/],
+    [[accept, first, write(), shutdown.replace(", 1 )", ", 0 )"), one, rest, eof, close], /saw EOF before draining/],
+    [[accept, first, write(), shutdown.replace("Success(0x0)", "Failure(0x9)"), one, rest, eof, close], /saw EOF before draining/],
+    [[accept, first, write(), shutdown, read("[sync] --> Success(1)", 8, 1), rest, eof, close], /did not read one byte directly/],
+    [[accept, first, write(), shutdown, read("[sync] --> Success(1)", 4, 2), rest, eof, close], /did not read one byte directly/],
+    [[accept, first, write(), shutdown, one, eof, close], /saw EOF before draining/],
+    [[accept, first, write(), shutdown, one, rest, close], /closed before the drain reached EOF/],
+    [[accept, first, write(), shutdown, one, rest, write(), eof, close], /attempted a write after shutdown/],
+    [[accept, data, write(), shutdown, one, rest, eof, close], /attempted a reply before reading any queued bytes/],
+    [[accept, first, write(), shutdown, one, read("[sync] --> Success(4096)", 4, 4097), eof, close], /read outside the bounded drain/],
+  ]) {
+    assert.ok(why instanceof RegExp && Array.isArray(lines));
+    await assert.rejects(checkClosingDrains(lines, plan), why);
+  }
+});
 
 test("the discard trace binds the interim, separate first byte, cap and final reply to each socket", async () => {
   const plan = { head: 37, first: 1, tail: 4097, connections: 1 };
@@ -214,7 +248,7 @@ test("the live discard case keeps its writing side open, sending the tail only a
   assert.equal(got.latin1Slice(), CONTINUE + final.replace("date: now", "date: -"));
 });
 
-test("half-close cases send the complete request and FIN, and check the whole reply", async (t) => {
+test("half-close and closing-drain cases send the complete request and FIN, and check the whole reply", async (t) => {
   const sockets = new Set();
   const received = [];
   let reply = "";
@@ -238,7 +272,8 @@ test("half-close cases send the complete request and FIN, and check the whole re
   const full = ok("", `Connection: close\r\n${policy}`, "503 Service Unavailable");
   const old = ok("", policy, "503 Service Unavailable").replace("HTTP/1.1", "HTTP/1.0");
   const successful = ok("waited", "Content-Type: text/plain; charset=utf-8\r\n");
-  for (const [name, answer] of [["quiet-timeout-own", full], ["quiet-timeout-10-own", old], ["half-close-reply-own", successful]]) {
+  const closing = ok("ok", "Connection: close\r\n");
+  for (const [name, answer] of [["quiet-timeout-own", full], ["quiet-timeout-10-own", old], ["half-close-reply-own", successful], ["closing-drain-own", closing]]) {
     assert.ok(name && answer);
     reply = answer;
     assert.equal((await sendEach(name, port, 1, 1500)).latin1Slice(), answer.replace("date: now", "date: -"));

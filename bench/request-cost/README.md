@@ -77,6 +77,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `quiet-timeout-own`, `quiet-timeout-10-own` | `quiet`, with `App::own_http1(true)` and a 4 ms send timeout | `GET /wait` over HTTP/1.1 or HTTP/1.0, then close only the client's writing side while the handler stays pending | Bodyless 503 at the request's HTTP version, `Cache-Control: private, no-store`, `Connection: close` only for HTTP/1.1, then clean EOF |
 | `half-close-reply-own` | `fin-reply`, with `App::own_http1(true)` and the default send timeout | HTTP/1.1 `GET /wait`, then close only the client's writing side while the handler sleeps for 8 ms | Plain `200` with `waited`, one `Content-Length`, no `Connection` field, then clean EOF |
 | `abandoned-upload-cap-own` | `discard`, with `App::own_http1(true)` and a 4 ms send timeout | An HTTP/1.1 POST with `Expect: 100-continue`: send one byte to the handler, then 24 KiB to discard, without completing the body or sending FIN | One exact interim 100, then an empty 503 with `Cache-Control: private, no-store` and `Connection: close`, then clean EOF |
+| `closing-drain-own` | `switch`, with `App::own_http1(true)` over plain TCP | `GET /socket` with `Connection: close`, then 128 queued GETs and FIN on that socket | One length-framed 200 with `ok` and `Connection: close`, then clean EOF |
 | `unstaged` | `api` | `GET /unstaged11?a=1&b=2`: the same answer from a route that says `unstaged` | `3` |
 | `pipeline` | `api` | `GET /pipeline`: an `unstaged` route | `ok` |
 | `text` | `pages` | `GET /text` | `ok` |
@@ -113,7 +114,8 @@ for review; it does not measure native submission or browser work.
 
 **The cases with the switch on.** Every case without `-own` runs with `App::own_http1` off, as
 an app has it unless it asks. All but `get-handed-own`, `quiet-timeout-own`,
-`quiet-timeout-10-own`, `half-close-reply-own` and `abandoned-upload-cap-own` repeat switch-off requests, so that a change to Corten's own HTTP/1.1 connection
+`quiet-timeout-10-own`, `half-close-reply-own`, `abandoned-upload-cap-own` and
+`closing-drain-own` repeat switch-off requests, so that a change to Corten's own HTTP/1.1 connection
 ([design Choice 78](../../docs/design.md#choice-own-http1)) is counted. These include the bare
 `get`, `unstaged` and `pipeline` (also 16 at a time), `get-browser` and `page-browser` with a
 browser's lines, and `unstaged-any-long`, whose head is longer than the connection's first read
@@ -420,6 +422,15 @@ discard in reads of at most 4 KiB before the first final write attempt on every 
 No peer EOF may precede the final reply. This counts the discard cap's quiet failure and
 connection's turnover together, not either in isolation. There is no switch-off counterpart
 with this discard policy.
+
+The closing drain uses the same route as `close-own` with a train of pipelined requests behind
+the closing one. The queued bytes exceed the initial read but fit inside the drain's bound.
+The client checks that only the closing request is answered. Beyond the complete reply, the
+count needs the serving thread's trace on every accepted socket: a successful write-side
+shutdown, a successful one-byte kernel read, then the rest of the queued bytes through peer
+EOF and close. At least one byte of the pipeline must already have been read before the
+first write attempt. A lone 200 or a receive before shutdown is not that evidence. There is no
+switch-off case for this particular plain TCP drain.
 
 The wait is not the proof. Both kinds of run count direct external calls to `free` whose
 Callgrind caller name contains `corten::watch::Clock`'s `start` or `tick` on a thread other
