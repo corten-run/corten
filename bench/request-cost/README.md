@@ -37,8 +37,9 @@ To count a rendered router `405` in process, use the same `router_cost` test bin
 `ROUTER_REQUESTS=200`. Subtract the totals and divide by 1,000. This sends `OPTIONS` to a
 matched staged GET route, checks one `Allow: GET,HEAD` line and a rendered HTML error page,
 then reads each counted answer's body to completion. Use the same fixture source on both
-commits. This measures neither an early refusal nor socket work or latency. Keep ordinary
-`request_cost` as the staged-read control.
+commits. This measures neither an early refusal nor socket work or latency. Report the default
+staged GET (`--ignored --exact request_cost`, with `ROUTER_TARGET` unset) alongside the 405.
+Do not subtract that GET's count from the 405: the two cases do different work.
 
 ## The cases
 
