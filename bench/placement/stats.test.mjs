@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { gauss, rng } from "./model.mjs";
+import { boundedScanNormal, boundedScanSmoothed, failRateNormal, failRateSmoothed, gauss, rng } from "./model.mjs";
 import { DRAWS, eligibility, failing, LIMIT, SEED, sizeByRule } from "./pilot.mjs";
 import { shuffled } from "./schedule.mjs";
 import { readPilot } from "./size.mjs";
@@ -145,6 +145,35 @@ test("eligibility: complete, no drift over the run's order, zero inside the inte
   const u = rng(5), bell = Array.from({ length: 40 }, () => 0.005 * gauss(u));
   assert.deepEqual(eligibility({ complete: true, medians: bell }).models, ["normal", "smoothed"]);
   assert.deepEqual(eligibility({ complete: true, medians: bell.map((x) => Math.exp(400 * x) / 100) }).models, ["smoothed"]);
+});
+
+test("reused placement draws preserve the two bounded model counts for every tested width", () => {
+  const draws = 1000, seed = 7103, limit = 50;
+  const pilot = Array.from({ length: 30 }, (_, i) => [(i - 14.5) / 1300, (i - 14.5) / -1500]);
+  for (const [scan, reference] of [
+    [boundedScanNormal(0.008, draws, seed, limit), (K) => failRateNormal(K, 0.008, draws, seed, limit)],
+    [boundedScanSmoothed(pilot, draws, seed, limit), (K) => {
+      const { bandwidth, ...reading } = failRateSmoothed(pilot, K, draws, seed, limit);
+      return reading;
+    }],
+  ]) {
+    const rates = [];
+    for (const K of [5, 12, 50, 21, 254, 12]) {
+      const actual = scan(K);
+      assert.deepEqual(actual, reference(K));
+      rates.push(actual.rate);
+    }
+    assert.ok(rates.includes((limit + 1) / draws));
+    assert.ok(rates.some((rate) => rate <= limit / draws));
+  }
+});
+
+test("a bounded scan that exhausts its cache still reads the rest at the original seed", () => {
+  const draws = 17000, seed = 149, limit = 850;
+  const scan = boundedScanNormal(0.002, draws, seed, limit);
+  // 17,000 * 254 > 4 MiB; this small spread does not stop the failing-count scan early.
+  assert.deepEqual(scan(254), failRateNormal(254, 0.002, draws, seed, limit));
+  assert.deepEqual(scan(5), failRateNormal(5, 0.002, draws, seed, limit));
 });
 
 // The fourth run's A/A (tag evidence/placement-sizing-1999, results/aa-old, 100 placements of 8

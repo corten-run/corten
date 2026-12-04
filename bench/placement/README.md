@@ -118,6 +118,10 @@ removes at least half the squared error. Chance or an execution effect that foll
 pass this descriptive screen. Only the new, predeclared balanced pilot measures spread under
 this protocol. The diagnostic writes nothing; it prints the source record's SHA-256.
 
+The eligibility check reuses the same seeded placement draws across candidate values of K.
+Each K still groups those draws at its own width, with the same bounds and failure limit.
+This speeds up the diagnostic, admission and explicit replay, not the measured workload.
+
 With the maintainer's approval, add `"balancedPhase": true` and that SHA-256 as `phaseFrom`.
 Supply `--phase-from <ordinary pilot results dir>` when resolving each non-dry balanced part.
 The kit checks the declared digest against the source plan, inputs, run and host record, and
