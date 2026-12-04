@@ -1,11 +1,9 @@
 // Standalone warm development diagnostic, not an official workload or ranking.
-import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { arch, platform } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
-import { expectedShelf, fixturePath, heading, nextConfig, pair, pairedCheckout, pairOrder, sourceEdit, verifyShelf, withPairedSaves } from "./paired-reload-input.mjs";
+import { expectedShelf, fixturePath, heading, pair, pairOrder, sourceEdit, verifyShelf, withPairedCheckout, withPairedSaves } from "./paired-reload-input.mjs";
 import { bounded, linkedProbeGit, observeSave, probeHeadings, probeSourcePath, watchDevStream, withProbeBrowser, withProbeLock } from "./reload-probe.mjs";
 
 const [cortenPort, nextPort, runsArg = "4", ...extra] = process.argv.slice(2);
@@ -20,28 +18,9 @@ const git = linkedProbeGit(root);
 const timeoutMs = 60_000;
 const locale = "en-US";
 const sampleHeading = probeHeadings(heading);
-const nextLock = "bench/fullstack/apps/nextjs/package-lock.json";
-const sha256 = (/** @type {Buffer} */ bytes) => createHash("sha256").update(bytes).digest("hex");
-const receipt = await withProbeLock(join(root, ".paired-reload"), async (owned) => {
-  const commit = pairedCheckout(git);
-  const tracked = (/** @type {string} */ path) => {
-    const file = probeSourcePath(root, path);
-    const bytes = readFileSync(file);
-    if (git(["hash-object", `--path=${path}`, "--stdin"], bytes) !== git(["rev-parse", `${commit}:${path}`])) {
-      throw new Error(`The captured probe input ${path} differs from the committed source`);
-    }
-    return { file, bytes };
-  };
-  const fixture = tracked(fixturePath).bytes;
+const receipt = await withProbeLock(join(root, ".paired-reload"), (owned) => withPairedCheckout(root, git, async (inputs) => {
+  const { commit, tracked, fixture, fixtureSha256, tools } = inputs;
   const shelf = expectedShelf(fixture);
-  // Next dev may rewrite its TypeScript config at startup. Capture its effective bytes,
-  // not the committed version, and refuse a rewrite while collecting samples.
-  const toolInputs = () => ({
-    cargoLock: sha256(tracked("Cargo.lock").bytes),
-    nextLock: sha256(tracked(nextLock).bytes),
-    nextTypeScriptConfig: sha256(readFileSync(probeSourcePath(root, nextConfig))),
-  });
-  const tools = toolInputs();
   const source = pair.map((input, index) => {
     const { file, bytes: original } = tracked(input.path);
     const port = Number(index === 0 ? cortenPort : nextPort);
@@ -93,20 +72,15 @@ const receipt = await withProbeLock(join(root, ".paired-reload"), async (owned) 
       return rows;
     });
   });
-  // Check after both restores and the last browser work, before reporting any samples.
-  if (pairedCheckout(git) !== commit || !tracked(fixturePath).bytes.equals(fixture) ||
-      JSON.stringify(toolInputs()) !== JSON.stringify(tools)) {
-    throw new Error("The checkout, fixture, or build inputs changed during the probe");
-  }
   return {
     commit, phase: "warm-dev", endpoint: "/", locale, browser: browser.version(), node: process.version,
     host: { platform: platform(), arch: arch() },
-    fixture: { declaredPath: fixturePath, checkoutSha256: sha256(fixture), observedShelf: shelf },
+    fixture: { declaredPath: fixturePath, checkoutSha256: fixtureSha256, observedShelf: shelf },
     toolInputSha256: tools,
     inputs: pair.map(({ app, path }) => ({ app, path })), timeoutMs, warmupEditsPerApp: 1,
     browserNetwork: "HTTP requests restricted to app origin; service workers and HTTP cache disabled; native dev streams enabled",
     observation: "host save start to Playwright-visible heading in the original tab",
     samples,
   };
-});
+}));
 console.log(JSON.stringify(receipt, null, 2));
