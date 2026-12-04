@@ -110,8 +110,8 @@ the expected input in the probe's only main content. It reports full-answer diff
 for review; it does not measure native submission or browser work.
 
 **The cases with the switch on.** Every case without `-own` runs with `App::own_http1` off, as
-an app has it unless it asks. All but `get-handed-own` repeat switch-off
-requests, so that a change to Corten's own HTTP/1.1 connection
+an app has it unless it asks. All but `get-handed-own`, `quiet-timeout-own` and
+`quiet-timeout-10-own` repeat switch-off requests, so that a change to Corten's own HTTP/1.1 connection
 ([design Choice 78](../../docs/design.md#choice-own-http1)) is counted. These include the bare
 `get`, `unstaged` and `pipeline` (also 16 at a time), `get-browser` and `page-browser` with a
 browser's lines, and `unstaged-any-long`, whose head is longer than the connection's first read
@@ -395,11 +395,11 @@ requests and rounded to the nearest instruction. Kept-connection cases open befo
 dump and close after the second. At a depth of 16 they send whole batches, so the window holds
 992 requests. For turnover cases each request opens a fresh connection and reads through its
 close. The kit waits 1.25 seconds after the last close of both warm-up and counted requests,
-before each dump. The probe's default header and send timeouts make `Clock::start` use its
-one-second maximum tick interval; the extra 250 ms gives the connection task and clock time
-to finish. The probe uses those fixed timeouts; the kit does not calibrate for another tick
-interval. A different tick interval can fit both windows; the reading includes any extra idle
-work without subtracting it.
+before each dump. The default header and send timeouts make `Clock::start` use its one-second
+maximum tick interval; the extra 250 ms gives the connection task and clock time to finish.
+The quiet-timeout cases instead use a 4 ms send timeout and the clock's 10 ms minimum tick.
+They use the same settle time and count the whole connection, including the clock's work.
+They do not isolate the quiet timer's cost or subtract the idle work of a faster tick.
 
 The wait is not the proof. Both kinds of run count direct external calls to `free` whose
 Callgrind caller name contains `corten::watch::Clock`'s `start` or `tick` on a thread other
