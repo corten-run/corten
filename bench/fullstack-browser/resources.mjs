@@ -417,7 +417,7 @@ export class ResourceAudit {
       const anchor = this.page.locator(`header a[href=${JSON.stringify(home)}]`).first();
       if (!await anchor.count()) throw new Error("No native navigation-away link is available for cleanup");
       const from = this.page.url();
-      const destination = new URL(home, from).href;
+      const destination = URL.parse(home, from)?.href;
       const document = evidence.before.document;
       let leptosAction;
       if (leptosHome) {
