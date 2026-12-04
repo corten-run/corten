@@ -1846,7 +1846,20 @@ three runs:
     step). A step that fails says when the kernel killed its processes for passing the memory
     cap. `build.json` is synced and written after every step, so a stopped build keeps what it
     finished (`complete` is false until every measured step has run; Corten's diagnostics come
-    after it). Each build call has a 90-minute limit and the step a 240-minute budget, counted
+    after it). To add or remeasure an app in the same standalone round, keep the recorded build
+    inputs the same: checkout commit or launcher upload hash, tier/edge, repeat count, CPU sets,
+    memory cap, storage driver and optional build loops. Start a new name if those differ or the
+    old rows do not record them.
+    Old rows remain readable. A checkout must have no tracked edits. The full-stack launcher
+    hashes a fresh upload once before unpacking it. On a reused host, `--from` requires that
+    stamp and uses the existing extracted files without uploading the caller's current tree.
+    On that path conformance records the image commit as unknown, not the caller's commit.
+    Other suites do not accept `--from`. Use a new round for new source.
+    A standalone archive without a stamp can start a build
+    round but cannot extend one. Matching these fields
+    does not make results from different hosts, Docker contexts, network conditions or caches
+    comparable. Each build call has a 90-minute
+    limit and the step a 240-minute budget, counted
     afresh at each start as the unit's hours are (r16's step took 39.2 minutes, and its longest
     call, Leptos's, 12.1). The two added here were measured on a desktop that built about three
     times slower, roughly, so a round should take less: the Docker build took 25.4 minutes for
