@@ -13,6 +13,7 @@ import { eventPaths, mainPushBase, selectEvidence, selectKernel, selectRequestCo
 import { LIMIT, LIST, run as checkBenchSize } from "./bench-size.mjs";
 import { canReuseRust } from "./ci-rust-scope.mjs";
 import { fixtureGitEnv } from "./fixture-git.mjs";
+import { selectApparatusTools } from "./ci-apparatus-tools.mjs";
 
 const root = new URL("../", import.meta.url);
 const workflow = parse(readFileSync(new URL(".github/workflows/catalog.yml", root), "utf8"));
@@ -1512,6 +1513,161 @@ test("Browser CI accounts for a scoped apparatus omission without marking skippe
   assert.match(verdict.run, /fi\nwant=.*\nran=\$\(sort "\$RUNNER_TEMP\/ran"\)\n.*\ntest "\$want" = "\$ran"/);
   assert.deepEqual(jobs.browser.needs, ["main-tip", "smoke"]);
   assert.match(jobs.browser.steps.at(-1).run, /test "\$\{\{ needs\.smoke\.result \}\}" = success/);
+});
+
+const key = "a".repeat(64);
+const repository = "corten-run/corten";
+const repositoryId = 12;
+const run = {
+  id: 29, run_attempt: 2, path: ".github/workflows/benchmark-evidence.yml",
+  event: "push", head_branch: "main", status: "completed", conclusion: "success",
+  repository: { id: repositoryId }, head_repository: { id: repositoryId }, head_sha: "b".repeat(40),
+};
+const artifact = {
+  id: 41, name: `evidence-git-v1-${key}-2`, digest: `sha256:${"c".repeat(64)}`,
+  expired: false, size_in_bytes: 13446789,
+  workflow_run: { id: run.id, head_branch: "main", head_sha: run.head_sha,
+    repository_id: repositoryId, head_repository_id: repositoryId },
+};
+
+function stub(runs, listing, first = [], find = assert.fail) {
+  const calls = [];
+  const select = (hash = key) => selectApparatusTools(async (endpoint, query) => {
+    calls.push({ endpoint, query });
+    if (endpoint === `repos/${repository}/actions/artifacts`) return { artifacts: first };
+    if (endpoint.includes("/workflows/")) return { workflow_runs: runs };
+    if (/\/runs\/\d+$/.test(endpoint)) return find(endpoint);
+    return listing(endpoint);
+  }, repository, repositoryId, hash);
+  return { calls, select };
+}
+
+const single = value => ({ total_count: 1, artifacts: [value] });
+
+test("only a successful same-repository main push can supply the immutable artifact ID", async () => {
+  const { calls, select } = stub([run], () => single(artifact));
+  assert.deepEqual(await select(), { artifact: artifact.id, run: run.id });
+  assert.deepEqual(calls, [
+    { endpoint: `repos/${repository}/actions/artifacts`,
+      query: { name: `evidence-git-v1-${key}-1`, per_page: "20" } },
+    { endpoint: `repos/${repository}/actions/workflows/benchmark-evidence.yml/runs`,
+      query: { branch: "main", event: "push", status: "success", per_page: "4" } },
+    { endpoint: `repos/${repository}/actions/runs/${run.id}/artifacts`,
+      query: { name: artifact.name, per_page: "1" } },
+  ]);
+});
+
+test("a PR, dispatch, fork, off-main, different workflow or unsuccessful run cannot seed reuse", async () => {
+  for (const change of [
+    { event: "pull_request" }, { event: "workflow_dispatch" }, { head_repository: { id: 5 } },
+    { repository: { id: 5 } }, { head_branch: "topic" }, { path: ".github/workflows/ci.yml" },
+    { status: "in_progress" }, { conclusion: "failure" }, { run_attempt: 0 }, { id: "29" },
+    { head_sha: [run.head_sha] },
+  ]) {
+    const { calls, select } = stub([{ ...run, ...change }], () => assert.fail("artifact queried"));
+    assert.equal(await select(), null, JSON.stringify(change));
+    assert.equal(calls.length, 2);
+  }
+});
+
+test("mismatched, expired and ambiguous artifacts cannot supply a download", async () => {
+  for (const change of [
+    { name: "evidence-git-2" }, { name: `evidence-git-v1-${key}-1` }, { expired: true },
+    { digest: "sha256:garbage" }, { id: "41" },
+    ...[{ id: 22 }, { head_branch: "topic" }, { head_sha: "d".repeat(40) },
+      { repository_id: 13 }, { head_repository_id: 13 }].map(change =>
+      ({ workflow_run: { ...artifact.workflow_run, ...change } })),
+  ]) {
+    assert.equal(await stub([run], () => single({ ...artifact, ...change })).select(), null);
+  }
+  assert.equal(await stub([run], () => ({ total_count: 2, artifacts: [artifact] })).select(), null);
+});
+
+test("the bounded rerun lookup can skip a nonmatching newer attempt", async () => {
+  const { calls, select } = stub([{ ...run, id: 51 }, run, run, run, run], endpoint =>
+    endpoint.endsWith("/29/artifacts") ? single(artifact) : { total_count: 0, artifacts: [] });
+  assert.deepEqual(await select(), { artifact: artifact.id, run: run.id });
+  assert.equal(calls.length, 4);
+  const bounded = stub(Array(6).fill(run), () => ({ total_count: 0, artifacts: [] }));
+  assert.equal(await bounded.select(), null);
+  assert.equal(bounded.calls.length, 6);
+  const invalid = stub([], assert.fail);
+  assert.equal(await invalid.select([key]), null);
+  assert.equal(invalid.calls.length, 0);
+});
+
+test("the first-attempt artifact lookup is independent of newer runs that never built tools", async () => {
+  const exportOf = (id, origin = {}) => ({ ...artifact, id, name: `evidence-git-v1-${key}-1`,
+    workflow_run: { ...artifact.workflow_run, ...origin } });
+  const { calls, select } = stub(Array(10).fill({ ...run, id: 99, run_attempt: 1 }), assert.fail,
+    [exportOf(11, { head_branch: "pr" }), exportOf(12, { id: 70 }), exportOf(13), exportOf(14)],
+    endpoint => endpoint.endsWith("/70") ? { ...run, id: 70, event: "pull_request", run_attempt: 1 }
+      : { ...run, run_attempt: 1 });
+  assert.deepEqual(await select(), { artifact: 13, run: run.id });
+  assert.deepEqual(calls.map(({ endpoint }) => endpoint.replace(`repos/${repository}/actions/`, "")),
+    ["artifacts", "runs/70", "runs/29"]);
+  const earlierAttempt = stub([], assert.fail, [exportOf(13)], () => run);
+  assert.equal(await earlierAttempt.select(), null, "a successful rerun does not certify the earlier attempt");
+});
+
+test("PR artifacts cannot hide the recent main export from the fallback lookup", async () => {
+  const main = { ...run, run_attempt: 1 };
+  const mainArtifact = { ...artifact, name: `evidence-git-v1-${key}-1` };
+  const prArtifact = { ...mainArtifact, workflow_run: { ...mainArtifact.workflow_run, head_branch: "pr" } };
+  const { calls, select } = stub([main], () => single(mainArtifact), Array(20).fill(prArtifact));
+  assert.deepEqual(await select(), { artifact: artifact.id, run: run.id });
+  assert.deepEqual(calls.map(({ endpoint }) => endpoint.replace(`repos/${repository}/actions/`, "")),
+    ["artifacts", "workflows/benchmark-evidence.yml/runs", "runs/29/artifacts"]);
+});
+
+test("Browser CI skips the artifact lookup when forced cold and never supplies an unsuccessful download to Docker", () => {
+  const ci = parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8"));
+  assert.equal(ci.on.workflow_dispatch.inputs.cold_apparatus_tools.type, "boolean");
+  const { steps, permissions } = ci.jobs.smoke;
+  assert.deepEqual(permissions, { contents: "read", actions: "read" });
+  const base = steps.find(step => step.id === "apparatus-base");
+  assert.match(base.if, /contains\(env\.PARTS, ' group-apparatus '\).*decision != 'skip'/);
+  assert.doesNotMatch(base.run, /input-key/);
+  assert.match(base.run, /sha256:\[0-9a-f\]\{64\}/);
+  const selection = steps.find(step => step.id === "apparatus-install");
+  assert.match(selection.if, /!\(github\.event_name == 'workflow_dispatch' && inputs\.cold_apparatus_tools\)/);
+  assert.match(selection.run, /if ! key=\$\(bash scripts\/benchmark-evidence-tools\.sh input-key "\$PLAYWRIGHT_BASE"\); then\n[^\n]*\n  exit 0/);
+  const download = steps.find(step => step.id === "apparatus-download");
+  assert.equal(download.with["run-id"], "${{ steps.apparatus-install.outputs.run }}");
+  assert.equal(download.with["artifact-ids"], "${{ steps.apparatus-install.outputs.artifact }}");
+  assert.equal(download.with["digest-mismatch"], "error");
+  const assemble = steps.find(step => step.name === "Assemble the browser benchmark apparatus tools");
+  assert.equal(assemble.env.INSTALL_DOWNLOAD, "${{ steps.apparatus-download.outcome }}");
+  assert.match(assemble.run, /if \[ "\$INSTALL_DOWNLOAD" = success \]; then[\s\S]+GIT_TOOLING=git-reused[^\n]+\nelse\n[\s\S]+docker build "\$\{flags\[@\]\}" \./);
+});
+
+test("the actual apparatus assembly shell uses a good download, but never a failed or skipped one", {
+  skip: process.platform !== "linux" && "requires Linux Bash",
+}, t => {
+  const ci = parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8"));
+  const { run } = ci.jobs.smoke.steps.find(step => step.name === "Assemble the browser benchmark apparatus tools");
+  const dir = mkdtempSync(join(tmpdir(), "corten-apparatus-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "apparatus-git"));
+  const invoke = outcome => spawnSync("bash", ["--noprofile", "--norc", "-e", "-c",
+    `timeout() { printf '<%s>\\n' "$@"; }\ndocker() { printf '<docker>\\n'; printf '<%s>\\n' "$@"; }\n${run}`], {
+    env: { ...process.env, INSTALL_DOWNLOAD: outcome, INSTALL_RUN: "29", RUNNER_TEMP: dir,
+      PLAYWRIGHT_BASE: `mcr.microsoft.com/playwright@sha256:${key}` }, encoding: "utf8",
+  });
+  const early = invoke("success");
+  assert.notEqual(early.status, 0, early.error);
+  assert.doesNotMatch(early.stdout, /<docker>/);
+  writeFileSync(join(dir, "apparatus-git", "git-install.tar.gz"), "fake install");
+  const warm = invoke("success");
+  assert.equal(warm.status, 0, warm.stderr);
+  assert.match(warm.stdout, /<2m>\n<docker>/);
+  assert.match(warm.stdout, /<GIT_TOOLING=git-reused>/);
+  for (const outcome of ["failure", "skipped"]) {
+    const cold = invoke(outcome);
+    assert.equal(cold.status, 0, cold.stderr);
+    assert.match(cold.stdout, /<docker>\n<build>/);
+    assert.doesNotMatch(cold.stdout, /(?:git-reused|apparatus-git)/);
+  }
 });
 
 test("Browser CI conditions still account for every part at the aggregate gate", () => {
