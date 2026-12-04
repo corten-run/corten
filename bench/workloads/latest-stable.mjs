@@ -112,25 +112,61 @@ function evaluateLegacy(input = {}) {
   return result;
 }
 
-// Reviewed primary-registry observation supplied on 2026-11-22. These facts
+// Reviewed primary-registry observation supplied on 2026-12-04 UTC. These facts
 // cannot be advanced by editing a policy date, a lock or an authored verdict.
 // New observations require source review; this is not a network latest resolver.
-const currentObservedAt = "2026-11-22T19:13:18.740Z";
+const currentObservedAt = "2026-12-04T01:36:48.997Z";
+const priorCompilerObservedAt = "2026-11-22T19:13:18.740Z";
 const previousObservedAt = "2026-11-17T14:50:31.991Z";
-const reviewedSolid2 = Object.freeze({
+const priorSolid2 = Object.freeze({
   metadata: "56dd082ed737d4a1a0dd710ac2a39f1d9e691bf1079271a33884970ca131d8f0",
   observedAt: "2026-11-23T23:28:47.230Z",
+  version: "2.0.2",
+});
+const reviewedSolid2 = Object.freeze({
+  metadata: "aa32cc040bf5399466d5800160036e74ab39d62bf91750dd2ed0b6fc501fd2d8",
+  observedAt: "2026-12-04T01:36:48.997Z",
+  version: solidCompilerVersion,
 });
 const solid2Roots = Object.freeze(["@solidjs/compiler", "@solidjs/web", "esbuild", "solid-js"]);
 // Transitive executable runtime of the Solid 2 adapter, not a new latest target.
-const solidSignals = {
+const priorSignals = {
   version: "2.0.3",
   resolved: "https://registry.npmjs.org/@solidjs/signals/-/signals-2.0.3.tgz",
   integrity: "sha512-M6+kiJflqSvJRHRcmdsdIXpPLPkQrY817zWKKfxZ3z3ZRE5eEtddtWPrDXY4IM1Wz3zAqG+3Fx/HQIkAtpRwnA==",
 };
+const solidSignals = {
+  version: "2.0.4",
+  resolved: "https://registry.npmjs.org/@solidjs/signals/-/signals-2.0.4.tgz",
+  integrity: "sha512-U/Z0DOsoJO18Wsw/5piSrJhtj85nMOOD/ldn8ZP+CCA5RVcu4GDheNTOECOZwxCS+l7BVIzIakToJC91Q6lMXQ==",
+};
+// Targets have the same platform metadata across these two reviewed releases.
+const priorCompilerIntegrities = {
+  "@solidjs/compiler-darwin-arm64": "sha512-ctgEtzj0R5JDUiyo1wNcSgAyjO2XqNXvyPx6UolK1WK6qStR5KIHz3uIIG68aKrFhnOLTUiwS3hjd4yZWolBpA==",
+  "@solidjs/compiler-darwin-x64": "sha512-iTcLdvzEFF3jfDwnmdpax4q1eVd6Jth0u59BzA++p345feNXFSJvzS/bGE5UrGMe9NsLFFV1IEHkZyEpbSOovw==",
+  "@solidjs/compiler-linux-arm64-gnu": "sha512-DBdg24ud/Eu/+Ns9jgwy0AmyyExhoXn5R14VBkGX9w5lxiI3k/eG21im+hsUkqdwt/Ej0CazauifTdGaEceUzw==",
+  "@solidjs/compiler-linux-x64-gnu": "sha512-tRbkqVgJH7rOghIFe9j3MRvosx8ueNsGIDAd+XIUQbexhbM7KMCOJnWLmL7J/9PMPmbk34zJYz0fwwFSBp8ULQ==",
+  "@solidjs/compiler-win32-x64-msvc": "sha512-5q6RRWRI9y685wzBcteezVifcVz/di9hCEKqruZrBo60qbne13Orl6FOwP8LK4Exls+Ws98UNvznFuz0NhLQTg==",
+};
 // Exact primary response identities, not eligible verdicts. Below we also parse
 // their bytes and recompute targets, dependency paths and native-consumer scope.
 const reviewedRegistry = Object.freeze({
+  "@babel/core": ["8.1.5", "ce24eb009a3315ca8131de4694a0cb7497b7c251a96e6c14c2cb83203c92e2d3"],
+  "babel-preset-solid": ["1.9.19", "5607d3867fc265be88881506bd28b15e8ab14a961b5c9dabfcce3556684f8068"],
+  "esbuild": ["0.28.2", "7a6838097b106ef5d8877fd543a1e25c46e5eb1730945fb7e57bc467c12c7c8c"],
+  "react": ["19.3.1", "ecf8c02b9096a7813842d87fae50a707a8809c5c3d0ec6b359ac51d40188ff6f"],
+  "react-dom": ["19.3.1", "2d72d7d33a8b0fea5614e1b415d06470877efa8eebbdf638cee04e5b83c2c7a5"],
+  "remix": ["3.3.0", "a9a2909f0f864315f895a393aa861a92220ad8645e3db46d0bc1e0e4a14b72cc"],
+  "solid-js": ["2.0.4", "507ab3336d6855ace8b57dca83543003201ef7dd09d87ffb6f5f05271b243de4"],
+  "svelte": ["5.60.1", "d3d1eb145ebe16590fd9eaae3b320ab9c55efef34072fedbe7ceb2b9d29c23f8"],
+  "vue": ["3.5.47", "0406e8424a13508ada65f8fddda83eec9291f2026120aec46c8cc726d5f22990"],
+  "@vue/compiler-sfc": ["3.5.47", "9f7f171771a7393e2ad5f8a22df12bb3eb826ff5ba21cf2aff96dae27358686b"],
+  "@babel/parser": ["8.1.5", "7faed9ba1efcdf55205e561cf8862b149c9df1046b82d85ac0ce62d153146a4c"],
+  "babel-plugin-jsx-dom-expressions": ["0.40.14", "5b401b6520332ddd9fac5dc2d285e31d8bffa6d14b2c6e02dbf81e5174ce3ed5"],
+  "@solidjs/web": ["2.0.4", "3cd639b41ee56abd24e1cf18f1dc315021965dd08c4584a8f9f7f248a4a46de5"],
+  "@remix-run/test": ["1.2.0", "ead3050b1573b90332c09ec7f2e8e3f5ee611e352d87a6c4da7aab7e33d0104e"],
+});
+const priorCompilerRegistry = Object.freeze({
   "@babel/core": ["8.1.3", "752efc828684eb735e3e212bb5f7cc3a00cc715758aebbef2b353c3a1ebf223f"],
   "babel-preset-solid": ["1.9.19", "5607d3867fc265be88881506bd28b15e8ab14a961b5c9dabfcce3556684f8068"],
   esbuild: ["0.28.2", "7a6838097b106ef5d8877fd543a1e25c46e5eb1730945fb7e57bc467c12c7c8c"],
@@ -192,8 +228,9 @@ function evaluateCandidates(input) {
     need(canonical(Object.keys(record).sort()) === canonical(["schema", "checkedOn", "observedAt", "observations", "candidates", "unsupported", "legacy",
       ...(solid2 ? ["solid2"] : [])].sort()), "policy:unexpected-fields");
     const previous = record.observedAt === previousObservedAt;
-    const observedAt = previous ? previousObservedAt : currentObservedAt;
-    const expectedRegistry = previous ? previousRegistry : reviewedRegistry;
+    const priorCompiler = record.observedAt === priorCompilerObservedAt;
+    const observedAt = previous ? previousObservedAt : priorCompiler ? priorCompilerObservedAt : currentObservedAt;
+    const expectedRegistry = previous ? previousRegistry : priorCompiler ? priorCompilerRegistry : reviewedRegistry;
     need(record.checkedOn === observedAt.slice(0, 10) && record.observedAt === observedAt, "policy:unreviewed-observation-date");
     const registry = record.observations;
     need(registry?.schema === registryObservationSchema && registry.observedAt === observedAt
@@ -213,18 +250,20 @@ function evaluateCandidates(input) {
       observations[name] = metadata;
     }
     const roots = solid2 ? { ...candidateDependencies, solid: solid2Roots } : candidateDependencies;
+    const compilerPin = priorCompiler ? priorSolid2 : reviewedSolid2;
+    const signalsPin = priorCompiler ? priorSignals : solidSignals;
     need(canonical(record.candidates) === canonical(roots), "policy:candidate-membership-mismatch");
     need(canonical(record.unsupported) === canonical(solid2 ? null : { app: "solid", reason: unsupportedSolidReason }), "policy:unreviewed-unsupported-disposition");
     if (solid2) {
       const compiler = "@solidjs/compiler", response = record.solid2;
       const bytes = Buffer.from(response?.raw ?? "");
       need(!previous && response && canonical(Object.keys(response).sort()) === canonical(["url", "observedAt", "status", "bytes", "sha256", "raw"].sort())
-        && response.observedAt === reviewedSolid2.observedAt
+        && response.observedAt === compilerPin.observedAt
         && response.url === "https://registry.npmjs.org/%40solidjs%2Fcompiler/latest" && response.status === 200
-        && response.bytes === bytes.length && response.sha256 === reviewedSolid2.metadata && sha256(bytes) === reviewedSolid2.metadata,
+        && response.bytes === bytes.length && response.sha256 === compilerPin.metadata && sha256(bytes) === compilerPin.metadata,
       "policy:unreviewed-solid-compiler");
       const metadata = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-      need(metadata.name === compiler && metadata.version === solidCompilerVersion, "policy:unreviewed-solid-compiler");
+      need(metadata.name === compiler && metadata.version === compilerPin.version, "policy:unreviewed-solid-compiler");
       if (input.group === "client-heavy") observations[compiler] = metadata;
     }
     need(sha256(canonical(record.legacy)) === reviewedPolicySha256, "policy:changed-legacy-record");
@@ -255,9 +294,10 @@ function evaluateCandidates(input) {
     for (const kind of ["dependencies", "devDependencies", "optionalDependencies"]) need(canonical(manifest[kind] ?? {}) === canonical(lock.packages[""][kind] ?? {}), `lockfile:root-${kind}-mismatch`);
     if (solid2) for (const [name, archive] of Object.entries(solidCompilerArchives)) {
       const path = `node_modules/${name}`, pkg = lock.packages[path];
-      need(pkg?.version === solidCompilerVersion && pkg.optional === true && !pkg.link
-        && pkg.resolved === `https://registry.npmjs.org/${name}/-/${name.split("/")[1]}-${solidCompilerVersion}.tgz`
-        && pkg.integrity === archive.integrity && !dependencyKinds.some((kind) => Object.keys(pkg[kind] ?? {}).length)
+      const integrity = priorCompiler ? priorCompilerIntegrities[name] : archive.integrity;
+      need(typeof integrity === "string" && pkg?.version === compilerPin.version && pkg.optional === true && !pkg.link
+        && pkg.resolved === `https://registry.npmjs.org/${name}/-/${name.split("/")[1]}-${compilerPin.version}.tgz`
+        && pkg.integrity === integrity && !dependencyKinds.some((kind) => Object.keys(pkg[kind] ?? {}).length)
         && ["os", "cpu", "libc"].every((key) => Object.hasOwn(pkg, key) === Object.hasOwn(archive, key)
           && canonical(pkg[key]) === canonical(archive[key]))
         && Object.keys(lock.packages).filter((key) => key === path || key.endsWith("/" + path)).length === 1,
@@ -320,7 +360,7 @@ function evaluateCandidates(input) {
         }
         if (usesSolid2 && name === "@solidjs/signals") {
           need(path === "node_modules/@solidjs/signals"
-            && Object.entries(solidSignals).every(([key, value]) => pkg[key] === value)
+            && Object.entries(signalsPin).every(([key, value]) => pkg[key] === value)
             && !dependencyKinds.some((kind) => Object.keys(pkg[kind] ?? {}).length),
           "lockfile:@solidjs/signals:unreviewed-solid-2-archive");
         }

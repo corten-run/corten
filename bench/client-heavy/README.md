@@ -167,16 +167,18 @@ keep their original `unsupported` Solid row
 qualification or measurement. Replay rejects attempted builds or captures under
 that disposition. A failed build is never renamed unsupported.
 
-New attempts use Solid and `@solidjs/web` 2.0.3 with the official
-[`@solidjs/compiler` 2.0.2 DOM transform](https://github.com/solidjs/solid/blob/7f86b2dee029a82be946918fcaa248ce52d1a96d/packages/compiler/README.md),
-observed on 2026-11-23. The compiler runs inside the existing esbuild hook;
+New attempts use Solid and `@solidjs/web` 2.0.4 with the official
+[`@solidjs/compiler` 2.0.3 DOM transform](https://registry.npmjs.org/@solidjs/compiler/2.0.3),
+observed on 2026-12-04 UTC. The compiler runs inside the existing esbuild hook;
 neither Babel nor Vite is in this candidate's build. The same
 `npm --prefix bench/browser ci` installs both suites. The historical browser
 builder alone uses the `solid-js-legacy` alias (Solid 1.9.19), Babel 7.29.13
-and the DOM plugin with the old preset's options.
+and the DOM plugin with the old preset's options. The published DOM plugin
+0.40.14 still requires Babel core `^7.20.12`, so the legacy builder does not
+take Babel 8 or override the plugin's peer range.
 
 The policy checks the exact published archive entries and compiler dependency and
-runtime peer declarations, including the transitive `@solidjs/signals` 2.0.3
+runtime peer declarations, including the transitive `@solidjs/signals` 2.0.4
 archive. The build checks the installed compiler entry and native binding,
 refuses fallback or overrides, and verifies the complete Solid 2 runtime input
 set that esbuild uses against hashes from the three published runtime archives.
@@ -188,10 +190,11 @@ unpublished nested manifests along the runtime paths. The lock must retain the
 published native add-on platform selectors. This clears the Solid input
 gate, not parity: the same browser asset and operation assertions, keyed DOM
 checks, readiness, timing boundaries and cleanup still apply before comparison.
-No old disposition or performance number changes.
+Replay an old round with its measured checkout, including the original compiler
+and runtime byte pins. No old disposition or performance number changes.
 
 Other candidates retain their own compiler and runtime closures. New builds
-use Remix 3.3.0, Svelte 5.59.1 and Vue and its SFC compiler 3.5.46. The supported
+use Remix 3.3.0, Svelte 5.60.1 and Vue and its SFC compiler 3.5.47. The supported
 browser candidate/build roots and Vue's SFC compiler match their observed
 latest stable versions. This is freshness of those explicit
 targets, not native qualification. Published supported internal dependency pins

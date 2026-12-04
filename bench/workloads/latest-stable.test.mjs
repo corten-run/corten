@@ -178,6 +178,24 @@ test("prior reviewed v2 bytes still replay without qualifying previously blocked
   invalid({ ...prior, policy: current.policy }, "manifest:unreviewed-overrides");
 });
 
+test("the prior Solid 2 graph replays only with its own registry and native compiler archives", () => {
+  const prior = { group: "client-heavy", ...inputsAt("afb5cc8e6ca868cafab31e1e02cabd1a4ec81885") };
+  const result = evaluateLatestStable(prior);
+  assert.equal(result.valid, true, JSON.stringify(result.errors));
+  assert.equal(result.observation.packages["@solidjs/compiler"].version, "2.0.2");
+  assert.ok(result.candidates.every((row) => row.latestStableEligible));
+  assert.equal(result.groupComparisonEligible, false);
+
+  const lock = JSON.parse(prior.lockfile);
+  const name = "node_modules/@solidjs/compiler-linux-x64-gnu";
+  lock.packages[name].integrity = JSON.parse(candidateInputs().lockfile).packages[name].integrity;
+  invalid({ ...prior, lockfile: JSON.stringify(lock) }, "lockfile:@solidjs/compiler-linux-x64-gnu:unreviewed-solid-compiler-binding");
+
+  const policy = JSON.parse(candidateInputs().policy);
+  policy.solid2 = JSON.parse(prior.policy).solid2;
+  invalid({ ...candidateInputs(), policy: JSON.stringify(policy) }, "policy:unreviewed-solid-compiler");
+});
+
 test("the pinned prior policy still excludes Solid and cannot be paired with the new install", () => {
   const prior = { group: "client-heavy", ...inputsAt(solid1Commit) };
   const result = evaluateLatestStable(prior);
@@ -224,12 +242,12 @@ test("production builder recomputes candidate-specific latest targets without in
   }
   const solid = result.candidates.find((r) => r.app === "solid");
   assert.equal(solid.reason, null);
-  assert.ok(solid.dependencies.some((d) => d.path === "node_modules/@solidjs/signals" && d.version === "2.0.3"));
+  assert.ok(solid.dependencies.some((d) => d.path === "node_modules/@solidjs/signals" && d.version === "2.0.4"));
   assert.equal(solid.targets.includes("@solidjs/signals"), false);
   assert.equal(result.groupComparisonEligible, false);
   const { packages } = result.observation;
-  for (const [name, version] of Object.entries({ "@babel/core": "8.1.3", "@babel/parser": "8.1.3", "solid-js": "2.0.3",
-    "@solidjs/web": "2.0.3", "@solidjs/compiler": "2.0.2", vue: "3.5.46", "@vue/compiler-sfc": "3.5.46", svelte: "5.59.1", remix: "3.3.0", "@remix-run/test": "1.2.0" }))
+  for (const [name, version] of Object.entries({ "@babel/core": "8.1.5", "@babel/parser": "8.1.5", "solid-js": "2.0.4",
+    "@solidjs/web": "2.0.4", "@solidjs/compiler": "2.0.3", vue: "3.5.47", "@vue/compiler-sfc": "3.5.47", svelte: "5.60.1", remix: "3.3.0", "@remix-run/test": "1.2.0" }))
     assert.equal(packages[name].version, version, name);
   const esbuilds = (row) => row.dependencies.filter((d) => d.package === "esbuild");
   const root = { path: "node_modules/esbuild", package: "esbuild", version: "0.28.2" };
@@ -250,7 +268,7 @@ test("production builder recomputes candidate-specific latest targets without in
 for (const [field, value] of [
   ["resolved", "https://example.test/signals.tgz"],
   ["integrity", "sha512-other"],
-  ["version", "2.0.4"],
+  ["version", "2.0.3"],
   ["dependencies", { "solid-js": "^2.0.3" }],
 ]) test(`the executable Signals runtime requires published ${field} with the other Solid runtime archives unchanged`, () => {
   invalid(mutateCandidate("lockfile", ({ packages }) => {
