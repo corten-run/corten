@@ -88,7 +88,10 @@ reuse_main() (
 case "${1:-}" in
   export)
     archive=$2/git-install.tar.gz
-    base=$(resolved_base)
+    base=${3:-}
+    if [[ -z "$base" ]]; then
+      base=$(resolved_base)
+    fi
     inputs=$(input_key "$base")
     docker_bounded 32m buildx build --platform "$platform" --build-arg PLAYWRIGHT_IMAGE="$base" \
       -f "$recipe" --target git-export --output "type=local,dest=$2" .

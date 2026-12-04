@@ -118,6 +118,8 @@ test("Benchmark Evidence uses a verified main Git install only on direct PRs, or
   assert.equal(main.if, "github.event_name == 'pull_request' && startsWith(github.workflow_ref, format('{0}/.github/workflows/benchmark-evidence.yml@', github.repository))");
   assert.match(main.run, /ci-apparatus-tools\.mjs/);
   assert.equal(exporter.if, "steps.main-tools.outputs.artifact == ''");
+  assert.equal(exporter.env?.RESOLVED_PLAYWRIGHT_BASE, "${{ steps.main-tools.outputs.base }}");
+  assert.match(exporter.run, / export "\$RUNNER_TEMP\/evidence-git" "\$RESOLVED_PLAYWRIGHT_BASE"/);
   assert.equal(upload.if, "steps.export.outcome == 'success'");
   assert.equal(upload.with.path, '${{ runner.temp }}/evidence-git/git-install.tar.gz');
   assert.equal(shared.outputs.artifact, '${{ steps.upload.outputs.artifact-id }}');
@@ -224,6 +226,15 @@ esac
   const failedPull = call(["export", artifact], { PULL_STATUS: "124" });
   assert.equal(failedPull.status, 124, failedPull.stderr);
   assert.equal(readFileSync(calls, "utf8").slice(beforeFailedPull.length).trim().split("\n").length, 1);
+  const beforeReuseBase = readFileSync(calls, "utf8");
+  const reusedBase = call(["export", artifact, base], { PULL_STATUS: "124" });
+  assert.equal(reusedBase.status, 0, reusedBase.stderr);
+  const reuseBaseCalls = readFileSync(calls, "utf8").slice(beforeReuseBase.length).trim().split("\n");
+  assert.equal(reuseBaseCalls.length, 1);
+  assert.ok(reuseBaseCalls[0].startsWith(`buildx build --platform linux/amd64 --build-arg PLAYWRIGHT_IMAGE=${base} `));
+  const beforeBadBase = readFileSync(calls, "utf8");
+  assert.equal(call(["export", artifact, "mcr.microsoft.com/playwright:latest"]).status, 1);
+  assert.equal(readFileSync(calls, "utf8"), beforeBadBase);
   const download = join(cwd, "download"), zipped = join(download, "install.zip");
   mkdirSync(download);
   const git = (...args) => {

@@ -110,13 +110,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           base=$(bash scripts/benchmark-evidence-tools.sh base)
+          printf 'base=%s\n' "$base" >> "$GITHUB_OUTPUT"
           key=$(bash scripts/benchmark-evidence-tools.sh input-key "$base")
-          printf 'base=%s\nkey=%s\n' "$base" "$key" >> "$GITHUB_OUTPUT"
+          printf 'key=%s\n' "$key" >> "$GITHUB_OUTPUT"
           node scripts/ci-apparatus-tools.mjs "$key"
       - id: export
         if: steps.main-tools.outputs.artifact == ''
         continue-on-error: true
-        run: bash scripts/benchmark-evidence-tools.sh export "$RUNNER_TEMP/evidence-git"
+        env:
+          RESOLVED_PLAYWRIGHT_BASE: ${{ steps.main-tools.outputs.base }}
+        run: bash scripts/benchmark-evidence-tools.sh export "$RUNNER_TEMP/evidence-git" "$RESOLVED_PLAYWRIGHT_BASE"
       - id: upload
         if: steps.export.outcome == 'success'
         continue-on-error: true
