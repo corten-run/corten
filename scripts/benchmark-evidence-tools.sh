@@ -44,11 +44,24 @@ binding() {
   } | sha256sum | cut -d' ' -f1
 }
 
+resolved_base() {
+  local base
+  docker_bounded 150s pull --platform "$platform" "$tag" >&2
+  base=$(docker_bounded 10s image inspect --format '{{index .RepoDigests 0}}' "$tag")
+  canonical_base "$base" || { echo 'Expected a pinned Playwright image from the tooling registry' >&2; return 1; }
+  printf '%s\n' "$base"
+}
+
+build_reused() {
+  docker_bounded 150s pull --platform "$platform" "$2"
+  docker_bounded 3m build --platform "$platform" --build-arg PLAYWRIGHT_IMAGE="$2" \
+    --build-arg GIT_TOOLING=git-reused -f "$recipe" -t corten-evidence-tools "$1"
+}
+
 case "${1:-}" in
   export)
     archive=$2/git-install.tar.gz
-    docker_bounded 150s pull --platform "$platform" "$tag"
-    base=$(docker_bounded 10s image inspect --format '{{index .RepoDigests 0}}' "$tag")
+    base=$(resolved_base)
     inputs=$(input_key "$base")
     docker_bounded 32m buildx build --platform "$platform" --build-arg PLAYWRIGHT_IMAGE="$base" \
       -f "$recipe" --target git-export --output "type=local,dest=$2" .
@@ -66,9 +79,18 @@ case "${1:-}" in
       exit 1
     fi
     echo 'Building the test image from the verified same-run Git install'
-    docker_bounded 150s pull --platform "$platform" "$base"
-    docker_bounded 3m build --platform "$platform" --build-arg PLAYWRIGHT_IMAGE="$base" \
-      --build-arg GIT_TOOLING=git-reused -f "$recipe" -t corten-evidence-tools "$2"
+    build_reused "$2" "$base"
+    ;;
+  reuse-main)
+    archive=$2/git-install.tar.gz
+    # The consumer reaches here only after a digest-checked download by the selected run and artifact IDs.
+    if ! canonical_base "$3" || [[ ! "$4" =~ ^[0-9a-f]{64}$ || "$4" != "$(input_key "$3")" \
+      || ! -f "$archive" || ! -s "$archive" || -L "$archive" ]]; then
+      echo 'Benchmark Evidence main Git install does not match the declared build inputs' >&2
+      exit 1
+    fi
+    echo 'Building the test image from the verified main-run Git install'
+    build_reused "$2" "$3"
     ;;
   cold)
     echo 'Building the test image from the signed Git source'
@@ -79,8 +101,11 @@ case "${1:-}" in
   input-key)
     input_key "$2"
     ;;
+  base)
+    resolved_base
+    ;;
   *)
-    echo 'Expected export, reuse, cold or input-key' >&2
+    echo 'Expected export, reuse, reuse-main, cold, input-key or base' >&2
     exit 2
     ;;
 esac

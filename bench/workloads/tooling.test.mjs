@@ -104,26 +104,64 @@ test("CI requires gpgv success and the pinned Git signing subkey and primary", {
   }
 });
 
-test("Benchmark Evidence downloads only the exported Git artifact or builds cold", () => {
+test("Benchmark Evidence uses a verified main Git install only on direct PRs, or keeps the signed paths", () => {
   const workflow = parse(readFileSync(new URL("../../.github/workflows/benchmark-evidence.yml", import.meta.url), "utf8"));
   const shared = workflow.jobs["evidence-tools"], { steps } = workflow.jobs.evidence;
   const upload = shared.steps.find(step => step.id === "upload");
+  const main = shared.steps.find(step => step.id === "main-tools");
+  const exporter = shared.steps.find(step => step.id === "export");
+  assert.deepEqual(shared.permissions, { contents: "read", actions: "read" });
+  assert.deepEqual(workflow.jobs.evidence.permissions, shared.permissions);
+  assert.equal(shared.if, "needs.scope.outputs.run == 'true' && !(github.event_name == 'workflow_dispatch' && (inputs.native_only || inputs.cold_tools))");
+  assert.equal(main.if, "github.event_name == 'pull_request' && startsWith(github.workflow_ref, format('{0}/.github/workflows/benchmark-evidence.yml@', github.repository))");
+  assert.match(main.run, /ci-apparatus-tools\.mjs/);
+  assert.equal(exporter.if, "steps.main-tools.outputs.artifact == ''");
   assert.equal(upload.if, "steps.export.outcome == 'success'");
   assert.equal(upload.with.path, '${{ runner.temp }}/evidence-git/git-install.tar.gz');
   assert.equal(shared.outputs.artifact, '${{ steps.upload.outputs.artifact-id }}');
+  assert.equal(shared.outputs["main-run"], '${{ steps.main-tools.outputs.run }}');
+  assert.equal(shared.outputs["main-artifact"], '${{ steps.main-tools.outputs.artifact }}');
   const download = steps.find(step => step.id === "download");
   assert.equal(download["continue-on-error"], true);
   assert.equal(download.with["artifact-ids"], '${{ needs.evidence-tools.outputs.artifact }}');
   assert.equal(download.with["run-id"], undefined);
   assert.equal(download.with["github-token"], undefined);
+  const downloadMain = steps.find(step => step.id === "download-main");
+  assert.equal(downloadMain["continue-on-error"], true);
+  assert.equal(downloadMain.with["artifact-ids"], '${{ needs.evidence-tools.outputs.main-artifact }}');
+  assert.equal(downloadMain.with["run-id"], '${{ needs.evidence-tools.outputs.main-run }}');
+  assert.equal(downloadMain.with["github-token"], '${{ github.token }}');
+  assert.equal(downloadMain.with["digest-mismatch"], "error");
   const build = steps.findIndex((entry) => entry.run?.includes("benchmark-evidence-tools.sh reuse"));
   const install = steps.findIndex((entry) => entry.run === "npm ci");
   // Tool replay also reads the bench package's locked classic TypeScript archive.
   const bench = steps.findIndex((entry) => entry.run === "npm --prefix bench ci");
   assert.ok(install >= 0 && bench > install && bench < build);
-  assert.match(steps[build].run, /if \[\[ "\$DOWNLOAD_OUTCOME" == success \]\]; then\n[^\n]+ reuse [^\n]+\nelse\n[^\n]+\n[^\n]+ cold\nfi/);
+  assert.match(steps[build].run, /if \[\[ "\$MAIN_DOWNLOAD_OUTCOME" == success \]\]; then\n[^\n]+ reuse-main [^\n]+\nelif \[\[ "\$DOWNLOAD_OUTCOME" == success \]\]; then\n[^\n]+ reuse [^\n]+\nelse\n[^\n]+\n[^\n]+ cold\nfi/);
   assert.ok(steps.slice(build + 1).some(step => step.run?.includes('npm run "check:groups:evidence:$SUITE"')));
 });
+
+test("Evidence image preparation never uses an unavailable main download or retries a rejected install cold",
+  { skip: process.platform !== "linux" }, () => {
+    const workflow = parse(readFileSync(new URL("../../.github/workflows/benchmark-evidence.yml", import.meta.url), "utf8"));
+    const { run } = workflow.jobs.evidence.steps.find(step => step.name === "Verify the install and prepare the Git-capable Playwright image");
+    const mock = 'bash() { printf "prepare:%s\n" "$2"; return "${PREPARE_STATUS:-0}"; }\n';
+    for (const [main, same, result, wanted] of [
+      ["success", "skipped", 0, "reuse-main"],
+      ["failure", "skipped", 0, "cold"],
+      ["skipped", "success", 0, "reuse"],
+      ["skipped", "failure", 0, "cold"],
+      ["success", "skipped", 1, "reuse-main"],
+    ]) {
+      const r = spawnSync("bash", ["--noprofile", "--norc", "-e", "-c", mock + run], {
+        env: { ...process.env, MAIN_DOWNLOAD_OUTCOME: main, DOWNLOAD_OUTCOME: same, PREPARE_STATUS: String(result) },
+        encoding: "utf8", timeout: 5000,
+      });
+      assert.ifError(r.error);
+      assert.equal(r.status, result, r.stderr);
+      assert.deepEqual(r.stdout.trim().split("\n").filter(line => line.startsWith("prepare:")), [`prepare:${wanted}`]);
+    }
+  });
 
 test("Benchmark Evidence binds the exact build inputs before letting Docker read the Git archive", { skip: process.platform !== "linux" }, t => {
   const root = new URL("../../", import.meta.url), cwd = mkdtempSync(join(tmpdir(), "ci-evidence-git-"));
@@ -172,6 +210,13 @@ esac
   const cold = call(["cold"]);
   assert.equal(cold.status, 0, cold.stderr);
   assert.match(readFileSync(calls, "utf8"), /build --platform linux\/amd64 --build-arg PLAYWRIGHT_IMAGE=mcr\.microsoft\.com\/playwright:v[^ \n]+-noble -f/);
+  const pin = call(["base"]);
+  assert.equal(pin.status, 0, pin.stderr);
+  assert.equal(pin.stdout.trim(), base);
+  const main = ["reuse-main", artifact, base, row.input_key];
+  const verified = call(main, { GITHUB_RUN_ID: "101", GITHUB_SHA: "c".repeat(40) });
+  assert.equal(verified.status, 0, verified.stderr);
+  assert.match(verified.stdout, /verified main-run Git install/);
   const previous = readFileSync(calls, "utf8");
   const refuse = (args, overrides) => {
     const r = call(args, overrides);
@@ -183,16 +228,40 @@ esac
   refuse(reuse, { GITHUB_SHA: "c".repeat(40) });
   refuse(["reuse", artifact, base.replace(/a$/, "b"), row.binding, row.sha256]);
   refuse(["reuse", artifact, "sha256:" + "a".repeat(64), row.binding, row.sha256]);
+  const refuseMain = (args = main) => {
+    const r = call(args);
+    assert.equal(r.status, 1, r.stderr);
+    assert.match(r.stderr, /main Git install does not match the declared build inputs/);
+    assert.equal(readFileSync(calls, "utf8"), previous);
+  };
+  refuseMain(["reuse-main", artifact, base.replace(/a$/, "b"), row.input_key]);
+  refuseMain(["reuse-main", artifact, base, "unknown"]);
   for (const path of inputs.slice(0, 2).concat(inputs.slice(3))) {
     const original = readFileSync(join(cwd, path));
     writeFileSync(join(cwd, path), Buffer.concat([original, Buffer.from("\n")]));
     refuse(reuse);
     writeFileSync(join(cwd, path), original);
   }
+  // The main-run name binds the workflow as well as the reusable install recipe.
+  for (const path of [...inputs, workflowPath]) {
+    const pathInFixture = join(cwd, path);
+    const original = readFileSync(pathInFixture);
+    writeFileSync(pathInFixture, Buffer.concat([original, Buffer.from("\n")]));
+    refuseMain();
+    writeFileSync(pathInFixture, original);
+  }
   writeFileSync(archive, "changed archive");
   refuse(reuse);
   unlinkSync(archive);
   refuse(reuse);
+  refuseMain();
+  writeFileSync(archive, "");
+  refuseMain();
+  unlinkSync(archive);
+  const other = join(cwd, "other.tar.gz");
+  writeFileSync(other, "stand-in archive");
+  symlinkSync(other, archive);
+  refuseMain();
 });
 
 test("Django qualification checks its Playwright install and resource cleanup without Docker", () => {
