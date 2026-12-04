@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { nativeOriginId } from "./cancellations.mjs";
-import { hotwireTransientInventory, replacementDocumentResources, replayJSReplacement } from "./document-navigation.mjs";
+import { exactReplacementHome, hotwireTransientInventory, replacementDocumentResources, replayJSReplacement } from "./document-navigation.mjs";
 import { reconciledRouteOrigins, reconcileNativeNetwork } from "./ledger.mjs";
 import { encodedSha256 } from "./json-records.mjs";
 import { classifyNoJSRequests, replacedRealm, svelteKitDataDestination, validatePlatformRetirement } from "./lifecycle.mjs";
@@ -12,6 +12,24 @@ import { astroClientRouterPath, astroClientRouterSha256, navigationDestination }
 const hash = (s) => createHash("sha256").update(s).digest("hex");
 const origin = "http://example.test";
 const first = "/marketplace/en-US/item_1", second = "/marketplace/en-US/item_2";
+
+test("exact replacement Home rederives the marked URL from the retiring document", () => {
+  const loopback = "http://127.0.0.1:12345";
+  const journal = { contextConfiguration: { replacementHome: true } };
+  const retiring = { frame: "frame-1", loader: "loader-1" };
+  const dispatch = { ...retiring, type: "Document", scheme: "http:", path: first,
+    receivedAt: 1, marketplaceLoopbackPort: 12345, urlSha256: hash(loopback + first) };
+  const terminal = { event: "Network.loadingFinished", receivedAt: 2 };
+  const landing = { replacementHome: true, sameDocumentOrigin: true,
+    urlSha256: hash(loopback + "/?marketplace-cleanup=1") };
+  const proof = (d, t, home) => exactReplacementHome(journal, [{ dispatch: d, terminal: t }], retiring, first, 3, home);
+  assert.equal(proof(dispatch, terminal, landing), true);
+  const ordinary = { ...landing, urlSha256: hash(loopback + "/") };
+  assert.equal(proof({ ...dispatch, replacementHomeSha256: ordinary.urlSha256 }, terminal, ordinary), false);
+  assert.equal(proof({ ...dispatch, marketplaceLoopbackPort: 12346 }, terminal, landing), false);
+  assert.equal(proof({ ...dispatch, loader: "another-loader" }, terminal, landing), false);
+  assert.equal(proof(dispatch, { ...terminal, receivedAt: 4 }, landing), false);
+});
 
 test("TanStack document resources require an exact live registration set until replacement", () => {
   const sample = (realm, path, at) => ({

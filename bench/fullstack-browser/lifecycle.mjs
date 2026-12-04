@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { intentionalDisabledPreload, isScriptPreload } from "../catalog/check.mjs";
 import { nativeOriginId, responseDateHash } from "./cancellations.mjs";
-import { astroClientRouterPath, leptosAssetScript, leptosWasmInitiator, replacementHome, replacementHomeURL, svelteKitDataType } from "./navigation.mjs";
+import { astroClientRouterPath, leptosAssetScript, leptosWasmInitiator, replacementHomeURL, svelteKitDataType } from "./navigation.mjs";
 
 function address(value) {
   try { const url = new URL(value); return { scheme: url.protocol, path: ["http:", "https:", "ws:", "wss:"].includes(url.protocol) ? url.pathname : null }; }
@@ -309,8 +309,9 @@ export class PlatformLifecycle {
       record("Network.requestWillBeSent", { request: e.requestId, frame: e.frameId ?? null, loader: e.loaderId, type: e.type, method: e.request.method, at: e.timestamp, wall: e.wallTime * 1000, ...address(e.request.url), urlSha256: urlHash(e.request.url),
         ...(this.contextConfiguration.leptosHome && opening?.protocol === "http:" && opening.hostname === "127.0.0.1" && opening.pathname !== "/"
           ? { homeUrlSha256: urlHash(opening.origin + "/") } : {}),
-        ...(this.contextConfiguration.replacementHome === true && loopback && opening.pathname.startsWith("/marketplace/")
-          ? { replacementHomeSha256: urlHash(opening.origin + replacementHome) } : {}),
+        ...(this.contextConfiguration.replacementHome === true && loopback && opening.href === opening.origin + opening.pathname
+          && /^\/marketplace\/(en-US|fr-FR|de-DE)\/item_[1-9]\d*$/.test(opening.pathname)
+          ? { marketplaceLoopbackPort: Number(opening.port || 80) } : {}),
         ...(this.contextConfiguration.replacementHome === true && opening && replacementHomeURL(e.request.url)
           ? { replacementHome: true } : {}),
         document: { ...address(e.documentURL), urlSha256: urlHash(e.documentURL) }, sameDocumentOrigin: sameOrigin(e.request.url, e.documentURL), initiator: { type: e.initiator?.type ?? null, ...address(e.initiator?.url), urlSha256: urlHash(e.initiator?.url), sameDocumentOrigin: sameOrigin(e.initiator?.url, e.documentURL), line: e.initiator?.lineNumber ?? null,

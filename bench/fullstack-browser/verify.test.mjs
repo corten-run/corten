@@ -1651,9 +1651,9 @@ test("sealed Chromium TanStack capture requires the exact document registration 
     && event.type === "Document" && event.path === "/" && event.replacementHome === true).length, 1);
   assert.ok(e.nativeCleanup.requests.every((r) => r.resource !== "script"), "Home must be script-free");
   const wrongOrigin = structuredClone(e);
-  const originReads = wrongOrigin.platformLifecycle.events.filter((event) => event.replacementHomeSha256);
+  const originReads = wrongOrigin.platformLifecycle.events.filter((event) => event.marketplaceLoopbackPort);
   assert.ok(originReads.length > 0);
-  for (const event of originReads) event.replacementHomeSha256 = "0".repeat(64);
+  for (const event of originReads) event.marketplaceLoopbackPort = event.marketplaceLoopbackPort === 1 ? 2 : 1;
   assert.equal(replayJSReplacement(wrongOrigin, profile, settings).reason, "Exact Marketplace cleanup landing not observed");
   const result = await check();
   assert.deepEqual(result.invalid, []);

@@ -7,7 +7,7 @@ import { readbackEntries, reconcileNativeNetwork, reconcileRequests, semanticReq
 import { replayPeerApplicability, replayWorkerAbsence } from "./native-lifetimes.mjs";
 import { reconcileUpstream } from "./upstream.mjs";
 import { nativeOriginId } from "./cancellations.mjs";
-import { astroClientRouterPath, astroClientRouterSha256 } from "./navigation.mjs";
+import { astroClientRouterPath, astroClientRouterSha256, replacementHome } from "./navigation.mjs";
 
 const keys = ["subscriptions", "connections", "listeners", "timers", "pendingTasks"];
 const empty = (counts) => counts && Object.keys(counts).length === keys.length && keys.every((key) => counts[key] === 0);
@@ -32,14 +32,21 @@ export const accountsForActionResources = (proof, action) => proof?.initialDocum
   || proof?.astroDocumentResources?.includes(action);
 export const usesReplacementDocumentResources = (app) => app === "tanstack-start" || app === "react-router";
 
-function exactReplacementHome(journal, requests, retiring, at, landing) {
+export function exactReplacementHome(journal, requests, retiring, path, at, landing) {
+  if (journal.contextConfiguration?.replacementHome !== true || !retiring
+    || !/^\/marketplace\/(en-US|fr-FR|de-DE)\/item_[1-9]\d*$/.test(path)
+    || landing.replacementHome !== true || landing.sameDocumentOrigin !== true) return false;
   const matches = requests.filter(({ dispatch, terminal }) => dispatch.frame === retiring?.frame
-    && dispatch.loader === retiring?.loader && dispatch.type === "Document" && dispatch.path?.startsWith("/marketplace/")
+    && dispatch.loader === retiring.loader && dispatch.type === "Document" && dispatch.path === path
     && dispatch.scheme === "http:" && terminal.event === "Network.loadingFinished"
     && ordered(dispatch.receivedAt, terminal.receivedAt, at));
-  return journal.contextConfiguration?.replacementHome === true && matches.length === 1
-    && digest(matches[0].dispatch.replacementHomeSha256) && landing.replacementHome === true
-    && landing.sameDocumentOrigin === true && matches[0].dispatch.replacementHomeSha256 === landing.urlSha256;
+  if (matches.length !== 1) return false;
+  const { marketplaceLoopbackPort: port, urlSha256 } = matches[0].dispatch;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
+  const { origin } = new URL(`http://127.0.0.1:${port}`);
+  const hash = (value) => createHash("sha256").update(value).digest("hex");
+  // The final return is to a bare item, so no query or private URL is needed.
+  return urlSha256 === hash(origin + path) && landing.urlSha256 === hash(origin + replacementHome);
 }
 
 // Only these two hydration call paths in reviewed emitted bodies are known.
@@ -690,7 +697,8 @@ export function replayDocumentNavigation(e, profile, { observationMs, maxCleanup
       if (path === "/") {
         need(docs.length === 1 && final.response?.status === 200, "Cleanup landing must be one successful HTML document");
         if (usesReplacementDocumentResources(e.architecture))
-          need(exactReplacementHome(j, network.requests, retiring, at, final.dispatch), "Exact Marketplace cleanup landing not observed");
+          need(exactReplacementHome(j, network.requests, retiring, before.document.path, at, final.dispatch),
+            "Exact Marketplace cleanup landing not observed");
       }
       const proven = new Map();
       for (const nativeRequest of native) {
@@ -971,7 +979,7 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
         && statuses.includes(final.response?.status) && docs.every((r) => r.dispatch.request === final.dispatch.request)
         && docs.slice(0, -1).every((r) => r.terminal.event === "native-redirect"), "JS replacement requires one observed document chain to the action destination");
       if (landing && usesReplacementDocumentResources(e.architecture))
-        need(docs.length === 1 && exactReplacementHome(j, network.requests, proof.binding, at, final.dispatch),
+        need(docs.length === 1 && exactReplacementHome(j, network.requests, proof.binding, before.document.path, at, final.dispatch),
           "Exact Marketplace cleanup landing not observed");
       let canceled;
       if (observedLandingCancellation && cortenLanding && !lateHome) {
