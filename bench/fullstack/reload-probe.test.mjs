@@ -10,7 +10,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
 import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
-import { expectedShelf, fixturePath, heading, headingEdit, nextConfig, pair, pairedCheckout, pairedToolVersions, pairOrder, sourceEdit, verifyShelf, withPairedCheckout, withPairedSaves } from "./paired-reload-input.mjs";
+import { expectedShelf, fixturePath, heading, headingEdit, nextConfig, pair, pairedCheckout, pairedToolVersions, pairOrder, sourceEdit, verifyShelf, withPairedCheckout, withPairedReceipt, withPairedSaves } from "./paired-reload-input.mjs";
 import { linkedProbeGit, observeSave, probeHeadings, probeSourcePath, replaceProbeSource, watchDevStream, watchlistSource, withProbeCleanup, withProbeLock, withProbePage } from "./reload-probe.mjs";
 
 test("paired reload changes the same visible heading in each real home view and nothing else", () => {
@@ -44,7 +44,7 @@ test("paired reload refuses shared or unequal measurement slots before accessing
   }
 });
 
-function pairedGitFixture(t) {
+function pairedGitFixture(t, overrides = {}) {
   const dir = mkdtempSync(join(tmpdir(), "corten-paired-checkout-"));
   t.after(() => rmSync(dir, { recursive: true }));
   const primary = join(dir, "primary"), linked = join(dir, "linked");
@@ -54,6 +54,7 @@ function pairedGitFixture(t) {
     ".node-version": "26.13.1\n",
     "bench/fullstack/apps/nextjs/package-lock.json": "{}\n",
     ...Object.fromEntries(pair.map((input) => [input.path, `${input.anchor}\n`])),
+    ...overrides,
   };
   for (const [path, content] of Object.entries(files)) {
     const file = join(primary, path);
@@ -109,6 +110,47 @@ test("paired reload reads the exact root Node pin through linked-checkout source
     assert.equal(tracked(".node-version").bytes.toString("utf8"), files[".node-version"]);
     assert.throws(() => tracked(".git/config"), /repository-relative probe input path/);
   });
+});
+
+test("paired reload withholds a receipt if the installed toolchain changes during sampling", async (t) => {
+  const nextDir = "bench/fullstack/apps/nextjs";
+  const appLock = `${nextDir}/package-lock.json`;
+  const source = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
+  const { linked, checkout, files } = pairedGitFixture(t, {
+    ".node-version": source(".node-version"),
+    "package-lock.json": source("package-lock.json"),
+    [appLock]: source(appLock),
+  });
+  const node = `v${files[".node-version"].trim()}`;
+  const next = JSON.parse(files[appLock]).packages["node_modules/next"].version;
+  const manifest = join(linked, nextDir, "node_modules/next/package.json");
+  const lock = join(linked, ".paired-reload");
+  mkdirSync(dirname(manifest), { recursive: true });
+  const install = (version) => writeFileSync(manifest, JSON.stringify({ name: "next", version }));
+  let samples = 0;
+  const run = (nextVersion) => withProbeLock(lock, (owned) =>
+    withPairedReceipt(linked, checkout, node, async ({ tracked }, versions) => {
+      assert.equal(versions.next, next);
+      const [corten, nextSite] = pair.map((input) => {
+        const { file, bytes } = tracked(input.path);
+        return sourceEdit(input, bytes, () => file, owned);
+      });
+      return withPairedSaves(corten, nextSite, async () => {
+        corten.save("Corten sample");
+        nextSite.save("Next sample");
+        samples++;
+        if (nextVersion) install(nextVersion);
+        return [12, 34];
+      });
+    }));
+  await assert.rejects(run(), /installed next manifest does not match/);
+  assert.equal(samples, 0, "a refused installation cannot start sampling");
+  install(next);
+  assert.deepEqual(await run(), [12, 34]);
+  await assert.rejects(run("0.0.0"), /installed next manifest does not match/);
+  assert.equal(samples, 2, "the changed installation should refuse only after sampling");
+  for (const { path } of pair) assert.equal(readFileSync(join(linked, path), "utf8"), files[path]);
+  assert.equal(existsSync(lock), false);
 });
 
 test("paired reload admits only an unstaged Next config rewrite in the linked checkout", (t) => {

@@ -150,6 +150,23 @@ export async function withPairedCheckout(root, git, run) {
   return result;
 }
 
+/** Admit before any samples and again after the callback has restored both sources.
+ * @template T
+ * @param {string} root @param {ReturnType<typeof import('./reload-probe.mjs').linkedProbeGit>} git
+ * @param {string} runningNode
+ * @param {(inputs: ReturnType<typeof pairedInputs>, versions: ReturnType<typeof pairedToolVersions>) => Promise<T>} sample */
+export function withPairedReceipt(root, git, runningNode, sample) {
+  return withPairedCheckout(root, git, async (inputs) => {
+    const before = pairedToolVersions(root, inputs.tracked, runningNode);
+    const receipt = await sample(inputs, before);
+    const after = pairedToolVersions(root, inputs.tracked, runningNode);
+    if (JSON.stringify(before) !== JSON.stringify(after)) {
+      throw new Error("The paired reload toolchain changed during sampling");
+    }
+    return receipt;
+  });
+}
+
 /** @param {typeof pair[number]} input @param {Buffer} original */
 export function headingEdit(input, original) {
   const anchor = Buffer.from(input.anchor);

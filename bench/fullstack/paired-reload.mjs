@@ -3,7 +3,7 @@ import { arch, platform } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
-import { expectedShelf, fixturePath, heading, pair, pairedToolVersions, pairOrder, sourceEdit, verifyShelf, withPairedCheckout, withPairedSaves } from "./paired-reload-input.mjs";
+import { expectedShelf, fixturePath, heading, pair, pairOrder, sourceEdit, verifyShelf, withPairedReceipt, withPairedSaves } from "./paired-reload-input.mjs";
 import { bounded, linkedProbeGit, observeSave, probeHeadings, probeSourcePath, watchDevStream, withProbeBrowser, withProbeLock } from "./reload-probe.mjs";
 
 const [cortenPort, nextPort, runsArg = "4", ...extra] = process.argv.slice(2);
@@ -18,9 +18,8 @@ const git = linkedProbeGit(root);
 const timeoutMs = 60_000;
 const locale = "en-US";
 const sampleHeading = probeHeadings(heading);
-const receipt = await withProbeLock(join(root, ".paired-reload"), (owned) => withPairedCheckout(root, git, async (inputs) => {
+const receipt = await withProbeLock(join(root, ".paired-reload"), (owned) => withPairedReceipt(root, git, process.version, async (inputs, versions) => {
   const { commit, tracked, fixture, fixtureSha256, tools } = inputs;
-  const versions = pairedToolVersions(root, tracked, process.version);
   const shelf = expectedShelf(fixture);
   const source = pair.map((input, index) => {
     const { file, bytes: original } = tracked(input.path);
@@ -73,10 +72,6 @@ const receipt = await withProbeLock(join(root, ".paired-reload"), (owned) => wit
       return rows;
     });
   });
-  const afterVersions = pairedToolVersions(root, tracked, process.version);
-  if (JSON.stringify(versions) !== JSON.stringify(afterVersions)) {
-    throw new Error("The paired reload toolchain changed during sampling");
-  }
   return {
     commit, phase: "warm-dev", endpoint: "/", locale, browser: browser.version(), node: process.version,
     host: { platform: platform(), arch: arch() },
