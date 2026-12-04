@@ -390,6 +390,16 @@ and the guarded check commands in bash; only the probe test also needs GNU `time
 host without bash skips the shell tests, and one without GNU `timeout` skips only the probe test,
 each with its reason; hosted CI always runs them.
 
+The hosted Leptos cell has an opt-in tools cache (`CATALOG_LEPTOS_TOOLS_CACHE=true`
+in Actions variables). It reuses only the Dockerfile's `tools` stage, from a completed,
+successful Catalog run on this repository's `main`. It checks the downloaded archive's
+digest before importing it into a private builder. A missing cache or unavailable download
+uses the normal build; an archive whose bytes do not match is refused. The key binds the
+Dockerfile, platform and BuildKit image. Catalog and Marketplace still build their production
+images, and both sets of parity checks still run. The export, upload, lookup and import
+steps are separate in the hosted log so the transfer can be compared with the tools build
+it replaces. The option does not apply to benchmark runs or change saved evidence.
+
 The generator explicitly gives only its public synthetic `fixtures/catalog.json` mode 0644
 and its `fixtures/` directory mode 0755, including when regenerating under umask 0077.
 Non-root native image users can read the read-only mount without opening checkout parents,

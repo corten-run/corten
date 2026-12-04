@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmodSync, globSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
@@ -13,7 +14,7 @@ import { eventPaths, mainPushBase, selectEvidence, selectKernel, selectRequestCo
 import { LIMIT, LIST, run as checkBenchSize } from "./bench-size.mjs";
 import { canReuseRust } from "./ci-rust-scope.mjs";
 import { fixtureGitEnv } from "./fixture-git.mjs";
-import { selectApparatusTools } from "./ci-apparatus-tools.mjs";
+import { selectApparatusTools, selectLeptosTools } from "./ci-apparatus-tools.mjs";
 
 const root = new URL("../", import.meta.url);
 const workflow = parse(readFileSync(new URL(".github/workflows/catalog.yml", root), "utf8"));
@@ -1019,9 +1020,12 @@ function probeStep() {
 test("the React Router alert probe diagnoses a failed gate without hiding it, and ends inside its step", () => {
   const { steps, gate, probe, upload, results, if: condition, run, env, "timeout-minutes": minutes } = probeStep();
   assert.ok(gate >= 0 && gate < probe && probe < upload);
-  // A failed gate fails the job: no step or job in parity may turn a failure into a pass.
+  // A failed gate fails the job. Only these optional cache transport/setup steps may
+  // fail without failing the job; cache verification and all parity gates are strict.
   assert.equal(workflow.jobs.parity["continue-on-error"], undefined);
-  assert.deepEqual(steps.filter((step) => step["continue-on-error"] !== undefined).map((step) => step.name), []);
+  assert.deepEqual(steps.filter(step => step["continue-on-error"] !== undefined)
+    .map(step => [step.id, step["continue-on-error"]]), ["leptos-tools", "leptos-download", "leptos-builder",
+    "leptos-export", "leptos-upload"].map(id => [id, true]));
   // It runs for React Router after the gate passed or failed, and not after cancellation or a skip.
   for (const app of allApps) for (const outcome of ["success", "failure", "cancelled", "skipped"])
     assert.equal(probeRuns(condition, app, outcome), app === "react-router" && ["success", "failure"].includes(outcome), `${app} ${outcome}`);
@@ -1588,6 +1592,93 @@ function stub(runs, listing, first = [], find = assert.fail) {
 
 const single = value => ({ total_count: 1, artifacts: [value] });
 const verifiedArtifact = { artifact: artifact.id, run: run.id, sha256: artifact.digest.slice(7) };
+
+test("Catalog can only seed the Leptos tools stage from an exact successful Catalog push on main", async () => {
+  const producer = { ...run, path: ".github/workflows/catalog.yml", run_attempt: 1 };
+  const cache = { ...artifact, name: `catalog-leptos-tools-v1-${key}-1` };
+  const select = async (workflowRun, candidate) => selectLeptosTools(async (endpoint, query) => {
+    if (endpoint.endsWith("/actions/artifacts")) {
+      assert.equal(query.name, cache.name);
+      return { artifacts: [candidate] };
+    }
+    if (endpoint.endsWith(`/actions/runs/${producer.id}`)) return workflowRun;
+    assert.match(endpoint, /\/workflows\/catalog\.yml\/runs$/);
+    return { workflow_runs: [] };
+  }, repository, repositoryId, key);
+  assert.deepEqual(await select(producer, cache), verifiedArtifact);
+  for (const wrong of [run, { ...producer, event: "pull_request" },
+    { ...producer, event: "workflow_dispatch" }, { ...producer, conclusion: "failure" },
+    { ...producer, head_repository: { id: repositoryId + 1 } }]) {
+    assert.equal(await select(wrong, cache), null);
+  }
+  assert.equal(await select(producer, artifact), null, "Evidence tool bytes may not seed Catalog");
+  assert.equal(await select(producer, { ...cache, expired: true }), null);
+});
+
+test("Leptos tools helper changes keep native Leptos parity without fanning out", () => {
+  for (const path of ["scripts/catalog-leptos-tools.sh", "scripts/ci-apparatus-tools.mjs"]) {
+    assert.deepEqual(selectScope(["corten", "leptos", "gin"], [path]), { apps: ["leptos"], json: false });
+    assert.equal(selectEvidence([path]), true);
+    assert.equal(selectKernel([path]), true);
+  }
+});
+
+test("Leptos tools reuse remains an optional prelude to both production image builds", () => {
+  const { steps } = workflow.jobs.parity;
+  const lookup = steps.find(step => step.id === "leptos-tools");
+  const download = steps.find(step => step.id === "leptos-download");
+  const builder = steps.find(step => step.id === "leptos-builder");
+  const seed = steps.find(step => step.name === "Verify and seed the Leptos tools stage");
+  const catalog = steps.find(step => step.name === "Build and verify both catalog sources");
+  const marketplace = steps.find(step => step.id === "marketplace");
+  const exportTools = steps.find(step => step.id === "leptos-export");
+  assert.match(lookup.if, /matrix\.app == 'leptos' && vars\.CATALOG_LEPTOS_TOOLS_CACHE == 'true'/);
+  assert.equal(download.with["artifact-ids"], "${{ steps.leptos-tools.outputs.artifact }}");
+  assert.equal(download.with["run-id"], "${{ steps.leptos-tools.outputs.run }}");
+  assert.equal(download.with["skip-decompress"], true);
+  assert.match(builder.if, /steps\.leptos-download\.outcome == 'success'/);
+  assert.match(seed.run, /\bimport \"\$builder\"[^\n]*\n +\"\$EXPECTED\"/);
+  assert.equal(seed["continue-on-error"], undefined);
+  assert.equal(catalog.if, undefined);
+  assert.equal(marketplace.if, "matrix.app != 'proa'");
+  for (const step of [catalog, marketplace]) assert.match(step.run, /--build --check-only/);
+  assert.ok(steps.indexOf(seed) < steps.indexOf(catalog));
+  assert.ok(steps.indexOf(marketplace) < steps.indexOf(exportTools));
+  assert.match(exportTools.if, /github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/);
+  assert.match(exportTools.if, /steps\.leptos-download\.outcome != 'success'/);
+});
+
+test("the Leptos importer verifies the retained archive before extraction or Docker", {
+  skip: process.platform !== "linux" && "requires Linux Bash and sha256sum",
+}, t => {
+  const temp = mkdtempSync(join(tmpdir(), "catalog-tools-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const bin = join(temp, "bin");
+  const download = join(temp, "download");
+  const cache = join(temp, "import");
+  const calls = join(temp, "calls");
+  const script = fileURLToPath(new URL("./catalog-leptos-tools.sh", import.meta.url));
+  mkdirSync(bin);
+  mkdirSync(download);
+  writeFileSync(join(download, "fixture.zip"), "known fixture bytes");
+  writeFileSync(join(bin, "unzip"), '#!/bin/bash\nset -eu\necho unzip >> "$CALLS"\n' +
+    'mkdir -p "$4/blobs/sha256"\necho index > "$4/index.json"\necho oci > "$4/oci-layout"\n', { mode: 0o755 });
+  writeFileSync(join(bin, "docker"), '#!/bin/bash\nprintf "%s\\n" "$*" >> "$CALLS"\n', { mode: 0o755 });
+  const invoke = hash => spawnSync("bash", [script, "import", "private", download, hash, cache], {
+    cwd: fileURLToPath(root), encoding: "utf8", timeout: 5000,
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CALLS: calls },
+  });
+  const refused = invoke("0".repeat(64));
+  assert.equal(refused.status, 1, refused.stderr);
+  assert.match(refused.stderr, /archive digest does not match/);
+  assert.throws(() => readFileSync(calls), { code: "ENOENT" });
+  const digest = createHash("sha256").update("known fixture bytes").digest("hex");
+  const accepted = invoke(digest);
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.equal(readFileSync(calls, "utf8"), `unzip\nbuildx build --builder private --platform linux/amd64 --progress plain ` +
+    `--file bench/fullstack/apps/leptos/Dockerfile --target tools --cache-from type=local,src=${cache} ` +
+    "--output type=cacheonly bench/fullstack/apps/leptos\n");
+});
 
 test("only a successful same-repository main push can supply the immutable artifact ID", async () => {
   const { calls, select } = stub([run], () => single(artifact));
