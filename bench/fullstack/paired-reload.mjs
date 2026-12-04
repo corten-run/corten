@@ -5,7 +5,7 @@ import { arch, platform } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
-import { expectedShelf, fixturePath, heading, pair, pairOrder, sourceEdit, verifyShelf, withPairedSaves } from "./paired-reload-input.mjs";
+import { expectedShelf, fixturePath, heading, nextConfig, pair, pairedCheckout, pairOrder, sourceEdit, verifyShelf, withPairedSaves } from "./paired-reload-input.mjs";
 import { bounded, linkedProbeGit, observeSave, probeHeadings, probeSourcePath, watchDevStream, withProbeBrowser, withProbeLock } from "./reload-probe.mjs";
 
 const [cortenPort, nextPort, runsArg = "4", ...extra] = process.argv.slice(2);
@@ -20,11 +20,10 @@ const git = linkedProbeGit(root);
 const timeoutMs = 60_000;
 const locale = "en-US";
 const sampleHeading = probeHeadings(heading);
-const nextConfig = "bench/fullstack/apps/nextjs/tsconfig.json";
 const nextLock = "bench/fullstack/apps/nextjs/package-lock.json";
 const sha256 = (/** @type {Buffer} */ bytes) => createHash("sha256").update(bytes).digest("hex");
 const receipt = await withProbeLock(join(root, ".paired-reload"), async (owned) => {
-  const commit = git(["rev-parse", "HEAD"]);
+  const commit = pairedCheckout(git);
   const tracked = (/** @type {string} */ path) => {
     const file = probeSourcePath(root, path);
     const bytes = readFileSync(file);
@@ -90,15 +89,15 @@ const receipt = await withProbeLock(join(root, ".paired-reload"), async (owned) 
           rows.push({ run, app: input.app, ms: await measure(site, run) });
         }
       }
-      // Detect an outside edit after the last timed sample; do not report shifted inputs.
-      if (git(["rev-parse", "HEAD"]) !== commit || !tracked(fixturePath).bytes.equals(fixture) ||
-          JSON.stringify(toolInputs()) !== JSON.stringify(tools)) {
-        throw new Error("The checkout, fixture, or build inputs changed during the probe");
-      }
       for (const site of sites) await verifyShelf(site.page, shelf, site.input.app, timeoutMs);
       return rows;
     });
   });
+  // Check after both restores and the last browser work, before reporting any samples.
+  if (pairedCheckout(git) !== commit || !tracked(fixturePath).bytes.equals(fixture) ||
+      JSON.stringify(toolInputs()) !== JSON.stringify(tools)) {
+    throw new Error("The checkout, fixture, or build inputs changed during the probe");
+  }
   return {
     commit, phase: "warm-dev", endpoint: "/", locale, browser: browser.version(), node: process.version,
     host: { platform: platform(), arch: arch() },

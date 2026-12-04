@@ -10,7 +10,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
 import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
-import { expectedShelf, fixturePath, heading, headingEdit, pair, pairOrder, sourceEdit, verifyShelf, withPairedSaves } from "./paired-reload-input.mjs";
+import { expectedShelf, fixturePath, heading, headingEdit, nextConfig, pair, pairedCheckout, pairOrder, sourceEdit, verifyShelf, withPairedSaves } from "./paired-reload-input.mjs";
 import { linkedProbeGit, observeSave, probeHeadings, probeSourcePath, replaceProbeSource, watchDevStream, watchlistSource, withProbeCleanup, withProbeLock, withProbePage } from "./reload-probe.mjs";
 
 test("paired reload changes the same visible heading in each real home view and nothing else", () => {
@@ -42,6 +42,50 @@ test("paired reload refuses shared or unequal measurement slots before accessing
     assert.throws(() => execFileSync(process.execPath, [fileURLToPath(script), ...args], { timeout: 5000, stdio: "pipe" }),
       /Usage: node bench\/fullstack\/paired-reload\.mjs/);
   }
+});
+
+test("paired reload admits only an unstaged Next config rewrite in the linked checkout", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "corten-paired-checkout-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const primary = join(dir, "primary"), linked = join(dir, "linked");
+  const other = "next.config.ts";
+  mkdirSync(dirname(join(primary, nextConfig)), { recursive: true });
+  writeFileSync(join(primary, nextConfig), "{}\n");
+  writeFileSync(join(primary, other), "export default {};\n");
+  const env = fixtureGitEnv();
+  const git = (args) => execFileSync("git", args, { cwd: primary, env, encoding: "utf8", timeout: 5000 }).trim();
+  git(["init", "--quiet"]);
+  git(["config", "core.autocrlf", "false"]);
+  git(["add", "--", nextConfig, other]);
+  git(["-c", "user.name=Probe test", "-c", "user.email=probe@example.invalid", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "test"]);
+  git(["worktree", "add", "--quiet", "--detach", linked]);
+  const checkout = linkedProbeGit(linked, env);
+  const commit = git(["rev-parse", "HEAD"]);
+  assert.equal(pairedCheckout(checkout), commit);
+  writeFileSync(join(linked, nextConfig), '{"include": [".next/types/**/*.ts"]}\n');
+  writeFileSync(join(linked, "untracked-build-output.txt"), "not part of tracked source");
+  assert.equal(pairedCheckout(checkout), commit);
+
+  const changed = /has tracked changes other than/;
+  writeFileSync(join(linked, other), "export default { reactStrictMode: false };\n");
+  assert.throws(() => pairedCheckout(checkout), changed);
+  writeFileSync(join(linked, other), "export default {};\n");
+  checkout(["add", "--", nextConfig]);
+  assert.throws(() => pairedCheckout(checkout), changed);
+  // Even if the worktree would match HEAD, the staged update is still different.
+  writeFileSync(join(linked, nextConfig), "{}\n");
+  assert.throws(() => pairedCheckout(checkout), changed);
+  checkout(["add", "--", nextConfig]);
+  assert.equal(pairedCheckout(checkout), commit);
+
+  for (const flag of ["assume-unchanged", "skip-worktree"]) {
+    checkout(["update-index", `--${flag}`, "--", other]);
+    writeFileSync(join(linked, other), "export default { reactStrictMode: false };\n");
+    assert.throws(() => pairedCheckout(checkout), /hidden or unmerged index paths/);
+    checkout(["update-index", `--no-${flag}`, "--", other]);
+    writeFileSync(join(linked, other), "export default {};\n");
+  }
+  assert.equal(pairedCheckout(checkout), commit);
 });
 
 test("a stalled shelf read rejects the pair and restores both edited sources", { timeout: 2000 }, async (t) => {

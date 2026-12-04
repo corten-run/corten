@@ -5,6 +5,7 @@ import { bounded, replaceProbeSource, withProbeCleanup } from "./reload-probe.mj
 // makes both headings literals before any timed save, without changing the titles.
 export const heading = "Popular items";
 export const fixturePath = "examples/card-market/fixtures/smoke.json";
+export const nextConfig = "bench/fullstack/apps/nextjs/tsconfig.json";
 export const pair = Object.freeze([
   Object.freeze({
     app: "corten", path: "examples/card-market/src/app.rs",
@@ -15,6 +16,23 @@ export const pair = Object.freeze([
     anchor: `<h1>${heading}</h1>`, literal: "",
   }),
 ]);
+
+/** @param {ReturnType<typeof import('./reload-probe.mjs').linkedProbeGit>} git */
+export function pairedCheckout(git) {
+  const status = git(["status", "--porcelain=v2", "-z", "--untracked-files=no", "--ignore-submodules=none", "--no-renames"]);
+  for (const row of status.split("\0").filter(Boolean)) {
+    const [kind, state, submodule, headMode, indexMode, worktreeMode, , , ...path] = row.split(" ");
+    if (kind !== "1" || state !== ".M" || submodule !== "N..." || headMode !== indexMode ||
+        worktreeMode !== indexMode || path.join(" ") !== nextConfig) {
+      throw new Error("The paired reload checkout has tracked changes other than the unstaged Next.js TypeScript config");
+    }
+  }
+  // The status check cannot see paths hidden by assume-unchanged or skip-worktree.
+  if (git(["ls-files", "-v", "-z"]).split("\0").some((row) => row && !row.startsWith("H "))) {
+    throw new Error("The paired reload checkout has hidden or unmerged index paths");
+  }
+  return git(["rev-parse", "--verify", "HEAD"]);
+}
 
 /** @param {typeof pair[number]} input @param {Buffer} original */
 export function headingEdit(input, original) {
