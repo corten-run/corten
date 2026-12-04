@@ -10365,7 +10365,10 @@ rules something out.
     command and the page a run adds a row to. The 2026-11-26 row reads both workloads and the
     2026-12-03 row reads only `unstaged`. It gates no pull request, for the reason
     [design Choice 72](#choice-placement-runs) gives against gating a release: for each workload
-    it reads every change since that release together and cannot attribute a cost to one.
+    it compares the two trees it names, every difference between them together, and cannot
+    attribute a cost to one. A release made off `main`, as `v0.3.1` was on `patch/0.3.1`, is
+    not an ancestor of the head it is read against, so the difference is not only what `main`
+    merged after it.
 
     The performance verdict and the decision to ship a necessary fix answer different
     questions. Under the [correctness-cost policy](../CONTRIBUTING.md#accepting-a-correctness-cost),
@@ -10537,7 +10540,7 @@ rules something out.
     the placement kit make a run with every workload read, at the K the sizing rule gives; the
     kit's example probe builds at the release's tag and at `main` on both workloads (the
     placement kit's probe, not `bench/request-cost`'s, whose build at a release's tag for a
-    release's count is still not tried); and the
+    release's count was not tried by then); and the
     release and `main` answer `plain` differently, by a difference the run recorded and nobody
     reviewed (the `corten-shell` header, the script hash in the policy and the body, 6,124 bytes
     on each side), so part of what `plain` read can be the answer and not the path to it. It
@@ -10774,7 +10777,10 @@ rules something out.
     which nothing sizes; a cost inside the budget on the kit's probe, whose handlers do nearly
     nothing, is inside it in an app, though the kit's page says a count is of one program's
     binary and never to be compared with another's; the kit's probe builds against the last
-    release's tag often enough for a release's count to be taken, which was not tried; the
+    release's tag often enough for a release's count to be taken, which one release has tried
+    and no more: the 0.3.1 release counted the kit's 13 socket cases against `v0.3.0`
+    ([#2280 Release Corten 0.3.1 with the compatible submit-key privacy fix](https://github.com/corten-run/corten/pull/2280)),
+    one tag and not every one; the
     trend is made, weekly and before a release, before counted costs add up past what a
     release can carry. Two runs are kept, one reading both workloads and one only `unstaged`,
     which does not establish that coverage; its threshold, `main` at least +2% over the

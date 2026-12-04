@@ -9,7 +9,9 @@ command, `node bench/placement/trend.mjs <run dir>`, which adds the row. A table
 means no run's row has been published here, not that nobody has made a run.
 
 A row gates nothing: no pull request waits on it and no release is refused by it. For a workload
-it reads, it reads every change since the release together and attributes a cost to none of them.
+it reads, it compares the two trees it names, every difference between them together, and
+attributes a cost to none of them. A release made off `main`, as `v0.3.1` was, is not an ancestor
+of the head it is read against, so the difference is not only what `main` merged after it.
 
 | Column | What it is |
 | --- | --- |
