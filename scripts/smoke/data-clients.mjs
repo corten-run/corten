@@ -73,7 +73,10 @@ export async function dataClients(page, browser) {
       throw new Error(`${name}: the fixture document was not loaded`);
     }
     const crossed = await driverStep(`${name}: observe its WebSocket handshake`, elsewhere.evaluate(talk, quotesUrl));
-    const status = await driverStep(`${name}: read the server handshake status`, handshakeStatus(new URL(`${base}/quotes`), fixturePage.origin));
+    const statusStep = `${name}: read the server handshake status`;
+    const status = await driverStep(statusStep, handshakeStatus(new URL(`${base}/quotes`), fixturePage.origin).catch((cause) => {
+      throw new Error(`${statusStep} failed`, { cause });
+    }));
     record("another site's WebSocket gets an error without opening", crossed.outcome === "error before opening", crossed.outcome);
     record("the Watchlist server refuses an other-origin WebSocket handshake with HTTP 403", status === 403, String(status));
     // CI's Firefox once stalled while closing this page's context (#317).

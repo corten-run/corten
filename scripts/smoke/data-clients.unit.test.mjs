@@ -8,7 +8,7 @@ import { dataClients } from "./data-clients.mjs";
 const never = () => new Promise(() => {});
 
 for (const mode of ["route", "unroute", "close", "reply", "missing-route", "wrong-document",
-  "post-open", "refused-message", "quote-timeout", "server-unavailable", "server-upgraded", "success"]) test(`data client: ${mode}`, async (t) => {
+  "post-open", "refused-message", "quote-timeout", "server-timeout", "server-unavailable", "server-upgraded", "success"]) test(`data client: ${mode}`, async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const logs = [];
   t.mock.method(console, "log", (line) => logs.push(line));
@@ -16,6 +16,7 @@ for (const mode of ["route", "unroute", "close", "reply", "missing-route", "wron
     title: "Stocks | Watchlist", data: { stocks: [{ id: "a" }, { id: "b" }, { id: "c" }] },
   }) }));
   const calls = [];
+  const abortError = new Error("The operation was aborted");
   t.mock.method(http, "request", (url, options, reply) => {
     assert.equal(url.pathname, "/quotes");
     assert.equal(options.headers.origin, "http://other.test");
@@ -23,6 +24,10 @@ for (const mode of ["route", "unroute", "close", "reply", "missing-route", "wron
     calls.push("check status");
     const req = new EventEmitter();
     req.end = () => {
+      if (mode === "server-timeout") {
+        setTimeout(() => req.emit("error", abortError), 4000);
+        return;
+      }
       const destroy = () => calls.push("dispose handshake");
       if (mode === "server-upgraded") req.emit("upgrade", { statusCode: 101 }, { destroy });
       else reply({ statusCode: mode === "server-unavailable" ? 503 : 403, destroy });
@@ -101,7 +106,8 @@ for (const mode of ["route", "unroute", "close", "reply", "missing-route", "wron
     },
   };
   const browser = { async newPage() { return elsewhere; }, async newContext() { return context; } };
-  const result = dataClients(shared, browser).then(() => "resolved", (error) => error.message);
+  let cause;
+  const result = dataClients(shared, browser).then(() => "resolved", (error) => { cause = error.cause; return error.message; });
   await nextTurn();
   const expected = {
     route: ["install route", 5000],
@@ -123,6 +129,11 @@ for (const mode of ["route", "unroute", "close", "reply", "missing-route", "wron
   } else if (["missing-route", "wrong-document"].includes(mode)) {
     assert.equal(await result, mode === "missing-route" ? "other-origin data client: its route did not serve the page"
       : "other-origin data client: the fixture document was not loaded");
+  } else if (mode === "server-timeout") {
+    assert.ok(!calls.includes("close owned"));
+    t.mock.timers.tick(4000);
+    assert.equal(await Promise.race([result, nextTurn("still pending")]), "other-origin data client: read the server handshake status failed");
+    assert.equal(cause, abortError);
   } else {
     if (mode === "quote-timeout") {
       assert.equal(sockets[0].readyState, 0);
@@ -133,7 +144,8 @@ for (const mode of ["route", "unroute", "close", "reply", "missing-route", "wron
   const probed = ["close", "post-open", "refused-message", "quote-timeout", "server-unavailable", "server-upgraded", "success"].includes(mode);
   assert.deepEqual(calls, [
     "route", ...(mode === "route" ? [] : ["goto"]), ...(["route", "missing-route"].includes(mode) ? [] : ["fulfill"]),
-    "unroute", ...(mode === "reply" ? ["abort"] : []), ...(probed ? ["probe", "check status", "dispose handshake"] : []), "close owned",
+    "unroute", ...(mode === "reply" ? ["abort"] : []), ...(probed ? ["probe", "check status", "dispose handshake"] : []),
+    ...(mode === "server-timeout" ? ["probe", "check status"] : []), "close owned",
     ...(mode === "close" ? [] : ["closed owned"]),
   ]);
   const crossCheck = logs.find((line) => line.includes("another site's WebSocket gets an error without opening"));
@@ -148,7 +160,7 @@ for (const mode of ["route", "unroute", "close", "reply", "missing-route", "wron
   const quoteCheck = logs.find((line) => line.includes("a WebSocket from the page's own origin is sent the stock"));
   assert.match(quoteCheck, mode === "quote-timeout" ? /^FAIL .*\(no answer\)$/ : /^ok /);
   t.mock.timers.tick(4001);
-  assert.equal(sockets.length, probed ? 2 : 1);
+  assert.equal(sockets.length, probed || mode === "server-timeout" ? 2 : 1);
   for (const socket of sockets) {
     assert.equal(socket.readyState, 3);
     assert.equal(socket.onopen, null);
