@@ -691,13 +691,13 @@ function documentResources(rows, exact = false, finalSample) {
       if (!Array.isArray(detail?.documentTarget) || detail.documentTarget.length !== 3) return;
       const [registration, target, type] = detail.documentTarget;
       if (!positiveId(registration) || !positiveId(target) || registrations.has(registration)
-        || exact && (typeof detail.type !== "string" || !detail.type || !Array.isArray(detail.source)
-          || !detail.source.length || detail.source.some((source) => typeof source !== "string" || !source))
+        || exact && (!Array.isArray(detail.source) || !detail.source.length
+          || detail.source.some((source) => typeof source !== "string" || !source))
         || !kinds.includes(type) || (detail.kind !== "listeners" && !(detail.kind === "subscriptions" && type === "document-element"))
         || (targets.has(target) && targets.get(target) !== type)) return;
       if (type !== "connected-element" && !targets.has(target) && [...targets.values()].includes(type)) return;
       targets.set(target, type);
-      const identity = exact ? [detail.kind, target, type, detail.type, detail.source] : [detail.kind, target, type];
+      const identity = exact ? [detail.kind, target, type, detail.source] : [detail.kind, target, type];
       if (active && !isDeepStrictEqual(active.get(registration), identity)) return;
       registrations.set(registration, identity);
       if (detail.kind === "listeners") listeners++;

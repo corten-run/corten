@@ -18,7 +18,7 @@ test("TanStack document resources require an exact live registration set until r
     at, observer: `sample-${at}`, realm, scope: realm, document: { path }, scriptExecutionEnabled: true,
     scopes: [{ scope: realm, connected: true }], unsupported: [],
     unattributed: { listeners: 1, subscriptions: 0, timers: 0, pendingTasks: 0, connections: 0 },
-    unattributedDetails: [{ kind: "listeners", type: "click", source: ["app.js:1"], documentTarget: [1, 1, "document"] }],
+    unattributedDetails: [{ kind: "listeners", source: ["app.js:1"], documentTarget: [1, 1, "document"] }],
   });
   const row = (kind, realm, path, at) => ({
     action: { id: kind, kind, path }, dom: { scope: realm }, dispatchStartedAt: at,
