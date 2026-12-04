@@ -1,6 +1,7 @@
 // The parts of a round that run-all.mjs and droplet.mjs share and round.test.mjs tests: the
 // steps, run-all.mjs's calls with their time limits, where a stopped round goes on, and the systemd
 // unit a round runs under on a droplet. No side effects.
+import { spawnSync } from "node:child_process";
 import { fstatSync, readSync, writeSync } from "node:fs";
 import { HALT_EXIT } from "./count-perf.mjs";
 
@@ -507,9 +508,18 @@ export const launchLock = (round) => `/var/lib/corten-bench/launch-${round}.lock
  */
 export const hostOnlyFile = (member) => /^(?:\.\/)?bench\/(?:fullstack|live)\/results-[^/]+\.(?:progress|log)$/.test(member.trim());
 
-// Git ignore rules can fold case; the tar exclusions do not.
-export const sourceStatusArgs = ["status", "--porcelain", "--untracked-files=normal", "--", ".", ":!bench/fullstack/results",
-  ...["fullstack", "live"].flatMap(suite => ["progress", "log"].map(kind => `:(exclude,glob)bench/${suite}/results-?*.${kind}`))];
+// Use the same case-sensitive patterns in tar and Git; in this mode * can cross a slash.
+const roundOutput = ["fullstack", "live"].flatMap(suite => ["progress", "log"].map(kind => `bench/${suite}/results-*.${kind}`));
+export const roundOutputTarArgs = roundOutput.map(path => `--exclude=./${path}`);
+
+/** @param {string} cwd @param {NodeJS.ProcessEnv} [env] */
+export function uploadedSourceDirty(cwd, env = process.env) {
+  const pathspecMode = /^GIT_(?:LITERAL|GLOB|NOGLOB|ICASE)_PATHSPECS$/i;
+  const gitEnv = Object.fromEntries(Object.entries(env).filter(([key]) => !pathspecMode.test(key)));
+  const result = spawnSync("git", ["status", "--porcelain", "--untracked-files=normal", "--", ".", ":!bench/fullstack/results",
+    ...roundOutput.map(path => `:(exclude)${path}`)], { cwd, env: gitEnv, encoding: "utf8" });
+  return result.status !== 0 || result.stdout.trim() !== "";
+}
 
 /**
  * Takes the launch lock for `token`, or exits 3 with how to clear it when another launch holds it

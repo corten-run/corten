@@ -14,7 +14,7 @@ import { admitCount, beginCount, checkCountCollection, countFinish, countIdentit
 import { acknowledgments, countRow, measurePerfCounts, parsePerCpuCounts, parsePerfCounts, passEvents, perfCountArgs, perfProbeArgs, PROBE_SETS, probeVerdict, runBounded, selectedCpus, UnconfirmedPerf } from "./count-perf.mjs";
 import { maxPasses } from "./passes.mjs";
 import { roundsIn } from "./trend.mjs";
-import { appendLine, browserSuite, buildBudgetMinutes, buildStep, buildsLeft, calls, clearAfterCustody, compiledFirst, countHalt, countRestartError, fixtureError, fullstackHours, hostOnlyFile, hoursFor, launchLock, mayStart, outputReleaseMs, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, resumeAt, roundNameError, runSteps, snapshotsEnded, sourceStatusArgs, startMinutes, startSettled, startUnit, steps, stepsUntil, superviseCall, takeLaunch, unit, unitSnapshot } from "./round.mjs";
+import { appendLine, browserSuite, buildBudgetMinutes, buildStep, buildsLeft, calls, clearAfterCustody, compiledFirst, countHalt, countRestartError, fixtureError, fullstackHours, hostOnlyFile, hoursFor, launchLock, mayStart, outputReleaseMs, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, resumeAt, roundNameError, roundOutputTarArgs, runSteps, snapshotsEnded, startMinutes, startSettled, startUnit, steps, stepsUntil, superviseCall, takeLaunch, unit, unitSnapshot, uploadedSourceDirty } from "./round.mjs";
 
 test("a new round starts at its first step, or at from", () => {
   assert.deepEqual(resumeAt(""), { ended: null, skip: null, app: null, next: "cold-start", boots: 0, built: [] });
@@ -677,16 +677,18 @@ test("droplet.mjs uploads none of a round's progress files or logs from the work
 });
 
 test("local round files do not mark the uploaded source tree dirty", (t) => {
-  const root = mkdtempSync(join(tmpdir(), "round-local-status-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const env = fixtureGitEnv();
-  const git = (/** @type {string[]} */ ...args) => {
-    const result = spawnSync("git", ["-c", "core.excludesFile=.git/no-global-ignore", ...args], {
+  const scratch = mkdtempSync(join(tmpdir(), "round-local-status-"));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const root = join(scratch, "tree");
+  const env = fixtureGitEnv({ GIT_CONFIG_GLOBAL: join(scratch, "global-config"), GIT_CONFIG_NOSYSTEM: "1" });
+  const run = (/** @type {string} */ program, /** @type {string[]} */ ...args) => {
+    const result = spawnSync(program, args, {
       cwd: root, env, encoding: "utf8", timeout: 10_000,
     });
     assert.equal(result.status, 0, result.error?.message ?? result.stderr);
     return result.stdout.trim();
   };
+  const git = (/** @type {string[]} */ ...args) => run("git", ...args);
   const source = "bench/fullstack/source.mjs";
   for (const suite of ["fullstack", "live"]) {
     const dir = join(root, "bench", suite);
@@ -699,20 +701,31 @@ test("local round files do not mark the uploaded source tree dirty", (t) => {
   git("add", ".");
   git("-c", "user.name=Round fixture", "-c", "user.email=round@example.invalid",
     "-c", "commit.gpgsign=false", "commit", "-qm", "source inputs");
-  const status = () => git(...sourceStatusArgs);
-  for (const suite of ["fullstack", "live"]) for (const type of ["progress", "log"]) {
-    writeFileSync(join(root, "bench", suite, `results-r1.${type}`), "local output\n");
+  const inputs = { ...env, GIT_ICASE_PATHSPECS: "1" };
+  const roundFiles = ["bench/fullstack/results-r1.progress", "bench/fullstack/results-.log",
+    "bench/fullstack/results-nested/output.log", "bench/live/results-l1.log", "bench/live/results-l1.progress"];
+  const otherFiles = ["bench/fullstack/results-r1.progress.bak", "bench/fullstack/results-r2.LOG",
+    "bench/live/Results-r3.progress", "bench/fullstack/fixtures/results-r1.log"];
+  const put = (/** @type {string} */ path) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), "local output\n");
+  };
+  for (const path of roundFiles) put(path);
+  assert.equal(uploadedSourceDirty(root, inputs), false);
+  for (const path of otherFiles) {
+    put(path);
+    assert.equal(uploadedSourceDirty(root, inputs), true, path);
+    rmSync(join(root, path));
   }
-  assert.equal(status(), "");
-  const similar = ["bench/fullstack/results-r1.progress.bak", "bench/fullstack/results-r2.LOG", "bench/live/Results-r3.progress"];
-  for (const path of similar) writeFileSync(join(root, path), "not a round output\n");
-  mkdirSync(join(root, "bench/fullstack/fixtures"));
-  writeFileSync(join(root, "bench/fullstack/fixtures/results-r1.log"), "not a root round output\n");
+  for (const path of otherFiles) put(path);
+  const archive = join(scratch, "upload.tar");
+  run("tar", "-cf", archive, ...roundOutputTarArgs, "--exclude=./.git", ".");
+  const members = run("tar", "-tf", archive).split(/\r?\n/).map(path => path.replace(/^\.\//, ""));
+  for (const path of roundFiles) assert.ok(!members.includes(path), path);
+  for (const path of otherFiles) assert.ok(members.includes(path), path);
+  for (const path of otherFiles) rmSync(join(root, path));
   writeFileSync(join(root, source), "// changed source\n");
-  const dirty = status();
-  for (const path of similar) assert.ok(dirty.includes(`?? ${path}`), dirty);
-  assert.ok(dirty.includes("?? bench/fullstack/fixtures/"));
-  assert.ok(dirty.includes(`M ${source}`));
+  assert.equal(uploadedSourceDirty(root, inputs), true);
 });
 
 test("droplet.mjs on a reused droplet holds the round's launch from its custody check through its unit's start, clears what that round left only under it, and uploads no progress file", { skip: process.platform === "win32" && "stands in for ssh with a shell script" }, async (t) => {
