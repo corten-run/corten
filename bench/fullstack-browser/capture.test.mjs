@@ -1,12 +1,19 @@
 // Hostile apparatus tests. No manufactured positive oracle capture is used.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { records } from "../marketplace/fixtures.mjs";
 import { createBrowserPlan } from "../workloads/browser.mjs";
 import { candidates, emptyCells, settings, sha256 } from "./contract.mjs";
-import { exportBrowserCaptures, projectRequest, projectCase } from "./capture.mjs";
+import { exportBrowserCaptures, oracleSettings, projectRequest, projectCase } from "./capture.mjs";
 import { createBindingArtifact } from "./binding-artifact.mjs";
-import { fallbackProbeKinds, leptosActionPath, leptosActionProbeBody, leptosActionProbeKinds, mutationProbeInput } from "./navigation.mjs";
+import { fallbackProbeKinds, leptosActionPath, leptosActionProbeBody, leptosActionProbeKinds, mutationProbeInput, nuxtSubmitMissing } from "./navigation.mjs";
+import { replayJSReplacement } from "./document-navigation.mjs";
+import { reconcileRequests } from "./ledger.mjs";
+import { openEvidence } from "./native-evidence.mjs";
+import { cellReader } from "./cell-records.mjs";
+import { replayCell } from "./verify.mjs";
 
 const fixture = records(), plan = createBrowserPlan({ records: fixture });
 const summary = () => ({ effectivePlan: plan, settings, cells: emptyCells(plan), images: {}, code: { diagnostic: true }, browser: null });
@@ -25,7 +32,7 @@ function projectionEvidence() {
       probe: { beforeSha256: "same", immediateSha256: "same", afterSha256: "same", requests: [], errors: [], afterResources: zero } } };
 }
 test("final raw requests cannot disappear behind a positive projection", () => {
-  const evidence = projectionEvidence(), project = () => projectCase({ evidence }, plan.cases[0], "nuxt", settings);
+  const evidence = projectionEvidence(), project = () => projectCase({ evidence }, plan.cases[0], "corten", settings);
   project();
   evidence.requestLedger.push({ id: "unassigned-late-post", method: "POST", path: "/api/marketplace/item_1", status: null,
     completed: false, failure: "net::ERR_ABORTED", captureError: "body unavailable" });
@@ -35,7 +42,7 @@ test("projection recomputes final upstream coverage rather than trusting an earl
   const evidence = projectionEvidence();
   evidence.upstreamReconciliation = { outcome: "reconciled" };
   evidence.upstreamLedger.terminal.snapshot.events.push({ request: "late", id: "item_1", status: 200, started: 1, completed: null, cancelled: null });
-  assert.throws(() => projectCase({ evidence }, plan.cases[0], "nuxt", settings), /upstream/i);
+  assert.throws(() => projectCase({ evidence }, plan.cases[0], "corten", settings), /upstream/i);
 });
 
 test("Hotwire projection refuses a claimed pass without native resource ownership", () => {
@@ -72,6 +79,77 @@ test("Leptos projection requires the same exact server-action refusals as saved 
   before.alerts = [];
   assert.throws(project, /Leptos server-action rejection probes/);
 });
+
+const nuxtRegistrationMissing = "Nuxt document registration and retirement proof unavailable";
+test("Nuxt projection refuses document writes and requires native resource ownership", () => {
+  const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js"), evidence = projectionEvidence();
+  const project = () => projectCase({ evidence }, profile, "nuxt", oracleSettings(settings));
+  evidence.steps = profile.steps.filter((s) => s.input).map((action) => ({
+    action, formBefore: { method: "POST", action: action.path }, upstream: { started: 0, completed: 0, cancelled: 0, pending: 0, events: [] },
+    requests: [{ id: action.id, method: "POST", input: action.input, path: action.path, transport: "document", completed: true, status: 200 }],
+  }));
+  evidence.requestLedger = evidence.steps.flatMap((row) => row.requests);
+  assert.throws(project, new RegExp(nuxtSubmitMissing));
+  evidence.steps = []; evidence.requestLedger = [];
+  assert.throws(project, new RegExp(nuxtRegistrationMissing));
+});
+
+// Optional exact native production evidence, never a synthetic positive. Point
+// BROWSER_NUXT_CAPTURE_EVIDENCE at a sealed fixture desktop JS Nuxt run.
+test("Nuxt strict export and saved replay agree on earned capture and both missing proofs",
+  { skip: !process.env.BROWSER_NUXT_CAPTURE_EVIDENCE, timeout: 180000 }, () => {
+    const folder = process.env.BROWSER_NUXT_CAPTURE_EVIDENCE, reader = openEvidence(folder);
+    const saved = JSON.parse(readFileSync(join(folder, "summary.json"), "utf8"));
+    assert.equal(saved.native.manifest.sha256, reader.manifest.sha256);
+    const index = saved.effectivePlan.cases.findIndex((p) => p.key === "fixture-en-US-desktop-js");
+    const profile = saved.effectivePlan.cases[index], app = "nuxt";
+    const good = cellReader(saved, reader)(saved.cells[app][index], app);
+    assert.equal(good.outcome, "captured");
+    assert.equal(good.evidence.jsDocumentNavigationProof.nuxtDocumentResources.length, profile.steps.length);
+    const raw = { ...saved, cells: emptyCells(saved.effectivePlan) };
+    const check = (cell, outcome, diagnostic) => {
+      raw.cells[app][index] = cell;
+      const { captures, manifest } = exportBrowserCaptures(raw, fixture);
+      const row = manifest.reports[app].validation.cases[index];
+      assert.equal(row.outcome, outcome);
+      assert.equal(row.functionalPassed, outcome === "captured" ? true : outcome === "failed" ? false : null);
+      if (diagnostic) assert.match(captures[app].cases[index].reason, diagnostic);
+    };
+    const replay = (cell) => replayCell(cell, profile, app, saved, fixture, () => {}, new Map());
+    check(good, "captured");
+    const derived = replay(good);
+    assert.equal(derived.requestOutcome, "reconciled");
+    assert.equal(derived.upstreamOutcome, "reconciled");
+    const unmounted = structuredClone(good);
+    for (const row of unmounted.evidence.steps.filter((r) => r.action.input)) delete row.formBefore.bindingObservation;
+    assert.throws(() => replay(unmounted), new RegExp(nuxtSubmitMissing));
+
+    const missing = structuredClone(good), e = missing.evidence;
+    // Reproduce a census that saw zero live listeners without the registration
+    // proof, not a contradictory edit to the saved derived conclusion.
+    for (const row of e.steps) {
+      row.resources.unattributed.listeners = 0;
+      row.resources.unattributedDetails = [];
+    }
+    e.jsDocumentNavigationProof = replayJSReplacement(e, profile, saved.settings);
+    assert.equal(e.jsDocumentNavigationProof.outcome, "proved");
+    assert.equal(e.jsDocumentNavigationProof.cleanup, true);
+    assert.equal(e.jsDocumentNavigationProof.nuxtDocumentResources, undefined);
+    e.requestReconciliation = reconcileRequests(e, null, e.jsDocumentNavigationProof);
+    assert.throws(() => replay(missing), new RegExp(nuxtRegistrationMissing));
+    const refusal = (cell) => {
+      raw.cells[app][index] = cell;
+      const { reports } = exportBrowserCaptures(raw, fixture).manifest;
+      const { outcome, functionalPassed, reason } = reports[app].validation.cases[index];
+      return [outcome, functionalPassed, reason];
+    };
+    assert.deepEqual([refusal(unmounted), refusal(missing)], [
+      ["unsupported", null, nuxtSubmitMissing],
+      ["unsupported", null, nuxtRegistrationMissing],
+    ]);
+    for (const outcome of ["failed", "unsupported"])
+      check({ ...good, outcome, qualificationPassed: false, reason: "Retained outcome" }, outcome, /Retained outcome/);
+  });
 
 test("Next projection cannot borrow a positive endpoint without linked emitted effects", () => {
   const profile = plan.cases.find((p) => p.js), evidence = projectionEvidence();

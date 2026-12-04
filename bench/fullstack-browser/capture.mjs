@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { browserCaptureSchema, validateBrowserCapture } from "../workloads/browser.mjs";
 import { candidates, settings as nativeSettings, sha256 } from "./contract.mjs";
-import { leptosActionProbesProved, leptosWriteEndpoint, leptosWriteMissing, navigationDestination, writeDestination } from "./navigation.mjs";
+import { leptosActionProbesProved, leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, writeDestination } from "./navigation.mjs";
 import { reconcileRequests } from "./ledger.mjs";
 import { accountsForActionResources, replayDocumentNavigation, replayJSReplacement,
   replayHotwireDocumentResources, replayLeptosDocumentResources, replaySvelteKitDocumentResources, usesReplacementDocumentResources } from "./document-navigation.mjs";
@@ -103,6 +103,14 @@ export function projectCase(cell, profile, app, settings, bindingArtifact = null
   }
   assert.ok(e && e.functionalChecksPassed && Array.isArray(e.failures) && !e.failures.length && Array.isArray(e.gaps) && !e.gaps.length, "Native failures or unresolved evidence gaps remain");
   assert.ok(e.clock?.origin === "node.performance.now" && Number.isFinite(e.clock.startedAt), "Native timestamp origin missing");
+  if (app === "nuxt" && profile.js) {
+    for (const row of e.steps.filter((r) => r.action.input)) {
+      const posts = row.requests.filter((r) => r.method === "POST");
+      assert.ok(posts.length === 1 && nuxtWriteEndpoint(row.formBefore, posts[0], row.action.path), nuxtSubmitMissing);
+    }
+    assert.ok(jsNavigation?.nuxtDocumentResources?.length === profile.steps.length && jsNavigation.cleanup === true,
+      "Nuxt document registration and retirement proof unavailable");
+  }
   if (app === "astro" && profile.js)
     assert.equal(jsNavigation?.astroDocumentResources?.length, profile.steps.length, "Astro document registration proof unavailable");
   assert.ok(e.provenance?.stillSameProcess, "Native process continuity not observed");
