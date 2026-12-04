@@ -10572,7 +10572,7 @@ rules something out.
     when the condition the ruling met gives way to the next: four weekly rows in the trend's
     table, when the threshold is read again against what those runs resolved and read.
 
-    The trend's second run. It read `main` at `380ead3e1` against `v0.3.1` at `907da923b`,
+    The trend's second run. It read `main` at `380ead3e1` against the release tag `v0.3.1`,
     started 2026-12-03T18:33:28Z and ended 2026-12-04T00:17:25Z with exit 3 (tag
     `evidence/trend-2026-12-03`, commit `d970c2478`). The dry run exited 0 and read nothing.
     Whoever made the run records that the host was fresh, `setup.sh` prepared it and it was
