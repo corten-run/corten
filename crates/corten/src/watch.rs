@@ -189,7 +189,7 @@ impl Watch {
         }
     }
 
-    fn expired(&self) -> bool {
+    pub(crate) fn expired(&self) -> bool {
         self.since.load(Relaxed) == EXPIRED
     }
 

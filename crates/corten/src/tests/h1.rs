@@ -1453,6 +1453,8 @@ struct PipelineWrites {
     block_write: bool,
     /// The next write waits once, and the writer takes bytes from then on.
     waits_once: bool,
+    /// The next write fails once, and the writer takes bytes from then on.
+    fails_once: bool,
     /// How many times a write was asked for, whether it took bytes or waited.
     write_calls: usize,
     write_waiting: bool,
@@ -1516,6 +1518,9 @@ impl AsyncWrite for PipelineIo {
         {
             let mut writes = self.writes.lock().unwrap();
             writes.write_calls += 1;
+            if std::mem::take(&mut writes.fails_once) {
+                return std::task::Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()));
+            }
             if writes.block_write || std::mem::take(&mut writes.waits_once) {
                 writes.write_waiting = true;
                 return std::task::Poll::Pending;
@@ -1752,6 +1757,40 @@ async fn a_read_error_behind_part_of_a_head_offers_the_answers_once() {
     let writes = writes.lock().unwrap();
     assert_eq!(writes.write_calls, 1, "the writer is asked once after the read error");
     assert!(writes.writes.is_empty(), "an offer the writer did not take is not made again");
+}
+
+/// A send that fails while the connection waits for the next head, before the read or, where the
+/// send before it waited (`stalled`), behind it, is not a failed read: as on `main`, the
+/// connection delivers what is written and closes, and the close waits for its shutdown. The
+/// delivery asks the writer again, so it is a transport that fails once and then takes the bytes
+/// that shows the difference: taken for a failed read, the failure would end the connection with
+/// one offer and one try at the shutdown, and no wait (`docs/design.md#own-http1-half-close`). A
+/// writer that keeps failing ends the connection the same way on both paths.
+#[tokio::test]
+async fn a_send_that_fails_while_a_head_is_read_ends_the_connection_by_its_delivery_and_close() {
+    for stalled in [false, true] {
+        let (io, _client) = PipelineIo::new(1, usize::MAX).await;
+        let writes = io.writes.clone();
+        writes.lock().unwrap().block_write = stalled;
+        let ending = AtomicBool::new(false);
+        let mut serving =
+            std::pin::pin!(crate::h1::serve(io, Does(|_| Response::new(Body::from("made"))), 32 * 1024, None, true, &ending));
+        if stalled {
+            assert!(poll_once(serving.as_mut()).await.is_pending());
+            assert!(writes.lock().unwrap().write_waiting, "the answer waits to go");
+        }
+        {
+            let mut writes = writes.lock().unwrap();
+            writes.block_write = false;
+            writes.fails_once = true;
+            writes.shutdown_waits = true;
+        }
+        assert!(poll_once(serving.as_mut()).await.is_pending(), "stalled: {stalled}: the close waits for its shutdown");
+        let writes = writes.lock().unwrap();
+        assert!(!writes.fails_once, "stalled: {stalled}: the send failed");
+        assert!(!writes.writes.is_empty(), "stalled: {stalled}: the answer was delivered");
+        assert!(writes.shut, "stalled: {stalled}: the write side is being shut");
+    }
 }
 
 #[tokio::test]
@@ -4125,9 +4164,12 @@ async fn a_batch_behind_a_stalled_write_goes_when_the_writer_is_ready_with_a_rea
     assert_eq!(dateless(&got), expected);
 }
 
-/// An IO whose reads wait for good, and whose shutdown waits `waits` times, waking its task each
-/// time, before it is done: over TLS, a `close_notify` that takes a while to go.
+/// An IO whose reads give `input` and then wait for good, and whose shutdown waits `waits` times,
+/// waking its task each time, before it is done: over TLS, a `close_notify` that takes a while to
+/// go. With `waits` at `usize::MAX` the shutdown is never done and wakes nothing: a transport that
+/// never takes the `close_notify`.
 struct ShutsLate {
+    input: &'static [u8],
     waits: usize,
     shutdowns: Arc<AtomicUsize>,
 }
@@ -4136,9 +4178,16 @@ impl AsyncRead for ShutsLate {
     fn poll_read(
         self: std::pin::Pin<&mut Self>,
         _: &mut std::task::Context<'_>,
-        _: &mut tokio::io::ReadBuf<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
-        std::task::Poll::Pending
+        let this = self.get_mut();
+        if this.input.is_empty() {
+            return std::task::Poll::Pending;
+        }
+        let (given, rest) = this.input.split_at(this.input.len().min(buf.remaining()));
+        buf.put_slice(given);
+        this.input = rest;
+        std::task::Poll::Ready(Ok(()))
     }
 }
 
@@ -4156,7 +4205,11 @@ impl AsyncWrite for ShutsLate {
     }
 
     fn poll_shutdown(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
-        if self.shutdowns.fetch_add(1, SeqCst) < self.waits {
+        let asked = self.shutdowns.fetch_add(1, SeqCst);
+        if self.waits == usize::MAX {
+            return std::task::Poll::Pending;
+        }
+        if asked < self.waits {
             cx.waker().wake_by_ref();
             return std::task::Poll::Pending;
         }
@@ -4173,13 +4226,82 @@ impl AsyncWrite for ShutsLate {
 async fn a_connection_idle_past_the_header_timeout_waits_for_its_shutdown() {
     let clock = crate::watch::Clock::start(Some(Duration::from_millis(50)), None).unwrap();
     let shutdowns = Arc::new(AtomicUsize::new(0));
-    let io = ShutsLate { waits: 2, shutdowns: shutdowns.clone() };
+    let io = ShutsLate { input: b"", waits: 2, shutdowns: shutdowns.clone() };
     let io = crate::watch::Watched { io, watch: Some(clock.watch()), _open: None };
     let ending = AtomicBool::new(false);
     let service = Does(|_: Request<Body>| -> Response { unreachable!("no request is sent") });
     let serving = crate::h1::serve(io, service, 32 * 1024, None, true, &ending);
     assert!(tokio::time::timeout(SOON, serving).await.expect("the header timeout ends the connection").is_none());
     assert_eq!(shutdowns.load(SeqCst), 3, "the shutdown is asked until it is done");
+}
+
+/// A whole answer goes out while a task its handler started still reads the upload, and the
+/// header timeout passes before the rest of the upload comes (the connection is idle from the
+/// answer's flush). The task's read fails, by its next read (`dropped: false`) or, where it drops
+/// the body instead, by the read past the rest (`dropped: true`); the header timeout is the
+/// server's own limit, not a read the transport failed, so the connection closes as on `main`,
+/// waiting for its shutdown, and under a send timeout (`send`) for no longer than that. Before,
+/// the timeout's error was taken for a failed read there, and the shutdown was tried once, as
+/// after a reset (`docs/design.md#own-http1-half-close`).
+async fn an_upload_read_past_the_header_timeout_closes_as_main_does(dropped: bool, send: Option<Duration>) {
+    let name = format!("dropped: {dropped}, send timeout: {send:?}");
+    let clock = crate::watch::Clock::start(Some(Duration::from_millis(50)), send).unwrap();
+    let watch = clock.watch();
+    let shutdowns = Arc::new(AtomicUsize::new(0));
+    let input = b"POST / HTTP/1.1\r\nhost: localhost\r\ncontent-length: 4\r\n\r\nx";
+    let waits = if send.is_some() { usize::MAX } else { 2 };
+    let io = ShutsLate { input, waits, shutdowns: shutdowns.clone() };
+    let io = crate::watch::Watched { io, watch: Some(watch.clone()), _open: None };
+    let (read, result) = tokio::sync::oneshot::channel();
+    let read = std::sync::Mutex::new(Some(read));
+    let service = tower::service_fn(move |request: Request<Body>| {
+        let (read, expiring) = (read.lock().unwrap().take().unwrap(), watch.clone());
+        tokio::spawn(async move {
+            let mut body = request.into_body();
+            if !dropped {
+                read.send(crate::body::to_bytes(body, 4).await.is_err()).unwrap();
+                return;
+            }
+            // The piece that came with the head, then nothing until the connection has expired.
+            let piece = std::future::poll_fn(|cx| http_body::Body::poll_frame(std::pin::Pin::new(&mut body), cx)).await;
+            assert!(piece.is_some_and(|piece| piece.is_ok()));
+            while !expiring.expired() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            drop(body);
+            read.send(true).unwrap();
+        });
+        let inner = std::future::ready(Ok::<_, std::convert::Infallible>(Response::new(Body::from("made"))));
+        let head = watch.busy();
+        crate::watch::Answer { inner, watch: Some((watch.clone(), head)), connect: false, hyper_offer: () }
+    });
+    let ending = AtomicBool::new(false);
+    let serving = crate::h1::serve(io, service, 32 * 1024, send, true, &ending);
+    assert!(tokio::time::timeout(SOON, serving).await.expect("the connection ends").is_none(), "{name}");
+    assert!(tokio::time::timeout(SOON, result).await.unwrap().unwrap(), "{name}: the task's read failed, or it dropped the body");
+    let asked = shutdowns.load(SeqCst);
+    // Under a send timeout the IO is asked twice in a poll that waits (`Watched`), and once more
+    // in the poll after the send timeout passed.
+    if send.is_some() {
+        assert!(asked > 2, "{name}: the shutdown is waited for until the send timeout: asked {asked} times");
+    } else {
+        assert_eq!(asked, 3, "{name}: the shutdown is asked until it is done");
+    }
+}
+
+#[tokio::test]
+async fn an_upload_read_past_the_header_timeout_waits_for_the_shutdown() {
+    an_upload_read_past_the_header_timeout_closes_as_main_does(false, None).await;
+}
+
+#[tokio::test]
+async fn an_upload_dropped_past_the_header_timeout_waits_for_the_shutdown() {
+    an_upload_read_past_the_header_timeout_closes_as_main_does(true, None).await;
+}
+
+#[tokio::test]
+async fn an_upload_read_past_the_header_timeout_waits_for_the_shutdown_under_the_send_timeout() {
+    an_upload_read_past_the_header_timeout_closes_as_main_does(false, Some(Duration::from_millis(100))).await;
 }
 
 /// After a read error the answers already made are offered once, and the write side is shut

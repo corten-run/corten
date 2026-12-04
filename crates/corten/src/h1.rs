@@ -947,7 +947,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                             #[cfg(test)]
                             ENDS_SEEN.set(ENDS_SEEN.get() + usize::from(self.eof));
                         }
-                        Err(error) => return Err(self.fail_read(error)),
+                        Err(error) => return self.end_read(error),
                     }
                 }
             }
@@ -961,6 +961,20 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         self.read_failed = true;
         self.ends = true;
         error
+    }
+
+    /// A look's read ended in `error`. The header timeout's ([`crate::watch::header_timed_out`])
+    /// is the server's own limit, not a read the transport failed: it ends the reading as a clean
+    /// end does, and the connection closes as it then does. Any other is a failed read
+    /// ([`Conn::fail_read`]).
+    #[cold]
+    #[inline(never)]
+    fn end_read(&mut self, error: io::Error) -> io::Result<()> {
+        if crate::watch::header_timed_out(&error) {
+            self.eof = true;
+            return Ok(());
+        }
+        Err(self.fail_read(error))
     }
 
     #[cold]
@@ -978,7 +992,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                     return Ok(());
                 }
                 Poll::Ready(Ok(count)) => self.discard_left -= count,
-                Poll::Ready(Err(error)) => return Err(self.fail_read(error)),
+                Poll::Ready(Err(error)) => return self.end_read(error),
                 Poll::Pending => return Ok(()),
             }
         }
@@ -1164,9 +1178,15 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                                 self.ends = true;
                                 (feed.fail(Broken::Reading, Some(cx)), true)
                             }
-                            Poll::Ready(Err(_)) => {
-                                // As `fail_read`, field by field while the feed is held.
-                                self.read_failed = true;
+                            Poll::Ready(Err(error)) => {
+                                // As `end_read`, field by field while the feed is held: the header
+                                // timeout ends the body as a clean end does, and any other error
+                                // is a failed read.
+                                if crate::watch::header_timed_out(&error) {
+                                    self.eof = true;
+                                } else {
+                                    self.read_failed = true;
+                                }
                                 self.ends = true;
                                 (feed.fail(Broken::Reading, Some(cx)), true)
                             }
@@ -1287,12 +1307,13 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 Step::More if passed >= PASSED => break false,
                 Step::More => match Self::fill(&mut self.inbox, &mut self.io, cx) {
                     Poll::Ready(Ok(count)) if count > 0 => {}
-                    Poll::Ready(Ok(_)) => {
+                    Poll::Ready(Err(error)) if !crate::watch::header_timed_out(&error) => return Err(self.fail_read(error)),
+                    // A clean end, or the header timeout's, which ends the read as one does.
+                    Poll::Ready(_) => {
                         self.eof = true;
                         quiet = ahead && pieces == 2;
                         break false;
                     }
-                    Poll::Ready(Err(error)) => return Err(self.fail_read(error)),
                     Poll::Pending => break false,
                 },
             }
@@ -2210,6 +2231,29 @@ mod tests {
         let mut conn = Conn::new(io, 32 * 1024, None, true);
         let result = poll_fn(|cx| Poll::Ready(conn.try_close_read(cx))).await;
         assert!(matches!(result, Poll::Ready(Ok(1))), "{result:?}");
+    }
+
+    /// A look for the client's end that meets the header timeout, before the next request or
+    /// past an upload given up (`ends`), ends the reading as a clean end does: the timeout is the
+    /// server's own limit, not a read the transport failed, and is not latched as one.
+    #[tokio::test]
+    async fn a_look_that_meets_the_header_timeout_ends_the_reading_as_a_clean_end_does() {
+        let clock = crate::watch::Clock::start(Some(Duration::from_millis(20)), None).unwrap();
+        for upload in [false, true] {
+            let watch = clock.watch();
+            let started = std::time::Instant::now();
+            while !watch.expired() {
+                assert!(started.elapsed() < Duration::from_secs(5), "the idle connection expires");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let (_client, pipe) = tokio::io::duplex(64);
+            let io = crate::watch::Watched { io: pipe, watch: Some(watch), _open: None };
+            let mut conn = Conn::new(io, 32 * 1024, None, true);
+            conn.ends = upload;
+            let looked = poll_fn(|cx| Poll::Ready(conn.poll_left(cx))).await;
+            assert!(looked.is_ok(), "upload: {upload}: {looked:?}");
+            assert!(!conn.read_failed && conn.eof, "upload: {upload}");
+        }
     }
 
     #[tokio::test(start_paused = true)]

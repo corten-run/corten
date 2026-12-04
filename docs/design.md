@@ -12041,9 +12041,14 @@ rules something out.
     still being read past (`finish_empty`) when the error comes is taken back unwritten, and
     only the answers before it are offered. A writer that takes neither does not hold the
     connection, and the socket is dropped without the closing drain. Only a read the transport
-    failed is such an error: the header timeout, which the connection's watch reports as a
-    read's `TimedOut`, and a send that fails while the connection reads a head, end it as the
-    client's end does, below. Before this round a look
+    failed is such an error, wherever the read is. The header timeout, which the connection's
+    watch reports as a read's `TimedOut`, ends the reading as the client's clean end does: in the
+    read for a head, in a read of an upload a task still holds behind its whole answer (the
+    connection is idle from that answer's flush), in the read past a body its app dropped, and
+    in a look. A send that fails while the connection reads a head ends it as the client's end
+    does, below; the delivery behind it finds that failure again only because the transport
+    repeats it, as on `main`, and a transport whose write fails once and then waits is waited
+    for under the send timeout. Before this round a look
     before a handler returned the error before any send, so three pipelined `GET`s ahead of
     an `UnexpectedEof` ran three handlers and wrote no answer; a handler that caught an upload's reset could have its stream
     written to a stalled writer; and a read error behind part of the next head was taken for
@@ -12088,6 +12093,21 @@ rules something out.
     (`a_read_error_behind_part_of_a_head_offers_the_answers_once`, with a writer that counts
     its calls). Each test failed before its fix. Reversal: take every error the read for a
     head meets for a failed read, as the sixth round did.
+
+    The eighth review found the rule held for the read for a head alone. A task that outlives
+    its handler and reads the upload behind a whole answer can meet the header timeout, since
+    the connection is idle from that answer's flush, and so can the read past a body the task
+    then drops; both, and the looks, took it for a failed read, so the close tried its shutdown
+    once, where `main` ended the body's read and waited for the shutdown. They now end the
+    reading as a clean end does, and the task's read still fails (`Broken::Reading`)
+    (`an_upload_read_past_the_header_timeout_waits_for_the_shutdown`, its `dropped` twin, a
+    third under a send timeout that bounds that wait, and
+    `a_look_that_meets_the_header_timeout_ends_the_reading_as_a_clean_end_does`). The same
+    review found no test held the send's failure while a head is read:
+    `a_send_that_fails_while_a_head_is_read_ends_the_connection_by_its_delivery_and_close` takes
+    a writer that fails once, before the read and behind it, since one that keeps failing ends
+    the connection the same way on both paths. Each test failed before its fix, or with that
+    arm returning the error.
 
     A known EOF arms a quiet `send_timeout` (60 seconds by default) after output has flushed;
     output progress restarts the interval and a blocked write or flush has its own timeout.
@@ -12217,10 +12237,12 @@ rules something out.
     timer inside a catch as a deadline does ([Choice 77](#choice-deadline-timer), item 8), and
     gives each connection the answer; while the server serves, the panic's report is written
     once, as it starts, and no client can make it be written again. Graceful shutdown is not
-    covered: there each connection still open, of either kind, and `app::run` itself make a
-    timer for the shutdown's grace period, which panics on such a runtime and ends that task
-    with its report, once for each such connection and once for the server. That was so before
-    this change, which leaves it as it was. Without a clock the connection makes no timer. There
+    covered: a connection of either kind that is past its `serve_wrapped` step (with no step of
+    the app's own, every one) and still open when shutdown begins waits for the grace period on
+    a timer, and so does `app::run` itself; making that timer panics on such a runtime and ends
+    that task with its report, once for each such connection and once for the server. A
+    connection still in its step when shutdown begins ends there, without a timer, and does not
+    panic. That was so before this change, which leaves it as it was. Without a clock the connection makes no timer. There
     is no quiet bound: after a known FIN or at the discard cap, a handler or stream that waits
     holds the connection until it answers or ends (a handler with a deadline is answered 500
     there, as that item says, and one with `deadline(None)` is held without bound), and only a
