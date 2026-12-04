@@ -17,34 +17,26 @@ export function providerBaseMode(mode) {
 // On the supported Ubuntu image the early cloud-init service precedes sshd.
 // The root-session gate still determines whether provisioning can proceed.
 const keepaliveUserData = preloginUserData + `    ssh_keepalive() (
+      for ssh_unit in ssh.service ssh.socket; do
+        ssh_state=$(timeout -k 2s 5s systemctl show --property=ActiveState --value "$ssh_unit") || exit 1
+        test "$ssh_state" = inactive || exit 1
+      done
       ssh_dir=/etc/ssh/sshd_config.d
       test -d "$ssh_dir" && test ! -L "$ssh_dir" || exit 1
       ssh_dropin="$ssh_dir/00-corten-benchmark-keepalive.conf"
       ssh_stage=$(mktemp -- "$ssh_dir/.corten-benchmark-keepalive.XXXXXXXX") || exit 1
       trap 'rm -f -- "$ssh_stage"' EXIT
-      ssh_settings() { printf '%s\\n' 'ClientAliveInterval 10' 'ClientAliveCountMax 2'; }
-      ssh_settings > "$ssh_stage" || exit 1
+      printf '%s\\n' 'ClientAliveInterval 10' 'ClientAliveCountMax 2' > "$ssh_stage" || exit 1
       test ! -L "$ssh_dropin" || exit 1
       if test -e "$ssh_dropin"; then
         test -f "$ssh_dropin" && cmp -s -- "$ssh_stage" "$ssh_dropin" || exit 1
-        exit 0
-      fi
-      # -G checks configuration without requiring host keys or a running listener.
-      if ! ssh_config=$(printf 'Include %s\\nInclude /etc/ssh/sshd_config\\n' "$ssh_stage" | timeout -k 2s 5s /usr/sbin/sshd -G -f /dev/stdin); then exit 1; fi
-      printf '%s\\n' "$ssh_config" | grep -Fxq 'clientaliveinterval 10' || exit 1
-      printf '%s\\n' "$ssh_config" | grep -Fxq 'clientalivecountmax 2' || exit 1
-      ln -T -- "$ssh_stage" "$ssh_dropin" || exit 1
-      if timeout -k 2s 5s systemctl is-active --quiet ssh.service; then
-        timeout -k 2s 5s systemctl reload ssh.service && exit 0
       else
-        # The checked file stays available to a service that is not active yet.
-        test "$?" -ne 3 || exit 0
+        ln -T -- "$ssh_stage" "$ssh_dropin" || exit 1
       fi
-      if test ! -L "$ssh_dropin" && test "$ssh_stage" -ef "$ssh_dropin" &&
-        test "$(stat -c '%u:%g:%a' -- "$ssh_dropin")" = 0:0:600 && ssh_settings | cmp -s -- "$ssh_dropin" -; then
-        rm -f -- "$ssh_dropin"
-      fi
-      exit 1
+      # Parse the real include order without requiring host keys.
+      ssh_config=$(timeout -k 2s 5s /usr/sbin/sshd -G -f /etc/ssh/sshd_config) || exit 1
+      printf '%s\\n' "$ssh_config" | grep -Fxq 'clientaliveinterval 10' || exit 1
+      printf '%s\\n' "$ssh_config" | grep -Fxq 'clientalivecountmax 2'
     )
     if ! ssh_keepalive; then printf '%s\\n' 'Optional benchmark SSH keepalive was not confirmed' >&2; fi
 `;
