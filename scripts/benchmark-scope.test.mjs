@@ -1569,6 +1569,11 @@ test("example browser groups omit only audited placement changes in the verified
   merge(commit());
   assert.equal(await runExampleSmoke(current(), cwd), true, "rename out of the allowlist");
 
+  git("switch", "--quiet", "--detach", "main");
+  rename("scripts/smoke/placement.mjs", audited[0]);
+  merge(commit());
+  assert.equal(await runExampleSmoke(current(), cwd), true, "rename into the allowlist still removes a shared path");
+
   for (const path of ["examples/watchlist/src/main.rs", "scripts/smoke.mjs", "crates/corten/src/lib.rs",
     ".github/workflows/ci.yml", ".node-version", "package-lock.json", "bench/placement/serve.mjs", "changelog.d/not-a-fragment.md"]) {
     git("switch", "--quiet", "--detach", "main");
@@ -1587,7 +1592,8 @@ test("the workflow wires example omission only to the example jobs and accounts 
   const { jobs } = parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8"));
   const { steps } = jobs.smoke;
   const example = steps.find(step => step.id === "example-scope");
-  assert.equal(example.if, "matrix.group == 'chromium-examples' || matrix.group == 'firefox-feeds' || matrix.group == 'webkit-gallery'");
+  assert.equal(example.if, undefined, "preflight is not a conditional smoke part");
+  assert.equal(example.env.EXAMPLE_GROUP, "${{ matrix.group }}");
   assert.equal(example.env.EXAMPLE_PR_BASE, "${{ github.event.pull_request.base.sha }}");
   assert.equal(example.env.EXAMPLE_PR_HEAD, "${{ github.event.pull_request.head.sha }}");
   assert.match(example.run, /decision=\$\(node scripts\/ci-example-scope\.mjs\) \|\| decision=run/);
@@ -1608,6 +1614,61 @@ test("the workflow wires example omission only to the example jobs and accounts 
   const verdict = steps.at(-1);
   assert.equal(verdict.env.EXAMPLE_DECISION, "${{ steps.example-scope.outputs.decision }}");
   assert.match(verdict.run, /if \[ "\$EXAMPLE_DECISION" = skip \]; then[^]*chromium-examples\|firefox-feeds\|webkit-gallery\) ;;[^]*test ! -e "\$RUNNER_TEMP\/ran"[^]*fi/);
+});
+
+test("the example scope step trusts only unchanged tooling and never omits another group", {
+  skip: process.platform === "win32" && "requires Linux Bash",
+}, t => {
+  const { cwd, env, git, write, commit, merge } = fixture(t, { cumulative: false });
+  const { jobs } = parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8"));
+  const { run } = jobs.smoke.steps.find(step => step.id === "example-scope");
+  const files = ["ci-example-scope.mjs", "benchmark-scope.mjs"];
+  write("bench/placement/pilot.mjs");
+  const noTooling = commit();
+  for (const file of files) write(`scripts/${file}`, readFileSync(new URL(file, import.meta.url), "utf8"));
+  commit();
+  const topic = () => git("switch", "--quiet", "--detach", "main");
+  const output = join(cwd, "output");
+  const invoke = (head, overrides = {}) => {
+    const shell = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", `
+      node() { printf 'executed\\n' >&2; "$FIXTURE_NODE" "$@"; }
+      ${run}`], {
+      cwd, env: { ...env, ...prEvent(git("rev-parse", "HEAD")), EXAMPLE_PR_BASE: git("rev-parse", "HEAD^1"), EXAMPLE_PR_HEAD: head,
+        EXAMPLE_GROUP: "chromium-examples", GITHUB_OUTPUT: output, FIXTURE_NODE: process.execPath, ...overrides },
+      encoding: "utf8", timeout: 10_000,
+    });
+    assert.equal(shell.status, 0, shell.error ?? shell.stderr);
+    return { executed: shell.stderr.includes("executed\n"), decision: readFileSync(output, "utf8").trim() };
+  };
+  const check = (head, overrides, decision, executed = false) => {
+    write("output", "");
+    assert.deepEqual(invoke(head, overrides), { executed, decision });
+    rmSync(output);
+  };
+
+  topic();
+  write("bench/placement/pilot.mjs", "placement-only\n");
+  const positive = commit();
+  merge(positive);
+  for (const group of ["chromium-examples", "firefox-feeds", "webkit-gallery"]) {
+    check(positive, { EXAMPLE_GROUP: group }, "decision=skip", true);
+  }
+  check(positive, { EXAMPLE_GROUP: "benchmark-apparatus" }, "");
+  check(positive, { EXAMPLE_PR_BASE: noTooling }, "decision=run");
+  for (const file of files) {
+    const path = `scripts/${file}`;
+    write(path, 'console.log("skip");\n');
+    check(positive, {}, "decision=run");
+    git("restore", "--", path); // Restore only the file written above in this private Git fixture.
+  }
+  for (const file of files) {
+    topic();
+    const path = `scripts/${file}`;
+    write(path, 'console.log("skip");\n');
+    const changed = commit();
+    merge(changed);
+    check(changed, {}, "decision=run");
+  }
 });
 
 test("Browser CI accounts for a scoped apparatus omission without marking skipped parts as run", () => {
@@ -1984,10 +2045,31 @@ test("Browser CI conditions still account for every part at the aggregate gate",
   assert.deepEqual([...new Set(grouped)], grouped, "no part is in two groups");
   // The hosted yq/grep verdict accepts lowercase, quoted PARTS tokens only.
   const partTokens = condition => [...condition.matchAll(/' ([a-z-]+) '/g)].map(match => match[1]);
-  // The separately tested scope preflight belongs to named groups, not a smoke part.
-  const conditioned = steps.filter(step => step.if != null && step.id !== "example-scope");
+  const conditioned = steps.filter(step => step.if != null);
   assert.deepEqual(conditioned.filter(step => !partTokens(step.if).length), [], "no unnamed conditions");
   assert.deepEqual([...new Set(conditioned.flatMap(step => partTokens(step.if)))].sort(), grouped);
+});
+
+test("the hosted browser aggregate shell rejects an unnamed conditional step", {
+  skip: process.platform === "win32" && "requires hosted Bash and yq",
+}, t => {
+  if (process.env.GITHUB_ACTIONS !== "true" && spawnSync("yq", ["--version"]).status !== 0) return t.skip("requires hosted yq");
+  const text = readFileSync(new URL(".github/workflows/ci.yml", root), "utf8");
+  const { jobs } = parse(text);
+  const { cwd, env, write } = fixture(t, { cumulative: false });
+  const invoke = yaml => {
+    write(".github/workflows/ci.yml", yaml);
+    return spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", jobs.browser.steps[1].run], {
+      cwd, env, encoding: "utf8", timeout: 10_000,
+    });
+  };
+  const good = invoke(text);
+  assert.equal(good.status, 0, good.error ?? good.stdout + good.stderr);
+  const marker = "        id: example-scope\n";
+  assert.ok(text.includes(marker));
+  const bad = invoke(text.replace(marker, `${marker}        if: matrix.group == 'chromium-examples'\n`));
+  assert.equal(bad.status, 1, bad.error ?? bad.stdout + bad.stderr);
+  assert.match(bad.stdout, /steps with a condition that names no part: Scope the example browser tests/);
 });
 
 test("PR diff excludes base-only changes and includes both sides of an app rename without an API lookup", async t => {
