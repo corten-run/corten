@@ -1349,6 +1349,11 @@ test("Rust reuse for standalone Node adapters requires an audited app group and 
     return fixtureGitEnv({ ...prEvent(merged), GITHUB_HEAD_REF: branch, PR_BASE: base, PR_HEAD: head, PR_BASE_REF: "main",
       GITHUB_API_URL: "https://api.example.invalid", GITHUB_REPOSITORY: "example/project", GITHUB_TOKEN: "fixture-token" });
   };
+  const makeExecutable = path => {
+    chmodSync(join(cwd, path), 0o755);
+    git("update-index", "--chmod=+x", path);
+    assert.match(git("ls-files", "--stage", "--", path), /^100755 /);
+  };
   const verified = { head_sha: base, head_branch: "main", event: "push", status: "completed", conclusion: "success" };
   const green = async (/** @type {URL} */ url) => {
     assert.equal(url.searchParams.get("head_sha"), base);
@@ -1368,10 +1373,10 @@ test("Rust reuse for standalone Node adapters requires an audited app group and 
     [[manifest, "bench/fullstack/apps/nextjs/package.json"]],
     [[...pair, manifest]], [[...pair, guide]], [[...pair, route]],
     [[...pair, ".node-version"]],
-    [pair, () => git("update-index", "--chmod=+x", react + "package-lock.json")],
+    [pair, () => makeExecutable(react + "package-lock.json")],
     ...["package.json", "package-lock.json", "bench/package-lock.json", "Cargo.lock", ".node-version",
       ".github/workflows/ci.yml", "crates/corten/src/lib.rs", "scripts/build-js.mjs"].map(path => [[manifest, path]]),
-    [[lock], () => { chmodSync(join(cwd, lock), 0o755); git("update-index", "--chmod=+x", lock); }],
+    [[lock], () => makeExecutable(lock)],
     [[lock], () => {
       if (process.platform === "win32") git("update-index", "--cacheinfo", `120000,${git("rev-parse", `:${lock}`)},${lock}`);
       else {
