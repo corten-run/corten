@@ -160,8 +160,9 @@ their absence cannot establish framework or host qualification.
 changes run the harness and the affected apps, including consumers of shared drivers.
 The Catalog guide (`bench/catalog/README.md`), the server dependency refresh note
 (`bench/fullstack/server-refresh.md`), the workload overview and its exact tooling paths
-(`bench/workloads/README.md`, `docs.mjs`, and `plan.test.mjs` in that directory), the listed fleet-controller files and
-the Corten Live and Marketplace apps' `Cargo.lock` files
+(`bench/workloads/README.md`, `docs.mjs`, and `plan.test.mjs` in that directory), the listed fleet-controller files,
+the standalone Fullstack build and droplet scripts (`bench/fullstack/build.mjs` and
+`bench/fullstack/droplet.mjs`), and the Corten Live and Marketplace apps' `Cargo.lock` files
 keep the harness, Corten's root-context build and both JSON jobs, but do not select unrelated
 app builds. The offline plan test and listed cloud controller tests still run in
 `check:workloads`. Changes to the actual workload plan or registry still select all adapters.
