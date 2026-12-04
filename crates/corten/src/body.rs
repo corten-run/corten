@@ -11,6 +11,8 @@ use bytes::Bytes;
 use futures_util::{Stream, TryStream};
 use http_body::{Frame, SizeHint};
 
+use crate::assets::PendingMatch;
+
 /// Why a body could not be read or sent: the connection broke, or the stream it came from failed.
 pub(crate) type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -32,6 +34,11 @@ trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send + 'static {
 
     /// The remaining bytes, if they are held whole.
     fn held(&self) -> Option<&Bytes> {
+        None
+    }
+
+    // An asset's route carries this only until the stages take its answer from the route.
+    fn take_asset_match(self: Pin<&mut Self>) -> Option<(Box<PendingMatch>, bool)> {
         None
     }
 }
@@ -70,6 +77,43 @@ impl Piece for Whole {
     }
 }
 
+struct Conditional {
+    body: Whole,
+    pending: Option<Box<PendingMatch>>,
+}
+
+impl http_body::Body for Conditional {
+    type Data = Bytes;
+    type Error = BoxError;
+
+    fn poll_frame(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        Pin::new(&mut self.get_mut().body).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
+}
+
+impl Piece for Conditional {
+    fn whole_mut(self: Pin<&mut Self>) -> Option<&mut Bytes> {
+        Some(&mut self.get_mut().body.0)
+    }
+
+    fn held(&self) -> Option<&Bytes> {
+        Some(&self.body.0)
+    }
+
+    fn take_asset_match(self: Pin<&mut Self>) -> Option<(Box<PendingMatch>, bool)> {
+        let this = self.get_mut();
+        Some((this.pending.take()?, this.body.0.is_empty()))
+    }
+}
+
 impl Body {
     /// A body read from `body`, as it comes.
     pub fn new<B>(body: B) -> Self
@@ -94,6 +138,18 @@ impl Body {
     /// A body with nothing in it.
     pub const fn empty() -> Self {
         Body(None)
+    }
+
+    pub(crate) fn for_asset(bytes: Bytes, condition: PendingMatch) -> Self {
+        Body(Some(Box::pin(Conditional { body: Whole(bytes), pending: Some(Box::new(condition)) })))
+    }
+
+    pub(crate) fn take_asset_match(&mut self) -> Option<Box<PendingMatch>> {
+        let (condition, empty) = self.0.as_mut()?.as_mut().take_asset_match()?;
+        if empty {
+            *self = Self::empty();
+        }
+        Some(condition)
     }
 
     /// Borrow the remaining bytes of a whole or empty body without polling it.

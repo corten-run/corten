@@ -273,7 +273,8 @@ async fn a_late_static_range_does_not_slice_a_wrapped_body() {
     struct Wrap;
     impl crate::Middleware for Wrap {
         async fn call(&self, req: crate::http::Request, next: impl crate::Next) -> Response {
-            let (parts, body) = next.run(req).await.into_parts();
+            let (parts, mut body) = next.run(req).await.into_parts();
+            assert!(body.take_asset_match().is_none(), "the stages take the check before middleware sees the body");
             // Change how the same bytes are held, not the representation or its tag.
             let bytes = body.collect().await.unwrap().to_bytes();
             Response::from_parts(parts, Body::new(http_body_util::Full::new(bytes)))

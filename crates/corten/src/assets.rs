@@ -991,8 +991,15 @@ impl Assets {
             (header::CACHE_CONTROL, cache),
             (header::ETAG, etag),
         ];
+        #[allow(unused_mut)]
         let mut res = match range {
-            None => (head, body).into_response(),
+            None => match condition {
+                Some(condition) => {
+                    let body = crate::http::Body::for_asset(body, condition);
+                    (head, crate::response::typed(body, "application/octet-stream")).into_response()
+                }
+                None => (head, body).into_response(),
+            },
             Some(Ok(range)) => {
                 let at = content_range(&range, body.len());
                 let mut res = (StatusCode::PARTIAL_CONTENT, head, body.slice(range)).into_response();
@@ -1003,9 +1010,6 @@ impl Assets {
         };
         #[cfg(feature = "compress")]
         crate::compress::encoded_headers(res.headers_mut(), file.content_type, coding);
-        if let Some(condition) = condition {
-            res.extensions_mut().insert(Box::new(condition));
-        }
         res
     }
 }
@@ -1056,18 +1060,11 @@ fn match_list<'a>(first: &'a [u8], mut rest: impl Iterator<Item = &'a [u8]>, eta
 
 /// An App asset still awaiting its final representation. Its tag also identifies the same file
 /// when middleware wraps the body without changing the representation.
-#[derive(Clone)]
 pub(crate) struct PendingMatch {
     strong: Option<FileMatch>,
     not_modified: bool,
     etag: HeaderValue,
     range: Option<HeaderValue>,
-}
-
-impl PendingMatch {
-    pub(crate) fn take(res: &mut Response) -> Option<Box<Self>> {
-        res.extensions_mut().remove::<Box<Self>>()
-    }
 }
 
 /// Resolve the conditions on the whole response first (RFC 9110 §14.2), then apply a range
