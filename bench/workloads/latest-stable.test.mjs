@@ -206,7 +206,7 @@ test("the pinned prior policy still excludes Solid and cannot be paired with the
   assert.equal(solid.reason, unsupportedSolidReason);
   assert.equal(solid.latestStableEligible, false);
   assert.equal(Object.hasOwn(result.observation.packages, "@solidjs/compiler"), false);
-  invalid({ ...candidateInputs(), policy: prior.policy }, "manifest:unreviewed-overrides");
+  invalid({ ...candidateInputs(), policy: prior.policy }, "manifest:babel-preset-solid:non-exact-or-shadowed-root");
 });
 
 for (const [what, edit, error] of [
@@ -229,6 +229,22 @@ for (const field of ["resolved", "integrity"]) for (const change of ["missing", 
   });
 }
 
+for (const [path, edge, label] of [
+  ["node_modules/remix", "@remix-run/test", "remix"],
+  ["node_modules/@remix-run/test", "esbuild", "remix-test"],
+]) test(`the held ${label} lock still binds its published dependency declarations`, () => {
+  invalid(mutateCandidate("lockfile", ({ packages }) => {
+    assert.ok(Object.hasOwn(packages[path].dependencies, edge));
+    delete packages[path].dependencies[edge];
+  }), `lockfile:unreviewed-${label}-dependencies`);
+});
+
+test("the held Remix root requires its reviewed archive", () => {
+  invalid(mutateCandidate("lockfile", ({ packages }) => {
+    delete packages["node_modules/remix"].integrity;
+  }), "lockfile:unreviewed-remix-archive");
+});
+
 test("production builder recomputes candidate-specific latest targets without inventing latest-all-transitives or native qualification", () => {
   const input = candidateInputs(), result = evaluateLatestStable(input);
   assert.equal(result.schema, candidateLatestStableSchema); assert.equal(result.valid, true, JSON.stringify(result.errors));
@@ -236,11 +252,18 @@ test("production builder recomputes candidate-specific latest targets without in
   assert.deepEqual(result.candidates.map((r) => r.app), selectedApps("client-heavy"));
   for (const row of result.candidates) {
     assert.deepEqual(row.roots, row.app === "solid" ? ["@solidjs/compiler", "@solidjs/web", "esbuild", "solid-js"] : candidateDependencies[row.app]);
-    assert.equal(row.measurements, null); assert.equal(row.latestStableEligible, true);
-    assert.deepEqual(row.blockers, []);
+    const held = row.app === "remix";
+    assert.equal(row.measurements, null); assert.equal(row.latestStableEligible, !held);
+    assert.deepEqual(row.blockers, held ? ["not-latest-stable:remix"] : []);
+    assert.deepEqual(row.incompatible, []);
     assert.equal(row.dependencies.some((d) => d.package === "@babel/core" || d.package === "solid-js-legacy"), false);
-    assert.equal(row.status, "satisfied");
+    assert.equal(row.status, held ? "blocked" : "satisfied");
   }
+  const remix = result.candidates.find((r) => r.app === "remix");
+  assert.deepEqual(remix.dependencies.filter((d) => ["remix", "@remix-run/test"].includes(d.package)), [
+    { path: "node_modules/@remix-run/test", package: "@remix-run/test", version: "1.2.0" },
+    { path: "node_modules/remix", package: "remix", version: "3.3.0" },
+  ]);
   const solid = result.candidates.find((r) => r.app === "solid");
   assert.equal(solid.reason, null);
   assert.ok(solid.dependencies.some((d) => d.path === "node_modules/@solidjs/signals" && d.version === "2.0.4"));
@@ -324,7 +347,7 @@ for (const [name, key, edit] of [
   ["lock duplicate framework", "lockfile", (p) => { p.packages["node_modules/somewhere/node_modules/react"] = { version: "19.3.1" }; }],
   ["unrelated nested esbuild", "lockfile", (p) => { p.packages["node_modules/remix/node_modules/esbuild"] = { version: "0.28.2" }; }],
   ["forged Remix test range", "lockfile", (p) => { p.packages["node_modules/@remix-run/test"].dependencies.esbuild = "^0.28.0"; }],
-  ["unreviewed Remix test release", "lockfile", (p) => { p.packages["node_modules/@remix-run/test"].version = "1.2.2"; }],
+  ["unreviewed Remix test release", "lockfile", (p) => { p.packages["node_modules/@remix-run/test"].version = "1.2.1"; }],
   ["forged Solid web peer", "lockfile", (p) => { p.packages["node_modules/@solidjs/web"].peerDependencies["solid-js"] = "^1.9.16 || ^2.0.3"; }],
   ["missing native compiler archive checksum", "lockfile", (p) => { delete p.packages["node_modules/@solidjs/compiler-linux-x64-gnu"].integrity; }],
   ["unpublished compiler archive", "lockfile", (p) => { p.packages["node_modules/@solidjs/compiler"].resolved = "https://example.test/compiler.tgz"; }],
@@ -363,7 +386,7 @@ test("Remix still needs the observed latest root bundler even with a compatible 
   assert.equal(r.valid, true, JSON.stringify(r.errors));
   const remix = r.candidates.find((row) => row.app === "remix");
   assert.deepEqual(remix.incompatible, []);
-  assert.deepEqual(remix.blockers, ["not-latest-stable:esbuild"]);
+  assert.deepEqual(remix.blockers, ["not-latest-stable:esbuild", "not-latest-stable:remix"]);
   assert.equal(remix.latestStableEligible, false);
 });
 

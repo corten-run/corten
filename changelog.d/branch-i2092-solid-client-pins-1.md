@@ -1,2 +1,2 @@
-- Refresh Solid, Svelte, Vue and Remix for future Client-heavy runs. The legacy Solid 1 build keeps Babel 7. Existing measurements keep their inputs.
+- Refresh Solid, Svelte and Vue for future Client-heavy runs. Remix stays on 3.3.0; the legacy Solid 1 build keeps Babel 7. Existing measurements keep their inputs.
   [#2092 bench/browser builds the Solid 2 candidate on solid-js and @solidjs/web 2.0.3 and @solidjs/compiler 2.0.2 while 2.0.4 and 2.0.3 are out, and holds @babel/core 7 for the Solid 1 build with no open issue](https://github.com/corten-run/corten/issues/2092)

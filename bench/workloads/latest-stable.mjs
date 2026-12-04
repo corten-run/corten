@@ -206,6 +206,18 @@ const privateEsbuild = Object.freeze({
   integrity: "sha512-HyNQImnsOC7X9PMNaCIeAm4ISCQXs5a5YasTXVliKv4uuBo1dKrG0A+uQS8M5eXjVMnLg3WgXaKvprHlFJQffw==",
   dependencySha256: "6ddacbd6815df6ddbaff1acb08c11e0533693e7aa81735a18b1f40a679cce1af",
 });
+// From the prior reviewed registry responses. These locks do not follow the
+// latest observation while the Remix repeat-mount regression is open.
+const heldRemix = Object.freeze({
+  version: "3.3.0", resolved: "https://registry.npmjs.org/remix/-/remix-3.3.0.tgz",
+  integrity: "sha512-k5HSwHSp5c62zgSTGqvirluoOSZb/gW3Kwb22n11pK6P8b8IbzrU2dqEhzMkFg81SxPThUhTP9MwOc20N1tZVQ==",
+  dependencySha256: "ab7633b4a6d5cd8b882070d4d4b70c1eeb95a2c8bf07eb5e685d9c2d7ea0e3d4",
+});
+const heldRemixTest = Object.freeze({
+  version: "1.2.0", resolved: "https://registry.npmjs.org/@remix-run/test/-/test-1.2.0.tgz",
+  integrity: "sha512-OLJYYHmJw8MYCutVNNUyHgYaAzyjaKdmEOXrL4GfZzxSoBHwr7q5xot5hU+z/l91P6YqV/H4Yo6hDN+1WROQwA==",
+  dependencySha256: "fb161d7ce9ca2d933d3a3834541300d41cc858c868f6889ad83472de51531813",
+});
 export const registryObservationSchema = "benchmark-npm-registry-observation/v1";
 export const unsupportedSolidReason = "latest-stable-solid-2-needs-compatible-stable-compiler";
 
@@ -285,11 +297,10 @@ function evaluateCandidates(input) {
     "tooling:parser-lock-mismatch");
     need(lock?.lockfileVersion === 3 && lock.packages?.[""], "lockfile:invalid-shape");
     need(manifest && typeof manifest === "object" && !Array.isArray(manifest), "manifest:invalid-shape");
-    const remixTestVersion = observations["@remix-run/test"]?.version;
     // Keep the private test tool in its published range and outside
     // GHSA-g7r4-m6w7-qqqr, without changing the actual benchmark bundler.
     const overrides = previous ? { "@remix-run/test": { esbuild: "$esbuild" } }
-      : { [`@remix-run/test@${remixTestVersion}`]: { esbuild: privateEsbuild.version } };
+      : { [`@remix-run/test@${heldRemixTest.version}`]: { esbuild: privateEsbuild.version } };
     need(canonical(manifest.overrides) === canonical(overrides), "manifest:unreviewed-overrides");
     for (const kind of ["dependencies", "devDependencies", "optionalDependencies"]) need(canonical(manifest[kind] ?? {}) === canonical(lock.packages[""][kind] ?? {}), `lockfile:root-${kind}-mismatch`);
     if (solid2) for (const [name, archive] of Object.entries(solidCompilerArchives)) {
@@ -353,6 +364,14 @@ function evaluateCandidates(input) {
         if (observations[name]?.version === pkg.version) for (const kind of dependencyKinds) {
           need(canonical(pkg[kind] ?? {}) === canonical(observations[name][kind] ?? {}), `lockfile:${name}:${kind}-differs-from-registry`);
         }
+        const hold = !previous && (path === remixTest ? heldRemixTest : path === "node_modules/remix" ? heldRemix : null);
+        if (hold) {
+          const label = path === remixTest ? "remix-test" : "remix";
+          need(pkg.version === hold.version && pkg.resolved === hold.resolved
+            && pkg.integrity === hold.integrity, `lockfile:unreviewed-${label}-archive`);
+          const edges = Object.fromEntries(dependencyKinds.map((kind) => [kind, pkg[kind] ?? {}]));
+          need(sha256(canonical(edges)) === hold.dependencySha256, `lockfile:unreviewed-${label}-dependencies`);
+        }
         if (usesSolid2 && roots.solid.includes(name) && (name !== "esbuild" || pkg.version === observations.esbuild.version)) {
           const observed = observations[name];
           need(observed?.version === pkg.version && pkg.resolved === observed.dist.tarball
@@ -376,10 +395,8 @@ function evaluateCandidates(input) {
             if (resolved) {
               const version = lock.packages[resolved]?.version;
               if (resolved === remixTestEsbuild) {
-                need(path === remixTest && kind === "dependency" && pkg.version === remixTestVersion,
+                need(path === remixTest && kind === "dependency",
                   "lockfile:unreviewed-remix-test-esbuild-consumer");
-                const { dist } = observations["@remix-run/test"];
-                need(pkg.resolved === dist.tarball && pkg.integrity === dist.integrity, "lockfile:unreviewed-remix-test-archive");
               }
               if (typeof version !== "string" || !semver.satisfies(version, range)) incompatible.push({ from: path, kind, package: dependency, range, resolved, version });
               pending.push(resolved);

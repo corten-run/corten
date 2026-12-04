@@ -9,7 +9,7 @@
     "bench": "node run.mjs"
   },
   "overrides": {
-    "@remix-run/test@1.2.1": {
+    "@remix-run/test@1.2.0": {
       "esbuild": "0.27.2"
     }
   },
@@ -21,7 +21,7 @@
     "esbuild": "0.28.2",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "remix": "3.4.0",
+    "remix": "3.3.0",
     "solid-js": "2.0.4",
     "solid-js-legacy": "npm:solid-js@1.9.19",
     "svelte": "5.60.2",

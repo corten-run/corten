@@ -194,9 +194,12 @@ Replay an old round with its measured checkout, including the original compiler
 and runtime byte pins. No old disposition or performance number changes.
 
 Other candidates retain their own compiler and runtime closures. New builds
-use Remix 3.4.0, Svelte 5.60.2 and Vue and its SFC compiler 3.5.47. The supported
-browser candidate/build roots and Vue's SFC compiler match their observed
-latest stable versions. This is freshness of those explicit
+use Svelte 5.60.2 and Vue and its SFC compiler 3.5.47. Remix stays on 3.3.0
+because the 3.4.0 refresh fails the strict repeat-mount check
+([#2729 Remix 3.4.0 leaves reachable detached DOM in the Client-heavy repeat-mount check](https://github.com/corten-run/corten/issues/2729)).
+Its registry observation still records 3.4.0, so it is not eligible as latest
+stable. The other supported browser candidate/build roots and Vue's SFC compiler
+match their observed latest stable versions. This is freshness of those explicit
 targets, not native qualification. Published supported internal dependency pins
 remain intact, including Vue's Babel parser 7 dependency; this does not invent
 a requirement that every transitive package independently use its latest release.
@@ -211,10 +214,11 @@ satisfy its declared npm range, checked with exact `semver` 7.8.6 from the root
 tooling dependency. Absent optional edges are allowed; an installed incompatible
 optional or peer is not. An incompatible edge blocks each actual consumer,
 without imposing latest-every-transitive or hiding that consumer. The reviewed
-`@remix-run/test` 1.2.1 publishes esbuild `^0.27.1`; it uses a private 0.27.2,
+`@remix-run/test` 1.2.0 publishes esbuild `^0.27.1`; it uses a private 0.27.2,
 outside [the Windows dev-server advisory](https://github.com/advisories/GHSA-g7r4-m6w7-qqqr).
-Only that dependency edge may resolve the private copy. Replay checks both
-archives' identities and the private copy's platform dependency declarations.
+Only that dependency edge may resolve the private copy. Replay checks the held
+Remix archives' identities and dependency declarations, including the private
+copy's platform dependencies.
 The actual benchmark bundler remains the observed latest root esbuild 0.28.2.
 Root tooling source/lock identity
 is part of candidate replay; no global or transitive parser fallback is used.
