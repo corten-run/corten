@@ -60,8 +60,8 @@ const repo = join(here, "..", "..");
 const [round = "r1", appsArg = Object.keys(recipes).join(","), runsArg = "3"] = process.argv.slice(2);
 const runs = Number(runsArg);
 if (!Number.isSafeInteger(runs) || runs < 1) throw new Error("runs must be a positive integer");
-const git = (/** @type {string[]} */ args, timeout = 15_000) => {
-  const r = spawnSync("git", args, { cwd: repo, env: fixtureGitEnv(), encoding: "utf8", timeout });
+const git = (/** @type {string[]} */ args, { timeout = 15_000, env = fixtureGitEnv() } = {}) => {
+  const r = spawnSync("git", args, { cwd: repo, env, encoding: "utf8", timeout });
   if (r.status !== 0) throw new Error("Could not read the build checkout");
   return r.stdout.trim();
 };
@@ -144,8 +144,19 @@ function snapshot(/** @type {string[]} */ names) {
     return stage ? [contextOf(name), stage] : [contextOf(name)];
   }))];
   mkdirSync(root);
-  git(["archive", "--format=tar", `--output=${archive}`, commit, "--", ...(paths.includes(".") ? [] : paths)], 120_000);
-  const r = spawnSync("tar", ["-xf", archive, "-C", root], { encoding: "utf8", timeout: 120_000 });
+  // Even without --worktree-attributes, archive reads the Git directory's info/attributes.
+  // Give it a new repository with only the original object directory available to read.
+  const archiveGit = join(scratch, "git"), empty = join(scratch, "empty");
+  writeFileSync(empty, "");
+  const env = fixtureGitEnv({ GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: empty,
+    GIT_ATTR_NOSYSTEM: "1", GIT_NO_REPLACE_OBJECTS: "1" });
+  git(["init", "--bare", "--object-format=sha1", "--template=", archiveGit], { env });
+  const objects = git(["rev-parse", "--path-format=absolute", "--git-path", "objects"]);
+  const archiveEnv = { ...env, GIT_OBJECT_DIRECTORY: objects };
+  git([`--git-dir=${archiveGit}`, "-c", `core.attributesFile=${empty}`, "archive", "--format=tar",
+    `--output=${archive}`, commit, "--", ...(paths.includes(".") ? [] : paths)], { timeout: 120_000, env: archiveEnv });
+  const tarEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== "TAR_OPTIONS"));
+  const r = spawnSync("tar", ["-xf", archive, "-C", root], { env: tarEnv, encoding: "utf8", timeout: 120_000 });
   if (r.status !== 0) throw new Error("Could not extract the committed build contexts");
   rmSync(archive);
   return root;
