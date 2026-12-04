@@ -666,17 +666,18 @@ function initialDocumentResources(rows, actions) {
   return documentResources(prefix);
 }
 
-function documentResources(rows, exact = false, finalSample) {
+function documentResources(rows, exact = false, finalSample, observers = new Set()) {
   const first = rows[0], initial = first.resources;
   const samples = rows.flatMap((row) => [row.resourcesAtDOM, row.resources]);
   if (finalSample) samples.push(finalSample);
   const kinds = exact ? ["document", "window"] : ["document", "window", "navigation", "document-element", "connected-element"];
   const positiveId = (n) => Number.isSafeInteger(n) && n > 0;
-  const observers = new Set(), targets = new Map();
+  const targets = new Map();
   let active, previousAt = first.dispatchStartedAt;
   for (const sample of samples) {
     const counts = sample?.unattributed, details = sample?.unattributedDetails;
     if (!sameScope(sample, initial) || sample.scriptExecutionEnabled !== true || !sample.observer || observers.has(sample.observer)
+      || exact && typeof sample.observer !== "string"
       || !ordered(previousAt, sample.at) || sample.document?.path !== first.action.path || !isDeepStrictEqual(sample.document, initial.document)
       || sample.unsupported?.length !== 0 || sample.scopes?.length !== 1
       || sample.scopes[0].scope !== initial.scope || sample.scopes[0].connected !== true
@@ -714,7 +715,7 @@ function documentResources(rows, exact = false, finalSample) {
 // destruction, not by dropping a Marketplace scope or losing its references.
 export function replacementDocumentResources(rows, actions, cleanup) {
   if (rows[0]?.action.kind !== "initial" || !cleanup?.before) return;
-  const seen = new Set(), covered = [];
+  const seen = new Set(), observers = new Set(), covered = [];
   for (let start = 0; start < rows.length;) {
     const first = rows[start], realm = first.resources?.realm;
     if (!realm || seen.has(realm) || start && !actions.includes(first.action.id)) return;
@@ -727,12 +728,17 @@ export function replacementDocumentResources(rows, actions, cleanup) {
         || !ordered(row.dispatchStartedAt, row.resourcesAtDOM?.at, row.resources?.at))) return;
     // Require identical registrations at both action samples and again just
     // before Home. For intermediate Documents the last action is the final sample.
-    const checked = documentResources(segment, true, next ? undefined : cleanup.before);
+    const checked = documentResources(segment, true, next ? undefined : cleanup.before, observers);
     if (!checked) return;
     covered.push(...checked);
     start = end;
   }
-  return covered.length ? covered : undefined;
+  for (const sample of [cleanup.after, cleanup.landingResources, cleanup.terminalResources]) {
+    if (typeof sample?.observer !== "string" || !sample.observer || observers.has(sample.observer)
+      || !Array.isArray(sample.unattributedDetails) || sample.unattributedDetails.length) return;
+    observers.add(sample.observer);
+  }
+  return covered;
 }
 
 // Each snapshot must agree with a CDP runtime call site on its exact live

@@ -25,7 +25,8 @@ test("TanStack document resources require an exact live registration set until r
     resourcesAtDOM: sample(realm, path, at + 1), resources: sample(realm, path, at + 2),
   });
   const rows = [row("initial", "a", first, 1), row("navigate", "b", second, 4), row("accepted", "b", second, 7)];
-  const cleanup = { before: sample("b", second, 10) };
+  const emptySample = (at) => ({ ...sample("home", "/", at), unattributedDetails: [] });
+  const cleanup = { before: sample("b", second, 10), after: emptySample(11), landingResources: emptySample(12), terminalResources: emptySample(13) };
   const replacements = ["navigate"];
   assert.deepEqual(replacementDocumentResources(rows, replacements, cleanup), ["initial", "navigate", "accepted"]);
   assert.equal(replacementDocumentResources(rows, [], cleanup), undefined, "missing native replacement");
@@ -35,9 +36,13 @@ test("TanStack document resources require an exact live registration set until r
     ["unresolved timer at DOM", (r) => { r[2].resourcesAtDOM.unattributed.timers = 1; }],
     ["changed registration at settled checkpoint", (r) => { r[2].resources.unattributedDetails[0].documentTarget[0] = 2; }],
     ["duplicate observer", (r) => { r[2].resources.observer = r[2].resourcesAtDOM.observer; }],
+    ["observer repeated across documents", (r) => { r[1].resources.observer = r[0].resources.observer; }],
     ["earlier realm revived", (r) => { r[2].resources.realm = "a"; }],
     ["changed callback immediately before Home", (_, c) => { c.before.unattributedDetails[0].source = ["other.js:2"]; }],
     ["registration dropped before Home", (_, c) => { c.before.unattributedDetails = []; c.before.unattributed.listeners = 0; }],
+    ["settled Home details disagree with counts", (_, c) => { c.landingResources.unattributedDetails = c.before.unattributedDetails; }],
+    ["terminal Home details disagree with counts", (_, c) => { c.terminalResources.unattributedDetails = c.before.unattributedDetails; }],
+    ["Home observers aliased", (_, c) => { c.terminalResources.observer = c.landingResources.observer; }],
   ]) {
     const [changed, end] = structuredClone([rows, cleanup]);
     mutate(changed, end);
