@@ -62,7 +62,7 @@ import { checkCountCollection, countFinish, COUNT_OUTPUT, COUNT_RECEIPT, syncDir
 import { ARCHIVE, pack } from "./pack.mjs";
 import { live } from "../live/apps.mjs";
 import { passesOf } from "./passes.mjs";
-import { browserSuite, clearAfterCustody, fixtureError, hostOnlyFile, hoursFor, launchLock, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, roundNameError, parseSnapshot, snapshotsEnded, startSettled, startUnit, steps, takeLaunch, unit, unitSnapshot } from "./round.mjs";
+import { browserSuite, clearAfterCustody, fixtureError, hostOnlyFile, hoursFor, launchLock, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, roundNameError, parseSnapshot, snapshotsEnded, sourceStatusArgs, startSettled, startUnit, steps, takeLaunch, unit, unitSnapshot } from "./round.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../..");
@@ -247,7 +247,7 @@ process.on("SIGINT", () => {
 // The tree goes up without .git, so the commit it is (and whether it differs from it) is said here,
 // for conform.mjs's record of what the round's images were built from.
 const treeCommit = spawnSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).stdout?.trim() || "unknown";
-const treeDirty = (spawnSync("git", ["status", "--porcelain", "--", ".", ":!bench/fullstack/results"], { cwd: repo, encoding: "utf8" }).stdout ?? "").trim() !== "";
+const treeDirty = (spawnSync("git", sourceStatusArgs, { cwd: repo, encoding: "utf8" }).stdout ?? "").trim() !== "";
 const imagesFrom = treeCommit + (treeDirty ? "-dirty" : "");
 const envFor = (/** @type {number} */ passes, retainedTree = false) => suite === "live"
   ? "BENCH_APP_CPUS=1 BENCH_LOAD_CPUS=2-$(($(nproc)-1)) BENCH_LIVE_WORKERS=$(($(nproc)-2))"

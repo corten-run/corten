@@ -14,7 +14,7 @@ import { admitCount, beginCount, checkCountCollection, countFinish, countIdentit
 import { acknowledgments, countRow, measurePerfCounts, parsePerCpuCounts, parsePerfCounts, passEvents, perfCountArgs, perfProbeArgs, PROBE_SETS, probeVerdict, runBounded, selectedCpus, UnconfirmedPerf } from "./count-perf.mjs";
 import { maxPasses } from "./passes.mjs";
 import { roundsIn } from "./trend.mjs";
-import { appendLine, browserSuite, buildBudgetMinutes, buildStep, buildsLeft, calls, clearAfterCustody, compiledFirst, countHalt, countRestartError, fixtureError, fullstackHours, hostOnlyFile, hoursFor, launchLock, mayStart, outputReleaseMs, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, resumeAt, roundNameError, runSteps, snapshotsEnded, startMinutes, startSettled, startUnit, steps, stepsUntil, superviseCall, takeLaunch, unit, unitSnapshot } from "./round.mjs";
+import { appendLine, browserSuite, buildBudgetMinutes, buildStep, buildsLeft, calls, clearAfterCustody, compiledFirst, countHalt, countRestartError, fixtureError, fullstackHours, hostOnlyFile, hoursFor, launchLock, mayStart, outputReleaseMs, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, resumeAt, roundNameError, runSteps, snapshotsEnded, sourceStatusArgs, startMinutes, startSettled, startUnit, steps, stepsUntil, superviseCall, takeLaunch, unit, unitSnapshot } from "./round.mjs";
 
 test("a new round starts at its first step, or at from", () => {
   assert.deepEqual(resumeAt(""), { ended: null, skip: null, app: null, next: "cold-start", boots: 0, built: [] });
@@ -691,25 +691,26 @@ test("local round files do not mark the uploaded source tree dirty", (t) => {
   for (const suite of ["fullstack", "live"]) {
     const dir = join(root, "bench", suite);
     mkdirSync(dir, { recursive: true });
-    copyFileSync(join(import.meta.dirname, "..", suite, ".gitignore"), join(dir, ".gitignore"));
+    writeFileSync(join(dir, "source.mjs"), "// source\n");
   }
-  writeFileSync(join(root, source), "// source\n");
   git("init", "-q");
+  git("config", "core.ignoreCase", "true");
+  git("config", "status.showUntrackedFiles", "no");
   git("add", ".");
   git("-c", "user.name=Round fixture", "-c", "user.email=round@example.invalid",
     "-c", "commit.gpgsign=false", "commit", "-qm", "source inputs");
-  const status = () => git("status", "--porcelain", "--", ".", ":!bench/fullstack/results");
+  const status = () => git(...sourceStatusArgs);
   for (const suite of ["fullstack", "live"]) for (const type of ["progress", "log"]) {
     writeFileSync(join(root, "bench", suite, `results-r1.${type}`), "local output\n");
   }
   assert.equal(status(), "");
-  const similar = "bench/fullstack/results-r1.progress.bak";
-  writeFileSync(join(root, similar), "not a round output\n");
+  const similar = ["bench/fullstack/results-r1.progress.bak", "bench/fullstack/results-r2.LOG", "bench/live/Results-r3.progress"];
+  for (const path of similar) writeFileSync(join(root, path), "not a round output\n");
   mkdirSync(join(root, "bench/fullstack/fixtures"));
   writeFileSync(join(root, "bench/fullstack/fixtures/results-r1.log"), "not a root round output\n");
   writeFileSync(join(root, source), "// changed source\n");
   const dirty = status();
-  assert.ok(dirty.includes(`?? ${similar}`));
+  for (const path of similar) assert.ok(dirty.includes(`?? ${path}`), dirty);
   assert.ok(dirty.includes("?? bench/fullstack/fixtures/"));
   assert.ok(dirty.includes(`M ${source}`));
 });
@@ -718,7 +719,7 @@ test("droplet.mjs on a reused droplet holds the round's launch from its custody 
   const root = mkdtempSync(join(tmpdir(), "relaunch-droplet-"));
   try {
     // droplet.mjs and what it imports, in a tree of their own with a fixture, so the launch
-    // uploads (with the real tar) only that tree. The tree is dirty: it has a progress file saying
+    // uploads (with the real tar) only that tree. The tree has a local progress file saying
     // the round finished and a log saying it is all done, as a local round would leave.
     const tree = join(root, "tree");
     const fullstack = join(tree, "bench", "fullstack");

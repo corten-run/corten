@@ -507,6 +507,10 @@ export const launchLock = (round) => `/var/lib/corten-bench/launch-${round}.lock
  */
 export const hostOnlyFile = (member) => /^(?:\.\/)?bench\/(?:fullstack|live)\/results-[^/]+\.(?:progress|log)$/.test(member.trim());
 
+// Git ignore rules can fold case; the tar exclusions do not.
+export const sourceStatusArgs = ["status", "--porcelain", "--untracked-files=normal", "--", ".", ":!bench/fullstack/results",
+  ...["fullstack", "live"].flatMap(suite => ["progress", "log"].map(kind => `:(exclude,glob)bench/${suite}/results-?*.${kind}`))];
+
 /**
  * Takes the launch lock for `token`, or exits 3 with how to clear it when another launch holds it
  * or something else is at its path (a directory or file, which `rm` alone may not remove). One this
