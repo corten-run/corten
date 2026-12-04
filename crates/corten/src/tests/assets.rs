@@ -187,6 +187,47 @@ const CAPTIONS_URL: &str = "/assets/000000000000/captions.vtt";
 
 #[cfg(feature = "compress")]
 #[tokio::test]
+async fn a_matching_static_range_agrees_with_the_late_app_path() {
+    struct Pass;
+    impl crate::Middleware for Pass {
+        async fn call(&self, req: crate::http::Request, next: impl crate::Next) -> Response {
+            next.run(req).await
+        }
+    }
+
+    let plain = App::new(policy_url::router()).assets(Captions).router();
+    let staged = App::new(policy_url::router()).assets(Captions).middleware(Pass).router();
+    let whole = plain.clone().oneshot(Request::get(CAPTIONS_URL).body(Body::empty()).unwrap()).await.unwrap();
+    let tag = &whole.headers()[header::ETAG];
+    for (offer, range, status, length) in [
+        (None, "bytes=0-1023", StatusCode::PARTIAL_CONTENT, 1024),
+        (Some("identity"), "bytes=0-1023", StatusCode::PARTIAL_CONTENT, 1024),
+        (Some("zstd;q=0"), "bytes=0-1023", StatusCode::PARTIAL_CONTENT, 1024),
+        (Some("zstd"), "bytes=0-1023", StatusCode::PRECONDITION_FAILED, 0),
+        (None, "bytes=4096-", StatusCode::RANGE_NOT_SATISFIABLE, 0),
+    ] {
+        let request = || {
+            let mut req = Request::get(CAPTIONS_URL).header(header::IF_MATCH, tag).header(header::RANGE, range);
+            if let Some(offer) = offer {
+                req = req.header(header::ACCEPT_ENCODING, offer);
+            }
+            req.body(Body::empty()).unwrap()
+        };
+        let early = plain.clone().oneshot(request()).await.unwrap();
+        let late = staged.clone().oneshot(request()).await.unwrap();
+        assert_eq!((early.status(), late.status()), (status, status), "{offer:?}/{range}");
+        for name in [header::ETAG, header::CACHE_CONTROL, header::CONTENT_RANGE, header::CONTENT_ENCODING, header::VARY] {
+            assert!(early.headers().get_all(&name).iter().eq(late.headers().get_all(&name).iter()), "{offer:?}/{range}: {name}");
+        }
+        let early = early.into_body().collect().await.unwrap().to_bytes();
+        let late = late.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(&early[..], &vec![b'x'; length]);
+        assert_eq!(early, late);
+    }
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
 async fn late_static_refusals_cannot_be_shared() {
     let app = App::new(policy_url::router())
         .assets(Captions)
