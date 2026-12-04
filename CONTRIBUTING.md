@@ -543,10 +543,23 @@ The hosted Benchmark Evidence suites share just the compiled Git install within 
 workflow run, by immutable artifact ID. Its receipt binds the archive bytes, the
 Playwright base digest and platform, the exact checkout and run, and the build recipe,
 verifier, lock and build-context rules. Each suite still builds the final image and runs
-the partial-clone check. A missing download takes the signed-source build; a downloaded
+the partial-clone check. The artifact name records a key for the declared recipe
+inputs and Playwright base digest, plus the run attempt. A matching name does not
+establish who built it or whether a fresh build would resolve the same APT packages.
+A missing download takes the signed-source build; a downloaded
 install with a mismatched receipt is refused. No PR artifact seeds another run. To
 force a cold setup for comparison or after a tooling security refresh, dispatch that
-workflow with `cold_tools`; the independent framework apparatus build also remains cold.
+workflow with `cold_tools`.
+
+Framework CI's browser benchmark apparatus searches for that same recipe key and accepts
+only artifacts from completed, successful Benchmark Evidence runs on this repository's
+`main` pushes. CI downloads by immutable run and artifact ID and requires GitHub's archive
+digest check before rebuilding the final image and running its partial-clone check.
+There is no reuse from PRs or dispatched runs. A different base digest or declared
+recipe misses the old key. With no verified download, CI builds from signed Git source
+within the existing job deadline. Dispatch CI on `main` with `cold_apparatus_tools` to
+exercise that path even when a matching artifact exists. Cold CI does not publish a
+reusable Git install. Neither setup path skips browser or saved-source checks.
 
 ## Cluster integration tests
 

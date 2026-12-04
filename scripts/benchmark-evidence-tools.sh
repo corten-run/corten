@@ -24,10 +24,23 @@ canonical_base() {
   [[ "${1%@*}" == "$repository" && "${1##*@}" =~ ^sha256:[0-9a-f]{64}$ ]]
 }
 
+recipe_hashes() {
+  sha256sum -- "$recipe" scripts/benchmark-evidence-git.sh scripts/benchmark-evidence-tools.sh package-lock.json .dockerignore
+}
+
+input_key() {
+  canonical_base "$1" || { echo 'Expected a pinned Playwright image from the tooling registry' >&2; return 1; }
+  {
+    printf '%s\n' 'corten-evidence-git-inputs/v1' "$platform" "$tag" "$1"
+    recipe_hashes
+    sha256sum -- .github/workflows/benchmark-evidence.yml
+  } | sha256sum | cut -d' ' -f1
+}
+
 binding() {
   {
     printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_SHA" "$platform" "$tag" "$1"
-    sha256sum -- "$recipe" scripts/benchmark-evidence-git.sh scripts/benchmark-evidence-tools.sh package-lock.json .dockerignore
+    recipe_hashes
   } | sha256sum | cut -d' ' -f1
 }
 
@@ -36,12 +49,12 @@ case "${1:-}" in
     archive=$2/git-install.tar.gz
     docker_bounded 150s pull --platform "$platform" "$tag"
     base=$(docker_bounded 10s image inspect --format '{{index .RepoDigests 0}}' "$tag")
-    canonical_base "$base" || { echo 'Could not bind the Playwright image digest' >&2; exit 1; }
+    inputs=$(input_key "$base")
     docker_bounded 32m buildx build --platform "$platform" --build-arg PLAYWRIGHT_IMAGE="$base" \
       -f "$recipe" --target git-export --output "type=local,dest=$2" .
     checksum=$(digest "$archive")
     key=$(binding "$base")
-    printf 'base=%s\nbinding=%s\nsha256=%s\n' "$base" "$key" "$checksum" >> "$GITHUB_OUTPUT"
+    printf 'base=%s\nbinding=%s\nsha256=%s\ninput_key=%s\n' "$base" "$key" "$checksum" "$inputs" >> "$GITHUB_OUTPUT"
     printf 'Git install transfer: %s bytes; base: %s\n' "$(stat -c %s -- "$archive")" "$base"
     ;;
   reuse)
@@ -63,8 +76,11 @@ case "${1:-}" in
     docker_bounded 34m build --platform "$platform" --build-arg PLAYWRIGHT_IMAGE="$tag" \
       -f "$recipe" -t corten-evidence-tools .
     ;;
+  input-key)
+    input_key "$2"
+    ;;
   *)
-    echo 'Expected export, reuse or cold' >&2
+    echo 'Expected export, reuse, cold or input-key' >&2
     exit 2
     ;;
 esac
