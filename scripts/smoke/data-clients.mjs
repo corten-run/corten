@@ -1,4 +1,28 @@
+import http from "node:http";
+import https from "node:https";
 import { base, engine, seen, check, driverStep, deliverFixture, reportChecksAfter, watchRoute, withCleanup, withPage } from "./helpers.mjs";
+
+// The browser reports an error but not the handshake's HTTP status. Check that at the app.
+/** @param {URL} url @param {string} origin @returns {Promise<number | undefined>} */
+const handshakeStatus = (url, origin) => new Promise((resolve, reject) => {
+  const transport = url.protocol === "https:" ? https : http;
+  const req = transport.request(url, {
+    headers: {
+      origin, connection: "Upgrade", upgrade: "websocket",
+      "sec-websocket-version": "13", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+    },
+    signal: AbortSignal.timeout(4000),
+  }, (response) => {
+    response.destroy();
+    resolve(response.statusCode);
+  });
+  req.on("upgrade", (response, socket) => {
+    socket.destroy();
+    resolve(response.statusCode);
+  });
+  req.on("error", reject);
+  req.end();
+});
 
 export async function dataClients(page, browser) {
   // Without the page's cookie: the three stocks a first visit watches.
@@ -23,7 +47,7 @@ export async function dataClients(page, browser) {
       const timer = setTimeout(() => finish("no answer"), 4000);
       socket.onopen = () => { opened = true; socket.send("ACME"); };
       socket.onmessage = (e) => finish("message", String(e.data));
-      socket.onerror = () => finish(opened ? "failed after opening" : "refused");
+      socket.onerror = () => finish(opened ? "failed after opening" : "error before opening");
       socket.onclose = () => finish(opened ? "closed after opening" : "closed before opening");
     });
   const quotesUrl = `${base.replace(/^http/, "ws")}/quotes`;
@@ -48,8 +72,10 @@ export async function dataClients(page, browser) {
     if (fixturePage.origin !== new URL(url).origin || fixturePage.title !== "Other") {
       throw new Error(`${name}: the fixture document was not loaded`);
     }
-    const crossed = await driverStep(`${name}: read its WebSocket refusal`, elsewhere.evaluate(talk, quotesUrl));
-    record("another site's page cannot open it", crossed.outcome === "refused", crossed.outcome);
+    const crossed = await driverStep(`${name}: observe its WebSocket handshake`, elsewhere.evaluate(talk, quotesUrl));
+    const status = await driverStep(`${name}: read the server handshake status`, handshakeStatus(new URL(`${base}/quotes`), fixturePage.origin));
+    record("another site's WebSocket gets an error without opening", crossed.outcome === "error before opening", crossed.outcome);
+    record("the Watchlist server refuses an other-origin WebSocket handshake with HTTP 403", status === 403, String(status));
     // CI's Firefox once stalled while closing this page's context (#317).
     seen(`[${engine}] (step) closing the other site's page`);
   }));

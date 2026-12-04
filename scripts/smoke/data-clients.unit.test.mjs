@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import http from "node:http";
 import { test } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { dataClients } from "./data-clients.mjs";
@@ -6,7 +8,7 @@ import { dataClients } from "./data-clients.mjs";
 const never = () => new Promise(() => {});
 
 for (const mode of ["route", "unroute", "close", "reply", "missing-route", "wrong-document",
-  "post-open", "refused-message", "quote-timeout", "success"]) test(`data client: ${mode}`, async (t) => {
+  "post-open", "refused-message", "quote-timeout", "server-unavailable", "server-upgraded", "success"]) test(`data client: ${mode}`, async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const logs = [];
   t.mock.method(console, "log", (line) => logs.push(line));
@@ -14,6 +16,19 @@ for (const mode of ["route", "unroute", "close", "reply", "missing-route", "wron
     title: "Stocks | Watchlist", data: { stocks: [{ id: "a" }, { id: "b" }, { id: "c" }] },
   }) }));
   const calls = [];
+  t.mock.method(http, "request", (url, options, reply) => {
+    assert.equal(url.pathname, "/quotes");
+    assert.equal(options.headers.origin, "http://other.test");
+    assert.equal(options.headers.upgrade, "websocket");
+    calls.push("check status");
+    const req = new EventEmitter();
+    req.end = () => {
+      const destroy = () => calls.push("dispose handshake");
+      if (mode === "server-upgraded") req.emit("upgrade", { statusCode: 101 }, { destroy });
+      else reply({ statusCode: mode === "server-unavailable" ? 503 : 403, destroy });
+    };
+    return req;
+  });
   const { promise: response, reject: rejectResponse } = Promise.withResolvers();
   const sockets = [];
   const original = Object.getOwnPropertyDescriptor(globalThis, "WebSocket");
@@ -21,7 +36,14 @@ for (const mode of ["route", "unroute", "close", "reply", "missing-route", "wron
     static CLOSING = 2;
     readyState = 0;
     writes = [];
+    cleanupCount = 0;
     shared = sockets.length === 0;
+    #onopen;
+    set onopen(handler) {
+      if (handler === null) this.cleanupCount++;
+      this.#onopen = handler;
+    }
+    get onopen() { return this.#onopen; }
     constructor() {
       sockets.push(this);
       if (this.shared && mode === "quote-timeout") return;
@@ -88,13 +110,13 @@ for (const mode of ["route", "unroute", "close", "reply", "missing-route", "wron
   };
   if (expected[mode]) {
     const [step, ms] = expected[mode];
-    assert.equal(logs.some((line) => line.includes("another site's page cannot open it")), false);
+    assert.equal(logs.some((line) => line.includes("another site's WebSocket")), false);
     assert.equal(calls.includes("closed owned"), false);
     t.mock.timers.tick(ms);
     assert.equal(await Promise.race([result, nextTurn("still pending")]),
       `other-origin data client: ${step} timed out after ${ms} ms`);
   } else if (mode === "reply") {
-    assert.ok(!logs.some((line) => line.startsWith("ok") && line.includes("another site's page")));
+    assert.ok(!logs.some((line) => line.includes("another site's WebSocket")));
     assert.ok(!calls.includes("probe"));
     rejectResponse(new Error("fixture delivery rejected"));
     assert.equal(await Promise.race([result, nextTurn("still pending")]), "other-origin data client: deliver the page failed");
@@ -108,15 +130,24 @@ for (const mode of ["route", "unroute", "close", "reply", "missing-route", "wron
     }
     assert.equal(await Promise.race([result, nextTurn("still pending")]), "resolved");
   }
-  const probed = ["close", "post-open", "refused-message", "quote-timeout", "success"].includes(mode);
+  const probed = ["close", "post-open", "refused-message", "quote-timeout", "server-unavailable", "server-upgraded", "success"].includes(mode);
   assert.deepEqual(calls, [
     "route", ...(mode === "route" ? [] : ["goto"]), ...(["route", "missing-route"].includes(mode) ? [] : ["fulfill"]),
-    "unroute", ...(mode === "reply" ? ["abort"] : []), ...(probed ? ["probe"] : []), "close owned",
+    "unroute", ...(mode === "reply" ? ["abort"] : []), ...(probed ? ["probe", "check status", "dispose handshake"] : []), "close owned",
     ...(mode === "close" ? [] : ["closed owned"]),
   ]);
-  const crossCheck = logs.find((line) => line.includes("another site's page cannot open it"));
+  const crossCheck = logs.find((line) => line.includes("another site's WebSocket gets an error without opening"));
+  const statusCheck = logs.find((line) => line.includes("the Watchlist server refuses an other-origin WebSocket handshake with HTTP 403"));
   if (!probed) assert.equal(crossCheck, undefined);
-  else assert.match(crossCheck, ["close", "post-open", "refused-message"].includes(mode) ? /^FAIL / : /^ok /);
+  else {
+    assert.match(crossCheck, ["close", "post-open", "refused-message"].includes(mode) ? /^FAIL / : /^ok /);
+    assert.match(statusCheck, ["close", "server-unavailable", "server-upgraded"].includes(mode) ? /^FAIL / : /^ok /);
+    if (mode === "server-unavailable") assert.match(statusCheck, /\(503\)$/);
+    if (mode === "server-upgraded") assert.match(statusCheck, /\(101\)$/);
+  }
+  const quoteCheck = logs.find((line) => line.includes("a WebSocket from the page's own origin is sent the stock"));
+  assert.match(quoteCheck, mode === "quote-timeout" ? /^FAIL .*\(no answer\)$/ : /^ok /);
+  t.mock.timers.tick(4001);
   assert.equal(sockets.length, probed ? 2 : 1);
   for (const socket of sockets) {
     assert.equal(socket.readyState, 3);
@@ -124,6 +155,7 @@ for (const mode of ["route", "unroute", "close", "reply", "missing-route", "wron
     assert.equal(socket.onmessage, null);
     assert.equal(socket.onerror, null);
     assert.equal(socket.onclose, null);
+    assert.equal(socket.cleanupCount, 1);
   }
   assert.deepEqual(sockets[0].writes, mode === "quote-timeout" ? [] : ["ACME"]);
 });
