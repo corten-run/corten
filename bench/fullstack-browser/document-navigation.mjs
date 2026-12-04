@@ -610,7 +610,11 @@ export function replayDocumentNavigation(e, profile, { observationMs, maxCleanup
         && final.dispatch.urlSha256 === documents[0].identityObservation.documentSha256
         && docs.every((r) => r.dispatch.request === final.dispatch.request)
         && docs.slice(0, -1).every((r) => r.terminal.event === "native-redirect"), "Expected one native document dispatch/redirect chain for this action");
-      if (path === "/") need(docs.length === 1 && final.response?.status === 200, "Cleanup landing must be one successful HTML document");
+      if (path === "/") {
+        need(docs.length === 1 && final.response?.status === 200, "Cleanup landing must be one successful HTML document");
+        if (usesReplacementDocumentResources(e.architecture))
+          need(final.dispatch.replacementHome === true, "Exact Marketplace cleanup landing not observed");
+      }
       const proven = new Map();
       for (const nativeRequest of native) {
         const key = JSON.stringify(nativeRequest.phaseKey), { classification } = nativeRequest;
@@ -889,6 +893,8 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
         && docs[0]?.dispatch.method === method && final.terminal.event === "Network.loadingFinished"
         && statuses.includes(final.response?.status) && docs.every((r) => r.dispatch.request === final.dispatch.request)
         && docs.slice(0, -1).every((r) => r.terminal.event === "native-redirect"), "JS replacement requires one observed document chain to the action destination");
+      if (landing && usesReplacementDocumentResources(e.architecture))
+        need(docs.length === 1 && final.dispatch.replacementHome === true, "Exact Marketplace cleanup landing not observed");
       let canceled;
       if (observedLandingCancellation && cortenLanding && !lateHome) {
         // The already reconciled network supplies exactly one sample at each

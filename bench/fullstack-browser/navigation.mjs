@@ -2,6 +2,13 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { nativeOriginId } from "./cancellations.mjs";
 
+export const replacementHome = "/?marketplace-cleanup=1";
+
+export function replacementHomeURL(value) {
+  const url = URL.parse(value);
+  return url?.protocol === "http:" && url.hostname === "127.0.0.1" && url.href === url.origin + replacementHome;
+}
+
 export const svelteKitDataType = (type) => typeof type === "string" && /^application\/json(?:\s*;|$)/i.test(type);
 export const svelteKitDataLimit = 512 * 1024;
 export function svelteKitDataProof(data, bytes) {

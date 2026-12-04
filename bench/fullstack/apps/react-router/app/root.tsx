@@ -17,10 +17,12 @@ export const headers: HeadersFunction = ({ parentHeaders, errorHeaders }) => {
 };
 
 export function Layout({ children }: { children: React.ReactNode }) {
-  const { pathname } = useLocation();
-  const locale = pathname.match(/^\/marketplace\/(en-US|fr-FR|de-DE)\//)?.[1] ?? "en";
+  const { pathname, search } = useLocation();
+  const marketplaceLocale = pathname.match(/^\/marketplace\/(en-US|fr-FR|de-DE)\//)?.[1];
+  const cleanupHome = "/?marketplace-cleanup=1";
+  const isCleanupHome = pathname + search === cleanupHome;
   return (
-    <html lang={locale}>
+    <html lang={marketplaceLocale ?? "en"}>
       <head>
         <meta charSet="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -29,10 +31,10 @@ export function Layout({ children }: { children: React.ReactNode }) {
       </head>
       <body>
         <header className="site-header__bar">
-          <a href="/">Card Market</a>
+          <a href={marketplaceLocale ? cleanupHome : "/"}>Card Market</a>
         </header>
         <main>{children}</main>
-        {pathname !== "/" && <Scripts />}
+        {!isCleanupHome && <Scripts />}
       </body>
     </html>
   );

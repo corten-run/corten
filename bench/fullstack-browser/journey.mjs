@@ -12,7 +12,7 @@ import { accountsForActionResources, cleanupObserved, cortenHoverReleaseAt, repl
   usesReplacementDocumentResources } from "./document-navigation.mjs";
 import { comparePage } from "../marketplace/check.mjs";
 import { labels } from "../marketplace/records.mjs";
-import { leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, writeDestination } from "./navigation.mjs";
+import { leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, replacementHome, writeDestination } from "./navigation.mjs";
 import { mutationProbes } from "./probes.mjs";
 import { hotwireResourceObserverSource, installResourceObserver, leptosResourceObserverSource, ResourceAudit } from "./resources.mjs";
 import { PlatformLifecycle, validatePlatformRetirement, classifyNoJSRequests, hotwireProgressPending, hotwireRenderFramePending } from "./lifecycle.mjs";
@@ -448,7 +448,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     evidence.failures.push(...evidence.steps.flatMap((s) => s.lifecycleFailures.map((f) => `${s.action.kind}: ${f}`)));
     const cleanupPhase = await upstream.begin("cleanup");
     evidence.nativeCleanup = await resources.cleanup({ timeoutMs: settings.maxCleanupMs, observationMs: settings.observationMs, network,
-      runtimeErrors, leptosHome: traceLeptos, svelteKit: traceSvelteKit, hotwire: traceHotwire });
+      runtimeErrors, leptosHome: traceLeptos, svelteKit: traceSvelteKit, hotwire: traceHotwire,
+      ...(usesReplacementDocumentResources(app) ? { home: replacementHome } : {}) });
     evidence.nativeCleanup.upstream = await upstream.end(cleanupPhase);
     const documentLanding = evidence.nativeCleanup.outcome === "unsupported" && evidence.nativeCleanup.retired?.owned === null
       && evidence.nativeCleanup.before?.realm !== evidence.nativeCleanup.after?.realm;

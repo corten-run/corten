@@ -496,6 +496,26 @@ test("fixed public offers field is not a private substring exception outside its
   });
 });
 
+test("only the literal same-origin header Home link can use the cleanup query", async (t) => {
+  const f = await browserDOMFixture(t), html = referenceHtml(records().item_2, "en-US");
+  const home = "/?marketplace-cleanup=1", link = (url) => `<a href="${url}">Home</a>`;
+  const read = async (markup) => {
+    f.setBody(html.replace("</body>", `${markup}</body>`));
+    return (await f.read()).observation;
+  };
+  const original = await read("");
+  const allowed = await read(`<header>${link(home)}</header>`);
+  assert.equal(allowed.failure, null);
+  assert.deepEqual(allowed.events, original.events);
+  for (const markup of [link(home), `<form action="${home}"></form>`,
+    `<header>${link(home + "&amp;x=1")}</header>`, `<header>${link(home + "#fragment")}</header>`,
+    `<header>${link("http://other.invalid" + home)}</header>`]) {
+    const blocked = await read(markup);
+    assert.equal(blocked.failure, "credential-filter-blocked");
+    assert.deepEqual(blocked.events, []);
+  }
+});
+
 test("only the pinned Livewire production script version leaves the typed DOM unchanged", async (t) => {
   const lock = JSON.parse(readFileSync(new URL("../fullstack/apps/laravel/composer.lock", import.meta.url), "utf8"));
   const livewire = lock.packages.find((entry) => entry.name === "livewire/livewire");

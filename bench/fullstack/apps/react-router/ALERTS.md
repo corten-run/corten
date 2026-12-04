@@ -68,6 +68,12 @@ non-document POST in enhanced mode, and reads back through
 also cover rejected writes, multiple clients and concurrent accepted requests.
 These are functional checks, not throughput measurements.
 
+The localized Marketplace header follows a native link to
+`/?marketplace-cleanup=1`, the script-free shelf document. Ordinary `/` still
+hydrates for same-document item navigation. To check that path, also set
+`ITEM_SOURCE=fixture` and point `FIXTURE_PATH` at the card-market smoke fixture
+when starting the production server, then run `node --test home-browser.test.mjs`.
+
 `node --test alerts-source-http.test.mjs` starts the built native server and a
 synthetic HTTP upstream. It checks same-request record reuse, unsafe methods,
 source failures, and successful enhanced POST followed by failed revalidation.
