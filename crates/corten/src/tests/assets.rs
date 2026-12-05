@@ -137,6 +137,73 @@ async fn a_range_through_the_app_is_answered_as_the_file_server_answers_it() {
 }
 
 #[tokio::test]
+async fn asset_head_and_preconditions_on_a_kept_connection() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let path = "/assets/000000000000/style.css";
+    let bytes = include_bytes!("../assets/fixture/style.css");
+    let length = bytes.len().to_string();
+    let content_range = format!("bytes 2-3/{}", bytes.len());
+    let request = format!(
+        "HEAD {path} HTTP/1.1\r\nHost: localhost\r\nRange: bytes=2-3\r\n\r\n\
+         HEAD {path} HTTP/1.1\r\nHost: localhost\r\nRange: bytes=2-3\r\nIf-None-Match: *\r\n\r\n\
+         HEAD {path} HTTP/1.1\r\nHost: localhost\r\nIf-Match: \"old\"\r\nIf-None-Match: *\r\n\r\n\
+         GET {path} HTTP/1.1\r\nHost: localhost\r\nRange: bytes=2-3\r\nConnection: close\r\n\r\n"
+    );
+    for own in [true, false] {
+        let app = App::new(Routes::new()).assets(RefusedStatic).own_http1(own);
+        let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+        let addr = listeners[0].local_addr().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
+            let _ = stopped.await;
+        }));
+        let wire = tokio::time::timeout(Duration::from_secs(5), async {
+            let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut wire = Vec::new();
+            stream.read_to_end(&mut wire).await.unwrap();
+            wire
+        })
+        .await
+        .unwrap_or_else(|_| panic!("asset replies did not finish (own={own})"));
+        stop.send(()).unwrap();
+        server.await.unwrap().unwrap();
+
+        let mut remaining = wire.as_slice();
+        let mut etag = None;
+        for status in [200, 304, 412, 206] {
+            // Consume exactly each head. The next status line must start immediately after it.
+            assert!(
+                remaining.starts_with(b"HTTP/1.1 "),
+                "own={own}, expected {status}: {:?}",
+                String::from_utf8_lossy(remaining)
+            );
+            let mut fields = [httparse::EMPTY_HEADER; 32];
+            let mut head = httparse::Response::new(&mut fields);
+            let httparse::Status::Complete(end) = head.parse(remaining).unwrap() else { panic!("incomplete {status} head") };
+            assert_eq!(head.code, Some(status), "own={own}: {head:?}");
+            let value = |name| head.headers.iter().find(|field| field.name.eq_ignore_ascii_case(name)).map(|field| field.value);
+            let range = (status == 206).then_some(content_range.as_bytes());
+            assert_eq!(value("content-range"), range, "own={own}: {head:?}");
+            match status {
+                // RFC 9110 section 14.2: HEAD ignores Range; only GET can return the slice.
+                200 => {
+                    assert_eq!(value("content-length"), Some(length.as_bytes()), "own={own}: {head:?}");
+                    etag = Some(value("etag").expect("the asset's ETag"));
+                }
+                304 => assert_eq!(value("content-length"), None, "own={own}: {head:?}"),
+                206 => assert_eq!(value("content-length"), Some(&b"2"[..]), "own={own}: {head:?}"),
+                _ => {}
+            }
+            assert_eq!(value("etag"), etag, "own={own}: {head:?}");
+            remaining = &remaining[end..];
+        }
+        assert_eq!(remaining, &bytes[2..4], "own={own}: only the GET sends a body");
+    }
+}
+
+#[tokio::test]
 async fn a_rebuilt_static_refusal_does_not_draw_the_error_page() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static ERROR_PAGES: AtomicUsize = AtomicUsize::new(0);

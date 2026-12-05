@@ -1719,7 +1719,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
           ...(fleet && canSkipHostChromium(options.group) ? { skipHostChromium: true } : {}),
           ...(fleet ? { quietBootstrap: "prelogin" } : {}),
           ...(useBootstrapSshKeepalive(fleet) ? { sshKeepalive: true } : {}),
-          ...(stagedFleet(fleet) ? { boundedBootstrapApt: true } : {}),
+          ...(stagedFleet(fleet) ? { boundedBootstrapApt: true, suspendBootstrapNeedrestart: true } : {}),
           ...(stagedFleet(fleet) && !fleet.single?.offlineHandoff && fleet.host.image === "ubuntu-24-04-x64"
             ? { nobleSecurityMirror: true } : {}),
           ...(fleet?.single?.group === "catalog-page" && !fleet.single.offlineHandoff ? { rootSessionDiagnostic: true } : {}),

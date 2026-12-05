@@ -1,7 +1,6 @@
-//! An HTTP/1.1 server connection of Corten's own, in the place of hyper's
-//! (`hyper::server::conn::http1`) on a server whose app asked for it
-//! ([`crate::App::own_http1`]). Why it is here, what would make it the default and what would take
-//! it out again: `docs/design.md#choice-own-http1`.
+//! Corten's default HTTP/1.1 server connection. An app can select hyper's instead
+//! ([`crate::App::own_http1`]). Why it is the default and what would take it out again:
+//! `docs/design.md#choice-own-http1`.
 //!
 //! [`serve`] is one connection: a loop that reads a request's head ([`head`]), calls the
 //! connection's service with it, reads the request's body as the app asks for it ([`body`]),
