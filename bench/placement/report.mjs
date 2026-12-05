@@ -201,12 +201,14 @@ export function read(dir) {
       const got = recordBytes.toString("utf8").replace(/\n$/, "").split("\n");
       const head = [`comparison ${c} placement ${i} workload ${W}`, `A ${A} ${shas.get(A)}`, `B ${B} ${shas.get(B)}`, `run ${runId}`, `plan ${planSha}`, `seq ${seq}`];
       const off = head.findIndex((l, j) => got[j] !== l);
-      const started = /^started (\S+Z)$/.exec(got[6] ?? ""), ended = /^ended (\S+Z)$/.exec(got[7] ?? "");
+      const started = /^started (\S+Z)$/.exec(got[6] ?? ""), ended = /^ended (\S+Z)$/.exec(got[markedAnswers ? 8 : 7] ?? "");
+      const placementSeal = markedAnswers ? /^answers sha256 ([0-9a-f]{64})$/.exec(got[7] ?? "")?.[1] : null;
       if (off >= 0) { why.push(`${name}: placement.txt line ${off + 1} is "${got[off] ?? ""}", not "${head[off]}"`); continue; }
-      if (got.length !== 8 || !started || !ended) { why.push(`${name}: placement.txt has no started and ended lines: its pairs were not all in`); continue; }
+      if (markedAnswers && !placementSeal) { why.push(`${name}: placement.txt did not record its answer seal`); continue; }
+      if (got.length !== (markedAnswers ? 9 : 8) || !started || !ended) { why.push(`${name}: placement.txt has no started and ended lines: its pairs were not all in`); continue; }
       if (!sealedAnswers && !/^answers: (same|differ only as the plan's expected difference says)\s*$/.test(readFileSync(join(p, "answers", "verdict.txt"), "utf8"))) { why.push(`${name}: its two binaries' answers were not compared and passed`); continue; }
       if (sealedAnswers) try {
-        checkedPlacement(join(p, "answers"), W, wire, c === `change-${W}` ? expected : null);
+        checkedPlacement(join(p, "answers"), W, wire, c === `change-${W}` ? expected : null, placementSeal);
       } catch (e) { why.push(`${name}: ${e.message}`); continue; }
       let pairs, csvHash;
       const capture = part === "pilot" && !balancedPhase;

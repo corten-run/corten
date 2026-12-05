@@ -425,9 +425,9 @@ test("new plans refuse opaque scripts; replay cannot qualify a historical custom
   has(got.json.refused, "request.script is opaque");
 });
 
-function sameHandoff(put, dir, proof) {
+function sameHandoff(put, dir, proof, digest = "1".repeat(16)) {
   const sha = (b) => createHash("sha256").update(b).digest("hex");
-  const bodies = `body 12 bytes as received, sha256 ${"1".repeat(16)} A and ${"1".repeat(16)} B\n`;
+  const bodies = `body 12 bytes as received, sha256 ${digest} A and ${digest} B\n`;
   const seal = JSON.stringify({ outcome: "same", diff: sha(""), bodies: sha(bodies), wire: proof }) + "\n";
   for (const [file, data] of [["bodies.txt", bodies], ["diff.txt", ""], ["handoff.json", seal], ["verdict.txt", "answers: same\n"]]) put(join(dir, file), data);
   return `turns: plain: handoff sha256 ${sha(seal)}\n`;
@@ -436,12 +436,15 @@ function sameHandoff(put, dir, proof) {
 test("new known GET reports require post-stop answer seals but historical GET reports still read", () => {
   const at = join("change-plain", "p001", "answers");
   const runId = `sealed-v1-${RUN}`;
-  const dir = results({ runId, touch: (_, put, r) => {
+  const dir = results({ runId, touch: (res, put, r) => {
     const bins = new Set();
     for (const s of r.schedule) {
       for (const b of sides(s.comparison, s.i, r.P, r.Q)) bins.add(b);
       const path = join(s.comparison, `p${String(s.i).padStart(3, "0")}`, "answers");
-      put(join(path, "confirmed.txt"), sameHandoff(put, path));
+      const confirmed = sameHandoff(put, path);
+      put(join(path, "confirmed.txt"), confirmed);
+      const receipt = join(path, "..", "placement.txt");
+      put(receipt, readFileSync(join(res, receipt), "utf8").replace(/^ended /m, `answers sha256 ${confirmed.trim().slice(-64)}\nended `));
     }
     for (const b of bins) put(join("verify", `${b}.log`), sameHandoff(put, join("verify", b, "answers")));
   } });
@@ -451,6 +454,12 @@ test("new known GET reports require post-stop answer seals but historical GET re
   const changed = report(dir);
   assert.equal(changed.exit, 1);
   has(changed.json.problems["change-plain"], "is not the verdict of the outcome");
+  const put = (file, value) => writeFileSync(join(dir, file), value);
+  put(join(at, "confirmed.txt"), sameHandoff(put, at, undefined, "2".repeat(16)));
+  const copied = report(dir);
+  assert.equal(copied.exit, 1, "a consistent donor handoff cannot replace the placement's confirmation");
+  has(copied.json.problems["change-plain"], "not the placement's recorded answer seal");
+  put(join(at, "confirmed.txt"), sameHandoff(put, at));
   const id = join(dir, "run-id");
   writeFileSync(id, `${RUN}\n`);
   const downgraded = report(dir);

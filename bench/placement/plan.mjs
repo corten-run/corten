@@ -220,7 +220,7 @@ export function expectProblem(text) {
 
 const quote = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
 
-function dryRun(env) {
+export function dryRun(env) {
   if (env.DRYRUN !== "1") return null;
   const n = (k, d) => (env[k] === undefined ? d : Number(env[k]));
   const dry = { K: n("DRY_K", 6), R: n("DRY_R", 2), seconds: n("DRY_TURN", 1) };

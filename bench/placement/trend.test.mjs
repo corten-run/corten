@@ -14,6 +14,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { sha256 } from "./answers.mjs";
 import { problems as planProblems } from "./plan.mjs";
+import { schedule } from "./schedule.mjs";
 import { ANSWERS, bodies, history, insert, issue, latest, merged, PAGE, PLAN, problems, reading, resolved, row, rows, run, seed, stray, TABLE, verdict } from "./trend.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url)), root = path(here, "..", "..");
@@ -33,14 +34,15 @@ const LINE = (workloads, text, { date = "2026-12-02", head = HEAD } = {}) => `| 
 const PASSES = "pass: no rise of +2.00% shown";
 
 /** A gated part's report.json as far as the trend reads it: what it says it is of, and the change's lower bound, bound and median with its A/A. */
-const RUN = "0f8fad5b-d9cb-469f-a165-70867728950e";
+const RUN = "sealed-v1-0f8fad5b-d9cb-469f-a165-70867728950e";
+const GATED_RUN = "sealed-v1-0f8fad5b-d9cb-469f-a165-70867728950f";
 const report = (w, lower, bound, { resolution = "resolved", aa = [0.004, 0.002], K = 69, sized = { K, from: RUN }, dry = false, exit = 0, complete = exit === 0, part = "gated", plan = SHA, base = BASE, head = HEAD } = {}) => ({
-  exit, part, workload: w, plan, base, head, dry, K, sized, complete: { [`aa-${w}`]: complete, [`change-${w}`]: complete },
+  exit, part, workload: w, plan, base, head, dry, K, sized, run: GATED_RUN, complete: { [`aa-${w}`]: complete, [`change-${w}`]: complete },
   gated: { resolution, aaBound: aa[0], aaBoundSwapped: aa[1] },
   [`change-${w}`]: { measures: { "cycles, user and kernel": { recorded: { lower, bound, median: lower == null ? 0.004 : (lower + bound) / 2 } } } },
 });
 /** A pilot part's report.json as far as the trend reads it: what it is of, its run id and the K it sizes. */
-const piloted = (w, K = 69, more = {}) => ({ exit: 0, part: "pilot", workload: w, plan: SHA, dry: false, run: RUN, pilot: { sizing: { ok: true, K } }, ...more });
+const piloted = (w, K = 69, more = {}) => ({ exit: 0, part: "pilot", workload: w, plan: SHA, dry: false, run: RUN, K: 100, pilot: { sizing: { ok: true, K } }, ...more });
 const OF = (more = {}) => ({ plan: SHA, base: BASE, head: HEAD, dry: false, K: 69, from: RUN, ...more });
 
 test("the trend's plan is usable, and each field that is not is named", () => {
@@ -311,6 +313,7 @@ function sealPlacement(dir, workload, bodies, diff = "") {
   writeFileSync(join(dir, "verdict.txt"), diff ? "answers: differ only as the plan's expected difference says\n" : "answers: same\n");
   writeFileSync(join(dir, "diff.txt"), diff);
   writeFileSync(join(dir, "bodies.txt"), bodies);
+  return sha256(seal);
 }
 
 test("a matching loose bodies line does not repair an altered placement handoff", () => {
@@ -390,7 +393,7 @@ function git(args, { tags = TAGS, shallow = { status: 0, text: "false\n" }, prom
 const DIFF = `5c5\n< corten-shell: 618f77240fa962cf\n---\n> corten-shell: c21cf50c33ce3fc2\nbodies differ: 6124 and 6124 bytes, sha256 ${DIGEST.base.repeat(4)} and ${DIGEST.head.repeat(4)}\n`;
 const DIFFERS = (w) => `turns: ${w}: A and B answer differently; both servers ended and nothing accepted on either port when checked\n`;
 let made = 0;
-function command({ reports = {}, differ = ["plain"], real = false, silent = {}, late = [], differed = {}, build = {}, sizes = {}, ended = {}, written = {}, placed = {}, short = [], undiffed = {}, piped = {}, swapped = {}, forms = {}, diffs = {}, before = null, dry = false, date = "2026-12-02", ...asked } = {}) {
+function command({ reports = {}, differ = ["plain"], real = false, silent = {}, late = [], differed = {}, build = {}, sizes = {}, ended = {}, written = {}, placed = {}, short = [], undiffed = {}, piped = {}, swapped = {}, forms = {}, diffs = {}, before = null, dry = false, date = "2026-12-02", afterRun = () => {}, ...asked } = {}) {
   const dir = join(tmp, `run-${++made}`), page = join(tmp, `page-${made}.md`), calls = [], said = [];
   writeFileSync(page, before ? insert(BLANK, before) : BLANK);
   const env = { ...process.env, ...(dry ? { DRYRUN: "1" } : {}) };
@@ -406,7 +409,8 @@ function command({ reports = {}, differ = ["plain"], real = false, silent = {}, 
     // As plan.mjs resolves a part: the placements it is to have, K a comparison.
     const resolve = (K) => {
       mkdirSync(join(work, "plan"), { recursive: true });
-      writeFileSync(join(work, "plan", "resolved.json"), JSON.stringify({ K, schedule: (part === "pilot" ? [`pilot-${w}`] : [`aa-${w}`, `change-${w}`]).flatMap((comparison) => Array.from({ length: K }, (_, n) => ({ comparison, i: n + 1 }))) }));
+      const plan = JSON.parse(readFileSync(args[1], "utf8"));
+      writeFileSync(join(work, "plan", "resolved.json"), JSON.stringify({ K, schedule: part === "check" ? [] : schedule(part, w, K, plan.workloads.find((x) => x.name === w).seed) }));
     };
     if (script === "plan.mjs" && args.includes("--sized-from")) {
       assert.equal(args.at(-1), join(dir, `${w}-pilot`, "results"));
@@ -456,15 +460,22 @@ function command({ reports = {}, differ = ["plain"], real = false, silent = {}, 
       return out(ended[key].status ?? 1, `== turns start\nRUN-ENDED ${ended[key].outcome}\nALL-DONE\n`);
     }
     // Every placement the part was resolved to have leaves the two bodies it compared.
-    for (const { comparison: c, i } of JSON.parse(readFileSync(join(work, "plan", "resolved.json"), "utf8")).schedule) {
+    const runId = part === "pilot" ? RUN : GATED_RUN;
+    const bytes = readFileSync(join(dir, "plan.json"));
+    mkdirSync(join(res, "plan"), { recursive: true });
+    writeFileSync(join(res, "run-id"), `${runId}\n`);
+    writeFileSync(join(res, "plan", "plan.json"), bytes);
+    for (const { comparison: c, i, seq } of JSON.parse(readFileSync(join(work, "plan", "resolved.json"), "utf8")).schedule) {
       if (short.includes(key) && i > 1) continue;
       const at = join(res, c, `p${String(i).padStart(3, "0")}`, "answers");
       const change = c === `change-${w}` && differ.includes(w);
-      sealPlacement(at, w, i === 2 && c !== `aa-${w}` && placed[key] ? placed[key] : BODY(DIGEST.base, change ? mine : DIGEST.base), change ? (diffs[w] ?? DIFF) : "");
+      const seal = sealPlacement(at, w, i === 2 && c !== `aa-${w}` && placed[key] ? placed[key] : BODY(DIGEST.base, change ? mine : DIGEST.base), change ? (diffs[w] ?? DIFF) : "");
+      writeFileSync(join(at, "..", "placement.txt"), [`comparison ${c} placement ${i} workload ${w}`, "A base", "B head", `run ${runId}`, `plan ${sha256(bytes)}`, `seq ${seq}`, "started 2026-12-02T12:00:00Z", `answers sha256 ${seal}`, "ended 2026-12-02T12:00:01Z", ""].join("\n"));
       if (i === 2 && piped[key]) fifo(join(at, "bodies.txt"));
     }
-    const left = written[key] ?? (part === "pilot" ? piloted(w, reports[w]?.K ?? 69, dry ? { dry, pilot: { sizing: { ok: false, K: null } } } : {}) : reports[w]);
+    const left = written[key] ?? (part === "pilot" ? piloted(w, reports[w]?.K ?? 69, dry ? { dry, K: 6, pilot: { sizing: { ok: false, K: null } } } : {}) : reports[w]);
     leave(stamped(left));
+    afterRun(key, work, res);
     return out(0, "RUN-ENDED complete: every comparison complete; results/report.md\nALL-DONE\n");
   };
   const result = run({ dir, page, date, env, exec, say: (l) => said.push(l) });
@@ -666,6 +677,25 @@ test("a gated part that did not end with status 0 is not read, whatever report i
   other(PASS.plain, "K = 69 is not the K this run's pilot sized", { "pilot plain": piloted("plain", 69, { pilot: { sizing: { ok: false, K: 69 } } }) });
 });
 
+test("the trend cannot omit an altered placement or substitute a report's run ID", () => {
+  const omitted = command({ reports: PASS, afterRun: (key, work, res) => {
+    if (key !== "gated plain") return;
+    const f = join(work, "plan", "resolved.json"), plan = JSON.parse(readFileSync(f, "utf8"));
+    plan.schedule = plan.schedule.filter(({ comparison, i }) => comparison !== "change-plain" || i !== 2);
+    writeFileSync(f, JSON.stringify(plan));
+    writeFileSync(join(res, "change-plain", "p002", "answers", "bodies.txt"), BODY(DIGEST.base, DIGEST.third));
+  } });
+  assert.equal(omitted.exit, 3);
+  assert.match(omitted.line, /change-plain p002:.*is not the bodies line the comparison sealed/);
+  const other = command({ reports: PASS, afterRun: (key, _work, res) => {
+    if (key !== "gated plain") return;
+    const f = join(res, "report.json"), saved = JSON.parse(readFileSync(f, "utf8"));
+    writeFileSync(f, JSON.stringify({ ...saved, run: RUN }));
+  } });
+  assert.equal(other.exit, 3);
+  assert.match(other.line, /gated part's report does not name its saved run ID/);
+});
+
 test("a placement that answered with another body than the check kept makes its workload not read", () => {
   // The difference turns.sh holds a placement to has the bodies' lengths alone, so a third
   // body of that length passes it; the part ends complete and its report reads as a pass.
@@ -680,8 +710,10 @@ test("a placement that answered with another body than the check kept makes its 
   // hold the first of 69 alone, under a report that reads as a pass at K = 69, are not read.
   const few = command({ reports: PASS, short: ["gated plain"] });
   assert.equal(few.exit, 3);
-  assert.ok(few.line.includes(`\`plain\` not read: the gated part: aa-plain p002: missing placement answer handoff evidence; ${UNSTAGED} |`), few.line);
-  assert.ok(command({ reports: PASS, short: ["pilot unstaged"] }).line.includes("`unstaged` not read: the pilot part: pilot-unstaged p002: missing placement answer handoff evidence"));
+  assert.match(few.line, /`plain` not read: the gated part: (?:aa|change)-plain p\d{3}: missing placement answer handoff evidence;/);
+  assert.ok(few.line.endsWith(`; ${UNSTAGED} | not read: \`plain\` |`), few.line);
+  assert.match(command({ reports: PASS, short: ["pilot unstaged"] }).line,
+    /`unstaged` not read: the pilot part: pilot-unstaged p\d{3}: missing placement answer handoff evidence/);
 });
 
 test("what the check before any turn left is read as its handoff sealed it: a regular file put at diff.txt or bodies.txt afterwards, or another outcome sealed, leaves the workload not read", () => {

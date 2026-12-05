@@ -336,4 +336,7 @@ while [ $pair -le "$pairs" ]; do
     if [ $((pair % 2)) = 1 ]; then one $pair base; one $pair head; else one $pair head; one $pair base; fi
     pair=$((pair + 1))
 done
+if [ "${PLACEMENT_RECEIPT:-}" = 1 ]; then
+    printf 'answers sha256 %s\n' "$seal" >>"$out/placement.txt"
+fi
 echo "$workload: done, $csv"

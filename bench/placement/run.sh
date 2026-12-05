@@ -150,7 +150,7 @@ one() {
     mkdir -p "$3"
     { echo "comparison $1 placement $2 workload $W"; echo "A $A $(grep "^$A " "$B/sha256.txt" | cut -d' ' -f2)"; echo "B $Bn $(grep "^$Bn " "$B/sha256.txt" | cut -d' ' -f2)"
       echo "run $RUN_ID"; echo "plan $PLAN_SHA"; echo "seq $4"; echo "started $(date -u +%FT%TZ)"; } >"$3/placement.txt"
-    EXPECT=$expect timeout -k 30 "$PLACEMENT_SECONDS" taskset -c "$CPU_DRIVER" sh "$KIT/turns.sh" "$3" "$W" "$R" "$B/$A" "$B/$Bn"
+    PLACEMENT_RECEIPT=1 EXPECT=$expect timeout -k 30 "$PLACEMENT_SECONDS" taskset -c "$CPU_DRIVER" sh "$KIT/turns.sh" "$3" "$W" "$R" "$B/$A" "$B/$Bn"
     rc=$?
     if [ "$rc" -ne 0 ]; then
         case $rc in 124|137) echo "$1 p$2: stopped after $PLACEMENT_SECONDS s (timeout, exit $rc)" >&2;; esac

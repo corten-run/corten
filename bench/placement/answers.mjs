@@ -359,9 +359,10 @@ const BODIES = /^body (\d+) bytes as received, sha256 ([0-9a-f]{16}) A and ([0-9
  * { outcome, diff, bodies: { line, bytes, a, b } }, diff diff.txt's bytes, or why not as a
  * string. Throws for a file that is not a regular file (code ENOTREG) or not there (lstat's error).
  */
-export function handoff(dir, log, say, allowed, wire = null) {
+export function handoff(dir, log, say, allowed, wire = null, placementSeal = null) {
   const said = log.split("\n").filter((l) => l.startsWith(`${say}: handoff `));
   if (said.length !== 1 || !/^[0-9a-f]{64}$/.test(said[0].slice(-64)) || said[0] !== `${say}: handoff sha256 ${said[0].slice(-64)}`) return `turns.sh did not say once, after its stop, which handoff its comparison sealed (${said.length} such lines)`;
+  if (placementSeal !== null && placementSeal !== said[0].slice(-64)) return "the confirmed handoff is not the placement's recorded answer seal";
   const seal = regularBytes(join(dir, "handoff.json"));
   if (sha256(seal) !== said[0].slice(-64)) return `${join(dir, "handoff.json")} is not the handoff turns.sh said it sealed`;
   let h = null;
@@ -379,17 +380,17 @@ export function handoff(dir, log, say, allowed, wire = null) {
 }
 
 /** A saved comparison must have the same verdict as its post-stop handoff. */
-export function checkedVerdict(dir, log, say, allowed, wire) {
-  const h = handoff(dir, log, say, allowed, wire);
+export function checkedVerdict(dir, log, say, allowed, wire, placementSeal = null) {
+  const h = handoff(dir, log, say, allowed, wire, placementSeal);
   if (typeof h === "string") refuse(h);
   if (!regularBytes(join(dir, "verdict.txt")).equals(Buffer.from(`${VERDICT[h.outcome]}\n`))) refuse(`${join(dir, "verdict.txt")} is not the verdict of the outcome turns.sh sealed, ${h.outcome}`);
   return h;
 }
 
 /** Read a completed placement's verdict and bodies against the plan's exact expected difference. */
-export function checkedPlacement(dir, workload, wire, expected) {
+export function checkedPlacement(dir, workload, wire, expected, placementSeal = null) {
   const h = checkedVerdict(dir, regularBytes(join(dir, "confirmed.txt")).toString("utf8"),
-    `turns: ${workload}`, [expected ? "expected" : "same"], wire);
+    `turns: ${workload}`, [expected ? "expected" : "same"], wire, placementSeal);
   if (expected && !expected.equals(h.diff)) refuse("its sealed difference is not the plan's expected difference");
   return h;
 }

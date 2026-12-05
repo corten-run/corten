@@ -391,9 +391,10 @@ one of the commands above with its output under `<run dir>/log`:
    (`<run dir>/bodies-<workload>.txt`), and the row says "answers differ as recorded". Nobody
    reviewed that difference: the run recorded it.
 3. It runs each workload's pilot and then its gated part at the K that pilot sizes. After each
-   part it checks the post-stop answer handoff and verdict of every placement in
-   `plan/resolved.json`, so missing or changed evidence is not read. It reads the bodies line
-   through that handoff, not independently, and requires the two bodies
+   part it rebuilds the expected schedule from the checked plan and, for the gated part, the
+   pilot's result. It checks the run identity and post-stop answer handoff and verdict for
+   every scheduled placement, so editing `plan/resolved.json` cannot hide missing evidence. It
+   reads the bodies line through that handoff, not independently, and requires the two bodies
    the check kept: the release's on both sides of a pilot's or an A/A's placement, the release's and
    `main`'s in the change. `turns.sh` holds a placement of the change to the expected
    difference, which has the header lines that differ and a bodies line of the two bodies'
@@ -403,7 +404,8 @@ one of the commands above with its output under `<run dir>/log`:
    release's body.
 
    New `run-id` values start with `sealed-v1-`, and every placement records and must match that
-   same ID. Their standalone report checks
+   same ID. Each completed placement also records the answer seal the comparison produced,
+   so another placement's handoff cannot replace it. The standalone report checks
    the verification logs and each placement's `answers/confirmed.txt`, sealed difference, bodies
    and verdict, for the known GET as well as declarative requests. Historical known-GET runs
    with bare IDs still read their saved verdicts; historical declarative runs still require
