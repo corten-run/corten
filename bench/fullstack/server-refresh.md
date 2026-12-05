@@ -20,6 +20,11 @@ below still describe their own builds, and this update implies no speed change.
 | `maven:3.10-eclipse-temurin-27` | `sha256:6cf6dbf7adbc1b36134edad7a1f0f0b3c1b2426f0ad9d1816e8aced6cee814c8` |
 | `eclipse-temurin:27-jre` | `sha256:3c6bf5a5c6d9365435904811c1909a6e34a6a10e9244a77443eebc9291d4f0c7` |
 
+On Linux/amd64, the pinned base images reported Debian 13.8 with Python 3.15.2
+and Ruby 4.0.10, and Ubuntu 26.04 with Java 27.0.1.1 in both Spring stages and
+Maven 3.10.2 in the builder. These were network-disabled version commands in
+the base images, not app builds or parity results.
+
 ## Versions
 
 | App | Selected versions | Primary evidence |
