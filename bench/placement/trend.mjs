@@ -540,6 +540,7 @@ export function run({ dir, plan = PLAN, page = PAGE, date = new Date().toISOStri
       return null;
     };
     const evidence = (name, work, { json: report, digest }, K) => {
+      if (!obj(report)) return `the ${name} part left no report`;
       const results = join(work, "results");
       const run = regular(join(results, "run-id")).trim();
       if (!/^sealed-v1-[0-9a-f-]{36}$/.test(run) || report.run !== run) return `the ${name} part's report does not name its saved run ID`;
@@ -565,11 +566,14 @@ export function run({ dir, plan = PLAN, page = PAGE, date = new Date().toISOStri
     if (p.part !== "pilot" || p.workload !== w || p.plan !== sha || p.dry !== dry || p.exit !== 0) return "the pilot part's report is not a complete pilot's of this run";
     failed = evidence("pilot", pilot, pilotSaved);
     if (failed) return failed;
+    const K = p.pilot?.sizing?.ok === true ? p.pilot.sizing.K : null;
+    if (!dry && K === null) return "the pilot did not size K for the gated part";
     failed = part("gated", gated, ["--sized-from", join(pilot, "results")]);
     if (failed) return failed;
-    const gatedSaved = saved(gated), g = gatedSaved.json, K = p.pilot.sizing.ok === true ? p.pilot.sizing.K : null;
-    const row = reading(t.threshold, w, { report: g, expect: { plan: sha, base, head, dry, K, from: p.run } });
-    return row.state === "not read" && !row.dry ? row : evidence("gated", gated, gatedSaved, K) || row;
+    const gatedSaved = saved(gated);
+    failed = evidence("gated", gated, gatedSaved, K);
+    if (failed) return failed;
+    return reading(t.threshold, w, { report: gatedSaved.json, expect: { plan: sha, base, head, dry, K, from: p.run } });
   };
   // Whatever of a workload's own files cannot be read leaves that workload not read, and the row is still written.
   const readings = names.map((w) => {

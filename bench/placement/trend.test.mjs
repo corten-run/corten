@@ -667,9 +667,8 @@ test("a gated part that did not end with status 0 is not read, whatever report i
   const none = command({ reports: PASS, ended: { "gated plain": { outcome: "perf-preflight-failed: perf cannot count cycles:u here" } } });
   assert.ok(none.line.includes("`plain` not read: the gated part ended perf-preflight-failed: perf cannot count cycles:u here;"));
   // A report that cannot be read, in whatever way, as the file on disk holds it: cut short,
-  // empty, not a report, or with a value where a number or a text is read (the review's two,
-  // which make reading it throw). That workload is not read, with the reason, the other is, the
-  // row is written and the command ends as for any workload not read.
+  // empty, not a report, or with a value where a number or a text is read. Refuse before
+  // reading any mismatched report's figures or reason. The other workload is still read.
   const whole = JSON.stringify(PASS.plain), could = "the report could not be read (", odd = '{"toString": null}';
   const unreadable = (written, word, calls = PARTS("unstaged")) => {
     const cut = command({ reports: PASS, written });
@@ -678,13 +677,14 @@ test("a gated part that did not end with status 0 is not read, whatever report i
     assert.deepEqual([rows(cut.page).length, cut.file("row.md").includes(cut.line), cut.calls.slice(-calls.length)], [1, true, calls]);
   };
   for (const [text, word] of [[whole.slice(0, whole.length / 2), could], ["", could], ["null", "the gated part left no report"], ["[1, 2]", "the gated part left no report"],
-    [whole.replace('"K":69', `"K":${odd}`), could], [`{"exit": 2, "refused": [${odd}]}`, could], [`${whole.slice(0, -1)},"complete":"all"}`, "the report is not a gated part's of this workload"]]) unreadable({ "gated plain": text }, word);
+    [whole.replace('"K":69', `"K":${odd}`), "the gated part's report has another placement count than the plan"],
+    [`{"exit": 2, "refused": [${odd}]}`, "the gated part's report does not name its saved run ID"],
+    [`${whole.slice(0, -1)},"complete":"all"}`, "the report is not a gated part's of this workload"]]) unreadable({ "gated plain": text }, word);
   // The same of the pilot's, whose K the gated part's is held to: no gated part is run on it.
   const early = [...PARTS("plain").slice(0, 3), ...PARTS("unstaged")];
   for (const text of ['{"exit": 0, "pilot": {"sizing"', "null", `"pilot"`]) unreadable({ "pilot plain": text }, text === `"pilot"` ? "the pilot part's report is not a complete pilot's of this run" : could, early);
-  // One that says it is a complete pilot's and holds no sizing: plan.mjs refuses to size from
-  // it, and were a gated part made all the same, its report is not read.
-  unreadable({ "pilot plain": piloted("plain", 69, { pilot: null }) }, could);
+  // A complete pilot can still lack a usable K. Do not start a gated part without one.
+  unreadable({ "pilot plain": piloted("plain", 69, { pilot: null }) }, "the pilot did not size K for the gated part", early);
   // A pilot's report that is not a pilot part's of this run, complete: a gated part's, a dry
   // run's, results the kit refused, another plan's, another workload's.
   for (const more of [{ part: "gated" }, { dry: true }, { exit: 2 }, { plan: "d".repeat(64) }, { workload: "unstaged" }]) unreadable({ "pilot plain": piloted("plain", 69, more) }, "the pilot part's report is not a complete pilot's of this run;", early);
@@ -695,8 +695,8 @@ test("a gated part that did not end with status 0 is not read, whatever report i
   other({ ...report("plain", 0.03, 0.04), head: EARLIER }, "the report is of another head than this run's");
   other(report("plain", 0.03, 0.04, { dry: true }), "the report is a dry run's, and this run is not one");
   other(report("plain", 0.03, 0.04, { sized: { K: 69, from: "another-run" } }), "K = 69 is not the K this run's pilot sized");
-  other(PASS.plain, "K = 69 is not the K this run's pilot sized", { "pilot plain": piloted("plain", 77) });
-  other(PASS.plain, "K = 69 is not the K this run's pilot sized", { "pilot plain": piloted("plain", 69, { pilot: { sizing: { ok: false, K: 69 } } }) });
+  other(PASS.plain, "the gated part's report has another placement count than the plan", { "pilot plain": piloted("plain", 77) });
+  other(PASS.plain, "the pilot did not size K for the gated part", { "pilot plain": piloted("plain", 69, { pilot: { sizing: { ok: false, K: 69 } } }) });
 });
 
 test("the trend cannot omit an altered placement or substitute a report's run ID", () => {
@@ -732,6 +732,23 @@ test("the trend refuses replaced counts and a report with a changed bound", () =
   });
   assert.equal(report.exit, 3);
   assert.match(report.line, /gated part's report does not match its recomputed evidence/);
+});
+
+test("the trend verifies an unresolved A/A before publishing its bounds", () => {
+  const reports = { ...PASS, plain: report("plain", 0.004, 0.011, { resolution: "not resolved", aa: [0.0103, 0.0079] }) };
+  const control = command({ reports });
+  assert.equal(control.exit, 3);
+  assert.match(control.line, /the A\/A did not resolve \(bounds \+1\.03% and \+0\.79%, against \+1%\)/);
+  const changed = command({ reports, afterRun: (key, _work, res) => {
+    if (key !== "gated plain") return;
+    const file = join(res, "report.json"), saved = JSON.parse(readFileSync(file, "utf8"));
+    saved.gated.aaBound = 0.1234;
+    saved.gated.aaBoundSwapped = 0.2345;
+    writeFileSync(file, JSON.stringify(saved));
+  } });
+  assert.equal(changed.exit, 3);
+  assert.doesNotMatch(changed.line, /\+12\.34%|\+23\.45%/);
+  assert.match(changed.line, /gated part's report does not match its recomputed evidence/);
 });
 
 test("the trend refuses extra placements and invalid placement records", () => {
@@ -970,7 +987,7 @@ test("a dry run: every part the kit's dry run, the row kept with the run and mar
   // Nothing is past a threshold in a dry run, whatever a report holds: figures over it, or a
   // report that claims to be a run's. No issue is drafted and git is asked for no log.
   assert.deepEqual([r.issue, existsSync(join(r.dir, "issue.md")), r.calls.some((c) => c.startsWith("git log"))], [null, false, false]);
-  const claims = command({ reports: { ...dry, plain: report("plain", 0.03, 0.04) }, dry: true });
+  const claims = command({ reports: { ...dry, plain: { ...dry.plain, dry: false } }, dry: true });
   assert.deepEqual([claims.exit, claims.issue, claims.page], [3, null, BLANK]);
   assert.ok(claims.line.includes("`plain` not read: the report is not a dry run's, and this run is one;"));
   // One that did not complete says so, and a dry run may follow a run of its date.

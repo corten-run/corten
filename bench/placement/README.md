@@ -413,6 +413,8 @@ one of the commands above with its output under `<run dir>/log`:
    this run, the padded binary and the SHA-256s of both binaries it compared. Both readers
    check that identity against the schedule's binaries and the saved build digests, so copying a
    different verification log and its matching files does not pass even if the answers are alike.
+   The trend checks a gated report against its evidence before printing any figures from it,
+   including the bounds of an unresolved A/A.
    The same checks apply to the known GET and declarative requests. Historical known-GET runs
    with bare IDs still read their saved verdicts; historical declarative runs still require
    their existing request-bound proof. These checks detect mismatched evidence; they are not
