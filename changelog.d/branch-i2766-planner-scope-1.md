@@ -1,0 +1,1 @@
+- Read-only workload planner edits keep Corten, JSON and evidence checks without rebuilding unrelated Catalog adapters. [#2766 A read-only workload planner edit schedules all 21 Catalog parity jobs](https://github.com/corten-run/corten/issues/2766)

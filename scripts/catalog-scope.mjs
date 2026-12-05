@@ -1,5 +1,5 @@
 // Exact paths only. Other workloads files can supply shared parity inputs.
-const workloadFilesForCortenOnly = new Set(["README.md", "docs.mjs", "plan.test.mjs",
+const workloadFilesForCortenOnly = new Set(["README.md", "docs.mjs", "plan.mjs", "plan.test.mjs",
   "multicore/README.md", "CLOUD.md", "cloud-production.mjs", "droplet.mjs", "fleet.mjs", "fleet.test.mjs", "fleet-production.test.mjs",
   "fleet-provider-test-worker.mjs", "fleet-verify.mjs", "group-continuation.mjs",
   "ci.test.mjs", "cloud-account-diagnostics.test.mjs", "cloud-bootstrap.test.mjs", "cloud-bootstrap-execution.test.mjs",
