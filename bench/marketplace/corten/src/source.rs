@@ -94,11 +94,33 @@ fn upstream_error(error: reqwest::Error) -> corten::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        io::ErrorKind,
+        net::{TcpListener, TcpStream},
+        time::Instant,
+    };
+
+    fn accept_get(listener: &TcpListener) -> TcpStream {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let socket = loop {
+            match listener.accept() {
+                Ok((socket, _)) => break socket,
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                    assert!(Instant::now() < deadline, "no GET arrived");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("accept failed: {error}"),
+            }
+        };
+        socket.set_nonblocking(false).unwrap();
+        socket
+    }
 
     #[tokio::test]
     async fn native_missing_and_failed_exchanges_are_not_retried() {
         use std::io::{BufRead, BufReader, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
         let source = Source::api(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
         let upstream = std::thread::spawn(move || {
             for (id, reply) in [
@@ -110,7 +132,7 @@ mod tests {
                 ),
                 ("disconnect", &b""[..]),
             ] {
-                let (mut socket, _) = listener.accept().unwrap();
+                let mut socket = accept_get(&listener);
                 socket.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
                 let mut request = BufReader::new(&mut socket);
                 let mut head = String::new();
@@ -131,25 +153,24 @@ mod tests {
         assert!(truncated.is_err(), "truncated upstream 404 must not establish a missing record");
         assert!(redirected.is_err());
         assert!(disconnected.is_err());
-        listener.set_nonblocking(true).unwrap();
-        assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
     }
 
     #[tokio::test]
     async fn native_timeout_closes_upstream_before_returning() {
         use std::{
             io::{BufRead, BufReader, Read, Write},
-            net::TcpListener,
             sync::mpsc,
             time::Duration,
         };
         let mut closed_without_executor = Vec::new();
         for partial in [None, Some(&b"HTTP/1.1 404 Not Found\r\nContent-Length: 64\r\n\r\n{}"[..])] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
             let addr = listener.local_addr().unwrap();
             let (send, closed) = mpsc::sync_channel(1);
             let peer = std::thread::spawn(move || {
-                let (mut socket, _) = listener.accept().unwrap();
+                let mut socket = accept_get(&listener);
                 socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
                 let mut req = BufReader::new(&mut socket);
                 let mut head = String::new();

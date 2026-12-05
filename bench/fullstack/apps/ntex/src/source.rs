@@ -86,8 +86,9 @@ async fn exchange(url: &reqwest::Url) -> Result<(StatusCode, Bytes), Box<dyn Err
 mod tests {
     use super::*;
     use std::{
-        io::{BufRead, BufReader, Read, Write},
+        io::{BufRead, BufReader, ErrorKind, Read, Write},
         net::TcpListener,
+        time::Instant,
     };
 
     async fn check_timeout_closes_socket(prefix: &'static [u8]) {
@@ -144,10 +145,22 @@ mod tests {
     #[ntex::test]
     async fn native_not_found_requires_a_complete_upstream_response() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
         let source = Source::<serde_json::Value>::api(&format!("http://{}", listener.local_addr().unwrap()), "catalog");
         let server = std::thread::spawn(move || {
             for (id, length) in [("complete", 2), ("truncated", 64)] {
-                let (mut socket, _) = listener.accept().unwrap();
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let mut socket = loop {
+                    match listener.accept() {
+                        Ok((socket, _)) => break socket,
+                        Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                            assert!(Instant::now() < deadline, "no GET arrived");
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(error) => panic!("accept failed: {error}"),
+                    }
+                };
+                socket.set_nonblocking(false).unwrap();
                 socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
                 let mut request = BufReader::new(&mut socket);
                 let mut head = String::new();
