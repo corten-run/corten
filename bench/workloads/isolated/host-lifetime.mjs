@@ -975,11 +975,13 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
       if (!closed && !observerError && !faultNotified && !discontinuity && !observed.docker.gaps.length) {
         // Leave enough time for another census like this one, plus a margin.
         // An undersized slot does not consume the bounded IPC request.
+        // Read the grant clock first: a pause before `now` only shortens the grant.
+        const grantedFrom = browserMonotonicMs();
         const now = performance.now();
         const reserve = Math.max(browserTeardownReserveMs, now - captureStarted + browserTeardownMarginMs);
         const remaining = Math.floor(captureStarted + maximumSampleGapMs - reserve - now);
         if (remaining >= sampleIntervalMs)
-          publishBrowserTeardownSample(captureGate.identity, browserMonotonicMs() + remaining);
+          publishBrowserTeardownSample(captureGate.identity, grantedFrom + remaining);
       }
     }
     if (discontinuity || observed.docker?.gaps.length) {
