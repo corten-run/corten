@@ -13,8 +13,8 @@ import { basename, dirname, join, resolve as path, sep } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { sha256 } from "./answers.mjs";
-import { problems as planProblems } from "./plan.mjs";
-import { schedule } from "./schedule.mjs";
+import { dryRun, problems as planProblems, resolve as resolvePart } from "./plan.mjs";
+import { lines as scheduleLines, sides } from "./schedule.mjs";
 import { ANSWERS, bodies, history, insert, issue, latest, merged, PAGE, PLAN, problems, reading, resolved, row, rows, run, seed, stray, TABLE, verdict } from "./trend.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url)), root = path(here, "..", "..");
@@ -410,7 +410,7 @@ function command({ reports = {}, differ = ["plain"], real = false, silent = {}, 
     const resolve = (K) => {
       mkdirSync(join(work, "plan"), { recursive: true });
       const plan = JSON.parse(readFileSync(args[1], "utf8"));
-      writeFileSync(join(work, "plan", "resolved.json"), JSON.stringify({ K, schedule: part === "check" ? [] : schedule(part, w, K, plan.workloads.find((x) => x.name === w).seed) }));
+      writeFileSync(join(work, "plan", "resolved.json"), JSON.stringify(part === "check" ? { K, schedule: [] } : resolvePart(plan, part, w, { K, dry: dryRun(e) })));
     };
     if (script === "plan.mjs" && args.includes("--sized-from")) {
       assert.equal(args.at(-1), join(dir, `${w}-pilot`, "results"));
@@ -465,12 +465,20 @@ function command({ reports = {}, differ = ["plain"], real = false, silent = {}, 
     mkdirSync(join(res, "plan"), { recursive: true });
     writeFileSync(join(res, "run-id"), `${runId}\n`);
     writeFileSync(join(res, "plan", "plan.json"), bytes);
-    for (const { comparison: c, i, seq } of JSON.parse(readFileSync(join(work, "plan", "resolved.json"), "utf8")).schedule) {
+    const resolvedPart = JSON.parse(readFileSync(join(work, "plan", "resolved.json"), "utf8"));
+    const { schedule, P, Q, balancedPhase } = resolvedPart;
+    writeFileSync(join(res, "schedule.txt"), scheduleLines(schedule));
+    const used = new Set(schedule.flatMap(({ comparison, i }) => sides(comparison, i, P, Q, balancedPhase)));
+    const digest = (name) => sha256(name);
+    writeFileSync(join(res, "sha256.txt"), [...used].map((b) => `${b} ${digest(b)} 1000 bytes\n`).join(""));
+    const instant = (seconds) => new Date(Date.UTC(2026, 11, 2, 12, 0, seconds)).toISOString();
+    for (const { comparison: c, i, seq } of schedule) {
       if (short.includes(key) && i > 1) continue;
       const at = join(res, c, `p${String(i).padStart(3, "0")}`, "answers");
       const change = c === `change-${w}` && differ.includes(w);
       const seal = sealPlacement(at, w, i === 2 && c !== `aa-${w}` && placed[key] ? placed[key] : BODY(DIGEST.base, change ? mine : DIGEST.base), change ? (diffs[w] ?? DIFF) : "");
-      writeFileSync(join(at, "..", "placement.txt"), [`comparison ${c} placement ${i} workload ${w}`, "A base", "B head", `run ${runId}`, `plan ${sha256(bytes)}`, `seq ${seq}`, "started 2026-12-02T12:00:00Z", `answers sha256 ${seal}`, "ended 2026-12-02T12:00:01Z", ""].join("\n"));
+      const [A, B] = sides(c, i, P, Q, balancedPhase);
+      writeFileSync(join(at, "..", "placement.txt"), [`comparison ${c} placement ${i} workload ${w}`, `A ${A} ${digest(A)}`, `B ${B} ${digest(B)}`, `run ${runId}`, `plan ${sha256(bytes)}`, `seq ${seq}`, `started ${instant(2 * seq)}`, `answers sha256 ${seal}`, `ended ${instant(2 * seq + 1)}`, ""].join("\n"));
       if (i === 2 && piped[key]) fifo(join(at, "bodies.txt"));
     }
     const left = written[key] ?? (part === "pilot" ? piloted(w, reports[w]?.K ?? 69, dry ? { dry, K: 6, pilot: { sizing: { ok: false, K: null } } } : {}) : reports[w]);
@@ -694,6 +702,33 @@ test("the trend cannot omit an altered placement or substitute a report's run ID
   } });
   assert.equal(other.exit, 3);
   assert.match(other.line, /gated part's report does not name its saved run ID/);
+});
+
+test("the trend refuses extra placements and invalid placement records", () => {
+  const changed = (edit) => command({ reports: PASS, afterRun: (key, _work, res) => {
+    if (key === "gated plain") edit(join(res, "change-plain"));
+  } });
+  const extra = changed((dir) => mkdirSync(join(dir, "p999")));
+  const touch = (edit) => changed((dir) => {
+    const file = join(dir, "p001", "placement.txt"), previous = readFileSync(file, "utf8");
+    writeFileSync(file, edit(previous));
+  });
+  const binary = touch((receipt) => receipt.replace(/^B .+$/m, "B head-p9999 " + "f".repeat(64)));
+  const start = touch((receipt) => receipt.replace(/^started .+\n/m, ""));
+  const timing = touch((receipt) => receipt.replace(/^ended .+$/m, "ended 2000-01-01T00:00:00Z"));
+  const schedule = command({ reports: PASS, afterRun: (key, _work, res) => {
+    if (key === "gated plain") appendFileSync(join(res, "schedule.txt"), "139 change-plain 999\n");
+  } });
+  for (const [result, expected] of [
+    [extra, /p999: not a placement of the plan/],
+    [binary, /p001: placement.txt line 3/],
+    [start, /p001: placement.txt has no started and ended lines/],
+    [timing, /ended before it started/],
+    [schedule, /gated part did not save the seeded schedule/],
+  ]) {
+    assert.equal(result.exit, 3, result.line);
+    assert.match(result.line, expected);
+  }
 });
 
 test("a placement that answered with another body than the check kept makes its workload not read", () => {

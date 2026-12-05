@@ -86,8 +86,10 @@ import { closeSync, cpSync, existsSync, lstatSync, mkdirSync, openSync, readFile
 import { basename, dirname, isAbsolute, join, relative, resolve as path, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkedPlacement, handoff, regularBytes } from "./answers.mjs";
+import { binaryDigests, placementName, placementOrderError, placementRecord, unexpectedPlacements } from "./placement-record.mjs";
 import { dryRun, K_MAX, K_MIN, problems as planProblems, resolve as resolvePart } from "./plan.mjs";
 import { wireProof } from "./request.mjs";
+import { lines as scheduleLines } from "./schedule.mjs";
 import { pct } from "./stats.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -339,18 +341,24 @@ export function bodies(file) {
  * the release's on both sides of an A/A, the release's and main's in the change.
  */
 export function stray(results, schedule, w, kept, wire = null, expected = null, identity = null) {
-  for (const { comparison: c, i, seq } of schedule) {
-    const d = `p${String(i).padStart(3, "0")}`, b = c === `change-${w}` ? kept.b : kept.a;
+  const times = [];
+  if (identity) {
+    for (const c of identity.resolved.comparisons) {
+      const extras = unexpectedPlacements(join(results, c), identity.resolved.P.length);
+      if (extras.length) return `${c} ${extras[0]}: not a placement of the plan`;
+    }
+  }
+  for (const row of schedule) {
+    const { comparison: c, i } = row;
+    const d = placementName(i), b = c === `change-${w}` ? kept.b : kept.a;
     let got;
     try {
       const p = join(results, c, d);
       let seal = null;
       if (identity) {
-        const record = regular(join(p, "placement.txt")).replace(/\n$/, "").split("\n");
-        seal = /^answers sha256 ([0-9a-f]{64})$/.exec(record[7] ?? "")?.[1];
-        if (record.length !== 9 || !seal || !/^ended \S+Z$/.test(record[8] ?? "") ||
-            record[0] !== `comparison ${c} placement ${i} workload ${w}` || record[3] !== `run ${identity.run}` ||
-            record[4] !== `plan ${identity.plan}` || record[5] !== `seq ${seq}`) return `${c} ${d}: placement.txt is not the completed receipt for this placement`;
+        const receipt = placementRecord(p, row, identity.resolved, identity);
+        times.push(receipt);
+        seal = receipt.seal;
       }
       got = checkedPlacement(join(p, "answers"), w, wire, c === `change-${w}` ? expected : null, seal).bodies;
     } catch (e) {
@@ -358,7 +366,7 @@ export function stray(results, schedule, w, kept, wire = null, expected = null, 
     }
     if (got.bytes !== kept.bytes || got.a !== kept.a || got.b !== b) return `${c} ${d} answered with other bodies than the run recorded before any turn (${got.line}; recorded: sha256 ${kept.a} and ${b})`;
   }
-  return null;
+  return placementOrderError(times);
 }
 
 /** What a step that failed said: the last line of its output a reader can use (a file that is not there said nothing). */
@@ -535,7 +543,9 @@ export function run({ dir, plan = PLAN, page = PAGE, date = new Date().toISOStri
       if (!regularBytes(join(results, "plan", "plan.json")).equals(planBytes)) return `the ${name} part did not save this run's plan`;
       const resolved = resolvePart(planForRun, name, w, { K, dry: dryRun(env) });
       if (report.K !== resolved.K) return `the ${name} part's report has another placement count than the plan`;
-      const other = stray(results, resolved.schedule, w, kept[w], wireProof(t.plan.workloads.find((x) => x.name === w).request), kept[w].diff, { run, plan: sha });
+      if (regular(join(results, "schedule.txt")) !== scheduleLines(resolved.schedule)) return `the ${name} part did not save the seeded schedule`;
+      const identity = { run, plan: sha, shas: binaryDigests(results), sealed: true, resolved };
+      const other = stray(results, resolved.schedule, w, kept[w], wireProof(t.plan.workloads.find((x) => x.name === w).request), kept[w].diff, identity);
       return other && `the ${name} part: ${clean(other)}`;
     };
     let failed = part("pilot", pilot);

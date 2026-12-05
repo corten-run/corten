@@ -37,13 +37,14 @@
 //   gated        the A/A read twice and whether it resolves; the change's bound and whether the
 //                workload meets +1%; the benefit side when the plan declares a reduction
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkedPlacement, checkedVerdict, regularBytes, replayWireStarts } from "./answers.mjs";
 import { mapText, readMap, record, refusals } from "./map.mjs";
 import { LINE_PHASES } from "./pads.mjs";
 import { DRAWS, eligibility, failing, LIMIT, SEED, sizeByRule } from "./pilot.mjs";
+import { binaryDigests, placementName, placementOrderError, placementRecord, unexpectedPlacements } from "./placement-record.mjs";
 import { EVENTS, inputs, K_MAX, K_MIN, problems, resolve, setup } from "./plan.mjs";
 import { checkScript } from "./request.mjs";
 import { lines as scheduleLines, sides } from "./schedule.mjs";
@@ -161,8 +162,8 @@ export function read(dir) {
       if (m) secondPads.set(m[1], { pad: +m[2], second: +m[4], data: m[5], line: l });
     }
   }
-  const shas = new Map();
-  for (const l of text("sha256.txt").trim().split("\n")) { const [name, s] = l.split(" "); shas.set(name, s); }
+  let shas;
+  try { shas = binaryDigests(dir); } catch (e) { return { refused: [...refused, e.message] }; }
   const verified = new Map();
   for (const l of text(join("verify", "verdicts.txt")).trim().split("\n")) {
     const m = /^(\S+) as (\S+): answers: same;/.exec(l);
@@ -191,21 +192,15 @@ export function read(dir) {
   const results = {}, times = [];
   for (const c of r.comparisons) {
     const placements = [], why = [], cdir = join(dir, c);
-    const want = new Set(Array.from({ length: count }, (_, i) => `p${String(i + 1).padStart(3, "0")}`));
-    for (const x of existsSync(cdir) ? readdirSync(cdir) : []) if (!want.has(x)) why.push(`${x}: not a placement of the plan`);
+    for (const x of unexpectedPlacements(cdir, count)) why.push(`${x}: not a placement of the plan`);
     for (let i = 1; i <= count; i++) {
-      const name = `p${String(i).padStart(3, "0")}`, p = join(cdir, name), [A, B] = sides(c, i, P, Q, balancedPhase), seq = seqOf.get(`${c} ${i}`);
+      const name = placementName(i), p = join(cdir, name), seq = seqOf.get(`${c} ${i}`);
       const gone = ["placement.txt", `counts-${W}.csv`, join("answers", "verdict.txt")].filter((f) => !existsSync(join(p, f)));
       if (gone.length) { why.push(`${name}: no ${gone.join(", ")}`); continue; }
-      const recordBytes = readFileSync(join(p, "placement.txt"));
-      const got = recordBytes.toString("utf8").replace(/\n$/, "").split("\n");
-      const head = [`comparison ${c} placement ${i} workload ${W}`, `A ${A} ${shas.get(A)}`, `B ${B} ${shas.get(B)}`, `run ${runId}`, `plan ${planSha}`, `seq ${seq}`];
-      const off = head.findIndex((l, j) => got[j] !== l);
-      const started = /^started (\S+Z)$/.exec(got[6] ?? ""), ended = /^ended (\S+Z)$/.exec(got[markedAnswers ? 8 : 7] ?? "");
-      const placementSeal = markedAnswers ? /^answers sha256 ([0-9a-f]{64})$/.exec(got[7] ?? "")?.[1] : null;
-      if (off >= 0) { why.push(`${name}: placement.txt line ${off + 1} is "${got[off] ?? ""}", not "${head[off]}"`); continue; }
-      if (markedAnswers && !placementSeal) { why.push(`${name}: placement.txt did not record its answer seal`); continue; }
-      if (got.length !== (markedAnswers ? 9 : 8) || !started || !ended) { why.push(`${name}: placement.txt has no started and ended lines: its pairs were not all in`); continue; }
+      let receipt;
+      try { receipt = placementRecord(p, { comparison: c, i, seq }, r, { run: runId, plan: planSha, shas, sealed: markedAnswers }); }
+      catch (e) { why.push(`${name}: ${e.message}`); continue; }
+      const { A, B, bytes: recordBytes, seal: placementSeal, started } = receipt;
       if (!sealedAnswers && !/^answers: (same|differ only as the plan's expected difference says)\s*$/.test(readFileSync(join(p, "answers", "verdict.txt"), "utf8"))) { why.push(`${name}: its two binaries' answers were not compared and passed`); continue; }
       if (sealedAnswers) try {
         checkedPlacement(join(p, "answers"), W, wire, c === `change-${W}` ? expected : null, placementSeal);
@@ -214,20 +209,16 @@ export function read(dir) {
       const capture = part === "pilot" && !balancedPhase;
       try { pairs = readPairs(join(p, `counts-${W}.csv`), capture ? (csv) => { csvHash = hash(csv); } : undefined); } catch (e) { why.push(`${name}: ${e.message}`); continue; }
       if (pairs.length !== R || pairs.some((x, j) => x.pair !== String(j + 1))) { why.push(`${name}: pairs ${pairs.map((x) => x.pair).join(",") || "none"}, not 1..${R}`); continue; }
-      times.push({ seq, c, i, started: started[1], ended: ended[1] });
+      times.push(receipt);
       const costs = Object.fromEntries(Object.entries(MEASURES).map(([m, f]) => [m, [pairs.map((x) => f(x.base)), pairs.map((x) => f(x.head))]]));
       const stats = Object.fromEntries(Object.entries(costs).map(([m, cost]) => [m, placement(...cost)]));
-      placements.push({ i, seq, A, B, started: started[1], requests: pairs.reduce((s, x) => s + x.base.requests + x.head.requests, 0), stats, ...(balancedPhase ? { costs } : {}), ...(capture ? { recordHashes: [hash(recordBytes), csvHash] } : {}) });
+      placements.push({ i, seq, A, B, started, requests: pairs.reduce((s, x) => s + x.base.requests + x.head.requests, 0), stats, ...(balancedPhase ? { costs } : {}), ...(capture ? { recordHashes: [hash(recordBytes), csvHash] } : {}) });
     }
     const observations = balancedPhase ? readBlocks(placements, K, why) : placements;
     results[c] = { complete: observations.length === K && why.length === 0, why, placements, observations };
   }
-  times.sort((a, b) => a.seq - b.seq);
-  for (let j = 0; j < times.length; j++) {
-    const t = times[j];
-    if (t.ended < t.started) return { refused: [`${t.c} p${t.i}: ended before it started`] };
-    if (j && times[j - 1].ended > t.started) return { refused: [`${t.c} p${t.i} (seq ${t.seq}) started before ${times[j - 1].c} p${times[j - 1].i} (seq ${times[j - 1].seq}) ended: the placements did not run one after another`] };
-  }
+  const order = placementOrderError(times);
+  if (order) return { refused: [order] };
   return { ...r, plan, planSha, inputs: list, setup: setup(plan, workload), wire, sealedAnswers, runId, hostId, records, second, secondPads, results, sized: saved.sized ?? null, phaseAdmission: saved.phaseAdmission };
 }
 

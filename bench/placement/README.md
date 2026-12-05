@@ -392,8 +392,10 @@ one of the commands above with its output under `<run dir>/log`:
    reviewed that difference: the run recorded it.
 3. It runs each workload's pilot and then its gated part at the K that pilot sizes. After each
    part it rebuilds the expected schedule from the checked plan and, for the gated part, the
-   pilot's result. It checks the run identity and post-stop answer handoff and verdict for
-   every scheduled placement, so editing `plan/resolved.json` cannot hide missing evidence. It
+   pilot's result. It checks the saved schedule, then uses the same placement inventory and
+   receipt checks as the standalone report, including both binary digests and the order of
+   starts and ends. It checks the post-stop handoff and verdict for every scheduled placement,
+   so editing `plan/resolved.json` cannot hide missing evidence. It
    reads the bodies line through that handoff, not independently, and requires the two bodies
    the check kept: the release's on both sides of a pilot's or an A/A's placement, the release's and
    `main`'s in the change. `turns.sh` holds a placement of the change to the expected
