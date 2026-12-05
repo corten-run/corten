@@ -1862,6 +1862,29 @@ async fn closing_drains_unread_input_after_shutdown_without_waiting_indefinitely
     assert!(got.ends_with("closing"), "{got}");
 }
 
+/// The closing drain needs only the IO and its timer: the connection gives back its buffer of
+/// answers to the thread's spare as the drain begins, not when the drain ends.
+#[tokio::test(start_paused = true)]
+async fn a_closing_drain_gives_back_the_connections_buffers_as_it_begins() {
+    let (io, mut client) = PipelineIo::new(0, usize::MAX).await;
+    let writes = io.writes.clone();
+    let request = format!("GET / HTTP/1.1\r\n{HOST}connection: close\r\n\r\n{}", GET.repeat(180));
+    client.write_all(request.as_bytes()).await.unwrap();
+    let service = Does(|_| Response::new(Body::from("closing")));
+    let ending = AtomicBool::new(false);
+    drop(crate::h1::SPARE_OUT.take());
+    let mut serving = std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, None, true, &ending));
+    assert!(poll_once(serving.as_mut()).await.is_pending(), "the drain waits for the client");
+    assert!(writes.lock().unwrap().drained > 0, "the drain has begun");
+    let spare = crate::h1::SPARE_OUT.take();
+    assert_eq!(spare.capacity(), crate::h1::OUT_FIRST, "the buffer of answers was given back");
+    tokio::time::advance(Duration::from_millis(51)).await;
+    assert!(matches!(poll_once(serving.as_mut()).await, std::task::Poll::Ready(None)), "the drain's time ran out");
+    let mut got = String::new();
+    client.read_to_string(&mut got).await.unwrap();
+    assert_eq!(statuses(&got), [200], "{got}");
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_closing_connection_waits_only_when_input_has_arrived() {
     use std::task::Poll;
