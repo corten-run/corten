@@ -14179,18 +14179,20 @@ rules something out.
     reads the stream's bytes as the capture now gives them: the gate's last request only as far
     as it went out to a connection that sent something behind it. With hyper's 431 seen behind a
     narrow pipe, the first class's rule for a head Corten's refused at the limit where hyper's
-    seemed to wait (above) held no stream: built as a debug run of each stream it had listed, with
+    seemed to wait (above) no longer held any of the streams it had listed. In debug runs with
     the rule and with it taken out, 23891 of seed 4400556945, 26829 of 4402042081, 20637 of
     4404084143, 8423 of 4404362606, 16977 of 6101454330, 13891 of 6101607416 and 33789 of 77777777,
     and the three others the old capture failed on `main` (20625 of 5300000011, 32549 of
     7706029295 and 28941 of 424242), are alike either way, and 7833 of 4402042081, behind an unused
     `Upgrade`, is of the fourth class either way, hyper's 431 cut at the 64 bytes its pipe held.
-    So the rule, its replay over a wide pipe and their tests are gone; the streams are fixed cases
-    as alike, and 7833 as of the fourth class. Of the three streams the capture's runs left
-    failing on `main`, 24317 of seed 1234567890123 is another stream under this branch's generator
-    (above) and alike, 28468 of seed 20261202 is of the sixth class by the rule for a size line the
-    gate's last request finished (above), and 34295 of seed 6101454330 of the tenth, as hyper's
-    answers the requests behind the body alone; the last two are fixed cases.
+    So the rule, its replay over a wide pipe and their tests are gone; ten streams are fixed as
+    alike and 7833 as of the fourth class. A peer that really stays open and silent behind the
+    preceding answers while Corten's sends a whole 431 and closes fails the gate, as a narrow-pipe
+    test holds. Of the three streams the capture's runs left failing on `main`, 24317 of seed
+    1234567890123 is another stream under this branch's generator (above) and alike, 28468 of
+    seed 20261202 is of the sixth class by the rule for a size line the gate's last request
+    finished (above), and 34295 of seed 6101454330 of the tenth, as hyper's answers the requests
+    behind the body alone; the last two are fixed cases.
     The canonical long release gate (no LTO, 16 codegen units), with the stream trace, gives with
     all features 256,094 alike and 1,724 listed (233, 8, 59, 321, 112, 28, 0, 3, 960 and 0; 29
     refusals and one limit refusal held by a replay, and no half-close behind a refused CONNECT),
@@ -14207,12 +14209,13 @@ rules something out.
     replay, the 38 of the ninth class now alike, and 120458. No other stream moved. The nine
     more seeds at 30,000 streams and the 17 fixed seeds the earlier batches recorded pass with
     each feature set; against this branch's runs before the merge, the streams the removed rule
-    held are alike, and the other changes are of the fourth class's cuts and replays, as the
-    route `Allow` change moves them (not traced stream by stream). A batch of 64 at fresh seeds
-    (6300000031 and every 73,009th after it, 37,818 streams a seed, all features) has no stream
-    that fails, and every class is inside its bound at each seed. Over the batch the head-limit,
-    cut and `CONNECT` classes together are one stream in 452, the half-close class one in 326,
-    and the stricter classes and the tenth one in 4,850 at most (the third class).
+    held are alike except 7833 of seed 4402042081, now in the fourth class (hyper's 431 cut at
+    64 bytes behind an unused `Upgrade`). The other changes are of the fourth class's cuts and
+    replays, as the route `Allow` change moves them (not traced stream by stream). A batch of 64
+    at fresh seeds (6300000031 and every 73,009th after it, 37,818 streams a seed, all features)
+    has no stream that fails, and every class is inside its bound at each seed. Over the batch
+    the head-limit, cut and `CONNECT` classes together are one stream in 452, the half-close
+    class one in 326, and the stricter classes and the tenth one in 4,850 at most (the third class).
 
     Hosted coverage starts at the merge that adds the long run to required CI. The required
     run normally tests the pull request's candidate merge as it stood when checked, and runs again

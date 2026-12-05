@@ -3893,6 +3893,34 @@ async fn a_narrow_pipe_refusal_at_the_limit_is_compared_by_both_431s() {
     assert_eq!(judged(&stream, [&hyper, &wide_hyper], &theirs, &ours, None).await.verdict, Verdict::Same);
 }
 
+/// If the peer really stays open and sends nothing behind the preceding answers, the whole
+/// 431 and close on Corten's side fail the gate rather than count as a listed difference.
+#[tokio::test(start_paused = true)]
+async fn an_open_silent_peer_is_not_listed_as_a_narrow_pipe_refusal_at_the_limit() {
+    let (seed, index) = (4_400_556_945, 23_891);
+    let stream = stream(seed, index, &bases());
+    let limit = limit(index);
+    assert!(stream.pipe != WIDE && !stream.closes);
+    let ours = observed_exchange(&serve(true, limit), &stream).await;
+    let outcome = &ours.outcome;
+    assert!(!outcome.closed && outcome.closed_after && empty_refusal(&outcome.after.0, 431), "{outcome:?}");
+    assert!(refused_head_reaches(&ours.submitted, outcome, limit).is_some());
+
+    let (silent, mut accepted) = tokio::sync::mpsc::unbounded_channel::<DuplexStream>();
+    let (theirs, ()) = tokio::join!(observed_exchange(&silent, &stream), async {
+        let mut peer = accepted.recv().await.unwrap();
+        peer.write_all(&ours.outcome.before.0).await.unwrap();
+        tokio::io::copy(&mut peer, &mut tokio::io::sink()).await.unwrap();
+    });
+    assert_eq!(theirs.outcome.before, ours.outcome.before);
+    assert!(!theirs.outcome.closed && !theirs.outcome.closed_after && theirs.outcome.after.0.is_empty());
+    assert_eq!(theirs.probe, last_request(index).len());
+
+    let (hyper, wide_hyper) = (serve(false, limit), serve(false, 1 << 20));
+    let verdict = judged(&stream, [&hyper, &wide_hyper], &theirs, &ours, None).await.verdict;
+    assert!(matches!(verdict, Verdict::Unlisted(_)), "{verdict:?}");
+}
+
 /// The judge takes one answer more of the app's, to the body Corten's refused by the second
 /// class's rule or the sixth's, only framed as a server may frame it: one length of digits, or
 /// chunks alone, or neither, and never a 2xx to a `CONNECT`, which opens a tunnel (code review 3);
