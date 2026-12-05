@@ -3,14 +3,14 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, realpathSync,
-  renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+  renameSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertFleetCensus, bootstrapWorkspaceScript, canSkipHostChromium, fleetCatalogCommand, fleetRegion, installBenchmarkUnit, ownedDroplet, reservation, rootManagerCheckSeconds, rootManagerDrainSeconds, stagedFleet, tags, terminalUnit, validateLaunchFleet } from "./cloud-contract.mjs";
 import { bootstrapMarker, bootstrapReadScript, remoteFiles } from "./cloud-remote.mjs";
 import { archiveLimit, archiveMembers, digest, discardPublicationStage, durable, durableCopy, durableNew, evidenceFileIdentity, extractArchive, fileHash, physical, regular, resolveStateRoot, syncDirectory,
   pinEvidenceTree, treeHash, verifyArchiveTree, withReservedDownload, withVerifiedArchive } from "./cloud-local.mjs";
-import { absentCollectionCandidate, absentCollectionPolicy, bootstrapMarkerRecoveryPolicy, bootstrapMarkerRecoveryRow, campaignOutcome, controllerFailure, controllerState, erroredCreate, fleetCatalogResult, full,
+import { absentCollectionCandidate, absentCollectionPolicy, absentLaunchPolicy, absentLaunchRow, bootstrapMarkerRecoveryPolicy, bootstrapMarkerRecoveryRow, campaignOutcome, controllerFailure, controllerState, erroredCreate, fleetCatalogResult, full,
   pendingCreate, providerAccount, providerFailure, sealedCollectionCandidate, sealedCollectionPolicy, unitQuery, unsentCreate, unsentDelete, useBootstrapSshKeepalive, validateOptions } from "./cloud-options.mjs";
 import { auditDelivery, auditProtocol, auditScript } from "./cloud-audit.mjs";
 import { collectRefusal, inspectCampaign } from "./cloud-validation.mjs";
@@ -18,6 +18,7 @@ import { captureValidation, validationTask } from "./cloud-validation-snapshot.m
 import { idleArchiveScript, loadSealedCollectionMonitor, ownedR21, r21Validator, sealedUnit } from "./cloud-sealed-collection.mjs";
 import { mixedCancelScript, mixedSignalObservation, mixedWait, ownedMixedWait, verifyMixedCancellation, verifyMixedSignal } from "./cloud-cancellation.mjs";
 import { failedNativeArchive, failedNativeObservation, failedNativeScript, groupedFailure, groupedFailureCandidate, groupedPreplanFailure, launchHostKey, retainedInvalidOwner, setupEvidence,
+  absentLaunchArchiveBounds, absentLaunchLocks, absentLaunchReceipt, failedSetupRetirementFile, readAbsentLaunchArchive, verifyAbsentLaunchTree, verifyFailedSetupRetirement,
   bootstrapMarkerRecoveryEvidence, bootstrapMarkerRecoveryScript, handoffLocks, handoffRetirementPolicy, pinHandoffRetirement, verifyHandoffCustody,
   exitOneEvidenceFingerprint, failedExitOneObservation, failedExitOneScope, isFailedExitOnePolicy, verifyFailedExitOneCustody, verifyFailedExitOneRetirement,
   interruptedFirstUpload, settledBootstrap, SetupWatcherProofMissing, setupWatcherFailures, terminalSetupScript, unusedBootstrap, unusedEvidence, unusedHostScript, verifyFailedNativeCustody, verifyFailedNativeReservation, verifyFailedNativeRetirement,
@@ -108,9 +109,11 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
   const groupedHandoff = recoveryApproval?.policy === handoffRetirementPolicy;
   const groupedExitOne = isFailedExitOnePolicy(recoveryApproval?.policy), pinnedRetirement = groupedHandoff || groupedExitOne;
   const absenceOnly = recoveryApproval?.policy === absentCollectionPolicy;
+  const absentLaunch = recoveryApproval?.policy === absentLaunchPolicy;
   const sealedRecovery = recoveryApproval?.policy === sealedCollectionPolicy;
   const markerRecovery = recoveryApproval?.policy === bootstrapMarkerRecoveryPolicy;
   assert.equal(options.absentMeasuredCheckout !== undefined, absenceOnly, "production absence approval required");
+  assert.equal(options.absentLaunchArchive !== undefined, absentLaunch, "production absent launch approval required");
   assert.equal(options.sealedMeasuredCheckout !== undefined, sealedRecovery, "production sealed replay approval required");
   assert.equal(options.recoverBootstrapMarker !== undefined, markerRecovery, "production marker recovery approval required");
   let state, preserveOperationLock = false, controlEpoch = "collection", sealing, monitor, verifyBootstrapPublication;
@@ -613,6 +616,69 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     }
     assert.fail(uncertain);
   };
+
+  // Nothing on this path connects to the guest or dispatches DELETE. The state
+  // publication follows a settled provider read, not a synthetic delete intent.
+  async function collectAbsentLaunch() {
+    const original = regular(statePath, 1024 * 1024);
+    assert.ok(absentLaunchRow(state) && state.id === options.absentLaunchId && state.id === recoveryApproval.hostId
+      && digest(original) === recoveryApproval.reservationSha256
+      && stateBytes(JSON.parse(original)) === stateBytes(state)
+      && options.absentLaunchSha256 === recoveryApproval.archiveSha256, "approved absent launch reservation differs");
+    const lock = heldLock;
+    const launchPath = join(dirname(base), "launch-intent.json"), receiptPath = join(local, failedSetupRetirementFile);
+    const fence = () => {
+      check(); lock.own(); absentLaunchLocks(local, true);
+      assert.ok(regular(statePath, 1024 * 1024).equals(original), "absent launch reservation changed");
+      assert.ok(fileHash(launchPath, 1024 * 1024) === recoveryApproval.launch, "original launch intent changed");
+    };
+    fence();
+    const bytes = readAbsentLaunchArchive(options), archiveSha256 = options.absentLaunchSha256;
+    const extracted = mkdtempSync(join(local, "evidence-")), identity = lstatSync(extracted, { bigint: true });
+    const removeScratch = () => {
+      boundary(); physical(extracted);
+      assert.ok(dirname(extracted) === local && sameStateFile(lstatSync(extracted, { bigint: true }), identity),
+        "absent launch extraction replaced");
+      rmSync(extracted, { recursive: true }); syncDirectory(local);
+    };
+    let keep = false;
+    try {
+      const evidenceSha256 = await extractArchive(bytes, extracted, archiveSha256, absentLaunchArchiveBounds);
+      verifyAbsentLaunchTree(local, extracted, state);
+      fence();
+      assert.ok(await exactHost() === undefined, "host still present; absence not confirmed");
+      fence();
+      const prior = lstatSync(receiptPath, { throwIfNoEntry: false }) ? regular(receiptPath, 4096) : undefined;
+      const receipt = prior ? JSON.parse(prior) : absentLaunchReceipt(state, {
+        archiveSha256, evidenceSha256, evidence: basename(extracted), destroyedAt: new Date().toISOString(),
+      }, recoveryApproval.controllerCommit, recoveryApproval.launch);
+      assert.ok(receipt.archiveSha256 === archiveSha256 && receipt.evidenceSha256 === evidenceSha256
+        && receipt.launch === recoveryApproval.launch, "interrupted absent launch receipt differs");
+      const receiptBytes = prior ?? Buffer.from(stateBytes(receipt));
+      const next = { ...state, status: "retired", archiveSha256, evidenceSha256, evidence: receipt.evidence,
+        extractionAttempts: [receipt.evidence], destroyedAt: receipt.destroyedAt,
+        retirement: { kind: "setup-failed", evidenceSha256: digest(receiptBytes) } };
+      controllerState(next, options.round);
+      keep = !prior;
+      afterSettle = () => {
+        fence();
+        if (!prior && !lstatSync(archive, { throwIfNoEntry: false })) durableNew(archive, bytes, fence);
+        assert.ok(fileHash(archive, absentLaunchArchiveBounds.compressed) === archiveSha256, "preserved guest archive differs");
+        if (!prior) durableNew(receiptPath, receiptBytes, fence);
+        verifyFailedSetupRetirement(local, next);
+        fence();
+        writeState(next, (stage, target) => {
+          fence();
+          assert.ok(regular(stage, 1024 * 1024).equals(Buffer.from(stateBytes(next))), "absent launch state stage changed");
+          renameSync(stage, target);
+        }, "destroyed");
+        state = next;
+      };
+      return 1;
+    } finally {
+      if (!keep) removeScratch();
+    }
+  }
   const own = async (remaining) => {
     const found = state.id ? await exactHost(remaining) : undefined;
     const d = ownedDroplet(state.id ? found ? [found] : [] : await list(), state), ips = d.networks?.v4?.filter((n) => n.type === "public");
@@ -1871,6 +1937,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     },
     async collect() {
       assert.ok(options.collect, "collect options required");
+      if (absentLaunch) return locked(collectAbsentLaunch);
       if (absenceOnly) return locked(async () => {
         const original = () => {
           assertHandoffLock();

@@ -2,12 +2,12 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { lstatSync, opendirSync, readdirSync } from "node:fs";
-import { dirname, join, posix } from "node:path";
+import { dirname, join, posix, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { digest, evidenceEnvelope, evidenceFileIdentity, fileHash, physical, pinEvidenceTree, regular, scanEvidenceLines, treeHash, verifiedEvidenceTree } from "./cloud-local.mjs";
 import { bootstrapMarker, remoteFiles } from "./cloud-remote.mjs";
 import { bootstrapWorkspaceScript, portableEvidenceSegment, savedLoadLayout, savedPlacement, stagedFleet, terminalUnit } from "./cloud-contract.mjs";
-import { preloginUserDataFor, unitQuery } from "./cloud-options.mjs";
+import { absentLaunchRow, beforeAbsentLaunch, preloginUserDataFor, unitQuery } from "./cloud-options.mjs";
 import { sealedMonitor, settledMonitor } from "./cloud-control-stream.mjs";
 import { quote } from "./cloud-transport.mjs";
 import { acknowledgedBootstrapSeal, guardianSha256, guardianSource, knownGuardianSource, savedGuardianSource } from "./cloud-control-runtime.mjs";
@@ -238,8 +238,8 @@ function originalFailedWrapper(local, state, verifyTree = verifyEvidenceTree, ex
   return { extracted, folder, subtrees };
 }
 
-function verifyNativeEntryLog(extracted, state, exit) {
-  const job = remoteFiles(state)["job.sh"].split("\n");
+function verifyNativeEntryLog(extracted, state, exit, source = remoteFiles(state)["job.sh"]) {
+  const job = source.split("\n");
   const stage = job.lastIndexOf("bootstrap_stage=native-entry");
   assert.ok(stage >= 0 && job[stage + 1]?.startsWith("node 'bench/workloads/isolated/campaign-entry.mjs' "), "native-entry source differs");
   const line = Buffer.from(`benchmark job failed: stage=native-entry line=${stage + 2} exit=${exit}\n`);
@@ -248,11 +248,11 @@ function verifyNativeEntryLog(extracted, state, exit) {
   assert.ok(start >= 0 && (start === 0 || log[start - 1] === 10) && log.subarray(start).equals(line), "source-bound final native-entry failure required");
 }
 
-function verifyPreplanArchive({ extracted, folder }, state) {
+function verifyPreplanArchive({ extracted, folder }, state, source) {
   const dir = opendirSync(folder);
   try { assert.ok(dir.readSync() === null, "preplan failure requires an empty archived campaign"); }
   finally { dir.closeSync(); }
-  verifyNativeEntryLog(extracted, state, 2);
+  verifyNativeEntryLog(extracted, state, 2, source);
 }
 
 export function groupedPreplanFailure(local, state) {
@@ -1937,12 +1937,67 @@ export function setupEvidence(raw, state, script, exitCode, startedAtMs, finishe
 }
 
 export const failedSetupRetirementFile = "failed-setup-host.json";
+export const absentLaunchArchiveBounds = { compressed: 2 * 1024 * 1024, content: 8 * 1024 * 1024, tar: 16 * 1024 * 1024,
+  nodes: 512, nameBytes: 64 * 1024, memberBytes: 64 * 1024 };
+export function absentLaunchLocks(local, holdingOperationLock, continuation) {
+  handoffLocks(local, holdingOperationLock, continuation);
+  assert.ok(!readdirSync(local).some((name) => name.startsWith("monitor-")), "monitor custody exists; preserve reservation");
+}
+
+export function readAbsentLaunchArchive(options) {
+  const bytes = regular(resolve(options.absentLaunchArchive), absentLaunchArchiveBounds.compressed);
+  assert.ok(digest(bytes) === options.absentLaunchSha256, "guest archive digest differs");
+  return bytes;
+}
+
+export function verifyAbsentLaunchTree(local, extracted, state) {
+  const row = absentLaunchRow(state);
+  assert.ok(row, "unregistered failed Browser launch required");
+  const job = regular(join(local, "job.sh"), 1024 * 1024);
+  // Use the acknowledged upload hash, not the recovery checkout's generator.
+  const jobCheck = digest(`set -euo pipefail\nprintf '%s  %s\\n' '${digest(job)}' '/bench/job.sh' | sha256sum --check --status\n`);
+  assert.ok(state.control.ledger.some(({ request, localTerminal, code }) => localTerminal && code === 0
+    && request.invocation.channel === "ssh" && request.invocation.requestSha256 === jobCheck), "saved job differs from acknowledged upload");
+  assert.ok(regular(join(extracted, "exit-code"), 16).equals(Buffer.from("2\n")), "preplan exit 2 required");
+  const folder = join(extracted, "campaign"); physical(folder);
+  verifyPreplanArchive({ extracted, folder }, state, job.toString("utf8"));
+  const control = join(extracted, "control"); physical(control);
+  const binding = { round: state.round, commit: state.commit, token: state.token, helperSha256: state.control.helperSha256 };
+  const read = (name) => JSON.parse(regular(join(control, name), 16 * 1024));
+  assert.ok(isDeepStrictEqual(read("binding.json"), binding), "guest archive binding differs");
+  const ids = new Set(state.control.ledger.map(({ request }) => request.invocation.id));
+  assert.ok(readdirSync(control).every((name) => ["binding.json", "helper.py", "mutex"].includes(name)
+    || ids.has(/^(?:request|start|launcher|registration|receipt|result|watch-failure)-([a-f0-9]{32})\.json$/.exec(name)?.[1])),
+  "unexpected archived control evidence");
+  const id = row.request.invocation.id;
+  assert.ok(isDeepStrictEqual(read(`request-${id}.json`), row.request), "archived marker request differs");
+  const failure = read(`watch-failure-${id}.json`);
+  assert.ok(failure && Object.keys(failure).length === 1 && Number.isSafeInteger(failure.helperLine) && failure.helperLine > 0
+    && !lstatSync(join(control, `receipt-${id}.json`), { throwIfNoEntry: false }), "original marker watcher failure without drain required");
+}
+
+export function absentLaunchReceipt(state, { archiveSha256, evidenceSha256, evidence, destroyedAt }, controllerCommit, launch) {
+  return { schema: "benchmark-absent-failed-launch/v1", controllerCommit, launch, reservationSha256: digest(JSON.stringify(state)),
+    hostId: state.id, exactGetHttpStatus: 404, destroyedAt, archiveSha256, evidenceSha256, evidence };
+}
+
 export function verifyFailedSetupRetirement(local, state) {
   assert.equal(state.retirement?.kind, "setup-failed");
   const bytes = regular(join(local, failedSetupRetirementFile), state.control ? 8 * 1024 * 1024 : 4096);
   assert.equal(digest(bytes), state.retirement.evidenceSha256, "setup retirement receipt changed");
   const record = JSON.parse(bytes);
   const extracted = join(local, state.evidence), campaign = join(extracted, "campaign");
+  if (state.deletionIntentAt === undefined) {
+    const original = beforeAbsentLaunch(state);
+    assert.ok(/^[a-f0-9]{40}$/.test(record.controllerCommit) && record.controllerCommit !== original.commit
+      && /^[a-f0-9]{64}$/.test(record.launch), "absent launch receipt source differs");
+    assert.ok(isDeepStrictEqual(record, absentLaunchReceipt(original, state, record.controllerCommit, record.launch)),
+      "absent launch receipt differs");
+    assert.ok(fileHash(join(local, "results.tgz"), absentLaunchArchiveBounds.compressed) === state.archiveSha256, "setup archive changed");
+    assert.ok(treeHash(extracted, absentLaunchArchiveBounds) === state.evidenceSha256, "setup evidence changed");
+    verifyAbsentLaunchTree(local, extracted, original);
+    return record;
+  }
   assert.equal(fileHash(join(local, "results.tgz")), state.archiveSha256, "setup archive changed");
   assert.equal(treeHash(extracted), state.evidenceSha256, "setup evidence changed");
   if (lstatSync(campaign, { throwIfNoEntry: false })) {

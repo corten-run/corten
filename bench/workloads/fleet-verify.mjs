@@ -12,7 +12,7 @@ import { streamLimits } from "./isolated/control-stream.mjs";
 import { digest, durable, evidenceFileIdentity, fileHash, physical, pinEvidenceTree, regular, resolveStateRoot, treeHash, verifyArchiveTree } from "./cloud-local.mjs";
 import { inspectCampaign } from "./cloud-validation.mjs";
 import { localCompiler, localCompilerMissing } from "./cloud-validation-snapshot.mjs";
-import { createContradiction, createErroredCustody, failedSetupRetirementFile, readRetainedInvalidLocks, retainedInvalidOwner, verifyCreateErrored, verifyFailedNativeRetirement, verifyFailedSetupRetirement,
+import { absentLaunchLocks, createContradiction, createErroredCustody, failedSetupRetirementFile, readRetainedInvalidLocks, retainedInvalidOwner, verifyCreateErrored, verifyFailedNativeRetirement, verifyFailedSetupRetirement,
   exitOneEvidenceFingerprint, exitOneReadLocks, failedExitOneCandidate, failedExitOneScope, handoffLocks, verifyFailedExitOneRetirement, verifyHistoricalFailedNativeRetirement,
   verifyUnusedEvidence } from "./cloud-retirement.mjs";
 
@@ -703,7 +703,12 @@ function checkSetupRetryRecords({ local, state, stateSha256 }) {
 
 export function verifySetupRetry(saved) {
   setupRetryIdle(saved);
-  verifyFailedSetupRetirement(saved.local, saved.state);
+  const record = verifyFailedSetupRetirement(saved.local, saved.state);
+  if (record) {
+    absentLaunchLocks(saved.local, false, true);
+    const fleet = readFleet(dirname(saved.stateRoot), saved.state.round, { priorSelection: true });
+    assert.equal(readLaunchIntent(fleet).sha256, record.launch, "absent launch intent differs");
+  }
   checkSetupRetryRecords(saved);
   setupRetryIdle(saved);
 }
@@ -729,6 +734,7 @@ export function recheckSetupRetirement(root, row, indexedCustody) {
   };
   checkBatch();
   return () => {
+    if (!saved.state.deletionIntentAt) verifySetupRetry(saved);
     checkSetupRetryRecords(saved);
     checkBatch();
     setupRetryIdle(saved);

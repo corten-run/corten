@@ -1558,6 +1558,32 @@ observations or a running unit preserves the host. Fleet output reports
 without another DELETE. Native-started jobs use the separate collection and
 custody paths above. No retirement path can delete a running benchmark.
 
+### Record An Absent Failed Browser Launch
+
+If an operator has already removed the exact host after a failed bootstrap-marker
+read, use this separate collection only for an independent, monitored Fullstack
+Browser attempt with the original marker request still unacknowledged and no
+monitor registration. First account for the original local process tree as above.
+No retained locks are taken over. Supply the preserved guest `results.tgz` from
+that attempt and its independently verified SHA-256. From a clean, reviewed
+controller merged to main, preview and then approve the same command:
+
+```sh
+node bench/workloads/cloud-production.mjs ROUND --state-dir ABSOLUTE_CHILD_ROOT --collect --absent-launch-archive ABSOLUTE_RESULTS_TGZ --absent-launch-sha256 VERIFIED_SHA256 --absent-launch-id EXACT_DROPLET_ID --print-approval
+node bench/workloads/cloud-production.mjs ROUND --state-dir ABSOLUTE_CHILD_ROOT --collect --absent-launch-archive ABSOLUTE_RESULTS_TGZ --absent-launch-sha256 VERIFIED_SHA256 --absent-launch-id EXACT_DROPLET_ID --approve-reviewed-merged-ready REVIEWED_EXACT_HASH
+```
+
+The bounded archive must bind the reservation and marker request, retain its
+watcher failure without a drain receipt, and contain an empty campaign and the
+final `native-entry` exit 2 at the source line from the acknowledged uploaded job.
+The apply checks the saved account before and after one exact-ID GET; only 404
+can record `destroyedAt`. It sends no SSH or DELETE and records no deletion
+intent, native result, or qualification. It keeps the original archive and
+extraction, records `failed-setup-host.json`, and exits 1 for the retired failure.
+Fleet and continuation verify that evidence as `setup-failed-retired`. If state
+publication stops after the receipt was written, preview again with the same
+archive. The retry checks the retained evidence and requires a fresh 404.
+
 For failure before monitor registration, an archived
 `control/watch-failure-<id>.json` is never a receipt. Only the exact record the
 guardian's watcher writes when its loop reaches the session's drainage deadline

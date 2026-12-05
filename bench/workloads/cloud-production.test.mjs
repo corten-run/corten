@@ -24,6 +24,7 @@ import { digest, extractArchive } from "./cloud-local.mjs";
 import { idleArchiveScript } from "./cloud-sealed-collection.mjs";
 import { fleetOperationPlan } from "./fleet.mjs";
 import { continuationAdmission, continuationLock } from "./group-continuation.mjs";
+import { verifyFleet } from "./fleet-verify.mjs";
 import { fixtureGitEnv, withFixtureGitEnv } from "../../scripts/fixture-git.mjs";
 
 function productionHarness(t, flags = {}) {
@@ -1599,6 +1600,95 @@ test("Browser marker recovery binds a fresh descendant approval and does not dis
   assert.equal(markerReads, 1);
   assert.equal(h.deletes, 0);
   assert.deepEqual(readFileSync(h.statePath), state);
+});
+
+test("a failed Browser launch blocks admission until approved exact absence is recorded", async (t) => {
+  const flags = { active: true }, { p, approval } = groupProduction(t, flags, "fullstack-browser");
+  const { h, deps, stdout } = p;
+  deps.compiler = () => true;
+  const launch = await approval(), spawn = deps.spawn;
+  deps.spawn = (binary, argv, options) => binary === "ssh" && options.input?.endsWith(bootstrapReadScript + "\n")
+    ? { status: null, error: new Error("synthetic marker deadline") } : spawn(binary, argv, options);
+  await assert.rejects(productionMain(launch, deps), (error) => providerFailure(error)?.detail === "local-control-uncertain");
+  const slot = dirname(h.base), root = dirname(slot), group = "fullstack-browser";
+  for (const path of [join(h.local, "operation.lock"), join(h.base, ".groups-launch.lock"),
+    join(slot, ".fleet-operation.lock"), join(root, continuationLock)]) unlinkSync(path);
+  const admit = () => continuationAdmission(root, group, { repo: h.repo });
+  assert.equal((await admit()).rows.find((row) => row.group === group).unresolved, true);
+
+  flags.wrongHead = true;
+  deps.compiler = () => false;
+  const s = h.saved(), { request } = s.control.ledger.at(-1), id = request.invocation.id;
+  const line = remoteFiles(s)["job.sh"].split("\n").findIndex((line) => line.startsWith("node 'bench/workloads/isolated/campaign-entry.mjs' ")) + 1;
+  const input = join(h.temp, "operator-results.tgz");
+  const bindings = { round: s.round, commit: s.commit, token: s.token, helperSha256: s.control.helperSha256 };
+  const entries = [{ name: "campaign/" }, { name: "control/" }, { name: "host.txt", body: "synthetic\n" },
+    { name: "exit-code", body: "2\n" }, { name: "run.log", body: `benchmark job failed: stage=native-entry line=${line} exit=2\n` },
+    { name: "control/binding.json", body: JSON.stringify(bindings) },
+    { name: `control/request-${id}.json`, body: JSON.stringify(request) },
+    { name: `control/watch-failure-${id}.json`, body: '{"helperLine":255}\n' }];
+  const bytes = archive(entries), sha = digest(bytes), before = readFileSync(h.statePath);
+  writeFileSync(input, bytes);
+  const argv = (host = s.id, hash = sha) => [...p.args(), "--absent-launch-archive", input, "--absent-launch-sha256", hash, "--absent-launch-id", host];
+  async function approve(args = argv()) {
+    assert.equal(await productionMain([...args, "--print-approval"], deps), 3);
+    return [...args, "--approve-reviewed-merged-ready", stdout.at(-1).approvalSha256];
+  }
+  const counts = () => h.calls.filter(([binary]) => binary === "doctl").length;
+  const initial = counts();
+  await assert.rejects(approve(argv("999")), /exact saved droplet ID/);
+  await assert.rejects(approve(argv(s.id, "f".repeat(64))), /archive digest differs/);
+  assert.equal(counts(), initial);
+  const apply = await approve();
+  assert.equal(counts(), initial);
+  await assert.rejects(productionMain(apply, deps), /host still present/);
+  h.hosts([]);
+  const fake = deps.providerRequest;
+  let readAbsent = false;
+  deps.providerRequest = async (request) => {
+    assert.equal(request.method, "GET");
+    if (request.path === "/v2/account" && readAbsent)
+      return { status: 200, value: { account: { uuid: "different-synthetic-account" } } };
+    if (request.path === `/v2/droplets/${s.id}`) readAbsent = true;
+    return fake(request);
+  };
+  await assert.rejects(productionMain(apply, deps), /provider account identity changed/);
+  assert.ok(readAbsent);
+  deps.providerRequest = async (request) => request.path === `/v2/droplets/${s.id}`
+    ? { status: 200, value: { droplet: { ...h.host(), id: 999 } } } : fake(request);
+  await assert.rejects(productionMain(apply, deps), /provider control failed/);
+  deps.providerRequest = fake;
+  const timed = archive([...entries, { name: "campaign/manifest.json", body: "{}" }]);
+  writeFileSync(input, timed);
+  await assert.rejects(productionMain(await approve(argv(s.id, digest(timed))), deps), /empty archived campaign/);
+  assert.deepEqual(readFileSync(h.statePath), before);
+  writeFileSync(input, bytes);
+  assert.equal(await productionMain(apply, deps), 1);
+  const saved = h.saved();
+  assert.equal(saved.status, "retired");
+  assert.equal(saved.retirement.kind, "setup-failed");
+  assert.ok(saved.destroyedAt);
+  assert.equal(saved.deletionIntentAt, undefined);
+  assert.equal(saved.fullGroupQualified, false);
+  assert.deepEqual(readFileSync(join(h.local, "results.tgz")), bytes);
+  // A stop after writing the receipt but before publishing the final state
+  // must not turn the receipt into authority without a new exact read.
+  writeFileSync(h.statePath, before);
+  h.hosts();
+  await assert.rejects(productionMain(apply, deps), /host still present/);
+  assert.deepEqual(readFileSync(h.statePath), before);
+  h.hosts([]);
+  assert.equal(await productionMain(apply, deps), 1);
+  assert.deepEqual(h.saved(), saved);
+  assert.equal(h.deletes, 0);
+  const fleet = await verifyFleet({ root: slot, round: s.round, commit: s.commit }, { compiler: () => true });
+  assert.equal(fleet.groups[0].outcome, "setup-failed-retired");
+  const admission = await admit(), row = admission.rows.find((item) => item.group === group);
+  assert.equal(row.attempts.at(-1).outcome, "setup-failed-retired");
+  assert.equal(row.retryable, true);
+  admission.recheck();
+  writeFileSync(join(h.local, "results.tgz"), "replaced");
+  assert.throws(() => admission.recheck(), /setup archive changed/);
 });
 
 test("an approved single-group POST uses the exact SSH policy already saved in the launch state", async (t) => {

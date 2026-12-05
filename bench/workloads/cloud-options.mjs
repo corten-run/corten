@@ -181,6 +181,7 @@ export function full(value, pattern, label) {
 export function validateOptions(o) {
   assert.ok(o && typeof o === "object" && !Array.isArray(o));
   const allowed = ["round", "stateDir", "detach", "collect", "r21MeasuredCheckout", "absentMeasuredCheckout", "sealedMeasuredCheckout", "exitArchiveSha256", "unusedBootstrapKnownHosts", "recoverBootstrapMarker", "cancelMixedWait", "retireFailedNative", "commit", "sshKey", "accountId", "context", "deliverAudit", "auditGroup", "campaign", "approveSubject", "group", "fleet"];
+  allowed.push("absentLaunchArchive", "absentLaunchSha256", "absentLaunchId");
   assert.ok(Object.keys(o).every((k) => allowed.includes(k)), "unknown option/override");
   roundName(o.round); assert.ok(Number(o.round.slice(1)) >= 17, "official campaigns start at r17");
   assert.ok(typeof o.stateDir === "string" && isAbsolute(o.stateDir) && !/[\r\n\0]/.test(o.stateDir)
@@ -211,6 +212,14 @@ export function validateOptions(o) {
   if (o.recoverBootstrapMarker !== undefined)
     assert.ok(o.recoverBootstrapMarker === true && o.collect && !o.r21MeasuredCheckout && !o.absentMeasuredCheckout
       && !o.sealedMeasuredCheckout && o.unusedBootstrapKnownHosts === undefined, "bootstrap marker recovery is a separate collection mode");
+  if ([o.absentLaunchArchive, o.absentLaunchSha256, o.absentLaunchId].some((value) => value !== undefined)) {
+    assert.ok(o.collect && !o.r21MeasuredCheckout && !o.absentMeasuredCheckout && !o.sealedMeasuredCheckout
+      && !o.unusedBootstrapKnownHosts && !o.recoverBootstrapMarker, "absent launch is a separate collection mode");
+    assert.ok(typeof o.absentLaunchArchive === "string" && isAbsolute(o.absentLaunchArchive)
+      && !/^[\\/]{2}|["$%\r\n\0]/.test(o.absentLaunchArchive), "absolute local guest archive required");
+    full(o.absentLaunchSha256, /[a-f0-9]{64}/, "independently verified guest archive digest required");
+    full(o.absentLaunchId, /[1-9]\d*/, "exact saved droplet ID required");
+  }
   if (o.detach) {
     full(o.commit, /[a-f0-9]{40}/, "full measured commit required"); full(o.sshKey, /[1-9]\d*/, "SSH key ID required");
     providerIdentity({ accountId: o.accountId, context: o.context });
@@ -228,13 +237,15 @@ export function validateOptions(o) {
     full(o.approveSubject, /[a-f0-9]{64}/, "explicit operator-approved subject required");
   } else assert.ok(o.auditGroup === undefined && o.campaign === undefined && o.approveSubject === undefined, "audit options require delivery");
   return Object.freeze({ ...o, ...(o.deliverAudit !== undefined ? { auditGroup: o.auditGroup ?? "json-api" } : {}),
+    ...(o.absentLaunchArchive !== undefined ? { absentLaunchArchive: resolve(o.absentLaunchArchive) } : {}),
     ...(o.unusedBootstrapKnownHosts !== undefined ? { unusedBootstrapKnownHosts: resolve(o.unusedBootstrapKnownHosts) } : {}) });
 }
 export function parseDropletArgs(args) {
   const o = { round: args[0] }, seen = new Set();
   const values = { "--state-dir": "stateDir", "--commit": "commit", "--ssh-key": "sshKey", "--account-id": "accountId", "--context": "context", "--deliver-audit": "deliverAudit", "--audit-group": "auditGroup", "--campaign": "campaign", "--approve-subject": "approveSubject", "--group": "group", "--fleet": "fleet", "--unused-bootstrap-known-hosts": "unusedBootstrapKnownHosts",
     "--r21-measured-checkout": "r21MeasuredCheckout", "--absent-measured-checkout": "absentMeasuredCheckout",
-    "--sealed-measured-checkout": "sealedMeasuredCheckout", "--exit-archive-sha256": "exitArchiveSha256" };
+    "--sealed-measured-checkout": "sealedMeasuredCheckout", "--exit-archive-sha256": "exitArchiveSha256",
+    "--absent-launch-archive": "absentLaunchArchive", "--absent-launch-sha256": "absentLaunchSha256", "--absent-launch-id": "absentLaunchId" };
   for (let i = 1; i < args.length; i++) {
     const flag = args[i]; assert.ok(!seen.has(flag), "duplicate option"); seen.add(flag);
     if (flag === "--retire-failed-native") o.retireFailedNative = true;
@@ -298,6 +309,23 @@ export function bootstrapMarkerRecoveryRow(s) {
     || last.request.invocation.deadlineMs > 30000) return;
   if (recovered ? last.localTerminal && [0, 3].includes(last.code) && ledger.slice(rows.length).every((row) => row.request.epoch === "collection")
     : last.localTerminal === false && rows.length === ledger.length) return last;
+}
+export const absentLaunchPolicy = "collect-absent-failed-launch-only";
+export function absentLaunchRow(s) {
+  if (["archiveSha256", "evidenceSha256", "evidence", "extractionAttempts", "validation", "evidenceOutcome", "exitCode", "collectedAt",
+    "pendingRetirement", "retirement", "deletionIntentAt", "destroyedAt", "auditIntent", "auditIntents", "createPending",
+    "createErrored", "createContradicted"].some((key) => s[key] !== undefined)) return;
+  return bootstrapMarkerRecoveryRow(s);
+}
+
+// Reverse only the absence publication; no bootstrap acknowledgement is invented.
+export function beforeAbsentLaunch(s) {
+  const { retirement, destroyedAt, archiveSha256, evidenceSha256, evidence, extractionAttempts, ...prior } = s;
+  assert.ok(s.status === "retired" && retirement?.kind === "setup-failed" && destroyedAt && !s.deletionIntentAt
+    && extractionAttempts?.length === 1 && extractionAttempts[0] === evidence, "invalid absent launch retirement");
+  prior.status = "running";
+  assert.ok(absentLaunchRow(prior), "retired launch was not an unregistered marker failure");
+  return prior;
 }
 function reappearance(r) {
   assert.ok(r && typeof r === "object" && !Array.isArray(r) && JSON.stringify(Object.keys(r).sort()) === '["at","dropletId","via"]'
@@ -372,7 +400,7 @@ export function controllerState(s, round, options) {
     assert.deepEqual(Object.keys(s.retirement).sort(), ["evidenceSha256", "kind"]);
     assert.ok(["unused", "setup-failed", "native-failed"].includes(s.retirement.kind));
     full(s.retirement.evidenceSha256, /[a-f0-9]{64}/, "retirement evidence hash");
-    assert.ok(s.deletionIntentAt, "retirement requires a durable deletion intent");
+    if (!s.deletionIntentAt) beforeAbsentLaunch(s);
     for (const key of ["validation", "exitCode", "collectedAt", "evidenceOutcome"])
       assert.equal(s[key], undefined, "retirement cannot claim native campaign execution");
     if (s.retirement.kind === "unused") {
@@ -454,7 +482,7 @@ export function controllerState(s, round, options) {
   }
   if (s.evidence) assert.ok(s.archiveSha256 && s.evidenceSha256, "unhashed evidence");
   if (s.collectedAt || s.status === "collected") assert.ok(s.evidence && s.validation && ["validated", "failed", "blocked"].includes(s.evidenceOutcome), "incomplete collection state");
-  if (s.destroyedAt) assert.ok(s.deletionIntentAt, "deletion confirmation without intent");
+  if (s.destroyedAt && !s.deletionIntentAt) beforeAbsentLaunch(s);
   if (s.exitCode !== undefined) assert.ok(Number.isInteger(s.exitCode) && s.exitCode >= 0 && s.exitCode <= 255, "exit code");
   if (s.validation !== undefined) {
     assert.deepEqual(Object.keys(s.validation).sort(), ["status", "campaign", "collectionIntegrity"].sort());
