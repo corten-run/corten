@@ -1965,12 +1965,18 @@ export function verifyAbsentLaunchTree(local, extracted, state) {
   const binding = { round: state.round, commit: state.commit, token: state.token, helperSha256: state.control.helperSha256 };
   const read = (name) => JSON.parse(regular(join(control, name), 16 * 1024));
   assert.ok(isDeepStrictEqual(read("binding.json"), binding), "guest archive binding differs");
-  const ids = new Set(state.control.ledger.map(({ request }) => request.invocation.id));
-  assert.ok(readdirSync(control).every((name) => ["binding.json", "helper.py", "mutex"].includes(name)
-    || ids.has(/^(?:request|start|launcher|registration|receipt|result|watch-failure)-([a-f0-9]{32})\.json$/.exec(name)?.[1])),
-  "unexpected archived control evidence");
+  assert.ok(fileHash(join(control, "helper.py"), 1024 * 1024) === binding.helperSha256, "archived helper digest differs");
+  const requests = new Map(state.control.ledger.map(({ request }) => [request.invocation.id, request]));
+  const names = readdirSync(control);
+  for (const name of names) {
+    if (["binding.json", "helper.py", "mutex"].includes(name)) continue;
+    const match = /^(request|start|launcher|registration|receipt|result|watch-failure)-([a-f0-9]{32})\.json$/.exec(name);
+    assert.ok(match && requests.has(match[2]), "unexpected archived control evidence");
+    if (match[1] === "request")
+      assert.ok(isDeepStrictEqual(read(name), requests.get(match[2])), "archived request differs");
+  }
   const id = row.request.invocation.id;
-  assert.ok(isDeepStrictEqual(read(`request-${id}.json`), row.request), "archived marker request differs");
+  assert.ok(names.includes(`request-${id}.json`), "archived marker request missing");
   const failure = read(`watch-failure-${id}.json`);
   assert.ok(failure && Object.keys(failure).length === 1 && Number.isSafeInteger(failure.helperLine) && failure.helperLine > 0
     && !lstatSync(join(control, `receipt-${id}.json`), { throwIfNoEntry: false }), "original marker watcher failure without drain required");

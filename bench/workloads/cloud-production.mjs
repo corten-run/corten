@@ -5,7 +5,7 @@ import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { benchPackagePaths, controller, publicError, sealedWithdrawal } from "./droplet.mjs";
 import { digest, regular, resolveStateRoot } from "./cloud-local.mjs";
-import { absentCollectionCandidate, absentCollectionPolicy, absentLaunchPolicy, absentLaunchRow, bootstrapMarkerRecoveryPolicy, bootstrapMarkerRecoveryRow, bootstrapProviderMode, controllerFailure, controllerState, full, parseDropletArgs, providerFailure, routeStages,
+import { absentCollectionCandidate, absentCollectionPolicy, absentLaunchOriginal, absentLaunchPolicy, bootstrapMarkerRecoveryPolicy, bootstrapMarkerRecoveryRow, bootstrapProviderMode, controllerFailure, controllerState, full, parseDropletArgs, providerFailure, routeStages,
   sealedCollectionCandidate, sealedCollectionPolicy, unsentCreate, unsentDelete } from "./cloud-options.mjs";
 import { controlCheckpoint, shellTransport } from "./cloud-transport.mjs";
 import { sourceUrl } from "./cloud-remote.mjs";
@@ -155,8 +155,9 @@ export async function productionPlan(options, { repo = checkout, run, compiler =
           : offlineNeverStarted(saved) ? "offline-never-started-posted-create-unused-only-no-qualification" : "first-ssh-unused-only-no-qualification" };
     } else if (options.absentLaunchArchive) {
       const local = join(physicalRequest, `groups-${options.round}`);
-      assert.ok(absentLaunchRow(saved), "unregistered failed Browser launch required");
+      assert.ok(absentLaunchOriginal(saved), "unregistered failed Browser launch required");
       assert.ok(saved.id === options.absentLaunchId, "exact saved droplet ID required");
+      assert.ok(!saved.pendingRetirement || saved.archiveSha256 === options.absentLaunchSha256, "pending guest archive differs");
       absentLaunchLocks(local, holdingOperationLock);
       assert.notEqual(saved.commit, head, "merged repair controller required");
       await run("git", ["merge-base", "--is-ancestor", saved.commit, head]);

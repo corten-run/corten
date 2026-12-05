@@ -1573,16 +1573,22 @@ node bench/workloads/cloud-production.mjs ROUND --state-dir ABSOLUTE_CHILD_ROOT 
 node bench/workloads/cloud-production.mjs ROUND --state-dir ABSOLUTE_CHILD_ROOT --collect --absent-launch-archive ABSOLUTE_RESULTS_TGZ --absent-launch-sha256 VERIFIED_SHA256 --absent-launch-id EXACT_DROPLET_ID --approve-reviewed-merged-ready REVIEWED_EXACT_HASH
 ```
 
-The bounded archive must bind the reservation and marker request, retain its
-watcher failure without a drain receipt, and contain an empty campaign and the
-final `native-entry` exit 2 at the source line from the acknowledged uploaded job.
+The bounded archive must bind the reservation, match the saved helper digest and
+each archived request to its own saved ledger entry, and retain the final marker
+request and its watcher failure without a drain receipt. It must contain an empty
+campaign and the final `native-entry` exit 2 at the source line from the
+acknowledged uploaded job.
 The apply checks the saved account before and after one exact-ID GET; only 404
 can record `destroyedAt`. It sends no SSH or DELETE and records no deletion
 intent, native result, or qualification. It keeps the original archive and
 extraction, records `failed-setup-host.json`, and exits 1 for the retired failure.
-Fleet and continuation verify that evidence as `setup-failed-retired`. If state
-publication stops after the receipt was written, preview again with the same
-archive. The retry checks the retained evidence and requires a fresh 404.
+Fleet and continuation verify that evidence as `setup-failed-retired`. State
+saves the receipt digest before publishing the receipt. After an interruption,
+account for any retained lock as above and preview again with the same archive.
+The retry requires a fresh 404 and accepts a published receipt only if it matches
+the saved digest. If the archive or receipt still has its publication stage, the
+retry removes the stage only when both names link to the same file and its bytes
+match the approved archive digest or saved receipt digest, respectively.
 
 For failure before monitor registration, an archived
 `control/watch-failure-<id>.json` is never a receipt. Only the exact record the

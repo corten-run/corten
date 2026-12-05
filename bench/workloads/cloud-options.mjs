@@ -318,6 +318,13 @@ export function absentLaunchRow(s) {
   return bootstrapMarkerRecoveryRow(s);
 }
 
+export function absentLaunchOriginal(s) {
+  if (!s.pendingRetirement) return absentLaunchRow(s) && s;
+  const { pendingRetirement, archiveSha256, evidenceSha256, evidence, extractionAttempts, ...original } = s;
+  if (pendingRetirement.kind === "setup-failed" && archiveSha256 && evidenceSha256 && evidence
+    && extractionAttempts?.length === 1 && extractionAttempts[0] === evidence && absentLaunchRow(original)) return original;
+}
+
 // Reverse only the absence publication; no bootstrap acknowledgement is invented.
 export function beforeAbsentLaunch(s) {
   const { retirement, destroyedAt, archiveSha256, evidenceSha256, evidence, extractionAttempts, ...prior } = s;
@@ -409,7 +416,7 @@ export function controllerState(s, round, options) {
     } else assert.ok(s.archiveSha256 && s.evidenceSha256 && s.evidence, "failed setup requires preserved archive evidence");
   }
   if (s.pendingRetirement !== undefined) {
-    // The digest of a v2 or v3 setup receipt, saved just before the receipt is published.
+    // The digest of a setup retirement receipt, saved before publishing the receipt.
     // An interrupted receipt is recovered only with exactly these bytes.
     const p = s.pendingRetirement;
     assert.ok(p && typeof p === "object" && !Array.isArray(p), "pending retirement record required");

@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { PassThrough, Writable } from "node:stream";
 import fs from "node:fs";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { registerHooks, syncBuiltinESMExports } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -18,7 +18,7 @@ import { groupNames } from "./registry.mjs";
 import { bootstrapReadScript, remoteFiles, sourceUrl } from "./cloud-remote.mjs";
 import { preloginUserDataFor, providerFailure } from "./cloud-options.mjs";
 import { registration as streamRegistration } from "./test-fixtures/control-stream-fixture.mjs";
-import { controlRegistration, controlRequest, guardianSha256 } from "./cloud-control-runtime.mjs";
+import { controlRegistration, controlRequest, guardianSha256, guardianSource } from "./cloud-control-runtime.mjs";
 import { deploymentSha256 } from "./deployments.mjs";
 import { digest, extractArchive } from "./cloud-local.mjs";
 import { idleArchiveScript } from "./cloud-sealed-collection.mjs";
@@ -1602,7 +1602,7 @@ test("Browser marker recovery binds a fresh descendant approval and does not dis
   assert.deepEqual(readFileSync(h.statePath), state);
 });
 
-test("a failed Browser launch blocks admission until approved exact absence is recorded", async (t) => {
+async function absentBrowserLaunch(t) {
   const flags = { active: true }, { p, approval } = groupProduction(t, flags, "fullstack-browser");
   const { h, deps, stdout } = p;
   deps.compiler = () => true;
@@ -1622,9 +1622,12 @@ test("a failed Browser launch blocks admission until approved exact absence is r
   const line = remoteFiles(s)["job.sh"].split("\n").findIndex((line) => line.startsWith("node 'bench/workloads/isolated/campaign-entry.mjs' ")) + 1;
   const input = join(h.temp, "operator-results.tgz");
   const bindings = { round: s.round, commit: s.commit, token: s.token, helperSha256: s.control.helperSha256 };
+  const earlier = s.control.ledger[0].request, earlierFile = `control/request-${earlier.invocation.id}.json`;
   const entries = [{ name: "campaign/" }, { name: "control/" }, { name: "host.txt", body: "synthetic\n" },
     { name: "exit-code", body: "2\n" }, { name: "run.log", body: `benchmark job failed: stage=native-entry line=${line} exit=2\n` },
     { name: "control/binding.json", body: JSON.stringify(bindings) },
+    { name: "control/helper.py", body: guardianSource },
+    { name: earlierFile, body: JSON.stringify(earlier) },
     { name: `control/request-${id}.json`, body: JSON.stringify(request) },
     { name: `control/watch-failure-${id}.json`, body: '{"helperLine":255}\n' }];
   const bytes = archive(entries), sha = digest(bytes), before = readFileSync(h.statePath);
@@ -1635,6 +1638,11 @@ test("a failed Browser launch blocks admission until approved exact absence is r
     return [...args, "--approve-reviewed-merged-ready", stdout.at(-1).approvalSha256];
   }
   const counts = () => h.calls.filter(([binary]) => binary === "doctl").length;
+  return { h, deps, slot, group, s, request, earlierFile, entries, input, bytes, before, argv, approve, counts, admit };
+}
+
+test("a failed Browser launch blocks admission until approved exact absence is recorded", async (t) => {
+  const { h, deps, slot, group, s, entries, input, bytes, before, argv, approve, counts, admit } = await absentBrowserLaunch(t);
   const initial = counts();
   await assert.rejects(approve(argv("999")), /exact saved droplet ID/);
   await assert.rejects(approve(argv(s.id, "f".repeat(64))), /archive digest differs/);
@@ -1671,15 +1679,6 @@ test("a failed Browser launch blocks admission until approved exact absence is r
   assert.equal(saved.deletionIntentAt, undefined);
   assert.equal(saved.fullGroupQualified, false);
   assert.deepEqual(readFileSync(join(h.local, "results.tgz")), bytes);
-  // A stop after writing the receipt but before publishing the final state
-  // must not turn the receipt into authority without a new exact read.
-  writeFileSync(h.statePath, before);
-  h.hosts();
-  await assert.rejects(productionMain(apply, deps), /host still present/);
-  assert.deepEqual(readFileSync(h.statePath), before);
-  h.hosts([]);
-  assert.equal(await productionMain(apply, deps), 1);
-  assert.deepEqual(h.saved(), saved);
   assert.equal(h.deletes, 0);
   const fleet = await verifyFleet({ root: slot, round: s.round, commit: s.commit }, { compiler: () => true });
   assert.equal(fleet.groups[0].outcome, "setup-failed-retired");
@@ -1690,6 +1689,83 @@ test("a failed Browser launch blocks admission until approved exact absence is r
   writeFileSync(join(h.local, "results.tgz"), "replaced");
   assert.throws(() => admission.recheck(), /setup archive changed/);
 });
+
+for (const field of ["helper", "earlier request"]) {
+  test(`absent Browser launch refuses a substituted ${field} even with its exact archive digest`, async (t) => {
+    const { h, deps, s, request, earlierFile, entries, input, before, argv, approve, counts } = await absentBrowserLaunch(t);
+    h.hosts([]);
+    const file = field === "helper" ? "control/helper.py" : earlierFile;
+    const body = field === "helper" ? "# substituted helper\n" : JSON.stringify(request);
+    const altered = archive(entries.map((entry) => entry.name === file ? { name: file, body } : entry));
+    writeFileSync(input, altered);
+    const apply = await approve(argv(s.id, digest(altered))), initial = counts();
+    await assert.rejects(productionMain(apply, deps), /archived (helper digest|request) differs/);
+    assert.equal(counts(), initial);
+    assert.deepEqual(readFileSync(h.statePath), before);
+  });
+}
+
+test("absent Browser launch refuses a receipt without a saved pending digest", async (t) => {
+  const { h, deps, before, approve } = await absentBrowserLaunch(t);
+  h.hosts([]);
+  const apply = await approve();
+  assert.equal(await productionMain(apply, deps), 1);
+  const path = join(h.local, "failed-setup-host.json"), record = JSON.parse(readFileSync(path));
+  writeFileSync(h.statePath, before);
+  writeFileSync(path, JSON.stringify({ ...record, controllerCommit: "e".repeat(40), destroyedAt: "2000-01-01T00:00:00.000Z" }));
+  await assert.rejects(productionMain(apply, deps), /unbound absence receipt/);
+  assert.deepEqual(readFileSync(h.statePath), before);
+  assert.equal(h.deletes, 0);
+});
+
+for (const file of ["results.tgz", "failed-setup-host.json"]) {
+  test(`absent Browser launch retries after linking ${file} before removing its stage`, async (t) => {
+    const { h, deps, approve, admit } = await absentBrowserLaunch(t);
+    h.hosts([]);
+    const path = join(h.local, file), stage = `${path}.stage`, unlink = fs.unlinkSync;
+    const mock = t.mock.method(fs, "unlinkSync", (...args) => {
+      if (args[0] === stage && existsSync(path)) throw new Error("synthetic stop after publication link");
+      return unlink(...args);
+    });
+    syncBuiltinESMExports();
+    try { await assert.rejects(productionMain(await approve(), deps), /synthetic stop after publication link/); }
+    finally { mock.mock.restore(); syncBuiltinESMExports(); }
+    assert.equal(lstatSync(path).nlink, 2);
+    assert.equal(lstatSync(path).ino, lstatSync(stage).ino);
+    // The interrupted operation is now settled; simulate the operator clearing its lock.
+    unlinkSync(join(h.local, "operation.lock"));
+    const before = readFileSync(h.statePath), original = readFileSync(path);
+    if (file === "failed-setup-host.json")
+      assert.equal(h.saved().pendingRetirement?.evidenceSha256, digest(original));
+    const apply = await approve();
+    h.hosts();
+    await assert.rejects(productionMain(apply, deps), /host still present/);
+    assert.deepEqual(readFileSync(h.statePath), before);
+    assert.ok(existsSync(stage));
+    h.hosts([]);
+    // Two links to the final inode still exist, but neither is the named stage.
+    renameSync(stage, `${stage}.retained`);
+    writeFileSync(stage, original);
+    await assert.rejects(productionMain(apply, deps), /interrupted publication links differ/);
+    assert.deepEqual(readFileSync(stage), original);
+    assert.deepEqual(readFileSync(h.statePath), before);
+    unlinkSync(join(h.local, "operation.lock"));
+    unlinkSync(stage);
+    renameSync(`${stage}.retained`, stage);
+    // Matching identities do not authorize unlinking either name if bytes changed.
+    writeFileSync(path, "changed");
+    await assert.rejects(productionMain(apply, deps), /interrupted publication digest differs/);
+    assert.equal(readFileSync(stage, "utf8"), "changed");
+    assert.deepEqual(readFileSync(h.statePath), before);
+    unlinkSync(join(h.local, "operation.lock"));
+    writeFileSync(path, original);
+    assert.equal(await productionMain(apply, deps), 1);
+    assert.equal(existsSync(stage), false);
+    assert.deepEqual(readFileSync(path), original);
+    assert.equal(h.deletes, 0);
+    (await admit()).recheck();
+  });
+}
 
 test("an approved single-group POST uses the exact SSH policy already saved in the launch state", async (t) => {
   for (const [group, marked] of [["json-api", true], ["fullstack-browser", true], ["catalog-page", false]]) {
