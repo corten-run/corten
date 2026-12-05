@@ -39,6 +39,15 @@ test("the closing-drain reply rejects a malformed framing field", () => {
   assert.match(recorded(name, answer("ok", fields + "Transfer-Encoding : chunked\r\n")).why ?? "", /invalid response header field name/);
 });
 
+test("the closing-drain reply refuses control bytes before masking a saved date", () => {
+  const name = "closing-drain-own";
+  const fields = "content-type: text/plain; charset=utf-8\r\nconnection: close\r\n";
+  assert.equal(recorded(name, answer("ok", fields + "Date:\tThu, 03 Dec 2026 12:00:00 GMT\r\n")).why, null);
+  for (const control of ["\x00", "\x0c", "\x7f"]) {
+    assert.match(recorded(name, answer("ok", fields + `Date: Thu, 03 Dec 2026${control} 12:00:00 GMT\r\n`)).why ?? "", /invalid response header byte/);
+  }
+});
+
 test("an abandoned upload capture must retain its exact 100 and one bodyless private 503", () => {
   const name = "abandoned-upload-cap-own";
   const headers = "connection: close\r\ncache-control: private, no-store\r\n";
