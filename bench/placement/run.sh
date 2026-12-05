@@ -165,7 +165,7 @@ one() {
 }
 
 say "== run $RUN_ID: $PART $W, plan $PLAN_SHA; verify start $(date -u +%T)"
-sh "$KIT/verify.sh" "$WORK" "$RES/verify" >"$RES/verify.log" 2>&1 || { tail -20 "$RES/verify.log"; finish 1 "verify-failed: a placement does not answer as its unpadded binary, or the plan's mask does not hold (results/verify.log)"; }
+sh "$KIT/verify.sh" "$WORK" "$RES/verify" "$RUN_ID" >"$RES/verify.log" 2>&1 || { tail -20 "$RES/verify.log"; finish 1 "verify-failed: a placement does not answer as its unpadded binary, or the plan's mask does not hold (results/verify.log)"; }
 tail -1 "$RES/verify.log" | tee -a "$RES/progress.log"
 say "== turns start $(date -u +%T); $(( $(wc -l <"$RES/schedule.txt") )) placements to run"
 FAILED=

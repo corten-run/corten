@@ -86,10 +86,10 @@ import { closeSync, cpSync, existsSync, lstatSync, mkdirSync, openSync, readFile
 import { basename, dirname, isAbsolute, join, relative, resolve as path, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkedPlacement, handoff, regularBytes } from "./answers.mjs";
-import { binaryDigests, placementName, placementOrderError, placementRecord, unexpectedPlacements } from "./placement-record.mjs";
+import { binaryDigests, placementName, placementOrderError, placementRecord, unexpectedPlacements, verificationRecord } from "./placement-record.mjs";
 import { dryRun, K_MAX, K_MIN, problems as planProblems, resolve as resolvePart } from "./plan.mjs";
 import { wireProof } from "./request.mjs";
-import { lines as scheduleLines } from "./schedule.mjs";
+import { lines as scheduleLines, sides } from "./schedule.mjs";
 import { pct } from "./stats.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -545,7 +545,12 @@ export function run({ dir, plan = PLAN, page = PAGE, date = new Date().toISOStri
       if (report.K !== resolved.K) return `the ${name} part's report has another placement count than the plan`;
       if (regular(join(results, "schedule.txt")) !== scheduleLines(resolved.schedule)) return `the ${name} part did not save the seeded schedule`;
       const identity = { run, plan: sha, shas: binaryDigests(results), sealed: true, resolved };
-      const other = stray(results, resolved.schedule, w, kept[w], wireProof(t.plan.workloads.find((x) => x.name === w).request), kept[w].diff, identity);
+      const wire = wireProof(t.plan.workloads.find((x) => x.name === w).request);
+      const { P, Q, balancedPhase, schedule } = resolved;
+      const used = new Set(schedule.flatMap(({ comparison, i }) => sides(comparison, i, P, Q, balancedPhase)));
+      for (const binary of used) try { verificationRecord(results, binary, w, wire, identity.shas, run); }
+      catch (e) { return `the ${name} part: ${binary}: ${clean(e.message)}`; }
+      const other = stray(results, schedule, w, kept[w], wire, kept[w].diff, identity);
       return other && `the ${name} part: ${clean(other)}`;
     };
     let failed = part("pilot", pilot);

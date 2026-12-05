@@ -305,9 +305,9 @@ test("past the threshold: a draft of an issue, with the row, the pull requests a
 const DIGEST = { base: "1111111111111111", head: "2222222222222222", third: "3333333333333333" };
 const BODY = (a, b) => `body 6124 bytes as received, sha256 ${a} A and ${b} B\n`;
 
-function sealPlacement(dir, workload, bodies, diff = "") {
+function sealPlacement(dir, workload, bodies, diff = "", verification) {
   mkdirSync(dir, { recursive: true });
-  const seal = `${JSON.stringify({ outcome: diff ? "expected" : "same", diff: sha256(diff), bodies: sha256(bodies) })}\n`;
+  const seal = `${JSON.stringify({ outcome: diff ? "expected" : "same", diff: sha256(diff), bodies: sha256(bodies), verification })}\n`;
   writeFileSync(join(dir, "handoff.json"), seal);
   writeFileSync(join(dir, "confirmed.txt"), `turns: ${workload}: handoff sha256 ${sha256(seal)}\n`);
   writeFileSync(join(dir, "verdict.txt"), diff ? "answers: differ only as the plan's expected difference says\n" : "answers: same\n");
@@ -470,8 +470,14 @@ function command({ reports = {}, differ = ["plain"], real = false, silent = {}, 
     writeFileSync(join(res, "schedule.txt"), scheduleLines(schedule));
     const used = new Set(schedule.flatMap(({ comparison, i }) => sides(comparison, i, P, Q, balancedPhase)));
     const digest = (name) => sha256(name);
-    writeFileSync(join(res, "sha256.txt"), [...used].map((b) => `${b} ${digest(b)} 1000 bytes\n`).join(""));
-    const instant = (seconds) => new Date(Date.UTC(2026, 11, 2, 12, 0, seconds)).toISOString();
+    writeFileSync(join(res, "sha256.txt"), [...resolvedPart.sides, ...used].map((b) => `${b} ${digest(b)} 1000 bytes\n`).join(""));
+    for (const b of used) {
+      const side = b.replace(/-p\d+$/, "");
+      const out = join(res, "verify", b, "answers");
+      const sealed = sealPlacement(out, w, BODY(DIGEST.base, DIGEST.base), "", `${runId} ${digest(side)} ${b} ${digest(b)}`);
+      writeFileSync(join(res, "verify", `${b}.log`), `turns: ${w}: handoff sha256 ${sealed}\n`);
+    }
+    const instant = (seconds) => new Date(Date.UTC(2026, 11, 2, 12, 0, seconds)).toISOString().replace(".000Z", "Z");
     for (const { comparison: c, i, seq } of schedule) {
       if (short.includes(key) && i > 1) continue;
       const at = join(res, c, `p${String(i).padStart(3, "0")}`, "answers");
@@ -716,15 +722,33 @@ test("the trend refuses extra placements and invalid placement records", () => {
   const binary = touch((receipt) => receipt.replace(/^B .+$/m, "B head-p9999 " + "f".repeat(64)));
   const start = touch((receipt) => receipt.replace(/^started .+\n/m, ""));
   const timing = touch((receipt) => receipt.replace(/^ended .+$/m, "ended 2000-01-01T00:00:00Z"));
+  const impossible = command({ reports: PASS, afterRun: (key, _work, res) => {
+    if (key !== "gated plain") return;
+    const [, comparison, i] = readFileSync(join(res, "schedule.txt"), "utf8").split("\n")[0].split(" ");
+    const file = join(res, comparison, `p${i.padStart(3, "0")}`, "placement.txt");
+    writeFileSync(file, readFileSync(file, "utf8").replace(/^started \S+/m, "started 2026-02-30T00:00:00Z"));
+  } });
   const schedule = command({ reports: PASS, afterRun: (key, _work, res) => {
     if (key === "gated plain") appendFileSync(join(res, "schedule.txt"), "139 change-plain 999\n");
+  } });
+  const verification = command({ reports: PASS, afterRun: (key, _work, res) => {
+    if (key !== "gated plain") return;
+    const at = join(res, "verify");
+    const slots = readdirSync(at).filter((f) => f.endsWith(".log")).map((f) => f.slice(0, -4));
+    const donor = slots.find((b) => b.startsWith("head-p")), target = slots.find((b) => b.startsWith("base-p"));
+    for (const file of ["handoff.json", "bodies.txt"]) {
+      writeFileSync(join(at, target, "answers", file), readFileSync(join(at, donor, "answers", file)));
+    }
+    writeFileSync(join(at, `${target}.log`), readFileSync(join(at, `${donor}.log`)));
   } });
   for (const [result, expected] of [
     [extra, /p999: not a placement of the plan/],
     [binary, /p001: placement.txt line 3/],
     [start, /p001: placement.txt has no started and ended lines/],
     [timing, /ended before it started/],
+    [impossible, /no valid UTC start and end instants/],
     [schedule, /gated part did not save the seeded schedule/],
+    [verification, /handoff does not name this run's verification binary pair/],
   ]) {
     assert.equal(result.exit, 3, result.line);
     assert.match(result.line, expected);

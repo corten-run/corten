@@ -19,7 +19,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { replayWireStarts } from "./answers.mjs";
+import { replayWireStarts, sha256 } from "./answers.mjs";
 import { requestScript, wireProof } from "./request.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -142,8 +142,9 @@ function prepare(t, name, path, { kind = "stubborn", start = "$BIN $PORT", life 
  * goes to a file rather than a pipe, so its end is verify.sh's own, not that of the last process
  * holding the pipe.
  */
-async function verify(t, name, path, { env = process.env, before = null, file = false, ...options } = {}) {
+async function verify(t, name, path, { env = process.env, before = null, file = false, runId, ...options } = {}) {
   const { work, args } = prepare(t, name, path, options);
+  if (runId) args.push(runId);
   if (before) await before(work);
   const began = Date.now(), log = join(work, "verify.out"), fd = file ? openSync(log, "w") : null;
   const r = spawnSync("sh", args, { encoding: "utf8", timeout: 60000, killSignal: "SIGKILL", env, ...(file ? { stdio: ["ignore", fd, fd] } : {}) });
@@ -237,13 +238,18 @@ test("verify.sh's starts and turns.sh's comparison send the one request, Host an
   // Two starts of the base, and then one placement, base-p1, whose comparison asks A twice and B
   // once: five requests for the page, each with the same header names. A request with a client's
   // own User-Agent or Accept could be answered otherwise than the one the comparison makes.
-  const r = await verify(t, "one-request", "/page", { kind: "yielding", headers: "X-Plan: 1\n", pads: "1" });
+  const runId = "sealed-v1-0f8fad5b-d9cb-469f-a165-70867728950e";
+  const r = await verify(t, "one-request", "/page", { kind: "yielding", headers: "X-Plan: 1\n", pads: "1", runId });
   assert.equal(r.error, undefined, `verify.sh did not end within 60 s (${r.seconds} s): ${r.said}`);
   assert.equal(r.status, 0, r.said);
   const names = readFileSync(join(r.work, "names"), "utf8").split("\n").filter(Boolean);
   assert.deepEqual(names, Array(5).fill("host,x-plan"), `the requests for the page did not all send Host and the plan's header alone: ${names.join(" | ")}`);
   assert.ok(r.said.includes("verify: 1 placements answer as their unpadded binary"), r.said);
   assert.match(readFileSync(join(r.work, "verify", "verdicts.txt"), "utf8"), /^base-p1 as base: answers: same; body 2 bytes as received, sha256 [0-9a-f]{16} A and [0-9a-f]{16} B\n$/);
+  const seal = readFileSync(join(r.work, "verify", "base-p1", "answers", "handoff.json"));
+  const base = sha256(readFileSync(join(r.work, "bin", "base"))), pad = sha256(readFileSync(join(r.work, "bin", "base-p1")));
+  assert.equal(JSON.parse(seal).verification, `${runId} ${base} base-p1 ${pad}`);
+  assert.match(readFileSync(join(r.work, "verify", "base-p1.log"), "utf8"), new RegExp(`^turns: plain: handoff sha256 ${sha256(seal)}$`, "m"));
 });
 
 test("verify.sh uses the head pad list from a balanced plan, not the first list or caller environment", LINUX, async (t) => {
@@ -375,17 +381,21 @@ test("verify.sh takes no answer of another status than the plan's as evidence fo
 
 test("verify.sh and turns.sh take complete batches and use both starts' last reply in the mask proof", LINUX, async (t) => {
   const request = { method: "POST", body: "ok", batch: 3, path: "/page", headers: [] };
+  const runId = "sealed-v1-0f8fad5b-d9cb-469f-a165-70867728950e";
   const before = (work) => {
     writeFileSync(join(work, "plan", "plan.json"), JSON.stringify({ workloads: [{ name: "plain", status: 200, request, mask: [{ header: "x-nonce" }] }] }));
     writeFileSync(join(work, "plan", "request.lua"), requestScript(request));
   };
-  const pass = await verify(t, "batches", "/page", { kind: "batch", pads: "1", before });
+  const pass = await verify(t, "batches", "/page", { kind: "batch", pads: "1", before, runId });
   assert.equal(pass.status, 0, pass.said);
   assert.deepEqual(lines(join(pass.work, "slot")), Array.from({ length: 5 }, () => [1, 2, 3]).flat());
   writeFileSync(join(pass.work, "verify.log"), pass.stdout);
   replayWireStarts(pass.work, { status: 200, mask: [{ header: "x-nonce" }] }, wireProof(request));
   const ans = join(pass.work, "verify", "base-p1", "answers");
-  assert.deepEqual(JSON.parse(readFileSync(join(ans, "handoff.json"))).wire, wireProof(request));
+  const seal = JSON.parse(readFileSync(join(ans, "handoff.json")));
+  const base = sha256(readFileSync(join(pass.work, "bin", "base"))), pad = sha256(readFileSync(join(pass.work, "bin", "base-p1")));
+  assert.deepEqual(seal.wire, wireProof(request));
+  assert.equal(seal.verification, `${runId} ${base} base-p1 ${pad}`);
   assert.equal(readFileSync(join(ans, "B.3.body"), "utf8"), "3");
   const fail = await verify(t, "batch-stable", "/page", { kind: "batch-stable", pads: "1", before });
   assert.notEqual(fail.status, 0);

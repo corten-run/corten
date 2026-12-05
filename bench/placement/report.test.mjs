@@ -425,10 +425,10 @@ test("new plans refuse opaque scripts; replay cannot qualify a historical custom
   has(got.json.refused, "request.script is opaque");
 });
 
-function sameHandoff(put, dir, proof, digest = "1".repeat(16)) {
+function sameHandoff(put, dir, proof, digest = "1".repeat(16), verification) {
   const sha = (b) => createHash("sha256").update(b).digest("hex");
   const bodies = `body 12 bytes as received, sha256 ${digest} A and ${digest} B\n`;
-  const seal = JSON.stringify({ outcome: "same", diff: sha(""), bodies: sha(bodies), wire: proof }) + "\n";
+  const seal = JSON.stringify({ outcome: "same", diff: sha(""), bodies: sha(bodies), wire: proof, verification }) + "\n";
   for (const [file, data] of [["bodies.txt", bodies], ["diff.txt", ""], ["handoff.json", seal], ["verdict.txt", "answers: same\n"]]) put(join(dir, file), data);
   return `turns: plain: handoff sha256 ${sha(seal)}\n`;
 }
@@ -436,25 +436,52 @@ function sameHandoff(put, dir, proof, digest = "1".repeat(16)) {
 test("new known GET reports require post-stop answer seals but historical GET reports still read", () => {
   const at = join("change-plain", "p001", "answers");
   const runId = `sealed-v1-${RUN}`;
+  const bins = new Set();
+  let firstReceipt;
   const dir = results({ runId, touch: (res, put, r) => {
-    const bins = new Set();
     for (const s of r.schedule) {
       for (const b of sides(s.comparison, s.i, r.P, r.Q)) bins.add(b);
       const path = join(s.comparison, `p${String(s.i).padStart(3, "0")}`, "answers");
       const confirmed = sameHandoff(put, path);
       put(join(path, "confirmed.txt"), confirmed);
       const receipt = join(path, "..", "placement.txt");
+      firstReceipt ??= receipt;
       put(receipt, readFileSync(join(res, receipt), "utf8").replace(/^ended /m, `answers sha256 ${confirmed.trim().slice(-64)}\nended `));
     }
-    for (const b of bins) put(join("verify", `${b}.log`), sameHandoff(put, join("verify", b, "answers")));
+    const sha = (name) => Buffer.from(name.padEnd(32, ".")).toString("hex");
+    for (const b of bins) {
+      const side = b.replace(/-p\d+$/, "");
+      put(join("verify", `${b}.log`), sameHandoff(put, join("verify", b, "answers"), undefined, undefined, `${runId} ${sha(side)} ${b} ${sha(b)}`));
+    }
   } });
   assert.equal(report(dir).exit, 0);
+  const put = (file, value) => writeFileSync(join(dir, file), value);
+  const donor = [...bins].find((b) => b.startsWith("head-p")), target = [...bins].find((b) => b.startsWith("base-p"));
+  const targetLog = join("verify", `${target}.log`), targetHandoff = join("verify", target, "answers", "handoff.json");
+  const targetBodies = join("verify", target, "answers", "bodies.txt");
+  const savedLog = readFileSync(join(dir, targetLog)), savedHandoff = readFileSync(join(dir, targetHandoff)), savedBodies = readFileSync(join(dir, targetBodies));
+  // Bodies, verdict, and difference are identical. Moving just a genuine donor seal and its
+  // matching stop confirmation must fail on the binary pair, not on incidental body bytes.
+  put(targetLog, readFileSync(join(dir, "verify", `${donor}.log`)));
+  put(targetHandoff, readFileSync(join(dir, "verify", donor, "answers", "handoff.json")));
+  put(targetBodies, readFileSync(join(dir, "verify", donor, "answers", "bodies.txt")));
+  const transplanted = report(dir);
+  assert.equal(transplanted.exit, 2);
+  has(transplanted.json.refused, `${target}: the handoff does not name this run's verification binary pair`);
+  put(targetLog, savedLog);
+  put(targetHandoff, savedHandoff);
+  put(targetBodies, savedBodies);
+  const original = readFileSync(join(dir, firstReceipt), "utf8");
+  put(firstReceipt, original.replace(/^started \S+/m, "started 2026-04-31T12:00:00Z"));
+  const impossible = report(dir);
+  assert.equal(impossible.exit, 1);
+  has(Object.values(impossible.json.problems).flat(), "no valid UTC start and end instants");
+  put(firstReceipt, original);
   const verdict = join(dir, at, "verdict.txt");
   writeFileSync(verdict, "answers: differ only as the plan's expected difference says\n");
   const changed = report(dir);
   assert.equal(changed.exit, 1);
   has(changed.json.problems["change-plain"], "is not the verdict of the outcome");
-  const put = (file, value) => writeFileSync(join(dir, file), value);
   put(join(at, "confirmed.txt"), sameHandoff(put, at, undefined, "2".repeat(16)));
   const copied = report(dir);
   assert.equal(copied.exit, 1, "a consistent donor handoff cannot replace the placement's confirmation");

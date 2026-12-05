@@ -40,11 +40,11 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkedPlacement, checkedVerdict, regularBytes, replayWireStarts } from "./answers.mjs";
+import { checkedPlacement, regularBytes, replayWireStarts } from "./answers.mjs";
 import { mapText, readMap, record, refusals } from "./map.mjs";
 import { LINE_PHASES } from "./pads.mjs";
 import { DRAWS, eligibility, failing, LIMIT, SEED, sizeByRule } from "./pilot.mjs";
-import { binaryDigests, placementName, placementOrderError, placementRecord, unexpectedPlacements } from "./placement-record.mjs";
+import { binaryDigests, placementName, placementOrderError, placementRecord, unexpectedPlacements, verificationRecord } from "./placement-record.mjs";
 import { EVENTS, inputs, K_MAX, K_MIN, problems, resolve, setup } from "./plan.mjs";
 import { checkScript } from "./request.mjs";
 import { lines as scheduleLines, sides } from "./schedule.mjs";
@@ -181,7 +181,7 @@ export function read(dir) {
     if (!shas.has(b)) { refused.push(`${b}: not in sha256.txt`); continue; }
     if (verified.get(b) !== side) refused.push(`${b}: not verified to answer as its unpadded binary (verify/verdicts.txt)`);
     if (sealedAnswers) try {
-      checkedVerdict(join(dir, "verify", b, "answers"), regularBytes(join(dir, "verify", `${b}.log`)).toString("utf8"), `turns: ${W}`, ["same"], wire);
+      verificationRecord(dir, b, W, wire, shas, markedAnswers ? runId : null);
     } catch (e) { refused.push(`${b}: ${e.message}`); }
     if (!check(join("layout", `${b}.txt`), { pad, second })) refused.push(`${b}: no passing layout check for a pad of ${pad} bytes (layout/${b}.txt)`);
     if (second && !(secondPads.get(b)?.pad === pad && check(join("layout", `${b}-map.txt`), { pad, second: secondPads.get(b).second }))) refused.push(`${b}: no second pad's line with a passing map check (second-pads.txt, layout/${b}-map.txt)`);

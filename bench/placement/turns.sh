@@ -83,8 +83,8 @@
 # (set -e), so it is that line and status 4 together that say the answers differ and the stop
 # after them passed those checks.
 set -eu
-[ $# -eq 5 ] || { sed -n '2,82p' "$0"; exit 2; }
-out=$1; workload=$2; pairs=$3; abin=$4; bbin=$5
+[ $# -eq 5 ] || [ $# -eq 6 ] || { sed -n '2,82p' "$0"; exit 2; }
+out=$1; workload=$2; pairs=$3; abin=$4; bbin=$5; verification=${6:-}
 status=$STATUS; warmup=$WARMUP; secs=$TURN; events=$EVENTS; cpu=$CPU_SERVER; load=$CPU_LOAD; path=$REQ_PATH
 # One command of its own, so its status is the one checked (a pipeline's is its last stage's).
 columns=$(printf '%s\n' "$events" | sed 's/[^A-Za-z0-9,]/_/g')
@@ -249,9 +249,9 @@ fresh A; fresh B
 # difference says, or differ) and the SHA-256 of the handoff.json it sealed, and says why when it
 # fails, which ends this shell with status 1.
 if [ "$wire" = yes ]; then
-    res=$(exec 5>&- 6>&-; answers compare-wire "$ans" $aport $bport "$PLACEMENT_PLAN" "$workload" "$SCRIPT" "${EXPECT:-}") || exit 1
+    res=$(exec 5>&- 6>&-; answers compare-wire "$ans" $aport $bport "$PLACEMENT_PLAN" "$workload" "$SCRIPT" "${EXPECT:-}" ${verification:+--verification "$verification"}) || exit 1
 else
-    res=$(exec 5>&- 6>&-; answers compare "$ans" $aport $bport "$path" "$HEADERS" "$status" "$MASK_JSON" "${EXPECT:-}") || exit 1
+    res=$(exec 5>&- 6>&-; answers compare "$ans" $aport $bport "$path" "$HEADERS" "$status" "$MASK_JSON" "${EXPECT:-}" ${verification:+--verification "$verification"}) || exit 1
 fi
 outcome=${res%% *}; seal=${res#* }
 case $seal in *[!0-9a-f]*|'') fail "the answers' comparison named no handoff: $res";; esac

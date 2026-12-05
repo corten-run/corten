@@ -393,10 +393,10 @@ one of the commands above with its output under `<run dir>/log`:
 3. It runs each workload's pilot and then its gated part at the K that pilot sizes. After each
    part it rebuilds the expected schedule from the checked plan and, for the gated part, the
    pilot's result. It checks the saved schedule, then uses the same placement inventory and
-   receipt checks as the standalone report, including both binary digests and the order of
+   receipt checks as the standalone report, including both binary digests and the order of valid UTC
    starts and ends. It checks the post-stop handoff and verdict for every scheduled placement,
-   so editing `plan/resolved.json` cannot hide missing evidence. It
-   reads the bodies line through that handoff, not independently, and requires the two bodies
+   so editing `plan/resolved.json` cannot hide missing evidence. It reads the bodies line through
+   that handoff, not independently, and requires the two bodies
    the check kept: the release's on both sides of a pilot's or an A/A's placement, the release's and
    `main`'s in the change. `turns.sh` holds a placement of the change to the expected
    difference, which has the header lines that differ and a bodies line of the two bodies'
@@ -407,9 +407,11 @@ one of the commands above with its output under `<run dir>/log`:
 
    New `run-id` values start with `sealed-v1-`, and every placement records and must match that
    same ID. Each completed placement also records the answer seal the comparison produced,
-   so another placement's handoff cannot replace it. The standalone report checks
-   the verification logs and each placement's `answers/confirmed.txt`, sealed difference, bodies
-   and verdict, for the known GET as well as declarative requests. Historical known-GET runs
+   so another placement's handoff cannot replace it. The untimed verification proof also names
+   this run, the padded binary and the SHA-256s of both binaries it compared. Both readers
+   check that identity against the schedule's binaries and the saved build digests, so copying a
+   different verification log and its matching files does not pass even if the answers are alike.
+   The same checks apply to the known GET and declarative requests. Historical known-GET runs
    with bare IDs still read their saved verdicts; historical declarative runs still require
    their existing request-bound proof. The seal detects changes relative to the recorded
    confirmation, not replacement of an entire evidence tree and its confirmations.
