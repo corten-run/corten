@@ -71,6 +71,8 @@ local teardown of the connected upstream socket, without waiting for the peer.
 On the Linux production image, run `tests/json-terminal-peer-close.mjs` for a peer
 that closes before headers, and `tests/json-terminal-http.mjs` for stalls, with
 `node bench/fullstack/apps/drogon/TEST_PATH IMAGE STRACE_DIR` from the repository root.
+`tests/json-terminal-informational.mjs IMAGE` checks that a connection whose upstream answered
+only an informational status is not reused.
 The directory must contain a Linux `strace` binary and any libraries it needs that
 are absent from the image. Both traces check that both descriptors close before
 the reply write and that each payload sends exactly one upstream GET. The stall
