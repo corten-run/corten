@@ -7,7 +7,7 @@ import { Answers, OWN, cases, countCases, masked, named, recorded, screenDocumen
 
 test("pipelined counts omit split, turnover and HTTP/1.0 cases and refuse them when named", () => {
   assert.deepEqual(countCases(undefined, 1), Object.keys(cases));
-  const notPipelined = /^(?:(?:switch|close|get-10|empty-leading-lines|(?:long|short)-method-head|post-long-(?:many-fields|method-byte)|many-request-fields)(?:-own)?|get-10-log-own|quiet-timeout(?:-10)?-own|half-close-reply-own|abandoned-upload-cap-own|closing-drain-own|body-reset-own)$/;
+  const notPipelined = /^(?:(?:switch|close|get-10|empty-leading-lines|(?:long|short)-method-head|post-long-(?:many-fields|method-byte)|many-request-fields)(?:-own)?|get-10-log-own|quiet-timeout(?:-10)?-own|half-close-reply-own|abandoned-upload-cap-own|closing-drain-own|body-reset-own|stalled-offer-own)$/;
   assert.deepEqual(countCases(undefined, 16), Object.keys(cases).filter((name) => !name.includes("-split") && !notPipelined.test(name)));
   for (const name of ["get-10", "get-10-own", "get-10-log-own"]) {
     assert.throws(() => countCases(`get,${name}`, 16), /does not pipeline HTTP\/1\.0/);
@@ -15,7 +15,7 @@ test("pipelined counts omit split, turnover and HTTP/1.0 cases and refuse them w
   for (const name of ["unstaged-any-long-split", "unstaged-any-long-split-own"]) {
     assert.throws(() => countCases(`get,${name}`, 16), /one split head at a time/);
   }
-  for (const name of ["switch", "switch-own", "close", "close-own", "quiet-timeout-own", "quiet-timeout-10-own", "half-close-reply-own", "abandoned-upload-cap-own", "closing-drain-own", "body-reset-own"]) {
+  for (const name of ["switch", "switch-own", "close", "close-own", "quiet-timeout-own", "quiet-timeout-10-own", "half-close-reply-own", "abandoned-upload-cap-own", "closing-drain-own", "body-reset-own", "stalled-offer-own"]) {
     assert.throws(() => countCases(`get,${name}`, 16), /one request per connection/);
   }
 });
@@ -53,6 +53,19 @@ test("the body reset capture allows only the interim reply", () => {
   for (const wrong of [Buffer.alloc(0), interim.subarray(0, -1), Buffer.concat([interim, answer("")])]) {
     assert.match(recorded(name, wrong).why ?? "", /not one exact 100 Continue before the reset/);
   }
+});
+
+test("the stalled offer capture has sixteen ordered answers and no more", () => {
+  const name = "stalled-offer-own";
+  const answers = Array.from({ length: 16 }, (_, i) => answer(String(i + 1), "Content-Type: text/plain; charset=utf-8\r\nDate: now\r\n"));
+  const full = Buffer.concat(answers);
+  const good = recorded(name, full);
+  assert.equal(good.why, null);
+  assert.equal(good.bytes.latin1Slice(), full.latin1Slice().replaceAll("Date: now", "Date: -"));
+  for (const wrong of [full.subarray(0, -1), Buffer.concat([...answers, answers[0]]), Buffer.concat([full, Buffer.from("extra")])]) {
+    assert.match(recorded(name, wrong).why ?? "", /expected 16 complete answers and no more/);
+  }
+  assert.match(recorded(name, Buffer.concat([answers[1], answers[0], ...answers.slice(2)])).why ?? "", /answer 1: not the body/);
 });
 
 test("prefill cases require HTML with the exact value and rendered bounds", () => {
@@ -268,10 +281,11 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "abandoned-upload-cap-own": ["discard", `POST /discard HTTP/1.1\r\n${host}Content-Length: 32768\r\nExpect: 100-continue\r\n\r\nx${"y".repeat(24 * 1024)}`, "close", "discard-upload", "own"],
     "closing-drain-own": ["switch", `GET /socket HTTP/1.1\r\n${host}Connection: close\r\n\r\n${`GET /socket HTTP/1.1\r\n${host}\r\n`.repeat(128)}`, "close", "closing-drain", "own"],
     "body-reset-own": ["api", `POST /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Content-Type: text/plain\r\nContent-Length: 400\r\nExpect: 100-continue\r\n\r\n `, "close", "body-reset", "own"],
+    "stalled-offer-own": ["stalled-offer", Array.from({ length: 16 }, (_, i) => `GET /unstaged11?a=${i + 1} HTTP/1.1\r\n${host}\r\n`).join(""), "close", "stalled-offer", "own"],
   };
   assert.deepEqual(
     Object.fromEntries(
-      Object.entries(cases).map(([name, { configuration, hosts, own, accessLog, request, before, afterPost, turnover, quiet, replyAfterFin, discardUpload, closingDrain, bodyReset }]) => [name, [configuration, request(8123).latin1Slice(), ...(hosts === undefined ? [] : [hosts]), ...(turnover ? [turnover] : []), ...(quiet ? [`fin-${quiet}`] : []), ...(replyAfterFin ? ["fin-before-reply"] : []), ...(discardUpload ? ["discard-upload"] : []), ...(closingDrain ? ["closing-drain"] : []), ...(bodyReset ? ["body-reset"] : []), ...(afterPost ? ["after-post"] : []), ...(own ? ["own"] : []), ...(before ? [before] : []), ...(accessLog ? ["log"] : [])]]),
+      Object.entries(cases).map(([name, { configuration, hosts, own, accessLog, request, before, afterPost, turnover, quiet, replyAfterFin, discardUpload, closingDrain, bodyReset, stalledOffer }]) => [name, [configuration, request(8123).latin1Slice(), ...(hosts === undefined ? [] : [hosts]), ...(turnover ? [turnover] : []), ...(quiet ? [`fin-${quiet}`] : []), ...(replyAfterFin ? ["fin-before-reply"] : []), ...(discardUpload ? ["discard-upload"] : []), ...(closingDrain ? ["closing-drain"] : []), ...(bodyReset ? ["body-reset"] : []), ...(stalledOffer ? ["stalled-offer"] : []), ...(afterPost ? ["after-post"] : []), ...(own ? ["own"] : []), ...(before ? [before] : []), ...(accessLog ? ["log"] : [])]]),
     ),
     all,
   );

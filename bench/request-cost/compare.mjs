@@ -66,6 +66,7 @@ import { cases, postReadBounds, recorded } from "./requests.mjs";
 import { discardPlan } from "./abandoned-upload.mjs";
 import { closingDrainPlan } from "./closing-drain.mjs";
 import { resetPlan } from "./body-reset.mjs";
+import { OFFER_REPLIES } from "./stalled-offer.mjs";
 
 /** Idle readings taken on each build, and the counts of a case `count.mjs` takes in a run. */
 export const RUNS = 3;
@@ -166,9 +167,9 @@ export function figure(text, expect, refused) {
   const scenario = cases[String(expect.case)];
   const turnover = scenario?.turnover;
   const witnessed = (/** @type {any} */ reading) => {
-    const receipt = scenario?.bodyReset ? reading.resetReads : scenario?.closingDrain ? reading.drainReads : scenario?.discardUpload ? reading.discardReads
+    const receipt = scenario?.stalledOffer ? reading.offerReads : scenario?.bodyReset ? reading.resetReads : scenario?.closingDrain ? reading.drainReads : scenario?.discardUpload ? reading.discardReads
       : scenario?.replyAfterFin ? reading.finReply : scenario?.afterPost ? reading.postReads : null;
-    if (!scenario?.afterPost && !scenario?.replyAfterFin && !scenario?.discardUpload && !scenario?.closingDrain && !scenario?.bodyReset) return true;
+    if (!scenario?.afterPost && !scenario?.replyAfterFin && !scenario?.discardUpload && !scenario?.closingDrain && !scenario?.bodyReset && !scenario?.stalledOffer) return true;
     if (receipt?.case !== expect.case || !Number.isSafeInteger(receipt.port) || receipt.port < 1 || receipt.port > 65535) return false;
     if (scenario.discardUpload) {
       const { head, first, tail } = discardPlan(receipt.port);
@@ -183,6 +184,8 @@ export function figure(text, expect, refused) {
       return receipt.head === head && receipt.first === first && receipt.connections === WARM + found.requests;
     }
     const request = scenario.request(receipt.port);
+    if (scenario.stalledOffer) return receipt.requestBytes === request.length && receipt.replies === OFFER_REPLIES &&
+      receipt.connections === WARM + found.requests && receipt.offers?.warm === WARM && receipt.offers?.counted === found.requests;
     if (scenario.replyAfterFin) return receipt.requestBytes === request.length && receipt.connections === WARM + found.requests;
     const { head, bodyEnd, end } = postReadBounds(request);
     return receipt.head === head && receipt.end === end && Array.isArray(receipt.starts) &&
@@ -522,7 +525,8 @@ export function compare(base, head, { description = "", names = { base: "base", 
     return [found.base?.figure ?? null, found.head.figure];
   };
 
-  const labelFor = (/** @type {string} */ name) => cases[name]?.afterPost ? `${code(name)} (per connection)` : code(name);
+  const perConnection = (/** @type {string} */ name) => cases[name]?.afterPost || cases[name]?.stalledOffer;
+  const labelFor = (/** @type {string} */ name) => perConnection(name) ? `${code(name)} (per connection)` : code(name);
   const instructions = [...namesOfCases.map((name) => ({ name, file: `count-${name}.json`, label: labelFor(name) })), ...DEEP.map((name) => ({ name, file: `count-16-${name}.json`, label: `${code(name)}, 16 at a time` }))].map(({ name, file, label }) => {
     const [b, h] = figuresFor(file, `${label}'s instructions`);
     const waived = waiveComparison(name, h !== null);
@@ -538,7 +542,7 @@ export function compare(base, head, { description = "", names = { base: "base", 
     if (!b || !h) return [label, b ? whole(b.median) : "none", h ? whole(h.median) : "none", "", "", runs(b), runs(h), waived ? "not compared" : "no figure"];
     const high = over(b.median, h.median);
     // The budget in instructions is the most a case may rise by: 0.5% of base's, rounded down.
-    if (high) against.push(`${label} runs ${whole(h.median - b.median)} more instructions ${cases[name]?.afterPost ? "per connection" : "a request"} than base's ${whole(b.median)}, over the budget of ${whole(Math.floor(b.median / 200))} (+0.5%)`);
+    if (high) against.push(`${label} runs ${whole(h.median - b.median)} more instructions ${perConnection(name) ? "per connection" : "a request"} than base's ${whole(b.median)}, over the budget of ${whole(Math.floor(b.median / 200))} (+0.5%)`);
     return [label, whole(b.median), whole(h.median), signed(h.median - b.median), percent(b.median, h.median, 3), runs(b), runs(h), high ? "over the budget" : ""];
   });
 
@@ -558,7 +562,7 @@ export function compare(base, head, { description = "", names = { base: "base", 
     const after = h.allocations;
     const more = after - before;
     const difference = `in ${whole(h.requests)}`;
-    if (more > 0) against.push(`${code(name)} makes ${whole(more)} more allocations ${difference} ${cases[name]?.afterPost ? "connections" : "requests"} (${whole(before)} to ${whole(after)})`);
+    if (more > 0) against.push(`${code(name)} makes ${whole(more)} more allocations ${difference} ${perConnection(name) ? "connections" : "requests"} (${whole(before)} to ${whole(after)})`);
     return [labelFor(name), each(b), each(h), `${signed(more)} ${difference}`, percent(before, after), calls(b), calls(h), more > 0 ? "rose" : ""];
   });
 
@@ -696,12 +700,14 @@ export function compare(base, head, { description = "", names = { base: "base", 
   }
 
   const pairs = namesOfCases.filter((name) => cases[name]?.afterPost);
+  const offers = namesOfCases.filter((name) => cases[name]?.stalledOffer);
   const markdown = [
     `## What a request costs: ${code(short(names.head))} against ${code(short(names.base))}`,
     verdict,
     ...(single ? ["The tables show one set of observed readings, not a comparison."] : oneBinary === undefined ? [] : ["The tables below show the available readings from two runs of one binary, not a comparison of two binaries."]),
     answered,
     ...(pairs.length > 0 ? [`For ${pairs.map(code).join(", ")}, the instructions and allocations are per connection and include both requests, not just the refusal.`] : []),
+    ...(offers.length > 0 ? [`For ${offers.map(code).join(", ")}, the instructions and allocations are per connection and include all ${OFFER_REPLIES} requests, not just the offer.`] : []),
     "### Instructions per request or connection",
     table(single ? ["Case", "Observed median", "Counts"] : ["Case", "Base", "Head", "Difference", "Percent", "Base's counts", "Head's counts", "Rule"], instructions),
     "### Allocations per request or connection",

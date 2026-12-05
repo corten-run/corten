@@ -3,6 +3,7 @@
 import zlib from "node:zlib";
 import { abandonedUpload, CONTINUE } from "./abandoned-upload.mjs";
 import { resetUpload } from "./body-reset.mjs";
+import { OFFER_REPLIES, offerRequests } from "./stalled-offer.mjs";
 import { closingPipeline } from "./closing-drain.mjs";
 
 /** The header lines a browser sends with a navigation (Firefox 140's). */
@@ -107,10 +108,11 @@ const prefill = (/** @type {RegExp} */ input) => new RegExp(PREFILL_START.source
  * `discardUpload` checks the quiet 503 at the upload cap without sending FIN.
  * `closingDrain` sends a closing request and a queued pipeline, then FIN; only the first reply is expected.
  * `bodyReset` resets an incomplete upload after reading 100 Continue.
+ * `stalledOffer` sends a batch and FIN, then expects the ordered replies from the one offer.
  * `afterPost` requires the kept `post` answer before the closing answer, on each connection.
  * `keep10` sends one request at a time on a kept HTTP/1.0 connection and requires that mode in the answer.
  * `accessLog` enables `App::access_log` and the probe's access event sink (`PROBE_ACCESS_LOG=1`).
- * @typedef {{ configuration: "api" | "pages" | "public-page" | "screen" | "switch" | "answers" | "rebuilt" | "prefills" | "short-head" | "quiet" | "fin-reply" | "discard", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, afterPost?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string, status?: 204 | 400 | 431 | 501 | 503, allow?: string }} Case
+ * @typedef {{ configuration: "api" | "pages" | "public-page" | "screen" | "switch" | "answers" | "rebuilt" | "prefills" | "short-head" | "quiet" | "fin-reply" | "discard" | "stalled-offer", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string, status?: 204 | 400 | 431 | 501 | 503, allow?: string }} Case
  * @type {Record<string, Case>}
  */
 const off = {
@@ -262,6 +264,10 @@ export const cases = {
   "body-reset-own": {
     configuration: "api", own: true, turnover: "close", bodyReset: true, body: "",
     request: (port) => { const { head, first } = resetUpload(port); return Buffer.concat([head, first]); },
+  },
+  "stalled-offer-own": {
+    configuration: "stalled-offer", own: true, turnover: "close", stalledOffer: true,
+    request: offerRequests, body: "", type: "text/plain; charset=utf-8",
   },
 };
 
@@ -430,9 +436,17 @@ export function recorded(name, bytes) {
   if (interim && !bytes.subarray(0, interim.length).equals(interim)) return { bytes, why: "not one exact 100 Continue before the final answer" };
   const reader = new Answers();
   const frames = reader.push(interim ? bytes.subarray(interim.length) : bytes);
-  const count = expected?.afterPost ? 2 : 1;
+  const count = expected?.stalledOffer ? OFFER_REPLIES : expected?.afterPost ? 2 : 1;
   if (frames.length !== count || reader.pending) {
-    return { bytes, why: count === 2 ? "expected two complete answers and no more" : "not one whole answer and no more" };
+    return { bytes, why: expected?.stalledOffer ? `expected ${OFFER_REPLIES} complete answers and no more`
+      : count === 2 ? "expected two complete answers and no more" : "not one whole answer and no more" };
+  }
+  if (expected?.stalledOffer) {
+    for (const [i, frame] of frames.entries()) {
+      const why = checkAnswer(name, { ...expected, replyAfterFin: true, body: String(i + 1) }, frame);
+      if (why) return { bytes, why: `answer ${i + 1}: ${why}` };
+    }
+    return { bytes: Buffer.concat(frames.map(masked)), why: null };
   }
   if (expected?.afterPost) {
     const wrong = checkAnswer("post", /** @type {Case} */ (cases.post), /** @type {Buffer} */ (frames[0]), true);

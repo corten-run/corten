@@ -79,6 +79,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `abandoned-upload-cap-own` | `discard`, with `App::own_http1(true)` and a 4 ms send timeout | An HTTP/1.1 POST with `Expect: 100-continue`: send one byte to the handler, then 24 KiB to discard, without completing the body or sending FIN | One exact interim 100, then an empty 503 with `Cache-Control: private, no-store` and `Connection: close`, then clean EOF |
 | `closing-drain-own` | `switch`, with `App::own_http1(true)` over plain TCP | `GET /socket` with `Connection: close`, then 128 queued GETs and FIN on that socket | One length-framed 200 with `ok` and `Connection: close`, then clean EOF |
 | `body-reset-own` | `api`, with `App::own_http1(true)` | `POST /baseline11?a=1&b=2` with `Expect: 100-continue`, one byte of the declared 400, then TCP reset after that byte is read | One exact `100 Continue` before the reset; no final reply is expected |
+| `stalled-offer-own` | `stalled-offer`, with `App::own_http1(true)` and a probe-only transport wrapper | Sixteen small numbered GETs, then FIN; the wrapper keeps the writer pending until it presents the read error | Sixteen whole 200s with bodies 1 to 16 in order, then clean EOF |
 | `unstaged` | `api` | `GET /unstaged11?a=1&b=2`: the same answer from a route that says `unstaged` | `3` |
 | `pipeline` | `api` | `GET /pipeline`: an `unstaged` route | `ok` |
 | `text` | `pages` | `GET /text` | `ok` |
@@ -116,7 +117,8 @@ for review; it does not measure native submission or browser work.
 **The cases with the switch on.** Every case without `-own` runs with `App::own_http1` off, as
 an app has it unless it asks. All but `get-handed-own`, `quiet-timeout-own`,
 `quiet-timeout-10-own`, `half-close-reply-own`, `abandoned-upload-cap-own`,
-`closing-drain-own` and `body-reset-own` repeat switch-off requests, so that a change to Corten's own HTTP/1.1 connection
+`closing-drain-own`, `body-reset-own` and `stalled-offer-own` repeat switch-off requests,
+so that a change to Corten's own HTTP/1.1 connection
 ([design Choice 78](../../docs/design.md#choice-own-http1)) is counted. These include the bare
 `get`, `unstaged` and `pipeline` (also 16 at a time), `get-browser` and `page-browser` with a
 browser's lines, and `unstaged-any-long`, whose head is longer than the connection's first read
@@ -441,6 +443,18 @@ is still incomplete. Corten reports a read failure to the pending body reader. T
 trace must end with that socket closed. An answer-only capture holds just the interim
 reply; it does not prove what error the server read. The count includes connection
 turnover, not just error handling, and has no switch-off counterpart.
+
+The stalled offer uses a probe-only `serve_wrapped` transport. It holds output until
+the first write has returned pending and the real socket has read the client's FIN.
+It presents that EOF as `UnexpectedEof` and lets the pending writer take what it can in
+the same poll. A TCP reset could not demonstrate successful delivery of the replies.
+This is a controlled read error, not a TLS test or a claim that plain TCP treats FIN as
+an error. The serving thread's syscall trace has to show the whole request batch, then
+EOF, a single write of the small reply batch, write-side shutdown and close on every
+socket. The two Callgrind dumps also have to show calls to Corten's `Conn::offer` totaling
+one per connection in each window. The answer check requires all sixteen complete replies
+in order. The figures include all sixteen requests per connection and the wrapper, not
+just the offer. There is no switch-off equivalent to the Corten offer.
 
 The wait is not the proof. Both kinds of run count direct external calls to `free` whose
 Callgrind caller name contains `corten::watch::Clock`'s `start` or `tick` on a thread other

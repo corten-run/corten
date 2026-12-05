@@ -227,10 +227,12 @@ async fn check_mode(address: std::net::SocketAddr, own: bool) -> std::io::Result
     Ok(())
 }
 
+mod stalled_offer;
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: <port> <api|short-head|pages|public-page|answers|rebuilt|screen|check-mode|switch|prefills|quiet|fin-reply|discard>";
+    let usage = "usage: <port> <api|short-head|pages|public-page|answers|rebuilt|screen|check-mode|switch|prefills|quiet|fin-reply|discard|stalled-offer>";
     let port: u16 = args.get(1).ok_or(usage)?.parse()?;
     if args.get(2).is_some_and(|name| name == "rebuilt") {
         if own_http1()? {
@@ -241,7 +243,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(corten::serve_on(vec![listener], app).await?);
     }
     let app = match args.get(2).map(String::as_str) {
-        Some("api") => App::new(Routes::new()).api(url::api),
+        Some("api" | "stalled-offer") => App::new(Routes::new()).api(url::api),
         Some("short-head") => App::new(Routes::new()).api(url::api).max_request_head(300),
         Some("quiet") => App::new(quiet_routes::router()).send_timeout(std::time::Duration::from_millis(4)),
         Some("pages") => App::new(pages::router()),
@@ -258,6 +260,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let requested = own_http1()?;
     let (app, own) = if requested { switched(app, requested)? } else { (app, false) };
     let app = access_log(app)?;
+    if args[2] == "stalled-offer" {
+        if !own {
+            return Err("stalled-offer requires Corten's own HTTP/1.1 connection".into());
+        }
+        let listener = listen(port, &args[2], own)?;
+        let wrap = |stream| std::future::ready(Ok::<_, std::io::Error>(stalled_offer::StalledOffer::new(stream)));
+        return Ok(corten::serve_wrapped(vec![listener], wrap, app).await?);
+    }
     let listener = listen(port, &args[2], own)?;
     let address = listener.local_addr()?;
     let serve = corten::serve_on(vec![listener], app);

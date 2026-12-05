@@ -1,0 +1,1 @@
+- The [request-cost kit](https://github.com/corten-run/corten/blob/main/bench/request-cost/README.md#the-cases) counts a queued batch of HTTP/1.1 replies offered after a read fails with the writer stalled, and checks that all replies arrive in order.

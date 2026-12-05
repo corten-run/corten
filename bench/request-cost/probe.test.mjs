@@ -12,6 +12,7 @@ import { abandonedUpload, checkDiscardReads, CONTINUE, expectContinue } from "./
 import { checkClosingDrains } from "./closing-drain.mjs";
 import { checkBodyResets, resetUpload } from "./body-reset.mjs";
 import { checkFinReplies } from "./fin-reply.mjs";
+import { checkOfferWrites, offerCalls } from "./stalled-offer.mjs";
 import { cases, postReadBounds } from "./requests.mjs";
 import { checkPostReads, checkSplitReads, followReads } from "./split-reads.mjs";
 
@@ -45,6 +46,35 @@ const data = read("[sync] --> Success(0x25)");
 const eof = read("[sync] --> Success(0x0)");
 const write = (result = "[sync] --> Success(0x2)", fd = 4) => `SYSCALL[7,1](20) sys_writev ( ${fd}, 0x123, 1 ) ${result}`;
 const plan = { requestBytes: 37, connections: 1 };
+
+test("a stalled offer's writes and shutdown follow that socket's EOF", async () => {
+  const plan = { requestBytes: 37, connections: 1 };
+  const shut = "SYSCALL[7,1](48) sys_shutdown ( 4, 1 ) [sync] --> Success(0x0)";
+  const complete = [accept, data, eof, write(), shut, close];
+  assert.deepEqual(await checkOfferWrites(complete, plan), plan);
+  assert.deepEqual(await checkOfferWrites([...complete, ...complete], { ...plan, connections: 2 }), { ...plan, connections: 2 });
+  for (const [lines, why] of [
+    [[accept, data, write(), eof, shut, close], /did not write the small batch once after EOF/],
+    [[accept, eof, write(), shut, close], /saw EOF before the whole batch/],
+    [[accept, data, read("[sync] --> Failure(0x68)"), write(), shut, close], /kernel read error rather than EOF/],
+    [[accept, data, read("[sync] --> Success(0)", 9), write(), shut, close], /did not write the small batch once after EOF/],
+    [[accept, data, eof, write(), write(), shut, close], /did not write the small batch once after EOF/],
+    [[accept, data, eof, write(), shut, shut, close], /did not shut its write side once/],
+    [[accept, data, eof, write(), close], /closed without the completed write-side shutdown/],
+    [[accept, data, eof, write(), shut], /lacks a completed close/],
+  ]) {
+    assert.ok(why instanceof RegExp && Array.isArray(lines));
+    await assert.rejects(checkOfferWrites(lines, plan), why);
+  }
+});
+
+test("a count uses calls to the production offer, not the adapter or a name prefix", () => {
+  const part = (name, n) => `cfn=${name}\ncalls=${n} 0x0\n0x0 100\n`;
+  const other = part("probe::stalled_offer::offer", 400) + part("corten::h1::Conn::offer_again", 5);
+  const hit = part("<corten::h1::Conn<corten::watch::Watched<probe::StalledOffer<TcpStream>>>>::offer", 239);
+  assert.equal(offerCalls(other + hit + part("corten::h1::Conn<I>::offer", 1)), 240);
+  assert.equal(offerCalls(other + hit.replace("cfn=", "fn=")), 0);
+});
 
 test("an incomplete body reset is proved by a same-socket read error after the interim and prefix", async () => {
   const plan = { head: 37, first: 1, connections: 1 };
