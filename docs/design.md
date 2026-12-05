@@ -14266,6 +14266,25 @@ rules something out.
     the head-limit, cut and `CONNECT` classes together are one stream in 452, the half-close
     class one in 326, and the stricter classes and the tenth one in 4,850 at most (the third class).
 
+    The final reviews then held two of the judge's rules to evidence apart from the class's
+    shape. An answer of the app's to a body refused by the second or sixth class's rule is
+    listed only where it is the fixture's answer to that request, given the body's data before
+    the refused line and then the error the connection gives the app (above); and a refusal
+    behind an unused `Upgrade` or a refused `CONNECT` that hyper cut is taken without a replay
+    only where the head behind the answered requests, in the bytes hyper's connection accepted,
+    can reach no app (above). The canonical run, with the stream trace, in release builds
+    without link-time optimization, gives with all features 256,094 alike and 1,724 listed
+    (233, 8, 59, 321, 112, 28, 0, 3, 960 and 0; 30 refusals and one limit refusal held by a
+    replay, and no half-close behind a refused CONNECT), and without `compress` 256,132 alike
+    and 1,686 listed (233, 8, 59, 283, 112, 28, 0, 3, 960 and 0; 36, 1 and none); none failed.
+    Read stream by stream against this branch's run before the change, which gave the earlier
+    pins, one stream moved, the same in both builds: 15455, of the fourth class, whose 400 hyper
+    cut at 64 of its 75 bytes, was listed by the status code the cut reached, and is listed now
+    because hyper's replay over a wide pipe sends Corten's outcome exactly; the bytes hyper's
+    connection accepted show no head the parser refuses, so the status code alone did not show
+    the cut was hyper's own refusal. No answer to a refused body the class lists differs from
+    the fixture's. The nine more seeds at 30,000 streams pass with each feature set.
+
     Hosted coverage starts at the merge that adds the long run to required CI. The required
     run normally tests the pull request's candidate merge as it stood when checked, and runs again
     on tested `main` tips. A [verified prose-only PR](../CONTRIBUTING.md#checks) can reuse the full
