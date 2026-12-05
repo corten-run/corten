@@ -12562,9 +12562,9 @@ rules something out.
     with a `GET` behind each and holds both sides of it: this connection's refusal, and that
     hyper answers one of the two requests at the most and gives the app `a=b` as the body's
     one trailer. `a_bare_lf_fails_the_trailer_without_waiting_for_more` holds the decoder to
-    refusing as soon as it reads the LF. It is the gate's second listed class (below). What hyper does there it does
-    on every connection of an app that has not asked for the switch; it is recorded here and
-    has not been reported to hyper.
+    refusing as soon as it reads the LF. It is the gate's second listed class (below). This
+    hyper behavior applies to apps that opt out with `App::own_http1(false)`; it is recorded
+    here and has not been reported to hyper.
 
     The second: **a head with both a `Content-Length` and a `Transfer-Encoding` line is a
     400**, in either order and whatever either says, and the connection is closed with nothing
@@ -14767,10 +14767,11 @@ rules something out.
     record dispatch order and count for fixed response outcomes, and the fixed comparisons
     check tagged dispatch order as well as wire bytes, including all orders of `304`, `HEAD`
     and ordinary answers); a write or flush that fails
-    (a fixed test injects each on both connections), and a read that fails, which no test
-    injects on either connection: an IO error from the socket's read is sent by neither the gate
-    nor a fixed test; more than four requests in a generated stream, so the bound of 16 answers
-    between completed drains and flushes is reached by fixed tests alone; trailers as the app
+    (a fixed test injects each on both connections), and an IO error from the socket's read
+    (the gate injects none; fixed tests inject read errors on this connection through a
+    scripted transport, and none on hyper's); more than four requests in a generated stream,
+    so the bound of 16 answers between completed drains and flushes is reached by fixed tests
+    alone; trailers as the app
     is given them, which the gate's route that says what it was given does not hash (its
     fingerprint has the head and the body's bytes), so the gate compares how trailers frame a
     body and not what the app reads of them, which the fixed `/framing` comparisons in
