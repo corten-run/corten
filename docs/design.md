@@ -13316,11 +13316,15 @@ rules something out.
     where the walk ends it, and each chunked body among them is whole in the grammar of RFC 9112
     section 7.1 and not only as hyper's more lenient reader takes it or walked past it unread: each
     size line a size in hexadecimal digits, the extensions the grammar has and a CRLF, each chunk
-    its bytes and a CRLF, each trailer a field line and a CRLF, and an empty line, a CRLF alone
-    (framing that parser refuses, and such a body that breaks the grammar, this connection refuses
-    and closes behind; its limits on a body's extensions and trailers are not held there, as the
-    end of this class's account says;
-    `an_answer_more_behind_a_body_outside_the_grammar_is_not_listed`), and those requests, sent
+    its bytes and a CRLF, each trailer a field line and a CRLF, and an empty line, a CRLF alone,
+    and inside this connection's limits on a body, as its reader counts them: less than 16 KiB of
+    extensions in the body, with the zeros before a size's first other digit and the spaces and
+    tabs before a `;`, no more than 100 trailers, and trailers shorter than the stream's limit on a
+    head with the empty line behind them (framing that parser refuses, and such a body that breaks
+    the grammar or passes a limit, this connection refuses and closes behind;
+    `an_answer_more_behind_a_body_outside_the_grammar_is_not_listed`,
+    `an_answer_more_behind_a_body_past_the_connections_limits_is_not_listed`,
+    `the_strict_walk_holds_a_body_to_the_connections_limits_as_its_reader_does`), and those requests, sent
     alone to hyper's connection in one write over a wide pipe,
     are answered with exactly Corten's bytes, and its answer and close to the gate's last
     request where Corten's answered that too; where it did not, the client had closed its side
@@ -13337,8 +13341,9 @@ rules something out.
     (`a_head_the_request_parser_refuses_left_unrefused_behind_a_half_close_is_not_answered_on`,
     `a_head_the_request_parser_refuses_is_read_as_it_reads_one`), and bytes not yet a whole head
     that reach the limit, the empty lines before them counted, which this connection refuses
-    without waiting for the rest: its 431, its 501 where a method fills the limit, or its 431 for
-    empty lines that fill it
+    without waiting for the rest: its 431, or its 501 where a method fills the limit (empty lines
+    alone fill no limit the gate sends under: they are its 431 only under a limit of 34 bytes or
+    fewer, and more than 32 bytes of them are its 400 first)
     (`an_unfinished_head_at_the_limit_left_unrefused_behind_a_half_close_is_not_listed`), or the
     last request it answered asked to close and hyper's closes behind it alone too, or Corten's
     closed behind an answer given before that
@@ -13349,17 +13354,20 @@ rules something out.
     answer of another body, a connection kept where hyper's alone closes, or a refusal not
     closed behind, is not of the class
     (`requests_answered_on_behind_hyper_close_are_listed_only_as_hyper_answers_them_alone`).
-    The class does not hold two kinds of this connection's refusals. More than 32 bytes of empty
+    The class does not hold one kind of this connection's refusals: more than 32 bytes of empty
     lines before a head behind a half-close, short of the limit, which this connection refuses
     with its 400 and hyper's takes as RFC 9112 section 2.2 lets it: a regression that left them unrefused
-    would answer as hyper's does, which no class can see. And the walk of the requests answered
-    does not hold this connection's limits on a body's extensions (16 KiB of them in a body) and
-    trailers (100 lines, and the limit on a head in bytes), so a body in the grammar that passes
-    one is walked as whole where this connection refuses it. No body the gate makes comes near the
-    first two: at most six chunks with an extension of eight bytes or fewer each, and three
-    trailers of a few bytes, four where the one edit a stream may have repeats a line. One reaches
-    the third only where that edit swaps a request's long line (up to 1,500 bytes) in among a
-    body's trailers, under the lower limit on a head, 700 bytes.
+    would answer as hyper's does, which no class can see. Its reading of a head as refused is
+    stricter than this connection where no parse of this connection's sees bytes the common
+    parser refuses before the client's end, behind which it closes unanswered; that can only
+    leave a stream unlisted. The gate's generator reaches two of the body limits the walk holds,
+    each through the one edit a stream may have moving lines in among a body's trailers: more than
+    100 trailers, where a body that stops before its empty line takes the lines of a request with
+    more than a head may have (90 to 109 numbered lines) for trailers, that request's line removed
+    or moved; and trailers past 700 bytes, the lower limit on a head, where the edit swaps in a
+    request's long line (a value of up to 1,499 bytes, the line 1,507) or a body's bytes with no
+    line end, which join the next trailer into one line. No route it has comes near 16 KiB of
+    extensions in a body.
     The fifth class also takes a whole `CONNECT` behind which the client closed its side, which
     Corten's refuses with its exact 501 and hyper's answers nothing to, but only where hyper's
     opens the tunnel, behind the same answers, when a replay sends the same writes from a client
@@ -13995,17 +14003,18 @@ rules something out.
     A fifth pair of reviews (`d1af677ea`) again found no defect of the connection. Real, and a
     negative control now: behind a half-close, bytes not yet a whole head that had reached the
     limit on a head were taken as unrefused, where this connection refuses them without waiting
-    for the rest (its 431, or its 501 where the method fills the limit, or its 431 for empty lines
-    that fill it), so an outcome answering the requests before them and closing without that
+    for the rest (its 431, or its 501 where the method fills the limit; empty lines alone fill no
+    limit the gate sends under), so an outcome answering the requests before them and closing without that
     refusal was listed. Built as a unit test through the judge and run before the change: a value
     of 700 bytes with no line end behind two answered requests, a head as long as the limit and a
     method that fills it were each listed, and a head a byte short of it is listed before and
     after, the control. The gate's reading of a head not yet whole is also held against this
     connection at limits small enough for empty lines to fill. Named as not held rather than
     added: more than 32 bytes of empty lines short of the limit, and the limits on a body's
-    extensions and trailers (above); reading the gate's generator for the second found that a
-    stream's one edit can swap a long line in among a body's trailers past the lower limit, which
-    the review's account had not. Wording, checked by reading: which lengths are a 431 and which
+    extensions and trailers, which the sixth round holds (below); reading the gate's generator for
+    the second found one route past the lower limit on trailer bytes, a long line a stream's one
+    edit swaps in among a body's trailers, which the review's account had not, and the sixth
+    security review found two more. Wording, checked by reading: which lengths are a 431 and which
     a 400, the 431 a long target gets at both of the gate's limits, the walker's bound on the end
     of the chunk data, and the fourth round's account of its mutants and of what was tested before
     its changes. Each part of the new condition was then taken out in turn (that a head not yet
@@ -14018,6 +14027,39 @@ rules something out.
     features) has no stream that fails, and every class is inside its bound at each seed. Over the
     batch the head-limit, cut and `CONNECT` classes together are one stream in 455, the half-close
     class one in 322, and the stricter classes and the tenth one in 4,746 at most (the third class).
+
+    A sixth pair of reviews (`5297c1bfa`) again found no defect of the connection. Real, and a
+    negative control now: the walk of the requests the tenth class answers on did not hold this
+    connection's limits on a body, so an answer more behind a body in the grammar that passes one,
+    which this connection refuses and closes behind, was listed. Built as unit tests through the
+    judge and run before the change: the code review's stream (a long line moved from the next
+    request in among a chunked body's trailers, under the lower limit on a head) and the security
+    review's two routes (a body that stops before its empty line taking a request's 110 lines as
+    trailers, under each limit; a body's bytes with no line end joining a trailer, past the lower
+    limit) were each listed, as was a body that reaches each limit (101 trailers, trailers as long
+    as each limit on a head, 16 KiB of extensions behind a `;`, of spaces before one, of zeros
+    before a size and as the last size, and over two lines); a body a byte short of each is listed
+    before and after, the controls, and this connection reads on behind each control and no other.
+    The walk now holds each chunked body to those limits as this connection's reader counts them,
+    shown against that reader at each limit and a byte either side. Wording, checked by reading:
+    the generator reaches the limits on trailer lines and bytes, not the one on extensions (the
+    security review measured generated bodies with up to 7 trailers, none over 100 in 234,240,000
+    more streams, and, of 142 bodies past 700 trailer bytes, 4 with no long line; the code review
+    traced the same routes from the generator; neither found one near 16 KiB of extensions); empty
+    lines alone fill no limit the gate sends under; the long line's value is at most 1,499 bytes;
+    and reading bytes as a head refused is stricter than this connection where no parse of its own
+    sees them before the client's end. Each limit was then taken out, and moved by a byte either
+    way, in turn, with the lower limit on a head for every stream, the count of extensions a line
+    at a time, and each of the zeros, the spaces and the first `;` counted otherwise: each of the
+    16 fails its tests (an empty line alone counted fails only the check against the reader, since
+    no gate limit is low enough to see it), and the run with none passes. With those changes the
+    canonical run gives the same totals with each feature set and, read stream by stream against
+    the earlier run, no stream moved; the nine more seeds and the fixed seeds the earlier batches
+    recorded give the same totals and fail none. A batch of 64 at fresh seeds (6900000043 and
+    every 70,003rd after it, 37,818 streams a seed, all features) has no stream that fails, and
+    every class is inside its bound at each seed. Over the batch the head-limit, cut and `CONNECT`
+    classes together are one stream in 461, the half-close class one in 323, and the stricter
+    classes and the tenth one in 5,331 at most (the third class).
 
     Hosted coverage starts at the merge that adds the long run to required CI. The required
     run normally tests the pull request's candidate merge as it stood when checked, and runs again

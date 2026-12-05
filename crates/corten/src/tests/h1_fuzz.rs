@@ -141,9 +141,10 @@
 //!    and no bytes the request parser refuses as a head unrefused: any the common parser refuses,
 //!    whole or not, a whole head longer than the limit, with a target that is no URI, or with
 //!    framing that parser refuses, and bytes not yet a whole head that reach the limit, the empty
-//!    lines before them counted. The walk does not hold the connection's limits on a body's
-//!    extensions and trailers, nor the class its 400 to more than 32 bytes of empty lines before a
-//!    head short of the limit ([`bodies_in_the_grammar`], [`refused_as_a_head`]).
+//!    lines before them counted. The walk holds each chunked body to the connection's limits on
+//!    its extensions and trailers too; the class does not hold its 400 to more than 32 bytes of
+//!    empty lines before a head short of the limit ([`bodies_in_the_grammar`],
+//!    [`refused_as_a_head`]).
 //!
 //! The servers of a run are on one thread, the run's own, over pipes in memory, with tokio's time
 //! paused: a client that waits for the server to go quiet waits until every task is idle, not for
@@ -1484,7 +1485,7 @@ fn chunks_cut_short(body: &[u8]) -> bool {
         let fits = |line: usize, size: usize| at.checked_add(line).and_then(|data| data.checked_add(size)).is_some();
         if digits == rest.len() {
             // A size line cut in its size: more digits can finish it while it is still a size, and
-            // its CRLF and chunk behind it fit.
+            // its CRLF and chunk data behind it fit.
             return digits == 0 || size.is_some_and(|size| fits(digits + 2, size));
         }
         let Some(size) = size else { return false };
@@ -1589,9 +1590,10 @@ pub(super) const ANSWERED_ON: &str = "own answers requests it read whole behind 
 /// is not listed. No request it answered asks to close.
 /// Corten's answers more requests, each read whole in `sent` by its framing, none but the last
 /// asking to close, each of the requests walked framed as the request parser takes framing and
-/// each chunked body among them whole in the grammar of RFC 9112 section 7.1 to where the walk
-/// ends ([`bodies_in_the_grammar`]), and those answers are the bytes hyper's connection sends for
-/// the same requests sent alone, in one write over a wide pipe: the answers before the gate's last
+/// each chunked body among them whole in the grammar of RFC 9112 section 7.1, inside the
+/// connection's limits on a body, to where the walk ends ([`bodies_in_the_grammar`]), and those
+/// answers are the bytes hyper's connection sends for the same requests sent alone, in one write
+/// over a wide pipe: the answers before the gate's last
 /// request, and, where Corten's answered that one too, its answer and close. Where Corten's did
 /// not, the client closed its side behind the stream, with no whole request and no bytes the
 /// request parser refuses as a head ([`refused_as_a_head`]) left in the stream behind those
@@ -1674,10 +1676,11 @@ async fn answered_on(
         return false;
     }
     // Behind framing the request parser refuses, or a chunked body that hyper's more lenient
-    // reader takes or walked past unread and that breaks the grammar, Corten's closes and answers
-    // nothing on: each request walked is framed as that parser takes it, each chunked body in the
-    // grammar to where the walk ends.
-    if !bodies_in_the_grammar(sent, if refused { ours - 1 } else { ours }) {
+    // reader takes or walked past unread and that breaks the grammar or passes the connection's
+    // limits on a body, Corten's closes and answers nothing on: each request walked is framed as
+    // that parser takes it, each chunked body in the grammar and those limits to where the walk
+    // ends.
+    if !bodies_in_the_grammar(sent, if refused { ours - 1 } else { ours }, limit(stream.index)) {
         return false;
     }
     // Where Corten's answered no more than the stream, the last request it answered may ask to
@@ -1751,13 +1754,17 @@ async fn answered_on(
 /// at both of the gate's limits a longer one is a head too large, the 431), or with framing that
 /// parser refuses ([`framed`]); or bytes not yet a whole head that reach the limit, the empty
 /// lines before them counted, which the connection refuses without waiting for the rest
-/// (`crate::h1`, `Conn::parse` and `Conn::drop_empty_lines`): its 431, its 501 where a method
-/// fills the limit, or its 431 for empty lines that fill it. Its checks of the method, the names
-/// and the values refuse no byte the common parser takes
+/// (`crate::h1`, `Conn::parse` and `Conn::drop_empty_lines`): its 431, or its 501 where a method
+/// fills the limit. Empty lines alone fill no limit the gate sends under: they are its 431 only
+/// under a limit of 34 bytes or fewer, and more than 32 bytes of them are its 400 first. Its checks
+/// of the method, the names and the values refuse no byte the common parser takes
 /// (`a_head_the_request_parser_refuses_is_read_as_it_reads_one`). Not held: more than 32 bytes of
 /// empty lines before a head short of the limit, which the connection refuses with its 400 and
 /// hyper's takes as RFC 9112 section 2.2 lets it, so a regression there would answer as hyper's
-/// does, which no class can see.
+/// does, which no class can see. Stricter than the connection, which can only leave a stream
+/// unlisted: bytes the common parser refuses that no parse of the connection's sees before the
+/// client's end (it parses a head not yet whole again only where its end may have come,
+/// `Conn::parse`), behind which it closes unanswered, are read here as refused.
 fn refused_as_a_head(head: &[u8], limit: usize) -> bool {
     let mut fields = [httparse::EMPTY_HEADER; 100];
     let mut request = httparse::Request::new(&mut fields);
@@ -1794,17 +1801,18 @@ fn left_a_body(sent: &[u8], answered: usize) -> bool {
 /// them (by the presence of a `Transfer-Encoding` line and hyper's more lenient reading of chunks,
 /// [`chunked`]), is framed as the request parser takes framing ([`framed`]) and ends where that
 /// walk ends it: no body, or the length its head says, or chunks whole in the grammar of RFC 9112
-/// section 7.1 ([`chunked_in_the_grammar`]). Framing that parser refuses, and a chunked body hyper's
-/// reader takes or walks past unread that breaks that grammar, are refused by Corten's connection,
-/// which closes behind them and answers nothing on. Not held: the connection's limits on a body's
-/// extensions (16 KiB of them in a body) and trailers (100 lines, and the limit on a head in
-/// bytes), so a body in the grammar that passes one is walked as whole where the connection
-/// refuses it. No body the gate makes comes near the first two (at most six chunks with an
-/// extension of eight bytes or fewer each, and three trailers of a few bytes, four where the one
-/// edit a stream may have repeats a line, [`chunks`], [`CHUNKED`], [`mutate`]); one reaches the
-/// third only where that edit swaps a request's long line (up to 1,500 bytes) in among a body's
-/// trailers, under the lower limit on a head.
-fn bodies_in_the_grammar(sent: &[u8], requests: usize) -> bool {
+/// section 7.1 and inside the connection's limits on a body under `limit`, the stream's limit on a
+/// head ([`chunked_in_the_grammar`]). Framing that parser refuses, and a chunked body hyper's
+/// reader takes or walks past unread that breaks that grammar or passes one of those limits, are
+/// refused by Corten's connection, which closes behind them and answers nothing on. The gate's
+/// generator reaches two of the limits, each through the one edit a stream may have ([`mutate`])
+/// moving lines in among a body's trailers: more than 100 trailers where a body that stops before
+/// its empty line ([`CHUNKED`]) takes the lines of a request with more than a head may have
+/// ([`request`]) for trailers, its request line removed or moved; and trailers past the lower limit
+/// on a head where the edit swaps in a request's long line (a value of up to 1,499 bytes, the line
+/// 1,507), or a body's bytes with no line end, which join the next trailer into one line. No route
+/// it has comes near 16 KiB of extensions in a body.
+fn bodies_in_the_grammar(sent: &[u8], requests: usize, limit: usize) -> bool {
     (0..requests).all(|before| {
         let (Some(at), Some(next)) = (unanswered_from(sent, before), unanswered_from(sent, before + 1)) else { return false };
         let mut fields = [httparse::EMPTY_HEADER; 100];
@@ -1814,41 +1822,62 @@ fn bodies_in_the_grammar(sent: &[u8], requests: usize) -> bool {
             None => None,
             Some(None) => Some(head),
             Some(Some(Framed::Length(length))) => usize::try_from(length).ok().and_then(|length| head.checked_add(length)),
-            Some(Some(Framed::Chunks)) => chunked_in_the_grammar(&sent[at + head..]).map(|body| head + body),
+            Some(Some(Framed::Chunks)) => chunked_in_the_grammar(&sent[at + head..], limit).map(|body| head + body),
         };
         end == Some(next - at)
     })
 }
 
+/// How many trailers Corten's connection takes in a chunked body, as hyper's (`crate::h1::body`):
+/// it refuses one more.
+const TRAILER_LINES: usize = 100;
+
 /// How long a chunked body at the start of `body` is, read in the grammar of RFC 9112 section 7.1
 /// and nothing more lenient: each size line a size in hexadecimal digits that fits a `usize`, the
 /// extensions the grammar has ([`extensions`]) and a CRLF; each chunk its bytes and a CRLF; behind
 /// the last, each trailer a field line ([`field_line`]) and a CRLF, to an empty line, a CRLF alone.
-/// `None` where it is not all there or breaks that grammar.
-fn chunked_in_the_grammar(body: &[u8]) -> Option<usize> {
+/// Held to the limits Corten's connection holds a body to, where its reader (`crate::h1::body`)
+/// refuses it: less than 16 KiB of extensions in the body ([`crate::h1::body::EXTENSIONS`]),
+/// counted with the zeros before a size's first other digit (a size of zeros keeps one as its own)
+/// and the spaces and tabs before a `;`, which is every byte of a size line behind its size but the
+/// first `;`; no more than [`TRAILER_LINES`] trailers; and trailers shorter than `limit`, the
+/// stream's limit on a head, which the connection gives a body whole, counted with the empty line
+/// behind them (an empty line alone is not counted). `None` where it is not all there, breaks that
+/// grammar or passes one of those limits
+/// (`the_strict_walk_holds_a_body_to_the_connections_limits_as_its_reader_does`).
+fn chunked_in_the_grammar(body: &[u8], limit: usize) -> Option<usize> {
     // The line from `at`, without its CRLF, and where the next begins; `None` for an LF with no CR
     // before it.
     let line = |at: usize| {
         let end = at + find(&body[at..], b"\n")?;
         Some((body[at..end].strip_suffix(b"\r")?, end + 1))
     };
-    let mut at = 0;
+    let (mut at, mut extended) = (0, 0);
     loop {
         let (size_line, next) = line(at)?;
         let digits = size_line.iter().take_while(|byte| byte.is_ascii_hexdigit()).count();
         let size = usize::from_str_radix(std::str::from_utf8(&size_line[..digits]).ok()?, 16).ok()?;
-        if !extensions(&size_line[digits..]) {
+        let behind = &size_line[digits..];
+        if !extensions(behind) {
+            return None;
+        }
+        // In the grammar, a line with bytes behind its size has spaces or tabs and then a `;`.
+        let zeros = size_line[..digits].iter().take_while(|digit| **digit == b'0').count();
+        extended += zeros.min(digits - 1) + behind.len().saturating_sub(1);
+        if extended >= crate::h1::body::EXTENSIONS as usize {
             return None;
         }
         at = next;
         if size == 0 {
+            let (from, mut lines) = (at, 0);
             loop {
                 let (trailer, next) = line(at)?;
                 at = next;
                 if trailer.is_empty() {
-                    return Some(at);
+                    return (lines == 0 || at - from < limit).then_some(at);
                 }
-                if !field_line(trailer) {
+                lines += 1;
+                if lines > TRAILER_LINES || !field_line(trailer) {
                     return None;
                 }
             }
@@ -4385,10 +4414,10 @@ fn a_body_is_cut_short_only_where_bytes_behind_could_finish_it() {
 fn a_chunk_size_past_the_end_of_memory_is_not_cut_short() {
     assert!(!cut_short_behind("transfer-encoding: chunked\r\n", "1\r\na\r\nFFFFFFFFFFFFFFEC\r\n"));
     // Nor where the end cut that size's line: the shortest line that finishes it still runs past
-    // those offsets with the chunk behind it (code review 5, third round), counting the bytes an
-    // extension the end cut needs to be whole, a value behind its `=` or an escaped byte and a quote
-    // behind a backslash (code low 3, fourth round). A size that fits with its line and chunk is the
-    // control, and so is each extension's one size less.
+    // those offsets with the chunk data behind it (code review 5, third round), counting the bytes
+    // an extension the end cut needs to be whole, a value behind its `=` or an escaped byte and a
+    // quote behind a backslash (code low 3, fourth round). A size that fits with its line and chunk
+    // data is the control, and so is each extension's one size less.
     let most = format!("{:X}", usize::MAX);
     let fits = format!("{:X}", usize::MAX >> 1);
     // A size whose line, behind `extension`, finished in `ending` bytes and a CRLF, ends with its
@@ -4687,7 +4716,7 @@ fn a_head_the_request_parser_refuses_is_read_as_it_reads_one() {
 async fn an_answer_more_behind_a_body_outside_the_grammar_is_not_listed() {
     let hyper_server = serve(false, limit(1));
     let chunked = "transfer-encoding: chunked\r\n";
-    assert_eq!(answered_on_behind(&hyper_server, chunked, "3\r\nabc\r\n0\r\n\r\n").await, Verdict::Listed(ANSWERED_ON));
+    assert_eq!(answered_on_behind(&hyper_server, 1, chunked, "3\r\nabc\r\n0\r\n\r\n").await, Verdict::Listed(ANSWERED_ON));
     let cases = [
         ("a space before the size line's end", chunked, "3 \r\nabc\r\n0\r\n\r\n"),
         ("a bare LF among the trailers", chunked, "3\r\nabc\r\n0\r\nx: 1\n\r\n"),
@@ -4703,7 +4732,7 @@ async fn an_answer_more_behind_a_body_outside_the_grammar_is_not_listed() {
     ];
     let mut listed = Vec::new();
     for (name, fields, body) in cases {
-        if matches!(answered_on_behind(&hyper_server, fields, body).await, Verdict::Listed(_)) {
+        if matches!(answered_on_behind(&hyper_server, 1, fields, body).await, Verdict::Listed(_)) {
             listed.push(name);
         }
     }
@@ -4730,17 +4759,150 @@ async fn an_answer_more_behind_a_body_outside_the_grammar_is_not_listed() {
     assert!(!matches!(verdict, Verdict::Listed(_)), "a length and chunks behind hyper's close: {verdict:?}");
 }
 
-/// The verdict [`judged`] gives a stream of `POST /unread` with `fields` and `body` and a `GET /`
-/// behind it, where hyper's connection answered the first and closed, and an outcome answers the
-/// `GET /` behind it as hyper's answers it alone: the first answer without the close hyper's adds
-/// behind a body the app left unread.
+/// The tenth class's walk holds a chunked body to the limits Corten's connection holds one to
+/// (`crate::h1::body`), and so ends one it refuses as not in the grammar (code should-fix 1 and
+/// security low 1, sixth round): more than 100 trailers; trailers as long as the stream's limit on
+/// a head, with the empty line behind them; 16 KiB of extensions in a body, the zeros before a
+/// size's first other digit and the spaces and tabs before a `;` counted with them. `POST /unread`
+/// with such a body and a `GET /` behind it, hyper's closing behind the first answer and an outcome
+/// answering on behind it as hyper's answers the `GET /` alone, is not listed by [`judged`]: the
+/// code review's stream, a long line moved from the next request in among the trailers under the
+/// lower limit; the security review's two routes, a body that stops before its empty line taking
+/// the next request's 110 lines as trailers (under each limit), and a body's bytes with no line
+/// end swapped in among the trailers, joining the next into one line past the lower limit; and a
+/// body that reaches each limit. A body a byte short of each is listed: the controls. Each is
+/// checked and named on its own, and Corten's connection, given the body to read and the `GET /`
+/// behind it under the stream's limit, is shown to read on behind each control and no other.
+#[tokio::test(start_paused = true)]
+async fn an_answer_more_behind_a_body_past_the_connections_limits_is_not_listed() {
+    assert_eq!(CHUNKED[27], "5\r\nhello\r\n0\r\n", "a body that stops before its empty line");
+    let chunked = "transfer-encoding: chunked\r\n";
+    let most = crate::h1::body::EXTENSIONS as usize;
+    let trailed = |lines: &str| format!("{}{lines}\r\n", CHUNKED[27]);
+    // Trailers `bytes` long with the empty line: `x-t: `, a value, and two CRLFs.
+    let long = |bytes: usize| trailed(&format!("x-t: {}\r\n", "v".repeat(bytes - 9)));
+    let lined = |lines: usize| trailed(&"x-t: 1\r\n".repeat(lines));
+    let numbered = trailed(&format!("host: localhost\r\n{}", (0..109).map(|at| format!("x-{at}: 1\r\n")).collect::<String>()));
+    let joined = trailed(&format!("x-t0: 1\r\n{}x-t1: 2\r\n", payload(900)));
+    let moved = trailed(&format!("x-long: {}\r\n", "v".repeat(1_000)));
+    // Extensions of `bytes` bytes as the connection counts them: behind a `;`, the first `;` not
+    // counted; spaces before the `;`; zeros before a size; zeros of the last size but its own;
+    // and over two lines.
+    let extended = |bytes: usize| format!("1;{}\r\na\r\n0\r\n\r\n", "e".repeat(bytes));
+    let blanks = |bytes: usize| format!("1{};e\r\na\r\n0\r\n\r\n", " ".repeat(bytes - 1));
+    let zeros = |bytes: usize| format!("{}1\r\na\r\n0\r\n\r\n", "0".repeat(bytes));
+    let last = |bytes: usize| format!("1\r\na\r\n{}\r\n\r\n", "0".repeat(bytes + 1));
+    let spread = |bytes: usize| format!("1;{}\r\na\r\n0;{}\r\n\r\n", "e".repeat(8_000), "e".repeat(bytes - 8_000));
+    let cases = [
+        ("the code review's long line moved among the trailers", 1, moved, false),
+        ("the security review's 110 lines read as trailers", 0, numbered.clone(), false),
+        ("the security review's 110 lines under the lower limit", 1, numbered, false),
+        ("the security review's bytes with no line end joining a trailer", 1, joined, false),
+        ("101 trailers", 0, lined(101), false),
+        ("100 trailers", 0, lined(100), true),
+        ("trailers as long as the lower limit", 1, long(limit(1)), false),
+        ("trailers a byte short of the lower limit", 1, long(limit(1) - 1), true),
+        ("trailers as long as the higher limit", 0, long(limit(0)), false),
+        ("trailers a byte short of the higher limit", 0, long(limit(0) - 1), true),
+        ("16 KiB of extensions", 1, extended(most), false),
+        ("a byte less of extensions", 1, extended(most - 1), true),
+        ("16 KiB of spaces and an extension", 1, blanks(most), false),
+        ("a byte less of spaces", 1, blanks(most - 1), true),
+        ("16 KiB of zeros before a size", 1, zeros(most), false),
+        ("a zero less before a size", 1, zeros(most - 1), true),
+        ("16 KiB of zeros before the last size", 1, last(most), false),
+        ("a zero less before the last size", 1, last(most - 1), true),
+        ("16 KiB of extensions over two lines", 1, spread(most), false),
+        ("a byte less over two lines", 1, spread(most - 1), true),
+    ];
+    let hyper_servers = [serve(false, limit(0)), serve(false, limit(1))];
+    let mut wrong = Vec::new();
+    for (name, index, body, listed) in cases {
+        let verdict = answered_on_behind(&hyper_servers[index], index, chunked, &body).await;
+        let read =
+            format!("POST /read HTTP/1.1\r\nhost: localhost\r\n{chunked}\r\n{body}GET / HTTP/1.1\r\nhost: localhost\r\n\r\n");
+        let stream = Stream { index, writes: vec![read.into_bytes()], closes: false, pipe: WIDE };
+        let own = exchange(&serve(true, limit(index)), &stream).await;
+        let reads_on = answers(&own.before.0).len() == 2;
+        if matches!(verdict, Verdict::Listed(_)) != listed || reads_on != listed {
+            wrong.push((name, verdict, reads_on));
+        }
+    }
+    assert!(wrong.is_empty(), "(verdict, Corten's connection read on): {wrong:?}");
+}
+
+/// The strict walk ([`chunked_in_the_grammar`]) ends a chunked body where Corten's connection's
+/// reader (`crate::h1::body`) ends it, and refuses one where it refuses it, at each limit that
+/// reader holds a body to and a byte either side (code should-fix 1, sixth round): the trailers'
+/// bytes with the empty line behind them against the limit it is given, an empty line alone not
+/// counted; 100 trailers and 101; 16 KiB of extensions in a body and a byte less, behind a `;`,
+/// spaces before one, zeros before a size, zeros of the last size and over two lines.
+#[test]
+fn the_strict_walk_holds_a_body_to_the_connections_limits_as_its_reader_does() {
+    use crate::h1::body::{Decoder, Step, EXTENSIONS};
+    let most = EXTENSIONS as usize;
+    // Where the reader ends `body`, given all of it: `None` where it refuses it.
+    let read = |body: &[u8], limit: usize| {
+        let (mut decoder, mut inbox) = (Decoder::chunked(limit), crate::h1::Inbox::holding(body));
+        loop {
+            match decoder.step(&mut inbox) {
+                Step::Piece(_) => {}
+                Step::End(_) => return Some(body.len() - inbox.len()),
+                Step::More | Step::Wrong => return None,
+            }
+        }
+    };
+    // Each body, how long its trailers are with the empty line behind them, and whether it is
+    // whole under a limit that its trailers do not reach.
+    let lined = |lines: usize| (format!("0\r\n{}\r\n", "x-t: 1\r\n".repeat(lines)), 8 * lines + 2, lines <= 100);
+    let spread = |bytes: usize| format!("1;{}\r\na\r\n0;{}\r\nx-t: 1\r\n\r\n", "e".repeat(8_000), "e".repeat(bytes - 8_000));
+    let bodies = [
+        ("0\r\n\r\n".to_owned(), 2, true),
+        ("5\r\nhello\r\n0\r\nx-t: 1\r\n\r\n".to_owned(), 10, true),
+        lined(100),
+        lined(101),
+        (format!("1;{}\r\na\r\n0\r\n\r\n", "e".repeat(most - 1)), 2, true),
+        (format!("1;{}\r\na\r\n0\r\n\r\n", "e".repeat(most)), 2, false),
+        (format!("1{};e\r\na\r\n0\r\n\r\n", " ".repeat(most - 2)), 2, true),
+        (format!("1{};e\r\na\r\n0\r\n\r\n", " ".repeat(most - 1)), 2, false),
+        (format!("{}1\r\na\r\n0\r\n\r\n", "0".repeat(most - 1)), 2, true),
+        (format!("{}1\r\na\r\n0\r\n\r\n", "0".repeat(most)), 2, false),
+        (format!("1\r\na\r\n{}\r\n\r\n", "0".repeat(most)), 2, true),
+        (format!("1\r\na\r\n{}\r\n\r\n", "0".repeat(most + 1)), 2, false),
+        (spread(most - 1), 10, true),
+        (spread(most), 10, false),
+    ];
+    let mut unlike = Vec::new();
+    for (body, trailers, whole) in &bodies {
+        let sent = format!("{body}GET / HTTP/1.1\r\n\r\n");
+        let wide = read(sent.as_bytes(), 1 << 20);
+        assert_eq!(wide.is_some(), *whole, "{:?}", &body[..body.len().min(40)]);
+        if *trailers > 2 && *whole {
+            assert!(read(sent.as_bytes(), *trailers).is_none() && read(sent.as_bytes(), trailers + 1).is_some());
+        }
+        for limit in [1, 2, 3, trailers - 1, *trailers, trailers + 1, 1 << 20] {
+            let walked = chunked_in_the_grammar(sent.as_bytes(), limit);
+            if walked != read(sent.as_bytes(), limit) {
+                unlike.push((&body[..body.len().min(40)], limit, walked));
+            }
+        }
+    }
+    assert!(unlike.is_empty(), "walked otherwise than the connection's reader reads it: {unlike:?}");
+}
+
+/// The verdict [`judged`] gives stream `index` of `POST /unread` with `fields` and `body` and a
+/// `GET /` behind it, where hyper's connection (`hyper_server`, under that stream's limit on a
+/// head) answered the first and closed, and an outcome answers the `GET /` behind it as hyper's
+/// answers it alone: the first answer without the close hyper's adds behind a body the app left
+/// unread.
 async fn answered_on_behind(
     hyper_server: &tokio::sync::mpsc::UnboundedSender<DuplexStream>,
+    index: usize,
     fields: &str,
     body: &str,
 ) -> Verdict {
     let get = "GET / HTTP/1.1\r\nhost: localhost\r\n\r\n";
-    let alone = |text: String| Stream { index: 1, writes: vec![text.into_bytes()], closes: false, pipe: WIDE };
+    let alone = |text: String| Stream { index, writes: vec![text.into_bytes()], closes: false, pipe: WIDE };
     let replay = exchange(hyper_server, &alone(get.to_owned())).await;
     let first = format!("POST /unread HTTP/1.1\r\nhost: localhost\r\n{fields}\r\n{body}");
     let answer = exchange(hyper_server, &alone(first.clone())).await.before.0;
