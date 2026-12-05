@@ -411,3 +411,12 @@ The Ruby image, Rails, Puma and the rest of each lock stay unchanged. Both image
 builds install the gem, but only Fullstack Rails loads it at boot. This refresh
 does not measure build or boot time. Existing results and reservations retain
 their original inputs.
+
+## Gin catalog and marketplace Go modules (2026-12-05)
+
+The Fullstack Gin app moves to [currency 1.5.1](https://github.com/bojanz/currency/releases/tag/v1.5.1)
+and [x/net 0.63.0](https://proxy.golang.org/golang.org/x/net/@v/v0.63.0.mod).
+Currency brings CLDR 49 and requires apd 3.2.3. The Gin, templ, Go image and Live Gin
+pins stay unchanged. This changes future build inputs, including locale data, without
+changing the workload contract. Saved runs retain their measured source and images;
+this refresh does not establish a timing change.
