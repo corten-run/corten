@@ -16,7 +16,7 @@ import { removeOwnedLiveContainer } from "../../live/parity.mjs";
 import { definition } from "../registry.mjs";
 import { browserDockerGateChildFd, browserDockerGateEnv, browserDockerGateIdentity, composeHostProof, inspectBrowserParticipants,
   lockBrowserDocker, reopenBrowserDockerGate } from "./host-lifetime.mjs";
-import { supervise } from "./process.mjs";
+import { browserMonotonicMs, supervise, waitForBrowserTeardownSample } from "./process.mjs";
 import { fixture, stat } from "./test-fixtures/host-lifetime-observer.mjs";
 
 const linux = { skip: process.platform !== "linux" };
@@ -286,22 +286,35 @@ for (const mismatch of ["owner", "task", "id"]) {
   });
 }
 
-test("a Browser checkpoint refusal does not suppress owned original-image removal", async (t) => {
-  const task = "browser-01234567-abc", image = "sha256:" + "b".repeat(64), owned = new OwnedDocker(task);
-  const operations = [];
+for (const accepted of [false, true]) test(`Browser image removal requires a positive checkpoint (${accepted})`, async (t) => {
+  const task = "browser-01234567-abc", image = "sha256:" + "b".repeat(64), operations = [], records = [];
+  const owned = new OwnedDocker(task, { append: (event) => records.push(event) });
+  let imagePresent = true;
   owned.containers.add(id); owned.participants.set(id, {}); owned.images.add("original-tag"); owned.imageIds.set("original-tag", image);
+  owned.network = "original-network";
   owned.remove = async (value) => { operations.push(["container", value]); owned.containers.delete(value); };
   const replacement = t.mock.method(childProcess, "spawn", (file, args) => {
-    assert.equal(file, "docker"); operations.push(args);
+    assert.equal(file, "docker");
+    if (!args.includes("ls") && args[0] !== "ps") operations.push(args);
+    if (args[0] === "image" && args[1] === "rm") imagePresent = false;
     const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
-    queueMicrotask(() => { child.stdout.end(); child.stderr.end(); child.emit("close", 0, null); });
+    queueMicrotask(() => {
+      child.stdout.end(args[1] === "inspect" ? JSON.stringify([{ Labels: { "agent.task": task } }])
+        : args[0] === "image" && imagePresent ? image : "");
+      child.stderr.end(); child.emit("close", 0, null);
+    });
     return child;
   });
   syncBuiltinESMExports();
   try {
-    const errors = await owned.cleanup(async (...args) => { operations.push(args); throw new Error("untrusted detail"); });
-    assert.deepEqual(operations, [["container", id], [task, [image], [id]], ["image", "rm", image]]);
-    assert.deepEqual(errors, ["Browser executable cleanup checkpoint unconfirmed"]);
+    const errors = await owned.cleanup(async (...args) => {
+      operations.push(args);
+      if (!accepted) throw new Error("untrusted detail");
+    });
+    assert.deepEqual(operations, [["container", id], ["network", "inspect", "original-network"], ["network", "rm", "original-network"],
+      [task, [image], [id]], ...(accepted ? [["image", "rm", image]] : [])]);
+    assert.deepEqual(records.find(({ kind, scope }) => kind === "image" && scope === "owned")?.ids, accepted ? [] : [image]);
+    assert.deepEqual(errors, accepted ? [] : ["Browser executable cleanup checkpoint unconfirmed"]);
   } finally { replacement.mock.restore(); syncBuiltinESMExports(); }
 });
 
@@ -421,6 +434,43 @@ function fakeDocker(t, reply) {
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
 }
 
+test("r182: a late request waits for a fresh sample before the 683 ms Browser removal", linux, async (t) => {
+  const { gate } = anchor(t), f = await fixture(t, [], true, undefined, 0, false, null, gate);
+  const { promise: step, resolve: atBoundary } = Promise.withResolvers();
+  const { promise: removing, resolve: removeStarted } = Promise.withResolvers();
+  const startedAt = f.samples().at(-1).at;
+  let delayedList = false, child;
+  f.docker = () => { if (delayedList) { f.clock += 84; delayedList = false; } return ""; };
+  process.connected = true;
+  t.after(() => { delete process.connected; delete process.send; });
+  process.send = ({ type, id }) => {
+    assert.equal(type, "browser-teardown-slot");
+    const unregister = waitForBrowserTeardownSample(gate.identity,
+      (deadline) => process.emit("message", { type: "browser-teardown-slot-ack", id, deadline }));
+    t.after(unregister);
+    atBoundary("wait");
+  };
+  fakeDocker(t, (args, running) => {
+    if (args[0] === "inspect") return [JSON.stringify([{ Id: id, Config: { Labels: { "agent.owner": "codex", "agent.task": task } } }])];
+    assert.deepEqual(args, ["rm", "-f", "-v", id]);
+    assert.equal(probe(gate, "-s"), 75);
+    child = running; removeStarted(); atBoundary("remove");
+  });
+  const owned = new OwnedDocker(task, null, true, gate);
+  owned.containers.add(id);
+  f.clock = startedAt + 236;
+  const removal = owned.remove(id);
+  if (await step === "wait") { f.clock += 14; await f.tick(); }
+  await removing;
+  f.clock += 683;
+  child.stdout.end(); child.stderr.end(); child.emit("close", 0, null);
+  await removal;
+  delayedList = true;
+  await f.tick();
+  assert.equal(f.clock - startedAt >= 1003, true);
+  assert.equal((await f.finish()).status, "verified", JSON.stringify(f.terminal.observerFailures));
+});
+
 test("the Browser census fences exact removal across list and inspect; terminal census keeps its own anchor", linux, async (t) => {
   const { gate, close } = anchor(t), peer = reopenBrowserDockerGate(gate);
   t.after(() => closeSync(peer));
@@ -471,7 +521,7 @@ test("the Browser census fences exact removal across list and inspect; terminal 
   const owned = new OwnedDocker(task, null, true, runnerGate);
   owned.record = (event) => events.push(event);
   owned.containers.add(id);
-  await owned.remove(id);
+  await owned.remove(id, true); // Exercise the lock independently of the sample-slot control above.
   assert.deepEqual(events, [{ event: "remove", kind: "container", id, code: 0 }]);
   assert.equal(owned.containers.size, 0);
   assert.equal(probe(runnerGate), 0);
@@ -604,7 +654,7 @@ for (const group of [true, "live-delivery", "recoverable-live"]) test(`${group =
   assert.equal(f.terminal.observerError, "host-observation-gap");
   assert.equal(f.terminal.observerFailures.count, 1);
   assert.deepEqual(f.terminal.observerFailures.first, {
-    phase: "interval", operation: "docker-gate", code: "unknown", at: faultAt, samples: 2, lastSampleAt: previous,
+    phase: "interval", operation: "docker-gate", code: "deadline-lock-wait", at: faultAt, samples: 2, lastSampleAt: previous,
   });
 });
 
@@ -649,7 +699,7 @@ for (const mode of ["healthy", "late", "contended", "exhausted"]) {
     assert.equal(f.terminal.observerError, "host-observation-gap");
     assert.equal(f.terminal.observerFailures.count, exhausted ? 2 : 1);
     assert.deepEqual(f.terminal.observerFailures.first, {
-      phase: "finish", operation: "docker-gate", code: "unknown", at: previous + (contended ? 900 : 1001),
+      phase: "finish", operation: "docker-gate", code: "deadline-lock-wait", at: previous + (contended ? 900 : 1001),
       samples: 3, lastSampleAt: previous,
     });
     if (exhausted) assert.equal(f.terminal.observerFailures.last.at, previous + 2001);
@@ -780,7 +830,7 @@ for (const phase of ["interval", "finish"]) {
     assert.equal(proof.checks.terminal, true); assert.equal(proof.checks.empty, true);
     assert.equal(proof.checks.observer, false);
     assert.equal(f.terminal.observerFailures.count, 1);
-    assert.deepEqual(f.terminal.observerFailures.first, { phase, operation: "docker-inventory", code: "unknown",
+    assert.deepEqual(f.terminal.observerFailures.first, { phase, operation: "docker-inventory", code: phase === "interval" ? "deadline-inspect" : "deadline-list",
       at: faultAt, samples: 3, lastSampleAt: previous });
     assert.deepEqual(f.samples().slice(-2).map(({ at }) => at), [previous, faultAt]);
     assert.deepEqual(f.samples().at(-1).docker, { inventory: [], participants: [], gaps: [] });
@@ -834,7 +884,7 @@ for (const mode of ["success", "churn", "at-deadline", "exhausted", "malformed",
     assert.equal(proof.checks.unforced, !acceptedCancellation);
     assert.deepEqual(f.terminal.observerFailures.first, { phase: "finish",
       operation: mode === "success" ? "snapshot" : mode === "malformed" ? "snapshot-membership" : "snapshot-membership-recheck",
-      code: mode === "success" ? "unknown" : "ERR_ASSERTION",
+      code: gate && mode !== "malformed" ? "deadline-post-capture" : "ERR_ASSERTION",
       at: previous + (mode === "malformed" ? 100 : mode === "at-deadline" ? 1000 : 1001), samples: 3, lastSampleAt: previous });
     assert.equal(f.terminal.observerFailures.count, mode === "exhausted" ? 2 : 1);
     if (mode === "exhausted") assert.equal(f.terminal.observerFailures.last.at, previous + 2002);
@@ -863,7 +913,7 @@ for (const elapsed of [899, 901]) test(`Browser final malformed Docker inventory
   const drained = elapsed === 901;
   assert.equal(proof.status, "blocked"); assert.equal(proof.checks.empty, drained);
   assert.equal(Boolean(f.removed), drained);
-  assert.deepEqual(f.terminal.observerFailures.first, { phase: "finish", operation: "docker-inventory", code: "ERR_ASSERTION",
+  assert.deepEqual(f.terminal.observerFailures.first, { phase: "finish", operation: "docker-inventory", code: drained ? "deadline-list" : "ERR_ASSERTION",
     at: previous + 100 + elapsed, samples: 3, lastSampleAt: previous });
   assert.deepEqual(budgets, drained ? [900, 1000] : [900]);
 });
@@ -890,7 +940,7 @@ test("Browser finish does not renew a terminal drain that also misses its deadli
   assert.deepEqual(commands, [["ls", 900, "SIGKILL"], ["inspect", 900, "SIGKILL"], ["ls", 1000, "SIGKILL"]]);
   assert.equal(f.samples().at(-1).at, previous);
   assert.equal(f.terminal.observerFailures.count, 2);
-  assert.deepEqual(f.terminal.observerFailures.first, { phase: "finish", operation: "docker-inventory", code: "unknown",
+  assert.deepEqual(f.terminal.observerFailures.first, { phase: "finish", operation: "docker-inventory", code: "deadline-inspect",
     at: previous + 1000, samples: 3, lastSampleAt: previous });
   assert.equal(f.terminal.observerFailures.last.at, previous + 2001);
   assert.equal(proof.status, "blocked"); assert.equal(proof.cleanupComplete, false);
@@ -1020,15 +1070,15 @@ test("runner lock refusals never run or acknowledge rm, and keep ownership for c
     throw Object.assign(new Error("PRIVATE_FLOCK_DIAGNOSTIC"), error);
   });
   syncBuiltinESMExports();
-  await assert.rejects(owned.remove("foreign"), /unowned container/);
+  await assert.rejects(owned.remove("foreign", true), /unowned container/);
   labels = { ...labels, "agent.task": "foreign" };
-  await assert.rejects(owned.remove(id));
+  await assert.rejects(owned.remove(id, true));
   assert.equal(attempted, 0);
   labels["agent.task"] = task;
   for (const [cause, message] of [[{ code: "ENOENT" }, "failed"], [{ status: 1 }, "failed"], [{ signal: "SIGKILL" }, "failed"],
     [{ code: "ETIMEDOUT" }, "timed out"], [{ status: 75 }, "timed out"]]) {
     error = cause;
-    await assert.rejects(owned.remove(id), { message: `Browser Docker gate acquisition ${message}` });
+    await assert.rejects(owned.remove(id, true), { message: `Browser Docker gate acquisition ${message}` });
     assert.equal(owned.containers.has(id), true);
     assert.throws(() => browserDockerGateIdentity(fd), /anchor unavailable/);
   }
@@ -1046,10 +1096,10 @@ test("a bound runner releases after an unsuccessful rm and keeps the existing lo
     assert.deepEqual(args, ["rm", "-f", "-v", id]); assert.equal(probe(gate, "-s"), 75);
     return ["", retry ? 0 : 1];
   });
-  await assert.rejects(owned.remove(id), /Owned Docker removal not acknowledged/);
+  await assert.rejects(owned.remove(id, true), /Owned Docker removal not acknowledged/);
   assert.equal(owned.containers.has(id), true); assert.equal(probe(gate), 0);
   retry = true;
-  await assert.rejects(owned.remove(id), /docker inspect: exit 1/);
+  await assert.rejects(owned.remove(id, true), /docker inspect: exit 1/);
   assert.equal(owned.containers.has(id), false); assert.equal(probe(gate), 0);
   assert.deepEqual(records.map(({ code }) => code), [1, 0]);
 });
@@ -1090,12 +1140,12 @@ test("a refused removal gate leaves no duplicate terminal receipt after exact cl
   const contender = t.mock.method(childProcess, "execFileSync", (file, args, options) =>
     exec(file, file === "/usr/bin/flock" ? ["-x", "-n", "-E", "75", "0"] : args, options));
   syncBuiltinESMExports();
-  try { await owned.remove(id); } catch (e) { cleanupFailures.push(e.message); }
+  try { await owned.remove(id, true); } catch (e) { cleanupFailures.push(e.message); }
   finally { contender.mock.restore(); syncBuiltinESMExports(); unlock(); }
   assert.deepEqual(cleanupFailures, ["Browser Docker gate acquisition timed out"]);
   assert.equal(owned.containers.has(id), true);
   assert.equal(calls.some(([command]) => command === "rm"), false);
-  cleanupFailures.push(...await owned.cleanup());
+  cleanupFailures.push(...await owned.cleanup(undefined, true));
   assert.deepEqual(calls.filter(([command]) => command === "rm"), [["rm", "-f", "-v", id]]);
   assert.equal(owned.containers.has(id), false);
 
@@ -1122,6 +1172,10 @@ test("a timed-out exact rm holds through CLI close; a late daemon removal still 
   const owned = new OwnedDocker(task, null, true, gate);
   owned.containers.add(id); owned.record = (event) => records.push(event);
   t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(process.hrtime, "bigint", () => 1000n * 1000000n);
+  process.connected = true;
+  process.send = ({ id }) => process.emit("message", { type: "browser-teardown-slot-ack", id, deadline: browserMonotonicMs() + 800 });
+  t.after(() => { delete process.connected; delete process.send; });
   const { promise: entered, resolve: enter } = Promise.withResolvers();
   fakeDocker(t, (args, child) => {
     if (args[0] === "inspect") return [JSON.stringify([{ Config: { Labels: { "agent.task": task, "agent.owner": "codex" } } }])];
@@ -1130,10 +1184,10 @@ test("a timed-out exact rm holds through CLI close; a late daemon removal still 
     child.kill = (signal) => { signals.push(signal); return true; };
     enter(child);
   });
-  const rejected = assert.rejects(owned.remove(id), /Owned Docker removal not acknowledged/);
+  const rejected = assert.rejects(owned.remove(id), /Browser Docker teardown slot unavailable/);
   const child = await entered;
   try {
-    t.mock.timers.tick(29999);
+    t.mock.timers.tick(799);
     assert.deepEqual(signals, []);
     t.mock.timers.tick(1);
     assert.deepEqual(signals, ["SIGKILL"]);
@@ -1150,6 +1204,7 @@ test("a timed-out exact rm holds through CLI close; a late daemon removal still 
   assert.equal(owned.containers.has(id), true);
 
   t.mock.timers.reset();
+  delete process.connected; delete process.send;
   let faults = 0, present = true;
   const f = await fixture(t, [], true, () => { faults++; }, 0, false, null, gate);
   f.docker = (args) => {
