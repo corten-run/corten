@@ -1331,7 +1331,7 @@ test("turns.sh, killed outright while B's start waits to open its log (a FIFO th
  * writes perf, and wrk prints wrk, each as given (bytes, a NUL included). Returns what stopping()
  * does and the raw log's bytes and the CSV's text, or null for one that is not there.
  */
-async function turned(t, name, perf, wrk, { once = false, stall = null, signal = null } = {}) {
+async function turned(t, name, perf, wrk, { once = false, stall = null, signal = null, exits = null } = {}) {
   const dir = join(tmp, `${name}-tools`);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "perf.out"), perf);
@@ -1346,12 +1346,63 @@ async function turned(t, name, perf, wrk, { once = false, stall = null, signal =
     + `require("node:fs").writeFileSync(path + "/stalled", "1\\n")); setTimeout(() => process.exit(0), 12000)' '${join(tmp, name)}'`;
   stand(`${name}-tools`, "perf", `${first}while [ $# -gt 0 ]; do [ "$1" = -o ] && { '${cat}' '${join(dir, "perf.out")}' >"$2"; ${stall === "perf" ? linger : "exit 0"}; }; shift; done; exit 2`);
   stand(`${name}-tools`, "wrk", stall === "wrk" ? `'${cat}' '${join(dir, "wrk.out")}'; ${linger}` : `exec '${cat}' '${join(dir, "wrk.out")}'`);
+  const signals = join(dir, "signals");
+  if (exits) {
+    // Only the supervisor sees this preload. Put both exits in one delivery batch, or
+    // report a zero exit after its monotonic deadline without letting the timer run first.
+    const preload = join(dir, "exits.mjs");
+    writeFileSync(signals, "");
+    writeFileSync(preload, `
+      import childProcess from "node:child_process";
+      import { EventEmitter } from "node:events";
+      import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      let perf, now = 0;
+      Object.defineProperty(performance, "now", { value: () => now });
+      childProcess.spawn = (cmd, args, options) => {
+        const child = new EventEmitter();
+        child.kill = signal => {
+          appendFileSync(${JSON.stringify(signals)}, cmd + " " + signal + "\\n");
+          queueMicrotask(() => child.emit("exit", null, signal));
+          return true;
+        };
+        queueMicrotask(() => child.emit("spawn"));
+        if (cmd === "perf") {
+          perf = child;
+          writeFileSync(args[args.indexOf("-o") + 1], readFileSync(${JSON.stringify(join(dir, "perf.out"))}));
+        } else {
+          writeFileSync(options.stdio[1], readFileSync(${JSON.stringify(join(dir, "wrk.out"))}));
+          setImmediate(() => {
+            const mode = ${JSON.stringify(exits)};
+            perf.emit("exit", mode === "late" ? 0 : 1, null);
+            if (mode === "late") now += 6001;
+            if (mode !== "live") child.emit("exit", 0, null);
+          });
+        }
+        return child;
+      };
+      syncBuiltinESMExports();`);
+    stand(`${name}-tools`, "node", `case "\${1##*/}" in turn-tools.mjs) exec '${process.execPath}' --import '${preload}' "$@";; esac; exec '${process.execPath}' "$@"`);
+  }
   const yielding = stubborn("aaaa", false, { yields: true });
   const r = await stopping(t, name, { base: "aaaa", head: "aaaa", servers: { base: yielding, head: yielding }, first: dir, pairs: 1, signal, when: "stalled", delay: 200 });
   const at = (f) => (existsSync(join(r.work, "compare", f)) ? readFileSync(join(r.work, "compare", f)) : null);
-  return { ...r, raw: at("raw-plain.log"), csv: at("counts-plain.csv")?.toString() ?? null };
+  return { ...r, raw: at("raw-plain.log"), csv: at("counts-plain.csv")?.toString() ?? null, signals: exits && readFileSync(signals, "utf8") };
 }
 const RESULTS = "RESULT 100 0 0 0 0 0\n", COUNTED = "12345,,cycles:u,1000,100.00,,\n";
+
+for (const [exits, diagnostic, signals] of [
+  ["late", "wrk did not finish within 6 s", ""],
+  ["paired", "perf ended with status 1", ""],
+  ["live", "perf ended with status 1", "taskset SIGTERM\n"],
+]) test(`turns.sh refuses ${exits} tool completion and signals only a remaining child`, LINUX, async (t) => {
+  const r = await turned(t, `turn-exits-${exits}`, COUNTED, RESULTS, { exits });
+  assert.equal(r.status, 1, r.said);
+  assert.ok(r.said.includes(diagnostic), r.said);
+  assert.equal(r.signals, signals);
+  assert.equal(r.csv, "pair,version,requests,cycles_u\n");
+  assert.equal(r.raw.length, 0);
+});
 
 for (const stall of ["wrk", "perf"]) {
   test(`turns.sh bounds a stalled ${stall} and records no row`, LINUX, async (t) => {

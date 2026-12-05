@@ -13,13 +13,14 @@ if (!/^[1-9][0-9]*$/.test(seconds ?? "") || deadline > 2 ** 31 - 1 || !wrkArgs.l
 }
 
 const active = new Map();
-let output, startWrk, escalation, reapLimit, stopping = false, startedWrk = false;
+let output, startWrk, signalWork, escalation, reapLimit, stopping = false, startedWrk = false;
 function closeOutput() {
   if (output !== undefined) closeSync(output);
   output = undefined;
 }
 function finish() {
   if (active.size || (!stopping && !startedWrk)) return;
+  clearImmediate(signalWork);
   clearTimeout(escalation);
   clearTimeout(reapLimit);
   process.stdin.destroy();
@@ -31,25 +32,35 @@ function stop(reason) {
   console.error(`turn tools: ${reason}`);
   clearTimeout(startWrk);
   closeOutput();
-  for (const { child, timer } of active.values()) {
-    clearTimeout(timer);
-    child.kill("SIGTERM");
-  }
-  if (active.size) escalation = setTimeout(() => {
-    for (const { child } of active.values()) child.kill("SIGKILL");
-    reapLimit = setTimeout(() => {
-      console.error(`turn tools: cleanup unconfirmed for ${[...active.keys()].join(" and ")}`);
-      process.exit(1);
-    }, grace);
-  }, grace);
+  for (const { timer } of active.values()) clearTimeout(timer);
+  // libuv can reap several children before delivering the first exit event. Signal
+  // only after that callback batch, when every reaped handle has left the map.
+  if (active.size) signalWork = setImmediate(() => {
+    for (const { child } of active.values()) child.kill("SIGTERM");
+    escalation = setTimeout(() => { signalWork = setImmediate(() => {
+      for (const { child } of active.values()) child.kill("SIGKILL");
+      reapLimit = setTimeout(() => {
+        console.error(`turn tools: cleanup unconfirmed for ${[...active.keys()].join(" and ")}`);
+        process.exit(1);
+      }, grace);
+    }); }, grace);
+  });
   finish();
 }
 function start(name, command, args, output = "inherit") {
+  const expires = performance.now() + deadline;
   const child = spawn(command, args, { stdio: ["ignore", output, "inherit"] });
-  const timer = setTimeout(() => stop(`${name} did not finish within ${deadline / 1000} s`), deadline);
-  active.set(name, { child, timer });
+  const overdue = `${name} did not finish within ${deadline / 1000} s`;
+  const running = { child, expires, overdue, timer: undefined };
+  const checkDeadline = () => {
+    const remaining = expires - performance.now();
+    if (remaining <= 0) stop(overdue);
+    else running.timer = setTimeout(checkDeadline, Math.ceil(remaining));
+  };
+  active.set(name, running);
+  checkDeadline();
   const ended = (failure) => {
-    clearTimeout(timer);
+    clearTimeout(running.timer);
     active.delete(name);
     if (failure) stop(failure);
     finish();
@@ -60,7 +71,8 @@ function start(name, command, args, output = "inherit") {
     if (!spawned) ended(`${name} could not be started`);
     else stop(`${name} could not be signalled`);
   });
-  child.once("exit", (code, signal) => ended(code === 0 ? null : `${name} ended with ${signal ?? `status ${code}`}`));
+  child.once("exit", (code, signal) => ended(performance.now() >= expires ? overdue :
+    code === 0 ? null : `${name} ended with ${signal ?? `status ${code}`}`));
 }
 
 for (const signal of ["SIGHUP", "SIGINT", "SIGTERM"]) process.on(signal, () => stop(`cancelled by ${signal}`));
@@ -79,6 +91,9 @@ try {
 if (!stopping) {
   start("perf", "perf", ["stat", "-x,", "-e", events, "-p", pid, "-o", perfOutput, "--", "sleep", `${seconds}.4`]);
   startWrk = setTimeout(() => {
+    if (stopping) return;
+    const perf = active.get("perf");
+    if (perf && performance.now() >= perf.expires) return stop(perf.overdue);
     startedWrk = true;
     start("wrk", "taskset", ["-c", loadCpus, "wrk", ...wrkArgs], output);
     closeOutput();
