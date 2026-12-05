@@ -156,7 +156,7 @@ start() { # <A|B> <port> <binary>. Its environment is PATH, HOME, PORT and BIN a
     # exec 5>&- 6>&- first, and for good: a redirection after it that waits (an open of a FIFO)
     # then holds neither. The subshell execs serve.mjs, so $! is serve.mjs's process.
     (
-        exec 5>&- 6>&-
+        exec 4>&- 5>&- 6>&-
         exec env -i PATH="$PATH" HOME="$HOME" node "$KIT/serve.mjs" --pid="$out/serve-$1.pid" \
             sh -c 'exec 2>>"$0"; exec "$@"' "$out/serve-$1.log" env -i PATH="$PATH" HOME="$HOME" PORT="$2" BIN="$3" taskset -c "$cpu" sh -c "exec $START" \
             <&7 >/dev/null 2>>"$out/serve-$1.log" 7>&-
@@ -289,15 +289,16 @@ turn() { # <pair> <base|head>: A's turns are the CSV's base rows, B's its head r
     answers put "$tp" || exit 1
     answers put "$tw" || exit 1
     answers put "$tp.tools.log" || exit 1
+    # Open while both servers are stopped. Neither the helper nor cleanup reopens a
+    # path that a running server could have replaced with a FIFO.
+    exec 4>>"$tp.tools.log"
+    turn_cleanup=1
     if [ "$2" = base ]; then fresh A; pid=$a; port=$aport; else fresh B; pid=$b; port=$bport; fi
     set -- -t"$WRK_T" -c"$WRK_C" -d"${secs}s"
     if [ "$wire" != yes ]; then
         while IFS= read -r h; do [ -z "$h" ] || set -- "$@" -H "$h"; done <"$HEADERS"
     fi
     hold
-    # Keep one regular diagnostic stream for both tool failure and its EXIT cleanup.
-    exec 4>>"$tp.tools.log"
-    turn_cleanup=1
     lease=$tp.fifo
     mkfifo "$lease" 5>&- 6>&-
     exec 8<>"$lease" 9<"$lease"

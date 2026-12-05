@@ -1431,8 +1431,8 @@ for (const stall of ["wrk", "perf"]) {
   });
 }
 
-test("turns.sh retains tool and cleanup failures with stderr full and unread", LINUX, async (t) => {
-  const name = "turn-blocked-stderr", fixture = `${name}-tools`, dir = join(tmp, fixture);
+for (const replace of [false, true]) test(`turns.sh retains tool and cleanup failures with stderr full and unread${replace ? " and the diagnostic path replaced by a FIFO" : ""}`, LINUX, async (t) => {
+  const name = `turn-blocked-stderr-${replace}`, fixture = `${name}-tools`, dir = join(tmp, fixture);
   const failed = join(dir, "tool-failed"), preload = join(dir, "cleanup.mjs");
   stand(fixture, "perf", `: >'${failed}'; exit 1`);
   // Leave the real server teardown in place. Make successfully draining the servers report a
@@ -1443,21 +1443,28 @@ test("turns.sh retains tool and cleanup failures with stderr full and unread", L
   stand(fixture, "node", `case "\${1##*/}" in serve.mjs) exec '${process.execPath}' --import '${preload}' "$@";; esac; exec '${process.execPath}' "$@"`);
   const fifo = join(dir, "stderr");
   assert.equal(spawnSync("mkfifo", [fifo]).status, 0);
-  const stderr = openSync(fifo, constants.O_RDWR | constants.O_NONBLOCK);
+  const fill = openSync(fifo, constants.O_RDWR | constants.O_NONBLOCK);
+  const stderr = openSync(fifo, constants.O_WRONLY);
   try {
     const chunk = Buffer.alloc(4096);
-    assert.throws(() => { for (let i = 0; i < 1024; i++) writeSync(stderr, chunk); }, { code: "EAGAIN" });
+    assert.throws(() => { for (let i = 0; i < 1024; i++) writeSync(fill, chunk); }, { code: "EAGAIN" });
     const yielding = stubborn("aaaa", false, { yields: true });
-    const r = await stopping(t, name, { base: "aaaa", head: "aaaa", servers: { base: yielding, head: yielding }, first: dir, pairs: 1, stderr, limitMs: 12000 });
+    const base = replace ? stubborn("aaaa", false, { yields: true, start: `
+      const fs = require("node:fs"), log = at("compare/turn-1-base.perf.tools.log");
+      if (fs.existsSync(log)) {
+        fs.renameSync(log, log + ".kept");
+        require("node:child_process").execFileSync("mkfifo", [log]);
+      }` }) : yielding;
+    const r = await stopping(t, name, { base: "aaaa", head: "aaaa", servers: { base, head: yielding }, first: dir, pairs: 1, stderr, limitMs: 12000 });
     assert.equal(r.signal, null, r.said);
     assert.equal(r.status, 1, r.said);
-    const note = readFileSync(join(r.work, "compare", "turn-1-base.perf.tools.log"), "utf8");
+    const note = readFileSync(join(r.work, "compare", `turn-1-base.perf.tools.log${replace ? ".kept" : ""}`), "utf8");
     assert.match(note, /turn tools: perf ended with status 1\n/);
     assert.match(note, /serve\.mjs, stopping A's server, ended with status 9\n/);
     assert.equal(readFileSync(join(r.work, "compare", "counts-plain.csv"), "utf8"), "pair,version,requests,cycles_u\n");
     assert.deepEqual(r.running, []);
     assert.deepEqual(r.busy, []);
-  } finally { closeSync(stderr); }
+  } finally { closeSync(stderr); closeSync(fill); }
 });
 
 test("killing turns.sh closes the leases for the tools and the server", LINUX, async (t) => {
