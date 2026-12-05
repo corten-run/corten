@@ -135,6 +135,45 @@ test("the live post turnover holds the body until its own head is read, then rec
 
 const ok = (/** @type {string} */ body, more = "", status = "200 OK") => `HTTP/1.1 ${status}\r\ncontent-length: ${body.length}\r\ndate: now\r\n${more}\r\n${body}`;
 
+test("quiet timeout receives the complete request and FIN before checking the versioned 503", async (t) => {
+  const sockets = new Set();
+  const received = [];
+  let reply = "";
+  const server = net.createServer({ allowHalfOpen: true }, (socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+    let request = "";
+    socket.on("data", (bytes) => { request += bytes.latin1Slice(); });
+    socket.on("end", () => {
+      received.push(request);
+      socket.end(reply);
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    for (const socket of sockets) socket.destroy();
+    server.close();
+  });
+  const { port } = /** @type {net.AddressInfo} */ (server.address());
+  const policy = "Cache-Control: private, no-store\r\n";
+  const full = ok("", `Connection: close\r\n${policy}`, "503 Service Unavailable");
+  const old = ok("", policy, "503 Service Unavailable").replace("HTTP/1.1", "HTTP/1.0");
+  for (const [name, answer] of [["quiet-timeout-own", full], ["quiet-timeout-10-own", old]]) {
+    assert.ok(name && answer);
+    reply = answer;
+    assert.equal((await sendEach(name, port, 1, 1500)).latin1Slice(), answer.replace("date: now", "date: -"));
+    assert.equal(received.pop(), cases[name]?.request(port).latin1Slice());
+  }
+  reply = old;
+  await assert.rejects(sendEach("quiet-timeout-own", port, 1, 1500), /not a 503/);
+  reply = old.replace(policy, `Connection: close\r\n${policy}`);
+  await assert.rejects(sendEach("quiet-timeout-10-own", port, 1, 1500), /unexpected Connection field/);
+  reply = full.replace(policy, "");
+  await assert.rejects(sendEach("quiet-timeout-own", port, 1, 1500), /Cache-Control/);
+  reply = ok("x", `Connection: close\r\n${policy}`, "503 Service Unavailable");
+  await assert.rejects(sendEach("quiet-timeout-own", port, 1, 1500), /not the body/);
+});
+
 /**
  * A server that answers each GET it reads with `answer(n)`, n counting from 0 over the
  * connection, and notes how many requests each read brought.
