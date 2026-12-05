@@ -7850,6 +7850,13 @@ rules something out.
     formatting, which may round the display or leave it off the grid. Standalone `Entry`
     attributes keep their formatting.
 
+    The inclusive maximum of a stepped `f32` may need the same repair as its prefill.
+    Keep the drawn cap if the grid point at or immediately below it already reads as
+    that float. Otherwise, write the first grid point above the cap only if it fits
+    native decimal precision, reads as the exact same bits, and the typed grid admits
+    the cap. Use that spelling for both the native maximum and a prefilled cap. The
+    logical bound and submitted text stay unchanged.
+
     Concrete `f32` and `f64` constructors reject non-finite or reversed ranges, or ranges with
     no representable member, using stable const comparisons and adjacent-float operations.
     A stepped bound stays off an end by starting one step in.
@@ -7863,9 +7870,11 @@ rules something out.
     Revisit when: HTML gains an attribute for exclusive number bounds, or browsers compare
     native number hints at full double precision or consistently accept longer grid spellings.
 
-    Last checked: 2026-12-01, Chromium, Firefox and WebKit (Playwright 1.65.1) submitted
-    the corrected stepped prefill without JavaScript and blocked the old spelling. The handler
-    reads the corrected text as the same stored float; 2026-11-18, gallery POSTs without
+    Last checked: 2026-12-03, Chromium, Firefox and WebKit (Playwright 1.65.1) submitted
+    the untouched positive and negative `f32` maxima without JavaScript, in raw inputs and
+    `NumberField`. The handler read the same stored float and all three browsers refused the
+    next grid point on a separate load. On 2026-12-01, all three engines submitted the corrected
+    stepped prefill without JavaScript and blocked the old spelling; 2026-11-18, gallery POSTs without
     JavaScript returned 422 at ordinary endpoints and 200 for inward values in all three engines
     (Playwright 1.64.1). A separate probe confirmed the precise-end counterexample in Chromium
     and WebKit.
