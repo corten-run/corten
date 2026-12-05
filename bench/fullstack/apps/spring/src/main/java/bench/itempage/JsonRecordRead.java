@@ -10,13 +10,17 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.nio.ByteBuffer;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
 import java.util.concurrent.Flow;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
@@ -27,6 +31,9 @@ import org.springframework.web.client.ResourceAccessException;
 import tools.jackson.databind.ObjectMapper;
 
 final class JsonRecordRead {
+    // One record client per application client, created once; lookups take no lock.
+    private static final ConcurrentHashMap<HttpClient, RecordClient> CLIENTS = new ConcurrentHashMap<>();
+
     private JsonRecordRead() {}
 
     static <T> T get(HttpClient client, URI uri, String traceparent, ObjectMapper json, Class<T> type, String source) {
@@ -35,21 +42,24 @@ final class JsonRecordRead {
 
     static <T> T get(HttpClient client, URI uri, String traceparent, ObjectMapper json, Class<T> type, String source,
                      Executor abortExecutor) {
-        // Match the Spring JDK factory's encoding offer on the same pooled client.
+        // Match the Spring JDK factory's encoding offer on a pooled client.
         var request = HttpRequest.newBuilder(uri).headers("Accept-Encoding", "gzip", "Accept-Encoding", "deflate");
         if (traceparent != null) request.header("traceparent", traceparent);
+        var transport = recordClient(client);
         long start = System.nanoTime();
-        var exchange = client.sendAsync(request.GET().build(), info -> ownedBody());
+        var exchange = transport.client.sendAsync(request.GET().build(), info -> ownedBody());
         try (var deadline = new Deadline(exchange, start, abortExecutor)) {
             HttpResponse<InputStream> response;
             try {
                 response = exchange.get();
             } catch (CancellationException | ExecutionException failure) {
+                transport.executor.awaitActiveTasks();
                 if (deadline.expired()) throw new HttpTimeoutException("request timed out before headers");
                 if (failure.getCause() instanceof IOException io) throw io;
                 throw new IOException("upstream request failed", failure);
             } catch (InterruptedException interrupted) {
                 deadline.abort(false);
+                transport.executor.awaitActiveTasks();
                 Thread.currentThread().interrupt();
                 throw new IOException("upstream request interrupted", interrupted);
             }
@@ -71,6 +81,51 @@ final class JsonRecordRead {
             return record;
         } catch (IOException failure) {
             throw new ResourceAccessException(source + " upstream I/O failure", failure);
+        }
+    }
+
+    private static RecordClient recordClient(HttpClient source) {
+        return CLIENTS.computeIfAbsent(source, RecordClient::new);
+    }
+
+    private static final class RecordClient {
+        final ReadExecutor executor = new ReadExecutor();
+        final HttpClient client;
+
+        RecordClient(HttpClient source) {
+            var builder = HttpClient.newBuilder().executor(executor).version(source.version())
+                    .followRedirects(source.followRedirects()).sslContext(source.sslContext())
+                    .sslParameters(source.sslParameters());
+            source.proxy().ifPresent(builder::proxy);
+            source.connectTimeout().ifPresent(builder::connectTimeout);
+            client = builder.build();
+        }
+    }
+
+    // On the pinned JDK, the HTTP/1.1 receive task can fail the header future before closing its
+    // channel. Wait for tasks already executing on this client, not for future work or for a timer.
+    private static final class ReadExecutor implements Executor {
+        private static final Executor WORKERS = Executors.newCachedThreadPool(
+                Thread.ofPlatform().daemon().name("record-http-", 0).factory());
+        private final Set<CompletableFuture<Void>> active = new HashSet<>();
+
+        @Override public void execute(Runnable task) {
+            WORKERS.execute(() -> {
+                var done = new CompletableFuture<Void>();
+                synchronized (active) { active.add(done); }
+                try {
+                    task.run();
+                } finally {
+                    synchronized (active) { active.remove(done); }
+                    done.complete(null);
+                }
+            });
+        }
+
+        void awaitActiveTasks() {
+            List<CompletableFuture<Void>> running;
+            synchronized (active) { running = List.copyOf(active); }
+            for (var done : running) done.join();
         }
     }
 

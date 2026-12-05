@@ -17,10 +17,12 @@ Error classification uses Spring's parsed request path and native path patterns,
 so percent-encoded and matrix-parameter aliases retain the same JSON behavior as
 the canonical routes. The aliases remain enabled; non-JSON routes stay native.
 Catalog and Marketplace record JSON reads use one ten-second deadline for headers
-and body in every profile. They use the same pooled JDK client but wait for their
-deadline's cancel or stream close before answering. Catalog HTML reads and
-default-profile Marketplace page and form reads have no explicit request/read
-deadline. Matched Marketplace pages and writes keep the Spring factory's timer.
+and body in every profile. They use pooled JDK clients and wait for the deadline's
+cancel or stream close before answering. A failed header read waits for the pinned
+JDK's active reader task to close the upstream channel before returning the error.
+Catalog HTML reads and default-profile Marketplace page and form reads have no
+explicit request/read deadline. Matched Marketplace pages and writes keep the
+Spring factory's timer.
 On the JSON routes a non-200 status is classified only after the body read
 reaches its framed end. A complete 404 within budget is missing; a truncated or
 stalled 404 is an upstream I/O failure (500). A complete record or missing
@@ -208,9 +210,9 @@ the budget produces 504 for Marketplace and 500 for Catalog. A stalled body
 aborted before the read completes is 500, even if the headers arrived with 404. The
 [local HTTP/1.1 control](transport-proof/README.md#mvc-json-response-completion)
 holds the exact pinned JDK socket close for a stalled or short 404 as well as for
-other timeout cases, and checks that neither route has started its answer. This
-is not proof that a remote application stopped, or that a caller disconnect
-propagates through MVC.
+an upstream half-close before headers and other timeout cases, and checks that
+neither route has started its answer. This is not proof that a remote application
+stopped, or that a caller disconnect propagates through MVC.
 
 `MarketplaceDeadlineTest` uses real sockets and embedded Tomcat to check the
 unchanged default page reads beyond ten seconds, matched healthy/fixture reads, exact native

@@ -90,10 +90,14 @@ can notify the waiter before closing the connection. The control pauses
 at its log immediately before channel close for the exact socket, and checks
 that MVC has not started responding. It then releases the close and checks
 peer EOF and the MVC error. It covers a silent upstream, stalled 200 and 404
-bodies, and short fixed-length and chunked 404s half-closed by the upstream on
-both routes. The short-body path cancels the captured body subscription before
-forwarding the error to the streaming reader. The `Flow.Subscription` API
-alone does not promise when the transport closes; this ordering is observed
+bodies, and upstream half-closes before headers and during short fixed-length
+and chunked 404s on both routes. If the header future fails before there is a
+body subscription, the JSON reader waits for the running tasks on its pooled
+client: the pinned [HTTP/1.1 reader](https://github.com/openjdk/jdk27u/blob/jdk-27.0.1.1%2B4/src/java.net.http/share/classes/jdk/internal/net/http/Http1Response.java#L483-L505)
+reports the error and closes the channel inside the same task. The short-body
+path cancels the captured body subscription before forwarding the error to the
+streaming reader. The `Flow.Subscription` API alone does not promise when the
+transport closes; this ordering is observed
 for those exact cleartext HTTP/1.1 controls on the pinned JDK.
 
 Two additional loopback controls hold the real timer's dispatched abort callback

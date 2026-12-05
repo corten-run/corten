@@ -113,7 +113,8 @@ class JsonUpstreamCompletionTest {
             default -> 500;
         };
         boolean stalled = reply == Reply.STALLED_OK || reply == Reply.STALLED_404 || reply == Reply.HELD_HEADERS;
-        boolean checkClose = stalled || reply == Reply.TRUNCATED_404 || reply == Reply.TRUNCATED_CHUNKED_404;
+        boolean checkClose = stalled || reply == Reply.NO_HEADERS
+                || reply == Reply.TRUNCATED_404 || reply == Reply.TRUNCATED_CHUNKED_404;
         long start = System.nanoTime();
         var started = new CountDownLatch(1);
         var response = caller.sendAsync(HttpRequest.newBuilder(URI.create(appBase + "/api/" + route + "/" + id))
