@@ -1435,10 +1435,10 @@ three runs:
    inventory cannot fit in the shell argument for the final check. The refusal preserves the
    host and its journals. Such a round goes on from a new droplet, or, for a
    count step that started in this boot, after a reboot. From that check until the round's unit
-   has started, the launch holds `/var/lib/corten-bench/launch-<round>.lock` on the droplet, a
+   has acknowledged readiness, the launch holds `/var/lib/corten-bench/launch.lock` on the droplet, a
    link `ln -sT` makes only when nothing is at that path, and which must then read as this
-   launch's: another launch of the round refuses while it is held (or while anything else is
-   there), every later step that changes the droplet, the unit's start included, first checks it
+   launch's: another launch for any round or suite refuses while it is held (or while anything
+   else is there). Every later step that changes the droplet, the unit's start included, first checks it
    is still this launch's and runs one at a time with the others (but the upload, which only writes
    `/bench/src.tgz` for a step that does to unpack), and the clear runs in one step with a second
    check that must read as the first did and only reads (it disables and stops nothing), so a unit
@@ -1446,6 +1446,11 @@ three runs:
    the shared state directory `/var/lib/corten-bench`, outside the checkout. New standalone units
    take that same lock before opening their script and hold it until exit: a round cannot start
    between the last journal read and the clear, and a clear cannot run while a unit holds the lock.
+   Under that lock, a guard installed outside `/bench` from the controller's source checks for a
+   conflicting launch and rereads all count journals before notifying systemd it is ready. An old
+   checkout resumed with `--from` cannot substitute its own guard. A refused guard starts no
+   workload and does not acknowledge readiness. Use a current controller for all launches on the
+   same host; older controllers do not share this launch reservation.
    Reuse refuses a different installed or loaded standalone benchmark unit rather than assuming
    it uses the new lock. Use a fresh droplet or independently retire that service before reusing
    the checkout. The original unit can be relaunched after the existing stop and disable checks;

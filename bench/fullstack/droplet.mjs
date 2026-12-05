@@ -6,8 +6,8 @@
 //   node bench/fullstack/droplet.mjs <round> --host <ip> [--keep]   (reuse a droplet; a round
 //     whose count step started in this boot and did not end is refused there, as run-all.mjs
 //     refuses it, before anything it left is cleared: start it on a new droplet, or reboot this one.
-//     A launch holds /var/lib/corten-bench/launch-<round>.lock there until the round's unit starts;
-//     another launch of the round refuses while it is held. A launch whose unit's start was not
+//     A launch holds /var/lib/corten-bench/launch.lock there until the round's unit starts;
+//     another launch on this host refuses while it is held. A launch whose unit's start was not
 //     acknowledged leaves it, with how to check the round and remove it)
 //   --detach: start the round and leave: it runs on the droplet by itself; collect it later.
 //   --collect: look at the round once: download its results and destroy the droplet if it has
@@ -62,7 +62,7 @@ import { checkCountCollection, countFinish, COUNT_OUTPUT, COUNT_RECEIPT, syncDir
 import { ARCHIVE, pack } from "./pack.mjs";
 import { live } from "../live/apps.mjs";
 import { passesOf } from "./passes.mjs";
-import { browserSuite, clearAfterCustody, fixtureError, hostOnlyFile, hoursFor, launchLock, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, roundNameError, roundOutputTarArgs, parseSnapshot, snapshotsEnded, startSettled, startUnit, steps, takeLaunch, unit, unitSnapshot, uploadedSourceDirty } from "./round.mjs";
+import { browserSuite, clearAfterCustody, countProgressPath, fixtureError, hostOnlyFile, hoursFor, launchGuard, launchGuardPath, launchLock, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, roundNameError, roundOutputTarArgs, parseSnapshot, snapshotsEnded, startSettled, startUnit, steps, takeLaunch, unit, unitSnapshot, uploadedSourceDirty } from "./round.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../..");
@@ -154,7 +154,7 @@ let runTag = null;
 // ended. A round that is running is never destroyed from here (it goes on by itself).
 let mayDestroy = true;
 // The launch lock this run may hold on the droplet (launch), until it is released.
-const lock = launchLock(round);
+const lock = launchLock();
 let lockHeld = false;
 // Whether the launch sent the round's unit its start and did not hear how it went (launch): the
 // round may be running, so the droplet is left as it is, neither collected from nor destroyed.
@@ -163,7 +163,7 @@ let startUnknown = false;
 // (launch): the start can no longer run, so the round is watched as a started one is, but it is
 // neither collected from nor destroyed until the watch has seen it end.
 let startUnconfirmed = false;
-// Whether a step of the launch refused because another launch holds the round's lock, took it, or
+// Whether a step of the launch refused because another launch holds the host's lock, took it, or
 // changed what the custody check read, or the custody check could not confirm the round's unit
 // stopped (takeLaunch, ownsLaunch, clearAfterCustody, relaunchCustody), or such a step's answer
 // never came back (custodyUnconfirmed): something else may be acting on the droplet, so this run
@@ -234,7 +234,7 @@ const leftRunning = () => host && console.log(`droplet ${host} is left as it is 
 process.on("SIGINT", () => {
   if (!mayDestroy) leftRunning();
   // A step of this launch may still be running there, so the lock stays.
-  if (lockHeld && keep) console.log(`the launch lock ${lock} on the droplet at ${host} is left: once no droplet.mjs is launching round ${round} there, remove it with ssh root@${host} rm ${lock}`);
+  if (lockHeld && keep) console.log(`the launch lock ${lock} on the droplet at ${host} is left: once no droplet.mjs is launching there and no standalone benchmark unit is running or queued, remove it with ssh root@${host} rm ${lock}`);
   destroy();
   process.exit(130);
 });
@@ -404,7 +404,7 @@ const releaseLock = async (/** @type {string} */ token) => {
     await retry(3, () => remote(releaseLaunch(lock, token), 2, { quiet: true }));
     lockHeld = false;
   } catch (e) {
-    console.log(`could not release the launch lock ${lock} on the droplet at ${host} (${String(/** @type {any} */ (e).message).split("\n")[0]}): once no droplet.mjs is launching round ${round} there, remove it with ssh root@${host} rm ${lock}`);
+    console.log(`could not release the launch lock ${lock} on the droplet at ${host} (${String(/** @type {any} */ (e).message).split("\n")[0]}): once no droplet.mjs is launching there and no standalone benchmark unit is running or queued, remove it with ssh root@${host} rm ${lock}`);
   }
 };
 // Creates the droplet, provisions it, uploads this working tree, builds the images and starts the
@@ -450,32 +450,8 @@ const launch = async () => {
     await answers(30);
   }
 
-  console.log("provisioning");
-  await retry(2, () => remote([
-    "cloud-init status --wait >/dev/null",
-    // No package updates during the round: r8's droplet installed a new kernel while it ran
-    // (#466), so a power cycle came back on a kernel `perf` was not installed for, and an apt run
-    // takes CPU and memory from what is being measured. Then wait for an apt run already started
-    // (both services are oneshot: a unit ordered after them starts when they finish).
-    "(systemctl disable --now apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true)",
-    "timeout 900 systemd-run --quiet --property=After=apt-daily.service --property=After=apt-daily-upgrade.service --wait /bin/true",
-    // A droplet that locks up restarts itself: a CPU stuck in the kernel (r8's soft lockup) or an
-    // RCU stall panics the kernel, which reboots ten seconds later; and where the kernel has the
-    // software watchdog, a droplet whose systemd runs nothing for five minutes is rebooted.
-    write("/etc/sysctl.d/90-corten-bench.conf", "kernel.softlockup_panic = 1\nkernel.panic_on_rcu_stall = 1\nkernel.panic = 10\n"),
-    "sysctl -q -p /etc/sysctl.d/90-corten-bench.conf",
-    `(modprobe softdog && ${write("/etc/modules-load.d/corten-bench.conf", "softdog\n")} && mkdir -p /etc/systemd/system.conf.d && ${write("/etc/systemd/system.conf.d/corten-bench.conf", "[Manager]\nRuntimeWatchdogSec=5min\n")} && systemctl daemon-reexec || echo "no software watchdog")`,
-    "command -v docker >/dev/null || curl -fsSL https://get.docker.com | sh >/dev/null",
-    "command -v node >/dev/null || (curl -fsSL https://deb.nodesource.com/setup_24.x | bash - >/dev/null && apt-get install -y -qq nodejs >/dev/null)",
-    "command -v perf >/dev/null || apt-get install -y -qq linux-tools-common linux-tools-$(uname -r) >/dev/null",
-    // bench/browser renders its Corten pages with a small Rust program (gen/).
-    ...(suite === "browser"
-      ? ["command -v cc >/dev/null || apt-get install -y -qq build-essential >/dev/null", "command -v cargo >/dev/null || (curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal >/dev/null)"]
-      : []),
-  ].join(" && "), 30));
-
-  // From here until the round's unit has started, this launch holds the round's launch lock on the
-  // droplet (round.mjs, launchLock): another launch of the round refuses there, and every step
+  // From here until the round's unit has started, this launch holds the host's launch lock on the
+  // droplet (round.mjs, launchLock): another launch on this host refuses there, and every step
   // below that changes the droplet first checks the lock is still this one's (but the upload, which
   // only writes src.tgz for a step that does to unpack). A failure releases it; an interrupt
   // (Ctrl-C), whose step may still be running there, or a start not acknowledged leaves it, with
@@ -503,6 +479,30 @@ const launch = async () => {
       mayDestroy = false;
       throw new Error(`round ${round} may not start on the droplet at ${host}: ${refused}. Start it on a new droplet, or, for a count step that started in this boot, reboot this one first (a new boot ID)`);
     }
+
+    console.log("provisioning");
+    await custodyStep(() => retry(2, () => remote(owns + "\n" + [
+      "cloud-init status --wait >/dev/null",
+      // No package updates during the round: r8's droplet installed a new kernel while it ran
+      // (#466), so a power cycle came back on a kernel `perf` was not installed for, and an apt run
+      // takes CPU and memory from what is being measured. Then wait for an apt run already started
+      // (both services are oneshot: a unit ordered after them starts when they finish).
+      "(systemctl disable --now apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true)",
+      "timeout 900 systemd-run --quiet --property=After=apt-daily.service --property=After=apt-daily-upgrade.service --wait /bin/true",
+      // A droplet that locks up restarts itself: a CPU stuck in the kernel (r8's soft lockup) or an
+      // RCU stall panics the kernel, which reboots ten seconds later; and where the kernel has the
+      // software watchdog, a droplet whose systemd runs nothing for five minutes is rebooted.
+      write("/etc/sysctl.d/90-corten-bench.conf", "kernel.softlockup_panic = 1\nkernel.panic_on_rcu_stall = 1\nkernel.panic = 10\n"),
+      "sysctl -q -p /etc/sysctl.d/90-corten-bench.conf",
+      `(modprobe softdog && ${write("/etc/modules-load.d/corten-bench.conf", "softdog\n")} && mkdir -p /etc/systemd/system.conf.d && ${write("/etc/systemd/system.conf.d/corten-bench.conf", "[Manager]\nRuntimeWatchdogSec=5min\n")} && systemctl daemon-reexec || echo "no software watchdog")`,
+      "command -v docker >/dev/null || curl -fsSL https://get.docker.com | sh >/dev/null",
+      "command -v node >/dev/null || (curl -fsSL https://deb.nodesource.com/setup_24.x | bash - >/dev/null && apt-get install -y -qq nodejs >/dev/null)",
+      "command -v perf >/dev/null || apt-get install -y -qq linux-tools-common linux-tools-$(uname -r) >/dev/null",
+      // bench/browser renders its Corten pages with a small Rust program (gen/).
+      ...(suite === "browser"
+        ? ["command -v cc >/dev/null || apt-get install -y -qq build-essential >/dev/null", "command -v cargo >/dev/null || (curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal >/dev/null)"]
+        : []),
+    ].join(" && "), 30), lockLost));
 
     const from = flag("from");
     const resumeFullstack = Boolean(from && suite === "fullstack" && !dropletId);
@@ -583,6 +583,9 @@ const launch = async () => {
     }[suite];
     const script = `/bench/round-${round}.sh`;
     await custodyStep(() => retry(3, () => remote(owns + "\n" + [
+      // This source belongs to the controller; --from must not use the resumed checkout's guard.
+      write(countProgressPath, readFileSync(join(here, "count-progress.mjs"), "utf8")),
+      write(launchGuardPath, launchGuard({ token })),
       // The matched tier's edge has cores 4-9, so its round needs 16 vCPUs, or k6 gets too few.
       write(script, `cd ${suiteDir}\n${edged ? 'if [ "$(nproc)" -lt 16 ]; then echo "round failed: the matched tier needs 16 vCPUs (the edge on 4-9, k6 on 10 and up), this host has $(nproc)"; exit 1; fi\n' : ""}export ${env}\n${command}\n`),
       // The full comparison's calls have their own limits and its builds a budget (round.mjs: they
@@ -594,7 +597,8 @@ const launch = async () => {
       suite === "fullstack" ? `systemctl enable --quiet ${unitName}` : "true",
     ].join(" && "), 2), lockLost));
     // The start runs once, under the same flock as the other steps, after the lock check (round.mjs,
-    // startUnit), and says it has settled only when systemctl's start succeeded. Any other return
+    // startUnit), and says it has settled only when systemctl's start succeeded after readiness.
+    // Any other return
     // may only have lost systemd's reply while the job goes on, and nothing read afterwards can tie
     // the unit's state to this start; so may a dropped connection, its time limit or no turn at the
     // flock. Such a start may still be starting the round: it is not tried again, and the lock and
@@ -625,7 +629,7 @@ const launch = async () => {
       custodyRefused = true;
       mayDestroy = false;
     }
-    if (startUnknown) console.log(`the start of ${unitName} on the droplet at ${host} was not acknowledged, so whether round ${round} is running is not known and the launch lock ${lock} is left there, as is the droplet (below). Check read-only with ssh root@${host} systemctl status ${unitName} and ssh root@${host} systemctl list-jobs, and do not run --collect until the unit is running, or no start job for it is queued and it is inactive or failed: --collect waits for the unit to read inactive or failed with no job queued for it, but a start still waiting its turn at the droplet's flock, not yet queued, reads as a stopped round, and --collect then downloads partial results and deletes the droplet. Once no droplet.mjs is launching round ${round} there, remove the lock with ssh root@${host} rm ${lock}`);
+    if (startUnknown) console.log(`the start of ${unitName} on the droplet at ${host} was not acknowledged, so whether round ${round} is running is not known and the launch lock ${lock} is left there, as is the droplet (below). Check read-only with ssh root@${host} systemctl status ${unitName} and ssh root@${host} systemctl list-jobs, and do not run --collect until the unit is running, or no start job for it is queued and it is inactive or failed: --collect waits for the unit to read inactive or failed with no job queued for it, but a start still waiting its turn at the droplet's flock, not yet queued, reads as a stopped round, and --collect then downloads partial results and deletes the droplet. Once no droplet.mjs is launching there and no standalone benchmark unit is running or queued, remove the lock with ssh root@${host} rm ${lock}`);
     else if (!started) await releaseLock(token);
     throw e;
   }

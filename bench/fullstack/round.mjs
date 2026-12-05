@@ -5,9 +5,9 @@ import { spawnSync } from "node:child_process";
 import { fstatSync, readSync, writeSync } from "node:fs";
 import { posix } from "node:path";
 import { HALT_EXIT } from "./count-perf.mjs";
+import { hostCountError, journalBudget, journalName, readCountProgress, steps } from "./count-progress.mjs";
 
-/** run-all.mjs's steps, in order. The builds come last, so a slow one costs no other step its time. */
-export const steps = ["cold-start", "fixture", "api", "count", "conform", "browser", "build"];
+export { countRestartError, hostCountError, readCountProgress, steps } from "./count-progress.mjs";
 
 /**
  * How long the build step may run, all apps together (minutes): it starts no app's build past this,
@@ -298,41 +298,6 @@ export function resumeAt(progress, from = steps[0]) {
   return { ended, skip: running, app: null, next: steps[next] ?? null, boots, built };
 }
 
-/**
- * Why a round that starts again may not go on past its count step, or null. A count step that
- * started and did not end may have left a `perf` or probe counting (countHalt), as when run-all.mjs
- * itself was killed in it: a reboot ends them, a start of run-all.mjs again in the same boot does
- * not, and the clean slate cannot tell the two apart. run-all.mjs writes the boot's ID
- * (/proc/sys/kernel/random/boot_id) on the step's start line, "<time> start count <boot ID>", so
- * the round goes on only where that step started in another boot, known by its ID.
- * @param {string} progress the progress file as resumeAt reads it
- * @param {string | null} bootId this boot's ID, or null where it cannot be read
- */
-export function countRestartError(progress, bootId) {
-  // A last line with no end is a write cut short (appendLine), which may have been the count
-  // step's start: what it was is not known, so it is read as a count step that did not end.
-  if (progress.length && !progress.endsWith("\n")) return "the round's progress file ends in a line cut short, so whether its count step started is not known and a perf or probe that step started may still run; nothing more runs on this host";
-  /** @type {string | null} */
-  let running = null;
-  /** @type {string | undefined} */
-  let started;
-  for (const line of progress.split("\n")) {
-    const [, what, step, boot] = line.trim().split(" ");
-    if (what === "start" && steps.includes(step)) { running = step; started = boot; }
-    else if (what === "end" && steps.includes(step)) running = null;
-  }
-  if (running !== "count") return null;
-  const why = !started || !BOOT_ID.test(started) ? "its count step's start recorded no boot ID"
-    : !bootId || !BOOT_ID.test(bootId) ? "this boot's ID cannot be read"
-    : started === bootId ? "it started again in the boot its count step started in" : null;
-  return why && `the round stopped in its count step and ${why}, so a perf or probe that step started may still run; nothing more runs on this host`;
-}
-const BOOT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-
-// Keep the entire observation small enough to pass back as one shell argument at the clear.
-const journalBudget = 32_768;
-const journalName = "results-[A-Za-z0-9._-]+\\.progress";
-
 /** Read the boot ID and every progress journal as one sorted observation, or print nothing.
  * @param {string} directory
  */
@@ -369,38 +334,6 @@ export const countProgressSnapshot = (directory) => [
   `[ -z "$rows" ] || printf '%s\\n' "$rows"`,
   `printf 'end progress\\n'`,
 ].join("\n");
-
-/** @param {string} output */
-export function readCountProgress(output) {
-  const normalized = output.replaceAll("\r\n", "\n");
-  if (normalized.length > journalBudget + 100 || !normalized.endsWith("\nend progress\n")) return null;
-  const [boot, version, ...rows] = normalized.slice(0, -"end progress\n".length).split("\n");
-  if (!BOOT_ID.test(boot) || version !== "progress-v1" || rows.pop() !== "") return null;
-  /** @type {Map<string, string>} */
-  const journals = new Map();
-  const row = new RegExp(`^(${journalName}) ([A-Za-z0-9+/]*={0,2})$`);
-  let last = "";
-  for (const line of rows) {
-    const match = row.exec(line);
-    if (!match || match[1] <= last) return null;
-    const bytes = Buffer.from(match[2], "base64"), contents = bytes.toString("utf8");
-    if (bytes.toString("base64") !== match[2] || !Buffer.from(contents).equals(bytes)) return null;
-    last = match[1];
-    journals.set(last, contents);
-  }
-  return { boot, journals };
-}
-
-/** @param {ReturnType<typeof readCountProgress>} snapshot @param {string} [except] */
-export function hostCountError(snapshot, except) {
-  if (!snapshot) return "the droplet's boot ID and progress journals could not be read, so whether a perf or probe may still run is not known";
-  for (const [file, text] of snapshot.journals) {
-    if (file === except) continue;
-    const why = countRestartError(text, snapshot.boot);
-    if (why) return `${file}: ${why}`;
-  }
-  return null;
-}
 
 /**
  * What is read of a round's unit to tell whether it has ended, in one `systemctl show` (one
@@ -510,6 +443,14 @@ export const relaunchCustody = (unitName, progressFile, { unitDir = "/etc/system
     unitSnapshot(unitName),
     // One property of a snapshot.
     `field() { printf '%s\\n' "$1" | tr ' ' '\\n' | sed -n "s/^$2=//p"; }`,
+    // A different installed unit may predate the checkout gate. Refuse before provisioning
+    // or stopping anything, and check again immediately before clearing.
+    `peers=$(find ${quote(unitDir)} -mindepth 1 -maxdepth 1 -name 'corten-bench-*.service' ! -name ${service} -printf x -quit) || refuse "other installed benchmark units could not be checked"`,
+    `[ -z "$peers" ] || refuse "a different benchmark unit is installed for the shared checkout; use a fresh droplet or independently retire the other unit"`,
+    `loaded=$(systemctl list-units --all --plain --no-legend --no-pager 'corten-bench-*.service') || refuse "other loaded benchmark units could not be checked"`,
+    `while read -r other rest; do`,
+    `  case "$other" in ''|${service}) ;; *) refuse "a different benchmark unit is loaded for the shared checkout; use a fresh droplet or independently retire the other unit" ;; esac`,
+    `done <<< "$loaded"`,
     `load=$(systemctl show -p LoadState --value ${service}) || refuse "its load state could not be read"`,
     `case "$load" in`,
     // Nothing to disable or stop; whether something of it still runs is checked below all the same.
@@ -526,16 +467,6 @@ export const relaunchCustody = (unitName, progressFile, { unitDir = "/etc/system
     `for link in ${quote(unitDir)}/*.wants/${service} ${quote(unitDir)}/*.requires/${service}; do`,
     `  if [ -e "$link" ] || [ -L "$link" ]; then refuse "$link is left, so a boot could start it"; fi`,
     `done`,
-    // Every standalone suite uses /bench. A different installed unit may predate the gate
-    // and start without taking it (even if its journal reads ended at this instant).
-    ...(observe ? [
-      `peers=$(find ${quote(unitDir)} -mindepth 1 -maxdepth 1 -name 'corten-bench-*.service' ! -name ${service} -printf x -quit) || refuse "other installed benchmark units could not be checked"`,
-      `[ -z "$peers" ] || refuse "a different benchmark unit is installed for the shared checkout; use a fresh droplet or independently retire the other unit"`,
-      `loaded=$(systemctl list-units --all --plain --no-legend --no-pager 'corten-bench-*.service') || refuse "other loaded benchmark units could not be checked"`,
-      `while read -r other rest; do`,
-      `  case "$other" in ''|${service}) ;; *) refuse "a different benchmark unit is loaded for the shared checkout; use a fresh droplet or independently retire the other unit" ;; esac`,
-      `done <<< "$loaded"`,
-    ] : []),
     // The unit's state and its queued job from one query, before everything else read here.
     `before=$(snap) || refuse "its state and job could not be read"`,
     `job=$(field "$before" Job)`,
@@ -565,15 +496,17 @@ export const relaunchCustody = (unitName, progressFile, { unitDir = "/etc/system
 };
 
 /**
- * Where droplet.mjs holds a round's launch on a droplet, from its custody check (relaunchCustody)
+ * Where droplet.mjs holds the host's shared checkout for launch, from its custody check (relaunchCustody)
  * through its unit's start: a symbolic link whose target is the launch's token, made with `ln -sT`,
  * which fails when anything is at the path (without -T, a directory there would get the link
- * inside it), so two launches of a round cannot both hold it. Outside /bench, which a launch
+ * inside it), so launches of different rounds cannot both hold it. Outside /bench, which a launch
  * removes, and kept across a reboot.
- * @param {string} round
  */
 const checkoutGate = "/var/lib/corten-bench";
-export const launchLock = (round) => `${checkoutGate}/launch-${round}.lock`;
+/** @param {string} [gate] */
+export const launchLock = (gate = checkoutGate) => `${gate}/launch.lock`;
+export const launchGuardPath = `${checkoutGate}/start-round.sh`;
+export const countProgressPath = `${checkoutGate}/count-progress.mjs`;
 
 /**
  * Whether a path in droplet.mjs's upload is a file only a droplet's round writes and run-all.mjs
@@ -620,7 +553,7 @@ export const takeLaunch = (lock, token) => [
   `mkdir -p ${quote(lock.slice(0, lock.lastIndexOf("/")) || "/")} || exit 1`,
   `ln -sT ${quote(token)} ${quote(lock)} 2>/dev/null`,
   `if [ "$(readlink ${quote(lock)} 2>/dev/null)" != ${quote(token)} ]; then`,
-  `  echo "the launch lock ${lock} is held ($(readlink ${quote(lock)} 2>/dev/null || echo 'not a link: something else is at its path')): another droplet.mjs is launching this round here, or one stopped part way through its launch. When none is and the round's unit is not running, remove it on the droplet (rm ${lock}) and launch again" >&2`,
+  `  echo "the launch lock ${lock} is held ($(readlink ${quote(lock)} 2>/dev/null || echo 'not a link: something else is at its path')): another droplet.mjs is launching on this host, or one stopped part way through its launch. When none is and no benchmark unit is running or queued, remove it on the droplet (rm ${lock}) and launch again" >&2`,
   "  exit 3",
   "fi",
 ].join("\n");
@@ -628,8 +561,9 @@ export const takeLaunch = (lock, token) => [
 /**
  * Starts the round's unit once the launch still holds its lock (ownsLaunch, exit 4 and nothing
  * started otherwise), and fails (exit 1) unless `systemctl start` succeeded and the unit is then
- * active. It prints "start settled 0" only when `systemctl start` returned 0 (it waits for the
- * start's job). A start that returned anything else may only have lost its reply from systemd
+ * active. It prints "start settled 0" only when `systemctl start` returned 0. For a generated
+ * unit that means the guard took the checkout gate and reported readiness. A start that returned
+ * anything else may only have lost its reply from systemd
  * (over D-Bus) while its job goes on, and no later query of the manager can tie what it reads to
  * this start, so it prints nothing. droplet.mjs runs it under the flock its other steps use; output
  * without that line (startSettled) leaves whether the unit is starting unknown.
@@ -892,6 +826,36 @@ export const mayStart = (/** @type {number} */ boots) => boots + 1 <= steps.leng
 export const quote = (/** @type {string} */ text) => `'${text.replaceAll("'", "'\\''")}'`;
 
 /**
+ * Runs under the checkout flock, before opening the workload script. Both this guard and its
+ * count reader are installed from the controller's source, not taken from the uploaded checkout
+ * (which a resume can leave at an older revision).
+ * @param {{ token: string, progressDir?: string, gate?: string, notify?: string }} options
+ */
+export function launchGuard({ token, progressDir = "/bench/bench/fullstack", gate = checkoutGate, notify = "/usr/bin/systemd-notify" }) {
+  const lock = quote(launchLock(gate));
+  const check = [
+    `import { hostCountError, readCountProgress } from ${JSON.stringify(`${gate}/count-progress.mjs`)};`,
+    'import { readFileSync } from "node:fs";',
+    'const why = hostCountError(readCountProgress(readFileSync(0, "utf8")));',
+    'if (why) { console.error("standalone start refused: " + why); process.exitCode = 4; }',
+  ].join("\n");
+  return [
+    "set -eu -o pipefail",
+    `if [ -L ${lock} ]; then`,
+    `  owner=$(readlink -- ${lock}) || exit 4`,
+    `  [ "$owner" = ${quote(token)} ] || { echo "standalone start refused: another launch owns the checkout" >&2; exit 4; }`,
+    `elif [ -e ${lock} ]; then echo "standalone start refused: launch lock is not a link" >&2; exit 4; fi`,
+    `if ! snapshot=$(bash -c ${quote(countProgressSnapshot(progressDir))}); then echo "standalone start refused: cannot read the count journals" >&2; exit 4; fi`,
+    `printf '%s\\n' "$snapshot" | node --input-type=module -e ${quote(check)}`,
+    // The launch is not acknowledged until both the gate and the journal check succeeded.
+    `${quote(notify)} --ready`,
+    "unset NOTIFY_SOCKET",
+    'exec /bin/bash "$1"',
+    "",
+  ].join("\n");
+}
+
+/**
  * The systemd unit a round runs under on a droplet, so it needs no connection to the machine that
  * started it: it runs `script` with bash and appends everything it prints to `log`. With
  * `atBoot` it starts again when the droplet restarts (run-all.mjs --unattended then goes on).
@@ -910,10 +874,12 @@ export function unit({ description, script, log, atBoot, hours, checkoutGate: ga
     "After=docker.service",
     "",
     "[Service]",
-    "Type=exec",
+    "Type=notify",
+    "NotifyAccess=all",
+    "TimeoutStartSec=60s",
     "Environment=HOME=/root",
-    // Take the gate before Bash opens the checkout's script, and keep it through exec.
-    `ExecStart=/usr/bin/flock -nxF -E 4 ${gate} /bin/bash ${script}`,
+    // Take the gate before the guard checks the journals, and keep it through exec.
+    `ExecStart=/usr/bin/flock -nxF -E 4 ${gate} /bin/bash ${gate}/start-round.sh ${script}`,
     `RuntimeMaxSec=${Math.round(hours * 3600)}`,
     `StandardOutput=append:${log}`,
     "StandardError=inherit",
