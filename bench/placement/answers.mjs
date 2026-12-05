@@ -24,9 +24,9 @@
 //   node answers.mjs compare-wire <say> <answers dir> <A port> <B port> <plan.json> <workload> <request.lua> <expect or empty>
 //   node answers.mjs compare-get <say> <answers dir> <A port> <B port> <plan.json> <workload> <request.lua> <status> <path> <header snapshot SHA-256> <mask> <expect or empty>
 //   node answers.mjs start-wire <say> <port> <plan.json> <workload> <request.lua> <out prefix>
-//   node answers.mjs starts-wire <say> <plan.json> <workload> <request.lua> <prefix> <SHA-256> <prefix> <SHA-256>
+//   node answers.mjs starts-wire <say> <plan.json> <workload> <request.lua> <prefix> <SHA-256> <prefix> <SHA-256> [run]
 //   node answers.mjs start-get <say> <port> <plan.json> <workload> <request.lua> <out prefix>
-//   node answers.mjs starts-get <say> <plan.json> <workload> <request.lua> <raw headers> <SHA-256> <raw headers> <SHA-256>
+//   node answers.mjs starts-get <say> <plan.json> <workload> <request.lua> <raw headers> <SHA-256> <raw headers> <SHA-256> [run]
 //       as compare/start/starts below, but check all ordered replies; start-wire also writes
 //       <out prefix>.headers.json, which its reported SHA-256 binds for starts-wire
 //   node answers.mjs compare <say> <answers dir> <A port> <B port> <path> <headers.txt> <status> <mask.json> [<expect>]
@@ -195,6 +195,21 @@ function finalLine(raw) {
 const startLine = (mask) => `two starts of base: every header the plan masks differs between them (${mask.map((m) => m.header).join(", ") || "none masked"})`;
 const startHeads = (heads) => Buffer.from(JSON.stringify(heads.map((raw) => raw.toString("base64"))) + "\n");
 const startRecord = (wire, sums) => `wire starts ${wire.script} sha256 ${sums.join(" ")}`;
+const validStartRun = (run) => /^sealed-v1-[0-9a-f-]{36}$/.test(run);
+const sealedStartRecord = (run, w, sums) => `starts ${run} ${sha256(JSON.stringify(answerProof(w)))} sha256 ${sums.join(" ")}`;
+
+function getStarts(mask, captures, status) {
+  const bad = problems(mask);
+  if (bad.length) refuse(`the plan's mask is not usable: ${bad.join("; ")}`);
+  const [x, y] = captures.map(([file, sum]) => {
+    const bytes = regularBytes(file);
+    if (sha256(bytes) !== sum) refuse(`${file} is not the headers its start recorded`);
+    if (status !== undefined && finalLine(bytes).code !== String(status)) refuse(`${file} does not have the planned status ${status}`);
+    return bytes.toString("latin1");
+  });
+  const why = starts(mask, x, y);
+  if (why.length) refuse(why.join("; "));
+}
 
 // Re-read the original slot captures in order. The hash given by start-wire binds the
 // manifest, and the manifest must still be exactly what the retained slot files give.
@@ -218,16 +233,18 @@ function wireStarts(w, wire, captures) {
   }
 }
 
-/** Recheck the declarative mask from both original captures, as named after both stops. */
-export function replayWireStarts(dir, w, wire) {
+/** Recheck both stopped starts. Only historical declarative evidence lacks a run binding. */
+export function replayStarts(dir, w, wire, run) {
   const at = join(dir, "verify");
   const [line, record, tail, ...rest] = regularBytes(join(at, "starts.txt")).toString("utf8").split("\n");
-  const sums = /^wire starts [a-f0-9]{64} sha256 ([a-f0-9]{64}) ([a-f0-9]{64})$/.exec(record ?? "")?.slice(1);
-  if (!sums || line !== startLine(w.mask) || record !== startRecord(wire, sums) || tail !== "" || rest.length)
-    refuse("starts.txt is not the ordered mask proof for the declared wire request");
-  const logged = regularBytes(join(dir, "verify.log")).toString("utf8").split("\n").filter((l) => l.startsWith("wire starts "));
+  const sums = / sha256 ([a-f0-9]{64}) ([a-f0-9]{64})$/.exec(record ?? "")?.slice(1);
+  if (!sums || line !== startLine(w.mask) || record !== (run ? sealedStartRecord(run, w, sums) : startRecord(wire, sums)) || tail !== "" || rest.length)
+    refuse("starts.txt is not the ordered mask proof for this request");
+  const logged = regularBytes(join(dir, "verify.log")).toString("utf8").split("\n").filter((l) => l.startsWith(run ? "starts " : "wire starts "));
   if (logged.length !== 1 || logged[0] !== record) refuse("verify.log does not confirm the saved two-start mask proof");
-  wireStarts(w, wire, sums.map((sum, i) => [join(at, `start-${i + 1}`), sum]));
+  const captures = sums.map((sum, i) => [join(at, `start-${i + 1}${wire ? "" : ".raw-headers"}`), sum]);
+  if (wire) wireStarts(w, wire, captures);
+  else getStarts(w.mask, captures, w.status);
 }
 
 /**
@@ -378,7 +395,8 @@ export function handoff(dir, log, say, allowed, wire = null, { seal: placementSe
   if ((h.verification === undefined ? null : h.verification) !== verification || (h.verification !== undefined && !validVerification(h.verification))) return "the handoff does not name this run's verification binary pair";
   if ((h.placement === undefined ? null : h.placement) !== placement || (h.placement !== undefined && !/^[0-9a-f]{64}$/.test(h.placement))) return "the handoff does not name this run's placement";
   if (h.wire !== undefined ? !wire || JSON.stringify(h.wire) !== JSON.stringify(wire) : wire !== null)
-    return wire?.get ? "the comparison did not seal the plan's GET inputs" : "the comparison did not seal the declared wire request and reply count";
+    return wire?.get ? "the comparison did not seal the plan's GET inputs" :
+      wire?.settings ? "the comparison did not seal the declared wire inputs, status and mask" : "the comparison did not seal the declared wire request and reply count";
   if (!allowed.includes(h.outcome)) return `the comparison sealed the outcome ${JSON.stringify(h.outcome)}, not ${allowed.join(" or ")}`;
   const diff = regularBytes(join(dir, "diff.txt")), bodies = regularBytes(join(dir, "bodies.txt"));
   if (sha256(diff) !== h.diff) return `${join(dir, "diff.txt")} is not the difference the comparison sealed`;
@@ -489,7 +507,7 @@ async function main([mode, say, ...a]) {
     } else if (mode === "compare-wire" && a.length === 7) {
       const [dir, ap, bp, file, name, script, expect] = a, { w, wire } = planned(file, name, script);
       if (!wire) refuse("compare-wire needs a declarative request");
-      const r = await compare({ dir, ports: [port(ap), port(bp)], request: w.request, status: w.status, mask: w.mask, expect: expected(expect), expected: expect || null, verification, placement });
+      const r = await compare({ dir, ports: [port(ap), port(bp)], request: w.request, status: w.status, mask: w.mask, expect: expected(expect), expected: expect || null, verification, placement, proof: answerProof(w) });
       process.stdout.write(`${r.outcome} ${r.seal}\n`);
     } else if (mode === "compare" && (a.length === 7 || a.length === 8)) {
       const [dir, ap, bp, path, headers, st, mask, expect = ""] = a;
@@ -512,21 +530,20 @@ async function main([mode, say, ...a]) {
       const heads = startHeads(replies.map((r) => r.raw));
       create(`${prefix}.headers.json`, heads);
       process.stdout.write(`${sha256(heads)}\n`);
-    } else if (mode === "starts-wire" && a.length === 7) {
-      const [file, name, script, one, s1, two, s2] = a, { w, wire } = planned(file, name, script);
+    } else if (mode === "starts-wire" && (a.length === 7 || a.length === 8)) {
+      const [file, name, script, one, s1, two, s2, run] = a, { w, wire } = planned(file, name, script);
       if (!wire) refuse("starts-wire needs a declarative request");
+      if (run !== undefined && !validStartRun(run)) refuse("invalid two-start run ID");
       wireStarts(w, wire, [[one, s1], [two, s2]]);
-      process.stdout.write(`${startLine(w.mask)}\n${startRecord(wire, [s1, s2])}\n`);
-    } else if ((mode === "starts" && a.length === 5) || (mode === "starts-get" && a.length === 7)) {
-      const [one, s1, two, s2] = a.slice(-4);
+      process.stdout.write(`${startLine(w.mask)}\n${run ? sealedStartRecord(run, w, [s1, s2]) : startRecord(wire, [s1, s2])}\n`);
+    } else if ((mode === "starts" && a.length === 5) || (mode === "starts-get" && (a.length === 7 || a.length === 8))) {
+      const [one, s1, two, s2, run] = a.slice(mode === "starts" ? 1 : 3);
       const get = mode === "starts-get" ? planned(...a.slice(0, 3)) : null;
       if (get?.wire) refuse("starts-get needs an ordinary GET");
-      const mask = get ? get.w.mask : json(a[0]), bad = problems(mask);
-      if (bad.length) refuse(`the plan's mask is not usable: ${bad.join("; ")}`);
-      const [x, y] = [[one, s1], [two, s2]].map(([f, s]) => { const b = regularBytes(f); if (sha256(b) !== s) refuse(`${f} is not the headers its start recorded`); return b.toString("latin1"); });
-      const why = starts(mask, x, y);
-      if (why.length) refuse(why.join("; "));
-      process.stdout.write(`${startLine(mask)}\n`);
+      if (run !== undefined && !validStartRun(run)) refuse("invalid two-start run ID");
+      const mask = get ? get.w.mask : json(a[0]);
+      getStarts(mask, [[one, s1], [two, s2]], get?.w.status);
+      process.stdout.write(`${startLine(mask)}\n${run ? sealedStartRecord(run, get.w, [s1, s2]) + "\n" : ""}`);
     } else if (mode === "verified" && (a.length === 3 || a.length === 6)) {
       const [dir, log, turns, ...plan] = a, proof = plan.length ? answerProof(planned(...plan).w) : null;
       const h = checkedVerdict(dir, regularBytes(log).toString("utf8"), turns, ["same", "expected"], proof, { verification: verification ?? null });

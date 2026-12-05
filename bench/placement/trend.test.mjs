@@ -394,18 +394,18 @@ function git(args, { tags = TAGS, shallow = { status: 0, text: "false\n" }, prom
 const DIFF = `5c5\n< corten-shell: 618f77240fa962cf\n---\n> corten-shell: c21cf50c33ce3fc2\nbodies differ: 6124 and 6124 bytes, sha256 ${DIGEST.base.repeat(4)} and ${DIGEST.head.repeat(4)}\n`;
 const DIFFERS = (w) => `turns: ${w}: A and B answer differently; both servers ended and nothing accepted on either port when checked\n`;
 let made = 0;
-function command({ reports = {}, differ = ["plain"], real = false, silent = {}, late = [], differed = {}, build = {}, sizes = {}, ended = {}, written = {}, placed = {}, short = [], undiffed = {}, piped = {}, swapped = {}, forms = {}, diffs = {}, before = null, dry = false, date = "2026-12-02", afterRun = () => {}, ...asked } = {}) {
+function command({ reports = {}, differ = ["plain"], real = false, silent = {}, late = [], differed = {}, build = {}, sizes = {}, ended = {}, written = {}, placed = {}, short = [], undiffed = {}, piped = {}, swapped = {}, forms = {}, diffs = {}, before = null, dry = false, date = "2026-12-02", afterRun = () => {}, recompute, ...asked } = {}) {
   const dir = join(tmp, `run-${++made}`), page = join(tmp, `page-${made}.md`), calls = [], said = [];
   const reportDigests = new Map();
   writeFileSync(page, before ? insert(BLANK, before) : BLANK);
   const env = { ...process.env, ...(dry ? { DRYRUN: "1" } : {}) };
   if (!dry) delete env.DRYRUN;
-  const exec = (cmd, args, { env: e = env, log = null } = {}) => {
+  const exec = (cmd, args, { env: e = env, log = null, timeout } = {}) => {
     const out = (status, text = "", stdout = "") => { if (log) appendFileSync(log, text); return { status, stdout, stderr: log ? "" : text }; };
     const kit = () => { const r = spawnSync(cmd, args, { env: e, encoding: "utf8" }); return out(r.status, r.stdout + r.stderr, r.stdout); };
     if (cmd === "git") return git(args, { ...asked, calls });
     const script = args[0] === "-c" ? "answers" : basename(args[0]);
-    if (script === "report.mjs" && args[1] === "--recompute-digest") return out(0, "", reportDigests.get(args[2]));
+    if (script === "report.mjs" && args[1] === "--recompute-digest") return recompute?.(cmd, args, e, timeout) ?? out(0, "", reportDigests.get(args[2]));
     if (script === "plan.mjs" && args.length === 2) return real ? kit() : out(0, "", "plan trend-2026-12-02\n");
     const work = script === "answers" ? args[3] : script === "plan.mjs" ? args[4] : args[1], [x, y] = basename(work).split("-"), [part, w] = x === "check" ? [x, y] : [y, x], key = `${part} ${w}`;
     calls.push(`${key} ${script.replace(/\.(mjs|sh)$/, "")}${script === "plan.mjs" && e.DRYRUN === "1" ? " dry" : ""}`);
@@ -903,6 +903,31 @@ test("a FIFO at a placement's bodies.txt is refused, not opened: that workload i
   assert.equal(r.exit, 3);
   assert.deepEqual(r.calls, [...CHECKS("plain"), ...CHECKS("unstaged"), ...PARTS("plain").slice(0, 3), ...PARTS("unstaged")]);
   assert.ok(r.line.includes(`\`plain\` not read: the pilot part: pilot-plain p002: ${join("plain-pilot", "results", "pilot-plain", "p002", "answers", "bodies.txt")} is a FIFO, not a regular file, so it is not read; ${UNSTAGED} |`), r.line);
+});
+
+test("real trend report recomputation refuses a saved resolved plan FIFO without waiting", FIFOS, () => {
+  let checked = false;
+  const r = command({
+    reports: PASS,
+    afterRun(key, work, res) {
+      if (key !== "gated plain") return;
+      for (const file of ["host-id.txt", "plan/request.lua", "verify/verdicts.txt"]) writeFileSync(join(res, file), "");
+      assert.equal(spawnSync("mkfifo", [join(res, "plan", "resolved.json")]).status, 0);
+    },
+    recompute(cmd, args, env, timeout) {
+      assert.equal(timeout, 120_000);
+      if (!args[2].split(/[\\/]/).includes("plain-gated")) return;
+      const result = spawnSync(cmd, args, { env, timeout: 5_000, killSignal: "SIGKILL", encoding: "utf8" });
+      assert.equal(result.error, undefined);
+      assert.equal(result.signal, null);
+      assert.equal(result.status, 2, result.stderr);
+      checked = true;
+      return result;
+    },
+  });
+  assert.equal(checked, true);
+  assert.equal(r.exit, 3);
+  assert.match(r.line, /gated part's report does not match its recomputed evidence/);
 });
 
 let refusals = 0;

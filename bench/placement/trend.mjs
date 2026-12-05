@@ -376,8 +376,8 @@ function said(log, pattern = /\S/) {
 }
 
 /** Runs a command with its output in a file, or returned when no file is given. */
-function execute(command, args, { env = process.env, log = null } = {}) {
-  if (!log) { const r = spawnSync(command, args, { env, encoding: "utf8", maxBuffer: 1 << 28 }); return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? String(r.error ?? "") }; }
+function execute(command, args, { env = process.env, log = null, timeout } = {}) {
+  if (!log) { const r = spawnSync(command, args, { env, timeout, killSignal: "SIGKILL", encoding: "utf8", maxBuffer: 1 << 28 }); return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? String(r.error ?? "") }; }
   const fd = openSync(log, "a");
   try { const r = spawnSync(command, args, { env, stdio: ["ignore", fd, fd] }); return { status: r.status ?? 1 }; } finally { closeSync(fd); }
 }
@@ -556,7 +556,7 @@ export function run({ dir, plan = PLAN, page = PAGE, date = new Date().toISOStri
       catch (e) { return `the ${name} part: ${binary}: ${clean(e.message)}`; }
       const other = stray(results, schedule, w, kept[w], wire, kept[w].diff, identity);
       if (other) return `the ${name} part: ${clean(other)}`;
-      const replay = exec(process.execPath, [kit("report.mjs"), "--recompute-digest", results], { env });
+      const replay = exec(process.execPath, [kit("report.mjs"), "--recompute-digest", results], { env, timeout: 120_000 });
       if (replay.status !== 0 || String(replay.stdout).trimEnd() !== digest) return `the ${name} part's report does not match its recomputed evidence`;
       return null;
     };

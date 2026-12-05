@@ -433,19 +433,27 @@ function sameHandoff(put, dir, proof, digest = "1".repeat(16), verification, pla
   return `turns: plain: handoff sha256 ${sha(seal)}\n`;
 }
 
-test("new known GET reports require post-stop answer seals but historical GET reports still read", () => {
+test("new known GET reports require post-stop answer and mask seals but historical GET reports still read", () => {
   const at = join("change-plain", "p001", "answers");
   const runId = `sealed-v1-${RUN}`;
   const bins = new Set();
+  const hash = (b) => createHash("sha256").update(b).digest("hex");
+  const headers = (nonce, status = "200 OK") => `HTTP/1.1 ${status}\r\nX-Nonce: ${nonce}\r\n\r\n`;
+  const head1 = headers(1), head2 = headers(2);
   let firstReceipt;
-  const dir = results({ runId, touch: (res, put, r) => {
+  let starts;
+  const dir = results({ runId, edit: (p) => { p.workloads[0].mask = [{ header: "x-nonce" }]; }, touch: (res, put, r) => {
     const proof = answerProof(JSON.parse(readFileSync(join(res, "plan", "plan.json"))).workloads[0]);
+    starts = (one, two, run = runId) => `two starts of base: every header the plan masks differs between them (x-nonce)\nstarts ${run} ${hash(JSON.stringify(proof))} sha256 ${hash(one)} ${hash(two)}\n`;
+    put(join("verify", "start-1.raw-headers"), head1);
+    put(join("verify", "start-2.raw-headers"), head2);
+    put(join("verify", "starts.txt"), starts(head1, head2));
+    put("verify.log", starts(head1, head2));
     for (const s of r.schedule) {
       for (const b of sides(s.comparison, s.i, r.P, r.Q)) bins.add(b);
       const path = join(s.comparison, `p${String(s.i).padStart(3, "0")}`, "answers");
       const receipt = join(path, "..", "placement.txt");
       const original = readFileSync(join(res, receipt), "utf8");
-      const hash = (b) => createHash("sha256").update(b).digest("hex");
       const scope = hash(original.split("\n").slice(0, 6).join("\n") + "\n");
       const confirmed = sameHandoff(put, path, proof, undefined, undefined, scope);
       put(join(path, "confirmed.txt"), confirmed);
@@ -476,6 +484,21 @@ test("new known GET reports require post-stop answer seals but historical GET re
   tamper(planFile("headers.txt"), "Accept-Encoding: identity\n", "effective GET headers differ");
   tamper(planFile("mask.json"), '[{"header":"x-other"}]\n', "effective GET mask differs");
   tamper(planFile("resolved.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(dir, planFile("resolved.json")))), status: 418 }), "effective GET status differs");
+  const maskProof = join("verify", "starts.txt");
+  tamper(maskProof, "", "not the ordered mask proof");
+  const headerFile = join("verify", "start-2.raw-headers");
+  for (const [second, run, message] of [
+    [head1, runId, "two starts"],
+    [headers(2, "201 Created"), runId, "does not have the planned status 200"],
+    [head2, runId.slice(0, -1) + (runId.endsWith("a") ? "b" : "a"), "not the ordered mask proof"],
+  ]) {
+    put(headerFile, second);
+    put(maskProof, starts(head1, second, run));
+    put("verify.log", starts(head1, second, run));
+    try { const r = report(dir); assert.equal(r.exit, 2); has(r.json.refused, message); }
+    finally { put(headerFile, head2); put(maskProof, starts(head1, head2)); put("verify.log", starts(head1, head2)); }
+  }
+  tamper("verify.log", "", "does not confirm the saved two-start mask proof");
   const other = join("change-plain", "p002", "answers");
   const receiptFile = join(at, "..", "placement.txt");
   const receipt = readFileSync(join(dir, receiptFile), "utf8");

@@ -115,7 +115,9 @@ export function checkGetInputs(w, path, status, headers, mask) {
 
 /** The planned comparison's proof; the unplanned historical GET has none. */
 export function answerProof(w) {
-  return wireProof(w.request) ?? { get: createHash("sha256")
+  const wire = wireProof(w.request);
+  if (wire) return { ...wire, settings: createHash("sha256").update(JSON.stringify([w.status, w.mask])).digest("hex") };
+  return { get: createHash("sha256")
     .update(JSON.stringify([w.request.path, w.status, w.request.headers, w.mask]))
     .update("\n").update(requestScript(w.request)).digest("hex") };
 }

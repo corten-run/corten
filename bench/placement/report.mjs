@@ -37,10 +37,10 @@
 //   gated        the A/A read twice and whether it resolves; the change's bound and whether the
 //                workload meets +1%; the benefit side when the plan declares a reduction
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkedPlacement, regularBytes, replayWireStarts } from "./answers.mjs";
+import { checkedPlacement, regularBytes, replayStarts } from "./answers.mjs";
 import { mapText, readMap, record, refusals } from "./map.mjs";
 import { LINE_PHASES } from "./pads.mjs";
 import { DRAWS, eligibility, failing, LIMIT, SEED, sizeByRule } from "./pilot.mjs";
@@ -94,8 +94,8 @@ export function read(dir) {
   const need = ["run-id", "schedule.txt", "sha256.txt", "host-id.txt", join("plan", "plan.json"), join("plan", "resolved.json"), join("plan", "request.lua"), join("verify", "verdicts.txt")];
   const missing = need.filter((f) => !existsSync(join(dir, f)));
   if (missing.length) return { refused: [`no ${missing.join(", ")} in the results: not a complete record of a run`] };
-  const text = (f) => readFileSync(join(dir, f), "utf8");
-  const bytes = readFileSync(join(dir, "plan", "plan.json")), planSha = createHash("sha256").update(bytes).digest("hex");
+  const text = (f) => regularBytes(join(dir, f)).toString("utf8");
+  const bytes = regularBytes(join(dir, "plan", "plan.json")), planSha = createHash("sha256").update(bytes).digest("hex");
   let plan, saved;
   try { plan = JSON.parse(bytes.toString("utf8")); saved = JSON.parse(text(join("plan", "resolved.json"))); } catch (e) { return { refused: [`the results' plan is not JSON: ${e.message}`] }; }
   const bad = problems(plan, { historical: true });
@@ -139,7 +139,7 @@ export function read(dir) {
     if (!wire && markedAnswers) checkGetInputs(workload, workload.request.path, saved.status,
       regularBytes(join(dir, "plan", "headers.txt")), regularBytes(join(dir, "plan", "mask.json")));
     proof = markedAnswers ? answerProof(workload) : wire;
-    if (wire && workload.mask.length) replayWireStarts(dir, workload, wire);
+    if ((wire || markedAnswers) && workload.mask.length) replayStarts(dir, workload, wire, markedAnswers ? runId : undefined);
     if ((wire || markedAnswers) && workload.expect) expected = regularBytes(expect);
   } catch (e) { return { refused: [...refused, `${W}: ${e.message}`] }; }
   const sealedAnswers = Boolean(wire || markedAnswers);
@@ -149,9 +149,9 @@ export function read(dir) {
   for (const side of r.sides) {
     const m = join(dir, "maps", `${side}.map.gz`), rec = join(dir, `record-${side}.json`);
     if (!existsSync(m) || !existsSync(rec)) { refused.push(`${side}: no unpadded map or no record from it; a run without that record has no reading across placements`); continue; }
-    const map = readMap(mapText(readFileSync(m)));
+    const map = readMap(mapText(regularBytes(m)));
     records[side] = record(map);
-    if (!same(records[side], JSON.parse(readFileSync(rec, "utf8")))) refused.push(`${side}: record-${side}.json is not what its map gives`);
+    if (!same(records[side], JSON.parse(regularBytes(rec).toString("utf8")))) refused.push(`${side}: record-${side}.json is not what its map gives`);
     for (const why of refusals(map)) refused.push(`${side} has no reading across placements: ${why}`);
   }
   const second = Object.values(records).some((x) => x.aligned.length > 0);
@@ -202,14 +202,14 @@ export function read(dir) {
       try { receipt = placementRecord(p, { comparison: c, i, seq }, r, { run: runId, plan: planSha, shas, sealed: markedAnswers }); }
       catch (e) { why.push(`${name}: ${e.message}`); continue; }
       const { A, B, bytes: recordBytes, started } = receipt;
-      if (!sealedAnswers && !/^answers: (same|differ only as the plan's expected difference says)\s*$/.test(readFileSync(join(p, "answers", "verdict.txt"), "utf8"))) { why.push(`${name}: its two binaries' answers were not compared and passed`); continue; }
+      if (!sealedAnswers && !/^answers: (same|differ only as the plan's expected difference says)\s*$/.test(regularBytes(join(p, "answers", "verdict.txt")).toString("utf8"))) { why.push(`${name}: its two binaries' answers were not compared and passed`); continue; }
       if (sealedAnswers) try {
         checkedPlacement(join(p, "answers"), W, proof, c === `change-${W}` ? expected : null, receipt);
       } catch (e) { why.push(`${name}: ${e.message}`); continue; }
       let pairs, csvHash;
       const capture = part === "pilot" && !balancedPhase;
       try {
-        const file = join(p, `counts-${W}.csv`), csv = markedAnswers ? checkedCounts(file, receipt) : readFileSync(file);
+        const file = join(p, `counts-${W}.csv`), csv = markedAnswers ? checkedCounts(file, receipt) : regularBytes(file);
         pairs = readPairs(csv);
         if (capture) csvHash = hash(csv);
       } catch (e) { why.push(`${name}: ${e.message}`); continue; }
@@ -265,7 +265,8 @@ function reading(r, m) {
  * K the pads allow at which it passes. ok: the A/A is eligible and the check passes at K.
  */
 export function sizing(dir, K, { balancedPhase } = {}) {
-  const run = read(dir);
+  let run;
+  try { run = read(dir); } catch (e) { if (e.code !== "ENOTREG" && e.code !== "ELOOP") throw e; return refuse([e.message]); }
   if (run.refused) return { ok: false, refused: true, lines: ["sizing: these results are refused:", ...run.refused.map((x) => `  ${x}`)] };
   if (balancedPhase !== undefined && Boolean(run.balancedPhase) !== balancedPhase) return { ok: false, refused: true, lines: ["sizing: the A/A used a different reading (individual placements versus balanced-phase blocks)"] };
   const c = run.comparisons[0], r = run.results[c], unit = run.balancedPhase ? "block" : "placement";
@@ -339,7 +340,12 @@ const section = (s) => (s.archive ? `${s.archive}(${s.member})` : s.object);
 
 export function report(dir, { phaseFrom = null } = {}) {
   const refuse = (why) => ({ exit: 2, json: { exit: 2, refused: why }, md: ["# Refused: these results are not read", "", ...why.map((r) => `- ${r}`), ""].join("\n") });
-  const run = read(dir);
+  let run;
+  try { run = read(dir); }
+  catch (e) {
+    if (e.code === "ENOTREG" || e.code === "ELOOP") return refuse([e.message]);
+    throw e;
+  }
   if (run.refused) return refuse(run.refused);
   const { dry, part, workload: W, K, R, results, plan, balancedPhase } = run, w = plan.workloads.find((x) => x.name === W);
   const reverified = phaseFrom !== null;

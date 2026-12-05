@@ -25,6 +25,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve as path } from "node:path";
 import { fileURLToPath } from "node:url";
+import { regularBytes } from "./answers.mjs";
 import { problems as maskProblems } from "./mask.mjs";
 import { balancedPads, coverage, pads, problems as padProblems } from "./pads.mjs";
 import { headerBytes, maskBytes, requestProblems, requestScript, wireStatusProblem } from "./request.mjs";
@@ -188,7 +189,7 @@ export function inputs(probe, script, expect) {
   const files = [...(existsSync(probe) ? under(probe).map((f) => [`probe/${f}`, join(probe, f)]) : []), ["plan/request.lua", script], ...(expect ? [["plan/expect.txt", expect]] : [])].sort((a, b) => (a[0] < b[0] ? -1 : 1));
   const odd = files.find(([name]) => !/^[\x21-\x5b\x5d-\x7e]+$/.test(name));
   if (odd) throw new Error(`${odd[0]}: a file's name the list of inputs cannot hold (white space, a backslash or a character outside ASCII)`);
-  const text = files.map(([name, at]) => `${createHash("sha256").update(Buffer.isBuffer(at) ? at : readFileSync(at)).digest("hex")}  ${name}\n`).join("");
+  const text = files.map(([name, at]) => `${createHash("sha256").update(Buffer.isBuffer(at) ? at : regularBytes(at)).digest("hex")}  ${name}\n`).join("");
   return { sha256: createHash("sha256").update(text).digest("hex"), files: files.length, text };
 }
 /** The line that declares them. */

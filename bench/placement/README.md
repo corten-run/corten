@@ -418,12 +418,16 @@ one of the commands above with its output under `<run dir>/log`:
    For a planned GET, the answer seal also binds the path, expected status, ordered header lines,
    response mask and checked wrk script. The initial check refuses effective inputs that differ
    from the plan; the measured turns use those verified header lines. The report refuses changed
-   saved headers, mask or status before reading counts. Historical known-GET runs
+   saved headers, mask or status before reading counts. For a declared request, new seals
+   bind the script, reply count, expected status and mask. For either kind with a mask,
+   replay checks both stopped starts' captured headers against their hashes, the planned
+   status and mask, and the matching record in this run's verification log. Historical known-GET runs
    with bare IDs still read their saved verdicts; historical declarative runs still require
    their existing request-bound proof. These checks detect mismatched evidence; they are not
    signatures or evidence that a wholly rewritten results tree is genuine.
 4. It recomputes each part's report from its saved evidence and checks it against the exact
-   saved `report.json` bytes before using the figures. It keeps the row as `<run dir>/row.md` and then adds
+   saved `report.json` bytes before using the figures. It refuses non-regular evidence files and
+   gives each report recomputation two minutes to finish. It keeps the row as `<run dir>/row.md` and then adds
    it to the page, which it replaces whole from a file written beside it.
 
 A workload is read only when every step of its pilot and its gated part ended with status 0
