@@ -616,6 +616,14 @@ enum End {
     Cut,
 }
 
+/// The closing drain's remaining byte allowance, if a drain is needed.
+#[must_use = "use the returned allowance to finish closing the connection"]
+struct DrainLeft(Option<usize>);
+
+impl DrainLeft {
+    const NONE: Self = Self(None);
+}
+
 /// What [`Conn::poll_feed`] did for the request's body.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Fed {
@@ -1081,16 +1089,16 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// the answers already made are offered once ([`Conn::offer`]), and nothing waits. Out of
     /// line and boxed, so these rare endings add no states or code of their own to the serving
     /// future's ordinary path. What the close leaves to drain, as [`Conn::close`].
-    #[must_use = "await this and use the returned allowance to finish closing the connection"]
+    #[must_use = "await this to close the connection"]
     #[cold]
     #[inline(never)]
-    fn end_with(&mut self, how: End) -> Pin<Box<dyn Future<Output = Option<usize>> + Send + '_>>
+    fn end_with(&mut self, how: End) -> Pin<Box<dyn Future<Output = DrainLeft> + Send + '_>>
     where
         I: Send,
     {
         Box::pin(async move {
             if matches!(how, End::Failed) && !self.read_failed {
-                return None;
+                return DrainLeft::NONE;
             }
             self.close().await
         })
@@ -1932,8 +1940,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     ///
     /// The drain itself is the connection future's last wait ([`Drain`]): this hands back how
     /// many bytes it may read, or `None` where there is none.
-    #[must_use = "await this and use the returned allowance to finish closing the connection"]
-    async fn close(&mut self) -> Option<usize> {
+    async fn close(&mut self) -> DrainLeft {
         // After a failed read the send is the offer, in its first poll, and the close ends there.
         let sent = poll_fn(|cx| match self.read_failed {
             true => Poll::Ready(Err(self.offer(cx, io::ErrorKind::ConnectionAborted.into()))),
@@ -1944,13 +1951,13 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             || self.eof
             || self.discard_left == 0
         {
-            return None;
+            return DrainLeft::NONE;
         }
         let read = poll_fn(|cx| Poll::Ready(self.try_close_read(cx))).await;
         let initial = match read {
             Poll::Ready(Ok(count)) if count > 0 => count,
             Poll::Pending if !self.inbox.is_empty() => 0,
-            _ => return None,
+            _ => return DrainLeft::NONE,
         };
         self.start_drain(initial)
     }
@@ -1965,8 +1972,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// connection can borrow it while this one still drains instead of allocating its own.
     #[cold]
     #[inline(never)]
-    fn start_drain(&mut self, initial: usize) -> Option<usize> {
-        let bound = self.quiet.bound()?;
+    fn start_drain(&mut self, initial: usize) -> DrainLeft {
+        let Some(bound) = self.quiet.bound() else { return DrainLeft::NONE };
         self.inbox = Inbox::new();
         self.indices = Vec::new();
         self.cached = None;
@@ -1975,7 +1982,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         self.feed = None;
         self.switch = None;
         self.quiet = Quiet::Idle(bound);
-        Some(self.discard_left - initial)
+        DrainLeft(Some(self.discard_left - initial))
     }
 
     /// A plain TCP socket is asked directly, with one non-blocking `recv` that registers no
@@ -2003,8 +2010,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// answered whatever is behind them, so a preface the read brought with them does not change
     /// it, and those lines are not walked again to look ([`Refusal::of_lines`]). What the close
     /// leaves to drain, as [`Conn::close`].
-    #[must_use = "await this and use the returned allowance to finish closing the connection"]
-    async fn refuse(&mut self, refusal: Refusal) -> Option<usize> {
+    async fn refuse(&mut self, refusal: Refusal) -> DrainLeft {
         if refusal.of_lines() || !head::speaks_h2(self.inbox.data()) {
             self.write_last(refusal.status(), self.http11, &mut HeaderMap::new());
         }
@@ -2172,7 +2178,7 @@ where
                     // them and for its shutdown under the send timeout. If delivery waits, keep
                     // looking for a read error as for any other blocked delivery.
                     if ended {
-                        break 'closed if conn.deliver().await { conn.close().await } else { None };
+                        break 'closed if conn.deliver().await { conn.close().await } else { DrainLeft::NONE };
                     }
                 };
                 first = false;
@@ -2231,13 +2237,13 @@ where
                         Err(error) => {
                             // Dropped before the wait below, so it takes no room in the future.
                             drop(error);
-                            break 'closed if conn.unwrite() { conn.end_with(End::Cut).await } else { None };
+                            break 'closed if conn.unwrite() { conn.end_with(End::Cut).await } else { DrainLeft::NONE };
                         }
                     }
                 } else if conn.feed.is_some() && conn.finish_empty().await.is_err() {
                     // As for a response with a body, a reset can cancel an empty answer while the
                     // connection finishes a request whose reader the app dropped.
-                    break 'closed if conn.unwrite() { conn.end_with(End::Cut).await } else { None };
+                    break 'closed if conn.unwrite() { conn.end_with(End::Cut).await } else { DrainLeft::NONE };
                 }
                 // The answer is whole: for the header timeout, the connection is idle from the flush
                 // that follows (`Answered`'s drop, then `Watched`'s flush), so one is owed even if the
@@ -2280,13 +2286,13 @@ where
                 // one that began before its head was written does (above): no request behind it is
                 // begun, whether it has been read or not, as hyper begins none once it is told.
                 if last || closing.load(Relaxed) {
-                    break 'closed if conn.deliver().await { conn.close().await } else { None };
+                    break 'closed if conn.deliver().await { conn.close().await } else { DrainLeft::NONE };
                 }
             };
             return Some((conn.io, conn.inbox.rest(), offer));
         };
         // The connection's last wait, where nothing else is held ([`Drain`]).
-        if let Some(left) = drain {
+        if let DrainLeft(Some(left)) = drain {
             Drain::new(&mut conn.io, left).await;
         }
         None
