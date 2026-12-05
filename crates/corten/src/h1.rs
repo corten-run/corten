@@ -1081,6 +1081,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// the answers already made are offered once ([`Conn::offer`]), and nothing waits. Out of
     /// line and boxed, so these rare endings add no states or code of their own to the serving
     /// future's ordinary path. What the close leaves to drain, as [`Conn::close`].
+    #[must_use = "await this and use the returned allowance to finish closing the connection"]
     #[cold]
     #[inline(never)]
     fn end_with(&mut self, how: End) -> Pin<Box<dyn Future<Output = Option<usize>> + Send + '_>>
@@ -1931,6 +1932,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     ///
     /// The drain itself is the connection future's last wait ([`Drain`]): this hands back how
     /// many bytes it may read, or `None` where there is none.
+    #[must_use = "await this and use the returned allowance to finish closing the connection"]
     async fn close(&mut self) -> Option<usize> {
         // After a failed read the send is the offer, in its first poll, and the close ends there.
         let sent = poll_fn(|cx| match self.read_failed {
@@ -1957,10 +1959,10 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// last answer: these bytes are never dispatched, and neither the socket nor the serving task
     /// is held for more than [`DRAIN`] ([`Drain`]). `None` where the runtime has no clock
     /// ([`has_clock`]): there is no drain, and the socket is closed with what is unread, which can
-    /// reset the answer before it. Where there is one, the drain needs only the IO: what else the
-    /// connection holds is given back as it begins, as if it had ended there (the answers'
-    /// buffer to the thread's spare), so the drain changes neither when it is freed nor what the
-    /// next connection finds.
+    /// reset the answer before it. Where there is a drain, the connection releases its HTTP
+    /// buffers and request-body feed as the drain begins, not when it ends. If the answers'
+    /// buffer has its original capacity, it goes back to the thread's spare then, so another
+    /// connection can borrow it while this one still drains instead of allocating its own.
     #[cold]
     #[inline(never)]
     fn start_drain(&mut self, initial: usize) -> Option<usize> {
@@ -2001,6 +2003,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// answered whatever is behind them, so a preface the read brought with them does not change
     /// it, and those lines are not walked again to look ([`Refusal::of_lines`]). What the close
     /// leaves to drain, as [`Conn::close`].
+    #[must_use = "await this and use the returned allowance to finish closing the connection"]
     async fn refuse(&mut self, refusal: Refusal) -> Option<usize> {
         if refusal.of_lines() || !head::speaks_h2(self.inbox.data()) {
             self.write_last(refusal.status(), self.http11, &mut HeaderMap::new());
