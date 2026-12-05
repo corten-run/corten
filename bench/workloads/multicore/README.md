@@ -8,6 +8,27 @@ process affinity and topology observations, and native Catalog and JSON API pari
 allocation under both fixture and HTTP upstream. Verify companion services' resource bounds
 and parity separately. Passing a topology check alone does not admit a candidate to timing.
 
+### Check one live container before timing
+
+On the Linux Docker host with the full cgroup v2 hierarchy mounted, run the
+read-only topology check against a container you already started and its
+expected immutable image. Pass the intended budget, not Docker's reported
+settings. For example, for one application process on CPUs 0 and 1:
+
+```sh
+node bench/workloads/multicore/topology.mjs "$container_id" "$expected_image_id" 2 0-1 1073741824 0
+```
+
+The last argument is the number of direct worker processes: zero for a
+single process, or the vCPU count for a primary plus workers. The probe
+checks kernel quota and CPU set, aggregate memory limit, and every observed
+thread's affinity. It refuses a changed census, container restart, nested
+app cgroup, or shared parent CPU or memory ceiling. A Docker Desktop or
+delegated cgroup view is not a substitute for the host hierarchy. Keep the
+output with the untimed parity observation. It does not prove actual core
+utilization, a runtime-specific worker setting, process names as roles, or
+the bounds of companions such as the upstream; establish those separately.
+
 ## Express with Node cluster
 
 For Catalog page and JSON API only, keep the selected Express image, middleware, source and
