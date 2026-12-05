@@ -32,6 +32,13 @@ test("the successful reply after a half-close is a single plain 200 without Conn
   assert.ok(recorded(name, answer("not it", type)).why);
 });
 
+test("the closing-drain reply rejects a malformed framing field", () => {
+  const name = "closing-drain-own";
+  const fields = "content-type: text/plain; charset=utf-8\r\nconnection: close\r\n";
+  assert.equal(recorded(name, answer("ok", fields)).why, null);
+  assert.match(recorded(name, answer("ok", fields + "Transfer-Encoding : chunked\r\n")).why ?? "", /invalid response header field name/);
+});
+
 test("an abandoned upload capture must retain its exact 100 and one bodyless private 503", () => {
   const name = "abandoned-upload-cap-own";
   const headers = "connection: close\r\ncache-control: private, no-store\r\n";

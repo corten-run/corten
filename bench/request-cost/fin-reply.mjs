@@ -42,7 +42,9 @@ export async function checkFinReplies(lines, { requestBytes, connections }) {
       // Even a would-block write before EOF would mean the reply did not wait for that EOF.
       throw new Error(`half-close trace attempted a write before EOF on connection ${accepted}`);
     } else if (event === "write") replied ||= n > 0;
-    else if (event === "receive") {
+    else if (event === "receiveError" && n !== 11) { // EAGAIN leaves the read pending.
+      throw new Error(`half-close trace read a socket error on connection ${accepted}`);
+    } else if (event === "receive") {
       if (n === 0) {
         if (received !== requestBytes) throw new Error(`half-close trace read EOF before the complete request on connection ${accepted}`);
         eof = true;

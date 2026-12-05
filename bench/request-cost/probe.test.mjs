@@ -208,6 +208,11 @@ test("a failed or unrelated write does not complete the proof, even when the des
   await assert.rejects(checkFinReplies([accept, data, eof, close, write()], plan), /lacks EOF followed by a reply/);
 });
 
+test("a fatal read on the accepted socket cannot be followed by a clean FIN witness", async () => {
+  const reset = read("[sync] --> Failure(0x68)");
+  await assert.rejects(checkFinReplies([accept, data, reset, eof, write(), close], plan), /read a socket error/);
+});
+
 test("the live trace waits for a complete successful receive on the accepted descriptor", async () => {
   const dir = mkdtempSync(join(tmpdir(), "split-reads-"));
   const path = join(dir, "trace");
