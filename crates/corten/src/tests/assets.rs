@@ -363,7 +363,10 @@ async fn asset_revalidation_uses_the_offer_before_middleware() {
                 req.headers_mut().insert(header::ACCEPT_ENCODING, ::http::HeaderValue::from_static("zstd"));
             }
             if self.clear_extensions {
+                // Forward the router's selected path, but not the App's request extensions.
+                let matched = req.extensions_mut().remove::<crate::router::MatchedPath>().unwrap();
                 req.extensions_mut().clear();
+                req.extensions_mut().insert(matched);
             }
             let mut res = next.run(req).await;
             let seen = ::http::HeaderValue::from_static(match res.status() {
