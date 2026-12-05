@@ -2186,12 +2186,12 @@ test("Request Cost's scope reads a pull request's merge against its first parent
 });
 
 test("Catalog policy alone selects full parity but does not run Request Cost", t => {
-  const { cwd, git, write, commit, merge } = fixture(t);
-  write("initial");
-  const base = commit();
   const script = fileURLToPath(new URL("./benchmark-scope.mjs", import.meta.url));
-  const output = join(cwd, ".git", "scope-output");
   const scope = paths => {
+    const { cwd, git, write, commit, merge } = fixture(t);
+    const output = join(cwd, "scope-output");
+    write("initial");
+    const base = commit();
     git("switch", "--quiet", "--detach", base);
     for (const path of paths) write(path);
     const event = prEvent(merge(commit()));
