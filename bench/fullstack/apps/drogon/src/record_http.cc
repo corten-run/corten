@@ -16,7 +16,7 @@ namespace record_http
 {
 namespace
 {
-// Drogon 1.9.14 exposes a full-response timeout, but no HttpClient cancel method. Its public
+// The pinned Drogon exposes a full-response timeout, but no HttpClient cancel method. Its public
 // socket hook lets an exclusive request shut down its own connection on caller disconnect.
 // A duplicate descriptor cannot accidentally refer to a later, unrelated socket after reuse.
 struct Socket
@@ -75,7 +75,7 @@ struct Read
         auto callback = std::move(done);
         if (settleTimeout && result == Result::Timeout)
         {
-            // Drogon 1.9.14 retains the HttpClient until its timeout callback returns.
+            // The pinned Drogon retains the HttpClient until its timeout callback returns.
             // Its Trantor client destruction then queues removal of the socket channel.
             // Enqueue the reply behind that removal, without waiting for the peer.
             loop->queueInLoop([loop = loop, callback = std::move(callback)]() mutable {
