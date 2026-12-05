@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -14,7 +14,8 @@ import { admitCount, beginCount, checkCountCollection, countFinish, countIdentit
 import { acknowledgments, countRow, measurePerfCounts, parsePerCpuCounts, parsePerfCounts, passEvents, perfCountArgs, perfProbeArgs, PROBE_SETS, probeVerdict, runBounded, selectedCpus, UnconfirmedPerf } from "./count-perf.mjs";
 import { maxPasses } from "./passes.mjs";
 import { roundsIn } from "./trend.mjs";
-import { appendLine, browserSuite, buildBudgetMinutes, buildStep, buildsLeft, calls, clearAfterCustody, compiledFirst, countHalt, countRestartError, fixtureError, fullstackHours, hostOnlyFile, hoursFor, launchLock, mayStart, outputReleaseMs, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, resumeAt, roundNameError, roundOutputTarArgs, runSteps, snapshotsEnded, startMinutes, startSettled, startUnit, steps, stepsUntil, superviseCall, takeLaunch, unit, unitSnapshot, uploadedSourceDirty } from "./round.mjs";
+import { appendLine, browserSuite, buildBudgetMinutes, buildStep, buildsLeft, calls, clearAfterCustody, compiledFirst, countHalt, countProgressSnapshot, countRestartError, fixtureError, fullstackHours, hostOnlyFile, hoursFor, launchLock, mayStart, outputReleaseMs, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, resumeAt, roundNameError, roundOutputTarArgs, runSteps, snapshotsEnded, startMinutes, startSettled, startUnit, steps, stepsUntil, superviseCall, takeLaunch, unit, unitSnapshot, uploadedSourceDirty } from "./round.mjs";
+import { launchGuard } from "./round.mjs";
 
 test("a new round starts at its first step, or at from", () => {
   assert.deepEqual(resumeAt(""), { ended: null, skip: null, app: null, next: "cold-start", boots: 0, built: [] });
@@ -304,16 +305,17 @@ test("a round that starts again in its count step goes on only where that step s
   }
 });
 
-test("a relaunch on a droplet reads the round's progress file there as run-all.mjs would at a start, before anything clears it", () => {
+test("a relaunch checks every progress journal on the droplet before anything clears it", () => {
   const boot = "0f1e2d3c-4b5a-4968-8776-655443322110", other = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
-  const answer = (/** @type {string | null} */ text, id = boot) => `${id}\n${text === null ? "absent" : `present ${Buffer.from(text).toString("base64")}`}\n`;
+  const envelope = (/** @type {string[]} */ rows, id = boot) => [id, "progress-v1", ...rows, "end progress", ""].join("\n");
+  const answer = (/** @type {string | null} */ text, id = boot) => envelope(text === null ? [] : [`results-r1.progress ${Buffer.from(text).toString("base64")}`], id);
   const unfinished = `t boot\nt start fixture\nt end fixture\nt start count ${boot}\n`;
   // A count step that started in this boot and did not end, whether or not the round recorded its
   // failure after a count halt, a cut last line, or no boot ID to compare: refused.
   assert.match(relaunchError(answer(unfinished)) ?? "", /stopped in its count step and it started again in the boot its count step started in/);
   assert.match(relaunchError(answer(`${unfinished}t failed\n`)) ?? "", /it started again in the boot its count step started in/);
   assert.match(relaunchError(answer("t boot\nt start fixture\nt end fixture\nt start co")) ?? "", /ends in a line cut short/);
-  assert.match(relaunchError(answer(unfinished, "")) ?? "", /this boot's ID cannot be read/);
+  assert.match(relaunchError(answer(unfinished, "")) ?? "", /boot ID and progress journals could not be read/);
   assert.match(relaunchError(answer(unfinished).replaceAll("\n", "\r\n")) ?? "", /it started again in the boot/);
   // The controls: a count step that started in another boot or ended, an empty file and none.
   assert.equal(relaunchError(answer(unfinished, other)), null);
@@ -321,8 +323,9 @@ test("a relaunch on a droplet reads the round's progress file there as run-all.m
   assert.equal(relaunchError(answer("")), null);
   assert.equal(relaunchError(answer(null)), null);
   // An answer that is not relaunchCustody's leaves the file's content unknown: refused.
-  const good = Buffer.from(unfinished).toString("base64");
-  for (const bad of ["", boot, `${boot}\n`, `${boot}\nsomething\n`, `${boot}\npresent !!!\n`, `${boot}\npresent ${good}x\n`, `${boot}\npresent ${good}\nmore\n`]) {
+  const good = Buffer.from(unfinished).toString("base64"), row = `results-r1.progress ${good}`;
+  assert.match(relaunchError(envelope(["results-r1.progress ", `results-r2.progress ${good}`])) ?? "", /results-r2\.progress:/);
+  for (const bad of ["", boot, `${boot}\n`, envelope(["something"]), envelope(["results-r1.progress !!!"]), envelope([`${row}x`]), envelope([row, row]), envelope([row, "results-r0.progress "]), envelope([row]).replace("end progress\n", ""), envelope(["results-r1.progress /w=="])]) {
     assert.match(relaunchError(bad) ?? "", /could not be read/, JSON.stringify(bad));
   }
 });
@@ -367,6 +370,7 @@ const fakeSystemctl = [
   '  start) [ -z "$FAKE_STARTED" ] || : > "$FAKE_STARTED"; [ -z "$FAKE_START_DONE" ] || echo "all done" >> "$FAKE_START_DONE"; exit "${FAKE_START_RC:-0}" ;;',
   '  is-active) exit "${FAKE_ACTIVE_RC:-0}" ;;',
   '  list-jobs) [ -z "$FAKE_JOBS_FAIL" ] || exit 1; if [ -n "$FAKE_JOBS" ] && [ -e "$FAKE_JOBS" ]; then cat "$FAKE_JOBS"; fi ;;',
+  '  list-units) [ -z "$FAKE_PEERS_FAIL" ] || exit 1; printf "%s\\n" "$FAKE_PEERS" ;;',
   '  daemon-reload) [ -z "$FAKE_RELOAD_HOOK" ] || sh "$FAKE_RELOAD_HOOK" ;;',
   '  is-enabled) echo "${FAKE_ENABLED-disabled}"; [ "${FAKE_ENABLED-disabled}" = enabled ] ;;',
   "esac",
@@ -417,7 +421,7 @@ test("a relaunch reads the round's progress file only once systemd confirms its 
       return { ...r, calls: existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [] };
     };
     // A unit not confirmed stopped is refused (exit 4: the launch leaves the droplet); only a boot
-    // ID or progress file that cannot be read fails (exit 1).
+    // A boot ID or progress journal that cannot be read refuses too.
     const refused = (/** @type {Record<string, string>} */ fake, /** @type {RegExp} */ why, /** @type {string} */ label, body = script, status = 4) => {
       const r = run(fake, body);
       assert.equal(r.status, status, `${label}: ${r.stdout}${r.stderr}`);
@@ -487,9 +491,18 @@ test("a relaunch reads the round's progress file only once systemd confirms its 
     writeFileSync(join(cgroups, "cgroup.controllers"), "cpu io memory pids\n");
     // Confirmed: disabled, stopped, inactive, and its group empty to the bottom, or absent.
     const stopped = ok({}, "group empty");
-    assert.deepEqual(stopped.calls.slice(0, 4), ["show -p LoadState --value corten-bench-r1.service", "disable --quiet corten-bench-r1.service", "stop corten-bench-r1.service", "is-enabled corten-bench-r1.service"]);
-    assert.equal(stopped.stdout, `${bootId}\nabsent\n`);
+    assert.deepEqual(stopped.calls.slice(0, 5), ["list-units --all --plain --no-legend --no-pager corten-bench-*.service", "show -p LoadState --value corten-bench-r1.service", "disable --quiet corten-bench-r1.service", "stop corten-bench-r1.service", "is-enabled corten-bench-r1.service"]);
+    assert.equal(stopped.stdout, `${bootId}\nprogress-v1\nend progress\n`);
     assert.equal(relaunchError(stopped.stdout), null);
+    // The requested r1 has no progress, but an interrupted count from r2 still owns this boot.
+    const other = join(root, "results-r2.progress");
+    writeFileSync(other, `t boot\nt start count ${bootId}\n`);
+    assert.match(relaunchError(ok({}, "r2 interrupted in this boot").stdout) ?? "", /results-r2\.progress:.*started again in the boot/);
+    writeFileSync(other, `t boot\nt start count ${bootId}\nt end count\n`);
+    assert.equal(relaunchError(ok({}, "r2 count ended").stdout), null);
+    writeFileSync(other, "t boot\nt start count aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\n");
+    assert.equal(relaunchError(ok({}, "r2 count began in an older boot").stdout), null);
+    rmSync(other);
     ok({ FAKE_CG: "/system.slice/corten-bench-r1.service" }, "named group empty");
     // The clear's second check only reads: it disables and stops nothing, so a unit that started
     // again since the first check (active, enabled, or with processes) fails it, and one that did
@@ -511,6 +524,25 @@ test("a relaunch reads the round's progress file only once systemd confirms its 
     const same = ok({}, "observe unchanged", observed);
     stopsNothing(same, "observe unchanged");
     assert.equal(same.stdout, stopped.stdout);
+    const installedPeer = join(units, "corten-bench-r2.service");
+    // An installed peer may be an older unit that does not take the gate, even if inactive
+    // at this instant and its prior journal is complete. Do not try to stop or remove it.
+    writeFileSync(installedPeer, "ExecStart=/bin/bash /bench/round-r2.sh\n");
+    stopsNothing(refused({}, /different benchmark unit is installed/, "legacy peer before any stop"), "legacy peer before any stop");
+    stopsNothing(refused({}, /different benchmark unit is installed/, "legacy peer", observed), "legacy peer");
+    assert.ok(existsSync(installedPeer));
+    rmSync(installedPeer);
+    stopsNothing(refused({ FAKE_PEERS: "corten-bench-r2.service loaded active running Peer" }, /different benchmark unit is loaded/, "loaded peer", observed), "loaded peer");
+    stopsNothing(refused({ FAKE_PEERS_FAIL: "1" }, /other loaded benchmark units could not be checked/, "peer inventory failed", observed), "peer inventory failed");
+    ok({ FAKE_PEERS: "corten-bench-r1.service loaded inactive dead Round" }, "the target is the only loaded unit", observed);
+    // A peer journal added after the first observation must fence the actual clear.
+    const lock = join(root, "launch.lock"), sentinel = join(root, "keep");
+    symlinkSync("ours", lock);
+    writeFileSync(sentinel, "still here");
+    writeFileSync(other, `t boot\nt start count ${bootId}\n`);
+    stopsNothing(refused({}, /progress journal inventory changed/, "peer started since first check", clearAfterCustody({ lock, token: "ours", custody: observed, expected: stopped.stdout, clear: `rm ${quote(sentinel)}` })), "changed inventory");
+    assert.equal(readFileSync(sentinel, "utf8"), "still here");
+    rmSync(other);
     // Two snapshots, one query each, and no separate state or job-queue read.
     assert.equal(same.calls.filter((c) => c === "show -p ActiveState -p SubState -p Job -p InvocationID -p StateChangeTimestampMonotonic corten-bench-r1.service").length, 2, same.calls.join("; "));
     assert.ok(!same.calls.some((c) => c.startsWith("list-jobs") || c === "show -p ActiveState --value corten-bench-r1.service"), same.calls.join("; "));
@@ -525,11 +557,110 @@ test("a relaunch reads the round's progress file only once systemd confirms its 
     assert.match(relaunchError(ok({ FAKE_STATE: "failed" }, "failed").stdout) ?? "", /it started again in the boot its count step started in/);
     writeFileSync(progress, "t boot\nt start co");
     assert.match(relaunchError(ok({}, "cut").stdout) ?? "", /ends in a line cut short/);
+    writeFileSync(other, Buffer.alloc(32_768, 0x0a));
+    refused({}, /the progress file inventory could not be read/, "progress inventory exceeds the shell argument budget");
+    rmSync(other);
     // A progress file that cannot be read prints nothing.
     rmSync(progress);
     mkdirSync(progress);
-    refused({}, /the progress file could not be read/, "progress unreadable", script, 1);
+    refused({}, /the progress file inventory could not be read/, "progress unreadable");
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("an installed round cannot start after the last journal scan and before the checkout clear", { skip: process.platform !== "linux" && "needs Linux flock" }, () => {
+  const root = mkdtempSync(join(tmpdir(), "round-clear-gate-"));
+  try {
+    const state = join(root, "state"), checkout = join(root, "checkout");
+    mkdirSync(state);
+    mkdirSync(checkout);
+    const lock = launchLock(state), script = join(checkout, "peer.sh");
+    const peer = join(checkout, "results-r2.progress"), started = join(root, "started");
+    const attempted = join(root, "attempted");
+    const ready = join(root, "ready"), notify = join(state, "notify");
+    symlinkSync("ours", lock);
+    copyFileSync(join(import.meta.dirname, "count-progress.mjs"), join(state, "count-progress.mjs"));
+    writeFileSync(join(state, "start-round.sh"), launchGuard({ token: "ours", gate: state, progressDir: checkout, notify }));
+    writeFileSync(notify, `#!/bin/sh\n[ "$1" = --ready ] && touch ${quote(ready)}\n`, { mode: 0o755 });
+    const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+    writeFileSync(script, `[ -f ${quote(ready)} ] || exit 99; printf 't start count %s\\n' ${quote(boot)} > ${quote(peer)}; touch ${quote(started)}\n`);
+    const start = unit({ description: "peer round", script, log: join(root, "log"), atBoot: true, hours: 1, checkoutGate: state })
+      .split("\n").find((line) => line.startsWith("ExecStart="))?.slice("ExecStart=".length);
+    assert.ok(start);
+    const custody = (/** @type {boolean} */ tryPeer) => [
+      `snapshot=$(bash -c ${quote(countProgressSnapshot(checkout))}) || exit 1`,
+      ...(tryPeer ? [`(${start}); printf '%s\\n' "$?" > ${quote(attempted)}`] : []),
+      'printf "%s\\n" "$snapshot"',
+    ].join("\n");
+    const sh = (/** @type {string} */ command) => spawnSync("bash", ["-c", command], { encoding: "utf8", timeout: 5000 });
+    const first = sh(custody(false));
+    assert.equal(first.status, 0, first.stderr);
+    const clear = (/** @type {string} */ clear, tryPeer = false) => sh(clearAfterCustody({ lock, token: "ours", custody: custody(tryPeer), expected: first.stdout, clear }));
+    // Reverse ordering: a round that already owns the gate prevents even the final scan.
+    const blocked = sh(`exec 8<${quote(state)}; flock -nx 8 || exit 99; bash -c ${quote(clearAfterCustody({ lock, token: "ours", custody: custody(true), expected: first.stdout, clear: "exit 99" }))}`);
+    assert.equal(blocked.status, 4, blocked.stderr);
+    assert.match(blocked.stderr, /the shared benchmark checkout is in use/);
+    assert.ok(!existsSync(attempted));
+
+    // The same installed unit can run when the gate is free. A contention result must not be a
+    // missing executable or an ordinary failure of the peer script.
+    assert.equal(sh(start).status, 0);
+    assert.ok(existsSync(started));
+    rmSync(started);
+    rmSync(ready);
+    const stopped = sh(start);
+    assert.equal(stopped.status, 4, stopped.stderr);
+    assert.match(stopped.stderr, /results-r2\.progress:.*started again in the boot/);
+    assert.ok(!existsSync(ready) && !existsSync(started), "a resumed checkout must not bypass the installed journal check");
+    assert.equal(readFileSync(peer, "utf8"), `t start count ${boot}\n`);
+    rmSync(peer);
+    rmSync(lock);
+    symlinkSync("another-controller", lock);
+    assert.match(sh(start).stderr, /another launch owns the checkout/);
+    assert.ok(!existsSync(ready) && !existsSync(started));
+    rmSync(lock);
+    // Boot resumes get the same check without a live launcher. An earlier boot's count
+    // cannot still be running, so a complete record naming that boot is allowed.
+    const earlier = boot === "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" ? "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee" : "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    writeFileSync(peer, `t start count ${earlier}\n`);
+    assert.equal(sh(start).status, 0);
+    assert.ok(existsSync(ready) && existsSync(started));
+    rmSync(peer);
+    rmSync(started);
+    rmSync(ready);
+    symlinkSync("ours", lock);
+    const result = clear(`rm -rf -- ${quote(checkout)}`, true);
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(!existsSync(checkout));
+    assert.ok(!existsSync(started), "the peer started and its newly written journal was lost at clear");
+    assert.equal(readFileSync(attempted, "utf8"), "4\n");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("journal inventory distinguishes a genuinely missing directory from a hidden descendant", { skip: process.platform !== "linux" && "needs Linux's /proc and permissions" }, () => {
+  const root = mkdtempSync(join(tmpdir(), "round-hidden-journal-"));
+  const restricted = join(root, "restricted");
+  try {
+    chmodSync(root, 0o755);
+    mkdirSync(restricted);
+    const actual = join(restricted, "bench", "fullstack");
+    mkdirSync(actual, { recursive: true });
+    writeFileSync(join(actual, "results-r2.progress"), "t start count\n");
+    const asReader = process.getuid?.() === 0 ? { uid: 65534, gid: 65534 } : {};
+    const snapshot = (/** @type {string} */ dir) => spawnSync("bash", ["-c", countProgressSnapshot(dir)], { ...asReader, encoding: "utf8", timeout: 5000 });
+    assert.match(snapshot(actual).stdout, /results-r2\.progress /);
+    const missing = snapshot(join(root, "missing", "fullstack"));
+    assert.equal(missing.status, 0, missing.stderr);
+    assert.match(missing.stdout, /progress-v1\nend progress\n$/);
+    chmodSync(restricted, 0o644);
+    const hidden = snapshot(actual);
+    assert.equal(hidden.status, 1, "an unsearchable path is not proof of an empty inventory");
+    assert.equal(hidden.stdout, "");
+  } finally {
+    if (existsSync(restricted)) chmodSync(restricted, 0o755);
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -537,10 +668,10 @@ test("a relaunch reads the round's progress file only once systemd confirms its 
 test("a launch's lock is taken by one launch at a time, and the clear runs only under it, after a custody check that reads as the first did", { skip: process.platform === "win32" && "needs ln -s and readlink" }, () => {
   const root = mkdtempSync(join(tmpdir(), "launch-lock-"));
   try {
-    const lock = join(root, "var", "launch-r1.lock");
+    const lock = join(root, "var", "launch.lock");
     const sh = (/** @type {string} */ script) => spawnSync("bash", ["-c", script], { encoding: "utf8" });
     const target = () => { try { return readlinkSync(lock); } catch { return null; } };
-    assert.equal(launchLock("r1"), "/var/lib/corten-bench/launch-r1.lock");
+    assert.equal(launchLock(), "/var/lib/corten-bench/launch.lock");
     // The first launch takes it, and takes it again (a step tried again); a second refuses, with
     // how to clear one a stopped launch left, and leaves it.
     assert.equal(sh(takeLaunch(lock, "launch-a")).status, 0);
@@ -548,7 +679,7 @@ test("a launch's lock is taken by one launch at a time, and the clear runs only 
     assert.equal(sh(takeLaunch(lock, "launch-a")).status, 0);
     const second = sh(takeLaunch(lock, "launch-b"));
     assert.equal(second.status, 3);
-    assert.match(second.stderr, /is held \(launch-a\): another droplet\.mjs is launching this round here/);
+    assert.match(second.stderr, /is held \(launch-a\): another droplet\.mjs is launching on this host/);
     assert.ok(second.stderr.includes(`rm ${lock}`), second.stderr);
     assert.equal(target(), "launch-a");
     assert.equal(sh(ownsLaunch(lock, "launch-a")).status, 0);
@@ -748,7 +879,7 @@ test("droplet.mjs on a reused droplet holds the round's launch from its custody 
     const fullstack = join(tree, "bench", "fullstack");
     mkdirSync(join(fullstack, "fixtures"), { recursive: true });
     mkdirSync(join(tree, "bench", "live"));
-    for (const file of ["droplet.mjs", "apps.mjs", "conformance.mjs", "inventory.mjs", "pack.mjs", "passes.mjs", "round.mjs", "count-perf.mjs", "count-admission.mjs"]) copyFileSync(join(import.meta.dirname, file), join(fullstack, file));
+    for (const file of ["droplet.mjs", "apps.mjs", "conformance.mjs", "inventory.mjs", "pack.mjs", "passes.mjs", "round.mjs", "count-perf.mjs", "count-admission.mjs", "count-progress.mjs"]) copyFileSync(join(import.meta.dirname, file), join(fullstack, file));
     writeFileSync(join(fullstack, "trend.mjs"), `import { writeFileSync } from "node:fs";
 if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROGRESS_AFTER_PUBLISH, "t finished " + "0".repeat(32) + "\\n");`);
     copyFileSync(join(import.meta.dirname, "..", "live", "apps.mjs"), join(tree, "bench", "live", "apps.mjs"));
@@ -833,17 +964,18 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
     delete env.GIT_DIR;
     delete env.GIT_WORK_TREE;
     const remoteProgress = join(remote, "bench", "bench", "fullstack", "results-r1.progress");
+    const remotePeer = join(dirname(remoteProgress), "results-r2.progress");
     const remoteLog = join(remote, "bench", "bench", "fullstack", "results-r1.log");
-    const lock = join(remote, "lock", "launch-r1.lock");
+    const lock = join(remote, "lock", "launch.lock");
     const target = () => { try { return readlinkSync(lock); } catch { return null; } };
     // With `fast`, droplet.mjs waits no minute between the tries of a step (its retry).
     const fastTimers = `data:text/javascript,${encodeURIComponent("const wait = globalThis.setTimeout; globalThis.setTimeout = (f, ms, ...a) => wait(f, ms === 60_000 ? 0 : ms, ...a);")}`;
-    /** @typedef {{ progress?: string | null, extra?: string[], hook?: string, held?: string, fake?: Record<string, string>, fast?: boolean, create?: boolean, detach?: boolean, log?: string, collect?: boolean, stamped?: boolean }} Setup */
+    /** @typedef {{ progress?: string | null, peer?: string, extra?: string[], hook?: string, held?: string, fake?: Record<string, string>, fast?: boolean, create?: boolean, detach?: boolean, log?: string, collect?: boolean, stamped?: boolean }} Setup */
     // Lays out the droplet for a launch and returns droplet.mjs's arguments and environment. With
     // `create`, the launch creates its droplet (doctl's stand-in) rather than reusing it with --host.
     // With `collect`, it is a --collect of the round, which finds the droplet DigitalOcean lists
     // under the round's name, as one this run created, and so may delete it.
-    const prepare = (/** @type {Setup} */ { progress = null, extra = [], hook, held, fake = {}, fast = false, create = false, detach = true, log = "the droplet's own log\n", collect = false, stamped = true }) => {
+    const prepare = (/** @type {Setup} */ { progress = null, peer, extra = [], hook, held, fake = {}, fast = false, create = false, detach = true, log = "the droplet's own log\n", collect = false, stamped = true }) => {
       rmSync(remote, { recursive: true, force: true });
       mkdirSync(join(remote, "bench", "bench", "fullstack"), { recursive: true });
       mkdirSync(join(remote, "systemd"), { recursive: true });
@@ -852,6 +984,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       writeFileSync(join(remote, "cgroup", "cgroup.controllers"), "cpu io memory pids\n");
       writeFileSync(remoteLog, log);
       if (progress !== null) writeFileSync(remoteProgress, progress);
+      if (peer !== undefined) writeFileSync(remotePeer, peer);
       if (extra.includes("--from") && !create && stamped) {
         writeFileSync(join(dirname(remoteLog), ".build-source"), "a".repeat(64) + "\n");
         writeFileSync(join(dirname(remoteLog), "round.mjs"), "previously extracted source\n");
@@ -902,14 +1035,39 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       assert.ok(!r.started, what);
       assert.ok(!r.calls.some((c) => c.startsWith("scp ")), what);
     };
+    const competing = join(root, "competing");
+    const duringUpload = join(root, "during-upload");
+    // A real second controller runs while the first still owns the checkout but its SSH flock
+    // is idle. There is not yet a peer unit for the installed/loaded unit checks to see.
+    writeFileSync(duringUpload, [
+      `env -u FAKE_COPY_HOOK ${quote(process.execPath)} ${quote(join(fullstack, "droplet.mjs"))} r2 --host 203.0.113.9 --detach > ${quote(competing)} 2>&1`,
+      `printf 'exit %s\\n' "$?" >> ${quote(competing)}`,
+    ].join("\n"));
+    const first = launch({ fake: { FAKE_COPY_HOOK: duringUpload } });
+    const second = readFileSync(competing, "utf8");
+    assert.match(second, /the launch lock .* is held/, second);
+    assert.match(second, /\nexit 1\n$/);
+    assert.ok(!first.units.includes("start corten-bench-r2"));
+    assert.equal(first.status, 0, first.stderr);
+    assert.ok(first.started);
+
+    const peer = launch({ peer: unfinished(bootId) });
+    assert.notEqual(peer.status, 0, peer.stdout);
+    assert.match(peer.stderr, /results-r2\.progress:.*started again in the boot/);
+    assert.equal(peer.progress, null);
+    assert.equal(readFileSync(remotePeer, "utf8"), unfinished(bootId));
+    assert.ok(!peer.downloaded && !peer.deleted);
+    notStarted(peer, "other round's unfinished count");
+    assert.equal(target(), null);
     for (const extra of [["--from", "count"], []]) {
       // The same boot: refused, with the progress file as it was, nothing uploaded or started, and
       // the lock released.
       const same = launch({ progress: unfinished(bootId), extra });
       assert.notEqual(same.status, 0, `${label(extra)}: ${same.stdout}`);
-      assert.match(same.stderr, /round r1 may not start again on the droplet at 203\.0\.113\.9: the round stopped in its count step and it started again in the boot its count step started in/, label(extra));
+      assert.match(same.stderr, /round r1 may not start on the droplet at 203\.0\.113\.9: results-r1\.progress: the round stopped in its count step and it started again in the boot its count step started in/, label(extra));
       assert.equal(same.progress, unfinished(bootId), label(extra));
       notStarted(same, label(extra));
+      assert.ok(!same.downloaded && !same.deleted, label(extra));
       assert.equal(target(), null, label(extra));
       // Another boot (the droplet rebooted, which ends any perf): the launch goes on and clears the
       // progress file; none of the working tree's progress file or log reaches the droplet; the
@@ -950,8 +1108,8 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
     // stopped, with how to clear it, and the lock is left as it is.
     const held = launch({ progress: unfinished(other), held: "another-launch" });
     assert.notEqual(held.status, 0, held.stdout);
-    assert.match(held.stderr, /the launch lock \S+launch-r1\.lock is held \(another-launch\): another droplet\.mjs is launching this round here/);
-    assert.match(held.stderr, /rm \S+launch-r1\.lock\) and launch again/);
+    assert.match(held.stderr, /the launch lock \S+launch\.lock is held \(another-launch\): another droplet\.mjs is launching on this host/);
+    assert.match(held.stderr, /rm \S+launch\.lock\) and launch again/);
     assert.ok(!held.units.some((u) => u.startsWith("stop ")), held.units.join("; "));
     assert.equal(held.progress, unfinished(other));
     notStarted(held, "held");
@@ -980,9 +1138,9 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
     assert.equal(starts.length, 1, starts.join("\n---\n"));
     assert.match(starts[0], /flock -E 75 -w \d+ \/tmp\/droplet\.lock/);
     assert.ok(starts[0].includes("no longer holds"), starts[0]);
-    assert.match(dropped.stdout, /the start of corten-bench-r1 on the droplet at 203\.0\.113\.9 was not acknowledged, so whether round r1 is running is not known and the launch lock \/var\/lib\/corten-bench\/launch-r1\.lock is left there/);
+    assert.match(dropped.stdout, /the start of corten-bench-r1 on the droplet at 203\.0\.113\.9 was not acknowledged, so whether round r1 is running is not known and the launch lock \/var\/lib\/corten-bench\/launch\.lock is left there/);
     assert.match(dropped.stdout, /systemctl status corten-bench-r1/);
-    assert.match(dropped.stdout, /rm \/var\/lib\/corten-bench\/launch-r1\.lock/);
+    assert.match(dropped.stdout, /rm \/var\/lib\/corten-bench\/launch\.lock/);
     assert.ok(!dropped.calls.some((c) => c.includes("launch release")), "an unacknowledged start released the lock");
     assert.notEqual(target(), null, "an unacknowledged start released the lock");
     assert.notEqual(target(), "another-launch");
@@ -1012,10 +1170,10 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
     assert.ok(!failed.units.slice(failed.units.indexOf("start corten-bench-r1") + 1).some((u) => u.startsWith("list-jobs") || u.startsWith("show -p ActiveState")), failed.units.join("; "));
     assert.ok(!failed.stdout.includes("start settled"), failed.stdout);
     assert.ok(!failed.stdout.includes("retrying"), failed.stdout);
-    assert.match(failed.stdout, /the start of corten-bench-r1 on the droplet at 203\.0\.113\.9 was not acknowledged, so whether round r1 is running is not known and the launch lock \/var\/lib\/corten-bench\/launch-r1\.lock is left there/);
+    assert.match(failed.stdout, /the start of corten-bench-r1 on the droplet at 203\.0\.113\.9 was not acknowledged, so whether round r1 is running is not known and the launch lock \/var\/lib\/corten-bench\/launch\.lock is left there/);
     assert.match(failed.stdout, /systemctl list-jobs/);
     assert.match(failed.stdout, /do not run --collect until/);
-    assert.match(failed.stdout, /rm \/var\/lib\/corten-bench\/launch-r1\.lock/);
+    assert.match(failed.stdout, /rm \/var\/lib\/corten-bench\/launch\.lock/);
     assert.ok(!failed.calls.some((c) => c.includes("launch release")), "a failed start released the lock");
     assert.notEqual(target(), null, "a failed start released the lock");
     assert.ok(!failed.stdout.includes("downloading what it has"), failed.stdout);
@@ -1050,13 +1208,13 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
     assert.match(lostCreated.stdout, /delete it with doctl compute droplet delete 4242 --force/);
     assert.ok(!existsSync(join(fullstack, "results", "r1")), "a launch that lost its lock wrote into the results tree");
     assert.equal(target(), "another-launch");
-    // The control: a created droplet whose launch fails for another reason (the same boot's
-    // unfinished count step) is destroyed, so the harness sees a delete.
+    // An unfinished count refuses custody even if this command requested creation: there is
+    // contradictory state on the host, so it must not try to download or delete it.
     const refusedCreated = launch({ progress: unfinished(bootId), create: true });
     assert.notEqual(refusedCreated.status, 0, refusedCreated.stdout);
-    assert.match(refusedCreated.stderr, /round r1 may not start again/);
-    assert.ok(refusedCreated.deleted, refusedCreated.calls.join("\n---\n").slice(0, 2000));
-    assert.ok(!refusedCreated.stdout.includes("was refused"), refusedCreated.stdout);
+    assert.match(refusedCreated.stderr, /round r1 may not start on the droplet/);
+    assert.ok(!refusedCreated.downloaded && !refusedCreated.deleted);
+    assert.match(refusedCreated.stdout, /was refused: results-r1\.progress:/);
     // The clear's second check only reads: a unit that started again between the custody check and
     // the clear (here, just before the clear) refuses it, without that check stopping the unit.
     // Nothing is cleared, retried, started, downloaded or destroyed.
@@ -1870,7 +2028,7 @@ test("an unattended run-all.mjs that starts again in the boot its count step sta
   const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
   try {
     const otherBoot = boot === "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" ? "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee" : "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
-    for (const [name, at] of [["same", boot], ["legacy", ""], ["other", otherBoot], ["other-mismatched", otherBoot], ["cut", null]]) {
+    for (const [name, at] of [["same", boot], ["legacy", ""], ["other", otherBoot], ["other-mismatched", otherBoot], ["cut", null], ["peer", otherBoot]]) {
       const copy = join(root, name, "bench");
       for (const file of importClosure(join(import.meta.dirname, "run-all.mjs"))) {
         mkdirSync(dirname(join(copy, relative(bench, file))), { recursive: true });
@@ -1892,6 +2050,9 @@ test("an unattended run-all.mjs that starts again in the boot its count step sta
       const original = name === "other" ? ` ${id}` : name === "other-mismatched" ? ` ${"0".repeat(32)}` : "";
       writeFileSync(join(here, "results-r1.progress"), at === null ? "t boot\nt start co"
         : `t boot${original}\nt ${`start count ${at}`.trimEnd()}\n`);
+      const peer = join(here, "results-r2.progress"), current = join(here, "results-r1.progress");
+      const journal = readFileSync(current, "utf8"), stillCounting = `t boot\nt start count ${boot}\n`;
+      if (name === "peer") writeFileSync(peer, stillCounting);
       const scratch = join(root, name, "tmp");
       mkdirSync(scratch);
       const child = spawn(process.execPath, [join(here, "run-all.mjs"), "r1", "10", "count", "conform", "--unattended"], {
@@ -1901,6 +2062,16 @@ test("an unattended run-all.mjs that starts again in the boot its count step sta
       for (const stream of [child.stdout, child.stderr]) stream.on("data", (d) => (said += d));
       const exit = await new Promise((done) => child.on("close", done));
       const ran = existsSync(join(here, "ran.txt")) ? readFileSync(join(here, "ran.txt"), "utf8").split("\n").filter(Boolean) : [];
+      if (name === "peer") {
+        assert.equal(exit, 1, said);
+        assert.match(said, /round failed: results-r2\.progress:.*started again in the boot/);
+        assert.deepEqual(ran, []);
+        assert.equal(readFileSync(current, "utf8"), journal);
+        assert.equal(readFileSync(peer, "utf8"), stillCounting);
+        assert.ok(!existsSync(join(result, "skipped.txt")));
+        assert.equal(readCount(result)?.id, id);
+        continue;
+      }
       const lines = readFileSync(join(here, "results-r1.progress"), "utf8").split("\n").filter(Boolean);
       const progress = lines.map(stepEvent);
       const skipped = readFileSync(join(here, "results", "r1", "skipped.txt"), "utf8");
@@ -3008,7 +3179,8 @@ test("quote makes one shell word of any text", { skip: spawnSync("bash", ["-c", 
 test("the unit starts again at boot only when asked, and refuses what systemd would read itself", () => {
   const options = { description: "corten benchmark round r10", script: "/bench/round-r10.sh", log: "/bench/r10.log", hours: 11 };
   const atBoot = unit({ ...options, atBoot: true });
-  assert.match(atBoot, /^ExecStart=\/bin\/bash \/bench\/round-r10\.sh$/m);
+  assert.match(atBoot, /^Type=notify\nNotifyAccess=all\nTimeoutStartSec=60s$/m);
+  assert.match(atBoot, /^ExecStart=\/usr\/bin\/flock -nxF -E 4 \/var\/lib\/corten-bench \/bin\/bash \/var\/lib\/corten-bench\/start-round\.sh \/bench\/round-r10\.sh$/m);
   assert.match(atBoot, /^StandardOutput=append:\/bench\/r10\.log$/m);
   assert.match(atBoot, /^WantedBy=multi-user\.target$/m);
   assert.match(atBoot, /^RuntimeMaxSec=39600$/m);

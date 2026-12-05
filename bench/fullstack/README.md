@@ -1409,9 +1409,10 @@ three runs:
    round there, recorded failed), and a progress file whose last line was cut short is read as a
    count step that had not ended. That is checked before a start writes anything, and the cut file
    is left as it is, so a start stopped part way through cannot hide it from the next.
-   `droplet.mjs` on a droplet a round of that name ran on (`--host`, with or without `--from`)
-   checks the same before it removes anything that round left (its progress file, or all of
-   `/bench`). It refuses (exit 4) unless systemd confirms, each query succeeding, that its unit is
+   An unattended round checks the other rounds' journals before it writes anything or clears the
+   host. `droplet.mjs` does the same on a reused droplet (`--host`, with or without `--from`)
+   before it removes a progress file or all of `/bench`. It refuses (exit 4) unless systemd
+   confirms, each query succeeding, that its unit is
    either unknown to it or was disabled and stopped (both succeeding), that it cannot start at
    boot (`is-enabled` disabled, static or masked, and no wants or requires link to it left), that
    it is inactive (or failed) with no job queued for it, both read from one `systemctl show` (its
@@ -1420,24 +1421,41 @@ three runs:
    tear, a start that completes between them reading as inactive with nothing queued), and that
    nothing is left anywhere in its control group (cgroup v2 `cgroup.events` reads `populated 0`,
    which counts child groups too, or the group is absent). A second such snapshot, taken after
-   the control group, the boot's ID and the progress file are read, must be the same as the first
+   the control group, the boot's ID and all progress journals are read, must be the same as the first
    (state, queued job, invocation and the time its state last changed); one that differs, as after
    a start that completed meanwhile, refuses. Agreeing snapshots show the unit ended at both
    moments, not that no run came and went between them: systemd unloads a stopped unit that is not
-   enabled, which then reads as one that never ran. The clear's second check re-reads the progress
-   file (below). A unit not confirmed stopped so is refused, as the clear's refusal is below: the
+   enabled, which then reads as one that never ran. The clear's second check re-reads every progress
+   journal (below). It proves that a missing journal directory is absent through a searchable path;
+   a hidden path or an unreadable directory refuses instead of standing for an empty inventory.
+   A unit not confirmed stopped so is refused, as the clear's refusal is below: the
    launch downloads nothing and leaves the droplet, even one it created.
-   It refuses the launch when the round's progress file shows a count step that started in this
-   boot and did not end, or ends in a cut line. Such a round goes on from a new droplet, or, for a
+   It refuses the launch if any journal shows a count step that started in this boot and did not
+   end, or if a journal is unreadable or ends in a cut line. It also refuses if the complete
+   inventory cannot fit in the shell argument for the final check. The refusal preserves the
+   host and its journals. Such a round goes on from a new droplet, or, for a
    count step that started in this boot, after a reboot. From that check until the round's unit
-   has started, the launch holds `/var/lib/corten-bench/launch-<round>.lock` on the droplet, a
+   has acknowledged readiness, the launch holds `/var/lib/corten-bench/launch.lock` on the droplet, a
    link `ln -sT` makes only when nothing is at that path, and which must then read as this
-   launch's: another launch of the round refuses while it is held (or while anything else is
-   there), every later step that changes the droplet, the unit's start included, first checks it
+   launch's: another launch for any round or suite refuses while it is held (or while anything
+   else is there). Every later step that changes the droplet, the unit's start included, first checks it
    is still this launch's and runs one at a time with the others (but the upload, which only writes
    `/bench/src.tgz` for a step that does to unpack), and the clear runs in one step with a second
    check that must read as the first did and only reads (it disables and stops nothing), so a unit
-   that started again since refuses. A step refused that way, or because another launch holds or
+   that started again since refuses. The final check and clear also take an exclusive lock on
+   the shared state directory `/var/lib/corten-bench`, outside the checkout. New standalone units
+   take that same lock before opening their script and hold it until exit: a round cannot start
+   between the last journal read and the clear, and a clear cannot run while a unit holds the lock.
+   Under that lock, a guard installed outside `/bench` from the controller's source checks for a
+   conflicting launch and rereads all count journals before notifying systemd it is ready. An old
+   checkout resumed with `--from` cannot substitute its own guard. A refused guard starts no
+   workload and does not acknowledge readiness. Use a current controller for all launches on the
+   same host; older controllers do not share this launch reservation.
+   Reuse refuses a different installed or loaded standalone benchmark unit rather than assuming
+   it uses the new lock. Use a fresh droplet or independently retire that service before reusing
+   the checkout. The original unit can be relaunched after the existing stop and disable checks;
+   do not start legacy units or unattended commands manually during a managed launch.
+   A step refused that way, or because another launch holds or
    took the lock, downloads nothing (it would land beside the other launch's results) and leaves
    the droplet, even one this launch created, with how to delete it. So does a step that checks the
    lock whose answer never came back on its last try (no answer within its time limit, or ssh's own
