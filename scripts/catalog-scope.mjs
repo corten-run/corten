@@ -38,6 +38,9 @@ export function selectCatalog(allApps, paths, { tooling, rustInputs, matches }) 
     if (notCatalogInputs.has(path)) continue;
     if (path === "scripts/catalog-leptos-tools.sh" || path === "scripts/ci-apparatus-tools.mjs") {
       selected.add("leptos");
+    } else if (path === "scripts/ci-docker-hub-mirror.sh" || path === "scripts/ci-docker-hub-mirror.mjs") {
+      // A Corten parity selection starts the shared harness; the helper is not a JSON or app input.
+      selected.add("corten");
     } else if (matches(path, rustInputs) || matches(path, ["bench/catalog/corten"])) {
       selected.add("corten");
     } else if (workloadFilesForCortenOnly.has(path) || fullstackStandaloneFiles.has(path) || browserDOMFiles.has(path)
