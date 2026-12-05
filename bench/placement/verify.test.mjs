@@ -125,7 +125,7 @@ function prepare(t, name, path, { kind = "stubborn", start = "$BIN $PORT", life 
   for (const pad of pads.split(" ").filter(Boolean)) writeFileSync(join(work, "bin", `base-p${pad}`), fixture(kind, life, late), { mode: 0o755 });
   if (own) {
     mkdirSync(join(work, "kit"));
-    for (const f of ["serve.mjs", "answers.mjs", "mask.mjs", "request.mjs", "get.lua", "turns.sh"]) if (existsSync(join(here, f))) copyFileSync(join(here, f), join(work, "kit", f));
+    for (const f of ["serve.mjs", "answers.mjs", "mask.mjs", "request.mjs", "get.lua", "turns.sh", "turn-tools.mjs"]) if (existsSync(join(here, f))) copyFileSync(join(here, f), join(work, "kit", f));
     mkdirSync(join(work, "request-cost"));
     copyFileSync(join(here, "..", "request-cost", "requests.mjs"), join(work, "request-cost", "requests.mjs"));
     if (serve !== null) writeFileSync(join(work, "kit", "serve.mjs"), serve);

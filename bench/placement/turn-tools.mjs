@@ -1,0 +1,86 @@
+// One perf/wrk turn. EOF on the shell's private input (including shell death) or a signal
+// stops both tools. Only the still-owned direct children are signalled, through their handles.
+import { spawn } from "node:child_process";
+import { closeSync, constants, fstatSync, openSync } from "node:fs";
+
+const [seconds, pid, events, perfOutput, wrkOutput, loadCpus, ...wrkArgs] = process.argv.slice(2);
+const deadline = (Number(seconds) + 5) * 1000;
+const grace = 2000;
+process.stderr.on("error", () => {});
+if (!/^[1-9][0-9]*$/.test(seconds ?? "") || deadline > 2 ** 31 - 1 || !wrkArgs.length) {
+  console.error("turn tools: invalid turn duration or missing wrk arguments");
+  process.exit(1);
+}
+
+const active = new Map();
+let output, startWrk, escalation, reapLimit, stopping = false, startedWrk = false;
+function closeOutput() {
+  if (output !== undefined) closeSync(output);
+  output = undefined;
+}
+function finish() {
+  if (active.size || (!stopping && !startedWrk)) return;
+  clearTimeout(escalation);
+  clearTimeout(reapLimit);
+  process.stdin.destroy();
+}
+function stop(reason) {
+  if (stopping) return;
+  stopping = true;
+  process.exitCode = 1;
+  console.error(`turn tools: ${reason}`);
+  clearTimeout(startWrk);
+  closeOutput();
+  for (const { child, timer } of active.values()) {
+    clearTimeout(timer);
+    child.kill("SIGTERM");
+  }
+  if (active.size) escalation = setTimeout(() => {
+    for (const { child } of active.values()) child.kill("SIGKILL");
+    reapLimit = setTimeout(() => {
+      console.error(`turn tools: cleanup unconfirmed for ${[...active.keys()].join(" and ")}`);
+      process.exit(1);
+    }, grace);
+  }, grace);
+  finish();
+}
+function start(name, command, args, output = "inherit") {
+  const child = spawn(command, args, { stdio: ["ignore", output, "inherit"] });
+  const timer = setTimeout(() => stop(`${name} did not finish within ${deadline / 1000} s`), deadline);
+  active.set(name, { child, timer });
+  const ended = (failure) => {
+    clearTimeout(timer);
+    active.delete(name);
+    if (failure) stop(failure);
+    finish();
+  };
+  let spawned = false;
+  child.once("spawn", () => { spawned = true; });
+  child.on("error", () => {
+    if (!spawned) ended(`${name} could not be started`);
+    else stop(`${name} could not be signalled`);
+  });
+  child.once("exit", (code, signal) => ended(code === 0 ? null : `${name} ended with ${signal ?? `status ${code}`}`));
+}
+
+for (const signal of ["SIGHUP", "SIGINT", "SIGTERM"]) process.on(signal, () => stop(`cancelled by ${signal}`));
+for (const event of ["end", "close", "error"]) process.stdin.once(event, () => {
+  if (active.size || !startedWrk) stop("cancelled because the turn shell's input closed");
+});
+process.stdin.resume();
+
+// Open the existing empty output files before the counted window; do not wait on a FIFO.
+try {
+  output = openSync(wrkOutput, constants.O_WRONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+  if (!fstatSync(output).isFile()) throw new Error("not a regular file");
+} catch {
+  stop("could not open wrk output");
+}
+if (!stopping) {
+  start("perf", "perf", ["stat", "-x,", "-e", events, "-p", pid, "-o", perfOutput, "--", "sleep", `${seconds}.4`]);
+  startWrk = setTimeout(() => {
+    startedWrk = true;
+    start("wrk", "taskset", ["-c", loadCpus, "wrk", ...wrkArgs], output);
+    closeOutput();
+  }, 100);
+}

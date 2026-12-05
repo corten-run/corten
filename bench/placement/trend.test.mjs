@@ -1331,7 +1331,7 @@ test("turns.sh, killed outright while B's start waits to open its log (a FIFO th
  * writes perf, and wrk prints wrk, each as given (bytes, a NUL included). Returns what stopping()
  * does and the raw log's bytes and the CSV's text, or null for one that is not there.
  */
-async function turned(t, name, perf, wrk, { once = false } = {}) {
+async function turned(t, name, perf, wrk, { once = false, stall = null, signal = null } = {}) {
   const dir = join(tmp, `${name}-tools`);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "perf.out"), perf);
@@ -1339,14 +1339,51 @@ async function turned(t, name, perf, wrk, { once = false } = {}) {
   const cat = spawnSync("sh", ["-c", "command -v cat"], { encoding: "utf8" }).stdout.trim();
   // once: perf writes its output for the first turn alone, and for the next writes nothing.
   const first = once ? `[ -e '${join(dir, "wrote")}' ] && exit 0; : >'${join(dir, "wrote")}'; ` : "";
-  stand(`${name}-tools`, "perf", `${first}while [ $# -gt 0 ]; do [ "$1" = -o ] && { '${cat}' '${join(dir, "perf.out")}' >"$2"; exit 0; }; shift; done; exit 2`);
-  stand(`${name}-tools`, "wrk", `exec '${cat}' '${join(dir, "wrk.out")}'`);
+  // Write a valid captured row before stalling. The stand-in eventually ends by itself on
+  // unpatched code, without needing to signal a fixture by PID. Ignore TERM for deadline cases.
+  const linger = `exec '${process.execPath}' -e '${signal ? "" : 'process.on("SIGTERM", () => {}); '}`
+    + `const path = process.argv[1]; require("node:net").createServer(c => c.destroy()).listen(path + "/alive-" + process.pid + ".sock", () => `
+    + `require("node:fs").writeFileSync(path + "/stalled", "1\\n")); setTimeout(() => process.exit(0), 12000)' '${join(tmp, name)}'`;
+  stand(`${name}-tools`, "perf", `${first}while [ $# -gt 0 ]; do [ "$1" = -o ] && { '${cat}' '${join(dir, "perf.out")}' >"$2"; ${stall === "perf" ? linger : "exit 0"}; }; shift; done; exit 2`);
+  stand(`${name}-tools`, "wrk", stall === "wrk" ? `'${cat}' '${join(dir, "wrk.out")}'; ${linger}` : `exec '${cat}' '${join(dir, "wrk.out")}'`);
   const yielding = stubborn("aaaa", false, { yields: true });
-  const r = await stopping(t, name, { base: "aaaa", head: "aaaa", servers: { base: yielding, head: yielding }, first: dir, pairs: 1 });
+  const r = await stopping(t, name, { base: "aaaa", head: "aaaa", servers: { base: yielding, head: yielding }, first: dir, pairs: 1, signal, when: "stalled", delay: 200 });
   const at = (f) => (existsSync(join(r.work, "compare", f)) ? readFileSync(join(r.work, "compare", f)) : null);
   return { ...r, raw: at("raw-plain.log"), csv: at("counts-plain.csv")?.toString() ?? null };
 }
 const RESULTS = "RESULT 100 0 0 0 0 0\n", COUNTED = "12345,,cycles:u,1000,100.00,,\n";
+
+for (const stall of ["wrk", "perf"]) {
+  test(`turns.sh bounds a stalled ${stall} and records no row`, LINUX, async (t) => {
+    const r = await turned(t, `turn-deadline-${stall}`, COUNTED, RESULTS, { stall });
+    assert.equal(r.status, 1, r.said);
+    assert.match(r.said, new RegExp(`${stall} did not finish within`));
+    assert.equal(r.csv, "pair,version,requests,cycles_u\n");
+    assert.equal(r.raw.length, 0);
+    assert.deepEqual(r.running, []);
+    assert.deepEqual(r.busy, []);
+  });
+  test(`turns.sh handles shell-only TERM while it waits for ${stall}`, LINUX, async (t) => {
+    const r = await turned(t, `turn-term-${stall}`, COUNTED, RESULTS, { stall, signal: "SIGTERM" });
+    assert.ok(r.sent, r.said);
+    assert.equal(r.status, 1, r.said);
+    assert.ok(r.endedTime - r.sentTime < 5000, `shell took ${r.endedTime - r.sentTime} ms after TERM: ${r.said}`);
+    assert.equal(r.csv, "pair,version,requests,cycles_u\n");
+    assert.equal(r.raw.length, 0);
+    assert.deepEqual(r.running, []);
+    assert.deepEqual(r.busy, []);
+  });
+}
+
+test("killing turns.sh closes the leases for the tools and the server", LINUX, async (t) => {
+  const r = await turned(t, "turn-kill-wrk", COUNTED, RESULTS, { stall: "wrk", signal: "SIGKILL" });
+  assert.ok(r.sent, r.said);
+  assert.equal(r.signal, "SIGKILL", r.said);
+  assert.match(r.said, /cancelled because the turn shell's input closed/);
+  assert.equal(r.csv, "pair,version,requests,cycles_u\n");
+  assert.equal(r.raw.length, 0);
+  assert.deepEqual(await left(r.work), { running: [], busy: [] });
+});
 
 test("turns.sh records a turn from its perf and wrk output as they are, a NUL byte included, in the raw log", LINUX, async (t) => {
   const perf = Buffer.from(`# started\n\0 a NUL\n${COUNTED}`, "latin1");
