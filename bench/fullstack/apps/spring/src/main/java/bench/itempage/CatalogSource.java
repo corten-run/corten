@@ -12,7 +12,7 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
 @Component
-public class CatalogSource {
+public class CatalogSource implements AutoCloseable {
     private final ObjectMapper json;
     private final RestClient api;
     private final JsonRecordRead records;
@@ -27,12 +27,11 @@ public class CatalogSource {
     }
 
     CatalogSource(ObjectMapper json, String base, String fixturePath) {
-        this(json, base, fixturePath, fixturePath == null ? new JsonRecordRead() : null);
+        this(json, base, fixturePath, null);
     }
 
     CatalogSource(ObjectMapper json, String base, String fixturePath, JsonRecordRead records) {
         this.json = json;
-        this.records = records;
         var client = HttpClient.newHttpClient();
         uris = new DefaultUriBuilderFactory(base);
         api = RestClient.builder().baseUrl(base).requestFactory(new JdkClientHttpRequestFactory(client)).build();
@@ -40,6 +39,7 @@ public class CatalogSource {
                 ? json.readValue(new File(fixturePath),
                         new TypeReference<Map<String, CatalogRecord>>() {})
                 : null;
+        this.records = records == null && fixturePath == null ? new JsonRecordRead() : records;
     }
 
     public CatalogRecord get(String id) {
@@ -58,7 +58,8 @@ public class CatalogSource {
         return records.get(uris.expand("/catalog/records/{id}", id), null, json, CatalogRecord.class, "catalog");
     }
 
-    @PreDestroy void closeRecordClient() {
+    @PreDestroy
+    @Override public void close() {
         if (records != null) records.close();
     }
 }

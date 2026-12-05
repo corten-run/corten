@@ -33,19 +33,22 @@ import tools.jackson.databind.PropertyNamingStrategies;
 import tools.jackson.databind.json.JsonMapper;
 
 class JsonHttpTest {
-    private static CatalogSource catalog;
-    private static MarketplaceSource marketplace;
+    private static final JsonMapper JSON = JsonMapper.builder()
+            .propertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE).build();
+    private static String upstreamBase;
+    private static String catalogFixture;
+    private static String marketplaceFixture;
 
     @Configuration(proxyBeanMethods = false)
     @EnableAutoConfiguration
     @Import({CatalogController.class, MarketplaceController.class, RecordJsonErrors.class})
     static class TestApplication {
-        @Bean CatalogSource catalogSource() { return catalog; }
-        @Bean MarketplaceSource marketplaceSource() { return marketplace; }
+        @Bean CatalogSource catalogSource() { return new CatalogSource(JSON, upstreamBase, catalogFixture); }
+        @Bean MarketplaceSource marketplaceSource() { return new MarketplaceSource(JSON, upstreamBase, marketplaceFixture); }
     }
 
     @Test void nativeJsonForBothPayloadsAndSources() throws Exception {
-        var json = JsonMapper.builder().propertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE).build();
+        var json = JSON;
         var catalogRecord = new CatalogRecord("record_1", "Title", "Subtitle", "Description", List.of(), List.of(), List.of());
         var marketplaceRecord = MarketplaceTest.sample();
         var status = new AtomicInteger(200);
@@ -70,10 +73,10 @@ class JsonHttpTest {
             var marketplaceFile = folder.resolve("marketplace.json");
             Files.writeString(catalogFile, json.writeValueAsString(Map.of("record_1", catalogRecord)));
             Files.writeString(marketplaceFile, json.writeValueAsString(Map.of("item_1", marketplaceRecord)));
-            String api = "http://127.0.0.1:" + upstream.getAddress().getPort();
+            upstreamBase = "http://127.0.0.1:" + upstream.getAddress().getPort();
             for (boolean fixture : List.of(true, false)) {
-                catalog = new CatalogSource(json, api, fixture ? catalogFile.toString() : null);
-                marketplace = new MarketplaceSource(json, api, fixture ? marketplaceFile.toString() : null);
+                catalogFixture = fixture ? catalogFile.toString() : null;
+                marketplaceFixture = fixture ? marketplaceFile.toString() : null;
                 try (var context = new SpringApplicationBuilder(TestApplication.class).run("--server.port=0")) {
                     int port = ((WebServerApplicationContext) context).getWebServer().getPort();
                     try (var client = HttpClient.newHttpClient()) {

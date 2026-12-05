@@ -24,7 +24,7 @@ import tools.jackson.databind.cfg.CoercionInputShape;
 import tools.jackson.databind.type.LogicalType;
 
 @Component
-public class MarketplaceSource {
+public class MarketplaceSource implements AutoCloseable {
     private static final Duration UPSTREAM_DEADLINE = Duration.ofSeconds(10);
 
     private final ObjectMapper json;
@@ -49,12 +49,11 @@ public class MarketplaceSource {
     }
 
     MarketplaceSource(ObjectMapper json, String base, String fixturePath, String profile) {
-        this(json, base, fixturePath, profile, fixturePath == null ? new JsonRecordRead() : null);
+        this(json, base, fixturePath, profile, null);
     }
 
     MarketplaceSource(ObjectMapper json, String base, String fixturePath, String profile, JsonRecordRead records) {
         this.json = json;
-        this.records = records;
         writeJson = json.rebuild()
                 .enable(DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES,
                         DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES,
@@ -68,12 +67,14 @@ public class MarketplaceSource {
                 .build();
         writeRecord = writeJson.readerFor(MarketplaceRecord.class);
         this.base = base;
+        if (fixturePath == null) UriComponentsBuilder.fromUriString(base);
         var client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build();
         boundedApi = restClient(client, UPSTREAM_DEADLINE);
         api = "matched".equals(profile) ? boundedApi : restClient(client, null);
         fixture = fixturePath != null
                 ? writeJson.readValue(new File(fixturePath),
                         new TypeReference<Map<String, MarketplaceRecord>>() {}) : null;
+        this.records = records == null && fixturePath == null ? new JsonRecordRead() : records;
     }
 
     private static RestClient restClient(HttpClient client, Duration deadline) {
@@ -82,7 +83,8 @@ public class MarketplaceSource {
         return RestClient.builder().requestFactory(factory).build();
     }
 
-    @PreDestroy void closeRecordClient() {
+    @PreDestroy
+    @Override public void close() {
         if (records != null) records.close();
     }
 
