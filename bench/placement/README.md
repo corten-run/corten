@@ -249,9 +249,11 @@ longer what `plan.mjs` listed, a run `run.sh` must refuse and a counter that rea
 what they must. Name a case to run it alone (`answers`, `failed`, `status`, `limit`, `map`, `inputs`,
 `refusals`, `zero`). `map`, `inputs` and `refusals` start no server; `answers`, `failed`, `limit`
 and `zero` start the base's first placement and require the default GET plan. In particular,
-`failed` substitutes its own path and expected 404; it does not change a generated wire
-request. The `status` case runs real `wrk` on loopback and checks that one wrong status fails
-the turn; it needs `wrk` on `PATH` but no performance counters. The other cases can be selected independently with a declarative plan.
+`failed` checks the original default GET, then runs only its diagnostic turn without the plan,
+using its own path and expected 404. This lets `wrk` count 404 as an error; it does not change a
+generated wire request or produce evidence for the plan. The `status` case runs real `wrk` on
+loopback and checks that one wrong status fails the turn; it needs `wrk` on `PATH` but no
+performance counters. The other cases can be selected independently with a declarative plan.
 `inputs`, `refusals` and `zero` run `build.sh` and
 `run.sh` on copies of the plan under `<work dir>/selftest`, so they build nothing and leave the
 work directory's own build and results alone; `zero` puts a stand-in for `perf` that reports 0
@@ -391,8 +393,12 @@ one of the commands above with its output under `<run dir>/log`:
    (`<run dir>/bodies-<workload>.txt`), and the row says "answers differ as recorded". Nobody
    reviewed that difference: the run recorded it.
 3. It runs each workload's pilot and then its gated part at the K that pilot sizes. After each
-   part it reads `answers/bodies.txt` of every placement the part was resolved to have (its
-   `plan/resolved.json`), so results that hold fewer are not read, and requires the two bodies
+   part it rebuilds the expected schedule from the checked plan and, for the gated part, the
+   pilot's result. It checks the saved schedule, then uses the same placement inventory and
+   receipt checks as the standalone report, including both binary digests and the order of valid UTC
+   starts and ends. It checks the post-stop handoff and verdict for every scheduled placement,
+   so editing `plan/resolved.json` cannot hide missing evidence. It reads the bodies line through
+   that handoff, not independently, and requires the two bodies
    the check kept: the release's on both sides of a pilot's or an A/A's placement, the release's and
    `main`'s in the change. `turns.sh` holds a placement of the change to the expected
    difference, which has the header lines that differ and a bodies line of the two bodies'
@@ -400,7 +406,30 @@ one of the commands above with its output under `<run dir>/log`:
    the same length fails it there. A pilot's or an A/A's placement has no
    expected difference: `turns.sh` holds its two sides to each other, and this holds them to the
    release's body.
-4. It reads each gated part's `report.json`, keeps the row as `<run dir>/row.md` and then adds
+
+   New `run-id` values start with `sealed-v1-`, and every placement records and must match that
+   same ID. The answer handoff binds the plan, comparison, schedule slot, and both binary
+   digests as well as the run. After the timed child exits successfully, the placement receipt
+   binds the closed counts file to that same slot and answer seal. Copying valid evidence
+   from another slot or changing the recorded counts does not pass. The untimed verification proof also names
+   this run, the padded binary and the SHA-256s of both binaries it compared. Both readers
+   check that identity against the schedule's binaries and the saved build digests, so copying a
+   different verification log and its matching files does not pass even if the answers are alike.
+   The trend checks a gated report against its evidence before printing any figures from it,
+   including the bounds of an unresolved A/A.
+   For a planned GET, the answer seal also binds the path, expected status, ordered header lines,
+   response mask and checked wrk script. The initial check refuses effective inputs that differ
+   from the plan; the measured turns use those verified header lines. The report refuses changed
+   saved headers, mask or status before reading counts. For a declared request, new seals
+   bind the script, reply count, expected status and mask. For either kind with a mask,
+   replay checks both stopped starts' captured headers against their hashes, the planned
+   status and mask, and the matching record in this run's verification log. Historical known-GET runs
+   with bare IDs still read their saved verdicts; historical declarative runs still require
+   their existing request-bound proof. These checks detect mismatched evidence; they are not
+   signatures or evidence that a wholly rewritten results tree is genuine.
+4. It recomputes each part's report from its saved evidence and checks it against the exact
+   saved `report.json` bytes before using the figures. It refuses non-regular evidence files and
+   gives each report recomputation two minutes to finish. It keeps the row as `<run dir>/row.md` and then adds
    it to the page, which it replaces whole from a file written beside it.
 
 A workload is read only when every step of its pilot and its gated part ended with status 0

@@ -16,7 +16,7 @@ import { pads } from "./pads.mjs";
 import { LIMIT } from "./pilot.mjs";
 import { declaration, inputs, problems, resolve } from "./plan.mjs";
 import { phaseDiagnostic, report, sizing } from "./report.mjs";
-import { wireProof } from "./request.mjs";
+import { answerProof, wireProof } from "./request.mjs";
 import { schedule, shuffled, sides } from "./schedule.mjs";
 import { reading } from "./trend.mjs";
 
@@ -425,25 +425,176 @@ test("new plans refuse opaque scripts; replay cannot qualify a historical custom
   has(got.json.refused, "request.script is opaque");
 });
 
+function sameHandoff(put, dir, proof, digest = "1".repeat(16), verification, placement) {
+  const sha = (b) => createHash("sha256").update(b).digest("hex");
+  const bodies = `body 12 bytes as received, sha256 ${digest} A and ${digest} B\n`;
+  const seal = JSON.stringify({ outcome: "same", diff: sha(""), bodies: sha(bodies), wire: proof, verification, placement }) + "\n";
+  for (const [file, data] of [["bodies.txt", bodies], ["diff.txt", ""], ["handoff.json", seal], ["verdict.txt", "answers: same\n"]]) put(join(dir, file), data);
+  return `turns: plain: handoff sha256 ${sha(seal)}\n`;
+}
+
+test("new known GET reports require post-stop answer and mask seals but historical GET reports still read", () => {
+  const at = join("change-plain", "p001", "answers");
+  const runId = `sealed-v1-${RUN}`;
+  const bins = new Set();
+  const hash = (b) => createHash("sha256").update(b).digest("hex");
+  const headers = (nonce, status = "200 OK") => `HTTP/1.1 ${status}\r\nX-Nonce: ${nonce}\r\n\r\n`;
+  const head1 = headers(1), head2 = headers(2);
+  let firstReceipt;
+  let starts;
+  const dir = results({ runId, edit: (p) => { p.workloads[0].mask = [{ header: "x-nonce" }]; }, touch: (res, put, r) => {
+    const proof = answerProof(JSON.parse(readFileSync(join(res, "plan", "plan.json"))).workloads[0]);
+    starts = (one, two, run = runId) => `two starts of base: every header the plan masks differs between them (x-nonce)\nstarts ${run} ${hash(JSON.stringify(proof))} sha256 ${hash(one)} ${hash(two)}\n`;
+    put(join("verify", "start-1.raw-headers"), head1);
+    put(join("verify", "start-2.raw-headers"), head2);
+    put(join("verify", "starts.txt"), starts(head1, head2));
+    put("verify.log", starts(head1, head2));
+    for (const s of r.schedule) {
+      for (const b of sides(s.comparison, s.i, r.P, r.Q)) bins.add(b);
+      const path = join(s.comparison, `p${String(s.i).padStart(3, "0")}`, "answers");
+      const receipt = join(path, "..", "placement.txt");
+      const original = readFileSync(join(res, receipt), "utf8");
+      const scope = hash(original.split("\n").slice(0, 6).join("\n") + "\n");
+      const confirmed = sameHandoff(put, path, proof, undefined, undefined, scope);
+      put(join(path, "confirmed.txt"), confirmed);
+      const answer = confirmed.trim().slice(-64);
+      const csv = readFileSync(join(res, path, "..", "counts-plain.csv"));
+      const counts = hash(`placement-counts/v1\n${scope}\n${answer}\n${hash(csv)}\n`);
+      firstReceipt ??= receipt;
+      put(receipt, original.replace(/^ended /m, `answers sha256 ${answer}\ncounts sha256 ${counts}\nended `));
+    }
+    const sha = (name) => Buffer.from(name.padEnd(32, ".")).toString("hex");
+    for (const b of bins) {
+      const side = b.replace(/-p\d+$/, "");
+      put(join("verify", `${b}.log`), sameHandoff(put, join("verify", b, "answers"), proof, undefined, `${runId} ${sha(side)} ${b} ${sha(b)}`));
+    }
+  } });
+  assert.equal(report(dir).exit, 0);
+  const put = (file, value) => writeFileSync(join(dir, file), value);
+  const planFile = (file) => join("plan", file);
+  const tamper = (file, bytes, message) => {
+    const original = readFileSync(join(dir, file));
+    put(file, bytes);
+    try {
+      const r = report(dir);
+      assert.equal(r.exit, 2);
+      has(r.json.refused, message);
+    } finally { put(file, original); }
+  };
+  tamper(planFile("headers.txt"), "Accept-Encoding: identity\n", "effective GET headers differ");
+  tamper(planFile("mask.json"), '[{"header":"x-other"}]\n', "effective GET mask differs");
+  tamper(planFile("resolved.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(dir, planFile("resolved.json")))), status: 418 }), "effective GET status differs");
+  const maskProof = join("verify", "starts.txt");
+  tamper(maskProof, "", "not the ordered mask proof");
+  const headerFile = join("verify", "start-2.raw-headers");
+  for (const [second, run, message] of [
+    [head1, runId, "two starts"],
+    [headers(2, "201 Created"), runId, "does not have the planned status 200"],
+    [head2, runId.slice(0, -1) + (runId.endsWith("a") ? "b" : "a"), "not the ordered mask proof"],
+  ]) {
+    put(headerFile, second);
+    put(maskProof, starts(head1, second, run));
+    put("verify.log", starts(head1, second, run));
+    try { const r = report(dir); assert.equal(r.exit, 2); has(r.json.refused, message); }
+    finally { put(headerFile, head2); put(maskProof, starts(head1, head2)); put("verify.log", starts(head1, head2)); }
+  }
+  tamper("verify.log", "", "does not confirm the saved two-start mask proof");
+  const other = join("change-plain", "p002", "answers");
+  const receiptFile = join(at, "..", "placement.txt");
+  const receipt = readFileSync(join(dir, receiptFile), "utf8");
+  const files = ["handoff.json", "confirmed.txt", "bodies.txt", "diff.txt", "verdict.txt"];
+  const answerBytes = files.map((f) => readFileSync(join(dir, at, f)));
+  for (const f of files) put(join(at, f), readFileSync(join(dir, other, f)));
+  const donorReceipt = readFileSync(join(dir, other, "..", "placement.txt"), "utf8");
+  put(receiptFile, receipt.replace(/^(?:answers|counts) sha256 .+$/gm, (line) =>
+    donorReceipt.split("\n").find((x) => x.startsWith(line.split(" ")[0] + " sha256 "))));
+  const wrongSlot = report(dir);
+  for (const [i, f] of files.entries()) put(join(at, f), answerBytes[i]);
+  put(receiptFile, receipt);
+  const countsFile = join(at, "..", "counts-plain.csv");
+  const counts = readFileSync(join(dir, countsFile), "utf8");
+  put(countsFile, counts.replace(/^(1,head,\d+,)(\d+)/m, (_, prefix, counter) => prefix + (Number(counter) + 1000)));
+  assert.notEqual(readFileSync(join(dir, countsFile), "utf8"), counts, "changed one valid count");
+  const wrongCounts = report(dir);
+  put(countsFile, counts);
+  assert.deepEqual([wrongSlot.exit, wrongCounts.exit], [1, 1]);
+  has(wrongSlot.json.problems["change-plain"], "does not name this run's placement");
+  has(wrongCounts.json.problems["change-plain"], "not the placement's recorded counts");
+  const reportFile = join(dir, "report.json");
+  const saved = JSON.stringify(report(dir).json, null, 1) + "\n";
+  put("report.json", saved);
+  const digest = () => spawnSync(process.execPath, [fileURLToPath(new URL("./report.mjs", import.meta.url)), "--recompute-digest", dir], { encoding: "utf8" });
+  const verified = digest();
+  assert.equal(verified.status, 0, verified.stderr);
+  assert.equal(verified.stdout.trim(), createHash("sha256").update(saved).digest("hex"));
+  const tampered = JSON.parse(saved);
+  tampered.gated.changeBound = 0.07;
+  put("report.json", JSON.stringify(tampered, null, 1) + "\n");
+  const rechecked = digest();
+  assert.equal(rechecked.status, 0, rechecked.stderr);
+  assert.equal(rechecked.stdout, verified.stdout);
+  const tamperedBytes = readFileSync(reportFile);
+  assert.equal(JSON.parse(tamperedBytes).gated.changeBound, 0.07);
+  assert.notEqual(createHash("sha256").update(tamperedBytes).digest("hex"), verified.stdout.trim());
+  const donor = [...bins].find((b) => b.startsWith("head-p")), target = [...bins].find((b) => b.startsWith("base-p"));
+  const targetLog = join("verify", `${target}.log`), targetHandoff = join("verify", target, "answers", "handoff.json");
+  const targetBodies = join("verify", target, "answers", "bodies.txt");
+  const savedLog = readFileSync(join(dir, targetLog)), savedHandoff = readFileSync(join(dir, targetHandoff)), savedBodies = readFileSync(join(dir, targetBodies));
+  // Bodies, verdict, and difference are identical. Moving just a genuine donor seal and its
+  // matching stop confirmation must fail on the binary pair, not on incidental body bytes.
+  put(targetLog, readFileSync(join(dir, "verify", `${donor}.log`)));
+  put(targetHandoff, readFileSync(join(dir, "verify", donor, "answers", "handoff.json")));
+  put(targetBodies, readFileSync(join(dir, "verify", donor, "answers", "bodies.txt")));
+  const transplanted = report(dir);
+  assert.equal(transplanted.exit, 2);
+  has(transplanted.json.refused, `${target}: the handoff does not name this run's verification binary pair`);
+  put(targetLog, savedLog);
+  put(targetHandoff, savedHandoff);
+  put(targetBodies, savedBodies);
+  const original = readFileSync(join(dir, firstReceipt), "utf8");
+  put(firstReceipt, original.replace(/^started \S+/m, "started 2026-04-31T12:00:00Z"));
+  const impossible = report(dir);
+  assert.equal(impossible.exit, 1);
+  has(Object.values(impossible.json.problems).flat(), "no valid UTC start and end instants");
+  put(firstReceipt, original);
+  const verdict = join(dir, at, "verdict.txt");
+  writeFileSync(verdict, "answers: differ only as the plan's expected difference says\n");
+  const changed = report(dir);
+  assert.equal(changed.exit, 1);
+  has(changed.json.problems["change-plain"], "is not the verdict of the outcome");
+  put(join(at, "confirmed.txt"), sameHandoff(put, at, undefined, "2".repeat(16)));
+  const copied = report(dir);
+  assert.equal(copied.exit, 1, "a consistent donor handoff cannot replace the placement's confirmation");
+  has(copied.json.problems["change-plain"], "not the placement's recorded answer seal");
+  for (const [i, f] of files.entries()) put(join(at, f), answerBytes[i]);
+  const id = join(dir, "run-id");
+  writeFileSync(id, `${RUN}\n`);
+  const downgraded = report(dir);
+  assert.equal(downgraded.exit, 1);
+  has(downgraded.json.problems["change-plain"], `placement.txt line 4 is "run ${runId}", not "run ${RUN}"`);
+  writeFileSync(id, `${runId}\n`);
+  writeFileSync(verdict, "answers: same\n");
+  rmSync(join(dir, at, "confirmed.txt"));
+  const missing = report(dir);
+  assert.equal(missing.exit, 1);
+  has(missing.json.problems["change-plain"], "confirmed.txt");
+  writeFileSync(id, `sealed-v2-${RUN}\n`);
+  has(report(dir).json.refused, "run-id is not a run's id");
+  assert.equal(report(results()).exit, 0);
+});
+
 test("declarative replay checks the generated script and sealed batch count for both stages", () => {
   const request = { path: "/post", headers: ["Content-Type: text/plain"], method: "POST", body: "ok", batch: 3 };
   const wire = wireProof(request), edit = (p) => { p.workloads[0].request = request; };
-  const sha = (b) => createHash("sha256").update(b).digest("hex");
-  const confirmed = (put, dir, proof) => {
-    const bodies = `body 12 bytes as received, sha256 ${"1".repeat(16)} A and ${"1".repeat(16)} B\n`;
-    const seal = JSON.stringify({ outcome: "same", diff: sha(""), bodies: sha(bodies), wire: proof }) + "\n";
-    for (const [file, data] of [["bodies.txt", bodies], ["diff.txt", ""], ["handoff.json", seal], ["verdict.txt", "answers: same\n"]]) put(join(dir, file), data);
-    return `turns: plain: handoff sha256 ${sha(seal)}\n`;
-  };
   const dir = (mode) => results({ edit, touch: (res, put, r) => {
     const bins = new Set();
     for (const s of r.schedule) {
       for (const b of sides(s.comparison, s.i, r.P, r.Q)) bins.add(b);
       const d = join(s.comparison, `p${String(s.i).padStart(3, "0")}`, "answers");
       if (mode === "missing" && s.comparison === "change-plain" && s.i === 1) continue;
-      put(join(d, "confirmed.txt"), confirmed(put, d, wire));
+      put(join(d, "confirmed.txt"), sameHandoff(put, d, wire));
     }
-    for (const b of bins) put(join("verify", `${b}.log`), confirmed(put, join("verify", b, "answers"), mode === "old" ? undefined : wire));
+    for (const b of bins) put(join("verify", `${b}.log`), sameHandoff(put, join("verify", b, "answers"), mode === "old" ? undefined : wire));
   } });
   const valid = report(dir());
   assert.equal(valid.exit, 0, valid.md);
@@ -673,6 +824,8 @@ test("replay labels the saved admission and rejects a pilot citing itself", () =
   assert.equal(offline.json.phaseAdmission.reverified, false);
   assert.match(offline.md, /Admission as recorded at resolution \(not re-verified by this replay\)/);
   assert.doesNotMatch(offline.md, /Admission checked/);
+  save({ run: `sealed-v1-${a.run}` });
+  assert.equal(report(dir).exit, 0);
   for (const fields of [{ run: RUN }, { plan: saved.plan }]) {
     save(fields);
     const self = report(dir);

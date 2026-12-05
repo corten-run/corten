@@ -102,6 +102,26 @@ export function wireProof(r) {
   return declarative(r) ? { script: createHash("sha256").update(requestScript(r)).digest("hex"), replies: r.batch ?? 1 } : null;
 }
 
+export const headerBytes = (r) => Buffer.from(r.headers.map((h) => `${h}\n`).join(""));
+export const maskBytes = (mask) => Buffer.from(JSON.stringify(mask) + "\n");
+
+/** The ordinary GET uses argv and files in addition to the checked Lua script. */
+export function checkGetInputs(w, path, status, headers, mask) {
+  if (path !== w.request.path) throw new Error("effective GET path differs from the plan");
+  if (status !== w.status) throw new Error("effective GET status differs from the plan");
+  if (!headers.equals(headerBytes(w.request))) throw new Error("effective GET headers differ from the plan");
+  if (!mask.equals(maskBytes(w.mask))) throw new Error("effective GET mask differs from the plan");
+}
+
+/** The planned comparison's proof; the unplanned historical GET has none. */
+export function answerProof(w) {
+  const wire = wireProof(w.request);
+  if (wire) return { ...wire, settings: createHash("sha256").update(JSON.stringify([w.status, w.mask])).digest("hex") };
+  return { get: createHash("sha256")
+    .update(JSON.stringify([w.request.path, w.status, w.request.headers, w.mask]))
+    .update("\n").update(requestScript(w.request)).digest("hex") };
+}
+
 /** Bind the executable wrk input to the known GET or the declared template. */
 export function checkScript(r, script) {
   const why = requestProblems(r);

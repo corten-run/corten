@@ -75,8 +75,8 @@ for c in $CPU_SERVER $(echo "$CPU_LOAD" | tr ',' ' ') $CPU_DRIVER; do taskset -c
 RES=$WORK/results
 mkdir -p "$RES"
 [ ! -f "$HOME/.cargo/env" ] || . "$HOME/.cargo/env"
-RUN_ID=$(cat /proc/sys/kernel/random/uuid)
-echo "$RUN_ID" >"$RES/run-id"
+RUN_ID=sealed-v1-$(cat /proc/sys/kernel/random/uuid) || finish 1 "refused: cannot generate this run's id"
+(set -C; printf '%s\n' "$RUN_ID" >"$RES/run-id") || finish 1 "refused: cannot record this run's id"
 [ "$DRY" = 0 ] || echo "DRY RUN: K=$K, R=$R, $TURN s turns; a test of the scripts, read for nothing" >"$RES/DRYRUN"
 cp -R "$PL" "$RES/plan"
 say() { echo "$*" | tee -a "$RES/progress.log"; }
@@ -148,9 +148,11 @@ one() {
         *) echo "no comparison $1" >&2; return 1 ;;
     esac
     mkdir -p "$3"
-    { echo "comparison $1 placement $2 workload $W"; echo "A $A $(grep "^$A " "$B/sha256.txt" | cut -d' ' -f2)"; echo "B $Bn $(grep "^$Bn " "$B/sha256.txt" | cut -d' ' -f2)"
-      echo "run $RUN_ID"; echo "plan $PLAN_SHA"; echo "seq $4"; echo "started $(date -u +%FT%TZ)"; } >"$3/placement.txt"
-    EXPECT=$expect timeout -k 30 "$PLACEMENT_SECONDS" taskset -c "$CPU_DRIVER" sh "$KIT/turns.sh" "$3" "$W" "$R" "$B/$A" "$B/$Bn"
+    scope=$(printf '%s\n' "comparison $1 placement $2 workload $W" "A $A $(grep "^$A " "$B/sha256.txt" | cut -d' ' -f2)" "B $Bn $(grep "^$Bn " "$B/sha256.txt" | cut -d' ' -f2)" "run $RUN_ID" "plan $PLAN_SHA" "seq $4")
+    printf '%s\nstarted %s\n' "$scope" "$(date -u +%FT%TZ)" >"$3/placement.txt" || return 1
+    placement=$(printf '%s\n' "$scope" | sha256sum) || return 1
+    placement=${placement%% *}
+    EXPECT=$expect timeout -k 30 "$PLACEMENT_SECONDS" taskset -c "$CPU_DRIVER" sh "$KIT/turns.sh" "$3" "$W" "$R" "$B/$A" "$B/$Bn" --placement "$placement"
     rc=$?
     if [ "$rc" -ne 0 ]; then
         case $rc in 124|137) echo "$1 p$2: stopped after $PLACEMENT_SECONDS s (timeout, exit $rc)" >&2;; esac
@@ -161,11 +163,15 @@ one() {
     fi
     # Every recorded turn left its row: 2 a pair, after the header.
     [ "$(( $(wc -l <"$3/counts-$W.csv") - 1 ))" = $((2 * R)) ] || { echo "$1 p$2: counts-$W.csv does not hold $((2 * R)) turns" >&2; return 1; }
-    echo "ended $(date -u +%FT%TZ)" >>"$3/placement.txt"
+    answer=$(sed -n '8s/^answers sha256 //p' "$3/placement.txt") || return 1
+    [ "${#answer}" -eq 64 ] || return 1
+    csv=$(sha256sum <"$3/counts-$W.csv") || return 1
+    counts=$(printf 'placement-counts/v1\n%s\n%s\n%s\n' "$placement" "$answer" "${csv%% *}" | sha256sum) || return 1
+    printf 'counts sha256 %s\nended %s\n' "${counts%% *}" "$(date -u +%FT%TZ)" >>"$3/placement.txt"
 }
 
 say "== run $RUN_ID: $PART $W, plan $PLAN_SHA; verify start $(date -u +%T)"
-sh "$KIT/verify.sh" "$WORK" "$RES/verify" >"$RES/verify.log" 2>&1 || { tail -20 "$RES/verify.log"; finish 1 "verify-failed: a placement does not answer as its unpadded binary, or the plan's mask does not hold (results/verify.log)"; }
+sh "$KIT/verify.sh" "$WORK" "$RES/verify" "$RUN_ID" >"$RES/verify.log" 2>&1 || { tail -20 "$RES/verify.log"; finish 1 "verify-failed: a placement does not answer as its unpadded binary, or the plan's mask does not hold (results/verify.log)"; }
 tail -1 "$RES/verify.log" | tee -a "$RES/progress.log"
 say "== turns start $(date -u +%T); $(( $(wc -l <"$RES/schedule.txt") )) placements to run"
 FAILED=
