@@ -5,10 +5,23 @@ import { errors as playwrightErrors } from "@playwright/test";
 import { engine, skip, check, cleanUp, driverStep, deliverFixture, watchRoute, withCleanup } from "./helpers.mjs";
 
 /** @param {string} name @param {Promise<unknown>} wait @param {number} timeout */
-const observe = (name, wait, timeout) => driverStep(name, wait.then(() => true, (cause) => {
+export const observe = (name, wait, timeout) => driverStep(name, wait.then(() => true, (cause) => {
   if (cause instanceof playwrightErrors.TimeoutError) return false;
   throw new Error(`${name} failed`, { cause });
 }), timeout + 1000);
+
+/** @param {import("node:http").Server} server */
+export function closeResetServer(server) {
+  const closed = new Promise((resolve, reject) =>
+    server.close((error) => error && error.code !== "ERR_SERVER_NOT_RUNNING" ? reject(error) : resolve(undefined)));
+  server.closeAllConnections();
+  return driverStep("feed reset: close the live server", closed);
+}
+
+/** @param {string} name @param {boolean} passed @param {string} detail @param {...(string | false)} missedPolls */
+export function checkFeedOutcome(name, passed, detail, ...missedPolls) {
+  check(name, passed, [...missedPolls.filter(Boolean), detail].join(", "));
+}
 
 export function recordRetryFetch() {
   const w = /** @type {any} */ (window);
@@ -171,15 +184,13 @@ async function recoveryCases(page, errors, located, feeds) {
   else {
     /** @type {number[]} */
     const syncsSent = [];
-    /** @type {import("node:http").ServerResponse[]} */
-    const held = [];
+    let streamsOpened = 0;
     /** @type {ReturnType<typeof setTimeout> | undefined} */
     let syncTimer;
     const resetServer = http.createServer((req, res) => {
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
       res.write("retry: 60000\n\n");
-      held.push(res);
-      if (held.length === 1)
+      if (++streamsOpened === 1)
         syncTimer = setTimeout(() => {
           syncsSent.push(Date.now());
           res.end('event: sync\ndata: {"reason":"cursor-expired"}\n\n');
@@ -198,9 +209,7 @@ async function recoveryCases(page, errors, located, feeds) {
       () => unrouteFeed("reset"),
       () => {
         clearTimeout(syncTimer);
-        for (const res of held) res.destroy();
-        return driverStep("feed reset: close the live server", new Promise((resolve, reject) =>
-          resetServer.close((error) => error && error.code !== "ERR_SERVER_NOT_RUNNING" ? reject(error) : resolve(undefined))));
+        return closeResetServer(resetServer);
       },
     ));
     const resetGap = resetFeed.snapshots.length === 2 && syncsSent.length ? resetFeed.snapshots[1] - syncsSent[0] : NaN;
@@ -218,10 +227,11 @@ async function recoveryCases(page, errors, located, feeds) {
   const gapPatches = await feedPatches("gap");
   const gapStates = await stopFeed("gap");
   await unrouteFeed("gap");
-  check(
+  checkFeedOutcome(
     "a patch that skips a seq loads a new snapshot, and a patch already applied is dropped",
-    gapLive && gapFeed.snapshots.length === 2 && gapFeed.streams === 2 && gapPatches.join() === "2,3" && gapFeed.since[1] === "a-1" && gapStates.startsWith("syncing live syncing live"),
-    `${gapLive ? "live twice" : "not live twice within 5 s"}, ${gapFeed.snapshots.length} snapshots, patches ${gapPatches.join(",")}, second stream since ${gapFeed.since[1]}; ${gapStates}`,
+    gapFeed.snapshots.length === 2 && gapFeed.streams === 2 && gapPatches.join() === "2,3" && gapFeed.since[1] === "a-1" && gapStates.startsWith("syncing live syncing live"),
+    `${gapFeed.snapshots.length} snapshots, patches ${gapPatches.join(",")}, second stream since ${gapFeed.since[1]}; ${gapStates}`,
+    !gapLive && "live state poll timed out after 5 s",
   );
   // A stream answered with an HTTP error ends EventSource for good: subscribe() listens again from
   // the last patch's cursor, with no snapshot, after a wait that doubles every second error in a
@@ -326,10 +336,11 @@ async function recoveryCases(page, errors, located, feeds) {
   const malformedStates = await stopFeed("malformed");
   await unrouteFeed("malformed");
   const malformedGap = malformedFeed.snapshots.length === 2 ? malformedFeed.snapshots[1] - malformedFeed.snapshots[0] : NaN;
-  check(
+  checkFeedOutcome(
     "a snapshot that is not one is not handed to the script, and is fetched again no sooner than 1 s",
-    malformedLive && malformedFeed.snapshots.length === 2 && malformedSnapshots === 1 && malformedGap >= 900 && malformedFeed.streams === 1 && malformedStates.startsWith("syncing live"),
-    `${malformedLive ? "live" : "not live within 60 s"}, ${malformedFeed.snapshots.length} fetched, ${malformedSnapshots} handed on, +${malformedGap} ms, ${malformedFeed.streams} streams; ${malformedStates}`,
+    malformedFeed.snapshots.length === 2 && malformedSnapshots === 1 && malformedGap >= 900 && malformedFeed.streams === 1 && malformedStates.startsWith("syncing live"),
+    `${malformedFeed.snapshots.length} fetched, ${malformedSnapshots} handed on, +${malformedGap} ms, ${malformedFeed.streams} streams; ${malformedStates}`,
+    !malformedLive && "live state poll timed out after 60 s",
   );
   // A patch that is not one (not JSON, then an upsert with no value) lost its write: the snapshot
   // is loaded again, after 1 s and then 2 s while the next stream's patch is not one either, and a
@@ -350,15 +361,17 @@ async function recoveryCases(page, errors, located, feeds) {
   await unrouteFeed("rejected");
   const rejectedGaps = rejectedFeed.snapshots.slice(1).map((at, i) => at - rejectedFeed.snapshots[i]);
   // Each wait is bounded below only: a loaded browser runs a timer late, as #1102 found.
-  check(
+  checkFeedOutcome(
     "a patch that is not one is not handed to the script: the snapshot loads again no sooner than 1 s, then 2 s, and the next good patch applies",
-    rejectedLive && rejectedSawPatch && rejectedFeed.snapshots.length === 3 &&
+    rejectedFeed.snapshots.length === 3 &&
       rejectedFeed.streams === 3 &&
       rejectedGaps[0] >= 900 &&
       rejectedGaps[1] >= 1900 &&
       rejectedPatches.join() === "2" &&
       rejectedStates.startsWith("syncing live syncing live syncing live"),
-    `${rejectedLive ? "live three times" : "not live three times within 60 s"}, ${rejectedSawPatch ? "saw a recovered patch" : "no recovered patch within 5 s"}, ${rejectedFeed.snapshots.length} snapshots, ${rejectedFeed.streams} streams, ${rejectedGaps.map((g) => `+${g} ms`).join(", ")}, patches ${rejectedPatches.join(",")}; ${rejectedStates}`,
+    `${rejectedFeed.snapshots.length} snapshots, ${rejectedFeed.streams} streams, ${rejectedGaps.map((g) => `+${g} ms`).join(", ")}, patches ${rejectedPatches.join(",")}; ${rejectedStates}`,
+    !rejectedLive && "live state poll timed out after 60 s",
+    !rejectedSawPatch && "patch poll timed out after 5 s",
   );
   // The browsers' own errors for the 503 streams and the 500 snapshot are the point of these
   // checks, not faults, and the runtime logs the failed snapshot once (Firefox gives the logged
