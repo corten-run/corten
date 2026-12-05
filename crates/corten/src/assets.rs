@@ -983,7 +983,7 @@ impl Assets {
             strong,
             not_modified,
             etag: etag.clone(),
-            range: may_encode.then(|| range_header(headers, &etag, ranged).cloned()).flatten(),
+            range: (may_encode && !not_modified).then(|| range_header(headers, &etag, ranged).cloned()).flatten(),
         });
         let range = (!late)
             .then(|| range_header(headers, &etag, ranged).and_then(|value| byte_range(value.as_bytes(), body.len())))

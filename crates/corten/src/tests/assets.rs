@@ -436,10 +436,11 @@ async fn static_conditions_respect_the_assets_actual_coding_after_middleware() {
         let res = app.clone().oneshot(ask).await.unwrap();
         outcomes.push((res.status(), res.headers()[header::ETAG] == ordinary.headers()[header::ETAG]));
         let tag = &ordinary.headers()[header::ETAG];
-        let req = request().header(header::IF_NONE_MATCH, tag).body(Body::empty()).unwrap();
+        let req = request().header(header::IF_NONE_MATCH, tag).header(header::RANGE, "bytes=0-10").body(Body::empty()).unwrap();
         let not_modified = app.oneshot(req).await.unwrap();
         assert_eq!(not_modified.status(), StatusCode::NOT_MODIFIED);
         assert_eq!(&not_modified.headers()[header::ETAG], tag);
+        assert!(!not_modified.headers().contains_key(header::CONTENT_RANGE));
         assert!(not_modified.into_body().collect().await.unwrap().to_bytes().is_empty());
     }
     assert_eq!(
