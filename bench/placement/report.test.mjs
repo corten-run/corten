@@ -16,7 +16,7 @@ import { pads } from "./pads.mjs";
 import { LIMIT } from "./pilot.mjs";
 import { declaration, inputs, problems, resolve } from "./plan.mjs";
 import { phaseDiagnostic, report, sizing } from "./report.mjs";
-import { wireProof } from "./request.mjs";
+import { answerProof, wireProof } from "./request.mjs";
 import { schedule, shuffled, sides } from "./schedule.mjs";
 import { reading } from "./trend.mjs";
 
@@ -439,6 +439,7 @@ test("new known GET reports require post-stop answer seals but historical GET re
   const bins = new Set();
   let firstReceipt;
   const dir = results({ runId, touch: (res, put, r) => {
+    const proof = answerProof(JSON.parse(readFileSync(join(res, "plan", "plan.json"))).workloads[0]);
     for (const s of r.schedule) {
       for (const b of sides(s.comparison, s.i, r.P, r.Q)) bins.add(b);
       const path = join(s.comparison, `p${String(s.i).padStart(3, "0")}`, "answers");
@@ -446,7 +447,7 @@ test("new known GET reports require post-stop answer seals but historical GET re
       const original = readFileSync(join(res, receipt), "utf8");
       const hash = (b) => createHash("sha256").update(b).digest("hex");
       const scope = hash(original.split("\n").slice(0, 6).join("\n") + "\n");
-      const confirmed = sameHandoff(put, path, undefined, undefined, undefined, scope);
+      const confirmed = sameHandoff(put, path, proof, undefined, undefined, scope);
       put(join(path, "confirmed.txt"), confirmed);
       const answer = confirmed.trim().slice(-64);
       const csv = readFileSync(join(res, path, "..", "counts-plain.csv"));
@@ -457,11 +458,24 @@ test("new known GET reports require post-stop answer seals but historical GET re
     const sha = (name) => Buffer.from(name.padEnd(32, ".")).toString("hex");
     for (const b of bins) {
       const side = b.replace(/-p\d+$/, "");
-      put(join("verify", `${b}.log`), sameHandoff(put, join("verify", b, "answers"), undefined, undefined, `${runId} ${sha(side)} ${b} ${sha(b)}`));
+      put(join("verify", `${b}.log`), sameHandoff(put, join("verify", b, "answers"), proof, undefined, `${runId} ${sha(side)} ${b} ${sha(b)}`));
     }
   } });
   assert.equal(report(dir).exit, 0);
   const put = (file, value) => writeFileSync(join(dir, file), value);
+  const planFile = (file) => join("plan", file);
+  const tamper = (file, bytes, message) => {
+    const original = readFileSync(join(dir, file));
+    put(file, bytes);
+    try {
+      const r = report(dir);
+      assert.equal(r.exit, 2);
+      has(r.json.refused, message);
+    } finally { put(file, original); }
+  };
+  tamper(planFile("headers.txt"), "Accept-Encoding: identity\n", "effective GET headers differ");
+  tamper(planFile("mask.json"), '[{"header":"x-other"}]\n', "effective GET mask differs");
+  tamper(planFile("resolved.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(dir, planFile("resolved.json")))), status: 418 }), "effective GET status differs");
   const other = join("change-plain", "p002", "answers");
   const receiptFile = join(at, "..", "placement.txt");
   const receipt = readFileSync(join(dir, receiptFile), "utf8");

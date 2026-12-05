@@ -106,7 +106,11 @@ answers() {
 
 wire=
 if [ -n "${PLACEMENT_PLAN:-}" ]; then
-    wire=$(answers wire "$PLACEMENT_PLAN" "$workload" "$SCRIPT" "$status") || exit 1
+    wire=$(answers wire "$PLACEMENT_PLAN" "$workload" "$SCRIPT" "$status" "$path" "$HEADERS" "$MASK_JSON") || exit 1
+    if [ "$wire" != yes ]; then
+        get_headers_sha=$(if [ -n "$wire" ]; then printf '%s\n' "$wire"; fi | sha256sum) || exit 1
+        get_headers_sha=${get_headers_sha%% *}
+    fi
 else
     cmp -s "$SCRIPT" "$KIT/get.lua" || fail "only the kit's default GET can run without a resolved plan"
 fi
@@ -251,6 +255,8 @@ fresh A; fresh B
 # fails, which ends this shell with status 1.
 if [ "$wire" = yes ]; then
     res=$(exec 5>&- 6>&-; answers compare-wire "$ans" $aport $bport "$PLACEMENT_PLAN" "$workload" "$SCRIPT" "${EXPECT:-}" "$@") || exit 1
+elif [ -n "${PLACEMENT_PLAN:-}" ]; then
+    res=$(exec 5>&- 6>&-; answers compare-get "$ans" $aport $bport "$PLACEMENT_PLAN" "$workload" "$SCRIPT" "$status" "$path" "$get_headers_sha" "$MASK_JSON" "${EXPECT:-}" "$@") || exit 1
 else
     res=$(exec 5>&- 6>&-; answers compare "$ans" $aport $bport "$path" "$HEADERS" "$status" "$MASK_JSON" "${EXPECT:-}" "$@") || exit 1
 fi
@@ -296,7 +302,12 @@ turn() { # <pair> <base|head>: A's turns are the CSV's base rows, B's its head r
     turn_cleanup=1
     if [ "$2" = base ]; then fresh A; pid=$a; port=$aport; else fresh B; pid=$b; port=$bport; fi
     set -- -t"$WRK_T" -c"$WRK_C" -d"${secs}s"
-    if [ "$wire" != yes ]; then
+    if [ "$wire" != yes ] && [ -n "${PLACEMENT_PLAN:-}" ]; then
+        # The planned GET's preflight returns only verified header lines, in order.
+        while IFS= read -r h; do [ -z "$h" ] || set -- "$@" -H "$h"; done <<EOF
+$wire
+EOF
+    elif [ "$wire" != yes ]; then
         while IFS= read -r h; do [ -z "$h" ] || set -- "$@" -H "$h"; done <"$HEADERS"
     fi
     hold

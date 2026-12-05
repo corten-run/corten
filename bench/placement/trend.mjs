@@ -88,7 +88,7 @@ import { fileURLToPath } from "node:url";
 import { checkedPlacement, handoff, regularBytes } from "./answers.mjs";
 import { binaryDigests, checkedCounts, placementName, placementOrderError, placementRecord, unexpectedPlacements, verificationRecord } from "./placement-record.mjs";
 import { dryRun, K_MAX, K_MIN, problems as planProblems, resolve as resolvePart } from "./plan.mjs";
-import { wireProof } from "./request.mjs";
+import { answerProof } from "./request.mjs";
 import { lines as scheduleLines, sides } from "./schedule.mjs";
 import { pct } from "./stats.mjs";
 
@@ -500,7 +500,7 @@ export function run({ dir, plan = PLAN, page = PAGE, date = new Date().toISOStri
     // What the check left is read as its handoff binds it, after the stop: the outcome turns.sh's
     // status says (the same for 0, a difference for 4), diff.txt and bodies.txt by the SHA-256s it
     // sealed, each read once, as a regular file of its own. Anything else leaves the workload not read.
-    const sealed = handoff(join(work, "compare", "answers"), log, `turns: ${w}`, [failed ? "differ" : "same"], wireProof(t.plan.workloads.find((x) => x.name === w).request));
+    const sealed = handoff(join(work, "compare", "answers"), log, `turns: ${w}`, [failed ? "differ" : "same"], answerProof(t.plan.workloads.find((x) => x.name === w)));
     if (typeof sealed === "string") { why[w] = `the two sides' answers were compared, and what the check left is not what it sealed: ${clean(sealed)}`; continue; }
     // diff.txt's bytes are kept as the sealed bytes, never through text, and made text only to say them.
     const diff = sealed.diff, shown = diff.toString("utf8"), b = sealed.bodies, differs = Boolean(failed);
@@ -549,7 +549,7 @@ export function run({ dir, plan = PLAN, page = PAGE, date = new Date().toISOStri
       if (report.K !== resolved.K) return `the ${name} part's report has another placement count than the plan`;
       if (regular(join(results, "schedule.txt")) !== scheduleLines(resolved.schedule)) return `the ${name} part did not save the seeded schedule`;
       const identity = { run, plan: sha, shas: binaryDigests(results), sealed: true, resolved };
-      const wire = wireProof(t.plan.workloads.find((x) => x.name === w).request);
+      const wire = answerProof(t.plan.workloads.find((x) => x.name === w));
       const { P, Q, balancedPhase, schedule } = resolved;
       const used = new Set(schedule.flatMap(({ comparison, i }) => sides(comparison, i, P, Q, balancedPhase)));
       for (const binary of used) try { verificationRecord(results, binary, w, wire, identity.shas, run); }

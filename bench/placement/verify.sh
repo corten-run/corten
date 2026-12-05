@@ -107,7 +107,7 @@ answers() {
 wire=
 if [ -f "$PL/plan.json" ] || [ -n "${PLACEMENT_PLAN:-}" ]; then
     export PLACEMENT_PLAN="$PL/plan.json"
-    wire=$(answers wire verify "$PLACEMENT_PLAN" "$W" "$SCRIPT" "$STATUS") || exit 1
+    wire=$(answers wire verify "$PLACEMENT_PLAN" "$W" "$SCRIPT" "$STATUS" "$REQ_PATH" "$HEADERS" "$MASK_JSON") || exit 1
 else
     cmp -s "$SCRIPT" "$KIT/get.lua" || { echo "verify: only the kit's default GET can run without a resolved plan" >&2; exit 1; }
 fi
@@ -133,6 +133,8 @@ for s in 1 2; do
     # The SHA-256 of the headers it wrote, which the mask's check below reads them by.
     if [ "$wire" = yes ]; then
         sha=$(exec 3>&-; answers start-wire verify 18083 "$PLACEMENT_PLAN" "$W" "$SCRIPT" "$out/start-$s") || exit 1
+    elif [ -n "${PLACEMENT_PLAN:-}" ]; then
+        sha=$(exec 3>&-; answers start-get verify 18083 "$PLACEMENT_PLAN" "$W" "$SCRIPT" "$out/start-$s") || exit 1
     else
         sha=$(exec 3>&-; answers start verify 18083 "$REQ_PATH" "$HEADERS" "$STATUS" "$out/start-$s") || exit 1
     fi
@@ -141,6 +143,8 @@ for s in 1 2; do
 done
 if [ "$wire" = yes ]; then
     said=$(answers starts-wire verify "$PLACEMENT_PLAN" "$W" "$SCRIPT" "$out/start-1" "$sha1" "$out/start-2" "$sha2")
+elif [ -n "${PLACEMENT_PLAN:-}" ]; then
+    said=$(answers starts-get verify "$PLACEMENT_PLAN" "$W" "$SCRIPT" "$out/start-1.raw-headers" "$sha1" "$out/start-2.raw-headers" "$sha2")
 else
     said=$(answers starts verify "$MASK_JSON" "$out/start-1.raw-headers" "$sha1" "$out/start-2.raw-headers" "$sha2")
 fi || { echo "VERIFY FAILED: the plan's mask" >&2; exit 1; }
@@ -157,7 +161,7 @@ one() { # <side> <pad>
     timeout -k 30 "$PLACEMENT_SECONDS" taskset -c "$CPU_DRIVER" sh "$KIT/turns.sh" "$d" "$W" 0 "$B/$1" "$B/$1-p$2" ${slot:+--verification "$slot"} >"$d.log" 2>&1 \
         || { cat "$d.log" >&2; echo "VERIFY FAILED: $1-p$2 against $1" >&2; exit 1; }
     # Both the verdict and the bodies' evidence, as answers.mjs verifies them, or nothing is recorded.
-    if [ "$wire" = yes ]; then
+    if [ -n "${PLACEMENT_PLAN:-}" ]; then
         line=$(answers verified "verify: $1-p$2" "$d/answers" "$d.log" "turns: $W" "$PLACEMENT_PLAN" "$W" "$SCRIPT" ${slot:+--verification "$slot"})
     else
         line=$(answers verified "verify: $1-p$2" "$d/answers" "$d.log" "turns: $W" ${slot:+--verification "$slot"})

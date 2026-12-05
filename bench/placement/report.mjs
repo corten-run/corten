@@ -46,7 +46,7 @@ import { LINE_PHASES } from "./pads.mjs";
 import { DRAWS, eligibility, failing, LIMIT, SEED, sizeByRule } from "./pilot.mjs";
 import { binaryDigests, checkedCounts, placementName, placementOrderError, placementRecord, unexpectedPlacements, verificationRecord } from "./placement-record.mjs";
 import { EVENTS, inputs, K_MAX, K_MIN, problems, resolve, setup } from "./plan.mjs";
-import { checkScript } from "./request.mjs";
+import { answerProof, checkGetInputs, checkScript } from "./request.mjs";
 import { lines as scheduleLines, sides } from "./schedule.mjs";
 import { across, block, margin, MARGIN, median, ord, pct, phaseEffect, placement, resolution, win } from "./stats.mjs";
 
@@ -133,9 +133,12 @@ export function read(dir) {
     if (part === "gated" && (saved.sized?.K !== K || saved.sized.balancedPhase !== true)) refused.push("a balanced-phase gated run needs a K checked from a balanced-phase A/A");
   }
   const workload = plan.workloads.find((x) => x.name === W);
-  let wire, expected;
+  let wire, proof, expected;
   try {
     wire = checkScript(workload.request, script);
+    if (!wire && markedAnswers) checkGetInputs(workload, workload.request.path, saved.status,
+      regularBytes(join(dir, "plan", "headers.txt")), regularBytes(join(dir, "plan", "mask.json")));
+    proof = markedAnswers ? answerProof(workload) : wire;
     if (wire && workload.mask.length) replayWireStarts(dir, workload, wire);
     if ((wire || markedAnswers) && workload.expect) expected = regularBytes(expect);
   } catch (e) { return { refused: [...refused, `${W}: ${e.message}`] }; }
@@ -179,7 +182,7 @@ export function read(dir) {
     if (!shas.has(b)) { refused.push(`${b}: not in sha256.txt`); continue; }
     if (verified.get(b) !== side) refused.push(`${b}: not verified to answer as its unpadded binary (verify/verdicts.txt)`);
     if (sealedAnswers) try {
-      verificationRecord(dir, b, W, wire, shas, markedAnswers ? runId : null);
+      verificationRecord(dir, b, W, proof, shas, markedAnswers ? runId : null);
     } catch (e) { refused.push(`${b}: ${e.message}`); }
     if (!check(join("layout", `${b}.txt`), { pad, second })) refused.push(`${b}: no passing layout check for a pad of ${pad} bytes (layout/${b}.txt)`);
     if (second && !(secondPads.get(b)?.pad === pad && check(join("layout", `${b}-map.txt`), { pad, second: secondPads.get(b).second }))) refused.push(`${b}: no second pad's line with a passing map check (second-pads.txt, layout/${b}-map.txt)`);
@@ -201,7 +204,7 @@ export function read(dir) {
       const { A, B, bytes: recordBytes, started } = receipt;
       if (!sealedAnswers && !/^answers: (same|differ only as the plan's expected difference says)\s*$/.test(readFileSync(join(p, "answers", "verdict.txt"), "utf8"))) { why.push(`${name}: its two binaries' answers were not compared and passed`); continue; }
       if (sealedAnswers) try {
-        checkedPlacement(join(p, "answers"), W, wire, c === `change-${W}` ? expected : null, receipt);
+        checkedPlacement(join(p, "answers"), W, proof, c === `change-${W}` ? expected : null, receipt);
       } catch (e) { why.push(`${name}: ${e.message}`); continue; }
       let pairs, csvHash;
       const capture = part === "pilot" && !balancedPhase;

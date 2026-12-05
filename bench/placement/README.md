@@ -415,7 +415,10 @@ one of the commands above with its output under `<run dir>/log`:
    different verification log and its matching files does not pass even if the answers are alike.
    The trend checks a gated report against its evidence before printing any figures from it,
    including the bounds of an unresolved A/A.
-   The same checks apply to the known GET and declarative requests. Historical known-GET runs
+   For a planned GET, the answer seal also binds the path, expected status, ordered header lines,
+   response mask and checked wrk script. The initial check refuses effective inputs that differ
+   from the plan; the measured turns use those verified header lines. The report refuses changed
+   saved headers, mask or status before reading counts. Historical known-GET runs
    with bare IDs still read their saved verdicts; historical declarative runs still require
    their existing request-bound proof. These checks detect mismatched evidence; they are not
    signatures or evidence that a wholly rewritten results tree is genuine.

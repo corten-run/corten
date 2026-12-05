@@ -14,6 +14,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { sha256 } from "./answers.mjs";
 import { dryRun, problems as planProblems, resolve as resolvePart } from "./plan.mjs";
+import { answerProof } from "./request.mjs";
 import { lines as scheduleLines, sides } from "./schedule.mjs";
 import { ANSWERS, bodies, history, insert, issue, latest, merged, PAGE, PLAN, problems, reading, resolved, row, rows, run, seed, stray, TABLE, verdict } from "./trend.mjs";
 
@@ -305,9 +306,9 @@ test("past the threshold: a draft of an issue, with the row, the pull requests a
 const DIGEST = { base: "1111111111111111", head: "2222222222222222", third: "3333333333333333" };
 const BODY = (a, b) => `body 6124 bytes as received, sha256 ${a} A and ${b} B\n`;
 
-function sealPlacement(dir, workload, bodies, diff = "", verification, placement) {
+function sealPlacement(dir, workload, bodies, diff = "", verification, placement, wire) {
   mkdirSync(dir, { recursive: true });
-  const seal = `${JSON.stringify({ outcome: diff ? "expected" : "same", diff: sha256(diff), bodies: sha256(bodies), verification, placement })}\n`;
+  const seal = `${JSON.stringify({ outcome: diff ? "expected" : "same", diff: sha256(diff), bodies: sha256(bodies), wire, verification, placement })}\n`;
   writeFileSync(join(dir, "handoff.json"), seal);
   writeFileSync(join(dir, "confirmed.txt"), `turns: ${workload}: handoff sha256 ${sha256(seal)}\n`);
   writeFileSync(join(dir, "verdict.txt"), diff ? "answers: differ only as the plan's expected difference says\n" : "answers: same\n");
@@ -442,7 +443,8 @@ function command({ reports = {}, differ = ["plain"], real = false, silent = {}, 
       // The same answers leave an empty diff.txt (undiffed: none, or with "dir" one that cannot be read).
       if (undiffed[w] === "dir") mkdirSync(join(given, "diff.txt")); else if (!undiffed[w]) writeFileSync(join(given, "diff.txt"), found);
       // As answers.mjs seals the comparison, and turns.sh then names the seal after its stop.
-      const sealing = { outcome: swapped[w]?.outcome ?? (found.length ? "differ" : "same"), diff: sha256(found), bodies: sha256(BODY(DIGEST.base, mine)) };
+      const sealing = { outcome: swapped[w]?.outcome ?? (found.length ? "differ" : "same"), diff: sha256(found), bodies: sha256(BODY(DIGEST.base, mine)),
+        wire: answerProof(TREND.plan.workloads.find((x) => x.name === w)) };
       const handoff = forms[w] ? forms[w](sealing) : `${JSON.stringify(sealing)}\n`;
       writeFileSync(join(given, "handoff.json"), handoff);
       if (swapped[w]?.at) writeFileSync(join(given, swapped[w].at), swapped[w].text);
@@ -464,6 +466,7 @@ function command({ reports = {}, differ = ["plain"], real = false, silent = {}, 
     // Every placement the part was resolved to have leaves the two bodies it compared.
     const runId = part === "pilot" ? RUN : GATED_RUN;
     const bytes = readFileSync(join(dir, "plan.json"));
+    const proof = answerProof(JSON.parse(bytes).workloads.find((x) => x.name === w));
     mkdirSync(join(res, "plan"), { recursive: true });
     writeFileSync(join(res, "run-id"), `${runId}\n`);
     writeFileSync(join(res, "plan", "plan.json"), bytes);
@@ -476,7 +479,7 @@ function command({ reports = {}, differ = ["plain"], real = false, silent = {}, 
     for (const b of used) {
       const side = b.replace(/-p\d+$/, "");
       const out = join(res, "verify", b, "answers");
-      const sealed = sealPlacement(out, w, BODY(DIGEST.base, DIGEST.base), "", `${runId} ${digest(side)} ${b} ${digest(b)}`);
+      const sealed = sealPlacement(out, w, BODY(DIGEST.base, DIGEST.base), "", `${runId} ${digest(side)} ${b} ${digest(b)}`, undefined, proof);
       writeFileSync(join(res, "verify", `${b}.log`), `turns: ${w}: handoff sha256 ${sealed}\n`);
     }
     const instant = (seconds) => new Date(Date.UTC(2026, 11, 2, 12, 0, seconds)).toISOString().replace(".000Z", "Z");
@@ -487,7 +490,7 @@ function command({ reports = {}, differ = ["plain"], real = false, silent = {}, 
       const [A, B] = sides(c, i, P, Q, balancedPhase);
       const scope = [`comparison ${c} placement ${i} workload ${w}`, `A ${A} ${digest(A)}`, `B ${B} ${digest(B)}`, `run ${runId}`, `plan ${sha256(bytes)}`, `seq ${seq}`, ""].join("\n");
       const placement = sha256(scope);
-      const seal = sealPlacement(at, w, i === 2 && c !== `aa-${w}` && placed[key] ? placed[key] : BODY(DIGEST.base, change ? mine : DIGEST.base), change ? (diffs[w] ?? DIFF) : "", undefined, placement);
+      const seal = sealPlacement(at, w, i === 2 && c !== `aa-${w}` && placed[key] ? placed[key] : BODY(DIGEST.base, change ? mine : DIGEST.base), change ? (diffs[w] ?? DIFF) : "", undefined, placement, proof);
       const csv = "pair,version,requests,cycles_u,cycles_k,instructions_u,L1_icache_load_misses_u\n1,base,10,20,10,10,1\n1,head,10,20,10,10,1\n";
       const counts = sha256(`placement-counts/v1\n${placement}\n${seal}\n${sha256(csv)}\n`);
       writeFileSync(join(at, "..", `counts-${w}.csv`), csv);
@@ -1320,14 +1323,16 @@ require("node:http").createServer((q, s) => { if (${readied} && q.url === "/") n
  * turns.sh has exited, to wait for its output to close before returning; pairs: turns.sh's;
  * delay: how long after when holds a line to send signal.
  */
-async function stopping(t, name, { base, head, path = "/page", signal = null, when = null, servers = {}, before = null, first = null, closing = 12000, pairs = 0, delay = 0, stderr = "pipe", limitMs = 60000 }) {
+async function stopping(t, name, { base, head, path = "/page", plannedHeaders = null, signal = null, when = null, servers = {}, before = null, first = null, closing = 12000, pairs = 0, delay = 0, stderr = "pipe", limitMs = 60000 }) {
   const cpu = /: *(\d+)/.exec(spawnSync("taskset", ["-cp", String(process.pid)], { encoding: "utf8" }).stdout)?.[1];
   assert.ok(cpu, "taskset names no CPU this process may run on");
   for (const port of [18081, 18082]) assert.ok(!taken(port), `port ${port} is in use, and the kit's ports are fixed: this test needs 18081 and 18082 free`);
   const work = join(tmp, name), plan = join(work, "plan");
   mkdirSync(plan, { recursive: true });
   mkdirSync(join(work, "bin"));
-  for (const [f, text] of [["headers.txt", ""], ["mask.json", "[]\n"], ["request.lua", readFileSync(join(here, "get.lua"))]]) writeFileSync(join(plan, f), text);
+  for (const [f, text] of [["headers.txt", (plannedHeaders ?? []).map((h) => `${h}\n`).join("")], ["mask.json", "[]\n"], ["request.lua", readFileSync(join(here, "get.lua"))]]) writeFileSync(join(plan, f), text);
+  const planFile = join(plan, "plan.json");
+  if (plannedHeaders !== null) writeFileSync(planFile, JSON.stringify({ workloads: [{ name: "plain", request: { path, headers: plannedHeaders }, status: 200, mask: [] }] }));
   for (const [side, body] of [["base", base], ["head", head]]) writeFileSync(join(work, "bin", side), servers[side] ?? stubborn(body), { mode: 0o755 });
   t.after(async () => {
     const until = Date.now() + LIFE + 5000;
@@ -1338,6 +1343,7 @@ async function stopping(t, name, { base, head, path = "/page", signal = null, wh
   });
   if (before !== null) await before(work);
   const env = { ...process.env, KIT: here, PORT_A: "18081", PORT_B: "18082", START: "$BIN $PORT", REQ_PATH: path, STATUS: "200", EVENTS: "cycles:u", CPU_SERVER: cpu, CPU_LOAD: cpu, WRK_T: "1", WRK_C: "1", TURN: "1", WARMUP: "0", EXPECT: "", HEADERS: join(plan, "headers.txt"), SCRIPT: join(plan, "request.lua"), MASK_JSON: join(plan, "mask.json"), ...(first ? { PATH: `${first}:${process.env.PATH}` } : {}) };
+  if (plannedHeaders !== null) env.PLACEMENT_PLAN = planFile;
   const began = Date.now(), child = spawn("sh", [join(here, "turns.sh"), join(work, "compare"), "plain", String(pairs), join(work, "bin", "base"), join(work, "bin", "head")], { stdio: ["ignore", "pipe", stderr], env });
   let said = "";
   child.stdout.on("data", (d) => { said += d; });
@@ -1483,7 +1489,7 @@ test("turns.sh, killed outright while B's start waits to open its log (a FIFO th
  * writes perf, and wrk prints wrk, each as given (bytes, a NUL included). Returns what stopping()
  * does and the raw log's bytes and the CSV's text, or null for one that is not there.
  */
-async function turned(t, name, perf, wrk, { once = false, stall = null, signal = null, exits = null } = {}) {
+async function turned(t, name, perf, wrk, { once = false, stall = null, signal = null, exits = null, plannedHeaders = null } = {}) {
   const dir = join(tmp, `${name}-tools`);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "perf.out"), perf);
@@ -1498,7 +1504,8 @@ async function turned(t, name, perf, wrk, { once = false, stall = null, signal =
     + `require("node:fs").writeFileSync(path + "/stalled", "1\\n")); setTimeout(() => { `
     + `require("node:fs").writeFileSync(path + "/self-exited", "1\\n"); process.exit(0); }, 12000)' '${join(tmp, name)}'`;
   stand(`${name}-tools`, "perf", `${first}while [ $# -gt 0 ]; do [ "$1" = -o ] && { '${cat}' '${join(dir, "perf.out")}' >"$2"; ${stall === "perf" ? linger : "exit 0"}; }; shift; done; exit 2`);
-  stand(`${name}-tools`, "wrk", stall === "wrk" ? `'${cat}' '${join(dir, "wrk.out")}'; ${linger}` : `exec '${cat}' '${join(dir, "wrk.out")}'`);
+  const argv = plannedHeaders === null ? "" : `printf '%s\\n' "$@" >>'${join(dir, "wrk.argv")}'; `;
+  stand(`${name}-tools`, "wrk", stall === "wrk" ? `'${cat}' '${join(dir, "wrk.out")}'; ${linger}` : `${argv}exec '${cat}' '${join(dir, "wrk.out")}'`);
   const signals = join(dir, "signals");
   if (exits) {
     // Only the supervisor sees this preload. Put both exits in one delivery batch, or
@@ -1538,7 +1545,7 @@ async function turned(t, name, perf, wrk, { once = false, stall = null, signal =
     stand(`${name}-tools`, "node", `case "\${1##*/}" in turn-tools.mjs) exec '${process.execPath}' --import '${preload}' "$@";; esac; exec '${process.execPath}' "$@"`);
   }
   const yielding = stubborn("aaaa", false, { yields: true });
-  const r = await stopping(t, name, { base: "aaaa", head: "aaaa", servers: { base: yielding, head: yielding }, first: dir, pairs: 1, signal, when: "stalled", delay: 200 });
+  const r = await stopping(t, name, { base: "aaaa", head: "aaaa", servers: { base: yielding, head: yielding }, first: dir, plannedHeaders, pairs: 1, signal, when: "stalled", delay: 200 });
   const at = (f) => (existsSync(join(r.work, "compare", f)) ? readFileSync(join(r.work, "compare", f)) : null);
   return {
     ...r, raw: at("raw-plain.log"), csv: at("counts-plain.csv")?.toString() ?? null,
@@ -1546,6 +1553,16 @@ async function turned(t, name, perf, wrk, { once = false, stall = null, signal =
   };
 }
 const RESULTS = "RESULT 100 0 0 0 0 0\n", COUNTED = "12345,,cycles:u,1000,100.00,,\n";
+
+test("turns.sh gives both counted turns the same ordered headers and path checked for their GET seal", LINUX, async (t) => {
+  const name = "planned-get-turns", plannedHeaders = ["X-First: one\\two", "X-Next: three four"];
+  const r = await turned(t, name, COUNTED, RESULTS, { plannedHeaders });
+  assert.equal(r.status, 0, r.said);
+  const args = readFileSync(join(tmp, `${name}-tools`, "wrk.argv"), "utf8").trimEnd().split("\n");
+  assert.deepEqual(args.flatMap((v, i) => v === "-H" ? [args[i + 1]] : []), [...plannedHeaders, ...plannedHeaders]);
+  assert.deepEqual(args.filter((v) => v.startsWith("http://")), ["http://127.0.0.1:18081/page", "http://127.0.0.1:18082/page"]);
+  assert.equal(r.csv.split("\n").filter(Boolean).length, 3);
+});
 
 for (const [exits, diagnostic, signals] of [
   ["late", "wrk did not finish within 6 s", ""],

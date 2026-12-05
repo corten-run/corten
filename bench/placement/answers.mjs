@@ -18,11 +18,15 @@
 // For an explicit method, body or batch, request.mjs sends one declared write on one socket,
 // with the same bytes used by the generated wrk script. Each reply's headers and body are kept.
 //
-//   node answers.mjs wire <say> <plan.json> <workload> <request.lua> <effective status>
-//       checks the script against the plan (prints "yes" for a declarative request)
+//   node answers.mjs wire <say> <plan.json> <workload> <request.lua> <effective status> <effective path> <headers> <mask>
+//       checks the script against the plan; prints "yes" for a declarative request, otherwise
+//       checks the effective GET inputs and prints its ordered headers for the timed turns
 //   node answers.mjs compare-wire <say> <answers dir> <A port> <B port> <plan.json> <workload> <request.lua> <expect or empty>
+//   node answers.mjs compare-get <say> <answers dir> <A port> <B port> <plan.json> <workload> <request.lua> <status> <path> <header snapshot SHA-256> <mask> <expect or empty>
 //   node answers.mjs start-wire <say> <port> <plan.json> <workload> <request.lua> <out prefix>
 //   node answers.mjs starts-wire <say> <plan.json> <workload> <request.lua> <prefix> <SHA-256> <prefix> <SHA-256>
+//   node answers.mjs start-get <say> <port> <plan.json> <workload> <request.lua> <out prefix>
+//   node answers.mjs starts-get <say> <plan.json> <workload> <request.lua> <raw headers> <SHA-256> <raw headers> <SHA-256>
 //       as compare/start/starts below, but check all ordered replies; start-wire also writes
 //       <out prefix>.headers.json, which its reported SHA-256 binds for starts-wire
 //   node answers.mjs compare <say> <answers dir> <A port> <B port> <path> <headers.txt> <status> <mask.json> [<expect>]
@@ -52,7 +56,7 @@ import { appendFileSync, closeSync, constants, fstatSync, lstatSync, openSync, r
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { finalBlock, finalLines, problems, starts, stated } from "./mask.mjs";
-import { checkScript, readBatch, requestProblems, wireProof, wireStatusProblem } from "./request.mjs";
+import { answerProof, checkGetInputs, checkScript, headerBytes, readBatch, requestProblems, wireProof, wireStatusProblem } from "./request.mjs";
 
 /** A failure this module says as it is, with no stack. */
 export class Refusal extends Error {}
@@ -291,7 +295,7 @@ const validVerification = (v) => typeof v === "string" && /^sealed-v1-[0-9a-f-]{
  * say: where it writes a difference that is not expected, and how one differs from the expected
  * one (stderr). diffSeconds: diff's own bound.
  */
-export async function compare({ dir, ports: [aport, bport], path, lines, request = null, status, mask, expect = null, expected = null, verification, placement, say = (t) => process.stderr.write(t), diffSeconds = 10 }) {
+export async function compare({ dir, ports: [aport, bport], path, lines, request = null, status, mask, expect = null, expected = null, verification, placement, proof = request ? wireProof(request) : undefined, say = (t) => process.stderr.write(t), diffSeconds = 10 }) {
   const why = problems(mask);
   if (why.length) refuse(`the plan's mask is not usable: ${why.join("; ")}`);
   const answers = {}, open = [];
@@ -345,7 +349,7 @@ export async function compare({ dir, ports: [aport, bport], path, lines, request
       outcome = "expected";
     } else outcome = text.length === 0 ? "same" : "differ";
     if (outcome === "differ") say(text);
-    const seal = sealOf({ outcome, diff: sha256(text), bodies: sha256(bodies), wire: request ? wireProof(request) : undefined, verification, placement });
+    const seal = sealOf({ outcome, diff: sha256(text), bodies: sha256(bodies), wire: proof, verification, placement });
     create(join(dir, "handoff.json"), seal);
     return { outcome, seal: sha256(seal) };
   } finally { for (const fd of open) closeSync(fd); }
@@ -373,7 +377,8 @@ export function handoff(dir, log, say, allowed, wire = null, { seal: placementSe
   if (h === null || typeof h !== "object" || Array.isArray(h) || ![h.outcome, h.diff, h.bodies].every((v) => typeof v === "string") || !seal.equals(sealOf(h)) || ![h.diff, h.bodies].every((d) => /^[0-9a-f]{64}$/.test(d))) return `${join(dir, "handoff.json")} is not a handoff the kit writes`;
   if ((h.verification === undefined ? null : h.verification) !== verification || (h.verification !== undefined && !validVerification(h.verification))) return "the handoff does not name this run's verification binary pair";
   if ((h.placement === undefined ? null : h.placement) !== placement || (h.placement !== undefined && !/^[0-9a-f]{64}$/.test(h.placement))) return "the handoff does not name this run's placement";
-  if (h.wire !== undefined ? !wire || JSON.stringify(h.wire) !== JSON.stringify(wire) : wire !== null) return "the comparison did not seal the declared wire request and reply count";
+  if (h.wire !== undefined ? !wire || JSON.stringify(h.wire) !== JSON.stringify(wire) : wire !== null)
+    return wire?.get ? "the comparison did not seal the plan's GET inputs" : "the comparison did not seal the declared wire request and reply count";
   if (!allowed.includes(h.outcome)) return `the comparison sealed the outcome ${JSON.stringify(h.outcome)}, not ${allowed.join(" or ")}`;
   const diff = regularBytes(join(dir, "diff.txt")), bodies = regularBytes(join(dir, "bodies.txt"));
   if (sha256(diff) !== h.diff) return `${join(dir, "diff.txt")} is not the difference the comparison sealed`;
@@ -432,7 +437,7 @@ export function turn(perf, wrk, events, at) {
 }
 
 async function main([mode, say, ...a]) {
-  const usage = () => { console.error("usage: node answers.mjs compare|start|starts|verified|turn|put <say> ... (its header says each)"); process.exit(2); };
+  const usage = () => { console.error("usage: node answers.mjs <mode> <say> ... (see the file header for the modes)"); process.exit(2); };
   // The plan's files, read only as regular files of their own, so none can hold this process.
   const json = (f) => { try { return JSON.parse(regularBytes(f).toString("utf8")); } catch (e) { return refuse(`${f} cannot be read: ${e.message}`); } };
   const lines = (f) => { let t; try { t = new TextDecoder("utf-8", { fatal: true }).decode(regularBytes(f)); } catch (e) { refuse(`${f} cannot be read as UTF-8 header lines: ${e.message}`); } return headerLines(t); };
@@ -445,6 +450,9 @@ async function main([mode, say, ...a]) {
     if (bad) refuse(bad);
     try { return { w, wire: checkScript(w.request, regularBytes(script)) }; } catch (e) { refuse(e.message); }
   };
+  const plannedGet = (w, st, path, headers, mask) => {
+    try { checkGetInputs(w, path, status(st), headers, regularBytes(mask)); } catch (e) { refuse(e.message); }
+  };
   const expected = (f) => {
     if (f) try { return regularBytes(f); } catch (e) { refuse(`the plan's expected difference, ${f}, cannot be read: ${e.message}`); }
     return null;
@@ -452,19 +460,32 @@ async function main([mode, say, ...a]) {
   if (!say) usage();
   try {
     let verification, placement;
-    if (["compare", "compare-wire", "verified"].includes(mode) && a.at(-2) === "--verification") {
+    if (["compare", "compare-wire", "compare-get", "verified"].includes(mode) && a.at(-2) === "--verification") {
       verification = a.splice(-2)[1];
       if (!validVerification(verification)) refuse("invalid verification binary pair");
-    } else if (["compare", "compare-wire"].includes(mode) && a.at(-2) === "--placement") {
+    } else if (["compare", "compare-wire", "compare-get"].includes(mode) && a.at(-2) === "--placement") {
       placement = a.splice(-2)[1];
       if (!/^[0-9a-f]{64}$/.test(placement)) refuse("invalid placement identity digest");
     }
-    if (mode === "wire" && a.length === 4) {
-      const [file, name, script, effective] = a, { w, wire } = planned(file, name, script);
+    if (mode === "wire" && a.length === 7) {
+      const [file, name, script, st, path, headers, mask] = a, { w, wire } = planned(file, name, script);
       const bad = wireStatusProblem(w.request, w.status, true);
       if (bad) refuse(bad);
-      if (w.request.countStatus !== undefined && status(effective) !== w.status) refuse("effective status differs from the counted status");
-      if (wire) process.stdout.write("yes\n");
+      if (wire) {
+        if (w.request.countStatus !== undefined && status(st) !== w.status) refuse("effective status differs from the counted status");
+        process.stdout.write("yes\n");
+      } else {
+        plannedGet(w, st, path, regularBytes(headers), mask);
+        process.stdout.write(headerBytes(w.request));
+      }
+    } else if (mode === "compare-get" && a.length === 11) {
+      const [dir, ap, bp, file, name, script, st, path, headersSha, mask, expect] = a, { w, wire } = planned(file, name, script);
+      if (wire) refuse("compare-get needs an ordinary GET");
+      const headers = headerBytes(w.request);
+      if (sha256(headers) !== headersSha) refuse("effective GET headers differ from the plan");
+      plannedGet(w, st, path, headers, mask);
+      const r = await compare({ dir, ports: [port(ap), port(bp)], path: w.request.path, lines: w.request.headers, status: w.status, mask: w.mask, expect: expected(expect), expected: expect || null, verification, placement, proof: answerProof(w) });
+      process.stdout.write(`${r.outcome} ${r.seal}\n`);
     } else if (mode === "compare-wire" && a.length === 7) {
       const [dir, ap, bp, file, name, script, expect] = a, { w, wire } = planned(file, name, script);
       if (!wire) refuse("compare-wire needs a declarative request");
@@ -474,9 +495,13 @@ async function main([mode, say, ...a]) {
       const [dir, ap, bp, path, headers, st, mask, expect = ""] = a;
       const r = await compare({ dir, ports: [port(ap), port(bp)], path, lines: lines(headers), status: status(st), mask: json(mask), expect: expected(expect), expected: expect || null, verification, placement });
       process.stdout.write(`${r.outcome} ${r.seal}\n`);
-    } else if (mode === "start" && a.length === 5) {
-      const [p, path, headers, st, prefix] = a, wanted = status(st), r = await capture(port(p), path, lines(headers), prefix);
-      if (r.status !== String(wanted)) refuse(`${r.line} on ${p} (${prefix}.raw-headers), not status ${st}: an answer of another status is no evidence for the plan's mask`);
+    } else if (["start", "start-get"].includes(mode) && a.length === 5) {
+      const [p, path, headers, st, prefix] = a;
+      const get = mode === "start-get" ? planned(path, headers, st) : null;
+      if (get?.wire) refuse("start-get needs an ordinary GET");
+      const wanted = get ? get.w.status : status(st);
+      const r = await capture(port(p), get ? get.w.request.path : path, get ? get.w.request.headers : lines(headers), prefix);
+      if (r.status !== String(wanted)) refuse(`${r.line} on ${p} (${prefix}.raw-headers), not status ${wanted}: an answer of another status is no evidence for the plan's mask`);
       process.stdout.write(`${sha256(r.raw)}\n`);
     } else if (mode === "start-wire" && a.length === 5) {
       const [p, file, name, script, prefix] = a, { w, wire } = planned(file, name, script);
@@ -492,16 +517,19 @@ async function main([mode, say, ...a]) {
       if (!wire) refuse("starts-wire needs a declarative request");
       wireStarts(w, wire, [[one, s1], [two, s2]]);
       process.stdout.write(`${startLine(w.mask)}\n${startRecord(wire, [s1, s2])}\n`);
-    } else if (mode === "starts" && a.length === 5) {
-      const [file, one, s1, two, s2] = a, mask = json(file), bad = problems(mask);
+    } else if ((mode === "starts" && a.length === 5) || (mode === "starts-get" && a.length === 7)) {
+      const [one, s1, two, s2] = a.slice(-4);
+      const get = mode === "starts-get" ? planned(...a.slice(0, 3)) : null;
+      if (get?.wire) refuse("starts-get needs an ordinary GET");
+      const mask = get ? get.w.mask : json(a[0]), bad = problems(mask);
       if (bad.length) refuse(`the plan's mask is not usable: ${bad.join("; ")}`);
       const [x, y] = [[one, s1], [two, s2]].map(([f, s]) => { const b = regularBytes(f); if (sha256(b) !== s) refuse(`${f} is not the headers its start recorded`); return b.toString("latin1"); });
       const why = starts(mask, x, y);
       if (why.length) refuse(why.join("; "));
       process.stdout.write(`${startLine(mask)}\n`);
     } else if (mode === "verified" && (a.length === 3 || a.length === 6)) {
-      const [dir, log, turns, ...plan] = a, wire = plan.length ? planned(...plan).wire : null;
-      const h = checkedVerdict(dir, regularBytes(log).toString("utf8"), turns, ["same", "expected"], wire, { verification: verification ?? null });
+      const [dir, log, turns, ...plan] = a, proof = plan.length ? answerProof(planned(...plan).w) : null;
+      const h = checkedVerdict(dir, regularBytes(log).toString("utf8"), turns, ["same", "expected"], proof, { verification: verification ?? null });
       process.stdout.write(`${VERDICT[h.outcome]}; ${h.bodies.line}\n`);
     } else if (mode === "turn" && a.length === 7) {
       const [perfFile, wrkFile, events, pair, version, raw, csv] = a, perf = regularBytes(perfFile), wrk = regularBytes(wrkFile);

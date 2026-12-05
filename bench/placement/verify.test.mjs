@@ -20,7 +20,7 @@ import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { replayWireStarts, sha256 } from "./answers.mjs";
-import { requestScript, wireProof } from "./request.mjs";
+import { answerProof, requestScript, wireProof } from "./request.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const tools = process.platform === "linux" && spawnSync("sh", ["-c", "command -v taskset && command -v timeout && command -v curl"]).status === 0;
@@ -239,7 +239,13 @@ test("verify.sh's starts and turns.sh's comparison send the one request, Host an
   // once: five requests for the page, each with the same header names. A request with a client's
   // own User-Agent or Accept could be answered otherwise than the one the comparison makes.
   const runId = "sealed-v1-0f8fad5b-d9cb-469f-a165-70867728950e";
-  const r = await verify(t, "one-request", "/page", { kind: "yielding", headers: "X-Plan: 1\n", pads: "1", runId });
+  const workload = { name: "plain", status: 200, request: { path: "/page", headers: ["X-Plan: 1"] }, mask: [] };
+  const planned = (work) => writeFileSync(join(work, "plan", "plan.json"), JSON.stringify({ workloads: [workload] }));
+  const rejected = await verify(t, "wrong-planned-path", "/wrong", { headers: "X-Plan: 1\n", before: planned, runId });
+  assert.equal(rejected.status, 1, rejected.said);
+  assert.match(rejected.said, /effective GET path differs/);
+  assert.deepEqual(rejected.pids, [], "an unbound GET started a server");
+  const r = await verify(t, "one-request", "/page", { kind: "yielding", headers: "X-Plan: 1\n", pads: "1", before: planned, runId });
   assert.equal(r.error, undefined, `verify.sh did not end within 60 s (${r.seconds} s): ${r.said}`);
   assert.equal(r.status, 0, r.said);
   const names = readFileSync(join(r.work, "names"), "utf8").split("\n").filter(Boolean);
@@ -249,6 +255,7 @@ test("verify.sh's starts and turns.sh's comparison send the one request, Host an
   const seal = readFileSync(join(r.work, "verify", "base-p1", "answers", "handoff.json"));
   const base = sha256(readFileSync(join(r.work, "bin", "base"))), pad = sha256(readFileSync(join(r.work, "bin", "base-p1")));
   assert.equal(JSON.parse(seal).verification, `${runId} ${base} base-p1 ${pad}`);
+  assert.deepEqual(JSON.parse(seal).wire, answerProof(workload));
   assert.match(readFileSync(join(r.work, "verify", "base-p1.log"), "utf8"), new RegExp(`^turns: plain: handoff sha256 ${sha256(seal)}$`, "m"));
 });
 
