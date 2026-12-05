@@ -12,13 +12,15 @@ import { deploymentSha256 } from "../deployments.mjs";
 import { ExecutableHelperUnsettled, executableIdentity, executableProofFailure, executableProofFailureMessage, executableReference, hashExecutableDescriptor, participantExecutables } from "./participant-executables.mjs";
 import { browserContainers } from "../../fullstack-browser/contract.mjs";
 import { commandCpuSet as boundCommandCpuSet, cpuRanges, cpuSetWithin, liveApplication, liveGroup, nativeControlPartition } from "./native-roles.mjs";
-import { browserSealRefusal, validBrowserSeal } from "./process.mjs";
+import { browserMonotonicMs, browserSealRefusal, publishBrowserTeardownSample, validBrowserSeal } from "./process.mjs";
 
 const sha = (b) => createHash("sha256").update(b).digest("hex");
 const serial = (v) => `${JSON.stringify(v)}\n`;
 const fields = ["cgroup.procs", "cgroup.events", "cpu.stat", "cpu.max", "cpuset.cpus.effective", "memory.current", "memory.peak", "memory.max", "memory.events"];
 const root = "/sys/fs/cgroup";
 const sampleIntervalMs = 100, maximumSampleGapMs = 1000;
+const browserTeardownReserveMs = 200;
+const browserTeardownMarginMs = 50;
 const browserStorageYieldMs = 50;
 const browserDockerCaptureReserveMs = 50;
 const observationOperations = new WeakMap();
@@ -36,6 +38,7 @@ function observing(operation, action) {
   }
 }
 export { processIdentity, processRecordKey };
+export { browserDockerGateEnv } from "./process.mjs";
 export function processRole(cmdline, executablePath) {
   const argv = cmdline.split("\0");
   const role = argv.find((arg) => /^--type=(renderer|utility|zygote|gpu-process)$/.test(arg));
@@ -377,17 +380,20 @@ function snapshot(path, executables, pending, lastSampleAt = null, timing, previ
 
 function docker(args, deadline) {
   // A fixed local daemon endpoint, not DOCKER_HOST/config supplied by the archive.
+  const stage = args[1] === "ls" ? "deadline-list" : "deadline-inspect";
   const timeout = deadline === undefined ? maximumSampleGapMs : Math.floor(deadline - performance.now());
-  if (timeout < 1) throw new BrowserSampleDeadline("Browser sample continuity deadline exceeded");
+  if (timeout < 1) throw new BrowserSampleDeadline(stage);
   try {
-    return execFileSync("docker", ["--host", "unix:///var/run/docker.sock", ...args], {
+    const stdout = execFileSync("docker", ["--host", "unix:///var/run/docker.sock", ...args], {
       encoding: "utf8", timeout, ...(deadline === undefined ? {} : { killSignal: "SIGKILL" }), maxBuffer: 16 * 2 ** 20,
       env: { PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", HOME: "/root", LANG: "C.UTF-8" },
       stdio: ["ignore", "pipe", "ignore"], windowsHide: true,
     }).trim();
+    if (deadline !== undefined) checkBrowserSampleDeadline(deadline, performance.now(), stage);
+    return stdout;
   } catch (error) {
-    if (deadline !== undefined && error.code === "ETIMEDOUT")
-      throw new BrowserSampleDeadline("Browser sample continuity deadline exceeded");
+    if (deadline !== undefined && (error.code === "ETIMEDOUT" || performance.now() >= deadline)
+      && !(error instanceof BrowserSampleDeadline)) throw new BrowserSampleDeadline(stage, undefined, { cause: error });
     throw error;
   }
 }
@@ -527,7 +533,7 @@ function confirmDockerExit(inspect, running, startedAt, began, deadline) {
     const elapsed = performance.now() - began;
     if (elapsed >= exitRecheckDeadlineMs) return;
     if (elapsed < exitRecheckTargetMs) {
-      if (deadline !== undefined) checkBrowserSampleDeadline(deadline, began + exitRecheckTargetMs);
+      if (deadline !== undefined) checkBrowserSampleDeadline(deadline, began + exitRecheckTargetMs, "deadline-inspect");
       Atomics.wait(retryPause, 0, 0, exitRecheckTargetMs - elapsed);
     }
     const woke = performance.now() - began;
@@ -668,7 +674,6 @@ function dockerGapDiagnostic(error) {
   return { stage, ...(stage === "kernel-census" && typeof operation === "string" ? { operation } : {}),
     code: dockerGapCodes.has(code) ? code : "unknown", ...(attempts ? { attempts } : {}) };
 }
-export const browserDockerGateEnv = "CORTEN_BROWSER_DOCKER_GATE";
 export const browserDockerGateChildFd = 4; // The isolated bootstrap's IPC occupies fd 3.
 
 export function browserDockerGateIdentity(fd) {
@@ -694,22 +699,28 @@ export function reopenBrowserDockerGate({ fd, identity }) {
   }
 }
 
-class BrowserSampleDeadline extends Error {}
-function checkBrowserSampleDeadline(deadline, now = performance.now()) {
-  if (now >= deadline) throw new BrowserSampleDeadline("Browser sample continuity deadline exceeded");
+const sampleDeadlineCodes = ["deadline-lock-wait", "deadline-list", "deadline-inspect", "deadline-post-capture"];
+class BrowserSampleDeadline extends Error {
+  constructor(code, message = "Browser sample continuity deadline exceeded", options) {
+    super(message, options);
+    this.code = code;
+  }
+}
+function checkBrowserSampleDeadline(deadline, now = performance.now(), code = "deadline-post-capture") {
+  if (now >= deadline) throw new BrowserSampleDeadline(code);
 }
 
 export function lockBrowserDocker(gate, removal = false, deadline, reserveMs = 0) {
   const fd = reopenBrowserDockerGate(gate);
   const timedOut = "Browser Docker gate acquisition timed out";
-  const timeoutError = () => removal ? new Error(timedOut) : new BrowserSampleDeadline(timedOut);
+  const timeoutError = () => removal ? new Error(timedOut) : new BrowserSampleDeadline("deadline-lock-wait", timedOut);
   let acquired = false;
   try {
-    const remaining = removal ? 2250 : deadline - performance.now();
+    const remaining = removal && deadline === undefined ? 2250 : deadline - performance.now();
     if (!Number.isFinite(remaining) || remaining < 1) throw timeoutError();
     const immediate = !removal && remaining - reserveMs < 1;
     const waitMs = Math.floor(remaining - (immediate ? 0 : reserveMs));
-    const timing = immediate ? ["-n"] : ["-w", removal ? "2" : String(waitMs / 1000)];
+    const timing = immediate ? ["-n"] : ["-w", removal && deadline === undefined ? "2" : String(waitMs / 1000)];
     // flock exits after acquiring. The caller alone holds the lock until close.
     try {
       execFileSync("/usr/bin/flock", [removal ? "-x" : "-s", "-E", "75", ...timing, "0"], {
@@ -719,7 +730,7 @@ export function lockBrowserDocker(gate, removal = false, deadline, reserveMs = 0
       if (error.status === 75 || error.code === "ETIMEDOUT") throw timeoutError();
       throw new Error("Browser Docker gate acquisition failed");
     }
-    if (!removal && performance.now() >= deadline - (immediate ? 0 : reserveMs)) throw timeoutError();
+    if (deadline !== undefined && performance.now() >= deadline - (immediate ? 0 : reserveMs)) throw timeoutError();
     acquired = true;
     return () => closeSync(fd);
   } finally {
@@ -918,9 +929,10 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
   function failure(phase, error, timing) {
     // Retain fixed public codes only, never messages, stacks, paths or arbitrary
     // error properties. First/last plus a count bound disk and memory on failure.
-    if (error instanceof BrowserSampleDeadline) error = error.cause ?? error;
+    const deadlineCode = error instanceof BrowserSampleDeadline && sampleDeadlineCodes.includes(error.code) ? error.code : undefined;
+    if (deadlineCode) error = error.cause ?? error;
     const proofFailure = phase === "executables" ? error : null;
-    const code = proofFailure?.code ?? (["ENOENT", "ESRCH", "EACCES", "EPERM", "EIO", "ENOSPC", "EDQUOT", "EMFILE", "ENFILE", "ERR_ASSERTION"].includes(error?.code) ? error.code : "unknown");
+    const code = deadlineCode ?? proofFailure?.code ?? (["ENOENT", "ESRCH", "EACCES", "EPERM", "EIO", "ENOSPC", "EDQUOT", "EMFILE", "ENFILE", "ERR_ASSERTION"].includes(error?.code) ? error.code : "unknown");
     const executableRecheckReason = executableRecheckReasons.get(error);
     const mismatch = phase === "interval" && timing?.attempts && jsonExecutableMismatches.get(error);
     let jsonExecutableRecheck;
@@ -944,8 +956,10 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
   }
   function sample(timing, terminalGateDeadline) {
     const previous = lastSampleAt;
-    let scope;
-    const capture = browserSeal ? () => collectSample(timing, terminalGateDeadline, (processes) => { scope = processes; })
+    let scope, captureStarted;
+    const capture = browserSeal ? () => collectSample(timing, terminalGateDeadline, (processes, started) => {
+      scope = processes; captureStarted = started;
+    })
       : timing !== undefined || terminalGateDeadline !== undefined ? () => collectSample(timing, terminalGateDeadline) : collectSample;
     const observed = pending ? pending.transaction(capture) : capture();
     // Admission and capture commit precede notification: startup cancellation
@@ -958,6 +972,17 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
         failure(closed ? "finish" : "interval", new Error(browserSealRefusal));
       }
       sealSamples.emit("sample", discontinuity || !!observed.docker.gaps.length);
+      if (!closed && !observerError && !faultNotified && !discontinuity && !observed.docker.gaps.length) {
+        // Leave enough time for another census like this one, plus a margin.
+        // An undersized slot does not consume the bounded IPC request.
+        // Read the grant clock first: a pause before `now` only shortens the grant.
+        const grantedFrom = browserMonotonicMs();
+        const now = performance.now();
+        const reserve = Math.max(browserTeardownReserveMs, now - captureStarted + browserTeardownMarginMs);
+        const remaining = Math.floor(captureStarted + maximumSampleGapMs - reserve - now);
+        if (remaining >= sampleIntervalMs)
+          publishBrowserTeardownSample(captureGate.identity, grantedFrom + remaining);
+      }
     }
     if (discontinuity || observed.docker?.gaps.length) {
       if (closed && captureGate) {
@@ -986,6 +1011,7 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
       const reserve = terminalGateDeadline === undefined && !(browser && timing !== undefined);
       return lockBrowserDocker(captureGate, false, gateDeadline, reserve ? browserDockerCaptureReserveMs + browserStorageYieldMs : 0);
     });
+    const captureStarted = recordScope && performance.now();
     try {
       observed = snapshot(path, executables, pending, lastSampleAt, timing, previousCensusProcesses, inline, gateDeadline);
       observedMono = captureGate ? performance.now() : undefined;
@@ -1009,7 +1035,7 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
       // success-path deadline checks. Keep its diagnostic when reporting the gap.
       if (gateDeadline !== undefined && (sampleOperation === "snapshot" || sampleOperation === "docker-inventory")
         && !(error instanceof BrowserSampleDeadline) && performance.now() >= gateDeadline)
-        throw new BrowserSampleDeadline("Browser sample continuity deadline exceeded", { cause: error });
+        throw new BrowserSampleDeadline("deadline-post-capture", undefined, { cause: error });
       throw error;
     } finally { unlock?.(); }
     if (liveCpus) for (const { kernel } of observed.docker.participants) if (kernel) {
@@ -1024,7 +1050,7 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
     admitInlineLookups();
     if (executableCensus || inline) previousCensusProcesses = processes;
     samples++; lastSampleAt = observed.at; lastSampleMono = observedMono;
-    recordScope?.(processes);
+    recordScope?.(processes, captureStarted);
     return observed;
   }
   // The fresh bootstrap still waits for IPC outside this empty command scope.

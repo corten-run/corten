@@ -155,6 +155,15 @@ counts the pairs, one pair per socket. The answer capture requires exactly two s
 responses in order and clean EOF;
 an absent, partial, or extra reply is not an answer for the case. The row does not measure latency.
 
+For the two switch-on post-body counts, the client keeps its sending side open until the
+accepted socket's first one-byte read after shutting its write side reports would-block.
+The client then sends FIN and does not open the next connection until that same socket
+reads EOF and closes. The syscall log must prove the full sequence for every warm-up and
+counted connection. The comparison reader requires the `held-fin/v1` receipt and keeps the
+whole-multiple allocation check. The Hyper control and untimed answer captures are unchanged.
+Read pre-change figures with their original kit; do not compare those figures with this
+close sequence. A missed drain deadline still gives no figure.
+
 [`build.sh`](build.sh) first builds the probe with the `own-http1` feature that calls
 `App::own_http1`. Unrelated stdout, including JSON with a non-Cargo `reason`, does not invalidate
 a successful build. The kit tries without the feature only when the failed build's output is
@@ -627,7 +636,9 @@ or `Cargo.lock`, this kit, the workflow, the script that scopes it, `.node-versi
 `.gitattributes` in any directory (which says what the archive `build.sh` builds from holds),
 and otherwise says in its summary that it counted nothing, and passes
 (`scripts/benchmark-scope.mjs`, by the diff of the pull request's merge against the base). A
-scope step that says neither fails the job. The probe is built from the first two crates
+scope step that says neither fails the job. The Catalog-only policy is in
+`scripts/catalog-scope.mjs`; this job neither loads it nor counts for a change confined to it.
+The probe is built from the first two crates
 alone; the feed's are there because a request for a feed runs them, though no case here does,
 so a change to them alone reads the same on both builds. The probe is a workspace of its own
 with its own release profile, so a profile or a `[patch]` changed in the root's `Cargo.toml`
