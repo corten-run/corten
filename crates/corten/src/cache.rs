@@ -1005,28 +1005,46 @@ fn tagged(mut hasher: std::hash::DefaultHasher, headers: &HeaderMap, ready: bool
 /// Whether an `If-None-Match` line names `opaque` (a tag with its quotes, `W/` aside), compared
 /// weakly (RFC 9110 8.8.3.2), or is `*`. A line that does not parse names nothing.
 pub(crate) fn names(line: &[u8], opaque: &[u8]) -> bool {
-    if line.trim_ascii() == b"*" {
-        return true;
-    }
+    line.trim_ascii() == b"*" || names_list::<false>(line, opaque).unwrap_or(false)
+}
+
+/// A list in `If-Match` names this representation only by a strong tag. A malformed list is
+/// distinct from a well-formed one naming another representation: another field line cannot
+/// rescue it. The caller handles `*`, which must be the whole field.
+pub(crate) fn names_strong(line: &[u8], etag: &[u8]) -> Option<bool> {
+    names_list::<true>(line, etag)
+}
+
+fn names_list<const STRONG: bool>(line: &[u8], etag: &[u8]) -> Option<bool> {
     let mut rest = line;
+    let mut matched = false;
     loop {
         rest = rest.trim_ascii_start();
         while let [b',', tail @ ..] = rest {
             rest = tail.trim_ascii_start();
         }
         if rest.is_empty() {
-            return false;
+            return Some(matched);
         }
-        rest = rest.strip_prefix(b"W/").unwrap_or(rest);
-        let [b'"', inner @ ..] = rest else { return false };
-        let Some(end) = inner.iter().position(|&b| b == b'"') else { return false };
+        let weak = rest.starts_with(b"W/");
+        if weak {
+            rest = &rest[2..];
+        }
+        let [b'"', inner @ ..] = rest else { return None };
+        let end = inner.iter().position(|&b| b == b'"')?;
         let (tag, after) = (&rest[..end + 2], inner[end + 1..].trim_ascii_start());
         // A tag ends at a comma or the end of the line.
         if !(after.is_empty() || after[0] == b',') {
-            return false;
+            return None;
         }
-        if tag == opaque {
-            return true;
+        if STRONG && inner[..end].iter().any(|b| *b == b' ' || b.is_ascii_control()) {
+            return None;
+        }
+        if tag == etag {
+            if !STRONG {
+                return Some(true);
+            }
+            matched |= !weak;
         }
         rest = after;
     }

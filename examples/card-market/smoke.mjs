@@ -381,6 +381,7 @@ try {
       if (!cached) await new Promise((resolve) => setTimeout(resolve, 100));
     }
     const part = await fetch(src, { headers: { range: "bytes=100-199" } });
+    const refused = await fetch(src, { headers: { "if-match": '"stale-clip"' } });
     return {
       cached,
       length,
@@ -388,12 +389,18 @@ try {
       range: part.headers.get("content-range"),
       size: part.headers.get("content-length"),
       bytes: (await part.arrayBuffer()).byteLength,
+      refused: { status: refused.status, bytes: (await refused.arrayBuffer()).byteLength },
     };
   });
   check(
     "under the service worker, a range of the clip is a 206 of those bytes after the whole file is cached",
     underWorker.cached && underWorker.status === 206 && underWorker.range === `bytes 100-199/${underWorker.length}` &&
       underWorker.size === "100" && underWorker.bytes === 100,
+    JSON.stringify(underWorker),
+  );
+  check(
+    "under the service worker, a stale If-Match on the cached whole clip reaches the server and returns an empty 412",
+    underWorker.cached && underWorker.refused.status === 412 && underWorker.refused.bytes === 0,
     JSON.stringify(underWorker),
   );
 

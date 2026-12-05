@@ -403,3 +403,11 @@ submission, and navigation. React, Vite, the Node image, app code and workload
 definitions keep their existing pins or bytes. The framework and its resolved
 dependencies change future builds and compiled assets, not the inputs of saved
 results or pinned reservations. No performance effect was measured.
+
+## Rails Bootsnap (2026-12-04)
+
+The Fullstack and Live Rails locks take [Bootsnap 1.26.2](https://rubygems.org/gems/bootsnap/versions/1.26.2).
+The Ruby image, Rails, Puma and the rest of each lock stay unchanged. Both image
+builds install the gem, but only Fullstack Rails loads it at boot. This refresh
+does not measure build or boot time. Existing results and reservations retain
+their original inputs.

@@ -228,6 +228,7 @@ pub(crate) type Stack = Arc<[Arc<dyn Erased>]>;
 pub(crate) struct Ends<'a> {
     pub(crate) route: Option<crate::router::Route>,
     pub(crate) signal: &'a crate::Signal,
+    pub(crate) asset: Option<&'a std::sync::OnceLock<Box<crate::assets::PendingMatch>>>,
 }
 
 /// The rest of the request after the app's middleware: the area's or API's middleware still to
@@ -312,7 +313,7 @@ fn handle<'a>(ends: &'a Ends<'a>, mut req: Request) -> impl Future<Output = Resp
                 res
             }) as std::pin::Pin<Box<dyn Future<Output = Response> + Send>>),
         };
-    Keyed { answer, signal: ends.signal }
+    Keyed { answer, ends }
 }
 
 /// The signal of a request a middleware rebuilt: the one it gave the request, or, for one it gave
@@ -345,7 +346,7 @@ pin_project_lite::pin_project! {
     struct Keyed<'a, F> {
         #[pin]
         answer: F,
-        signal: &'a crate::Signal,
+        ends: &'a Ends<'a>,
     }
 }
 
@@ -357,10 +358,16 @@ impl<F: Future<Output = Response>> Future for Keyed<'_, F> {
     #[inline(always)]
     fn poll(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Response> {
         let this = self.project();
-        let polled = this.answer.poll(cx);
-        if let std::task::Poll::Ready(res) = &polled {
+        let mut polled = this.answer.poll(cx);
+        if let std::task::Poll::Ready(res) = &mut polled {
             if res.extensions().get::<crate::cache::Unrepeatable>().is_some() {
-                keyed(this.signal);
+                keyed(this.ends.signal);
+            }
+            if let Some(slot) = this.ends.asset {
+                // Remember the check before middleware can rebuild the answer without extensions.
+                if let Some(pending) = crate::assets::PendingMatch::take(res) {
+                    let _ = slot.set(pending);
+                }
             }
         }
         polled

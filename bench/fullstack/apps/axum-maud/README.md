@@ -11,10 +11,11 @@ replace the default/matched deployment middleware: the existing matched outer
 timeout can still return an empty 503 before the route's JSON error. It is not a
 claim of identical production error behavior or enterprise group admission.
 
-With the API source, the native record JSON routes open a fresh connection per read and
-disable Reqwest retries. The fresh connection also rules out Hyper's separate
-canceled-request retry on a pooled connection. Page and form reads keep their
-existing upstream pools.
+With the API source, each native record JSON read drives one fresh HTTP/1.1 connection
+without pooling, retries or redirects. The request owns the socket through response-body
+completion, including for 404 and other non-success statuses. Returning a timeout or
+dropping the read closes the socket without waiting for a background task. Page and form
+reads keep their existing upstream pools.
 
 Run the native checks from this directory:
 
