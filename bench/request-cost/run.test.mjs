@@ -20,6 +20,7 @@ import * as compare from "./compare.mjs";
 import { WARM } from "./figures.mjs";
 import { counted } from "./probe.mjs";
 import { cases, postReadBounds, unexpected } from "./requests.mjs";
+import { POST_CLOSE_SEQUENCE } from "./split-reads.mjs";
 import { answer } from "./test-answer.mjs";
 
 const kit = dirname(fileURLToPath(import.meta.url));
@@ -472,6 +473,7 @@ function seedReadings(at) {
     const { head, end } = scenario?.afterPost ? postReadBounds(scenario.request(port)) : { head: 0, end: 0 };
     const post = scenario?.afterPost ? { postReads: {
       case: expect.case, port, head, end, starts: Array(WARM + expect.requests).fill(0),
+      ...(scenario.own && { close: POST_CLOSE_SEQUENCE, drained: WARM + expect.requests }),
     } } : {};
     const receipt = expect.kind === "allocations" ? { allocations: 16_000, frees, calls: { malloc: 16_000, free: frees }, ...(turnover && {
       serving: { allocations: 16_000, frees: 0, calls: { malloc: 16_000 } }, others: { allocations: 0, frees }, ...sweep, pace: { batch: 160, pauseMs: 1250 },
@@ -481,6 +483,14 @@ function seedReadings(at) {
     writeFileSync(join(at, file), JSON.stringify({ ...expect, ...receipt }));
   }
 }
+
+test("the seeded retry baseline passes the comparison before a reading is lost", (t) => {
+  const at = mkdtempSync(join(tmpdir(), "request-cost-seed-"));
+  t.after(() => rmSync(at, { recursive: true, force: true }));
+  seedReadings(at);
+  const control = compare.compare(at, at, { description: "Request path: counted" });
+  assert.deepEqual([control.status, control.holds], [0, true], control.markdown);
+});
 
 for (const [growing, exhaust] of /** @type {const} */ ([["base", false], ["head", false], ["head", true]])) {
   test(`job.sh ${exhaust ? "exhausts the retry for" : "retries"} a produced turnover reading with one extra realloc on ${growing}`, { skip }, async (t) => {
