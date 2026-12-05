@@ -1,7 +1,14 @@
 import http from "node:http";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
+import { errors as playwrightErrors } from "@playwright/test";
 import { engine, skip, check, cleanUp, driverStep, deliverFixture, watchRoute, withCleanup } from "./helpers.mjs";
+
+/** @param {string} name @param {Promise<unknown>} wait @param {number} timeout */
+const observe = (name, wait, timeout) => driverStep(name, wait.then(() => true, (cause) => {
+  if (cause instanceof playwrightErrors.TimeoutError) return false;
+  throw new Error(`${name} failed`, { cause });
+}), timeout + 1000);
 
 export function feedRecovery(page, errors, located) {
   const wasLocated = located.value;
@@ -50,9 +57,12 @@ async function recoveryCases(page, errors, located, feeds) {
     /** @type {Promise<string> | undefined} */
     let stopping;
     const stop = () => stopping ??= driverStep(`${label}: stop subscription`, page.evaluate((name) => {
-      const feed = (/** @type {any} */ (window)).__feeds?.[name];
-      feed?.stop.abort();
-      return /** @type {string} */ (feed?.states.join(" ") ?? "");
+      const w = /** @type {any} */ (window);
+      w.__feeds ??= {};
+      // Reserve an aborted entry even if the earlier driver call has not yet begun in the page.
+      const feed = w.__feeds[name] ??= { stop: new AbortController(), states: [] };
+      feed.stop.abort();
+      return /** @type {string} */ (feed.states.join(" "));
     }, name));
     const remove = () => cleanUp(
       async () => { if (starting && !stopping) await stop(); },
@@ -67,6 +77,7 @@ async function recoveryCases(page, errors, located, feeds) {
     await driverStep(`${label}: start subscription`, page.evaluate(async (name) => {
       const w = /** @type {any} */ (window);
       w.__feeds ??= {};
+      if (w.__feeds[name]?.stop.signal.aborted) return;
       const stop = new AbortController();
       const feed = (w.__feeds[name] = { stop, states: /** @type {string[]} */ ([]), patches: /** @type {number[]} */ ([]), snapshots: 0 });
       // The import may finish after the driver deadline and the case's stop. Do not subscribe then.
@@ -88,16 +99,12 @@ async function recoveryCases(page, errors, located, feeds) {
   const feedPatches = (name) => driverStep(`feed ${name}: read the applied patches`, page.evaluate((name) => /** @type {number[]} */ ((/** @type {any} */ (window)).__feeds[name].patches), name));
   /** Waits until the subscription has gone live `times` times. @param {string} name @param {number} times */
   const feedLive = (name, times, timeout = 5000) =>
-    driverStep(`feed ${name}: wait for live state`, page
+    observe(`feed ${name}: wait for live state`, page
       .waitForFunction(
         ([name, times]) => (/** @type {any} */ (window)).__feeds[name].states.filter((/** @type {string} */ s) => s === "live").length >= times,
         /** @type {[string, number]} */ ([name, times]),
         { timeout },
-      )
-      .then(
-        () => true,
-        () => false,
-      ), timeout + 1000);
+      ), timeout);
   /** @param {string} name */
   const unrouteFeed = async (name) => {
     const feed = feeds.get(name);
@@ -187,7 +194,7 @@ async function recoveryCases(page, errors, located, feeds) {
   check(
     "a patch that skips a seq loads a new snapshot, and a patch already applied is dropped",
     gapLive && gapFeed.snapshots.length === 2 && gapFeed.streams === 2 && gapPatches.join() === "2,3" && gapFeed.since[1] === "a-1" && gapStates.startsWith("syncing live syncing live"),
-    `${gapFeed.snapshots.length} snapshots, patches ${gapPatches.join(",")}, second stream since ${gapFeed.since[1]}; ${gapStates}`,
+    `${gapLive ? "live twice" : "not live twice within 5 s"}, ${gapFeed.snapshots.length} snapshots, patches ${gapPatches.join(",")}, second stream since ${gapFeed.since[1]}; ${gapStates}`,
   );
   // A stream answered with an HTTP error ends EventSource for good: subscribe() listens again from
   // the last patch's cursor, with no snapshot, after a wait that doubles every second error in a
@@ -309,7 +316,7 @@ async function recoveryCases(page, errors, located, feeds) {
   check(
     "a snapshot that is not one is not handed to the script, and is fetched again no sooner than 1 s",
     malformedLive && malformedFeed.snapshots.length === 2 && malformedSnapshots === 1 && malformedGap >= 900 && malformedFeed.streams === 1 && malformedStates.startsWith("syncing live"),
-    `${malformedFeed.snapshots.length} fetched, ${malformedSnapshots} handed on, +${malformedGap} ms, ${malformedFeed.streams} streams; ${malformedStates}`,
+    `${malformedLive ? "live" : "not live within 60 s"}, ${malformedFeed.snapshots.length} fetched, ${malformedSnapshots} handed on, +${malformedGap} ms, ${malformedFeed.streams} streams; ${malformedStates}`,
   );
   // A patch that is not one (not JSON, then an upsert with no value) lost its write: the snapshot
   // is loaded again, after 1 s and then 2 s while the next stream's patch is not one either, and a
@@ -323,8 +330,8 @@ async function recoveryCases(page, errors, located, feeds) {
   );
   const rejectedLive = await feedLive("rejected", 3, 60000);
   // The third stream's patch comes in a task after it opens.
-  const rejectedSawPatch = await driverStep("feed rejected: wait for the recovered patch",
-    page.waitForFunction((name) => (/** @type {any} */ (window)).__feeds[name].patches.length > 0, "rejected", { timeout: 5000 }).then(() => true, () => false), 6000);
+  const rejectedSawPatch = await observe("feed rejected: wait for the recovered patch",
+    page.waitForFunction((name) => (/** @type {any} */ (window)).__feeds[name].patches.length > 0, "rejected", { timeout: 5000 }), 5000);
   const rejectedPatches = await feedPatches("rejected");
   const rejectedStates = await stopFeed("rejected");
   await unrouteFeed("rejected");
@@ -338,7 +345,7 @@ async function recoveryCases(page, errors, located, feeds) {
       rejectedGaps[1] >= 1900 &&
       rejectedPatches.join() === "2" &&
       rejectedStates.startsWith("syncing live syncing live syncing live"),
-    `${rejectedFeed.snapshots.length} snapshots, ${rejectedFeed.streams} streams, ${rejectedGaps.map((g) => `+${g} ms`).join(", ")}, patches ${rejectedPatches.join(",")}; ${rejectedStates}`,
+    `${rejectedLive ? "live three times" : "not live three times within 60 s"}, ${rejectedSawPatch ? "saw a recovered patch" : "no recovered patch within 5 s"}, ${rejectedFeed.snapshots.length} snapshots, ${rejectedFeed.streams} streams, ${rejectedGaps.map((g) => `+${g} ms`).join(", ")}, patches ${rejectedPatches.join(",")}; ${rejectedStates}`,
   );
   // The browsers' own errors for the 503 streams and the 500 snapshot are the point of these
   // checks, not faults, and the runtime logs the failed snapshot once (Firefox gives the logged

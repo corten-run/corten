@@ -32,26 +32,34 @@ test("feed recovery bounds a stalled live route installation and removes only it
   assert.deepEqual(removed.sort(), [snapshot, live].sort());
 });
 
-test("feed recovery stops a pending subscription and attempts both route removals even when one stalls", async (t) => {
+for (const stalled of [false, true]) test(`feed recovery refuses a late subscription when live route removal ${stalled ? "also stalls" : "acknowledges"}`, async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
+  const priorWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", { value: {}, configurable: true });
+  t.after(() => priorWindow ? Object.defineProperty(globalThis, "window", priorWindow) : delete globalThis.window);
   const diagnostics = [];
   t.mock.method(console, "error", (...args) => diagnostics.push(args));
   const matches = new Map();
   const calls = [];
+  let lateStart;
   const page = {
     async route(match, handler) { matches.set(match, handler); },
     unroute(match, handler) {
       assert.equal(handler, matches.get(match));
       calls.push(match);
-      if (match === live) return never();
+      if (stalled && match === live) return never();
       matches.delete(match);
       return Promise.resolve();
     },
-    evaluate(_, name) {
+    evaluate(fn, name) {
       assert.equal(name, "refused");
-      if (!calls.length) { calls.push("start"); return never(); }
+      if (!calls.length) {
+        calls.push("start");
+        lateStart = () => fn(name);
+        return never();
+      }
       calls.push("stop");
-      return Promise.resolve("");
+      return Promise.resolve(fn(name));
     },
     async close() { assert.fail("the case does not own the shared page"); },
   };
@@ -60,11 +68,16 @@ test("feed recovery stops a pending subscription and attempts both route removal
   assert.deepEqual(calls, ["start"]);
   t.mock.timers.tick(5000);
   await nextTurn();
-  assert.deepEqual(calls, ["start", "stop", live]);
-  t.mock.timers.tick(5000);
+  if (stalled) {
+    assert.deepEqual(calls, ["start", "stop", live]);
+    t.mock.timers.tick(5000);
+  }
   assert.equal(await Promise.race([result, nextTurn("still pending")]), "feed refused: start subscription timed out after 5000 ms");
   assert.deepEqual(calls, ["start", "stop", live, snapshot]);
-  assert.deepEqual([...matches.keys()], [live]); // The unacknowledged removal is not claimed as success.
-  assert.equal(diagnostics.length, 1);
-  assert.equal(diagnostics[0][1].message, "feed refused live: remove route timed out after 5000 ms");
+  assert.deepEqual([...matches.keys()], stalled ? [live] : []); // A removal attempt is not an acknowledgement.
+  assert.equal(diagnostics.length, Number(stalled));
+  if (stalled) assert.equal(diagnostics[0][1].message, "feed refused live: remove route timed out after 5000 ms");
+  // The driver can begin the original call only after the stop. It must not even import Corten.
+  await lateStart();
+  assert.ok(globalThis.window.__feeds.refused.stop.signal.aborted);
 });
