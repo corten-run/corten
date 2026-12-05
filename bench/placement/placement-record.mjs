@@ -1,7 +1,7 @@
 // The standalone report and the trend read the same placement receipts.
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { checkedVerdict, regularBytes } from "./answers.mjs";
+import { checkedVerdict, regularBytes, sha256 } from "./answers.mjs";
 import { sides } from "./schedule.mjs";
 
 export const placementName = (i) => `p${String(i).padStart(3, "0")}`;
@@ -31,7 +31,7 @@ export function verificationRecord(dir, binary, workload, wire, shas, run = null
   const verification = run ? `${run} ${a} ${binary} ${b}` : null;
   return checkedVerdict(join(dir, "verify", binary, "answers"),
     regularBytes(join(dir, "verify", `${binary}.log`)).toString("utf8"),
-    `turns: ${workload}`, ["same"], wire, null, verification);
+    `turns: ${workload}`, ["same"], wire, { verification });
 }
 
 export function placementRecord(dir, { comparison: c, i, seq }, resolved, { run, plan, shas, sealed }) {
@@ -44,12 +44,22 @@ export function placementRecord(dir, { comparison: c, i, seq }, resolved, { run,
   const head = [`comparison ${c} placement ${i} workload ${w}`, `A ${A} ${shas.get(A)}`, `B ${B} ${shas.get(B)}`, `run ${run}`, `plan ${plan}`, `seq ${seq}`];
   const off = head.findIndex((line, j) => got[j] !== line);
   if (off >= 0) throw new Error(`placement.txt line ${off + 1} is "${got[off] ?? ""}", not "${head[off]}"`);
-  const started = /^started (\S+Z)$/.exec(got[6] ?? ""), ended = /^ended (\S+Z)$/.exec(got[sealed ? 8 : 7] ?? "");
-  if (got.length !== (sealed ? 9 : 8) || !started || !ended) throw new Error("placement.txt has no started and ended lines: its pairs were not all in");
+  const started = /^started (\S+Z)$/.exec(got[6] ?? ""), ended = /^ended (\S+Z)$/.exec(got[sealed ? 9 : 7] ?? "");
+  if (got.length !== (sealed ? 10 : 8) || !started || !ended) throw new Error("placement.txt has no started and ended lines: its pairs were not all in");
   if (sealed && (!utcSecond(started[1]) || !utcSecond(ended[1]))) throw new Error("placement.txt has no valid UTC start and end instants");
   const seal = sealed ? /^answers sha256 ([0-9a-f]{64})$/.exec(got[7] ?? "")?.[1] : null;
+  const counts = sealed ? /^counts sha256 ([0-9a-f]{64})$/.exec(got[8] ?? "")?.[1] : null;
   if (sealed && !seal) throw new Error("placement.txt did not record its answer seal");
-  return { A, B, bytes, seal, started: started[1], ended: ended[1], seq, c, i };
+  if (sealed && !counts) throw new Error("placement.txt did not record its counts seal");
+  const placement = sealed ? sha256(head.join("\n") + "\n") : null;
+  return { A, B, bytes, seal, placement, counts, started: started[1], ended: ended[1], seq, c, i };
+}
+
+// The digest is not an attestation: it binds the closed CSV to its slot and answer handoff.
+export function checkedCounts(file, { placement, seal, counts }) {
+  const bytes = regularBytes(file);
+  if (counts && sha256(`placement-counts/v1\n${placement}\n${seal}\n${sha256(bytes)}\n`) !== counts) throw new Error("the counts file is not the placement's recorded counts");
+  return bytes;
 }
 
 export function placementOrderError(times) {

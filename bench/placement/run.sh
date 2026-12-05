@@ -148,9 +148,11 @@ one() {
         *) echo "no comparison $1" >&2; return 1 ;;
     esac
     mkdir -p "$3"
-    { echo "comparison $1 placement $2 workload $W"; echo "A $A $(grep "^$A " "$B/sha256.txt" | cut -d' ' -f2)"; echo "B $Bn $(grep "^$Bn " "$B/sha256.txt" | cut -d' ' -f2)"
-      echo "run $RUN_ID"; echo "plan $PLAN_SHA"; echo "seq $4"; echo "started $(date -u +%FT%TZ)"; } >"$3/placement.txt"
-    PLACEMENT_RECEIPT=1 EXPECT=$expect timeout -k 30 "$PLACEMENT_SECONDS" taskset -c "$CPU_DRIVER" sh "$KIT/turns.sh" "$3" "$W" "$R" "$B/$A" "$B/$Bn"
+    scope=$(printf '%s\n' "comparison $1 placement $2 workload $W" "A $A $(grep "^$A " "$B/sha256.txt" | cut -d' ' -f2)" "B $Bn $(grep "^$Bn " "$B/sha256.txt" | cut -d' ' -f2)" "run $RUN_ID" "plan $PLAN_SHA" "seq $4")
+    printf '%s\nstarted %s\n' "$scope" "$(date -u +%FT%TZ)" >"$3/placement.txt" || return 1
+    placement=$(printf '%s\n' "$scope" | sha256sum) || return 1
+    placement=${placement%% *}
+    EXPECT=$expect timeout -k 30 "$PLACEMENT_SECONDS" taskset -c "$CPU_DRIVER" sh "$KIT/turns.sh" "$3" "$W" "$R" "$B/$A" "$B/$Bn" --placement "$placement"
     rc=$?
     if [ "$rc" -ne 0 ]; then
         case $rc in 124|137) echo "$1 p$2: stopped after $PLACEMENT_SECONDS s (timeout, exit $rc)" >&2;; esac
@@ -161,7 +163,11 @@ one() {
     fi
     # Every recorded turn left its row: 2 a pair, after the header.
     [ "$(( $(wc -l <"$3/counts-$W.csv") - 1 ))" = $((2 * R)) ] || { echo "$1 p$2: counts-$W.csv does not hold $((2 * R)) turns" >&2; return 1; }
-    echo "ended $(date -u +%FT%TZ)" >>"$3/placement.txt"
+    answer=$(sed -n '8s/^answers sha256 //p' "$3/placement.txt") || return 1
+    [ "${#answer}" -eq 64 ] || return 1
+    csv=$(sha256sum <"$3/counts-$W.csv") || return 1
+    counts=$(printf 'placement-counts/v1\n%s\n%s\n%s\n' "$placement" "$answer" "${csv%% *}" | sha256sum) || return 1
+    printf 'counts sha256 %s\nended %s\n' "${counts%% *}" "$(date -u +%FT%TZ)" >>"$3/placement.txt"
 }
 
 say "== run $RUN_ID: $PART $W, plan $PLAN_SHA; verify start $(date -u +%T)"

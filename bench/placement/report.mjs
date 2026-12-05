@@ -44,7 +44,7 @@ import { checkedPlacement, regularBytes, replayWireStarts } from "./answers.mjs"
 import { mapText, readMap, record, refusals } from "./map.mjs";
 import { LINE_PHASES } from "./pads.mjs";
 import { DRAWS, eligibility, failing, LIMIT, SEED, sizeByRule } from "./pilot.mjs";
-import { binaryDigests, placementName, placementOrderError, placementRecord, unexpectedPlacements, verificationRecord } from "./placement-record.mjs";
+import { binaryDigests, checkedCounts, placementName, placementOrderError, placementRecord, unexpectedPlacements, verificationRecord } from "./placement-record.mjs";
 import { EVENTS, inputs, K_MAX, K_MIN, problems, resolve, setup } from "./plan.mjs";
 import { checkScript } from "./request.mjs";
 import { lines as scheduleLines, sides } from "./schedule.mjs";
@@ -66,9 +66,7 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const phaseReview = ["the maintainer approved this reading", "the whole plan was published before its first turn", "no prior binding reading of this comparison missed"];
 
-export function readPairs(file, onBytes) {
-  const bytes = readFileSync(file);
-  onBytes?.(bytes);
+function readPairs(bytes) {
   const [header, ...rest] = bytes.toString("utf8").trim().split(/\r?\n/);
   if (header !== COLUMNS) throw new Error("not this kit's counts CSV");
   const rows = rest.map((l) => {
@@ -200,14 +198,18 @@ export function read(dir) {
       let receipt;
       try { receipt = placementRecord(p, { comparison: c, i, seq }, r, { run: runId, plan: planSha, shas, sealed: markedAnswers }); }
       catch (e) { why.push(`${name}: ${e.message}`); continue; }
-      const { A, B, bytes: recordBytes, seal: placementSeal, started } = receipt;
+      const { A, B, bytes: recordBytes, started } = receipt;
       if (!sealedAnswers && !/^answers: (same|differ only as the plan's expected difference says)\s*$/.test(readFileSync(join(p, "answers", "verdict.txt"), "utf8"))) { why.push(`${name}: its two binaries' answers were not compared and passed`); continue; }
       if (sealedAnswers) try {
-        checkedPlacement(join(p, "answers"), W, wire, c === `change-${W}` ? expected : null, placementSeal);
+        checkedPlacement(join(p, "answers"), W, wire, c === `change-${W}` ? expected : null, receipt);
       } catch (e) { why.push(`${name}: ${e.message}`); continue; }
       let pairs, csvHash;
       const capture = part === "pilot" && !balancedPhase;
-      try { pairs = readPairs(join(p, `counts-${W}.csv`), capture ? (csv) => { csvHash = hash(csv); } : undefined); } catch (e) { why.push(`${name}: ${e.message}`); continue; }
+      try {
+        const file = join(p, `counts-${W}.csv`), csv = markedAnswers ? checkedCounts(file, receipt) : readFileSync(file);
+        pairs = readPairs(csv);
+        if (capture) csvHash = hash(csv);
+      } catch (e) { why.push(`${name}: ${e.message}`); continue; }
       if (pairs.length !== R || pairs.some((x, j) => x.pair !== String(j + 1))) { why.push(`${name}: pairs ${pairs.map((x) => x.pair).join(",") || "none"}, not 1..${R}`); continue; }
       times.push(receipt);
       const costs = Object.fromEntries(Object.entries(MEASURES).map(([m, f]) => [m, [pairs.map((x) => f(x.base)), pairs.map((x) => f(x.head))]]));
@@ -474,17 +476,22 @@ export function phaseDiagnostic(dir) {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  const args = process.argv.slice(2), diagnostic = args[0] === "--phase-diagnostic";
-  if (diagnostic) args.shift();
-  const phaseFrom = !diagnostic && args.length === 3 && args[1] === "--phase-from" ? args.splice(1)[1] : null;
-  if (args.length !== 1 || !existsSync(args[0]) || !statSync(args[0]).isDirectory()) { console.error("usage: node report.mjs <results dir> [--phase-from <ordinary pilot results dir>] | node report.mjs --phase-diagnostic <results dir>"); process.exit(3); }
+  const args = process.argv.slice(2), diagnostic = args[0] === "--phase-diagnostic", recompute = args[0] === "--recompute-digest";
+  if (diagnostic || recompute) args.shift();
+  const phaseFrom = !diagnostic && !recompute && args.length === 3 && args[1] === "--phase-from" ? args.splice(1)[1] : null;
+  if (args.length !== 1 || !existsSync(args[0]) || !statSync(args[0]).isDirectory()) { console.error("usage: node report.mjs <results dir> [--phase-from <ordinary pilot results dir>] | node report.mjs [--phase-diagnostic|--recompute-digest] <results dir>"); process.exit(3); }
   if (diagnostic) {
     try { console.log(phaseDiagnostic(args[0])); } catch (e) { console.error(`phase diagnostic: ${e.message}`); process.exit(2); }
     process.exit(0);
   }
   let r;
   try { r = report(args[0], { phaseFrom }); } catch (e) { console.error(e.stack ?? String(e)); process.exit(3); }
-  writeFileSync(join(args[0], "report.json"), JSON.stringify(r.json, null, 1) + "\n");
+  const bytes = JSON.stringify(r.json, null, 1) + "\n";
+  if (recompute) {
+    if (r.exit === 0) console.log(hash(bytes));
+    process.exit(r.exit);
+  }
+  writeFileSync(join(args[0], "report.json"), bytes);
   console.log(r.md);
   process.exit(r.exit);
 }

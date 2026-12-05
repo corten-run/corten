@@ -305,9 +305,9 @@ test("past the threshold: a draft of an issue, with the row, the pull requests a
 const DIGEST = { base: "1111111111111111", head: "2222222222222222", third: "3333333333333333" };
 const BODY = (a, b) => `body 6124 bytes as received, sha256 ${a} A and ${b} B\n`;
 
-function sealPlacement(dir, workload, bodies, diff = "", verification) {
+function sealPlacement(dir, workload, bodies, diff = "", verification, placement) {
   mkdirSync(dir, { recursive: true });
-  const seal = `${JSON.stringify({ outcome: diff ? "expected" : "same", diff: sha256(diff), bodies: sha256(bodies), verification })}\n`;
+  const seal = `${JSON.stringify({ outcome: diff ? "expected" : "same", diff: sha256(diff), bodies: sha256(bodies), verification, placement })}\n`;
   writeFileSync(join(dir, "handoff.json"), seal);
   writeFileSync(join(dir, "confirmed.txt"), `turns: ${workload}: handoff sha256 ${sha256(seal)}\n`);
   writeFileSync(join(dir, "verdict.txt"), diff ? "answers: differ only as the plan's expected difference says\n" : "answers: same\n");
@@ -395,6 +395,7 @@ const DIFFERS = (w) => `turns: ${w}: A and B answer differently; both servers en
 let made = 0;
 function command({ reports = {}, differ = ["plain"], real = false, silent = {}, late = [], differed = {}, build = {}, sizes = {}, ended = {}, written = {}, placed = {}, short = [], undiffed = {}, piped = {}, swapped = {}, forms = {}, diffs = {}, before = null, dry = false, date = "2026-12-02", afterRun = () => {}, ...asked } = {}) {
   const dir = join(tmp, `run-${++made}`), page = join(tmp, `page-${made}.md`), calls = [], said = [];
+  const reportDigests = new Map();
   writeFileSync(page, before ? insert(BLANK, before) : BLANK);
   const env = { ...process.env, ...(dry ? { DRYRUN: "1" } : {}) };
   if (!dry) delete env.DRYRUN;
@@ -403,6 +404,7 @@ function command({ reports = {}, differ = ["plain"], real = false, silent = {}, 
     const kit = () => { const r = spawnSync(cmd, args, { env: e, encoding: "utf8" }); return out(r.status, r.stdout + r.stderr, r.stdout); };
     if (cmd === "git") return git(args, { ...asked, calls });
     const script = args[0] === "-c" ? "answers" : basename(args[0]);
+    if (script === "report.mjs" && args[1] === "--recompute-digest") return out(0, "", reportDigests.get(args[2]));
     if (script === "plan.mjs" && args.length === 2) return real ? kit() : out(0, "", "plan trend-2026-12-02\n");
     const work = script === "answers" ? args[3] : script === "plan.mjs" ? args[4] : args[1], [x, y] = basename(work).split("-"), [part, w] = x === "check" ? [x, y] : [y, x], key = `${part} ${w}`;
     calls.push(`${key} ${script.replace(/\.(mjs|sh)$/, "")}${script === "plan.mjs" && e.DRYRUN === "1" ? " dry" : ""}`);
@@ -482,13 +484,19 @@ function command({ reports = {}, differ = ["plain"], real = false, silent = {}, 
       if (short.includes(key) && i > 1) continue;
       const at = join(res, c, `p${String(i).padStart(3, "0")}`, "answers");
       const change = c === `change-${w}` && differ.includes(w);
-      const seal = sealPlacement(at, w, i === 2 && c !== `aa-${w}` && placed[key] ? placed[key] : BODY(DIGEST.base, change ? mine : DIGEST.base), change ? (diffs[w] ?? DIFF) : "");
       const [A, B] = sides(c, i, P, Q, balancedPhase);
-      writeFileSync(join(at, "..", "placement.txt"), [`comparison ${c} placement ${i} workload ${w}`, `A ${A} ${digest(A)}`, `B ${B} ${digest(B)}`, `run ${runId}`, `plan ${sha256(bytes)}`, `seq ${seq}`, `started ${instant(2 * seq)}`, `answers sha256 ${seal}`, `ended ${instant(2 * seq + 1)}`, ""].join("\n"));
+      const scope = [`comparison ${c} placement ${i} workload ${w}`, `A ${A} ${digest(A)}`, `B ${B} ${digest(B)}`, `run ${runId}`, `plan ${sha256(bytes)}`, `seq ${seq}`, ""].join("\n");
+      const placement = sha256(scope);
+      const seal = sealPlacement(at, w, i === 2 && c !== `aa-${w}` && placed[key] ? placed[key] : BODY(DIGEST.base, change ? mine : DIGEST.base), change ? (diffs[w] ?? DIFF) : "", undefined, placement);
+      const csv = "pair,version,requests,cycles_u,cycles_k,instructions_u,L1_icache_load_misses_u\n1,base,10,20,10,10,1\n1,head,10,20,10,10,1\n";
+      const counts = sha256(`placement-counts/v1\n${placement}\n${seal}\n${sha256(csv)}\n`);
+      writeFileSync(join(at, "..", `counts-${w}.csv`), csv);
+      writeFileSync(join(at, "..", "placement.txt"), `${scope}started ${instant(2 * seq)}\nanswers sha256 ${seal}\ncounts sha256 ${counts}\nended ${instant(2 * seq + 1)}\n`);
       if (i === 2 && piped[key]) fifo(join(at, "bodies.txt"));
     }
     const left = written[key] ?? (part === "pilot" ? piloted(w, reports[w]?.K ?? 69, dry ? { dry, K: 6, pilot: { sizing: { ok: false, K: null } } } : {}) : reports[w]);
     leave(stamped(left));
+    reportDigests.set(res, sha256(readFileSync(join(res, "report.json"))));
     afterRun(key, work, res);
     return out(0, "RUN-ENDED complete: every comparison complete; results/report.md\nALL-DONE\n");
   };
@@ -708,6 +716,22 @@ test("the trend cannot omit an altered placement or substitute a report's run ID
   } });
   assert.equal(other.exit, 3);
   assert.match(other.line, /gated part's report does not name its saved run ID/);
+});
+
+test("the trend refuses replaced counts and a report with a changed bound", () => {
+  const changed = (edit) => command({ reports: PASS, afterRun: (key, _work, res) => {
+    if (key === "gated plain") edit(res);
+  } });
+  const counts = changed((res) => writeFileSync(join(res, "change-plain", "p001", "counts-plain.csv"), "not a CSV\n"));
+  assert.equal(counts.exit, 3);
+  assert.match(counts.line, /change-plain p001:.*not the placement's recorded counts/);
+  const report = changed((res) => {
+    const file = join(res, "report.json"), json = JSON.parse(readFileSync(file, "utf8"));
+    json.gated.changeBound = 0.07;
+    writeFileSync(file, JSON.stringify(json));
+  });
+  assert.equal(report.exit, 3);
+  assert.match(report.line, /gated part's report does not match its recomputed evidence/);
 });
 
 test("the trend refuses extra placements and invalid placement records", () => {

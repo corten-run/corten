@@ -406,16 +406,19 @@ one of the commands above with its output under `<run dir>/log`:
    release's body.
 
    New `run-id` values start with `sealed-v1-`, and every placement records and must match that
-   same ID. Each completed placement also records the answer seal the comparison produced,
-   so another placement's handoff cannot replace it. The untimed verification proof also names
+   same ID. The answer handoff binds the plan, comparison, schedule slot, and both binary
+   digests as well as the run. After the timed child exits successfully, the placement receipt
+   binds the closed counts file to that same slot and answer seal. Copying valid evidence
+   from another slot or changing the recorded counts does not pass. The untimed verification proof also names
    this run, the padded binary and the SHA-256s of both binaries it compared. Both readers
    check that identity against the schedule's binaries and the saved build digests, so copying a
    different verification log and its matching files does not pass even if the answers are alike.
    The same checks apply to the known GET and declarative requests. Historical known-GET runs
    with bare IDs still read their saved verdicts; historical declarative runs still require
-   their existing request-bound proof. The seal detects changes relative to the recorded
-   confirmation, not replacement of an entire evidence tree and its confirmations.
-4. It reads each gated part's `report.json`, keeps the row as `<run dir>/row.md` and then adds
+   their existing request-bound proof. These checks detect mismatched evidence; they are not
+   signatures or evidence that a wholly rewritten results tree is genuine.
+4. It recomputes each part's report from its saved evidence and checks it against the exact
+   saved `report.json` bytes before using the figures. It keeps the row as `<run dir>/row.md` and then adds
    it to the page, which it replaces whole from a file written beside it.
 
 A workload is read only when every step of its pilot and its gated part ended with status 0

@@ -154,7 +154,7 @@ one() { # <side> <pad>
         before=$(sha256sum -- "$B/$1") && padded=$(sha256sum -- "$B/$1-p$2") || exit 1
         slot="$run ${before%% *} $1-p$2 ${padded%% *}"
     fi
-    timeout -k 30 "$PLACEMENT_SECONDS" taskset -c "$CPU_DRIVER" sh "$KIT/turns.sh" "$d" "$W" 0 "$B/$1" "$B/$1-p$2" ${slot:+"$slot"} >"$d.log" 2>&1 \
+    timeout -k 30 "$PLACEMENT_SECONDS" taskset -c "$CPU_DRIVER" sh "$KIT/turns.sh" "$d" "$W" 0 "$B/$1" "$B/$1-p$2" ${slot:+--verification "$slot"} >"$d.log" 2>&1 \
         || { cat "$d.log" >&2; echo "VERIFY FAILED: $1-p$2 against $1" >&2; exit 1; }
     # Both the verdict and the bodies' evidence, as answers.mjs verifies them, or nothing is recorded.
     if [ "$wire" = yes ]; then
