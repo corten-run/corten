@@ -2152,7 +2152,8 @@ fn switch_difference_observed(
             let mut fields = [httparse::EMPTY_HEADER; 100];
             let parser_confirmed = prefix.len() >= version.len() + 3
                 && unanswered_from(sent, answered).and_then(|from| submitted.get(from..)).is_some_and(|head| {
-                    httparse::Request::new(&mut fields).parse(head).is_err() || head.get(..limit).is_some_and(|head| !head_ends(head))
+                    httparse::Request::new(&mut fields).parse(head).is_err()
+                        || head.get(..limit).is_some_and(|head| !head_ends(head))
                 });
             return Some(SwitchDifference::RefusalCut { parser_confirmed });
         }
@@ -5521,7 +5522,9 @@ fn the_gate_lists_only_the_exact_switch_differences() {
     let many = format!("{offer_only}GET / HTTP/1.1\r\nhost: localhost\r\n{}\r\n", fields(101));
     let hundred = format!("{offer_only}GET / HTTP/1.1\r\nhost: localhost\r\n{}\r\n", fields(99));
     let unfinished = format!("{offer_only}GET / HTTP/1.1\r\nhost: localhost\r\nx-long: {}", "v".repeat(800));
-    for (sent, limit, listed) in [(&many, 1 << 20, true), (&unfinished, 700, true), (&unfinished, 1 << 20, false), (&hundred, 1 << 20, false)] {
+    for (sent, limit, listed) in
+        [(&many, 1 << 20, true), (&unfinished, 700, true), (&unfinished, 1 << 20, false), (&hundred, 1 << 20, false)]
+    {
         let candidate = switch_difference_observed(sent.as_bytes(), (sent.as_bytes(), limit), &cut_431, &whole_431).unwrap();
         let found = candidate.listed(&cut_431, None, &whole_431, false);
         assert_eq!(found, listed.then_some(UNUSED_UPGRADE), "{limit}: {}", &sent[..sent.len().min(90)]);
