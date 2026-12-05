@@ -83,6 +83,31 @@ server's process affinity and the aggregate app memory limit. A scheduler trace
 does not prove any of those bounds. See the [Go runtime environment documentation](https://pkg.go.dev/runtime#hdr-Environment_Variables)
 (checked 2026-12-02).
 
+## Drogon with quota-aware I/O threads
+
+For Catalog page and JSON API's `catalog-v1` payload, use the checked-in Drogon image and its
+`/app/server` command. Keep one process from the one-vCPU reference through 2, 4 and 8 vCPUs.
+The [launcher](../../fullstack/apps/drogon/src/main.cc) caps the process's affinity width by
+the cgroup CPU quota rounded up, with a minimum of one, and passes that count to
+[`setThreadNum` in the pinned Drogon source](https://github.com/drogonframework/drogon/blob/571161281fb14bc583a33d84b527985cb7b084cf/lib/src/HttpAppFrameworkImpl.cc#L613-L614)
+(checked 2026-12-05). Do not use fractional quotas or a wider affinity set for this series:
+set both to the intended allocation, for example `--cpus=2 --cpuset-cpus=0-1` for two vCPUs.
+Keep one aggregate 1 GiB app memory limit. Use `PROFILE=catalog-lean` for the Catalog page
+and the ordinary empty profile for `catalog-v1` JSON. Preserve the fixture and upstream
+settings; account for the upstream in its own CPU and memory budget.
+
+In an untimed control, read `cpu.max`, `cpuset.cpus.effective` and `memory.max` and check the
+process census and every app thread's affinity before and after requests. Count
+`DrogonIoLoop` threads separately from all app threads: the I/O setting is not a thread limit.
+Local built-image checks saw one process and N I/O threads for N vCPUs. Fixture reads left
+N+1 threads including the main thread. HTTP-backed reads left N+13, still within the same
+affinity and shared app budget. These are local observations, not guarantees about other
+hosts or a measurement of core utilization. A non-series control with two eligible CPUs
+but only one vCPU of quota saw one I/O thread; affinity alone would give the wrong count.
+The checks covered representative page and JSON reads, missing records and HTTP upstream
+errors, not full native parity or admission to timing. Use the full host topology check and
+native parity before a comparative run.
+
 ## Corten with a bounded Tokio scheduler
 
 For Catalog page and JSON API's `catalog-v1` payload, use the checked-in
