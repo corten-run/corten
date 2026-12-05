@@ -977,12 +977,14 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                             #[cfg(test)]
                             ENDS_SEEN.set(ENDS_SEEN.get() + usize::from(self.eof));
                         }
-                        // Never the header timeout's ([`Conn::end_read`]): the watch expires a
-                        // connection only while it is idle, from the flush of its last answer to
-                        // the next head, and a look is made only while a request is answered or
-                        // behind answers not yet flushed. Telling them apart here costs every
-                        // request (`close-own`, `docs/design.md#own-http1-half-close`).
-                        Err(error) => return Err(self.fail_read(error)),
+                        // The watch expires only while idle: from accept to the first head, or
+                        // from the last answer's flush to the next head. A look runs only while
+                        // a request is answered or behind unflushed answers. A release check here
+                        // raised the `close-own` instruction count (`docs/design.md#own-http1-half-close`).
+                        Err(error) => {
+                            debug_assert!(!crate::watch::header_timed_out(&error));
+                            return Err(self.fail_read(error));
+                        }
                     }
                 }
             }
@@ -998,10 +1000,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         error
     }
 
-    /// A look's read ended in `error`. The header timeout's ([`crate::watch::header_timed_out`])
-    /// is the server's own limit, not a read the transport failed: it ends the reading as a clean
-    /// end does, and the connection closes as it then does. Any other is a failed read
-    /// ([`Conn::fail_read`]).
+    /// A look past an abandoned upload failed. As a defense, treat a header timeout
+    /// ([`crate::watch::header_timed_out`]) as a clean end, though this look does not run while
+    /// idle. Any other error is a failed read ([`Conn::fail_read`]).
     #[cold]
     #[inline(never)]
     fn end_read(&mut self, error: io::Error) -> io::Result<()> {
