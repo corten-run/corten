@@ -156,7 +156,7 @@ start() { # <A|B> <port> <binary>. Its environment is PATH, HOME, PORT and BIN a
     # exec 5>&- 6>&- first, and for good: a redirection after it that waits (an open of a FIFO)
     # then holds neither. The subshell execs serve.mjs, so $! is serve.mjs's process.
     (
-        exec 5>&- 6>&-
+        exec 4>&- 5>&- 6>&-
         exec env -i PATH="$PATH" HOME="$HOME" node "$KIT/serve.mjs" --pid="$out/serve-$1.pid" \
             sh -c 'exec 2>>"$0"; exec "$@"' "$out/serve-$1.log" env -i PATH="$PATH" HOME="$HOME" PORT="$2" BIN="$3" taskset -c "$cpu" sh -c "exec $START" \
             <&7 >/dev/null 2>>"$out/serve-$1.log" 7>&-
@@ -202,7 +202,25 @@ halt() { # <A|B>...: stops those servers that run, together, within about 15 s
     release
     return $st
 }
-trap 'halt A B || :' EXIT
+# A shell-only signal interrupts wait. Closing the helper's input stops its two children;
+# never send a signal by PID from the shell. The helper takes at most two seconds each for
+# TERM and KILL; leave slack for its exit to be observed before stopping the servers.
+turn_sup=; turn_cleanup=
+stop_turn() {
+    [ -n "$turn_sup" ] || return 0
+    hold
+    exec 8>&-
+    n=0
+    while kill -0 "$turn_sup" 2>/dev/null && [ "$n" -lt 60 ]; do
+        n=$((n + 1)); sleep 0.1 5>&- 6>&-
+    done
+    if kill -0 "$turn_sup" 2>/dev/null; then
+        echo "turns: $workload: turn tools did not settle after their input closed: cleanup unconfirmed" >&2
+    fi
+    turn_sup=
+}
+finish_turns() { stop_turn; halt A B || :; }
+trap 'if [ -n "$turn_cleanup" ]; then finish_turns 2>&4; else finish_turns; fi' EXIT
 trap 'exit 1' HUP INT PIPE TERM
 ready() { # <A|B> <port>: that server answers, its process number from serve.mjs is then in $a or $b, and it is on the server's CPU
     i=0
@@ -266,22 +284,42 @@ turn() { # <pair> <base|head>: A's turns are the CSV's base rows, B's its head r
     # The turn's own two files, created new and empty for it (answers.mjs put refuses anything
     # already there), so what is read after it is what this turn's perf and wrk wrote, and a perf
     # or wrk that wrote nothing leaves an empty one, which records nothing. Made before its server
-    # starts, so nothing runs between that server's readiness and perf's attaching to it.
+    # starts, so none of this file creation runs while perf counts.
     tp=$out/turn-$1-$2.perf; tw=$out/turn-$1-$2.wrk
     answers put "$tp" || exit 1
     answers put "$tw" || exit 1
+    answers put "$tp.tools.log" || exit 1
+    # Open while both servers are stopped. Neither the helper nor cleanup reopens a
+    # path that a running server could have replaced with a FIFO.
+    exec 4>>"$tp.tools.log"
+    turn_cleanup=1
     if [ "$2" = base ]; then fresh A; pid=$a; port=$aport; else fresh B; pid=$b; port=$bport; fi
-    perf stat -x, -e "$events" -p "$pid" -o "$tp" -- sleep "$secs.4" 5>&- 6>&- &
-    perfpid=$!
-    sleep 0.1 5>&- 6>&-
-    set --
-    if [ "$wire" = yes ]; then
-        PLACEMENT_REQUEST_PORT=$port taskset -c "$load" wrk -t"$WRK_T" -c"$WRK_C" -d"${secs}s" -s "$SCRIPT" "http://127.0.0.1:$port$path" >"$tw" 5>&- 6>&-
-    else
+    set -- -t"$WRK_T" -c"$WRK_C" -d"${secs}s"
+    if [ "$wire" != yes ]; then
         while IFS= read -r h; do [ -z "$h" ] || set -- "$@" -H "$h"; done <"$HEADERS"
-        taskset -c "$load" wrk -t"$WRK_T" -c"$WRK_C" -d"${secs}s" "$@" -s "$SCRIPT" "http://127.0.0.1:$port$path" >"$tw" 5>&- 6>&-
     fi
-    wait $perfpid
+    hold
+    lease=$tp.fifo
+    mkfifo "$lease" 5>&- 6>&-
+    exec 8<>"$lease" 9<"$lease"
+    rm -f "$lease" 5>&- 6>&- 8>&- 9>&-
+    (
+        exec 5>&- 6>&- 8>&-
+        if [ "$wire" = yes ]; then export PLACEMENT_REQUEST_PORT=$port; fi
+        exec env -u NODE_OPTIONS node "$KIT/turn-tools.mjs" "$secs" "$pid" "$events" "$tp" "$tw" "$load" \
+            "$@" -s "$SCRIPT" "http://127.0.0.1:$port$path" <&9 9<&-
+    ) &
+    turn_sup=$!
+    exec 9<&-
+    release
+    result=0; wait "$turn_sup" || result=$?
+    exec 8>&-
+    turn_sup=
+    # The supervisor records the failure. Another stderr write here could wait on the same
+    # unread pipe that the helper just stopped waiting on.
+    [ "$result" = 0 ] || exit 1
+    turn_cleanup=
+    exec 4>&-
     # Its perf and wrk output, each read once, as bytes, by answers.mjs: it appends them to the raw
     # log as they are and, when they are a turn to record, the turn's row to the CSV.
     answers turn "$tp" "$tw" "$events" "$pair_" "$version_" "$raw" "$csv" || exit 1

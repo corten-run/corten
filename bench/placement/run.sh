@@ -152,7 +152,13 @@ one() {
       echo "run $RUN_ID"; echo "plan $PLAN_SHA"; echo "seq $4"; echo "started $(date -u +%FT%TZ)"; } >"$3/placement.txt"
     EXPECT=$expect timeout -k 30 "$PLACEMENT_SECONDS" taskset -c "$CPU_DRIVER" sh "$KIT/turns.sh" "$3" "$W" "$R" "$B/$A" "$B/$Bn"
     rc=$?
-    [ $rc = 0 ] || { [ $rc = 124 ] || [ $rc = 137 ] && echo "$1 p$2: stopped after $PLACEMENT_SECONDS s (timeout, exit $rc)" >&2; return 1; }
+    if [ "$rc" -ne 0 ]; then
+        case $rc in 124|137) echo "$1 p$2: stopped after $PLACEMENT_SECONDS s (timeout, exit $rc)" >&2;; esac
+        for log in "$3"/turn-*.perf.tools.log; do
+            [ ! -s "$log" ] || printf 'Turn failure and cleanup details: %s\n' "$log" >&2
+        done
+        return 1
+    fi
     # Every recorded turn left its row: 2 a pair, after the header.
     [ "$(( $(wc -l <"$3/counts-$W.csv") - 1 ))" = $((2 * R)) ] || { echo "$1 p$2: counts-$W.csv does not hold $((2 * R)) turns" >&2; return 1; }
     echo "ended $(date -u +%FT%TZ)" >>"$3/placement.txt"
