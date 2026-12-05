@@ -69,8 +69,9 @@ test("Hardening binds the native app source closure without widening other group
   const binding = bindExecution({ ...request, review: null }, "dedicated");
   const common = captureSources(commit);
   const files = hardeningInputs(root, commit);
+  const recordHttp = "bench/json-api/corten-source-http.rs";
   const isAppFile = (app, { path }) => app === "corten"
-    ? /^(crates\/|bench\/marketplace\/corten\/)|^Cargo\.(toml|lock)$/.test(path)
+    ? path === recordHttp || /^(crates\/|bench\/marketplace\/corten\/)|^Cargo\.(toml|lock)$/.test(path)
     : path.startsWith(`bench/fullstack/apps/${app}/`);
   const apps = selectedApps("hardening");
   for (const app of apps) {
@@ -78,6 +79,7 @@ test("Hardening binds the native app source closure without widening other group
     assert.deepEqual(appSourceRows(app, files), expected);
     assert.deepEqual(appSourceRows(app, binding.sources.files), expected);
   }
+  assert.ok(common.files.some((f) => f.path === recordHttp), "Catalog's Corten image also builds the shared record client");
   const sharedPaths = new Set(common.files.map((f) => f.path));
   const extra = binding.sources.files.filter((f) => !sharedPaths.has(f.path));
   assert.ok(extra.every((f) => apps.some((app) => isAppFile(app, f))));

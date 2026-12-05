@@ -56,7 +56,7 @@ struct Read
     trantor::TimerId watch = 0;
     bool completed = false;
 
-    void finish(Result result, const drogon::HttpResponsePtr &response, bool settleTimeout = false)
+    void finish(Result result, const drogon::HttpResponsePtr &response, bool settleFailure = false)
     {
         if (completed) return;
         completed = true;
@@ -73,14 +73,13 @@ struct Read
         }
         caller.reset();
         auto callback = std::move(done);
-        if (settleTimeout && result == Result::Timeout)
+        if (settleFailure && (result == Result::Failed || result == Result::Timeout))
         {
-            // The pinned Drogon retains the HttpClient until its timeout callback returns.
-            // Its Trantor client destruction then queues removal of the socket channel.
-            // Enqueue the reply behind that removal, without waiting for the peer.
-            loop->queueInLoop([loop = loop, callback = std::move(callback)]() mutable {
-                loop->queueInLoop([callback = std::move(callback)] {
-                    callback(Result::Timeout, nullptr);
+            // Drogon can keep the TCP client until the failure callback returns.
+            // Trantor then queues socket removal; queue the reply behind that removal.
+            loop->queueInLoop([loop = loop, callback = std::move(callback), result]() mutable {
+                loop->queueInLoop([callback = std::move(callback), result] {
+                    callback(result, nullptr);
                 });
             });
         }
@@ -88,7 +87,7 @@ struct Read
     }
 };
 void readRecord(const drogon::HttpRequestPtr &caller, const std::string &prefix, const std::string &id, Callback done,
-                const trace_context::Context &trace, bool settleTimeout)
+                const trace_context::Context &trace, bool settleFailure)
 {
     auto read = std::make_shared<Read>();
     read->caller = caller;
@@ -125,9 +124,9 @@ void readRecord(const drogon::HttpRequestPtr &caller, const std::string &prefix,
         if (auto read = weak.lock(); read && !read->completed && !read->caller->connected())
             read->finish(Result::Aborted, nullptr);
     });
-    read->client->http->sendRequest(request, [read, settleTimeout](drogon::ReqResult result, const drogon::HttpResponsePtr &response) {
+    read->client->http->sendRequest(request, [read, settleFailure](drogon::ReqResult result, const drogon::HttpResponsePtr &response) {
         read->finish(result == drogon::ReqResult::Ok ? Result::Ok :
-                     result == drogon::ReqResult::Timeout ? Result::Timeout : Result::Failed, response, settleTimeout);
+                     result == drogon::ReqResult::Timeout ? Result::Timeout : Result::Failed, response, settleFailure);
     }, 10.0); // Covers connect, response headers and the complete body, not just time to headers.
 }
 }  // namespace
