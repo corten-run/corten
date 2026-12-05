@@ -386,6 +386,14 @@ export function checkedVerdict(dir, log, say, allowed, wire) {
   return h;
 }
 
+/** Read a completed placement's verdict and bodies against the plan's exact expected difference. */
+export function checkedPlacement(dir, workload, wire, expected) {
+  const h = checkedVerdict(dir, regularBytes(join(dir, "confirmed.txt")).toString("utf8"),
+    `turns: ${workload}`, [expected ? "expected" : "same"], wire);
+  if (expected && !expected.equals(h.diff)) refuse("its sealed difference is not the plan's expected difference");
+  return h;
+}
+
 /**
  * A recorded turn's perf and wrk output, as bytes: { requests, values } (each count as perf wrote
  * it), or throws a Refusal saying why it is not a turn to record. at: "pair <pair> <version>".

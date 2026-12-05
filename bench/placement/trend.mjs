@@ -85,7 +85,7 @@ import { createHash } from "node:crypto";
 import { closeSync, cpSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve as path, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { handoff, regularBytes } from "./answers.mjs";
+import { checkedPlacement, handoff, regularBytes } from "./answers.mjs";
 import { K_MAX, K_MIN, problems as planProblems } from "./plan.mjs";
 import { wireProof } from "./request.mjs";
 import { pct } from "./stats.mjs";
@@ -338,12 +338,16 @@ export function bodies(file) {
  * { comparison, i }) did not every one answer with the two bodies the check kept, or null:
  * the release's on both sides of an A/A, the release's and main's in the change.
  */
-export function stray(results, schedule, w, kept) {
+export function stray(results, schedule, w, kept, wire = null, expected = null) {
   for (const { comparison: c, i } of schedule) {
     const d = `p${String(i).padStart(3, "0")}`, b = c === `change-${w}` ? kept.b : kept.a;
     let got;
-    try { got = bodies(join(results, c, d, "answers", "bodies.txt")); } catch (e) { if (e.code === "ENOTREG") return `${c} ${d}: ${e.message}`; throw e; }
-    if (!got || got.bytes !== kept.bytes || got.a !== kept.a || got.b !== b) return `${c} ${d} answered with other bodies than the run recorded before any turn (${got ? got.line : "no bodies.txt as the kit writes it"}; recorded: sha256 ${kept.a} and ${b})`;
+    try {
+      got = checkedPlacement(join(results, c, d, "answers"), w, wire, c === `change-${w}` ? expected : null).bodies;
+    } catch (e) {
+      return `${c} ${d}: ${e.code === "ENOENT" ? "missing placement answer handoff evidence" : e.message}`;
+    }
+    if (got.bytes !== kept.bytes || got.a !== kept.a || got.b !== b) return `${c} ${d} answered with other bodies than the run recorded before any turn (${got.line}; recorded: sha256 ${kept.a} and ${b})`;
   }
   return null;
 }
@@ -483,7 +487,7 @@ export function run({ dir, plan = PLAN, page = PAGE, date = new Date().toISOStri
     if (typeof sealed === "string") { why[w] = `the two sides' answers were compared, and what the check left is not what it sealed: ${clean(sealed)}`; continue; }
     // diff.txt's bytes are kept as the sealed bytes, never through text, and made text only to say them.
     const diff = sealed.diff, shown = diff.toString("utf8"), b = sealed.bodies, differs = Boolean(failed);
-    kept[w] = b;
+    kept[w] = { ...b, diff: differs ? diff : null };
     writeFileSync(join(dir, `bodies-${w}.txt`), `${b.line}\n`);
     if (differs) {
       expect[w] = `expect-${w}.txt`; expected[w] = shown;
@@ -513,7 +517,8 @@ export function run({ dir, plan = PLAN, page = PAGE, date = new Date().toISOStri
       if (failed) return failed.status === 3 ? clean(said(join(work, "bin", "refused.txt"))).replace(/^REFUSED: /, "the kit refuses the run: ") : `the ${name} part was not built: ${failed.said}`;
       failed = step(`${w}-${name}-run`, "sh", [kit("run.sh"), work], { pattern: /^RUN-ENDED / });
       if (failed) return `the ${name} part ended ${failed.said.replace(/^RUN-ENDED /, "")}`;
-      const other = stray(join(work, "results"), json(work, "plan", "resolved.json").schedule, w, kept[w]);
+      const other = stray(join(work, "results"), json(work, "plan", "resolved.json").schedule,
+        w, kept[w], wireProof(t.plan.workloads.find((x) => x.name === w).request), kept[w].diff);
       return other && `the ${name} part: ${clean(other)}`;
     };
     let failed = part("pilot", pilot);

@@ -303,31 +303,51 @@ test("past the threshold: a draft of an issue, with the row, the pull requests a
 const DIGEST = { base: "1111111111111111", head: "2222222222222222", third: "3333333333333333" };
 const BODY = (a, b) => `body 6124 bytes as received, sha256 ${a} A and ${b} B\n`;
 
+function sealPlacement(dir, workload, bodies, diff = "") {
+  mkdirSync(dir, { recursive: true });
+  const seal = `${JSON.stringify({ outcome: diff ? "expected" : "same", diff: sha256(diff), bodies: sha256(bodies) })}\n`;
+  writeFileSync(join(dir, "handoff.json"), seal);
+  writeFileSync(join(dir, "confirmed.txt"), `turns: ${workload}: handoff sha256 ${sha256(seal)}\n`);
+  writeFileSync(join(dir, "verdict.txt"), diff ? "answers: differ only as the plan's expected difference says\n" : "answers: same\n");
+  writeFileSync(join(dir, "diff.txt"), diff);
+  writeFileSync(join(dir, "bodies.txt"), bodies);
+}
+
+test("a matching loose bodies line does not repair an altered placement handoff", () => {
+  const res = join(tmp, "altered-placement"), dir = join(res, "pilot-plain", "p001", "answers");
+  const original = BODY(DIGEST.third, DIGEST.third), replacement = BODY(DIGEST.base, DIGEST.base);
+  sealPlacement(dir, "plain", original);
+  writeFileSync(join(dir, "bodies.txt"), replacement);
+  const kept = { line: replacement.trimEnd(), bytes: 6124, a: DIGEST.base, b: DIGEST.base };
+  assert.match(stray(res, [{ comparison: "pilot-plain", i: 1 }], "plain", kept) ?? "", /is not the bodies line the comparison sealed/);
+});
+
 test("the bodies a part's placements answered with are the two the check kept, each side's by its digest", () => {
-  const res = join(tmp, "bodies"), put = (c, p, text) => { mkdirSync(join(res, c, p, "answers"), { recursive: true }); writeFileSync(join(res, c, p, "answers", "bodies.txt"), text); };
+  const res = join(tmp, "bodies"), put = (c, p, text) => sealPlacement(join(res, c, p, "answers"), "plain", text, c === "change-plain" ? DIFF : "");
   const kept = bodies((put("check", "p000", BODY(DIGEST.base, DIGEST.head)), join(res, "check", "p000", "answers", "bodies.txt")));
   assert.deepEqual(kept, { line: BODY(DIGEST.base, DIGEST.head).trimEnd(), bytes: 6124, a: DIGEST.base, b: DIGEST.head });
   assert.deepEqual([bodies(join(res, "none.txt")), bodies((writeFileSync(join(res, "odd.txt"), "bodies differ: 6124 and 6124 bytes\n"), join(res, "odd.txt")))], [null, null]);
   // The placements a part was resolved to have, as its resolved.json lists them, in the order they run.
   const of = (...cs) => [2, 1].flatMap((i) => cs.map((comparison) => ({ comparison, i }))), pilot = of("pilot-plain"), gated = of("aa-plain", "change-plain");
   for (const p of ["p001", "p002"]) { put("pilot-plain", p, BODY(DIGEST.base, DIGEST.base)); put("aa-plain", p, BODY(DIGEST.base, DIGEST.base)); put("change-plain", p, BODY(DIGEST.base, DIGEST.head)); }
-  assert.deepEqual([stray(res, pilot, "plain", kept), stray(res, gated, "plain", kept)], [null, null]);
+  const gatedRead = () => stray(res, gated, "plain", kept, null, Buffer.from(DIFF));
+  assert.deepEqual([stray(res, pilot, "plain", kept), gatedRead()], [null, null]);
   // A later start that serves a third body of the same length: turns.sh's expected difference
   // fails it on a placement of the change, and so does this, on any placement.
   put("change-plain", "p002", BODY(DIGEST.base, DIGEST.third));
-  assert.equal(stray(res, gated, "plain", kept), `change-plain p002 answered with other bodies than the run recorded before any turn (${BODY(DIGEST.base, DIGEST.third).trimEnd()}; recorded: sha256 ${DIGEST.base} and ${DIGEST.head})`);
+  assert.equal(gatedRead(), `change-plain p002 answered with other bodies than the run recorded before any turn (${BODY(DIGEST.base, DIGEST.third).trimEnd()}; recorded: sha256 ${DIGEST.base} and ${DIGEST.head})`);
   // The release's own body on a later start, in an A/A; another length; a file that is not there.
   put("change-plain", "p002", BODY(DIGEST.base, DIGEST.head));
   put("aa-plain", "p001", BODY(DIGEST.third, DIGEST.third));
-  assert.ok(stray(res, gated, "plain", kept).startsWith("aa-plain p001 answered with other bodies"));
+  assert.ok(gatedRead().startsWith("aa-plain p001 answered with other bodies"));
   put("pilot-plain", "p002", BODY(DIGEST.base, DIGEST.base).replace("6124", "6125"));
   assert.ok(stray(res, pilot, "plain", kept).startsWith("pilot-plain p002 answered with other bodies"));
   rmSync(join(res, "pilot-plain", "p002", "answers", "bodies.txt"));
-  assert.ok(stray(res, pilot, "plain", kept).includes("no bodies.txt as the kit writes it"));
+  assert.match(stray(res, pilot, "plain", kept), /missing placement answer handoff evidence/);
   // Every placement the part was to have, not every one that is there: a third that left nothing.
   put("pilot-plain", "p002", BODY(DIGEST.base, DIGEST.base));
   assert.equal(stray(res, pilot, "plain", kept), null);
-  assert.ok(stray(res, [...pilot, { comparison: "pilot-plain", i: 3 }], "plain", kept).startsWith("pilot-plain p003 answered with other bodies than the run recorded before any turn (no bodies.txt as the kit writes it;"));
+  assert.equal(stray(res, [...pilot, { comparison: "pilot-plain", i: 3 }], "plain", kept), "pilot-plain p003: missing placement answer handoff evidence");
 });
 
 // git as the command asks it: the checkout's top, whether it is shallow or partial (promisor:
@@ -439,9 +459,9 @@ function command({ reports = {}, differ = ["plain"], real = false, silent = {}, 
     for (const { comparison: c, i } of JSON.parse(readFileSync(join(work, "plan", "resolved.json"), "utf8")).schedule) {
       if (short.includes(key) && i > 1) continue;
       const at = join(res, c, `p${String(i).padStart(3, "0")}`, "answers");
-      mkdirSync(at, { recursive: true });
+      const change = c === `change-${w}` && differ.includes(w);
+      sealPlacement(at, w, i === 2 && c !== `aa-${w}` && placed[key] ? placed[key] : BODY(DIGEST.base, change ? mine : DIGEST.base), change ? (diffs[w] ?? DIFF) : "");
       if (i === 2 && piped[key]) fifo(join(at, "bodies.txt"));
-      else writeFileSync(join(at, "bodies.txt"), i === 2 && c !== `aa-${w}` && placed[key] ? placed[key] : BODY(DIGEST.base, c === `change-${w}` ? mine : DIGEST.base));
     }
     const left = written[key] ?? (part === "pilot" ? piloted(w, reports[w]?.K ?? 69, dry ? { dry, pilot: { sizing: { ok: false, K: null } } } : {}) : reports[w]);
     leave(stamped(left));
@@ -660,8 +680,8 @@ test("a placement that answered with another body than the check kept makes its 
   // hold the first of 69 alone, under a report that reads as a pass at K = 69, are not read.
   const few = command({ reports: PASS, short: ["gated plain"] });
   assert.equal(few.exit, 3);
-  assert.ok(few.line.includes(`\`plain\` not read: the gated part: aa-plain p002 answered with other bodies than the run recorded before any turn (no bodies.txt as the kit writes it; recorded: sha256 ${DIGEST.base} and ${DIGEST.base}); ${UNSTAGED} |`), few.line);
-  assert.ok(command({ reports: PASS, short: ["pilot unstaged"] }).line.includes("`unstaged` not read: the pilot part: pilot-unstaged p002 answered with other bodies"));
+  assert.ok(few.line.includes(`\`plain\` not read: the gated part: aa-plain p002: missing placement answer handoff evidence; ${UNSTAGED} |`), few.line);
+  assert.ok(command({ reports: PASS, short: ["pilot unstaged"] }).line.includes("`unstaged` not read: the pilot part: pilot-unstaged p002: missing placement answer handoff evidence"));
 });
 
 test("what the check before any turn left is read as its handoff sealed it: a regular file put at diff.txt or bodies.txt afterwards, or another outcome sealed, leaves the workload not read", () => {

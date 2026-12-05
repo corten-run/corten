@@ -186,7 +186,7 @@ const MAP = (align, late = ".text.crc") => [row(0x1000, 0x400, 64, ".text"), row
 let made = 0;
 const PROBE = "fn main() {}\n";
 const numbered = (edit = () => {}) => (p) => { p.R = 2; p.workloads[0].K = 5; p.workloads[0].sizedFrom = "an A/A made up for a test"; p.pilot = { K: 30, why: "made up for a test" }; edit(p); };
-function results({ part = "gated", change = () => 0, edit = () => {}, align = 16, map = MAP(align), touch = () => {}, sizedFrom = null, phaseFrom = null, dry = null, model = "Made-up CPU", runId = RUN } = {}) {
+function results({ part = "gated", change = () => 0, edit = () => {}, align = 16, map = MAP(align), touch = () => {}, sizedFrom = null, phaseFrom = null, dry = null, model = "Made-up CPU", runId = RUN, answerHandoffs = false } = {}) {
   const dir = join(tmp, `run-${++made}`), work = join(dir, "work"), res = join(work, "results");
   mkdirSync(join(dir, "probe", "src"), { recursive: true });
   writeFileSync(join(dir, "probe", "src", "main.rs"), PROBE);
@@ -201,6 +201,7 @@ function results({ part = "gated", change = () => 0, edit = () => {}, align = 16
   const put = (f, text) => { mkdirSync(dirname(join(res, f)), { recursive: true }); writeFileSync(join(res, f), text); };
   if (dry) put("DRYRUN", "DRY RUN: a test of the scripts, read for nothing\n");
   put("run-id", `${runId}\n`);
+  if (answerHandoffs) put("answer-handoffs", `${runId}\n`);
   put("schedule.txt", readFileSync(join(work, "plan", "schedule.txt")));
   put("host-id.txt", `model ${model}\nmicrocode 0x1\nkernel 6.12.0\nos Debian GNU/Linux 13 (trixie)\n`);
   const sha = (name) => Buffer.from(name.padEnd(32, ".")).toString("hex"), used = new Set();
@@ -425,25 +426,53 @@ test("new plans refuse opaque scripts; replay cannot qualify a historical custom
   has(got.json.refused, "request.script is opaque");
 });
 
+function sameHandoff(put, dir, proof) {
+  const sha = (b) => createHash("sha256").update(b).digest("hex");
+  const bodies = `body 12 bytes as received, sha256 ${"1".repeat(16)} A and ${"1".repeat(16)} B\n`;
+  const seal = JSON.stringify({ outcome: "same", diff: sha(""), bodies: sha(bodies), wire: proof }) + "\n";
+  for (const [file, data] of [["bodies.txt", bodies], ["diff.txt", ""], ["handoff.json", seal], ["verdict.txt", "answers: same\n"]]) put(join(dir, file), data);
+  return `turns: plain: handoff sha256 ${sha(seal)}\n`;
+}
+
+test("new known GET reports require post-stop answer seals but historical GET reports still read", () => {
+  const at = join("change-plain", "p001", "answers");
+  const dir = results({ answerHandoffs: true, touch: (_, put, r) => {
+    const bins = new Set();
+    for (const s of r.schedule) {
+      for (const b of sides(s.comparison, s.i, r.P, r.Q)) bins.add(b);
+      const path = join(s.comparison, `p${String(s.i).padStart(3, "0")}`, "answers");
+      put(join(path, "confirmed.txt"), sameHandoff(put, path));
+    }
+    for (const b of bins) put(join("verify", `${b}.log`), sameHandoff(put, join("verify", b, "answers")));
+  } });
+  assert.equal(report(dir).exit, 0);
+  const verdict = join(dir, at, "verdict.txt");
+  writeFileSync(verdict, "answers: differ only as the plan's expected difference says\n");
+  const changed = report(dir);
+  assert.equal(changed.exit, 1);
+  has(changed.json.problems["change-plain"], "is not the verdict of the outcome");
+  writeFileSync(verdict, "answers: same\n");
+  rmSync(join(dir, at, "confirmed.txt"));
+  const missing = report(dir);
+  assert.equal(missing.exit, 1);
+  has(missing.json.problems["change-plain"], "confirmed.txt");
+  writeFileSync(join(dir, "answer-handoffs"), "not this run\n");
+  has(report(dir).json.refused, "answer-handoffs does not identify this run");
+  assert.equal(report(results()).exit, 0);
+});
+
 test("declarative replay checks the generated script and sealed batch count for both stages", () => {
   const request = { path: "/post", headers: ["Content-Type: text/plain"], method: "POST", body: "ok", batch: 3 };
   const wire = wireProof(request), edit = (p) => { p.workloads[0].request = request; };
-  const sha = (b) => createHash("sha256").update(b).digest("hex");
-  const confirmed = (put, dir, proof) => {
-    const bodies = `body 12 bytes as received, sha256 ${"1".repeat(16)} A and ${"1".repeat(16)} B\n`;
-    const seal = JSON.stringify({ outcome: "same", diff: sha(""), bodies: sha(bodies), wire: proof }) + "\n";
-    for (const [file, data] of [["bodies.txt", bodies], ["diff.txt", ""], ["handoff.json", seal], ["verdict.txt", "answers: same\n"]]) put(join(dir, file), data);
-    return `turns: plain: handoff sha256 ${sha(seal)}\n`;
-  };
   const dir = (mode) => results({ edit, touch: (res, put, r) => {
     const bins = new Set();
     for (const s of r.schedule) {
       for (const b of sides(s.comparison, s.i, r.P, r.Q)) bins.add(b);
       const d = join(s.comparison, `p${String(s.i).padStart(3, "0")}`, "answers");
       if (mode === "missing" && s.comparison === "change-plain" && s.i === 1) continue;
-      put(join(d, "confirmed.txt"), confirmed(put, d, wire));
+      put(join(d, "confirmed.txt"), sameHandoff(put, d, wire));
     }
-    for (const b of bins) put(join("verify", `${b}.log`), confirmed(put, join("verify", b, "answers"), mode === "old" ? undefined : wire));
+    for (const b of bins) put(join("verify", `${b}.log`), sameHandoff(put, join("verify", b, "answers"), mode === "old" ? undefined : wire));
   } });
   const valid = report(dir());
   assert.equal(valid.exit, 0, valid.md);

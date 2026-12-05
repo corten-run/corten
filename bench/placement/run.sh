@@ -77,6 +77,7 @@ mkdir -p "$RES"
 [ ! -f "$HOME/.cargo/env" ] || . "$HOME/.cargo/env"
 RUN_ID=$(cat /proc/sys/kernel/random/uuid)
 echo "$RUN_ID" >"$RES/run-id"
+(set -C; printf '%s\n' "$RUN_ID" >"$RES/answer-handoffs") || finish 1 "refused: cannot record this run's answer handoff requirement"
 [ "$DRY" = 0 ] || echo "DRY RUN: K=$K, R=$R, $TURN s turns; a test of the scripts, read for nothing" >"$RES/DRYRUN"
 cp -R "$PL" "$RES/plan"
 say() { echo "$*" | tee -a "$RES/progress.log"; }

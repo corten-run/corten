@@ -391,8 +391,9 @@ one of the commands above with its output under `<run dir>/log`:
    (`<run dir>/bodies-<workload>.txt`), and the row says "answers differ as recorded". Nobody
    reviewed that difference: the run recorded it.
 3. It runs each workload's pilot and then its gated part at the K that pilot sizes. After each
-   part it reads `answers/bodies.txt` of every placement the part was resolved to have (its
-   `plan/resolved.json`), so results that hold fewer are not read, and requires the two bodies
+   part it checks the post-stop answer handoff and verdict of every placement in
+   `plan/resolved.json`, so missing or changed evidence is not read. It reads the bodies line
+   through that handoff, not independently, and requires the two bodies
    the check kept: the release's on both sides of a pilot's or an A/A's placement, the release's and
    `main`'s in the change. `turns.sh` holds a placement of the change to the expected
    difference, which has the header lines that differ and a bodies line of the two bodies'
@@ -400,6 +401,13 @@ one of the commands above with its output under `<run dir>/log`:
    the same length fails it there. A pilot's or an A/A's placement has no
    expected difference: `turns.sh` holds its two sides to each other, and this holds them to the
    release's body.
+
+   New runs write their run ID in `answer-handoffs`. Their standalone report checks
+   the verification logs and each placement's `answers/confirmed.txt`, sealed difference, bodies
+   and verdict, for the known GET as well as declarative requests. Historical known-GET runs
+   without that field still read their saved verdicts; historical declarative runs still require
+   their existing request-bound proof. The seal detects changes relative to the recorded
+   confirmation, not replacement of an entire evidence tree and its confirmations.
 4. It reads each gated part's `report.json`, keeps the row as `<run dir>/row.md` and then adds
    it to the page, which it replaces whole from a file written beside it.
 

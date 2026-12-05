@@ -277,7 +277,7 @@ esac
 # then left running.
 halt A B || fail "stopping the two servers after their answers were compared failed or is unconfirmed: no verdict"
 answers put "$ans/verdict.txt" "$verdict" || exit 1
-[ "$wire" != yes ] || answers put "$ans/confirmed.txt" "turns: $workload: handoff sha256 $seal" || exit 1
+answers put "$ans/confirmed.txt" "turns: $workload: handoff sha256 $seal" || exit 1
 echo "$verdict"
 echo "turns: $workload: handoff sha256 $seal"
 turn() { # <pair> <base|head>: A's turns are the CSV's base rows, B's its head rows
