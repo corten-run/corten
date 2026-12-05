@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { Agent, createServer, get } from 'node:http';
+import { resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { records as catalogRecords } from '../../../../catalog/fixtures.mjs';
 
-const [image] = process.argv.slice(2);
-assert.ok(image, 'usage: node tests/json-terminal-informational.mjs IMAGE');
+const [image, tracer] = process.argv.slice(2);
+assert.ok(image, 'usage: node tests/json-terminal-informational.mjs IMAGE [STRACE_DIR]');
 const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', timeout: 30_000 }).trim();
 const name = 'drogon-json-informational-' + process.pid;
 const [id, record] = Object.entries(catalogRecords())[0];
@@ -55,11 +56,15 @@ function read(url) {
 try {
   upstream.listen(0, '0.0.0.0');
   await once(upstream, 'listening');
+  const port = upstream.address().port;
   docker('run', '-d', '--rm', '--name', name, '--cpus', '1', '--memory', '1g',
     '--label', 'agent.owner=codex', '--label', 'agent.task=i2412',
     ...(process.platform === 'linux' ? ['--add-host', 'host.docker.internal:host-gateway'] : []),
     '-p', '127.0.0.1::8080', '-e', 'CATALOG_SOURCE=api', '-e', 'MARKETPLACE_SOURCE=api',
-    '-e', 'API_BASE=http://host.docker.internal:' + upstream.address().port, image);
+    '-e', 'API_BASE=http://host.docker.internal:' + port,
+    ...(tracer ? ['-v', resolve(tracer) + ':/probe:ro', '-e', 'LD_LIBRARY_PATH=/probe',
+      '--entrypoint', '/probe/strace', image, '-f', '-yy', '-s', '128', '-o', '/proc/self/fd/1',
+      '-e', 'trace=shutdown,write,writev,sendto,sendmsg,close', '/usr/bin/env', '-u', 'LD_LIBRARY_PATH', '/app/server'] : [image]));
   launched = true;
   const base = 'http://127.0.0.1:' + docker('port', name, '8080/tcp').split(':').at(-1);
   let ready = false;
@@ -79,6 +84,24 @@ try {
   assert.equal(second.statusCode, 200);
   assert.deepEqual(second.body, record);
   console.log('catalog/informational: 502 then 200, 2 upstream GETs on 2 accepted connections');
+  if (tracer) {
+    const rows = docker('logs', name).split(/\r?\n/);
+    const reply = rows.findIndex(row => row.includes('HTTP/1.1 502') && / = [1-9]\d*$/.test(row));
+    const sent = rows.findIndex(row => row.includes('GET ' + path + ' HTTP/1.1') && row.includes(':' + port + ']>'));
+    const descriptor = row => /\b(\d+<TCP:\[[^\]]+\]>)/.exec(row ?? '')?.[1];
+    const original = descriptor(rows[sent]);
+    assert.ok(original && reply > sent, 'observed the upstream GET and the first 502 write');
+    const endpoint = original.slice(original.indexOf('<'));
+    const shutdown = rows.findIndex((row, i) => i > sent && row.includes(endpoint + ', SHUT_RDWR) = 0'));
+    const alias = descriptor(rows[shutdown]);
+    assert.ok(alias && alias !== original, 'observed shutdown on the duplicate descriptor');
+    const closes = [original, alias].map(fd =>
+      rows.findIndex((row, i) => i > shutdown && row.includes('close(' + fd + ') = 0')));
+    assert.ok(closes.every(i => i >= 0), 'observed both local descriptor closes');
+    const before = closes.filter(i => i < reply).length;
+    console.log('catalog/informational: ' + before + '/2 local closes before first 502');
+    assert.equal(before, 2, 'both local upstream descriptors close before the first 502 write');
+  }
 } finally {
   agent.destroy();
   try {

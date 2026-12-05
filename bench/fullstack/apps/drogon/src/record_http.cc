@@ -61,8 +61,9 @@ struct Read
         if (completed) return;
         completed = true;
         loop->invalidateTimer(watch);
-        if (result == Result::Ok && response && response->statusCode() >= drogon::k200OK &&
-            !response->ifCloseConnection() && idle.size() < 16)
+        const bool pooled = result == Result::Ok && response && response->statusCode() >= drogon::k200OK &&
+                            !response->ifCloseConnection() && idle.size() < 16;
+        if (pooled)
         {
             client->idleSince = std::chrono::steady_clock::now();
             idle.push_back(std::move(client));
@@ -74,13 +75,13 @@ struct Read
         }
         caller.reset();
         auto callback = std::move(done);
-        if (settleFailure && (result == Result::Failed || result == Result::Timeout))
+        if (settleFailure && !pooled)
         {
-            // Drogon can keep the TCP client until the failure callback returns.
+            // Drogon can keep the TCP client until its callback returns.
             // Trantor then queues socket removal; queue the reply behind that removal.
-            loop->queueInLoop([loop = loop, callback = std::move(callback), result]() mutable {
-                loop->queueInLoop([callback = std::move(callback), result] {
-                    callback(result, nullptr);
+            loop->queueInLoop([loop = loop, callback = std::move(callback), result, response]() mutable {
+                loop->queueInLoop([callback = std::move(callback), result, response = std::move(response)] {
+                    callback(result, response);
                 });
             });
         }
