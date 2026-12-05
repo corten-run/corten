@@ -1,0 +1,1 @@
+- The JSON API benchmark rejects truncated upstream replies. Corten's native record reads close their upstream connection before returning, including on timeout. Pages and forms are unchanged. See [#2412 JSON API r135 cannot pass its native audit for upstream retries and response completion](https://github.com/corten-run/corten/issues/2412).
