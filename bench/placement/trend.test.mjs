@@ -1388,7 +1388,10 @@ async function turned(t, name, perf, wrk, { once = false, stall = null, signal =
   const yielding = stubborn("aaaa", false, { yields: true });
   const r = await stopping(t, name, { base: "aaaa", head: "aaaa", servers: { base: yielding, head: yielding }, first: dir, pairs: 1, signal, when: "stalled", delay: 200 });
   const at = (f) => (existsSync(join(r.work, "compare", f)) ? readFileSync(join(r.work, "compare", f)) : null);
-  return { ...r, raw: at("raw-plain.log"), csv: at("counts-plain.csv")?.toString() ?? null, signals: exits && readFileSync(signals, "utf8") };
+  return {
+    ...r, raw: at("raw-plain.log"), csv: at("counts-plain.csv")?.toString() ?? null,
+    tools: at("turn-1-base.perf.tools.log")?.toString() ?? "", signals: exits && readFileSync(signals, "utf8"),
+  };
 }
 const RESULTS = "RESULT 100 0 0 0 0 0\n", COUNTED = "12345,,cycles:u,1000,100.00,,\n";
 
@@ -1399,7 +1402,7 @@ for (const [exits, diagnostic, signals] of [
 ]) test(`turns.sh refuses ${exits} tool completion and signals only a remaining child`, LINUX, async (t) => {
   const r = await turned(t, `turn-exits-${exits}`, COUNTED, RESULTS, { exits });
   assert.equal(r.status, 1, r.said);
-  assert.ok(r.said.includes(diagnostic), r.said);
+  assert.ok(r.tools.includes(diagnostic), r.tools);
   assert.equal(r.signals, signals);
   assert.equal(r.csv, "pair,version,requests,cycles_u\n");
   assert.equal(r.raw.length, 0);
@@ -1409,7 +1412,7 @@ for (const stall of ["wrk", "perf"]) {
   test(`turns.sh bounds a stalled ${stall} and records no row`, LINUX, async (t) => {
     const r = await turned(t, `turn-deadline-${stall}`, COUNTED, RESULTS, { stall });
     assert.equal(r.status, 1, r.said);
-    assert.match(r.said, new RegExp(`${stall} did not finish within`));
+    assert.match(r.tools, new RegExp(`${stall} did not finish within`));
     assert.equal(r.csv, "pair,version,requests,cycles_u\n");
     assert.equal(r.raw.length, 0);
     assert.ok(!existsSync(join(r.work, "self-exited")), `${stall} finished by itself before the supervisor stopped it`);
@@ -1456,7 +1459,7 @@ test("killing turns.sh closes the leases for the tools and the server", LINUX, a
   const r = await turned(t, "turn-kill-wrk", COUNTED, RESULTS, { stall: "wrk", signal: "SIGKILL" });
   assert.ok(r.sent, r.said);
   assert.equal(r.signal, "SIGKILL", r.said);
-  assert.match(r.said, /cancelled because the turn shell's input closed/);
+  assert.match(r.tools, /cancelled because the turn shell's input closed/);
   assert.equal(r.csv, "pair,version,requests,cycles_u\n");
   assert.equal(r.raw.length, 0);
   assert.deepEqual(await left(r.work), { running: [], busy: [] });

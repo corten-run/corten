@@ -6,26 +6,22 @@ import { closeSync, constants, fstatSync, openSync, writeSync } from "node:fs";
 const [seconds, pid, events, perfOutput, wrkOutput, loadCpus, ...wrkArgs] = process.argv.slice(2);
 const deadline = (Number(seconds) + 5) * 1000;
 const grace = 2000;
-process.stderr.on("error", () => {});
+let log;
+function report(reason) {
+  // Do not write to inherited stderr: writing to a full pipe can block before a timer or
+  // an exit callback runs. Keep the failure beside this turn in a new regular file.
+  try {
+    log ??= openSync(`${perfOutput}.tools.log`, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+    writeSync(log, `turn tools: ${reason}\n`);
+  } catch { /* storage failure cannot turn this into a successful turn */ }
+}
 if (!/^[1-9][0-9]*$/.test(seconds ?? "") || deadline > 2 ** 31 - 1 || !wrkArgs.length) {
-  console.error("turn tools: invalid turn duration or missing wrk arguments");
+  if (perfOutput) report("invalid turn duration or missing wrk arguments");
   process.exit(1);
 }
 
 const active = new Map();
 let output, startWrk, signalWork, escalation, reapLimit, stopping = false, startedWrk = false;
-let log, writes = 0, flushLimit;
-function report(reason) {
-  const line = `turn tools: ${reason}\n`;
-  // Failure diagnostics stay beside the turn even when the caller is not reading stderr.
-  // Do not reuse a pre-existing path or open a FIFO.
-  try {
-    log ??= openSync(`${perfOutput}.tools.log`, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
-    writeSync(log, line);
-  } catch { /* stderr is still best effort if the record cannot be written */ }
-  writes++;
-  process.stderr.write(line, () => { if (--writes === 0) clearTimeout(flushLimit); });
-}
 function closeOutput() {
   if (output !== undefined) closeSync(output);
   output = undefined;
@@ -36,7 +32,7 @@ function finish() {
   clearTimeout(escalation);
   clearTimeout(reapLimit);
   process.stdin.destroy();
-  if (writes && flushLimit === undefined) flushLimit = setTimeout(() => process.exit(1), 250);
+  if (log !== undefined) { closeSync(log); log = undefined; }
 }
 function stop(reason) {
   if (stopping) return;
