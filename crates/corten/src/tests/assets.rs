@@ -244,8 +244,12 @@ async fn a_matching_static_range_agrees_with_the_late_app_path() {
             assert!(early.headers().get_all(&name).iter().eq(late.headers().get_all(&name).iter()), "{offer:?}/{range}: {name}");
         }
         let bytes: &[u8] = if status == StatusCode::PARTIAL_CONTENT {
-            assert_eq!(early.headers()[header::CONTENT_RANGE], "bytes 157-1180/2048");
-            assert_eq!(late.headers()[header::CONTENT_RANGE], "bytes 157-1180/2048");
+            for headers in [early.headers(), late.headers()] {
+                assert_eq!(headers[header::CONTENT_RANGE], "bytes 157-1180/2048");
+                assert_eq!(headers[header::CONTENT_TYPE], "text/vtt; charset=utf-8");
+                assert_eq!(headers[header::CACHE_CONTROL], "no-cache");
+                assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+            }
             &BYTES[157..1181]
         } else {
             &[]
@@ -317,6 +321,9 @@ async fn a_matching_static_range_has_its_headers_and_bytes_on_the_connection() {
         assert_eq!(field(&range, "content-range"), Some("bytes 157-1180/2048"));
         assert_eq!(field(&range, "content-length"), Some("1024"));
         assert_eq!(field(&range, "content-encoding"), None);
+        assert_eq!(field(&range, "content-type"), Some("text/vtt; charset=utf-8"));
+        assert_eq!(field(&range, "cache-control"), Some("no-cache"));
+        assert_eq!(field(&range, "x-content-type-options"), Some("nosniff"));
         assert_eq!(field(&range, "vary"), Some("accept-encoding"));
         assert_eq!(field(&range, "etag"), Some(tag));
         assert_eq!(&body[..], &[b'x'; 1024]);
