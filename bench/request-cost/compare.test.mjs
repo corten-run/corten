@@ -85,7 +85,9 @@ function printed(file, measured, page = 4_096) {
   const port = 8080;
   const { head, end } = scenario?.afterPost ? postReadBounds(scenario.request(port)) : { head: 0, end: 0 };
   const post = scenario?.afterPost ? { postReads: { case: of.case, port, head, end, starts: Array(WARM + of.requests).fill(0) } } : {};
-  const fin = scenario?.replyAfterFin ? { finReply: { case: of.case, port, requestBytes: scenario.request(port).length, connections: WARM + of.requests } } : {};
+  const bound = (/** @type {number} */ n) => ({ armed: n, fired: scenario?.quiet ? n : 0 });
+  const fin = scenario?.quiet || scenario?.replyAfterFin ? { finReply: { case: of.case, port, requestBytes: scenario.request(port).length,
+    connections: WARM + of.requests, bound: { warm: bound(WARM), counted: bound(of.requests) } } } : {};
   const discard = scenario?.discardUpload ? { discardReads: { case: of.case, port, ...discardPlan(port), connections: WARM + of.requests } } : {};
   const drain = scenario?.closingDrain ? { drainReads: { case: of.case, port, ...closingDrainPlan(port), connections: WARM + of.requests } } : {};
   const reset = scenario?.bodyReset ? { resetReads: { case: of.case, port, ...resetPlan(port), connections: WARM + of.requests } } : {};
@@ -211,15 +213,19 @@ test("every retained post-body window proves the receive boundaries on all its o
   }
 });
 
-test("every retained half-close reply count carries the witness for the entire window", () => {
-  const name = "half-close-reply-own";
+for (const name of ["quiet-timeout-own", "quiet-timeout-10-own", "half-close-reply-own"]) test(`every retained ${name} count proves EOF and the expected timer branch`, () => {
   for (const [file, measured] of [[`count-${name}.json`, [20_000, 20_000, 20_002]], [`allocations-${name}.json`, [16_000, 16_000]]]) {
     const run = JSON.parse(printed(file, measured));
     assert.ok(figure(JSON.stringify(run), expect[file]), file + ": complete");
     const last = (run.windows ?? [run]).at(-1);
     const receipt = last.finReply;
-    for (const wrong of [undefined, { ...receipt, case: "quiet-timeout-own" }, { ...receipt, port: 80 },
-      { ...receipt, port: "8080" }, { ...receipt, requestBytes: receipt.requestBytes - 1 }, { ...receipt, connections: receipt.connections - 1 }]) {
+    const { warm, counted } = receipt.bound;
+    for (const wrong of [undefined, { ...receipt, case: "close-own" }, { ...receipt, port: 80 },
+      { ...receipt, port: "8080" }, { ...receipt, requestBytes: receipt.requestBytes - 1 }, { ...receipt, connections: receipt.connections - 1 },
+      { ...receipt, bound: undefined }, { ...receipt, bound: { warm: counted, counted: warm } },
+      { ...receipt, bound: { warm: { ...warm, fired: warm.fired === 0 ? warm.armed : 0 }, counted } },
+      { ...receipt, bound: { warm, counted: { ...counted, armed: counted.armed - 1 } } },
+      { ...receipt, bound: { warm, counted: { ...counted, fired: counted.fired === 0 ? counted.armed : 0 } } }]) {
       last.finReply = wrong;
       assert.equal(figure(JSON.stringify(run), expect[file]), null, file + ": incomplete or unbound");
     }

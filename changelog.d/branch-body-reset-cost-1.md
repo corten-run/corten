@@ -1,1 +1,2 @@
 - The [request-cost kit](https://github.com/corten-run/corten/blob/main/bench/request-cost/README.md#the-cases) counts an incomplete HTTP/1.1 upload whose client resets the connection, and checks that Corten reads the reset while the body is still pending.
+  ([#2724 Count the half-close paths of Corten's own HTTP/1.1 connection in the request-cost kit](https://github.com/corten-run/corten/issues/2724))

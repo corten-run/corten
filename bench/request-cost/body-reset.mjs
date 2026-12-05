@@ -30,7 +30,8 @@ export async function checkBodyResets(lines, { head, first, connections }) {
     const socket = open.get(fd);
     if (!socket) throw new Error("body reset trace used a socket it had not accepted");
     const fail = (/** @type {string} */ why) => new Error(`body reset trace ${why} on connection ${socket.number}`);
-    if (event === "writeAttempt" && !socket.reset) {
+    if (event === "writeAttempt") {
+      if (socket.reset) throw fail("attempted a write after the reset");
       if (socket.received !== head || socket.written >= CONTINUE.length) throw fail("attempted a write outside the interim reply");
     } else if (event === "write") {
       if (socket.reset || (socket.written += size) > CONTINUE.length) throw fail("wrote more than the interim reply");

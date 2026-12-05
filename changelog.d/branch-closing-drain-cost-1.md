@@ -1,1 +1,2 @@
 - The [request-cost kit](https://github.com/corten-run/corten/blob/main/bench/request-cost/README.md#the-cases) counts Corten's plain TCP closing drain with pipelined requests queued behind the final reply, and checks that the server reads them after shutting down its writing side.
+  ([#2724 Count the half-close paths of Corten's own HTTP/1.1 connection in the request-cost kit](https://github.com/corten-run/corten/issues/2724))

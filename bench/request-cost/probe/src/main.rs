@@ -227,6 +227,8 @@ async fn check_mode(address: std::net::SocketAddr, own: bool) -> std::io::Result
     Ok(())
 }
 
+#[cfg(feature = "own-http1")]
+mod fin_reply;
 mod stalled_offer;
 
 #[tokio::main(flavor = "current_thread")]
@@ -253,6 +255,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("prefills") => App::new(prefills_routes::router()),
         Some("check-mode") => App::new(mode_check::router()),
         Some("switch") => App::new(socket_switch::router()),
+        #[cfg(feature = "own-http1")]
         Some("fin-reply") => App::new(fin_reply_routes::router()),
         Some("discard") => App::new(discard_routes::router()).send_timeout(std::time::Duration::from_millis(4)),
         _ => return Err(usage.into()),
@@ -260,6 +263,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let requested = own_http1()?;
     let (app, own) = if requested { switched(app, requested)? } else { (app, false) };
     let app = access_log(app)?;
+    #[cfg(feature = "own-http1")]
+    if args[2] == "fin-reply" {
+        if !own {
+            return Err("fin-reply requires Corten's own HTTP/1.1 connection".into());
+        }
+        let listener = listen(port, &args[2], own)?;
+        let wrap = |stream| std::future::ready(Ok::<_, std::io::Error>(fin_reply::AfterFin::new(stream)));
+        return Ok(corten::serve_wrapped_with(vec![listener], wrap, app).await?);
+    }
     if args[2] == "stalled-offer" {
         if !own {
             return Err("stalled-offer requires Corten's own HTTP/1.1 connection".into());
@@ -394,14 +406,18 @@ async fn wait_for_quiet_timeout() -> &'static str {
     std::future::pending().await
 }
 
+#[cfg(feature = "own-http1")]
 #[corten::routes]
 mod fin_reply_routes {
     #[route("/wait", get = crate::wait_then_reply)]
     pub struct Wait;
 }
 
-async fn wait_then_reply() -> &'static str {
-    tokio::time::sleep(std::time::Duration::from_millis(8)).await;
+#[cfg(feature = "own-http1")]
+async fn wait_then_reply(ended: corten::ConnectionInfo<std::sync::Arc<tokio::sync::Notify>>) -> &'static str {
+    ended.0.notified().await;
+    // Also stay pending for a poll if the transport already saw EOF before this handler starts.
+    tokio::task::yield_now().await;
     "waited"
 }
 

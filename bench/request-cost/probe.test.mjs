@@ -11,7 +11,7 @@ import { Connection, send, sendEach } from "./probe.mjs";
 import { abandonedUpload, checkDiscardReads, CONTINUE, expectContinue } from "./abandoned-upload.mjs";
 import { checkClosingDrains } from "./closing-drain.mjs";
 import { checkBodyResets, resetUpload } from "./body-reset.mjs";
-import { checkFinReplies } from "./fin-reply.mjs";
+import { checkFinReplies, quietCalls, witnessedQuiet } from "./fin-reply.mjs";
 import { checkOfferWrites, offerCalls } from "./stalled-offer.mjs";
 import { cases, postReadBounds } from "./requests.mjs";
 import { checkPostReads, checkSplitReads, followReads } from "./split-reads.mjs";
@@ -46,6 +46,21 @@ const data = read("[sync] --> Success(0x25)");
 const eof = read("[sync] --> Success(0x0)");
 const write = (result = "[sync] --> Success(0x2)", fd = 4) => `SYSCALL[7,1](20) sys_writev ( ${fd}, 0x123, 1 ) ${result}`;
 const plan = { requestBytes: 37, connections: 1 };
+
+test("quiet-bound counts require the production arm and the expected last-reply branch", () => {
+  const part = (/** @type {string} */ name, /** @type {number} */ n) => `cfn=${name}\ncalls=${n} 0x0\n0x0 100\n`;
+  const unrelated = part("tokio::time::sleep", 240) + part("corten::h1::timer_elsewhere", 240) +
+    part("corten::h1::Conn<I>::write_last_again", 240) + part("probe::Conn<I>::write_last", 240);
+  const arm = part("corten::h1::timer", 239) + part("corten::h1::timer'2", 1);
+  const fire = part("<corten::h1::Conn<corten::watch::Watched<TcpStream>>>::write_last", 240);
+  assert.deepEqual(quietCalls(unrelated + arm + fire), { armed: 240, fired: 240 });
+  assert.deepEqual(quietCalls(unrelated + arm + fire.replace("cfn=", "fn=")), { armed: 240, fired: 0 });
+  assert.ok(witnessedQuiet(quietCalls(arm + fire), 240, true));
+  assert.ok(witnessedQuiet(quietCalls(arm), 240, false));
+  for (const [profile, timedOut] of [[unrelated, true], [fire, true], [arm, true], [arm + fire, false]]) {
+    assert.equal(witnessedQuiet(quietCalls(String(profile)), 240, Boolean(timedOut)), false);
+  }
+});
 
 test("a stalled offer's writes and shutdown follow that socket's EOF", async () => {
   const plan = { requestBytes: 37, connections: 1 };
@@ -95,7 +110,8 @@ test("an incomplete body reset is proved by a same-socket read error after the i
     [[...prefix, read("[sync] --> Failure(0x68)", 4, 4096, 2), close], /closed without reading the reset/],
     [[...prefix.slice(0, -1), reset, close], /did not read ECONNRESET after the first upload byte/],
     [[...prefix, write("[sync] --> Failure(0xb)"), reset, close], /attempted a write outside the interim/],
-    [[...prefix, reset, write(), close], /wrote more than the interim reply/],
+    [[...prefix, reset, write(), close], /attempted a write after the reset/],
+    [[...prefix, reset, write("[sync] --> Failure(0x20)"), close], /attempted a write after the reset/],
     [[...prefix, reset], /lacks a completed socket close/],
   ]) {
     assert.ok(why instanceof RegExp && Array.isArray(lines));

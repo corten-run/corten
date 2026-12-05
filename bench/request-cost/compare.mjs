@@ -66,6 +66,7 @@ import { cases, postReadBounds, recorded } from "./requests.mjs";
 import { discardPlan } from "./abandoned-upload.mjs";
 import { closingDrainPlan } from "./closing-drain.mjs";
 import { resetPlan } from "./body-reset.mjs";
+import { witnessedQuiet } from "./fin-reply.mjs";
 import { OFFER_REPLIES } from "./stalled-offer.mjs";
 
 /** Idle readings taken on each build, and the counts of a case `count.mjs` takes in a run. */
@@ -166,10 +167,11 @@ export function figure(text, expect, refused) {
   const whole = (/** @type {unknown} */ n) => Number.isSafeInteger(n) && /** @type {number} */ (n) >= 0;
   const scenario = cases[String(expect.case)];
   const turnover = scenario?.turnover;
+  const fin = scenario?.quiet || scenario?.replyAfterFin;
   const witnessed = (/** @type {any} */ reading) => {
     const receipt = scenario?.stalledOffer ? reading.offerReads : scenario?.bodyReset ? reading.resetReads : scenario?.closingDrain ? reading.drainReads : scenario?.discardUpload ? reading.discardReads
-      : scenario?.replyAfterFin ? reading.finReply : scenario?.afterPost ? reading.postReads : null;
-    if (!scenario?.afterPost && !scenario?.replyAfterFin && !scenario?.discardUpload && !scenario?.closingDrain && !scenario?.bodyReset && !scenario?.stalledOffer) return true;
+      : fin ? reading.finReply : scenario?.afterPost ? reading.postReads : null;
+    if (!scenario?.afterPost && !fin && !scenario?.discardUpload && !scenario?.closingDrain && !scenario?.bodyReset && !scenario?.stalledOffer) return true;
     if (receipt?.case !== expect.case || !Number.isSafeInteger(receipt.port) || receipt.port < 1 || receipt.port > 65535) return false;
     if (scenario.discardUpload) {
       const { head, first, tail } = discardPlan(receipt.port);
@@ -186,7 +188,9 @@ export function figure(text, expect, refused) {
     const request = scenario.request(receipt.port);
     if (scenario.stalledOffer) return receipt.requestBytes === request.length && receipt.replies === OFFER_REPLIES &&
       receipt.connections === WARM + found.requests && receipt.offers?.warm === WARM && receipt.offers?.counted === found.requests;
-    if (scenario.replyAfterFin) return receipt.requestBytes === request.length && receipt.connections === WARM + found.requests;
+    if (fin) return receipt.requestBytes === request.length && receipt.connections === WARM + found.requests &&
+      witnessedQuiet(receipt.bound?.warm, WARM, Boolean(scenario.quiet)) &&
+      witnessedQuiet(receipt.bound?.counted, found.requests, Boolean(scenario.quiet));
     const { head, bodyEnd, end } = postReadBounds(request);
     return receipt.head === head && receipt.end === end && Array.isArray(receipt.starts) &&
       receipt.starts.length === WARM + found.requests && receipt.starts.every((/** @type {unknown} */ offset) => whole(offset) && Number(offset) < bodyEnd - head);

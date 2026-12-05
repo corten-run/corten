@@ -6,7 +6,7 @@ import { createInterface } from "node:readline";
 import { abandonedUpload, checkDiscardReads, discardPlan, expectContinue } from "./abandoned-upload.mjs";
 import { checkClosingDrains, closingDrainPlan } from "./closing-drain.mjs";
 import { checkBodyResets, resetPlan, resetUpload } from "./body-reset.mjs";
-import { checkFinReplies } from "./fin-reply.mjs";
+import { checkFinReplies, quietCalls, witnessedQuiet } from "./fin-reply.mjs";
 import { checkOfferWrites, offerCalls, OFFER_REPLIES } from "./stalled-offer.mjs";
 import { checkPostReads, checkSplitReads, followReads } from "./split-reads.mjs";
 import net from "node:net";
@@ -422,12 +422,13 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   const directory = mkdtempSync(join(scratch, "run-"));
   const out = join(directory, "callgrind");
   const options = ["--separate-threads=yes", "--compress-strings=no", "--compress-pos=no"];
-  const { configuration, hosts, own, accessLog, turnover, afterPost, replyAfterFin, discardUpload, closingDrain, bodyReset, stalledOffer, request } = /** @type {typeof cases[string]} */ (cases[name]);
+  const { configuration, hosts, own, accessLog, turnover, afterPost, quiet, replyAfterFin, discardUpload, closingDrain, bodyReset, stalledOffer, request } = /** @type {typeof cases[string]} */ (cases[name]);
+  const fin = quiet || replyAfterFin;
   if (turnover && depth !== 1) throw new Error(`${name} takes only depth one`);
   const pace = turnover && allocations ? TURNOVER_ALLOCATION_PACE : undefined;
   const split = cases[name]?.split;
   const trace = join(directory, "syscalls");
-  if (split || afterPost || replyAfterFin || discardUpload || closingDrain || bodyReset || stalledOffer) options.push("--trace-syscalls=yes", `--log-file=${trace}`);
+  if (split || afterPost || fin || discardUpload || closingDrain || bodyReset || stalledOffer) options.push("--trace-syscalls=yes", `--log-file=${trace}`);
   const probe = await start(binary, configuration, { cpu, port, hosts, own, accessLog, callgrind: { out, options } });
   /** The files of a dump, one a thread: `callgrind.<part>-<thread>`. */
   const written = (/** @type {number} */ part) => readdirSync(directory).filter((file) => new RegExp(`^callgrind\\.${part}-\\d+$`).test(file));
@@ -477,11 +478,18 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   let drainReads;
   let resetReads;
   let offerReads;
-  if (split || afterPost || replyAfterFin || uploadPlan || closingDrain || stalledOffer) {
+  if (split || afterPost || fin || uploadPlan || closingDrain || stalledOffer) {
     const bytes = request(port);
     const lines = createInterface({ input: createReadStream(trace), crlfDelay: Infinity });
     if (afterPost) postReads = { case: name, port, ...await checkPostReads(lines, { ...postReadBounds(bytes), connections: WARM + COUNTED }) };
-    else if (replyAfterFin) finReply = { case: name, port, ...await checkFinReplies(lines, { requestBytes: bytes.length, connections: WARM + COUNTED }) };
+    else if (fin) {
+      const wire = await checkFinReplies(lines, { requestBytes: bytes.length, connections: WARM + COUNTED });
+      const bound = { warm: quietCalls(read("callgrind.1-01")), counted: quietCalls(read("callgrind.2-01")) };
+      if (!witnessedQuiet(bound.warm, WARM, Boolean(quiet)) || !witnessedQuiet(bound.counted, COUNTED, Boolean(quiet))) {
+        throw new Error(`${name}: unexpected quiet-bound calls (armed/fired): ${bound.warm.armed}/${bound.warm.fired} warm, ${bound.counted.armed}/${bound.counted.fired} counted`);
+      }
+      finReply = { case: name, port, ...wire, bound };
+    }
     else if (bodyReset) resetReads = { case: name, port, ...await checkBodyResets(lines, { ...resetPlan(port), connections: WARM + COUNTED }) };
     else if (uploadPlan) discardReads = { case: name, port, ...await checkDiscardReads(lines, { ...uploadPlan, connections: WARM + COUNTED }) };
     else if (closingDrain) drainReads = { case: name, port, ...await checkClosingDrains(lines, { ...closingDrainPlan(port), connections: WARM + COUNTED }) };

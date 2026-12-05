@@ -75,7 +75,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `switch`, `switch-own` | `switch`, with `App::own_http1` off and on | `GET /socket` with a WebSocket handshake, once per connection | 101, `Connection: upgrade`, `Upgrade: websocket`, the expected `Sec-WebSocket-Accept`, `88 00` (an empty WebSocket close frame, hexadecimal), then EOF |
 | `close`, `close-own` | `switch`, with `App::own_http1` off and on | `GET /socket` with `Connection: close`, once per connection | 200, `Connection: close`, length-framed `ok`, then EOF |
 | `quiet-timeout-own`, `quiet-timeout-10-own` | `quiet`, with `App::own_http1(true)` and a 4 ms send timeout | `GET /wait` over HTTP/1.1 or HTTP/1.0, then close only the client's writing side while the handler stays pending | Bodyless 503 at the request's HTTP version, `Cache-Control: private, no-store`, `Connection: close` only for HTTP/1.1, then clean EOF |
-| `half-close-reply-own` | `fin-reply`, with `App::own_http1(true)` and the default send timeout | HTTP/1.1 `GET /wait`, then close only the client's writing side while the handler sleeps for 8 ms | Plain `200` with `waited`, one `Content-Length`, no `Connection` field, then clean EOF |
+| `half-close-reply-own` | `fin-reply`, with `App::own_http1(true)` and the default send timeout | HTTP/1.1 `GET /wait`, then close only the client's writing side while the handler waits for the socket's EOF | Plain `200` with `waited`, one `Content-Length`, no `Connection` field, then clean EOF |
 | `abandoned-upload-cap-own` | `discard`, with `App::own_http1(true)` and a 4 ms send timeout | An HTTP/1.1 POST with `Expect: 100-continue`: send one byte to the handler, then 24 KiB to discard, without completing the body or sending FIN | One exact interim 100, then an empty 503 with `Cache-Control: private, no-store` and `Connection: close`, then clean EOF |
 | `closing-drain-own` | `switch`, with `App::own_http1(true)` over plain TCP | `GET /socket` with `Connection: close`, then 128 queued GETs and FIN on that socket | One length-framed 200 with `ok` and `Connection: close`, then clean EOF |
 | `body-reset-own` | `api`, with `App::own_http1(true)` | `POST /baseline11?a=1&b=2` with `Expect: 100-continue`, one byte of the declared 400, then TCP reset after that byte is read | One exact `100 Continue` before the reset; no final reply is expected |
@@ -408,12 +408,15 @@ The quiet-timeout cases instead use a 4 ms send timeout and the clock's 10 ms mi
 They use the same settle time and count the whole connection, including the clock's work.
 They do not isolate the quiet timer's cost or subtract the idle work of a faster tick.
 
-The delayed `200` uses the default send timeout. The answer capture checks the wire only.
-For each counted window (including allocation counts), the kit also reads the serving thread's
+The delayed `200` uses the default send timeout. A probe-only wrapper notifies that connection's
+handler when a real read reports EOF; the handler yields before returning. The wrapper passes
+through the underlying reads and writes unchanged. The answer capture checks the wire only.
+For each counted quiet `503` or delayed `200` window (including allocation counts), the kit reads the serving thread's
 syscall trace: every accepted socket, including warm-up, must read exactly the request and then
 EOF on a nonempty read before its first write attempt. The write must eventually send bytes;
-the client checks the whole answer and clean EOF. An ordinary `200` written before the server
-read EOF is not evidence for this case. The count includes the delay's timer and turnover;
+the client checks the whole answer and clean EOF. In each serving-thread profile, every
+connection must arm the quiet timer, and only the timed-out connections may call the last-reply
+writer. The count includes the EOF notification, handler yield and turnover;
 it does not measure latency or the quiet bound's cost in isolation.
 
 The abandoned upload declares 32 KiB, waits for an exact HTTP/1.1 `100 Continue`, then sends one

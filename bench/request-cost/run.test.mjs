@@ -476,8 +476,10 @@ function seedReadings(at) {
     const post = scenario?.afterPost ? { postReads: {
       case: expect.case, port, head, end, starts: Array(WARM + expect.requests).fill(0),
     } } : {};
-    const fin = scenario?.replyAfterFin ? { finReply: {
+    const bound = (/** @type {number} */ n) => ({ armed: n, fired: scenario?.quiet ? n : 0 });
+    const fin = scenario?.quiet || scenario?.replyAfterFin ? { finReply: {
       case: expect.case, port, requestBytes: scenario.request(port).length, connections: WARM + expect.requests,
+      bound: { warm: bound(WARM), counted: bound(expect.requests) },
     } } : {};
     const discard = scenario?.discardUpload ? { discardReads: {
       case: expect.case, port, ...discardPlan(port), connections: WARM + expect.requests,
