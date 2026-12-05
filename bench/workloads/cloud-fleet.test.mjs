@@ -10,7 +10,7 @@ import * as contract from "./cloud-contract.mjs";
 import { host as catalogHost } from "../catalog/droplet-contract.mjs";
 import { groupNames, selectedApps } from "./registry.mjs";
 import { accountId, archive, campaign, commit, context, harness, metadata, subject, syntheticDelivery, syntheticInspection, syntheticPlacement, syntheticProviderRequest } from "./cloud-fixtures.mjs";
-import { campaignOutcome, controllerFailure, controllerState, parseDropletArgs, unitQuery } from "./cloud-options.mjs";
+import { bootstrapMarkerRecoveryRow, campaignOutcome, controllerFailure, controllerState, parseDropletArgs, unitQuery } from "./cloud-options.mjs";
 import { bootstrapMarker, bootstrapReadScript, remoteFiles } from "./cloud-remote.mjs";
 import { digest, treeHash } from "./cloud-local.mjs";
 import { guardianSource, guardianSha256 } from "./cloud-control-runtime.mjs";
@@ -313,7 +313,8 @@ test("group launch permits exact siblings but reserves only this group's complet
   await assert.rejects(h.task({}, options).launch()); assert.equal(h.creates, 1);
 });
 
-for (const mode of ["ordinary", "cancel", "recover-marker-pending", "recover-marker-ready"]) test(mode.startsWith("recover-marker")
+for (const mode of ["ordinary", "cancel", "recover-marker-pending", "recover-marker-ready", "recover-marker-changed", "recover-marker-lock",
+  "recover-marker-expired", "recover-marker-unsent"]) test(mode.startsWith("recover-marker")
   ? `a verified Browser marker drain enters ordinary failed-setup retirement, never native replay (${mode})`
   : mode === "cancel"
   ? "cancellation at acknowledged valid setup proof preserves the host and lock"
@@ -341,13 +342,51 @@ for (const mode of ["ordinary", "cancel", "recover-marker-pending", "recover-mar
   t.after(async () => { kernel.stdin.end(); assert.equal(await closed, 0, stderr); });
   const token = fleet.jobs.find((row) => row.group === group).token;
   kernel.stdin.write(JSON.stringify({ mode: "setup-fleet", token, source: guardianSource }) + "\n");
-  let originalMarker, observation = (value) => value;
+  const retirementPath = join(h.local, "failed-setup-host.json"), lock = join(h.local, "operation.lock");
+  let originalMarker, observation = (value) => value, guestFault, replacement, offset = 0, preflightExpired = false,
+    unsent = mode === "recover-marker-unsent", deleteExpiry;
+  if (mode === "recover-marker-expired") {
+    const real = Date.now;
+    t.mock.method(Date, "now", () => real() + offset);
+  }
   const run = async (binary, args, timeout, allowFail, expiry, control) => {
+    if (binary === "doctl" && args[0] === "account" && recoverMarker && originalMarker) {
+      const saved = h.saved();
+      if (mode === "recover-marker-changed" && !replacement && saved.preBootstrapTerminal) {
+        saved.preBootstrapTerminal.markerReceiptSha256 = "f".repeat(64);
+        replacement = Buffer.from(JSON.stringify(saved));
+        writeFileSync(h.statePath, replacement);
+      }
+      if (mode === "recover-marker-lock" && !replacement && saved.preBootstrapTerminal) {
+        replacement = readFileSync(lock);
+        fs.renameSync(lock, lock + ".original");
+        writeFileSync(lock, replacement);
+      }
+      if (mode === "recover-marker-expired" && !preflightExpired && existsSync(retirementPath)) {
+        preflightExpired = true; offset += 65000;
+      }
+    }
+    if (binary === "doctl" && args[2] === "delete") {
+      deleteExpiry = expiry;
+      if (unsent && expiry !== undefined) {
+        unsent = false;
+        assert.ok(allowFail && h.saved().deletionIntentAt);
+        return { status: 1, stdout: "", deleteNotDispatched: true };
+      }
+    }
     if (binary === "ssh" && args.at(-1).includes("CORTEN_MARKER_RECOVERY")) {
       const s = h.saved(), { stdout } = h.run(binary, [...args.slice(0, -1), unitQuery(s)], timeout, allowFail);
-      const { request, receipt } = originalMarker;
-      const marker = markerCode === 0 ? `${JSON.stringify(bootstrapMarker(s))}\n` : null;
-      return { status: 0, stdout: JSON.stringify(observation({ request, receipt, result: receipt.result, host: receipt.host, marker, stdout })) };
+      const unit = guestFault === "live-unit" ? stdout.replace("ActiveState=inactive", "ActiveState=active") : stdout;
+      kernel.stdin.write(JSON.stringify({ markerReader: args.at(-1), markerFault: guestFault, unit,
+        marker: markerCode === 0 ? `${JSON.stringify(bootstrapMarker(s))}\n` : null }) + "\n");
+      const line = await lines.next(); assert.equal(line.done, false, stderr);
+      const result = JSON.parse(line.value);
+      if (guestFault) {
+        assert.equal(result.status, 1, guestFault);
+        assert.equal(result.stdout.length, 0, guestFault);
+      }
+      if (result.status === 0) result.stdout = JSON.stringify(observation(JSON.parse(result.stdout)));
+      return result;
     }
     if (!control) return h.run(binary, args, timeout, allowFail);
     const s = h.saved(), script = args.at(-1), request = control.request;
@@ -389,12 +428,24 @@ for (const mode of ["ordinary", "cancel", "recover-marker-pending", "recover-mar
     await assert.rejects(launch(), /synthetic marker timeout/);
     assert.equal(await h.task({ run }).collect(), 3);
     assert.equal(h.saved().control.ledger.at(-1).localTerminal, false);
+    const saved = h.saved(), markerRow = saved.control.ledger.at(-1);
+    assert.equal(bootstrapMarkerRecoveryRow(saved), markerRow, "the producer's exact SSH payload is recoverable");
+    markerRow.request.invocation.requestSha256 = digest(`set -euo pipefail\n${bootstrapReadScript}\n:\n`);
+    assert.equal(bootstrapMarkerRecoveryRow(saved), undefined, "another SSH payload cannot authorize recovery");
     unlinkSync(join(h.local, "operation.lock"));
     unlinkSync(join(h.base, ".groups-launch.lock"));
     const collect = () => h.task({ run, recoveryApproval: { policy: "failed-bootstrap-marker-only",
       reservationSha256: digest(readFileSync(h.statePath)) } }, { recoverBootstrapMarker: true }).collect();
     const bytes = readFileSync(h.statePath);
-    for (const corrupt of [
+    if (mode === "recover-marker-ready") {
+      for (guestFault of ["missing-receipt", "admission-present", "admission-unreadable", "live-unit"]) {
+        await assert.rejects(collect(), /marker recovery proof unavailable/);
+        assert.equal(h.deletes, 0);
+        assert.deepEqual(readFileSync(h.statePath), bytes);
+      }
+      guestFault = undefined;
+    }
+    if (["recover-marker-pending", "recover-marker-ready"].includes(mode)) for (const corrupt of [
       (p) => ({ ...p, request: { ...p.request, sequence: 0 } }),
       (p) => ({ ...p, receipt: { ...p.receipt, samples: [] } }),
       (p) => ({ ...p, result: { ...p.result, code: 1 } }),
@@ -408,13 +459,53 @@ for (const mode of ["ordinary", "cancel", "recover-marker-pending", "recover-mar
       assert.equal(h.deletes, 0);
     }
     observation = (value) => value;
-    assert.equal(await collect(), 1);
+    if (mode === "recover-marker-changed") {
+      await assert.rejects(collect(), /marker recovery state changed/);
+      assert.ok(replacement);
+      assert.deepEqual(readFileSync(h.statePath), replacement);
+      assert.equal(h.deletes, 0);
+      return;
+    }
+    if (mode === "recover-marker-lock") {
+      await assert.rejects(collect(), /operation.lock was replaced/);
+      assert.ok(replacement);
+      assert.deepEqual(readFileSync(lock), replacement);
+      assert.equal(h.deletes, 0);
+      assert.equal(h.saved().control.ledger.at(-1).request.invocation.id, originalMarker.request.invocation.id);
+      return;
+    }
+    if (mode === "recover-marker-expired" || mode === "recover-marker-unsent") {
+      if (unsent) {
+        const rename = fs.renameSync;
+        t.mock.method(fs, "renameSync", (from, to) => {
+          if (basename(from).startsWith("state.json.delete-unsent-restore-")) throw new Error("synthetic torn withdrawal");
+          return rename(from, to);
+        });
+        syncBuiltinESMExports();
+        try { await assert.rejects(collect(), /synthetic torn withdrawal/); }
+        finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
+        assert.ok(h.saved().deletionIntentAt, "the torn withdrawal leaves its original intent intact");
+      } else {
+        await assert.rejects(collect(), /current retirement proof expired/);
+        assert.ok(preflightExpired);
+        assert.equal(h.saved().status, "starting");
+        assert.equal(h.saved().deletionIntentAt, undefined);
+      }
+      assert.equal(h.deletes, 0);
+      const old = readFileSync(retirementPath);
+      assert.equal(JSON.parse(old).schema, "benchmark-failed-setup-retirement/v2");
+      assert.equal(await collect(), 1);
+      assert.deepEqual(readFileSync(join(h.local, `failed-setup-host.interrupted-${digest(old)}.json`)), old);
+    } else {
+      assert.equal(await collect(), 1);
+    }
     const s = h.saved(), row = s.control.ledger.find((entry) => entry.request.invocation.id === originalMarker.request.invocation.id);
     assert.equal(row.localTerminal, true); assert.equal(row.code, markerCode);
     assert.equal(s.preBootstrapTerminal.markerReceiptSha256, digest(JSON.stringify(originalMarker.receipt)));
     assert.equal(s.status, "retired"); assert.equal(s.retirement.kind, "setup-failed"); assert.ok(s.destroyedAt);
     assert.equal(s.bootstrapReady, undefined); assert.equal(s.control.monitor.phase, "pending");
     assert.equal(s.fullGroupQualified, false); assert.equal(h.inspections, 0); assert.equal(h.deletes, 1);
+    assert.equal(deleteExpiry, JSON.parse(readFileSync(retirementPath)).startedAtMs + 60000);
     verifyFailedSetupRetirement(h.local, s);
     assert.equal(await collect(), 1);
     assert.equal(h.deletes, 1);

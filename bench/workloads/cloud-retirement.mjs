@@ -1699,6 +1699,7 @@ def record(kind, limit=8192):
     return json.loads(read(root / (kind + '-' + identifier + '.json'), limit))
 marker = pathlib.Path('/bench/bootstrap-ready.json')
 stdout = subprocess.check_output(${JSON.stringify(unitQuery(state).split(" "))}, timeout=5).decode()
+assert [line for line in stdout.splitlines() if line.startswith('ActiveState=')] in (['ActiveState=inactive'], ['ActiveState=failed'])
 assert subprocess.check_output(['systemctl', 'show', unit, '--all', '--property=Job'], timeout=5) == b'Job=\\n'
 print(json.dumps(dict(request=record('request'), receipt=record('receipt', 8 * 1024 * 1024), result=record('result'),
     marker=read(marker, 1024).decode() if os.path.lexists(marker) else None,

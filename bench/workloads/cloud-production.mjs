@@ -162,6 +162,8 @@ export async function productionPlan(options, { repo = checkout, run, compiler =
       for (const path of ["bench/workloads/registry.mjs", "bench/workloads/cloud-contract.mjs", "bench/workloads/cloud-remote.mjs"])
         assert.equal((await run("git", ["show", `${saved.commit}:${path}`])).stdout, loadedSources.get(path), "measured group layout or remote job differs");
       const { stagedChildIntent } = await import("./fleet.mjs");
+      launchHostKey(local, saved);
+      launchHostKeySha256 = saved.launchHostKeySha256;
       recovery = { policy: bootstrapMarkerRecoveryPolicy, measuredCommit: saved.commit, hostId: saved.id, unit: saved.unit,
         invocation: row.request.invocation.id, intent: stagedChildIntent(physicalRequest, saved) };
     } else if (options.cancelMixedWait) {

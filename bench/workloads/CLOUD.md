@@ -548,8 +548,12 @@ launch-pinned SSH. A missing receipt, a mismatched marker or boot, a live unit,
 or any evidence of native admission refuses. It neither retries the marker nor
 registers a monitor. It records the original receipt's digest alongside the
 terminal observation, then uses the existing failed-setup archive and fresh
-host proof, which must see the same receipt. Only that path can retire the
-exact host. It cannot qualify an attempt or make an unsettled attempt retryable.
+host proof, which must see the same receipt. Each state write and the DELETE
+recheck the saved bytes and operation lock. The proof expires 60 seconds
+after its query starts; only a positive acknowledgement that the DELETE was
+not sent can withdraw a saved intent and allow a fresh proof. Only this path
+can retire the exact host. It cannot qualify an attempt or make an unsettled
+attempt retryable.
 
 For `offline-never-started` and `create-errored-contradicted` it adds fixed text
 naming the pinned route, `--collect --unused-bootstrap-known-hosts`; for

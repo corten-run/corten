@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
 import { preloginUserData, roundName, savedLoadLayout, savedPlacement, selection, stagedFleet, terminalUnit, validateState } from "./cloud-contract.mjs";
-import { bootstrapReadScript } from "./cloud-remote.mjs";
 
 export const useBootstrapSshKeepalive = (fleet) => stagedFleet(fleet) && !!fleet.single && !fleet.single.offlineHandoff
   && ["json-api", "fullstack-browser"].includes(fleet.single.group);
@@ -275,9 +274,12 @@ export function cancellationState(value) {
 }
 export const unitQuery = (s) => `systemctl show ${s.unit} --property=Id --property=LoadState --property=FragmentPath --property=ActiveState --property=Restart --property=MainPID --property=ExecMainCode --property=ExecMainStartTimestamp`;
 const commandSha256 = (command) => createHash("sha256").update(`set -euo pipefail\n${command}\n`).digest("hex");
-const matchesSsh = (row, command) => row?.request.invocation.channel === "ssh"
-  && row.request.invocation.requestSha256 === commandSha256(command);
-const acknowledgedSsh = (row, command) => row?.localTerminal === true && row.code === 0 && matchesSsh(row, command);
+const matchesSsh = (row, sha256) => row?.request.invocation.channel === "ssh"
+  && row.request.invocation.requestSha256 === sha256;
+const acknowledgedSsh = (row, command) => row?.localTerminal === true && row.code === 0 && matchesSsh(row, commandSha256(command));
+// The original bootstrapReadScript with its SSH stdin framing. Keep this
+// historical digest without importing controller code into the provider worker.
+const bootstrapMarkerReadSha256 = "cd8e72c1140baa750ca9cdd8c1c605531ecc625c0b35b5c79eeba6f176bf78f0";
 
 export const bootstrapMarkerRecoveryPolicy = "failed-bootstrap-marker-only";
 export function bootstrapMarkerRecoveryRow(s) {
@@ -292,7 +294,7 @@ export function bootstrapMarkerRecoveryRow(s) {
   if (rows.length < 3 || !rows.every((row, i) => row === ledger[i] && !row.request.seal)
     || !rows.slice(0, -1).every((row) => row.localTerminal)
     || !rows.some((row) => acknowledgedSsh(row, `systemctl start ${s.unit}`))
-    || !acknowledgedSsh(rows.at(-2), unitQuery(s)) || !matchesSsh(last, bootstrapReadScript)
+    || !acknowledgedSsh(rows.at(-2), unitQuery(s)) || !matchesSsh(last, bootstrapMarkerReadSha256)
     || last.request.invocation.deadlineMs > 30000) return;
   if (recovered ? last.localTerminal && [0, 3].includes(last.code) && ledger.slice(rows.length).every((row) => row.request.epoch === "collection")
     : last.localTerminal === false && rows.length === ledger.length) return last;

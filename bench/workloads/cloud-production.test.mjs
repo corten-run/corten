@@ -1579,12 +1579,18 @@ test("Browser marker recovery binds a fresh descendant approval and does not dis
   await assert.rejects(preview(), /merged repair controller required/);
   flags.wrongHead = true;
   deps.compiler = () => false; // This mode cannot run native replay.
+  const keyPath = join(h.local, "known_hosts"), key = readFileSync(keyPath);
+  writeFileSync(keyPath, "changed launch key\n");
+  await assert.rejects(preview(), /saved host key differs from launch/);
+  assert.equal(markerReads, 0);
+  writeFileSync(keyPath, key);
   assert.equal(await preview(), 3);
   const view = stdout.at(-1), state = readFileSync(h.statePath);
   assert.equal(view.controllerCommit, "b".repeat(40));
   assert.equal(view.recovery.measuredCommit, commit);
   assert.equal(view.recovery.invocation, h.saved().control.ledger.at(-1).request.invocation.id);
   assert.equal(view.reservationSha256, digest(state));
+  assert.equal(view.launchHostKeySha256, digest(key));
   assert.match(view.declaration, /local-process-tree-gone/);
   assert.equal(markerReads, 0);
   await assert.rejects(productionMain([...collect, "--approve-reviewed-merged-ready", "d".repeat(64)], deps), /exact action required/);
