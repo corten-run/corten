@@ -1056,13 +1056,11 @@ pub enum Failure {
     WrongMethod,
     /// A route has this URL, and no route in the app has a handler for this method (`PROPFIND`,
     /// `QUERY`, or `PUT` in an app that routes none), nor takes every method (`any`): the router's
-    /// 501, with no `Allow` (RFC 9110 9.1). Only the router's is this, and only while its body is
-    /// still empty with a size known to be zero and a middleware has not turned it into another
-    /// status. A middleware's body that is not plain text is kept as written; a plain-text one is
-    /// [`Failure::Rejected`] with status 501, as a handler's plain-text `501` is; an empty body
-    /// of unknown size (a wrapping or streaming middleware) is sent as a bare 501 with no error
-    /// page. A `501` a handler or a middleware answers (`Error::status(NOT_IMPLEMENTED)`, or the
-    /// bare status) is [`Failure::Failed`].
+    /// 501, with no `Allow` (RFC 9110 9.1). Only the router's is this, and only while the body has
+    /// ended with a size known to be zero and a middleware has not changed the status. Unencoded
+    /// plain text held in memory is [`Failure::Rejected`] with status 501; other bodies, including
+    /// streams whose size is unknown or that have not ended, are kept as written. An otherwise
+    /// empty `501` a handler or middleware answers is [`Failure::Failed`].
     UnknownMethod,
     /// A write another site sent (403), refused before anything else ran.
     CrossSite,
@@ -4179,7 +4177,6 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
     signal: &crate::Signal,
     page: &mut RequestPage,
 ) -> Response {
-    use http_body::Body as HttpBody;
     let req = pending.get();
     let offline = req.method() == http::Method::GET && shared.offline.as_deref() == Some(req.uri().path());
     // A browser: the runtime (whose whole-page fetch asks for `*/*`), or a document request that
@@ -4254,11 +4251,11 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
     // more value every request's future holds across the await below.
     #[cfg(debug_assertions)]
     let keeps_detail = res.extensions().get::<KeepsDetail>().is_some();
-    let empty_error = res.body().size_hint().exact() == Some(0);
+    let empty_error = res.body().is_known_empty();
     // The router's mark counts only while its empty `501` is still the answer: a middleware that
     // turned it into another status, or wrote a body of its own, answered it itself, and that
-    // answer is kept as on the JSON path (a plain-text body as a rejection, below; an empty one of
-    // unknown size as it is).
+    // answer is kept as on the JSON path (plain text held in memory as a rejection, below;
+    // a body not known to be empty as it is).
     let cause = res
         .extensions()
         .get::<Cause>()
@@ -4267,10 +4264,14 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
     // An extractor's rejection (a form field missing, a path segment that does not parse) is
     // plain text written for a developer. A browser gets the error page instead, with the text
     // under it in dev mode; any other client (probes, webhooks) still gets the text.
-    let rejection = failed.is_none() && cause.is_none() && browser && crate::api::is_plain_text(res.headers());
+    let rejection = failed.is_none()
+        && cause.is_none()
+        && browser
+        && crate::api::is_unencoded_plain_text(res.headers())
+        && res.body().held().is_some();
     if failed.is_none() && cause.is_none() && !empty_error && !rejection {
         // A failure sent as it is: to a client that does not ask for HTML, or with a body that is
-        // not plain text. Its marks go out with it.
+        // streamed, encoded or not plain text. Its marks go out with it.
         return res;
     }
     // What the handler and the app's middleware said besides the body (a request id,
@@ -4351,13 +4352,14 @@ fn no_assets(path: &'static str) -> crate::assets::AssetUrl<'static> {
 /// handler's own (a refusal, a failure no handler answered) is never shared, by the app's cache
 /// rule or another app's that relays it inline. A plain-text failure a browser gets the error page
 /// for (an extractor's rejection is marked where it was made) is only that: a handler's own is
-/// its answer.
+/// its answer. A 416's `Content-Range` describes the selected representation, not the error body.
 fn carried(kept: HeaderMap, marks: crate::cache::Marks, mut res: Response) -> Response {
     marks.put(&mut res);
     if kept.is_empty() {
         return res;
     }
     use http::header::Entry;
+    let range_refusal = res.status() == StatusCode::RANGE_NOT_SATISFIABLE;
     let headers = res.headers_mut();
     if !marks.no_store && kept.get_all(header::CACHE_CONTROL).iter().any(|line| crate::cache::mentions_no_store(line.as_bytes()))
     {
@@ -4377,13 +4379,15 @@ fn carried(kept: HeaderMap, marks: crate::cache::Marks, mut res: Response) -> Re
                     | header::CONTENT_ENCODING
                     | header::CONTENT_LANGUAGE
                     | header::CONTENT_DISPOSITION
-                    | header::CONTENT_RANGE
                     | header::TRANSFER_ENCODING
+                    | header::TRAILER
                     | header::ETAG
                     | header::LAST_MODIFIED
                     | header::CACHE_CONTROL
                     | header::VARY
-            ) || key.as_str().starts_with("corten-");
+            ) || (key == header::CONTENT_RANGE && !range_refusal)
+                || matches!(key.as_str(), "content-digest" | "repr-digest")
+                || key.as_str().starts_with("corten-");
             if !replaced {
                 if let Entry::Vacant(entry) = headers.entry(key) {
                     kept_name = Some(entry.insert_entry(value));

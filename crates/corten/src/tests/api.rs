@@ -616,6 +616,238 @@ async fn api_routes_answer_every_failure_as_json_whatever_the_client_accepts() {
 }
 
 #[tokio::test]
+async fn api_failure_media_type_uses_the_whole_type_without_case() {
+    for (content_type, converted) in [("Text/Plain; charset=utf-8", true), ("text/plainx", false)] {
+        let router = App::new(Routes::new())
+            .api::<ApiRoot>(|api| {
+                api.route::<ApiSlow>(crate::Methods::reads(get(move || async move {
+                    Response::builder()
+                        .status(StatusCode::BAD_REQUEST)
+                        .header("content-type", content_type)
+                        .body(Body::from("bad input"))
+                        .unwrap()
+                })))
+            })
+            .router();
+        let (status, headers, body) = call_with(router, "GET", "/api/slow", None, Some("text/html")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        if converted {
+            assert_eq!(headers["content-type"], "application/problem+json");
+            assert_eq!(body, r#"{"title":"Bad Request","status":400,"detail":"bad input"}"#);
+        } else {
+            assert_eq!(headers["content-type"], content_type);
+            assert_eq!(body, "bad input");
+        }
+    }
+}
+
+// gzip("bad input").
+const GZIP_BAD_INPUT: &[u8] =
+    &[31, 139, 8, 0, 0, 0, 0, 0, 0, 10, 75, 74, 76, 81, 200, 204, 43, 40, 45, 1, 0, 163, 181, 130, 238, 9, 0, 0, 0];
+
+#[tokio::test]
+async fn encoded_plain_text_failure_media_type_keeps_the_encoded_bytes() {
+    let failure = || async {
+        Response::builder()
+            .status(StatusCode::BAD_REQUEST)
+            .header("content-type", "text/plain")
+            .header("content-encoding", "gzip")
+            .body(Body::from(GZIP_BAD_INPUT))
+            .unwrap()
+    };
+    let routes = Table::new().route("/failure", get(failure));
+    let router = App::new(Routes::from(routes))
+        .error_page(test_error_page, ())
+        .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::Methods::reads(get(failure))))
+        .router();
+    for uri in ["/api/slow", "/failure"] {
+        let req = Request::get(uri).header("accept", "text/html").header("accept-encoding", "gzip").body(Body::empty()).unwrap();
+        let res = router.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{uri}");
+        assert_eq!(res.headers()["content-type"], "text/plain", "{uri}");
+        assert_eq!(res.headers()["content-encoding"], "gzip", "{uri}");
+        assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), GZIP_BAD_INPUT, "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn failure_media_type_respects_transfer_coding_on_http1() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    #[derive(crate::Route)]
+    #[route("/api/empty")]
+    struct EmptyApiFailure;
+
+    let failure = |body| {
+        Response::builder()
+            .status(StatusCode::BAD_REQUEST)
+            .header("content-type", "Text/Plain")
+            .header("transfer-encoding", "gzip, chunked")
+            .header("trailer", "x-status")
+            .body(body)
+            .unwrap()
+    };
+    let coded = move || async move { failure(Body::from(GZIP_BAD_INPUT)) };
+    let empty = move || async move { failure(Body::empty()) };
+    for own in [false, true] {
+        let routes = Table::new().route("/failure", get(coded)).route("/empty", get(empty));
+        let app = App::new(Routes::from(routes))
+            .error_page(test_error_page, ())
+            .api::<ApiRoot>(|api| {
+                api.route::<ApiSlow>(crate::Methods::reads(get(coded)))
+                    .route::<EmptyApiFailure>(crate::Methods::reads(get(empty)))
+            })
+            .own_http1(own);
+        let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+        let addr = listeners[0].local_addr().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
+            let _ = stopped.await;
+        }));
+        for (uri, expected_type, coded) in [
+            ("/api/slow", "text/plain", true),
+            ("/failure", "text/plain", true),
+            ("/api/empty", "application/problem+json", false),
+            ("/empty", "text/html", false),
+        ] {
+            let mut socket = TcpStream::connect(addr).await.unwrap();
+            let req = format!(
+                "GET {uri} HTTP/1.1\r\nHost: {addr}\r\nAccept: text/html\r\nTE: gzip, trailers\r\nConnection: close, TE\r\n\r\n"
+            );
+            socket.write_all(req.as_bytes()).await.unwrap();
+            let mut wire = Vec::new();
+            tokio::time::timeout(Duration::from_secs(5), socket.read_to_end(&mut wire)).await.unwrap().unwrap();
+            let end = wire.windows(4).position(|part| part == b"\r\n\r\n").expect("complete response head");
+            let head = String::from_utf8_lossy(&wire[..end]).to_ascii_lowercase();
+            assert!(head.starts_with("http/1.1 400 "), "own={own}, {uri}: {head}");
+            assert!(head.contains(&format!("content-type: {expected_type}")), "own={own}, {uri}: {head}");
+            if coded {
+                assert!(head.contains("transfer-encoding: gzip, chunked"), "own={own}, {uri}: {head}");
+                assert!(wire[end + 4..].windows(GZIP_BAD_INPUT.len()).any(|part| part == GZIP_BAD_INPUT), "{uri}");
+            } else {
+                assert!(!head.contains("transfer-encoding:") && !head.contains("trailer:"), "own={own}, {uri}: {head}");
+            }
+        }
+        let _ = stop.send(());
+        tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap().unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn streamed_failure_media_type_does_not_wait_for_the_body() {
+    let failure = || async {
+        let stream = futures_util::stream::pending::<Result<http::Bytes, std::io::Error>>();
+        Response::builder()
+            .status(StatusCode::BAD_REQUEST)
+            .header("content-type", "text/plain")
+            .body(Body::from_stream(stream))
+            .unwrap()
+    };
+    let routes = Table::new().route("/failure", get(failure));
+    let router = App::new(Routes::from(routes))
+        .error_page(test_error_page, ())
+        .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::Methods::reads(get(failure))))
+        .router();
+    for uri in ["/api/slow", "/failure"] {
+        for method in ["GET", "HEAD"] {
+            let req = Request::builder().method(method).uri(uri).header("accept", "text/html").body(Body::empty()).unwrap();
+            let res = tokio::time::timeout(Duration::from_secs(1), router.clone().oneshot(req))
+                .await
+                .unwrap_or_else(|_| panic!("{method} {uri} waited for a streaming error body"))
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{method} {uri}");
+            assert_eq!(res.headers()["content-type"], "text/plain", "{method} {uri}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn failure_media_type_only_keeps_validators_and_digests_for_unchanged_bodies() {
+    const DIGEST: &str = "sha-256=:uDAh9aX76lRsJpfXzJZlX5dhr0EDhy9loCftZhrSx/0=:";
+    const MODIFIED: &str = "Tue, 01 Dec 2026 12:00:00 GMT";
+    for (content_type, replaced) in [("Text/Plain", true), ("text/plainx", false)] {
+        let failure = move || async move {
+            Response::builder()
+                .status(StatusCode::BAD_REQUEST)
+                .header("content-type", content_type)
+                .header("content-digest", DIGEST)
+                .header("repr-digest", DIGEST)
+                .header("etag", "\"original\"")
+                .header("last-modified", MODIFIED)
+                .header("x-request-id", "original")
+                .body(Body::from("bad input"))
+                .unwrap()
+        };
+        let routes = Table::new().route("/failure", get(failure));
+        let router = App::new(Routes::from(routes))
+            .error_page(test_error_page, ())
+            .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::Methods::reads(get(failure))))
+            .router();
+        for uri in ["/api/slow", "/failure"] {
+            let (_, headers, body) = call_with(router.clone(), "GET", uri, None, Some("text/html")).await;
+            let expected = (!replaced).then_some(DIGEST);
+            assert_eq!(headers.get("content-digest").and_then(|v| v.to_str().ok()), expected, "{uri}");
+            assert_eq!(headers.get("repr-digest").and_then(|v| v.to_str().ok()), expected, "{uri}");
+            assert_eq!(headers.get("etag").and_then(|v| v.to_str().ok()), (!replaced).then_some("\"original\""), "{uri}");
+            assert_eq!(headers.get("last-modified").and_then(|v| v.to_str().ok()), (!replaced).then_some(MODIFIED), "{uri}");
+            assert_eq!(headers["x-request-id"], "original", "{uri}");
+            assert_eq!(body == "bad input", !replaced, "{uri}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_zero_data_failure_media_type_can_still_have_trailers() {
+    use http_body::{Frame, SizeHint};
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    struct Trailers(Option<http::HeaderMap>);
+
+    impl http_body::Body for Trailers {
+        type Data = http::Bytes;
+        type Error = std::convert::Infallible;
+
+        fn poll_frame(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+            Poll::Ready(self.0.take().map(|trailers| Ok(Frame::trailers(trailers))))
+        }
+
+        fn is_end_stream(&self) -> bool {
+            self.0.is_none()
+        }
+
+        fn size_hint(&self) -> SizeHint {
+            SizeHint::with_exact(0)
+        }
+    }
+
+    let failure = || async {
+        let mut trailers = http::HeaderMap::new();
+        trailers.insert("x-status", http::HeaderValue::from_static("original"));
+        Response::builder()
+            .status(StatusCode::BAD_REQUEST)
+            .header("content-type", "Text/Plain")
+            .body(Body::new(Trailers(Some(trailers))))
+            .unwrap()
+    };
+    let routes = Table::new().route("/failure", get(failure));
+    let router = App::new(Routes::from(routes))
+        .error_page(test_error_page, ())
+        .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::Methods::reads(get(failure))))
+        .router();
+    for uri in ["/api/slow", "/failure"] {
+        let req = Request::get(uri).header("accept", "text/html").body(Body::empty()).unwrap();
+        let res = router.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{uri}");
+        assert_eq!(res.headers()["content-type"], "Text/Plain", "{uri}");
+        let body = res.into_body().collect().await.unwrap();
+        assert_eq!(body.trailers().expect("the streamed response has trailers")["x-status"], "original", "{uri}");
+        assert!(body.to_bytes().is_empty(), "{uri}");
+    }
+}
+
+#[tokio::test]
 async fn api_routes_have_their_own_csp_and_pages_get_a_nonce_only_when_they_use_one() {
     let router = api_app(|api| api);
     let (_, headers, _) = call_with(router.clone(), "GET", "/api/items/1", None, None).await;

@@ -2810,9 +2810,10 @@ handler. For an explicit 4xx or 5xx, the document includes the answer's format a
 in the operation's `default` response, including the framework's failure format and any
 handler failure it already describes. If they can use the same media type, its schema allows
 either. The `default` still describes failures at unlisted statuses. To keep an error body
-sent with `Media::new` as written, send a nonempty body and a `Content-Type` whose value does
-not start with the exact lowercase prefix `text/plain`. The API renders those empty or
-prefix-matching errors in its own format.
+sent with `Media::new` as written, send a nonempty body with a `Content-Type` other than
+`text/plain`, a `Content-Encoding` that describes its bytes, or a streaming body. The API renders
+empty errors and plain-text errors held in memory without `Content-Encoding` or `Transfer-Encoding`
+in its own format. The media type is case-insensitive, and parameters do not change the match.
 
 ```rust
 # #[tokio::main(flavor = "current_thread")]
@@ -3932,7 +3933,7 @@ Every way a request can fail is a `Failure`, given to the app's error page for a
 |---|---|---|
 | `NotFound` | no route has the URL, or the handler returned a 404 | 404 |
 | `WrongMethod` | the route has the URL but not the method, which the app implements elsewhere (`Allow` is kept) | 405 |
-| `UnknownMethod` | the route has the URL and no route in the app has the method (no `Allow`); a 501 a handler or a middleware answers is `Failed`; the router's turned into another status, or given a body that is not plain text, by a middleware keeps what the middleware wrote, a plain-text body is `Rejected` with status 501, and an empty body of unknown size (a wrapping or streaming middleware) is sent as a bare 501 | 501 |
+| `UnknownMethod` | the route has the URL and no route in the app has the method (no `Allow`), and the router's 501 still has an ended body of known zero size; an otherwise empty 501 from a handler or middleware is `Failed`; unencoded plain text held in memory is `Rejected` and other bodies are kept as written | 501 |
 | `CrossSite` | a write another site sent, refused before anything else ran | 403 |
 | `Refused { status }` | a `Caller` refused, with nowhere to sign in | 401, 403, 429 |
 | `Unidentified { detail }` | who is asking could not be looked up (`Refused::unavailable`), unlike a handler's own 503 | 503 |
@@ -3941,6 +3942,15 @@ Every way a request can fail is a `Failure`, given to the app's error page for a
 | `Panicked { detail }` | the handler panicked | 500 |
 | `TimedOut` | the handler ran past its deadline (`App::deadline`, or its area's or API's), not waiting for the body | 503 |
 | `Offline` | the PWA's offline page | 200, so the worker keeps it |
+
+When a handler or middleware sends its own nonempty error body, a browser gets the error page
+for `Content-Type: text/plain` held in memory, regardless of case or parameters. The error filter
+leaves a streaming body, a body with `Content-Encoding` or `Transfer-Encoding`, or a different media
+type such as `text/plain-example` alone. When it replaces a body, it drops the original transfer
+coding and trailer declaration as well as digests and validators (`Content-Digest`, `Repr-Digest`,
+`ETag`, and `Last-Modified`). On a 416, it keeps `Content-Range`, which describes the requested
+representation, not the error body. A streaming body can still send trailers after zero data bytes, so
+the error filter does not treat a zero byte count alone as an empty body.
 
 A method is one the app implements when some route in it has a handler for that method, or
 when it is `GET`, `HEAD` (which every server implements, RFC 9110 9.1) or `OPTIONS` (whose

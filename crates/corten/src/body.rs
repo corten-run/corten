@@ -96,6 +96,12 @@ impl Body {
         Body(None)
     }
 
+    /// No data or pending trailers. A zero byte count alone does not exclude trailers.
+    pub(crate) fn is_known_empty(&self) -> bool {
+        use http_body::Body as _;
+        self.size_hint().exact() == Some(0) && self.is_end_stream()
+    }
+
     /// Borrow the remaining bytes of a whole or empty body without polling it.
     pub(crate) fn held(&self) -> Option<&Bytes> {
         static EMPTY: Bytes = Bytes::new();
