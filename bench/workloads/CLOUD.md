@@ -1563,7 +1563,8 @@ custody paths above. No retirement path can delete a running benchmark.
 If an operator has already removed the exact host after a failed bootstrap-marker
 read, use this separate collection only for an independent, monitored Fullstack
 Browser attempt with the original marker request still unacknowledged and no
-monitor registration. First account for the original local process tree as above.
+monitor registration. A marker already recovered through the separate marker collect
+cannot use this route. First account for the original local process tree as above.
 No retained locks are taken over. Supply the preserved guest `results.tgz` from
 that attempt and its independently verified SHA-256. From a clean, reviewed
 controller merged to main, preview and then approve the same command:
@@ -1573,11 +1574,13 @@ node bench/workloads/cloud-production.mjs ROUND --state-dir ABSOLUTE_CHILD_ROOT 
 node bench/workloads/cloud-production.mjs ROUND --state-dir ABSOLUTE_CHILD_ROOT --collect --absent-launch-archive ABSOLUTE_RESULTS_TGZ --absent-launch-sha256 VERIFIED_SHA256 --absent-launch-id EXACT_DROPLET_ID --approve-reviewed-merged-ready REVIEWED_EXACT_HASH
 ```
 
-The bounded archive must bind the reservation, match the saved helper digest and
-each archived request to its own saved ledger entry, and retain the final marker
-request and its watcher failure without a drain receipt. It must contain an empty
-campaign and the final `native-entry` exit 2 at the source line from the
-acknowledged uploaded job.
+The bounded archive must bind the reservation, match the measured commit in
+`host.txt`, and match the saved helper digest and each archived request to its
+own saved ledger entry. Earlier registrations and receipts must name the saved
+invocation and host on one boot; a receipt must agree with the saved command
+exit. The archive must retain the final marker request and its watcher failure
+without a drain receipt, an empty campaign, and the final `native-entry` exit 2
+at the source line from the acknowledged uploaded job.
 The apply checks the saved account before and after one exact-ID GET; only 404
 can record `destroyedAt`. It sends no SSH or DELETE and records no deletion
 intent, native result, or qualification. It keeps the original archive and

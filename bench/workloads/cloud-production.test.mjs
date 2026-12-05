@@ -1622,12 +1622,20 @@ async function absentBrowserLaunch(t) {
   const line = remoteFiles(s)["job.sh"].split("\n").findIndex((line) => line.startsWith("node 'bench/workloads/isolated/campaign-entry.mjs' ")) + 1;
   const input = join(h.temp, "operator-results.tgz");
   const bindings = { round: s.round, commit: s.commit, token: s.token, helperSha256: s.control.helperSha256 };
-  const earlier = s.control.ledger[0].request, earlierFile = `control/request-${earlier.invocation.id}.json`;
-  const entries = [{ name: "campaign/" }, { name: "control/" }, { name: "host.txt", body: "synthetic\n" },
+  const { request: earlier, code } = s.control.ledger[0], earlierFile = `control/request-${earlier.invocation.id}.json`;
+  const host = { hostname: s.name, bootId: "11111111-2222-3333-4444-555555555555" };
+  const registration = { invocation: earlier.invocation, host };
+  // Earlier receipts can contain hundreds of census rows, unlike the small request and registration.
+  const processes = Array.from({ length: 16 }, (_, pid) => ({ pid, executable: "/usr/bin/python3", commandSha256: "a".repeat(64) }));
+  const samples = Array.from({ length: 112 }, () => ({ processes }));
+  const receipt = { schema: "benchmark-control-session/v2", ...registration, samples, result: { transport: "exited", code } };
+  const entries = [{ name: "campaign/" }, { name: "control/" }, { name: "host.txt", body: `source-commit=${s.commit}\n` },
     { name: "exit-code", body: "2\n" }, { name: "run.log", body: `benchmark job failed: stage=native-entry line=${line} exit=2\n` },
     { name: "control/binding.json", body: JSON.stringify(bindings) },
     { name: "control/helper.py", body: guardianSource },
     { name: earlierFile, body: JSON.stringify(earlier) },
+    { name: `control/registration-${earlier.invocation.id}.json`, body: JSON.stringify(registration) },
+    { name: `control/receipt-${earlier.invocation.id}.json`, body: JSON.stringify(receipt) },
     { name: `control/request-${id}.json`, body: JSON.stringify(request) },
     { name: `control/watch-failure-${id}.json`, body: '{"helperLine":255}\n' }];
   const bytes = archive(entries), sha = digest(bytes), before = readFileSync(h.statePath);
@@ -1704,6 +1712,47 @@ for (const field of ["helper", "earlier request"]) {
     assert.deepEqual(readFileSync(h.statePath), before);
   });
 }
+
+test("absent Browser launch refuses contradictory archived control identity or source provenance", async (t) => {
+  const { h, deps, s, entries, input, before, argv, approve, counts } = await absentBrowserLaunch(t);
+  h.hosts([]);
+  const original = entries.find(({ name }) => name.startsWith("control/receipt-"));
+  const receipt = JSON.parse(original.body);
+  const cases = [
+    [original.name, { ...receipt, invocation: { ...receipt.invocation, token: "e".repeat(16) } }, /archived control invocation differs/],
+    [original.name, { ...receipt, host: { ...receipt.host, hostname: "other-host" } }, /archived control host differs/],
+    [original.name, { ...receipt, host: { ...receipt.host, bootId: "22222222-2222-3333-4444-555555555555" } }, /archived control boot differs/],
+    [original.name, { ...receipt, result: { ...receipt.result, code: 7 } }, /archived control result differs/],
+    ["host.txt", `source-commit=${"f".repeat(40)}\n`, /archived source commit differs/],
+    ["host.txt", `source-commit=${s.commit}\nsource-commit=${s.commit}\n`, /archived source commit differs/],
+  ];
+  for (const [file, body, error] of cases) {
+    const altered = archive(entries.map((entry) => entry.name === file
+      ? { name: file, body: typeof body === "string" ? body : JSON.stringify(body) } : entry));
+    writeFileSync(input, altered);
+    const apply = await approve(argv(s.id, digest(altered))), initial = counts();
+    await assert.rejects(productionMain(apply, deps), error);
+    assert.equal(counts(), initial);
+    assert.deepEqual(readFileSync(h.statePath), before);
+  }
+});
+
+test("absent Browser launch preview refuses an already recovered marker without writing custody", async (t) => {
+  const { h, deps, argv, counts } = await absentBrowserLaunch(t);
+  h.change((s) => {
+    const last = s.control.ledger.at(-1);
+    last.localTerminal = true; last.code = 3;
+    s.status = "starting";
+    s.preBootstrapTerminal = { hostId: s.id, ip: s.ip, monitorId: s.control.monitor.id,
+      invocation: last.request.invocation.id, markerReceiptSha256: "f".repeat(64),
+      stdout: `Id=${s.unit}\nLoadState=loaded\nFragmentPath=/etc/systemd/system/${s.unit}\nActiveState=failed\nRestart=no\nMainPID=0\nExecMainCode=1\nExecMainStartTimestamp=synthetic-start\n` };
+  });
+  const initial = counts(), before = readFileSync(h.statePath), files = readdirSync(h.local).sort();
+  await assert.rejects(productionMain([...argv(), "--print-approval"], deps), /unregistered failed Browser launch required/);
+  assert.equal(counts(), initial);
+  assert.deepEqual(readFileSync(h.statePath), before);
+  assert.deepEqual(readdirSync(h.local).sort(), files);
+});
 
 test("absent Browser launch refuses a receipt without a saved pending digest", async (t) => {
   const { h, deps, before, approve } = await absentBrowserLaunch(t);

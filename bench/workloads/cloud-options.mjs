@@ -312,7 +312,8 @@ export function bootstrapMarkerRecoveryRow(s) {
 }
 export const absentLaunchPolicy = "collect-absent-failed-launch-only";
 export function absentLaunchRow(s) {
-  if (["archiveSha256", "evidenceSha256", "evidence", "extractionAttempts", "validation", "evidenceOutcome", "exitCode", "collectedAt",
+  if (s.status !== "running" || s.preBootstrapTerminal !== undefined ||
+    ["archiveSha256", "evidenceSha256", "evidence", "extractionAttempts", "validation", "evidenceOutcome", "exitCode", "collectedAt",
     "pendingRetirement", "retirement", "deletionIntentAt", "destroyedAt", "auditIntent", "auditIntents", "createPending",
     "createErrored", "createContradicted"].some((key) => s[key] !== undefined)) return;
   return bootstrapMarkerRecoveryRow(s);

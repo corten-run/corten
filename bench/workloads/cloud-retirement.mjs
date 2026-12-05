@@ -1961,19 +1961,35 @@ export function verifyAbsentLaunchTree(local, extracted, state) {
   assert.ok(regular(join(extracted, "exit-code"), 16).equals(Buffer.from("2\n")), "preplan exit 2 required");
   const folder = join(extracted, "campaign"); physical(folder);
   verifyPreplanArchive({ extracted, folder }, state, job.toString("utf8"));
+  const source = regular(join(extracted, "host.txt"), 64 * 1024).toString("utf8").split("\n")
+    .filter((line) => line.startsWith("source-commit="));
+  assert.ok(source.length === 1 && source[0] === `source-commit=${state.commit}`, "archived source commit differs");
   const control = join(extracted, "control"); physical(control);
   const binding = { round: state.round, commit: state.commit, token: state.token, helperSha256: state.control.helperSha256 };
-  const read = (name) => JSON.parse(regular(join(control, name), 16 * 1024));
+  const read = (name, limit = 16 * 1024) => JSON.parse(regular(join(control, name), limit));
   assert.ok(isDeepStrictEqual(read("binding.json"), binding), "guest archive binding differs");
   assert.ok(fileHash(join(control, "helper.py"), 1024 * 1024) === binding.helperSha256, "archived helper digest differs");
-  const requests = new Map(state.control.ledger.map(({ request }) => [request.invocation.id, request]));
+  const ledger = new Map(state.control.ledger.map((entry) => [entry.request.invocation.id, entry]));
   const names = readdirSync(control);
+  let bootId;
   for (const name of names) {
     if (["binding.json", "helper.py", "mutex"].includes(name)) continue;
     const match = /^(request|start|launcher|registration|receipt|result|watch-failure)-([a-f0-9]{32})\.json$/.exec(name);
-    assert.ok(match && requests.has(match[2]), "unexpected archived control evidence");
-    if (match[1] === "request")
-      assert.ok(isDeepStrictEqual(read(name), requests.get(match[2])), "archived request differs");
+    const entry = match && ledger.get(match[2]);
+    assert.ok(entry, "unexpected archived control evidence");
+    const kind = match[1];
+    if (kind === "request") assert.ok(isDeepStrictEqual(read(name), entry.request), "archived request differs");
+    if (kind !== "receipt" && kind !== "registration") continue;
+    const record = read(name, kind === "receipt" ? absentLaunchArchiveBounds.content : undefined);
+    assert.ok(isDeepStrictEqual(record?.invocation, entry.request.invocation), "archived control invocation differs");
+    const boot = record.host?.bootId;
+    assert.ok(typeof boot === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(boot)
+      && isDeepStrictEqual(record.host, { hostname: state.name, bootId: boot }), "archived control host differs");
+    bootId ??= boot;
+    assert.ok(boot === bootId, "archived control boot differs");
+    // These earlier receipts corroborate saved acknowledgements; they never stand in for the missing marker.
+    if (kind === "receipt") assert.ok(record.schema === "benchmark-control-session/v2" && entry.localTerminal
+      && record.result?.transport === "exited" && record.result.code === entry.code, "archived control result differs");
   }
   const id = row.request.invocation.id;
   assert.ok(names.includes(`request-${id}.json`), "archived marker request missing");
