@@ -21,6 +21,7 @@ and body in every profile. The deadline cannot interrupt a stalled DNS lookup of
 upstream host; that answer waits for the lookup to return. They use one pooled Apache
 HttpClient per source, which discards a failed connection before the error reaches
 the handler, and wait for the deadline's cancel to return before answering.
+The pool evicts expired connections and connections idle for one second without waiting for another request.
 Catalog HTML reads and default-profile Marketplace page and form reads have no
 explicit request/read deadline. Matched Marketplace pages and writes keep the
 Spring factory's timer.

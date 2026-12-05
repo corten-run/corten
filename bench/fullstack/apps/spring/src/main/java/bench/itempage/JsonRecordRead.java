@@ -40,6 +40,7 @@ final class JsonRecordRead implements AutoCloseable {
         if (connectionFactory != null) connections.setConnectionFactory(connectionFactory);
         client = HttpClients.custom().setConnectionManager(connections.build())
                 .setKeepAliveStrategy((response, context) -> REUSE_IDLE)
+                .evictExpiredConnections().evictIdleConnections(REUSE_IDLE)
                 .setDefaultRequestConfig(RequestConfig.custom().setAuthenticationEnabled(false).build())
                 .disableAutomaticRetries().disableRedirectHandling().disableCookieManagement()
                 .disableContentCompression().disableDefaultUserAgent().build();
