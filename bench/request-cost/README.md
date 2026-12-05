@@ -627,7 +627,9 @@ or `Cargo.lock`, this kit, the workflow, the script that scopes it, `.node-versi
 `.gitattributes` in any directory (which says what the archive `build.sh` builds from holds),
 and otherwise says in its summary that it counted nothing, and passes
 (`scripts/benchmark-scope.mjs`, by the diff of the pull request's merge against the base). A
-scope step that says neither fails the job. The probe is built from the first two crates
+scope step that says neither fails the job. The Catalog-only policy is in
+`scripts/catalog-scope.mjs`; this job neither loads it nor counts for a change confined to it.
+The probe is built from the first two crates
 alone; the feed's are there because a request for a feed runs them, though no case here does,
 so a change to them alone reads the same on both builds. The probe is a workspace of its own
 with its own release profile, so a profile or a `[patch]` changed in the root's `Cargo.toml`
