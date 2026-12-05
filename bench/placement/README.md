@@ -249,9 +249,11 @@ longer what `plan.mjs` listed, a run `run.sh` must refuse and a counter that rea
 what they must. Name a case to run it alone (`answers`, `failed`, `status`, `limit`, `map`, `inputs`,
 `refusals`, `zero`). `map`, `inputs` and `refusals` start no server; `answers`, `failed`, `limit`
 and `zero` start the base's first placement and require the default GET plan. In particular,
-`failed` substitutes its own path and expected 404; it does not change a generated wire
-request. The `status` case runs real `wrk` on loopback and checks that one wrong status fails
-the turn; it needs `wrk` on `PATH` but no performance counters. The other cases can be selected independently with a declarative plan.
+`failed` checks the original default GET, then runs only its diagnostic turn without the plan,
+using its own path and expected 404. This lets `wrk` count 404 as an error; it does not change a
+generated wire request or produce evidence for the plan. The `status` case runs real `wrk` on
+loopback and checks that one wrong status fails the turn; it needs `wrk` on `PATH` but no
+performance counters. The other cases can be selected independently with a declarative plan.
 `inputs`, `refusals` and `zero` run `build.sh` and
 `run.sh` on copies of the plan under `<work dir>/selftest`, so they build nothing and leave the
 work directory's own build and results alone; `zero` puts a stand-in for `perf` that reports 0

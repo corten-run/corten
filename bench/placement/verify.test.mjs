@@ -422,16 +422,17 @@ test("verify.sh and turns.sh take complete batches and use both starts' last rep
 });
 
 test("the turning selftests refuse generated plans, and failed still supplies the default GET 404 override", LINUX, (t) => {
-  const { work } = prepare(t, "selftest", "/page", { pads: "1", turns: `#!/bin/sh
+  const { work } = prepare(t, "selftest", "/page", { headers: "X-Test: fixture\n", pads: "1", turns: `#!/bin/sh
 set -eu
-[ "$PLACEMENT_PLAN" = "${join(tmp, "selftest", "plan", "plan.json")}" ]
+[ -z "$PLACEMENT_PLAN" ]
 [ "$REQ_PATH" = /no-such-path ] && [ "$STATUS" = 404 ]
+[ "$(cat "$HEADERS")" = "X-Test: fixture" ]
 mkdir -p "$1"
 printf 'pair,version\\n' >"$1/counts-$2.csv"
 echo 'errors in pair'
 exit 1
 ` });
-  const base = { path: "/page", headers: [] };
+  const base = { path: "/page", headers: ["X-Test: fixture"] };
   const pl = join(work, "plan"), out = join(work, "selftest");
   const requestPlan = (request) => {
     writeFileSync(join(pl, "plan.json"), JSON.stringify({ workloads: [{ name: "plain", status: 200, request, mask: [] }] }));
@@ -450,9 +451,17 @@ exit 1
     assert.equal(readFileSync(join(out, "untouched"), "utf8"), "kept");
   }
   requestPlan(base);
+  const plan = readFileSync(join(pl, "plan.json"));
+  writeFileSync(join(pl, "headers.txt"), "X-Test: changed\n");
+  const changed = run("failed");
+  assert.equal(changed.status, 1, changed.error ?? changed.stderr);
+  assert.match(changed.stderr, /effective GET headers differ from the plan/);
+  assert.equal(readFileSync(join(out, "untouched"), "utf8"), "kept");
+  writeFileSync(join(pl, "headers.txt"), "X-Test: fixture\n");
   const r = run("failed");
   assert.equal(r.status, 0, r.error ?? r.stdout + r.stderr);
   assert.match(r.stdout, /failed: a turn with failed requests recorded nothing.*\nSELFTEST-OK/);
+  assert.deepEqual(readFileSync(join(pl, "plan.json")), plan);
 });
 
 test("verify.sh refuses a historical opaque script before starting any server", LINUX, async (t) => {
