@@ -293,14 +293,21 @@ async fn a_matching_static_range_has_its_headers_and_bytes_on_the_connection() {
             .find_map(|(key, value)| key.eq_ignore_ascii_case(name).then(|| value.trim_ascii()))
     }
 
-    for own in [false, true] {
+    for (own, middleware) in [(false, false), (false, true), (true, false), (true, true)] {
         let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
         let addr = listeners[0].local_addr().unwrap();
-        let app = App::new(policy_url::router()).assets(Captions).middleware(Pass).own_http1(own);
+        let app = App::new(policy_url::router()).assets(Captions).own_http1(own);
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-        let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
-            let _ = stopped.await;
-        }));
+        let server = tokio::spawn(async move {
+            let stop = async {
+                let _ = stopped.await;
+            };
+            if middleware {
+                crate::app::run(listeners, crate::app::plain, app.middleware(Pass), stop).await
+            } else {
+                crate::app::run(listeners, crate::app::plain, app, stop).await
+            }
+        });
 
         let (whole, _) = ask(addr, "").await;
         assert!(whole.starts_with("HTTP/1.1 200 "));
