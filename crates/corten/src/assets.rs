@@ -979,20 +979,29 @@ impl Assets {
         // compared byte for byte, so a weak tag or a date never matches (RFC 9110's strong
         // comparison; the files have no date). No `Accept-Ranges`: a browser asks for a range
         // unprompted (#1133).
-        let condition = late.then(|| PendingMatch {
-            strong,
-            not_modified,
-            etag: etag.clone(),
-            range: (may_encode && !not_modified).then(|| range_header(headers, &etag, ranged).cloned()).flatten(),
-        });
-        let range = (!late)
-            .then(|| range_header(headers, &etag, ranged).and_then(|value| byte_range(value.as_bytes(), body.len())))
-            .flatten();
+        if late {
+            let condition = PendingMatch {
+                strong,
+                not_modified,
+                etag: etag.clone(),
+                range: (may_encode && !not_modified).then(|| range_header(headers, &etag, ranged).cloned()).flatten(),
+            };
+            let mut res = crate::response::typed(crate::http::Body::from(body), file.content_type);
+            let headers = res.headers_mut();
+            headers.insert(header::CACHE_CONTROL, cache);
+            headers.insert(header::ETAG, etag);
+            #[cfg(feature = "compress")]
+            crate::compress::encoded_headers(headers, file.content_type, coding);
+            res.extensions_mut().insert(Box::new(condition));
+            return res;
+        }
+        let range = range_header(headers, &etag, ranged).and_then(|value| byte_range(value.as_bytes(), body.len()));
         let head = [
             (header::CONTENT_TYPE, HeaderValue::from_static(file.content_type)),
             (header::CACHE_CONTROL, cache),
             (header::ETAG, etag),
         ];
+        #[allow(unused_mut)]
         let mut res = match range {
             None => (head, body).into_response(),
             Some(Ok(range)) => {
@@ -1005,9 +1014,6 @@ impl Assets {
         };
         #[cfg(feature = "compress")]
         crate::compress::encoded_headers(res.headers_mut(), file.content_type, coding);
-        if let Some(condition) = condition {
-            res.extensions_mut().insert(Box::new(condition));
-        }
         res
     }
 }
@@ -1089,26 +1095,32 @@ impl PendingMatch {
 /// only to a whole, unencoded response that would be sent. Middleware that supplies another
 /// representation must change or remove the file's tag, just as it must on an ordinary GET.
 pub(crate) fn finish_match(condition: &PendingMatch, res: &mut Response, encoded: bool) -> bool {
-    if res.status() != StatusCode::OK || res.headers().get(header::ETAG) != Some(&condition.etag) {
+    if res.status() != StatusCode::OK {
         return false;
     }
     let refused = condition.strong == Some(FileMatch::Miss) || (encoded && condition.strong == Some(FileMatch::Strong));
     if !refused && !condition.not_modified {
-        return !encoded && condition.range.as_ref().is_some_and(|value| finish_range(res, value.as_bytes()));
+        return !encoded
+            && condition.range.as_ref().is_some_and(|value| {
+                res.headers().get(header::ETAG) == Some(&condition.etag) && finish_range(res, value.as_bytes())
+            });
     }
-    *res.status_mut() = if refused { StatusCode::PRECONDITION_FAILED } else { StatusCode::NOT_MODIFIED };
-    *res.body_mut() = crate::http::Body::empty();
-    let headers = res.headers_mut();
+    let Some(tag) = res.headers_mut().get_mut(header::ETAG).filter(|tag| **tag == condition.etag) else { return false };
     #[cfg(feature = "compress")]
     if encoded {
         // The checked tag is ours. Only the strong identity tag is a quoted 16-digit hash
         // without a coding suffix or a weak prefix.
         if condition.etag.as_bytes().len() == IDENTITY_TAG_LEN {
-            headers.insert(header::ETAG, weak_identity_etag(&condition.etag));
+            *tag = weak_identity_etag(&condition.etag);
         } else {
-            crate::compress::weaken_etag(headers);
+            crate::compress::weaken_etag(res.headers_mut());
         }
     }
+    #[cfg(not(feature = "compress"))]
+    let _ = tag;
+    *res.status_mut() = if refused { StatusCode::PRECONDITION_FAILED } else { StatusCode::NOT_MODIFIED };
+    *res.body_mut() = crate::http::Body::empty();
+    let headers = res.headers_mut();
     headers.remove(header::CONTENT_TYPE);
     headers.remove(header::CONTENT_LENGTH);
     // A coding selected by compress::finish already proves that neither is present.
