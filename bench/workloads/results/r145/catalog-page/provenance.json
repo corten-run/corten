@@ -1,0 +1,127 @@
+{
+  "group": "catalog-page",
+  "fleetRound": "r145",
+  "nativeRound": "c145",
+  "measuredCommit": "04cfdc13cd1787eb9329651e4327233420f9a86f",
+  "startedAt": "2026-11-30T04:12:02.583Z",
+  "finishedAt": "2026-11-30T07:23:55.346Z",
+  "hardware": "Intel(R) Xeon(R) Platinum 8168 CPU @ 2.70GHz",
+  "archiveSha256": "dce51038594877ad50990ff7f036d082f1f17a429b40d163d30648840a8278bc",
+  "custodyRef": "cbcustody-806d89beadaa4c1bb557488f1c7f44db",
+  "archiveBytes": 10537097,
+  "exportLocator": "https://github.com/corten-run/benchmark-evidence/releases/download/results-r145-catalog-page/r145-report-inputs.json",
+  "exportSha256": "a34d9520a7d9f46d75b219bc8afc363bd276118945b6bf77fb9406ea6e6d6dda",
+  "archiveSummarySuffix": "/00-catalog-page-timing/native/summary.json",
+  "summarySha256": "5096993af00d274b1ebc64e97391c8e7e09c7357db7801cb9c07e325a4eef486",
+  "campaignResultSha256": "202c6eafcb07eeef66afe6faee60fbd97cc65dec0a303779107f35287708bfb0",
+  "publishedReportSha256": "fc5486b5909843776f5eaf3b1210834c6ca29cadcda8eb00a404a76408a24a9b",
+  "result": "Verified complete attempt with recorded contender failures",
+  "allContendersPassed": false,
+  "rows": [
+    {
+      "app": "corten",
+      "comparisonEligible": true,
+      "recordedTargetFailures": []
+    },
+    {
+      "app": "aspnet",
+      "comparisonEligible": true,
+      "recordedTargetFailures": []
+    },
+    {
+      "app": "express",
+      "comparisonEligible": false,
+      "recordedTargetFailures": [
+        {
+          "profile": "api-page",
+          "pass": 1,
+          "phase": "sat256",
+          "failed": 12,
+          "timeouts": 12,
+          "httpErrors": 0,
+          "dropped": 0
+        }
+      ]
+    },
+    {
+      "app": "fastapi",
+      "comparisonEligible": false,
+      "recordedTargetFailures": [
+        {
+          "profile": "fixture-page",
+          "pass": 1,
+          "phase": "sat256",
+          "failed": 46,
+          "timeouts": 46,
+          "httpErrors": 0,
+          "dropped": 0
+        },
+        {
+          "profile": "fixture-page",
+          "pass": 2,
+          "phase": "sat256",
+          "failed": 40,
+          "timeouts": 40,
+          "httpErrors": 0,
+          "dropped": 0
+        },
+        {
+          "profile": "fixture-page",
+          "pass": 3,
+          "phase": "sat256",
+          "failed": 36,
+          "timeouts": 36,
+          "httpErrors": 0,
+          "dropped": 0
+        },
+        {
+          "profile": "api-page",
+          "pass": 1,
+          "phase": "sat256",
+          "failed": 6,
+          "timeouts": 6,
+          "httpErrors": 0,
+          "dropped": 0
+        },
+        {
+          "profile": "api-page",
+          "pass": 2,
+          "phase": "sat256",
+          "failed": 7,
+          "timeouts": 7,
+          "httpErrors": 0,
+          "dropped": 0
+        },
+        {
+          "profile": "api-page",
+          "pass": 3,
+          "phase": "sat256",
+          "failed": 3,
+          "timeouts": 3,
+          "httpErrors": 0,
+          "dropped": 0
+        }
+      ]
+    },
+    {
+      "app": "axum-maud",
+      "comparisonEligible": true,
+      "recordedTargetFailures": []
+    },
+    {
+      "app": "drogon",
+      "comparisonEligible": true,
+      "recordedTargetFailures": []
+    },
+    {
+      "app": "gin",
+      "comparisonEligible": true,
+      "recordedTargetFailures": []
+    },
+    {
+      "app": "proa",
+      "comparisonEligible": true,
+      "recordedTargetFailures": []
+    }
+  ]
+}

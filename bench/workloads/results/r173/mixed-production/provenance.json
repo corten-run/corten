@@ -1,0 +1,17 @@
+{
+  "group": "mixed-production",
+  "fleetRound": "r173",
+  "measuredCommit": "c610af4f6090bad7ba3b38aa206f15ff0ef9bd57",
+  "nativeSchema": "mixed-native-run/v1",
+  "profile": "matched",
+  "recipe": "mixed-production-asgi-webflux",
+  "nativeStartedAt": "2026-12-02T09:09:25.652Z",
+  "nativeFinishedAt": "2026-12-02T12:13:46.027Z",
+  "nativeSummarySha256": "5b494232dea04ef52f905c25de0e0e056d46e3d8a270b0c1c3f735201f79b0f4",
+  "archiveSha256": "c387f0a6c4712a7a3dc61249f2ab761b7d7b1f1bc514e513815bbf1cb3ee0049",
+  "custodyRef": "cbcustody-de89509ed51b44fcb6ade88f7997f056",
+  "archiveBytes": 430878321,
+  "publishedReportSha256": "35f9b9936f589040bf2be2e7ff42376046e7ac2e7e1813152e5e9b62321aef31",
+  "exportLocator": "https://github.com/corten-run/benchmark-evidence/releases/download/results-r173-mixed-production/r173-report-inputs.json",
+  "exportSha256": "19bfd4678af230412362067172bd76c7d678d85e478b4c3b4cfba204daf73cbb"
+}
