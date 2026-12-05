@@ -570,17 +570,28 @@ fn no_transform(line: &HeaderValue) -> bool {
 /// (`page::VARY`, `page::VARY_LANGUAGE`) does not name it, and every page has one: a line is
 /// compared with those before it is split, and a test holds the two to what splitting them finds.
 pub(crate) fn vary(headers: &mut HeaderMap) {
-    let page = |line: &&HeaderValue| {
-        let line = line.as_bytes();
-        line == crate::page::VARY.as_bytes() || line == crate::page::VARY_LANGUAGE.as_bytes()
-    };
-    let already = headers
-        .get_all(header::VARY)
-        .iter()
-        .filter(|line| !page(line))
-        .filter_map(|v| v.to_str().ok())
-        .any(|v| v.split(',').map(str::trim_ascii).any(|f| f.eq_ignore_ascii_case("accept-encoding") || f == "*"));
-    if !already {
+    let mut cookie_only = false;
+    for (index, line) in headers.get_all(header::VARY).iter().enumerate() {
+        cookie_only = false;
+        let bytes = line.as_bytes();
+        if bytes == crate::page::VARY.as_bytes() || bytes == crate::page::VARY_LANGUAGE.as_bytes() {
+            continue;
+        }
+        if bytes == b"cookie" {
+            cookie_only = index == 0 && !line.is_sensitive();
+            continue;
+        }
+        if line
+            .to_str()
+            .is_ok_and(|v| v.split(',').map(str::trim_ascii).any(|f| f.eq_ignore_ascii_case("accept-encoding") || f == "*"))
+        {
+            return;
+        }
+    }
+    // A public JSON answer with only the cookie field need not allocate a second field value.
+    if cookie_only {
+        headers.insert(header::VARY, HeaderValue::from_static("cookie, accept-encoding"));
+    } else {
         headers.append(header::VARY, HeaderValue::from_static("accept-encoding"));
     }
 }
@@ -817,6 +828,57 @@ mod tests {
             };
             assert_eq!(read(&second(accept(text))), read(&second(accept(&upper))), "{text}");
             assert_eq!(negotiate(&second(accept(text))), negotiate(&second(accept(&upper))), "{text}");
+        }
+    }
+
+    #[test]
+    fn cookie_and_encoding_share_a_line_only_for_the_plain_cookie_value() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::VARY, HeaderValue::from_static("cookie"));
+        vary(&mut headers);
+        vary(&mut headers);
+        assert_eq!(headers.get_all(header::VARY).iter().count(), 1);
+        assert_eq!(headers[header::VARY], "cookie, accept-encoding");
+
+        for tail in ["X-Tenant", "*", "Accept-Encoding"] {
+            headers.insert(header::VARY, HeaderValue::from_static("cookie"));
+            headers.append(header::VARY, HeaderValue::from_static(tail));
+            vary(&mut headers);
+            let lines: Vec<_> = headers.get_all(header::VARY).iter().map(|v| v.as_bytes()).collect();
+            let mut expected = vec![b"cookie".as_slice(), tail.as_bytes()];
+            if tail == "X-Tenant" {
+                expected.push(b"accept-encoding");
+            }
+            assert_eq!(lines, expected);
+        }
+
+        let mut sensitive = HeaderValue::from_static("cookie");
+        sensitive.set_sensitive(true);
+        headers.insert(header::VARY, sensitive);
+        vary(&mut headers);
+        let mut lines = headers.get_all(header::VARY).iter();
+        let first = lines.next().unwrap();
+        assert_eq!(first, "cookie");
+        assert!(first.is_sensitive());
+        assert_eq!(lines.next().unwrap(), "accept-encoding");
+        assert!(lines.next().is_none());
+    }
+
+    #[test]
+    fn a_trailing_cookie_line_never_replaces_an_earlier_vary_field() {
+        for prefix in [crate::page::VARY.as_bytes(), b"X-Tenant", b"cookie", b"opaque-\xff", b"X-Tenant, ACCEPT-Encoding", b"*"] {
+            let mut headers = HeaderMap::new();
+            headers.append(header::VARY, HeaderValue::from_bytes(prefix).unwrap());
+            headers.append(header::VARY, HeaderValue::from_static("cookie"));
+            vary(&mut headers);
+            vary(&mut headers);
+            let mut lines = headers.get_all(header::VARY).iter().map(|v| v.as_bytes());
+            assert_eq!(lines.next(), Some(prefix));
+            assert_eq!(lines.next(), Some(b"cookie".as_slice()));
+            if prefix != b"X-Tenant, ACCEPT-Encoding" && prefix != b"*" {
+                assert_eq!(lines.next(), Some(b"accept-encoding".as_slice()));
+            }
+            assert_eq!(lines.next(), None);
         }
     }
 
