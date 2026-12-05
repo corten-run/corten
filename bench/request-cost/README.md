@@ -156,6 +156,15 @@ counts the pairs, one pair per socket. The answer capture requires exactly two s
 responses in order and clean EOF;
 an absent, partial, or extra reply is not an answer for the case. The row does not measure latency.
 
+For the two switch-on post-body counts, the client keeps its sending side open until the
+accepted socket's first one-byte read after shutting its write side reports would-block.
+The client then sends FIN and does not open the next connection until that same socket
+reads EOF and closes. The syscall log must prove the full sequence for every warm-up and
+counted connection. The comparison reader requires the `held-fin/v1` receipt and keeps the
+whole-multiple allocation check. The Hyper control and untimed answer captures are unchanged.
+Read pre-change figures with their original kit; do not compare those figures with this
+close sequence. A missed drain deadline still gives no figure.
+
 [`build.sh`](build.sh) first builds the probe with the `own-http1` feature that calls
 `App::own_http1`. Unrelated stdout, including JSON with a non-Cargo `reason`, does not invalidate
 a successful build. The kit tries without the feature only when the failed build's output is

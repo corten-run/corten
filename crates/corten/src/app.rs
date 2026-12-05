@@ -1570,7 +1570,7 @@ impl<M: Middleware> App<M> {
         }
         if let Some(assets) = &assets {
             own.prefixes.push(assets.mount_prefix());
-            routes = routes.merge(assets.routes());
+            routes = routes.merge(assets.app_routes());
         }
         // The icon browsers ask for on their own, unless a route of the app's matches the path
         // (a catch-all or a parameter one too, whatever its methods), as the router would pick it.
@@ -1582,7 +1582,7 @@ impl<M: Middleware> App<M> {
             .any(|routes| crate::route::chosen(routes, favicon).is_some());
         if !taken {
             own.exact.push(favicon);
-            routes = routes.merge(crate::assets::favicon(assets.as_ref()));
+            routes = routes.merge(crate::assets::favicon(assets.as_ref(), true));
         }
         // An unstaged route is not where Corten's own paths are (`/corten/`, the assets, the health
         // checks, the PWA's files and offline page, an API's or area's companions): one that can
@@ -2793,7 +2793,27 @@ impl<S: Steps> crate::router::Stages for At<S> {
         let route = route.clone();
         // Capture the slot directly instead of moving a captured request into it.
         let mut held = Some(req);
-        Box::pin(async move { self.layer.handle(Inbound(&mut held), route, self.scope.as_deref()).await })
+        Box::pin(async move {
+            let mut pending = Inbound(&mut held);
+            #[cfg(feature = "compress")]
+            let coding = crate::compress::negotiate(pending.get().headers());
+            #[cfg(feature = "compress")]
+            let accepts_coding = coding.any();
+            #[cfg(not(feature = "compress"))]
+            let accepts_coding = cache::accepts_a_coding(pending.get().headers());
+            let (res, asset) = self.layer.secure(pending, route, accepts_coding, self.scope.as_deref()).await;
+            #[cfg(feature = "compress")]
+            let res = crate::compress::finish(res, coding, asset).await;
+            #[cfg(not(feature = "compress"))]
+            let res = {
+                let mut res = res;
+                if let Some(pending) = asset {
+                    crate::assets::finish_match(&pending, &mut res, false);
+                }
+                res
+            };
+            res
+        })
     }
 }
 
@@ -2930,23 +2950,15 @@ struct Layer<S> {
 }
 
 impl<S: Steps> Layer<S> {
-    /// `scope` is the request's route's, when its route says it.
-    async fn handle(&self, mut pending: Inbound<'_>, route: Route, scope: Option<&Scope>) -> Response {
-        #[cfg(feature = "compress")]
-        let coding = crate::compress::negotiate(pending.get().headers());
-        #[cfg(feature = "compress")]
-        let accepts_coding = coding.any();
-        #[cfg(not(feature = "compress"))]
-        let accepts_coding = cache::accepts_a_coding(pending.get().headers());
-        let res = self.secure(pending, route, accepts_coding, scope).await;
-        #[cfg(feature = "compress")]
-        let res = crate::compress::finish(res, coding).await;
-        res
-    }
-
     /// The security policy around the request: the host and same-origin checks first, the
     /// headers last.
-    async fn secure(&self, mut pending: Inbound<'_>, route: Route, accepts_coding: bool, scope: Option<&Scope>) -> Response {
+    async fn secure(
+        &self,
+        mut pending: Inbound<'_>,
+        route: Route,
+        accepts_coding: bool,
+        scope: Option<&Scope>,
+    ) -> (Response, Option<Box<crate::assets::PendingMatch>>) {
         let req = pending.get();
         let headers = req.headers();
         let mut origin = Origin::new(headers);
@@ -2957,7 +2969,7 @@ impl<S: Steps> Layer<S> {
             self.policy.headers(&mut res, None, &self.policy.csp, vary);
             res.headers_mut().insert(header::CACHE_CONTROL, cache::PRIVATE);
             pending.discard();
-            return res;
+            return (res, None);
         }
         // The area or API the request is in: its route's, or, for an unknown URL or a route that
         // can answer under another prefix, the one its path is under.
@@ -2979,7 +2991,7 @@ impl<S: Steps> Layer<S> {
                 self.policy.headers(&mut res, None, csp, vary);
                 res.headers_mut().insert(header::CACHE_CONTROL, cache::PRIVATE);
                 pending.discard();
-                return res;
+                return (res, None);
             }
         }
         let mut page = RequestPage::read(headers, mount.is_none());
@@ -3018,7 +3030,7 @@ impl<S: Steps> Layer<S> {
             }
             cache::settle_refused(&mut refused);
             pending.discard();
-            return refused;
+            return (refused, None);
         }
         let personal = if mount.is_none() && mode != Mode::Data {
             page.credentials = credentials.for_error_page(headers);
@@ -3065,7 +3077,8 @@ impl<S: Steps> Layer<S> {
         let mut prefetched = (mount.is_none() && page::is_prefetch(req.headers())).then(|| page::Prefetched::new(req.uri()));
         // The route and the stages' signal, which the route's answer marks as it comes back past
         // the middleware when it drew a form's new submit key, from whatever thread polled it.
-        let ends = crate::middleware::Ends { route, signal: &watch.0 };
+        let asset = std::sync::OnceLock::new();
+        let ends = crate::middleware::Ends { route, signal: &watch.0, asset: own.then_some(&asset) };
         // The middleware of the area or API the request is in, where one has some. Taken after
         // the signal, so it is dropped before it: `Next` holds both for one lifetime.
         let steps = self.steps.scope(scope);
@@ -3073,6 +3086,7 @@ impl<S: Steps> Layer<S> {
         // The signal ends when this future is dropped, then when the response is dropped.
         let res = page::render_errors(&self.shared, pending, next, deadline, &watch.0, mount, &mut page).await;
         drop(ends);
+        let asset = asset.into_inner();
         let caller = watch.0.is_personal();
         let asked = watch.0.asked_language();
         // Held by the stages' signal, which the route's answer marks as it comes back past the
@@ -3139,7 +3153,7 @@ impl<S: Steps> Layer<S> {
         if let Some(mount) = mount {
             mount.cors(cors, &mut res);
         }
-        res
+        (res, asset)
     }
 
     /// Whether a streamed answer's fragments are written in the visitor's zone

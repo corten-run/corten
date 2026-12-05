@@ -69,8 +69,9 @@ test("Hardening binds the native app source closure without widening other group
   const binding = bindExecution({ ...request, review: null }, "dedicated");
   const common = captureSources(commit);
   const files = hardeningInputs(root, commit);
+  const recordHttp = "bench/json-api/corten-source-http.rs";
   const isAppFile = (app, { path }) => app === "corten"
-    ? /^(crates\/|bench\/marketplace\/corten\/)|^Cargo\.(toml|lock)$/.test(path)
+    ? path === recordHttp || /^(crates\/|bench\/marketplace\/corten\/)|^Cargo\.(toml|lock)$/.test(path)
     : path.startsWith(`bench/fullstack/apps/${app}/`);
   const apps = selectedApps("hardening");
   for (const app of apps) {
@@ -78,6 +79,7 @@ test("Hardening binds the native app source closure without widening other group
     assert.deepEqual(appSourceRows(app, files), expected);
     assert.deepEqual(appSourceRows(app, binding.sources.files), expected);
   }
+  assert.ok(common.files.some((f) => f.path === recordHttp), "Catalog's Corten image also builds the shared record client");
   const sharedPaths = new Set(common.files.map((f) => f.path));
   const extra = binding.sources.files.filter((f) => !sharedPaths.has(f.path));
   assert.ok(extra.every((f) => apps.some((app) => isAppFile(app, f))));
@@ -209,16 +211,18 @@ test("live preserves historical-mode guard, unchanged defaults, registered ports
   }
 });
 
-test("reviewed live CLI parser adds only the isolated mode and retains explicit rejections", async () => {
+test("reviewed live CLI parser keeps runtime observations out of isolated mode", async () => {
   const source = readFileSync(join(root, "bench/live/parity.mjs"), "utf8").replaceAll("\r\n", "\n");
   const parser = source.slice(source.indexOf("export async function main("));
-  assert.equal(createHash("sha256").update(parser).digest("hex"), "e861be48ad779e70cb399475a286e76e69d36a4d5926a5f030aef51290c9f303");
-  assert.ok(source.includes('export async function run({ group, out, apps: requested, build = false, round, profile = "bounded", measure = false, isolated = false })'));
+  assert.equal(createHash("sha256").update(parser).digest("hex"), "f2197f7b31bd2beda27e0f7668d0df38639ba9053b5ffd507bf1f9df9ea4b711");
+  assert.ok(source.includes('export async function run({ group, out, apps: requested, build = false, round, profile = "bounded",\n  measure = false, isolated = false, runtimeObservations = false })'));
   const { runRound } = await import("../../live/parity.mjs");
   for (const group of ["live-delivery", "recoverable-live"]) {
     await assert.rejects(runRound(group, ["w1", "--duration", "1"]), /unknown argument/);
     await assert.rejects(runRound(group, ["w1", "--profile"]), /needs a value/);
     await assert.rejects(runRound(group, ["w1", "--isolated", "--isolated"]), /duplicate isolation flag/);
+    await assert.rejects(runRound(group, ["w1", "--isolated", "--runtime-observations"]), /runtime observations are standalone only/);
+    await assert.rejects(runRound(group, { round: "w1", isolated: true, runtimeObservations: true }), /runtime observations are standalone only/);
     await assert.rejects(runRound(group, ["../escape"]), /safe round/);
   }
 });

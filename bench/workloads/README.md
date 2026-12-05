@@ -163,6 +163,11 @@ node bench/workloads/run.mjs fullstack-browser w1 --build --out bench/fullstack-
 ```
 
 The first command only prints the exact native invocation and pending deployment intent.
+The separate read-only group plan (`node bench/workloads/plan.mjs json-api`) lists
+`execution.groupedFleet` for every group and points to the [cloud runbook](CLOUD.md).
+It does not check provider availability, reserve a host, authorize a launch, or validate
+a result. Catalog's fixed grouped placement is shown separately from standalone Catalog;
+for other groups use the exact placement and options saved by the fleet controller.
 Execution delegates to the group's own runner, preserving its defaults, native exit status
 and raw evidence. The browser example requires a new output directory and the native runner's
 explicit development round (`wN`).
