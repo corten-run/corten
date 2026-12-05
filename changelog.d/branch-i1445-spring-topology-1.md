@@ -1,0 +1,1 @@
+- The [multicore benchmark guide](https://github.com/corten-run/corten/blob/main/bench/workloads/multicore/README.md) documents a Spring Boot JVM topology candidate for Catalog and JSON API without changing the default deployment or results ([#1445 Benchmark: qualify fair multicore worker deployments across frameworks](https://github.com/corten-run/corten/issues/1445)).
