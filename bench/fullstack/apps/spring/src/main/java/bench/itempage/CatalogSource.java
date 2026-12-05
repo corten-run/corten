@@ -3,6 +3,7 @@ package bench.itempage;
 import java.io.File;
 import java.net.http.HttpClient;
 import java.util.Map;
+import jakarta.annotation.PreDestroy;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
@@ -14,7 +15,7 @@ import tools.jackson.databind.ObjectMapper;
 public class CatalogSource {
     private final ObjectMapper json;
     private final RestClient api;
-    private final HttpClient client;
+    private final JsonRecordRead records;
     private final DefaultUriBuilderFactory uris;
     private final Map<String, CatalogRecord> fixture;
 
@@ -26,8 +27,13 @@ public class CatalogSource {
     }
 
     CatalogSource(ObjectMapper json, String base, String fixturePath) {
+        this(json, base, fixturePath, fixturePath == null ? new JsonRecordRead() : null);
+    }
+
+    CatalogSource(ObjectMapper json, String base, String fixturePath, JsonRecordRead records) {
         this.json = json;
-        client = HttpClient.newHttpClient();
+        this.records = records;
+        var client = HttpClient.newHttpClient();
         uris = new DefaultUriBuilderFactory(base);
         api = RestClient.builder().baseUrl(base).requestFactory(new JdkClientHttpRequestFactory(client)).build();
         fixture = fixturePath != null
@@ -49,6 +55,10 @@ public class CatalogSource {
 
     public CatalogRecord getJson(String id) {
         if (fixture != null) return fixture.get(id);
-        return JsonRecordRead.get(client, uris.expand("/catalog/records/{id}", id), null, json, CatalogRecord.class, "catalog");
+        return records.get(uris.expand("/catalog/records/{id}", id), null, json, CatalogRecord.class, "catalog");
+    }
+
+    @PreDestroy void closeRecordClient() {
+        if (records != null) records.close();
     }
 }

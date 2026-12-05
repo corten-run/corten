@@ -6,6 +6,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.Map;
+import jakarta.annotation.PreDestroy;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
@@ -29,7 +30,7 @@ public class MarketplaceSource {
     private final ObjectMapper json;
     private final RestClient api;
     private final RestClient boundedApi;
-    private final HttpClient client;
+    private final JsonRecordRead records;
     private final String base;
     private final Map<String, MarketplaceRecord> fixture;
     private final ObjectMapper writeJson;
@@ -48,7 +49,12 @@ public class MarketplaceSource {
     }
 
     MarketplaceSource(ObjectMapper json, String base, String fixturePath, String profile) {
+        this(json, base, fixturePath, profile, fixturePath == null ? new JsonRecordRead() : null);
+    }
+
+    MarketplaceSource(ObjectMapper json, String base, String fixturePath, String profile, JsonRecordRead records) {
         this.json = json;
+        this.records = records;
         writeJson = json.rebuild()
                 .enable(DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES,
                         DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES,
@@ -62,7 +68,7 @@ public class MarketplaceSource {
                 .build();
         writeRecord = writeJson.readerFor(MarketplaceRecord.class);
         this.base = base;
-        client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build();
+        var client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build();
         boundedApi = restClient(client, UPSTREAM_DEADLINE);
         api = "matched".equals(profile) ? boundedApi : restClient(client, null);
         fixture = fixturePath != null
@@ -76,6 +82,10 @@ public class MarketplaceSource {
         return RestClient.builder().requestFactory(factory).build();
     }
 
+    @PreDestroy void closeRecordClient() {
+        if (records != null) records.close();
+    }
+
     public MarketplaceRecord get(String id) {
         return get(id, null);
     }
@@ -87,7 +97,7 @@ public class MarketplaceSource {
     public MarketplaceRecord getJson(String id, String traceparent) {
         if (fixture != null) return fixture.get(id);
         try {
-            return JsonRecordRead.get(client, recordUri(id), traceparent, json, MarketplaceRecord.class, "marketplace");
+            return records.get(recordUri(id), traceparent, json, MarketplaceRecord.class, "marketplace");
         } catch (ResourceAccessException failure) {
             if (failure.getCause() instanceof HttpTimeoutException)
                 throw new ResponseStatusException(HttpStatus.GATEWAY_TIMEOUT, null, failure);

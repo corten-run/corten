@@ -205,13 +205,16 @@ retains its ProblemDetail response. Other HTTP, connection and parse errors are
 not reclassified. This is conventional app-level mixed adaptation, not a new
 global error mapper or admission to the legacy full-stack matched tier.
 
-For JSON, a held-header timeout or an otherwise complete response that misses
+For JSON, a held-header timeout or a complete 200 or 404 response that misses
 the budget produces 504 for Marketplace and 500 for Catalog. A stalled body
 aborted before the read completes is 500, even if the headers arrived with 404. The
 [local HTTP/1.1 control](transport-proof/README.md#mvc-json-response-completion)
-holds the exact pinned JDK socket close for a stalled or short 404 as well as for
-an upstream half-close before headers and other timeout cases, and checks that
-neither route has started its answer. This is not proof that a remote application
+holds the exact socket close for a stalled or short 404 as well as for an
+upstream half-close before headers and other timeout cases, and checks that
+neither route has started its answer. Each API-mode source constructs a pooled
+classic HTTP/1.1 record client at startup, without retries, redirects or
+authentication. A failure waits for its own exchange or timeout cancellation,
+not other traffic on the client. This is not proof that a remote application
 stopped, or that a caller disconnect propagates through MVC.
 
 `MarketplaceDeadlineTest` uses real sockets and embedded Tomcat to check the
