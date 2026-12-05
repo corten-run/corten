@@ -3044,6 +3044,10 @@ impl<S: Steps> Layer<S> {
             credentials.personal(|| headers.contains_key(header::AUTHORIZATION))
         };
         let has = if !own && mount.is_none() { cache::request_tags(req.method(), headers, accepts_coding) } else { None };
+        #[cfg(feature = "compress")]
+        if own && !accepts_coding && S::has_middleware(&self.steps.scope(scope)) {
+            crate::assets::mark_identity_offer(req);
+        }
         let watch = Watch(self.signal(&credentials, body_limit));
         let cors = cors.cloned();
         if let Some(nonce) = &nonce {
@@ -3077,8 +3081,7 @@ impl<S: Steps> Layer<S> {
         let mut prefetched = (mount.is_none() && page::is_prefetch(req.headers())).then(|| page::Prefetched::new(req.uri()));
         // The route and the stages' signal, which the route's answer marks as it comes back past
         // the middleware when it drew a form's new submit key, from whatever thread polled it.
-        let identity = cfg!(feature = "compress") && own && !accepts_coding && S::has_middleware(&self.steps.scope(scope));
-        let asset = crate::assets::AppMatch::new(identity);
+        let asset = std::sync::OnceLock::new();
         let ends = crate::middleware::Ends { route, signal: &watch.0, asset: own.then_some(&asset) };
         // The middleware of the area or API the request is in, where one has some. Taken after
         // the signal, so it is dropped before it: `Next` holds both for one lifetime.
@@ -3087,7 +3090,7 @@ impl<S: Steps> Layer<S> {
         // The signal ends when this future is dropped, then when the response is dropped.
         let res = page::render_errors(&self.shared, pending, next, deadline, &watch.0, mount, &mut page).await;
         drop(ends);
-        let asset = asset.into_pending();
+        let asset = asset.into_inner();
         let caller = watch.0.is_personal();
         let asked = watch.0.asked_language();
         // Held by the stages' signal, which the route's answer marks as it comes back past the

@@ -1056,42 +1056,16 @@ fn match_list<'a>(first: &'a [u8], mut rest: impl Iterator<Item = &'a [u8]>, eta
     }
 }
 
-/// App's asset check across middleware. Only the route gets its original identity decision;
-/// middleware can replace the request and its headers before the route sees them.
-pub(crate) struct AppMatch {
-    pending: std::sync::OnceLock<Box<PendingMatch>>,
-    #[cfg(feature = "compress")]
-    identity: bool,
-}
-
 #[cfg(feature = "compress")]
 #[derive(Clone, Copy)]
 struct IdentityOffer;
 
-impl AppMatch {
-    pub(crate) fn new(_identity: bool) -> Self {
-        Self {
-            pending: std::sync::OnceLock::new(),
-            #[cfg(feature = "compress")]
-            identity: _identity,
-        }
-    }
-
-    #[cfg(feature = "compress")]
-    pub(crate) fn mark_offer(&self, req: &mut crate::http::Request) {
-        if self.identity && req.headers().contains_key(header::IF_NONE_MATCH) {
-            req.extensions_mut().insert(IdentityOffer);
-        }
-    }
-
-    pub(crate) fn remember(&self, res: &mut Response) {
-        if let Some(pending) = res.extensions_mut().remove::<Box<PendingMatch>>() {
-            let _ = self.pending.set(pending);
-        }
-    }
-
-    pub(crate) fn into_pending(self) -> Option<Box<PendingMatch>> {
-        self.pending.into_inner()
+/// Remember the App's original identity offer for an asset conditional. If middleware adds
+/// a condition later or rebuilds the request without its extensions, resolve it at the end.
+#[cfg(feature = "compress")]
+pub(crate) fn mark_identity_offer(req: &mut crate::http::Request) {
+    if req.headers().contains_key(header::IF_NONE_MATCH) {
+        req.extensions_mut().insert(IdentityOffer);
     }
 }
 
@@ -1103,6 +1077,12 @@ pub(crate) struct PendingMatch {
     not_modified: bool,
     etag: HeaderValue,
     range: Option<HeaderValue>,
+}
+
+impl PendingMatch {
+    pub(crate) fn take(res: &mut Response) -> Option<Box<Self>> {
+        res.extensions_mut().remove::<Box<Self>>()
+    }
 }
 
 /// Resolve the conditions on the whole response first (RFC 9110 §14.2), then apply a range
