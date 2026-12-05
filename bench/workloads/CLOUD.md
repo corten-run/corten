@@ -812,9 +812,12 @@ delivery or terminal frame. The acknowledged
 unit start and sealed bootstrap may be followed only by the unacknowledged SSH
 unit-status query.
 The original three locks and the distinct stopped recovery lock must all remain
-unchanged. The reader pins their bytes and file identities and does not infer
-that either PID was reused. The external archive and proof hashes bind reviewed
-evidence; the receipt does not replay the archive or qualify the attempt.
+unchanged. Recording the receipt requires both owner PIDs to be absent. The reader
+pins the locks' bytes and file identities. When replaying an existing receipt, a
+present PID is historical only if its observed process start is strictly newer
+than the recorded owner times, every original lock and the receipt. An ambiguous
+PID still refuses. The external archive and proof hashes bind reviewed evidence;
+the receipt does not replay the archive or qualify the attempt.
 Other groups use normal approval. A JSON API replacement must be monitored and
 needs a higher round and a different reviewed merged commit. Preparation and
 approval both refuse offline mode, including a previously saved reservation.

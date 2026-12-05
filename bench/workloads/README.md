@@ -334,8 +334,10 @@ per-group commands in [Implementation status](#implementation-status), not these
 No grouped `save-to-reload` implementation or qualified result is recorded. The
 [standalone paired probe](../fullstack/README.md#paired-save-to-visible-reload) covers one warm
 source edit in Corten Card Market and Next.js; the registry lists it separately in
-`standaloneDiagnostics`, outside the campaign contract. The serialized group inventory retains
-its older wording for compatible replay. It lists the
+`standaloneDiagnostics`, outside the campaign contract. The read-only `plan.mjs` output lists
+those diagnostics in the same separate field, not as group coverage or results. Its
+`retainedFamiliesNote` marks the historical wording in both copies of the group inventory,
+which is unchanged for compatible replay. The registry lists the
 [standalone Watchlist diagnostic](../fullstack/README.md#watchlist-save-to-visible-reload)
 separately as `watchlist-save-to-reload`, scoped to Corten. It observes a Rust edit in
 `corten dev` only; it supplies no comparative or grouped result.

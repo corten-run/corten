@@ -1440,6 +1440,50 @@ test("retained orphan receipt survives a proved reuse of its stopped Windows own
   } }), /external failure receipt changed during replay/);
 });
 
+test("retained stopped JSON audit receipt accepts only proved reuse of either owner PID", { timeout: 60000 }, async (t) => {
+  const p = fixture(t, "ssh-late", "json-api"), root = p.h.base, round = "r20";
+  p.deps.plan = (options, deps) => productionPlan(options, { ...deps, roleCheck: () => [] });
+  fs.writeFileSync(path.join(root, "index.json"), "[]");
+  const { old, local, receiptFile } = await externalFailureFixture(p).seed("json-api", round, false, false, undefined, { stoppedAuditWait: true });
+  const fleet = readFleet(old, round), batch = path.join(old, ".fleet-operation.lock"), recovery = path.join(local, "stream-recovery.lock");
+  const stamps = (file) => {
+    const s = fs.lstatSync(file, { bigint: true });
+    return [s.birthtimeMs, s.mtimeMs, s.ctimeMs].map(Number);
+  };
+  const lastLock = Math.max(...[batch, recovery, path.join(local, "operation.lock"),
+    path.join(path.dirname(local), ".groups-launch.lock")].flatMap(stamps));
+  const receiptTime = new Date(lastLock + 1000);
+  fs.utimesSync(receiptFile, receiptTime, receiptTime);
+  const latest = Math.max(...stamps(receiptFile)), started = latest + 1, tree = treeHash(old);
+  const owners = [batch, recovery].map((file) => JSON.parse(fs.readFileSync(file)).pid);
+  const stop = process.kill.bind(process);
+  let present;
+  t.mock.method(Date, "now", () => started);
+  t.mock.method(process, "kill", (id, signal) => {
+    if (signal !== 0 || !owners.includes(id)) return stop(id, signal);
+    if (id === present) return true;
+    throw Object.assign(new Error("absent"), { code: "ESRCH" });
+  });
+  for (present of owners) {
+    assert.throws(() => externalFailedHostBinding(fleet, { stoppedAuditWait: true }),
+      present === owners[0] ? /requires the original stopped batch owner/ : /requires both controller owners stopped/);
+    for (const time of [undefined, lastLock + 1, latest, started + 1])
+      assert.throws(() => readExternalFailedHost(fleet, { processStart: () => time }), /requires both controller owners stopped/);
+    const row = readExternalFailedHost(fleet, { processStart: (pid) => pid === present ? started : undefined });
+    assert.equal(row.externalFailureSha256, fileHash(receiptFile));
+    assert.equal(row.stoppedAuditWait, true);
+  }
+  assert.equal(treeHash(old), tree);
+  present = owners[1];
+  let lookups = 0;
+  assert.throws(() => readExternalFailedHost(fleet, { processStart() {
+    if (++lookups === 2) fs.appendFileSync(recovery, "\n");
+    return started;
+  } }), /external failure custody changed or recovery is active/);
+  assert.equal(lookups, 2);
+  assert.ok(p.events().every(({ boundary, method }) => boundary !== "provider" || method === "GET"));
+});
+
 for (const kind of ["attempt", "posted create", "marked Catalog create", "keepalive JSON create", "keepalive Browser create", "orphaned supervisor"])
 for (const scenario of kind === "marked Catalog create" || kind.startsWith("keepalive ") ? ["absent", "renamed old ID"]
   : ["absent", "renamed old ID", "old tag on a different ID", "incomplete census", "late recovery"]) {

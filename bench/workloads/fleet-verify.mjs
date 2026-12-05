@@ -883,11 +883,12 @@ function externalFailureBinding(fleet, { orphaned, stoppedAuditWait }, historica
     assert.ok(!Object.keys(rest).length && Number.isSafeInteger(recoveryPid) && recoveryPid > 0 && recoveryPid !== pid
       && Number.isFinite(time) && new Date(time).toISOString() === at && time >= recoverAfterMs && time <= Date.now(),
     "external audit wait requires distinct recovery custody after monitor close");
-    // Do not infer PID reuse for the two owners of this new receipt shape.
-    stoppedAuditOwners = () => reportOwner(recoveryPid, [], () => undefined) === "absent"
-      && reportOwner(pid, [], () => undefined) === "absent";
-    assert.ok(stoppedAuditOwners(), "external audit wait requires both controller owners stopped");
     locks.push({ ...recovery, path: recoveryPath });
+    const stoppedOwner = (id) => historical
+      ? reportOwner(id, [batch, ...locks, historical.receipt], historical.processStart, Math.max(Date.parse(owner.at), time)) !== "busy"
+      : reportOwner(id, [], () => undefined) === "absent";
+    stoppedAuditOwners = () => stoppedOwner(recoveryPid) && stoppedOwner(pid);
+    assert.ok(stoppedAuditOwners(), "external audit wait requires both controller owners stopped");
   }
   // Only replay of an existing external receipt may recognize a reused PID.
   // The process must be newer than the receipt and every original lock.
@@ -895,12 +896,13 @@ function externalFailureBinding(fleet, { orphaned, stoppedAuditWait }, historica
     ? reportOwner(pid, [batch, ...locks, historical.receipt], historical.processStart, Date.parse(owner.at)) !== "busy"
     : !retainedInvalidOwner(local, state));
   if (historical) assert.ok(stopped, "external failure requires the original stopped batch owner");
+  if (recovery) assert.ok(stoppedAuditOwners(), "external audit wait custody changed during replay");
   assert.ok(stopped && (recovery ? locks.every((lock) => stillSame(lock, lockEvidence(lock.path))) : sameChildLocks(local, locks))
     && sameReportBatch(batch, readBatch())
     && isDeepStrictEqual(monitorFiles, monitor()) && stateSha256 === readGroup(fleet, group).stateSha256 && !hasConflict(),
     "external failure custody changed or recovery is active");
   if (recovery) assert.ok(readLaunchIntent(fleet).sha256 === intent.sha256 && fileHash(fleet.path, 1024 * 1024) === manifestSha256
-    && locks.every((lock) => stillSame(lock, lockEvidence(lock.path))) && sameReportBatch(batch, readBatch()) && stoppedAuditOwners(),
+    && locks.every((lock) => stillSame(lock, lockEvidence(lock.path))) && sameReportBatch(batch, readBatch()),
   "external audit wait custody changed during replay");
   return { round, group, accountId: provider.accountId, id: state.id, manifestSha256, stateSha256, launch: intent.sha256,
     batchLockSha256: batch.sha256, operationLockSha256: locks[0].sha256, launchLockSha256: locks[1].sha256, monitorFiles,

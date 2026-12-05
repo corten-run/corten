@@ -3,5 +3,7 @@ Babel==2.19.0
 httpcore==1.0.9
 httpx==0.29.0
 Jinja2==3.1.6
+# FastAPI 0.165.0 passes logger metadata positionally; OpenTelemetry 1.46 requires keywords.
+opentelemetry-api==1.45.3
 python-multipart==0.0.34
 uvicorn[standard]==0.55.0

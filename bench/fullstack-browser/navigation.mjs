@@ -69,8 +69,9 @@ export const nuxtSubmitCode = Object.freeze({
   listener: "0fff3ce9cb5f78597838c1a9912bdf9d1ac3fbcddae1bc39c365934bba758d1b",
   helper: "a6cb7563eb335c8f40baa42853e86ddd9be717b0aa97fa4f07ab4d4870ce3e6c",
   request: "02975e62bb1c8976ac4521964f86fa99e6ff5b65cf736cee04dd27e5dcf33ada",
-  raw: "3996b6920e849bc296ff1239ed97a7cfbad8f4dd04323637e7454e3776c6185b",
-  forward: "d7619ff16a9e4ee77462d1541f223a5311c7dda3ea3ac247c827a263136d074b",
+  raw: "6fe11f51d8d4937184b8521c2b046b664ca00a5c9f9d7f71dbf944a6ddcc7505",
+  forward: "e25487021c45ff888f17318bd0214ae6dc1cd62cc74a0ea2fc1da94e9d8e3396",
+  receiver: "Lu",
 });
 export const nuxtSubmitBasis = "mounted-nuxt-native-submit";
 export const nuxtSubmitMissing = "Nuxt JavaScript write lacks a matching mounted native submit receipt and fetch";
@@ -83,6 +84,7 @@ export function nuxtWriteEndpoint(form, request, action) {
   const path = `/api/marketplace/${item}`;
   if (enhancement?.path !== path || enhancement.transport !== "fetch" || enhancement.basis !== nuxtSubmitBasis
     || enhancement.requestFunctionSha256 !== nuxtSubmitCode.request || bindingObservation?.reason !== null
+    || enhancement.rawFunctionSha256 !== nuxtSubmitCode.raw || enhancement.forwardFunctionSha256 !== nuxtSubmitCode.forward
     || typeof enhancement.endpointSha256 !== "string" || !/^[a-f0-9]{64}$/.test(enhancement.endpointSha256)
     || enhancement.endpointSha256 !== request?.urlSha256
     || request?.method !== "POST" || request.path !== path || !request.query || typeof request.query !== "object"

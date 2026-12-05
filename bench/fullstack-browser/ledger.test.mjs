@@ -205,7 +205,7 @@ test("browser cleanup and mutation probes retain real final request and upstream
 
       // The deliberately incomplete page fails semantics; even that journey must
       // retain actual terminal ledgers and keep harness closure separate.
-      const failed = await runJourney({ browser, app: "nuxt", base, records: {}, readback: { path: "/api/alerts" }, counters: audit.counters,
+      const failed = await runJourney({ browser, app: "django", base, records: {}, readback: { path: "/api/alerts" }, counters: audit.counters,
         profile: { key: "apparatus", device: "desktop", js: true, source: "api", locale: "en-US",
           steps: [{ id: "arrival", kind: "initial", path: "/", itemId: "item_1", query: {} }] } });
       assert.equal(failed.outcome, "failed"); assert.equal(failed.qualificationPassed, false);

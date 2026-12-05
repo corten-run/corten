@@ -954,8 +954,12 @@ async fn a_large_response_to_a_departing_reader_is_a_valid_prefix() {
                     release_last.notify_one();
                 }
                 data.extend(eof(&mut client).await);
-                if hold_last {
-                    assert!(data.len() < FULL, "own: {own}; finished the reply after the reader's end was observable");
+                // hyper's gives up the answer where it finds the reader's end; Corten's finishes it
+                // for a reader that has only closed its side (RFC 9112, section 9.6).
+                if own {
+                    assert_eq!(data.len(), FULL, "own: {own}; finished the reply for a reader that closed its side");
+                } else if hold_last {
+                    assert!(data.len() < FULL, "own: {own}; gave up the reply after the reader's end was observable");
                 }
                 let (heads, whole): &(Vec<u8>, Vec<u8>) = control.as_ref().unwrap();
                 assert_eq!(&undated(&before), heads, "own: {own}");
