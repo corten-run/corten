@@ -13,10 +13,14 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.logging.Handler;
@@ -29,6 +33,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.web.server.context.WebServerApplicationContext;
@@ -36,6 +41,7 @@ import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
+import org.springframework.web.client.ResourceAccessException;
 import tools.jackson.databind.ObjectMapper;
 
 @Timeout(30)
@@ -76,17 +82,17 @@ class JsonUpstreamCompletionTest {
 
     enum Reply {
         OK, GZIP_OK, DEFLATE_OK, MISSING, CHUNKED_404, OTHER_STATUS, TRUNCATED_OK, TRUNCATED_404, TRUNCATED_CHUNKED_404,
-        STALLED_OK, STALLED_404, HELD_HEADERS, NO_HEADERS
+        STALLED_OK, STALLED_404, HELD_HEADERS, NO_HEADERS, REDIRECT, MALFORMED_JSON
     }
 
-    @ParameterizedTest
+    @ParameterizedTest(name = "{0}")
     @EnumSource(Reply.class)
     void catalog(Reply reply) throws Exception {
         var record = new CatalogRecord("record_1", "Title", "Subtitle", "Description", List.of(), List.of(), List.of());
         observe(reply, "catalog", "record_1", record);
     }
 
-    @ParameterizedTest
+    @ParameterizedTest(name = "{0}")
     @EnumSource(Reply.class)
     void marketplace(Reply reply) throws Exception {
         observe(reply, "marketplace", "item_1", MarketplaceTest.sample());
@@ -94,8 +100,9 @@ class JsonUpstreamCompletionTest {
 
     private void observe(Reply reply, String route, String id, Object record) throws Exception {
         int status = switch (reply) {
-            case OK, GZIP_OK, DEFLATE_OK, TRUNCATED_OK, STALLED_OK -> 200;
+            case OK, GZIP_OK, DEFLATE_OK, TRUNCATED_OK, STALLED_OK, MALFORMED_JSON -> 200;
             case MISSING, CHUNKED_404, TRUNCATED_404, TRUNCATED_CHUNKED_404, STALLED_404 -> 404;
+            case REDIRECT -> 302;
             case OTHER_STATUS -> 503;
             case HELD_HEADERS, NO_HEADERS -> 0;
         };
@@ -106,6 +113,7 @@ class JsonUpstreamCompletionTest {
             default -> 500;
         };
         boolean stalled = reply == Reply.STALLED_OK || reply == Reply.STALLED_404 || reply == Reply.HELD_HEADERS;
+        boolean checkClose = stalled || reply == Reply.TRUNCATED_404 || reply == Reply.TRUNCATED_CHUNKED_404;
         long start = System.nanoTime();
         var started = new CountDownLatch(1);
         var response = caller.sendAsync(HttpRequest.newBuilder(URI.create(appBase + "/api/" + route + "/" + id))
@@ -113,18 +121,10 @@ class JsonUpstreamCompletionTest {
                     started.countDown();
                     return HttpResponse.BodySubscribers.ofString(StandardCharsets.UTF_8);
                 });
-        try (var exchange = upstream.accept(); var close = stalled ? new CloseGate(exchange) : null) {
+        try (var exchange = upstream.accept(); var close = checkClose ? new CloseGate(exchange) : null;
+             var redirect = reply == Reply.REDIRECT ? new ServerSocket(0, 1, upstream.getInetAddress()) : null) {
             exchange.setSoTimeout(5000);
-            var request = new BufferedReader(new InputStreamReader(exchange.getInputStream(), StandardCharsets.US_ASCII));
-            assertEquals("GET /" + route + "/records/" + id + " HTTP/1.1", request.readLine());
-            var offers = new java.util.ArrayList<String>();
-            String line;
-            do {
-                line = request.readLine();
-                assertNotNull(line, "complete upstream request headers");
-                if (line.regionMatches(true, 0, "Accept-Encoding:", 0, 16)) offers.add(line.substring(16).trim());
-            } while (!line.isEmpty());
-            assertEquals(List.of("gzip", "deflate"), offers);
+            var request = readRequest(exchange, "/" + route + "/records/" + id);
 
             if (reply == Reply.NO_HEADERS) {
                 exchange.shutdownOutput();
@@ -142,7 +142,11 @@ class JsonUpstreamCompletionTest {
                 }
             } else if (reply != Reply.HELD_HEADERS) {
                 var output = exchange.getOutputStream();
-                byte[] body = status == 200 ? json.writeValueAsBytes(record) : "not a JSON record".getBytes(StandardCharsets.US_ASCII);
+                byte[] body = switch (reply) {
+                    case MALFORMED_JSON -> "{]".getBytes(StandardCharsets.US_ASCII);
+                    default -> status == 200 || redirect != null ? json.writeValueAsBytes(record)
+                            : "not a JSON record".getBytes(StandardCharsets.US_ASCII);
+                };
                 String coding = "";
                 if (reply == Reply.GZIP_OK || reply == Reply.DEFLATE_OK) {
                     var compressed = new ByteArrayOutputStream();
@@ -156,7 +160,8 @@ class JsonUpstreamCompletionTest {
                     case TRUNCATED_OK, TRUNCATED_404, STALLED_OK, STALLED_404 -> 1;
                     default -> 0;
                 };
-                output.write(("HTTP/1.1 " + status + " Test\r\nContent-Type: application/json\r\n" + coding + "Content-Length: "
+                String location = redirect == null ? "" : "Location: http://127.0.0.1:" + redirect.getLocalPort() + "/other\r\n";
+                output.write(("HTTP/1.1 " + status + " Test\r\nContent-Type: application/json\r\n" + location + coding + "Content-Length: "
                         + (body.length + extra) + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
                 output.write(body, 0, body.length - 1);
                 output.flush();
@@ -171,16 +176,18 @@ class JsonUpstreamCompletionTest {
                     if (!stalled) exchange.shutdownOutput();
                 }
             }
-            if (stalled) {
+            if (close != null) {
                 assertTrue(close.entered.await(14, TimeUnit.SECONDS), "JDK reached the socket close fence");
-                long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
-                assertTrue(elapsedMs >= 9000 && elapsedMs < 15000, "native ten-second budget: " + elapsedMs + " ms");
+                if (stalled) {
+                    long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+                    assertTrue(elapsedMs >= 9000 && elapsedMs < 15000, "native ten-second budget: " + elapsedMs + " ms");
+                }
                 assertFalse(started.await(1, TimeUnit.SECONDS),
                         "MVC must not answer while the pinned JDK is still closing the upstream socket");
                 close.resume.countDown();
             }
             var result = response.get(16, TimeUnit.SECONDS);
-            if (stalled) {
+            if (close != null) {
                 exchange.setSoTimeout(1000);
                 assertEquals(-1, request.read(), "owned peer observes close without releasing the stall");
             }
@@ -191,23 +198,83 @@ class JsonUpstreamCompletionTest {
                 assertEquals("application/problem+json", result.headers().firstValue("Content-Type").orElse(""));
                 assertEquals(expected, json.readTree(result.body()).get("status").intValue());
             }
-            exchange.setSoTimeout(250);
-            try {
-                assertEquals(-1, request.read(), "no second GET on the same connection");
-            } catch (SocketTimeoutException pending) {
-                // A reusable connection may remain idle after a completed response.
-            }
+            if (redirect != null) assertNoConnection(redirect, "no request to the redirect target");
+            assertNoSecondRequest(exchange, request);
         }
-        upstream.setSoTimeout(250);
+        assertNoConnection(upstream, "no second connection to the upstream");
+    }
+
+    private static BufferedReader readRequest(Socket peer, String path) throws Exception {
+        var request = new BufferedReader(new InputStreamReader(peer.getInputStream(), StandardCharsets.US_ASCII));
+        assertEquals("GET " + path + " HTTP/1.1", request.readLine());
+        var offers = new java.util.ArrayList<String>();
+        while (true) {
+            String line = request.readLine();
+            assertNotNull(line, "complete upstream request headers");
+            if (line.isEmpty()) break;
+            if (line.regionMatches(true, 0, "Accept-Encoding:", 0, 16)) offers.add(line.substring(16).trim());
+        }
+        assertEquals(List.of("gzip", "deflate"), offers);
+        return request;
+    }
+
+    private static void assertNoSecondRequest(Socket peer, BufferedReader request) throws Exception {
+        peer.setSoTimeout(250);
+        try {
+            assertEquals(-1, request.read(), "no second GET on the same connection");
+        } catch (SocketTimeoutException pending) {
+            // A reusable connection may remain idle after a completed response.
+        }
+    }
+
+    private static void assertNoConnection(ServerSocket listener, String description) throws Exception {
+        int timeout = listener.getSoTimeout();
+        listener.setSoTimeout(250);
         try {
             assertThrows(SocketTimeoutException.class, () -> {
-                try (var extra = upstream.accept()) {
-                    fail("a second connection reached the upstream");
+                try (var extra = listener.accept()) {
+                    fail(description);
                 }
             });
         } finally {
-            upstream.setSoTimeout(5000);
+            listener.setSoTimeout(timeout);
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {200, 404})
+    void lateFrameCannotWinWhileAbortIsQueued(int status) throws Exception {
+        var abort = new CompletableFuture<Runnable>();
+        var uri = URI.create(sourceBase + "/catalog/records/record_1");
+        try (var tasks = Executors.newVirtualThreadPerTaskExecutor(); var client = HttpClient.newHttpClient()) {
+            long start = System.nanoTime();
+            var result = tasks.submit(() -> JsonRecordRead.get(client, uri, null, json, CatalogRecord.class, "catalog", abort::complete));
+            try (var peer = upstream.accept()) {
+                peer.setSoTimeout(5000);
+                var request = readRequest(peer, "/catalog/records/record_1");
+                var record = new CatalogRecord("record_1", "Title", "Subtitle", "Description", List.of(), List.of(), List.of());
+                byte[] body = status == 200 ? json.writeValueAsBytes(record) : new byte[] {'n', 'o'};
+                var output = peer.getOutputStream();
+                output.write(("HTTP/1.1 " + status + " Test\r\nContent-Length: " + body.length + "\r\n\r\n")
+                        .getBytes(StandardCharsets.US_ASCII));
+                output.write(body, 0, body.length - 1);
+                output.flush();
+                var queued = abort.get(14, TimeUnit.SECONDS);
+                try {
+                    assertTrue(System.nanoTime() - start >= TimeUnit.SECONDS.toNanos(10), "abort queued at or after the ten-second budget");
+                    assertFalse(result.isDone(), "the read still needs its last framed byte");
+                    output.write(body[body.length - 1]);
+                    output.flush();
+                    var failure = assertThrows(ExecutionException.class, () -> result.get(3, TimeUnit.SECONDS));
+                    var io = assertInstanceOf(ResourceAccessException.class, failure.getCause());
+                    assertInstanceOf(HttpTimeoutException.class, io.getCause());
+                } finally {
+                    queued.run();
+                }
+                assertNoSecondRequest(peer, request);
+            }
+        }
+        assertNoConnection(upstream, "no retry after a late response");
     }
 
     // In Temurin 27.0.1.1+4, PlainHttpConnection.close logs this before signalClosed and chan.close.

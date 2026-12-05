@@ -16,6 +16,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executor;
 import java.util.concurrent.Flow;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
@@ -29,12 +30,17 @@ final class JsonRecordRead {
     private JsonRecordRead() {}
 
     static <T> T get(HttpClient client, URI uri, String traceparent, ObjectMapper json, Class<T> type, String source) {
+        return get(client, uri, traceparent, json, type, source, null);
+    }
+
+    static <T> T get(HttpClient client, URI uri, String traceparent, ObjectMapper json, Class<T> type, String source,
+                     Executor abortExecutor) {
         // Match the Spring JDK factory's encoding offer on the same pooled client.
         var request = HttpRequest.newBuilder(uri).headers("Accept-Encoding", "gzip", "Accept-Encoding", "deflate");
         if (traceparent != null) request.header("traceparent", traceparent);
         long start = System.nanoTime();
         var exchange = client.sendAsync(request.GET().build(), info -> ownedBody());
-        try (var deadline = new Deadline(exchange, start)) {
+        try (var deadline = new Deadline(exchange, start, abortExecutor)) {
             HttpResponse<InputStream> response;
             try {
                 response = exchange.get();
@@ -47,20 +53,22 @@ final class JsonRecordRead {
                 Thread.currentThread().interrupt();
                 throw new IOException("upstream request interrupted", interrupted);
             }
+            T record = null;
             try (var body = response.body()) {
                 int status = response.statusCode();
                 if (status != 200) {
                     body.transferTo(OutputStream.nullOutputStream());
-                    if (status == 404) return null;
-                    throw new IllegalStateException(source + " API returned " + status);
-                }
-                try (var decoded = decodedBody(body, response)) {
-                    var record = json.readValue(decoded, type);
-                    body.transferTo(OutputStream.nullOutputStream());
-                    if (record == null) throw new IllegalStateException("Missing " + source + " record");
-                    return record;
+                    if (status != 404) throw new IllegalStateException(source + " API returned " + status);
+                } else {
+                    try (var decoded = decodedBody(body, response)) {
+                        record = json.readValue(decoded, type);
+                        body.transferTo(OutputStream.nullOutputStream());
+                        if (record == null) throw new IllegalStateException("Missing " + source + " record");
+                    }
                 }
             }
+            deadline.complete();
+            return record;
         } catch (IOException failure) {
             throw new ResourceAccessException(source + " upstream I/O failure", failure);
         }
@@ -71,17 +79,31 @@ final class JsonRecordRead {
         // Until onSubscribe returns, closing the stock stream can only mark it closed, not cancel the transport.
         var subscribed = new CompletableFuture<InputStream>();
         return new HttpResponse.BodySubscriber<>() {
+            private Flow.Subscription subscription;
+
             @Override public CompletionStage<InputStream> getBody() { return subscribed; }
             @Override public void onSubscribe(Flow.Subscription subscription) {
+                this.subscription = subscription;
                 stream.onSubscribe(subscription);
                 subscribed.complete(stream.getBody().toCompletableFuture().join());
             }
             @Override public void onNext(List<ByteBuffer> bytes) { stream.onNext(bytes); }
             @Override public void onError(Throwable failure) {
-                stream.onError(failure);
-                subscribed.completeExceptionally(failure);
+                // The stock subscriber clears its subscription and wakes its reader in onError.
+                // Cancel our subscription first; the pinned HTTP/1.1 short-body path closes here.
+                var upstream = subscription;
+                subscription = null;
+                try {
+                    if (upstream != null) upstream.cancel();
+                } finally {
+                    stream.onError(failure);
+                    subscribed.completeExceptionally(failure);
+                }
             }
-            @Override public void onComplete() { stream.onComplete(); }
+            @Override public void onComplete() {
+                subscription = null;
+                stream.onComplete();
+            }
         };
     }
 
@@ -100,16 +122,26 @@ final class JsonRecordRead {
     // The pinned HTTP/1.1 client may notify the future or the stream before closing the channel.
     // Keep the caller in this exchange until the timeout's cancel/close call has returned.
     private static final class Deadline implements AutoCloseable {
+        private static final long BUDGET_NANOS = TimeUnit.SECONDS.toNanos(10);
         private final CompletableFuture<HttpResponse<InputStream>> exchange;
+        private final long start;
         private final CompletableFuture<Void> timer = new CompletableFuture<>();
         private boolean finished;
         private boolean expired;
         private IOException closeFailure;
 
-        Deadline(CompletableFuture<HttpResponse<InputStream>> exchange, long start) {
+        Deadline(CompletableFuture<HttpResponse<InputStream>> exchange, long start, Executor abortExecutor) {
             this.exchange = exchange;
-            timer.completeOnTimeout(null, TimeUnit.SECONDS.toNanos(10) - (System.nanoTime() - start), TimeUnit.NANOSECONDS)
-                    .thenRunAsync(() -> abort(true));
+            this.start = start;
+            timer.completeOnTimeout(null, BUDGET_NANOS - (System.nanoTime() - start), TimeUnit.NANOSECONDS)
+                    .thenRunAsync(() -> abort(true), abortExecutor == null ? timer.defaultExecutor() : abortExecutor);
+        }
+
+        synchronized void complete() throws HttpTimeoutException {
+            // The timer can be due while its abort is still queued.
+            if (expired || System.nanoTime() - start >= BUDGET_NANOS)
+                throw new HttpTimeoutException("upstream response completed after deadline");
+            finished = true;
         }
 
         synchronized void abort(boolean timedOut) {

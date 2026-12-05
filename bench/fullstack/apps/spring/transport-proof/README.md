@@ -77,8 +77,10 @@ any clients. The logging flag enables the test's socket-close fence; the app
 does not need logging to enforce the deadline. Each route checks one upstream
 GET and the unchanged gzip/deflate offer. Complete 200 (identity, gzip or
 deflate), 404 and 503 messages need their last declared byte or chunk terminator
-without socket EOF. The truncated 200 contains complete JSON but not a complete
-HTTP body. Truncation and an upstream abort before headers return 500.
+without socket EOF. A 302 with valid record JSON is refused without visiting the
+redirect target, and malformed JSON is refused. The truncated 200 contains
+complete JSON but not a complete HTTP body. Truncation and an upstream abort
+before headers return 500.
 
 Spring Framework 7.0.10's [JDK request factory timeout](https://github.com/spring-projects/spring-framework/blob/v7.0.10/spring-web/src/main/java/org/springframework/http/client/JdkClientHttpRequest.java)
 cancels the header future or closes the stream. Temurin 27.0.1.1+4's
@@ -87,7 +89,18 @@ can notify the waiter before closing the connection. The control pauses
 [PlainHttpConnection.close](https://github.com/openjdk/jdk27u/blob/jdk-27.0.1.1%2B4/src/java.net.http/share/classes/jdk/internal/net/http/PlainHttpConnection.java)
 at its log immediately before channel close for the exact socket, and checks
 that MVC has not started responding. It then releases the close and checks
-peer EOF and the MVC error. It covers a silent upstream and stalled 200 and 404
-bodies on both routes. The test does not establish remote work stopped or
-closure ordering for unrelated I/O failures, HTTP/2 or TLS. It neither generates
-a production v2 native audit nor qualifies a run.
+peer EOF and the MVC error. It covers a silent upstream, stalled 200 and 404
+bodies, and short fixed-length and chunked 404s half-closed by the upstream on
+both routes. The short-body path cancels the captured body subscription before
+forwarding the error to the streaming reader. The `Flow.Subscription` API
+alone does not promise when the transport closes; this ordering is observed
+for those exact cleartext HTTP/1.1 controls on the pinned JDK.
+
+Two additional loopback controls hold the real timer's dispatched abort callback
+and then send the final framed byte of a 200 or 404 after ten seconds. The read
+must already have refused with a timeout before the test releases the callback.
+This checks the final monotonic deadline without starving HTTP client threads.
+It does not bound how soon a blocked executor can abort a body that never ends.
+None of these controls establishes that remote work stopped or gives closure
+ordering for other failures, HTTP/2 or TLS. They neither generate a production
+v2 native audit nor qualify a run.
