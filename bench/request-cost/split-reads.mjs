@@ -2,51 +2,113 @@
 import { closeSync, openSync, readSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 
+export const POST_CLOSE_SEQUENCE = "held-fin/v1";
+
 /** Decode reads of the accepted socket by the serving thread. A nonblocking miss or EOF adds no bytes.
- * @param {(() => void) | undefined} [onAccept] When absent, only one connection is expected. */
-function socketReads(onAccept) {
+ * @param {(() => void) | undefined} [onAccept] When absent, only one connection is expected.
+ * @param {{ receive(asked: number, ok: boolean, result: number): void, closed(): void }} [closing] */
+function socketReads(onAccept, closing) {
   let call;
-  let accepting = false;
+  let operation = "";
+  let asked = 0;
   let socket;
+  let writeClosed = false;
   return (/** @type {string} */ line) => {
-    const start = /^(SYSCALL\[\d+,1\]\(\d+\)) sys_(accept4?|recvfrom)\s*\(\s*(\d+),/.exec(line);
+    const start = /^(SYSCALL\[\d+,1\]\(\d+\)) sys_(accept4?|recvfrom|shutdown|close)\s*\(\s*(\d+)(?=\s*[,)])/.exec(line);
     if (start) {
-      accepting = start[2] !== "recvfrom";
-      call = accepting || (Number(start[3]) === socket && /,\s*0,\s*0x0,\s*0x0\s*\)/.test(line)) ? start[1] : undefined;
+      operation = /** @type {string} */ (start[2]);
+      const receive = operation === "recvfrom" && /,\s*(0x[\da-f]+|\d+),\s*0,\s*0x0,\s*0x0\s*\)/i.exec(line);
+      const shutWrite = closing && operation === "shutdown" && /,\s*(?:1|0x1)\s*\)/.test(line);
+      const closeSocket = closing && operation === "close";
+      asked = receive ? Number(receive[1]) : 0;
+      call = operation.startsWith("accept") || (Number(start[3]) === socket && (receive || shutWrite || closeSocket)) ? start[1] : undefined;
     }
     if (!call || !line.startsWith(call)) return 0;
     const result = /--> (Success|Failure)\((0x[\da-f]+|\d+)/i.exec(line);
     if (!result) return 0; // An asynchronous syscall returns on a later line with the same ID.
     call = undefined;
-    if (result[1] !== "Success") return 0;
-    if (!accepting) return Number(result[2]);
+    const ok = result[1] === "Success";
+    const value = Number(result[2]);
+    if (operation === "shutdown") {
+      if (ok && value === 0) writeClosed = true;
+      return 0;
+    }
+    if (operation === "close") {
+      if (ok && value === 0) {
+        closing?.closed();
+        writeClosed = false;
+      }
+      return 0;
+    }
+    if (operation === "recvfrom") {
+      if (writeClosed) closing?.receive(asked, ok, value);
+      return ok ? value : 0;
+    }
+    if (!ok) return 0;
     if (!onAccept && socket !== undefined) throw new Error("split trace holds more than one accepted connection");
     onAccept?.();
-    socket = Number(result[2]);
+    socket = value;
+    writeClosed = false;
     return 0;
   };
 }
 
+/** @typedef {{first?: "waiting" | "other", eof?: true, closed?: true}} CloseRead */
+
+/** @param {CloseRead} close @param {number} asked @param {boolean} ok @param {number} result */
+function closeRead(close, asked, ok, result) {
+  close.first ??= asked === 1 && !ok && result === 11 ? "waiting" : "other";
+  if (ok && result === 0) close.eof = true;
+}
+
 /** Follow the live log between writes. A timer only retries a read of the log; it never releases a piece.
- * @param {string} path @param {boolean} [multiple] Follow serial accepts, keeping the cumulative byte count. */
-export function followReads(path, multiple = false) {
+ * @param {string} path @param {boolean} [multiple] Follow serial accepts, keeping the cumulative byte count.
+ * @param {boolean} [watchClose] Observe the first direct read after shut-write on each socket. */
+export function followReads(path, multiple = false, watchClose = false) {
   const fd = openSync(path, "r");
   const buffer = Buffer.alloc(32768);
-  const read = socketReads(multiple ? () => {} : undefined);
+  let accepted = 0;
+  let close = /** @type {CloseRead} */ ({});
+  const read = socketReads(multiple ? () => { accepted++; close = {}; } : undefined,
+    watchClose ? { receive: (asked, ok, result) => closeRead(close, asked, ok, result), closed: () => { close.closed = true; } } : undefined);
   let partial = "";
   let received = 0;
+  function advance() {
+    const n = readSync(fd, buffer, 0, buffer.length, null);
+    if (!n) return false;
+    const lines = (partial + buffer.toString("latin1", 0, n)).split("\n");
+    partial = /** @type {string} */ (lines.pop());
+    for (const line of lines) received += read(line);
+    return true;
+  }
+  /** @param {number} connection @param {AbortSignal} signal @param {boolean} drained */
+  async function awaitClose(connection, signal, drained) {
+    for (;;) {
+      signal.throwIfAborted();
+      if (accepted > connection) throw new Error(`close trace passed connection ${connection}`);
+      if (accepted === connection && (drained ? close.closed : close.first || close.closed)) {
+        if (close.first !== "waiting" || (drained ? !close.eof : close.eof || close.closed)) {
+          throw new Error(`close trace does not prove ${drained ? "FIN was drained" : "a held FIN"} on connection ${connection}`);
+        }
+        return;
+      }
+      if (!advance()) await sleep(1, undefined, { signal });
+    }
+  }
   return {
     async through(/** @type {number} */ wanted, /** @type {number} */ patience) {
       const deadline = performance.now() + patience;
       while (received < wanted) {
         if (performance.now() >= deadline) throw new Error(`probe read ${received} bytes, expected ${wanted}`);
-        const n = readSync(fd, buffer, 0, buffer.length, null);
-        if (!n) { await sleep(1); continue; }
-        const lines = (partial + buffer.toString("latin1", 0, n)).split("\n");
-        partial = /** @type {string} */ (lines.pop());
-        for (const line of lines) received += read(line);
+        if (!advance()) await sleep(1);
       }
       if (received !== wanted) throw new Error(`probe read across the split at ${wanted}`);
+    },
+    waitingForFin(/** @type {number} */ connection, /** @type {AbortSignal} */ signal) {
+      return awaitClose(connection, signal, false);
+    },
+    drained(/** @type {number} */ connection, /** @type {AbortSignal} */ signal) {
+      return awaitClose(connection, signal, true);
     },
     close() { closeSync(fd); },
   };
@@ -56,15 +118,17 @@ export function followReads(path, multiple = false) {
  * body brought the entire following request with it. The next accept cannot stand for a
  * missing tail on the previous connection, even when Linux reuses its descriptor.
  * @param {Iterable<string> | AsyncIterable<string>} lines
- * @param {{head: number, bodyEnd: number, end: number, connections: number}} bounds */
-export async function checkPostReads(lines, { head, bodyEnd, end, connections }) {
+ * @param {{head: number, bodyEnd: number, end: number, connections: number, heldFin?: boolean}} bounds */
+export async function checkPostReads(lines, { head, bodyEnd, end, connections, heldFin }) {
   let at = 0;
   let accepted = 0;
   let sawHead = false;
   let start = -1;
+  let close = /** @type {CloseRead} */ ({});
   const starts = [];
   const done = () => {
     if (at !== end || start < 0) throw new Error(`post-body trace does not prove one read from the body through the tail of connection ${accepted}`);
+    if (heldFin && (close.first !== "waiting" || !close.eof || !close.closed)) throw new Error(`post-body trace does not prove a waiting read and then FIN on connection ${accepted}`);
     starts.push(start);
   };
   const read = socketReads(() => {
@@ -73,7 +137,11 @@ export async function checkPostReads(lines, { head, bodyEnd, end, connections })
     at = 0;
     sawHead = false;
     start = -1;
-  });
+    close = {};
+  }, heldFin ? {
+    receive: (asked, ok, result) => closeRead(close, asked, ok, result),
+    closed: () => { close.closed = true; },
+  } : undefined);
   for await (const line of lines) {
     const size = read(line);
     const from = at;
@@ -84,7 +152,7 @@ export async function checkPostReads(lines, { head, bodyEnd, end, connections })
   }
   if (accepted !== connections) throw new Error(`post-body trace accepted ${accepted} of ${connections} connections`);
   done();
-  return { head, end, starts };
+  return { head, end, starts, ...(heldFin && { close: POST_CLOSE_SEQUENCE, drained: starts.length }) };
 }
 
 /** Independently compare every completed read to the planned cuts, including each final piece.

@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { RUNS, STOPPED, allocatorReport, compare, declared, figure, over, readings } from "./compare.mjs";
 import { WARM, median } from "./figures.mjs";
 import { cases, postReadBounds } from "./requests.mjs";
+import { POST_CLOSE_SEQUENCE } from "./split-reads.mjs";
 import { answer } from "./test-answer.mjs";
 
 const CASES = Object.keys(cases).length;
@@ -81,7 +82,11 @@ function printed(file, measured, page = 4_096) {
   const scenario = cases[of.case];
   const port = 8080;
   const { head, end } = scenario?.afterPost ? postReadBounds(scenario.request(port)) : { head: 0, end: 0 };
-  const post = scenario?.afterPost ? { postReads: { case: of.case, port, head, end, starts: Array(WARM + of.requests).fill(0) } } : {};
+  const connections = WARM + of.requests;
+  const post = scenario?.afterPost ? { postReads: {
+    case: of.case, port, head, end, starts: Array(connections).fill(0),
+    ...(scenario.own && { close: POST_CLOSE_SEQUENCE, drained: connections }),
+  } } : {};
   if (of.kind === "instructions") {
     const counts = /** @type {number[]} */ (measured);
     const others = turnover ? 100_243 : 243;
@@ -198,6 +203,30 @@ test("every retained post-body window proves the receive boundaries on all its o
     ]) {
       last.postReads = wrong;
       assert.equal(figure(JSON.stringify(run), expect[file]), null, file + ": incomplete or unbound");
+    }
+  }
+});
+
+test("own post-body counts must all prove the current close sequence without changing the allocation gate", () => {
+  for (const name of ["post-long-many-fields-own", "post-long-method-byte-own"]) {
+    for (const [file, measured] of [[`count-${name}.json`, [20_000, 20_000, 20_002]], [`allocations-${name}.json`, [16_000, 16_000]]]) {
+      const run = JSON.parse(printed(file, measured));
+      const last = run.windows?.at(-1) ?? run;
+      const good = last.postReads;
+      assert.notEqual(figure(JSON.stringify(run), expect[file]), null, file);
+      const { close, drained, ...legacy } = good;
+      for (const wrong of [legacy, { ...good, close: "another-sequence/v1" }, { ...good, drained: drained - 1 }, { ...good, drained: String(drained) }]) {
+        last.postReads = wrong;
+        assert.equal(figure(JSON.stringify(run), expect[file]), null, file);
+      }
+      last.postReads = good;
+      if (file.startsWith("allocations-")) {
+        run.calls.malloc++;
+        run.serving.calls.malloc++;
+        run.serving.allocations++;
+        run.allocations++;
+        assert.equal(figure(JSON.stringify(run), expect[file]), null, "a single extra malloc still refuses");
+      }
     }
   }
 });

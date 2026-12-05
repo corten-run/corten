@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Connection, send, sendEach } from "./probe.mjs";
 import { cases, postReadBounds } from "./requests.mjs";
-import { checkPostReads, checkSplitReads, followReads } from "./split-reads.mjs";
+import { checkPostReads, checkSplitReads, followReads, POST_CLOSE_SEQUENCE } from "./split-reads.mjs";
 
 test("the live trace waits for a complete successful receive on the accepted descriptor", async () => {
   const dir = mkdtempSync(join(tmpdir(), "split-reads-"));
@@ -53,6 +53,50 @@ test("post-body evidence binds a read behind the head to every serial socket", a
   await assert.rejects(checkPostReads([...trace(4, 9), ...trace(4, 10)], plan), /crosses the planned cut on connection 2/);
   await assert.rejects(checkPostReads(trace(4, 9), plan), /accepted 1 of 2/);
   await assert.rejects(checkPostReads([...trace(4, 9), ...trace(4, 9), ...trace(4, 9)], plan), /more than 2 connections/);
+});
+
+test("a held FIN needs the first post-shutdown read to wait and the same socket to read EOF", async () => {
+  const accept = "SYSCALL[7,1](288) sys_accept4 ( 3, 0x1, 0x2, 526336 ) [sync] --> Success(0x4)";
+  const shut = "SYSCALL[7,1](48) sys_shutdown ( 4, 1 ) [sync] --> Success(0x0)";
+  const recv = (/** @type {string} */ result, size = 128, fd = 4) => `SYSCALL[7,1](45) sys_recvfrom ( ${fd}, 0x1, ${size}, 0, 0x0, 0x0 ) [sync] --> ${result}`;
+  const ready = [accept, recv("Success(0x4)"), recv("Success(0x9)")];
+  const waiting = recv("Failure(0xb)", 1);
+  const eof = recv("Success(0x0)");
+  const closed = "SYSCALL[7,1](3) sys_close ( 4 ) [sync] --> Success(0x0)";
+  const plan = { head: 4, bodyEnd: 8, end: 13, connections: 2, heldFin: true };
+  const good = [...ready, shut, waiting, eof, closed];
+  assert.deepEqual(await checkPostReads([...good, ...good], plan),
+    { head: 4, end: 13, starts: [0, 0], close: POST_CLOSE_SEQUENCE, drained: 2 });
+  for (const bad of [
+    [...ready, waiting, shut, eof, closed],
+    [...ready, shut.replace("4, 1", "8, 1"), waiting, eof, closed],
+    [...ready, shut, recv("Failure(0xb)", 1, 8), eof, closed],
+    [...ready, shut, recv("Success(0x0)", 1), waiting, closed],
+    [...ready, shut, waiting, closed],
+    [...ready, shut, waiting, eof, closed.replace("4 )", "8 )")],
+  ]) {
+    await assert.rejects(checkPostReads([...good, ...bad], plan), /waiting read and then FIN on connection 2/);
+  }
+  const dir = mkdtempSync(join(tmpdir(), "post-close-"));
+  const path = join(dir, "trace");
+  writeFileSync(path, ready.slice(0, 2).join("\n") + "\n");
+  const live = followReads(path, true, true);
+  try {
+    await live.through(4, 100);
+    appendFileSync(path, [ready[2], shut, waiting].join("\n"));
+    const expired = (/** @type {Error} */ error) => ["AbortError", "TimeoutError"].includes(error.name);
+    await assert.rejects(live.waitingForFin(1, AbortSignal.timeout(12)), expired);
+    appendFileSync(path, "\n");
+    await live.waitingForFin(1, AbortSignal.timeout(100));
+    appendFileSync(path, eof + "\n");
+    await assert.rejects(live.drained(1, AbortSignal.timeout(12)), expired);
+    appendFileSync(path, closed + "\n");
+    await live.drained(1, AbortSignal.timeout(100));
+    await assert.rejects(live.waitingForFin(2, AbortSignal.timeout(12)), expired);
+  } finally {
+    live.close();
+    rmSync(dir, { recursive: true });
+  }
 });
 
 test("the live post turnover holds the body until its own head is read, then records both replies", async (t) => {
