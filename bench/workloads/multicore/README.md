@@ -21,13 +21,16 @@ node bench/workloads/multicore/topology.mjs "$container_id" "$expected_image_id"
 
 The last argument is the number of direct worker processes: zero for a
 single process, or the vCPU count for a primary plus workers. The probe
-checks kernel quota and CPU set, aggregate memory limit, and every observed
-thread's affinity. It refuses a changed census, container restart, nested
-app cgroup, or shared parent CPU or memory ceiling. A Docker Desktop or
+checks kernel quota and CPU set, the cgroup hard memory limit (`memory.max`),
+and every observed thread's affinity. It refuses paused, restarting or frozen
+observations, nested app cgroups, parent CPU quota or hard memory limits, and
+differences in container identity or process/thread census observed between the
+two samples. This is not an atomic or continuous observation. It does not
+check swap limits or reclaim throttling (`memory.high`). A Docker Desktop or
 delegated cgroup view is not a substitute for the host hierarchy. Keep the
-output with the untimed parity observation. It does not prove actual core
-utilization, a runtime-specific worker setting, process names as roles, or
-the bounds of companions such as the upstream; establish those separately.
+output with the untimed parity observation. Establish actual core utilization,
+runtime-specific worker settings, process roles, and the bounds of companions
+such as the upstream separately.
 
 ## Express with Node cluster
 

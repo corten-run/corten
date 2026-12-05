@@ -9,21 +9,22 @@ const memory = 2 ** 30, pid = 190;
 function fixture(vcpus = 2, workers = 0) {
   const cpuset = vcpus === 1 ? "4" : `4-${3 + vcpus}`;
   const expected = { id, image, vcpus, cpuset, memory, workers };
-  const opening = [id, image, 0, pid, true, "2026-12-04T20:00:00Z"];
+  const opening = [id, image, 0, pid, true, "2026-12-04T20:00:00Z", false, false];
   const pids = Array.from({ length: workers + 1 }, (_, i) => pid + i), tids = [];
   const files = new Map([
     [`${scope}/memory.max`, `${memory}\n`],
+    [`${scope}/cgroup.events`, "populated 1\nfrozen 0\n"],
     ["/sys/fs/cgroup/system.slice/memory.max", "max\n"],
     [`${scope}/cgroup.procs`, `${pids.join("\n")}\n`],
   ]);
   const lists = new Map([[scope, [{ isDirectory: () => false }]]]);
   const rawCpu = { mount: "32 19 0:28 / /sys/fs/cgroup rw - cgroup2 cgroup rw", path, pid,
-    membershipBefore: member, membershipAfter: member, eventsBefore: "populated 1\n", eventsAfter: "populated 1\n",
+    membershipBefore: member, membershipAfter: member, eventsBefore: "populated 1\nfrozen 0\n", eventsAfter: "populated 1\nfrozen 0\n",
     effectiveCpus: cpuset,
     quotas: [{ path, cpuMax: `${vcpus * 100000} 100000\n` }, { path: "/system.slice", cpuMax: "max 100000\n" }, { path: "/", cpuMax: null }],
   };
-  function stat(tid, parent, ticks = 456) {
-    return `${tid} (server) S ${Array.from({ length: 49 }, (_, i) => i === 0 ? parent : i === 18 ? ticks : 0).join(" ")}\n`;
+  function stat(tid, parent, ticks = 456, state = "S") {
+    return `${tid} (server) ${state} ${Array.from({ length: 49 }, (_, i) => i === 0 ? parent : i === 18 ? ticks : 0).join(" ")}\n`;
   }
   for (const p of pids) {
     const base = `/proc/${p}`, parent = p === pid ? 10 : pid;
@@ -64,15 +65,22 @@ test("accepts one process and cluster primary plus workers across all four app w
 
 for (const [label, change, refusal] of [
   ["wrong image", f => { f.opening[1] = `sha256:${"c".repeat(64)}`; }, /identity differs/],
+  ["paused Docker container", f => { f.opening[6] = true; }, /identity differs/],
+  ["restarting Docker container", f => { f.opening[7] = true; }, /identity differs/],
+  ["frozen cgroup", f => { f.rawCpu.eventsAfter = "populated 1\nfrozen 1\n"; }, /not observed unfrozen/],
+  ["missing freezer state", f => { f.rawCpu.eventsAfter = "populated 1\n"; }, /not observed unfrozen/],
+  ["ambiguous freezer state", f => { f.rawCpu.eventsAfter = "populated 1\nfrozen 0\nfrozen 1\n"; }, /not observed unfrozen/],
   ["wrong CPU count", f => { f.expected.cpuset = "4"; }, /CPU set width/],
   ["kernel quota is not the requested budget", f => { f.rawCpu.quotas[0].cpuMax = "100000 100000\n"; }, /quota differs/],
   ["parent CPU ceiling", f => { f.rawCpu.quotas[1].cpuMax = "100000 100000\n"; }, /parent quota restricts/],
   ["delegated root with its own bandwidth control", f => { f.rawCpu.quotas[2].cpuMax = "max 100000\n"; }, /root unexpectedly has cpu.max/],
-  ["looser memory cap", f => f.files.set(`${scope}/memory.max`, "max\n"), /aggregate app memory/],
+  ["looser memory cap", f => f.files.set(`${scope}/memory.max`, "max\n"), /hard memory limit differs/],
   ["parent memory ceiling", f => f.files.set("/sys/fs/cgroup/system.slice/memory.max", "2147483648\n"), /parent cgroup/],
   ["nested app cgroup", f => f.lists.set(scope, [{ isDirectory: () => true }]), /nested app cgroups/],
   ["unaccounted process", f => f.files.set(`${scope}/cgroup.procs`, `${pid}\n300\n`), /app process count/],
   ["wrong worker parent", f => f.files.set(`/proc/${pid + 1}/stat`, f.stat(pid + 1, 10)), /worker parent/],
+  ["stopped primary", f => f.files.set(`/proc/${pid}/stat`, f.stat(pid, 10, 456, "T")), /not live/],
+  ["traced stopped thread", f => f.files.set(`/proc/${pid}/task/${1000 + pid}/stat`, f.stat(1000 + pid, 10, 456, "t")), /not live/],
   ["thread on a wrong CPU", f => f.files.set(`/proc/${pid}/task/${1000 + pid}/status`, `Tgid:\t${pid}\nCpus_allowed_list:\t4-6\n`), /thread affinity/],
   ["unaccounted thread", f => f.files.set(`${scope}/cgroup.threads`, `${f.files.get(`${scope}/cgroup.threads`)}1500\n`), /unaccounted thread/],
   ["main thread reused", f => f.files.set(`/proc/${pid}/task/${pid}/stat`, f.stat(pid, 10, 789)), /main thread identity/],
@@ -87,7 +95,11 @@ for (const [label, change, refusal] of [
 test("refuses a kernel-valid CPU scope rebound to a different container attempt", () => {
   const f = fixture();
   let reads = 0;
-  f.io.inspect = () => reads++ ? [...f.opening.slice(0, 5), "2026-12-04T20:00:30Z"] : f.opening;
+  f.io.inspect = () => {
+    const attempt = [...f.opening];
+    if (reads++) attempt[5] = "2026-12-04T20:00:30Z";
+    return attempt;
+  };
   assert.throws(() => observeTopology(f.expected, f.io), /attempt changed/);
 });
 
@@ -98,3 +110,30 @@ test("refuses a replacement thread between otherwise valid samples", () => {
   f.io.read = name => name === thread && reads++ ? f.stat(1000 + pid, 10, 789) : read(name);
   assert.throws(() => observeTopology(f.expected, f.io), /topology changed/);
 });
+
+for (const [label, change, refusal] of [
+  ["a changed hard memory limit", f => f.files.set(`${scope}/memory.max`, `${memory / 2}\n`), /hard memory limit differs/],
+  ["a newly frozen cgroup", f => f.files.set(`${scope}/cgroup.events`, "populated 1\nfrozen 1\n"), /not observed unfrozen/],
+  ["a new nested cgroup", f => f.lists.set(scope, [{ isDirectory: () => true }]), /nested app cgroups/],
+  ["a new accounted thread", f => {
+    const tid = 1500, process = `/proc/${pid}`, thread = `${process}/task/${tid}`;
+    f.lists.get(`${process}/task`).push(String(tid));
+    f.files.set(`${scope}/cgroup.threads`, `${f.files.get(`${scope}/cgroup.threads`)}${tid}\n`);
+    f.files.set(`${thread}/stat`, f.stat(tid, 10));
+    f.files.set(`${thread}/status`, `Tgid:\t${pid}\nCpus_allowed_list:\t${f.expected.cpuset}\n`);
+    f.files.set(`${thread}/cgroup`, member);
+  }, /topology changed/],
+]) {
+  for (const stage of ["observeCpu", "inspect"]) {
+    test(`refuses ${label} during closing ${stage}`, () => {
+      const f = fixture(), original = f.io[stage];
+      let reads = 0;
+      f.io[stage] = (...args) => {
+        const value = original(...args);
+        if (reads++) change(f);
+        return value;
+      };
+      assert.throws(() => observeTopology(f.expected, f.io), refusal);
+    });
+  }
+}

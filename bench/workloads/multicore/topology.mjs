@@ -42,10 +42,19 @@ function field(status, key) {
 }
 
 function inspect(id, timeout = 10_000) {
-  const format = '[{{json .Id}},{{json .Image}},{{json .RestartCount}},{{json .State.Pid}},{{json .State.Running}},{{json .State.StartedAt}}]';
+  const format = '[{{json .Id}},{{json .Image}},{{json .RestartCount}},{{json .State.Pid}},{{json .State.Running}},{{json .State.StartedAt}},{{json .State.Paused}},{{json .State.Restarting}}]';
   return JSON.parse(execFileSync("docker", ["container", "inspect", "--format", format, id], {
     encoding: "utf8", timeout, maxBuffer: 4096, stdio: ["ignore", "pipe", "ignore"],
   }));
+}
+
+function requireUnfrozen(events) {
+  assert.ok(typeof events === "string" && events.length <= 1024 && /^frozen 0$/m.test(events)
+    && [...events.matchAll(/^frozen(?:\s|$)/gm)].length === 1, "app cgroup not observed unfrozen");
+}
+
+function live(stat, id) {
+  return stat?.pid === id && !/[TtXxZ]/.test(stat.state);
 }
 
 // Untimed Linux control on the Docker host itself, not a replay or qualification verdict.
@@ -55,20 +64,28 @@ export function observeTopology(expected, io = { inspect, read: p => readFileSyn
   const { id, image, vcpus, cpuset, memory, workers } = expected;
   const allowed = cpuRanges(cpuset);
   const opening = io.inspect(id);
-  const [container, imageId, restarts, pid, running, startedAt] = opening;
-  assert.ok(container === id && imageId === image && running === true && restarts === 0 && Number.isSafeInteger(pid) && pid > 0
+  const [container, imageId, restarts, pid, running, startedAt, paused, restarting] = opening;
+  assert.ok(container === id && imageId === image && running === true && paused === false && restarting === false
+    && restarts === 0 && Number.isSafeInteger(pid) && pid > 0
     && typeof startedAt === "string" && Number.isFinite(Date.parse(startedAt)),
     "live container identity differs from the expected image or attempt");
   const start = Date.now(), deadline = performance.now() + sampleMs;
-  const cpu = io.observeCpu(id, pid);
-  verifyLoadLimits(cpu, id, { start, end: Date.now() + 1, quota: vcpus, cpuset, pid });
+  const observeCpu = () => {
+    assert.ok(performance.now() < deadline, "multicore topology sample expired");
+    const raw = io.observeCpu(id, pid);
+    verifyLoadLimits(raw, id, { start, end: Date.now() + 1, quota: vcpus, cpuset, pid });
+    requireUnfrozen(raw.eventsBefore);
+    requireUnfrozen(raw.eventsAfter);
+    return raw;
+  };
+  const cpu = observeCpu();
   const scope = join(cgroupRoot, cpu.path);
   const member = `0::${cpu.path}\n`;
   const capture = () => {
     assert.ok(performance.now() < deadline, "multicore topology sample expired");
-    assert.equal(io.read(join(scope, "memory.max")).trim(), String(memory), "aggregate app memory limit differs");
+    assert.equal(io.read(join(scope, "memory.max")).trim(), String(memory), "app hard memory limit differs");
     for (const { path } of cpu.quotas.slice(1, -1)) {
-      assert.equal(io.read(join(cgroupRoot, path, "memory.max")).trim(), "max", "a parent cgroup applies a shared memory limit");
+      assert.equal(io.read(join(cgroupRoot, path, "memory.max")).trim(), "max", "a parent cgroup applies a shared hard memory limit");
     }
     assert.ok(!io.list(scope, { withFileTypes: true }).some(entry => entry.isDirectory()), "nested app cgroups are not supported");
     const pids = ids(io.read(join(scope, "cgroup.procs")).trim().split(/\s+/));
@@ -77,13 +94,13 @@ export function observeTopology(expected, io = { inspect, read: p => readFileSyn
     const processes = pids.map(processId => {
       const proc = `/proc/${processId}`;
       const process = processStat(io.read(`${proc}/stat`));
-      assert.ok(process?.pid === processId && !["Z", "X"].includes(process.state), "app process disappeared or is not live");
+      assert.ok(live(process, processId), "app process disappeared or is not live");
       assert.ok(processId === pid || process.parentPid === pid, "unexpected worker parent");
       assert.equal(io.read(`${proc}/cgroup`), member, "app process left its cgroup");
       const threads = ids(io.list(`${proc}/task`)).map(tid => {
         assert.ok(performance.now() < deadline, "multicore topology sample expired");
         const at = `${proc}/task/${tid}`, stat = processStat(io.read(`${at}/stat`)), status = io.read(`${at}/status`);
-        assert.ok(stat?.pid === tid && !["Z", "X"].includes(stat.state), "app thread disappeared or is not live");
+        assert.ok(live(stat, tid), "app thread disappeared or is not live");
         assert.equal(field(status, "Tgid"), String(processId), "thread does not belong to its process");
         assert.equal(io.read(`${at}/cgroup`), member, "app thread left its cgroup");
         assert.deepEqual(cpuRanges(field(status, "Cpus_allowed_list")), allowed, "thread affinity differs");
@@ -94,16 +111,16 @@ export function observeTopology(expected, io = { inspect, read: p => readFileSyn
     });
     const groupThreads = ids(io.read(join(scope, "cgroup.threads")).trim().split(/\s+/));
     assert.deepEqual(groupThreads, ids(processes.flatMap(p => p.threads.map(t => String(t.tid)))), "unaccounted thread in the app cgroup");
+    requireUnfrozen(io.read(join(scope, "cgroup.events")));
     return processes;
   };
   const processes = capture();
-  assert.deepEqual(capture(), processes, "app topology changed during the sample");
-  const closing = io.observeCpu(id, pid);
-  verifyLoadLimits(closing, id, { start, end: Date.now() + 1, quota: vcpus, cpuset, pid });
+  const closing = observeCpu();
   assert.equal(closing.path, cpu.path, "app cgroup changed during the sample");
   const remaining = Math.floor(deadline - performance.now());
   assert.ok(remaining > 0, "multicore topology sample expired");
   assert.deepEqual(io.inspect(id, remaining), opening, "container attempt changed during the sample");
+  assert.deepEqual(capture(), processes, "app topology changed during the sample");
   assert.ok(performance.now() < deadline, "multicore topology sample expired");
   return { id, image, startedAt, vcpus, cpuset, memory, primary: pid, processes };
 }
