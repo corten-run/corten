@@ -3102,6 +3102,14 @@ a retry. Install commands and native timing are unchanged, and unmarked
 reservations regenerate their original job, packer and unit bytes. This bounds
 the setup failure seen in r154; the archived timeout did not identify a mirror.
 
+New controlled prelogin v5 reservations also save
+`suspendBootstrapNeedrestart: true`. The job exports `NEEDRESTART_SUSPEND=1`
+before its first APT command and unsets it after the last package setup step.
+This prevents needrestart from restarting services such as sshd during bootstrap
+and breaking the marker watcher's listener ancestry check. It does not change
+that check or set a host-wide policy. Earlier reservations without this marker
+regenerate their original job, packer and unit bytes.
+
 The EXIT handler retains the original failure and packages the terminal logs.
 The production adapter also names campaign-directory, source-cleanliness and
 bootstrap-marker stages before native entry. These diagnostics do not convert
