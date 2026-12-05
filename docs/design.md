@@ -13876,13 +13876,18 @@ rules something out.
     a defect of either change's connection, and each is a fixed case now
     (`the_streams_other_seeds_failed_on_are_listed_by_their_class`). In five, over a pipe of 64
     bytes, the gate's last request carried an unfinished head past the 700-byte limit; Corten's
-    connection refused it with its 431 and closed, and hyper's sent nothing for it and waited,
-    where over a wide pipe both send the same 431 and close (23891 of seed 4400556945, 7833 and
-    26829 of seed 4402042081, 20637 of seed 4404084143 and 8423 of seed 4404362606). On `main`
-    at `72b3003c3`, and with the default flip alone, Corten's connection waited there too, so
-    they were alike; with the half-close change it reads on past the limit. The first class now
-    takes such a stream where the two connections, sent the same writes over a wide pipe, give
-    the same outcome to the byte, or outcomes that differ there by the first class alone. In the
+    connection refused it with its 431 and closed, and hyper's, as the gate's capture then
+    recorded it, sent nothing for it and waited, where over a wide pipe both send the same 431
+    and close (23891 of seed 4400556945, 7833 and 26829 of seed 4402042081, 20637 of seed
+    4404084143 and 8423 of seed 4404362606). That record was the capture's (above): hyper's sent
+    its 431 too and closed while the last request was still going out. On `main` at
+    `72b3003c3`, and with the default flip alone, they were alike, as the four streams the old
+    capture failed on `main` were before the closing drain (above): the capture hid both 431s;
+    with the drain Corten's reads the rest of that request, which then goes out whole, so its 431
+    was kept and hyper's was not. The first class
+    then took such a stream where the two connections, sent the same writes over a wide pipe,
+    gave the same outcome to the byte, or outcomes that differ there by the first class alone; with
+    the capture fixed, that rule is gone (below). In the
     sixth, 31435 of seed 4401299513, the client closed its side behind a chunked body with a
     size line outside the grammar, which is 29626's composition again: it failed on `main` too.
     The ninth class now takes such a stream where the replay is held to Corten's as the stricter
@@ -13895,8 +13900,9 @@ rules something out.
     their 400 having taken 541 and 668 bytes of the head, under the 700-byte limit, and 13891 of
     seed 6101607416): Corten's
     connection sent its 431 over the narrow pipe, and over a wide pipe both send the same 400,
-    which is why the first class compares the two connections' replays and not hyper's replay
-    with Corten's outcome. Two failed on `main` at `72b3003c3` as well: chunked bodies whose size
+    which is why the first class compared the two connections' replays and not hyper's replay
+    with Corten's outcome. Over the narrow pipe hyper's sent the same 431, which the capture hid
+    (above); both are alike now. Two failed on `main` at `72b3003c3` as well: chunked bodies whose size
     line, outside the grammar, the gate's last request finished, which Corten's connection
     refuses where hyper's reads on. In 11684 of seed 6101301244 the app answered the body that
     failed, one answer more than hyper's gave while its connection stayed open and read; the
@@ -13912,7 +13918,9 @@ rules something out.
     they had not failed with the default flip alone: a head past the limit over a 64-byte pipe,
     with a space before a colon further on, which over a wide pipe Corten's connection refuses
     with its 431 and hyper's with its 400. That is the first class's own difference, so the
-    first class takes a narrow-pipe stream whose wide replays differ by that class alone too.
+    first class took a narrow-pipe stream whose wide replays differ by that class alone too. It
+    is one of the four the old capture failed on `main` (above): over the 64-byte pipe both send
+    the same 431, and it is alike now.
 
     With the gate so changed, the second batch was run again and none failed, and a third batch of
     64 (7300000019 and every 61,813th after it) failed one stream, 18093 of seed 7300865401: a
@@ -14163,6 +14171,48 @@ rules something out.
     every class is inside its bound at each seed. Over the batch the head-limit, cut and `CONNECT`
     classes together are one stream in 461, the half-close class one in 323, and the stricter
     classes and the tenth one in 5,331 at most (the third class).
+
+    `main` was then merged again (`b7f8f4e46`), with the half-close change as it landed, the
+    gate's capture fix among it (above), and
+    [#2652 Only the router 405 supplies a route Allow header](https://github.com/corten-run/corten/pull/2652)
+    (above). The judge
+    reads the stream's bytes as the capture now gives them: the gate's last request only as far
+    as it went out to a connection that sent something behind it. With hyper's 431 seen behind a
+    narrow pipe, the first class's rule for a head Corten's refused at the limit where hyper's
+    seemed to wait (above) held no stream: built as a debug run of each stream it had listed, with
+    the rule and with it taken out, 23891 of seed 4400556945, 26829 of 4402042081, 20637 of
+    4404084143, 8423 of 4404362606, 16977 of 6101454330, 13891 of 6101607416 and 33789 of 77777777,
+    and the three others the old capture failed on `main` (20625 of 5300000011, 32549 of
+    7706029295 and 28941 of 424242), are alike either way, and 7833 of 4402042081, behind an unused
+    `Upgrade`, is of the fourth class either way, hyper's 431 cut at the 64 bytes its pipe held.
+    So the rule, its replay over a wide pipe and their tests are gone; the streams are fixed cases
+    as alike, and 7833 as of the fourth class. Of the three streams the capture's runs left
+    failing on `main`, 24317 of seed 1234567890123 is another stream under this branch's generator
+    (above) and alike, 28468 of seed 20261202 is of the sixth class by the rule for a size line the
+    gate's last request finished (above), and 34295 of seed 6101454330 of the tenth, as hyper's
+    answers the requests behind the body alone; the last two are fixed cases.
+    The canonical long release gate (no LTO, 16 codegen units), with the stream trace, gives with
+    all features 256,094 alike and 1,724 listed (233, 8, 59, 321, 112, 28, 0, 3, 960 and 0; 29
+    refusals and one limit refusal held by a replay, and no half-close behind a refused CONNECT),
+    and without `compress` 256,132 alike and 1,686 listed (233, 8, 59, 283, 112, 28, 0, 3, 960
+    and 0; 35, 1 and none); none failed. Read stream by stream against this branch's run before
+    the merge, 23 streams moved with all features and 16 without, each one `main`'s route `Allow`
+    change moved in the same way on `main` (above): with `compress` streams 128433, 189876, 221566
+    and 228665 no longer need a replay and 19 other cuts in the fourth class change length;
+    without it 47085, 152514, 200145 and 227134 leave the fourth class, alike, and 12 other cuts
+    change length. Against `main`'s run with the capture fix, 78 streams moved with all features
+    and 77 without, each one the earlier merges' account names (above), moving the same way: the
+    first class's eight in and five out, the eight refused tunnels, 235290, 42170 and 145079
+    (and with `compress` 206003), the fourteen that stay in the fourth class with another cut or
+    replay, the 38 of the ninth class now alike, and 120458. No other stream moved. The nine
+    more seeds at 30,000 streams and the 17 fixed seeds the earlier batches recorded pass with
+    each feature set; against this branch's runs before the merge, the streams the removed rule
+    held are alike, and the other changes are of the fourth class's cuts and replays, as the
+    route `Allow` change moves them (not traced stream by stream). A batch of 64 at fresh seeds
+    (6300000031 and every 73,009th after it, 37,818 streams a seed, all features) has no stream
+    that fails, and every class is inside its bound at each seed. Over the batch the head-limit,
+    cut and `CONNECT` classes together are one stream in 452, the half-close class one in 326,
+    and the stricter classes and the tenth one in 4,850 at most (the third class).
 
     Hosted coverage starts at the merge that adds the long run to required CI. The required
     run normally tests the pull request's candidate merge as it stood when checked, and runs again
@@ -15434,7 +15484,14 @@ rules something out.
     and with the default ones, each with the stream trace and compared stream by stream with
     the same build's run earlier that day on the change merged onto `main` at `f59c35042` (no
     stream moved, the pinned totals), nine seeds at 30,000 streams in both builds, and the
-    streams that fail them with the old capture restored, above.
+    streams that fail them with the old capture restored, above;
+    2026-12-05, the flip merged with `main` at `d58567118` (`b7f8f4e46`): the streams the first
+    class's narrow-pipe rule had listed, replayed by seed in a debug build with the rule and with
+    it taken out, the canonical long gate with the stream trace in release builds with LTO off with
+    each feature set, read stream by stream against this branch's run before the merge and
+    `main`'s run with the capture fix, the nine more seeds and the 17 fixed seeds at 30,000
+    streams with each feature set, and 64 seeds no list had held at 30,000 streams in a release
+    build with all features, above.
 
 ## Rules
 
