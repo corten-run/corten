@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -81,19 +82,32 @@ type recordJSONClient struct {
 	timeout   time.Duration
 }
 
+type recordJSONProxyRequest struct{}
+
 func newRecordJSONClient() *recordJSONClient {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Protocols = new(http.Protocols)
 	transport.Protocols.SetHTTP1(true)
 	transport.DisableKeepAlives = true
+	if proxy := transport.Proxy; proxy != nil {
+		// NewClientConn's synthetic request omits the port, which matters to NO_PROXY.
+		transport.Proxy = func(probe *http.Request) (*url.URL, error) {
+			if request, ok := probe.Context().Value(recordJSONProxyRequest{}).(*http.Request); ok {
+				return proxy(request)
+			}
+			return proxy(probe)
+		}
+	}
 	return &recordJSONClient{transport, recordSourceTimeout}
 }
 
 func (c *recordJSONClient) Do(req *http.Request) (*http.Response, error) {
 	ctx, cancel := context.WithTimeout(req.Context(), c.timeout)
+	req = req.WithContext(ctx)
 	// The pooled RoundTripper may keep a dial running after caller cancellation.
 	// Dial synchronously, then send once on the connection we own.
-	conn, err := c.transport.NewClientConn(ctx, req.URL.Scheme, net.JoinHostPort(req.URL.Hostname(), req.URL.Port()))
+	dial := context.WithValue(ctx, recordJSONProxyRequest{}, req)
+	conn, err := c.transport.NewClientConn(dial, req.URL.Scheme, net.JoinHostPort(req.URL.Hostname(), req.URL.Port()))
 	if err != nil {
 		cancel()
 		return nil, err
@@ -103,7 +117,6 @@ func (c *recordJSONClient) Do(req *http.Request) (*http.Response, error) {
 		cancel()
 		return nil, err
 	}
-	req = req.WithContext(ctx)
 	req.Close = true
 	res, err := conn.RoundTrip(req)
 	if err != nil {

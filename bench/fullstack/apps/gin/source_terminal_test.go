@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -173,6 +174,24 @@ func TestNativeJSONOwnsTerminalExchange(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestNativeJSONProxyUsesRequestAuthority(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "http://records.example.test:8080/catalog/records/record_1", nil)
+	wanted := fmt.Errorf("proxy decision for exact request")
+	previous := http.DefaultTransport
+	transport := previous.(*http.Transport).Clone()
+	transport.Proxy = func(probe *http.Request) (*url.URL, error) {
+		if probe.URL.Host != req.URL.Host {
+			t.Errorf("proxy authority = %q, want %q", probe.URL.Host, req.URL.Host)
+		}
+		return nil, wanted
+	}
+	http.DefaultTransport = transport
+	defer func() { http.DefaultTransport = previous }()
+	if _, err := newRecordJSONClient().Do(req); err != wanted {
+		t.Fatalf("proxy refusal = %v, want exact decision", err)
 	}
 }
 
