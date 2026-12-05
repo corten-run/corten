@@ -6,12 +6,12 @@ import { dirname, join, posix } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { digest, evidenceEnvelope, evidenceFileIdentity, fileHash, physical, pinEvidenceTree, regular, scanEvidenceLines, treeHash, verifiedEvidenceTree } from "./cloud-local.mjs";
 import { bootstrapMarker, remoteFiles } from "./cloud-remote.mjs";
-import { bootstrapWorkspaceScript, portableEvidenceSegment, savedLoadLayout, savedPlacement, stagedFleet } from "./cloud-contract.mjs";
-import { preloginUserDataFor } from "./cloud-options.mjs";
+import { bootstrapWorkspaceScript, portableEvidenceSegment, savedLoadLayout, savedPlacement, stagedFleet, terminalUnit } from "./cloud-contract.mjs";
+import { preloginUserDataFor, unitQuery } from "./cloud-options.mjs";
 import { sealedMonitor, settledMonitor } from "./cloud-control-stream.mjs";
 import { quote } from "./cloud-transport.mjs";
 import { acknowledgedBootstrapSeal, guardianSha256, guardianSource, knownGuardianSource, savedGuardianSource } from "./cloud-control-runtime.mjs";
-import { verifyControlSetupQuery } from "./cloud-control-session.mjs";
+import { verifyControlSession, verifyControlSetupQuery } from "./cloud-control-session.mjs";
 import { verifyControlWatcher } from "./isolated/control-admission.mjs";
 import setupDrainSource from "./cloud-setup-drain-source.mjs";
 import { verifyStreamDrain, verifyStreamSeal } from "./isolated/control-stream.mjs";
@@ -1673,6 +1673,55 @@ export const watcherDeadlineFailure = `{"helperLine":${deadlineLines[0]}}\n`;
 export class SetupWatcherProofMissing extends Error {}
 const proofMissing = (ok, message) => { if (!ok) throw new SetupWatcherProofMissing(message); };
 
+// This SSH read creates no guardian request. Only the already-issued marker's
+// original receipt can settle it; the normal retirement query still proves custody.
+export function bootstrapMarkerRecoveryScript(state, row) {
+  const { id, token } = row.request.invocation;
+  return `/usr/bin/timeout 25 /usr/bin/python3 - ${quote(token)} ${quote(id)} ${quote(state.unit)} <<'CORTEN_MARKER_RECOVERY'
+import json, os, pathlib, stat, subprocess, sys
+token, identifier, unit = sys.argv[1:]
+root = pathlib.Path('/run/corten-bench-control-' + token)
+assert root.is_dir() and not root.is_symlink()
+def read(path, limit):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as f:
+        info = os.fstat(f.fileno())
+        assert stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= limit
+        data = f.read(limit + 1)
+        assert len(data) == info.st_size
+    return data
+assert not any(p.name.startswith(('seal-', 'admission-', 'stream-', 'intrusion-')) or
+               p.name in ('campaign-active.json', 'window.json', 'watch-failure-' + identifier + '.json')
+               for p in root.iterdir())
+campaign = pathlib.Path('/bench/campaign')
+if os.path.lexists(campaign):
+    assert campaign.is_dir() and not campaign.is_symlink() and next(campaign.iterdir(), None) is None
+def record(kind, limit=8192):
+    return json.loads(read(root / (kind + '-' + identifier + '.json'), limit))
+marker = pathlib.Path('/bench/bootstrap-ready.json')
+stdout = subprocess.check_output(${JSON.stringify(unitQuery(state).split(" "))}, timeout=5).decode()
+assert subprocess.check_output(['systemctl', 'show', unit, '--all', '--property=Job'], timeout=5) == b'Job=\\n'
+print(json.dumps(dict(request=record('request'), receipt=record('receipt', 8 * 1024 * 1024), result=record('result'),
+    marker=read(marker, 1024).decode() if os.path.lexists(marker) else None,
+    host=dict(hostname=os.uname().nodename, bootId=pathlib.Path('/proc/sys/kernel/random/boot_id').read_text().strip()),
+    stdout=stdout)))
+CORTEN_MARKER_RECOVERY`;
+}
+
+export function bootstrapMarkerRecoveryEvidence(state, row, raw) {
+  assert.ok(typeof raw === "string" && Buffer.byteLength(raw) <= 8 * 1024 * 1024, "bounded marker recovery proof required");
+  const { request, receipt, result, marker, host, stdout } = JSON.parse(raw);
+  assert.deepEqual(request, row.request, "marker recovery request differs");
+  assert.equal(receipt.schema, "benchmark-control-session/v2", "original marker drain receipt required");
+  verifyControlSession(row.request.invocation, receipt);
+  assert.deepEqual(receipt.host, host, "marker recovery boot differs");
+  assert.deepEqual(receipt.result, result, "marker recovery result differs");
+  assert.ok([0, 3].includes(result.code), "marker command did not positively settle");
+  assert.ok(marker === `${JSON.stringify(bootstrapMarker(state))}\n` || result.code === 3 && marker === null, "marker recovery identity differs");
+  assert.ok(typeof stdout === "string" && Buffer.byteLength(stdout) <= 4096 && terminalUnit(stdout, state), "marker recovery unit is not terminal");
+  return { code: result.code, terminal: { hostId: state.id, ip: state.ip, monitorId: state.control.monitor.id,
+    invocation: row.request.invocation.id, markerReceiptSha256: digest(JSON.stringify(receipt)), stdout } };
+}
+
 // An archived watch-failure names an earlier bootstrap control whose watcher stopped
 // before its receipt. Each must be exactly one settled bootstrap ledger row without an
 // archived receipt, and must be the deadline expiry above. The record is diagnostic:
@@ -1858,6 +1907,11 @@ export function setupEvidence(raw, state, script, exitCode, startedAtMs, finishe
     assert.deepEqual(row.request, proof.requests.at(-1));
     assert.equal(row.request.invocation.requestSha256, digest(`set -euo pipefail\n${script}\n`), "setup query payload source differs");
     const drained = new Map((failures.length ? proof.drained : []).map((entry) => [entry.id, entry]));
+    if (state.preBootstrapTerminal?.markerReceiptSha256) {
+      const index = proof.requests.findIndex((row) => row.invocation.id === state.preBootstrapTerminal.invocation);
+      assert.ok(proof.receipts[index] && digest(JSON.stringify(proof.receipts[index])) === state.preBootstrapTerminal.markerReceiptSha256,
+        "recovered marker receipt differs from the fresh setup proof");
+    }
     for (let i = 0; i < sequence; i++) {
       const entry = drained.get(proof.requests[i].invocation.id);
       if (entry) { assert.equal(entry.result.code, state.control.ledger[i].code); continue; }

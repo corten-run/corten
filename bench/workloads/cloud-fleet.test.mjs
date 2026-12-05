@@ -10,7 +10,7 @@ import * as contract from "./cloud-contract.mjs";
 import { host as catalogHost } from "../catalog/droplet-contract.mjs";
 import { groupNames, selectedApps } from "./registry.mjs";
 import { accountId, archive, campaign, commit, context, harness, metadata, subject, syntheticDelivery, syntheticInspection, syntheticPlacement, syntheticProviderRequest } from "./cloud-fixtures.mjs";
-import { campaignOutcome, controllerFailure, controllerState, parseDropletArgs } from "./cloud-options.mjs";
+import { campaignOutcome, controllerFailure, controllerState, parseDropletArgs, unitQuery } from "./cloud-options.mjs";
 import { bootstrapMarker, bootstrapReadScript, remoteFiles } from "./cloud-remote.mjs";
 import { digest, treeHash } from "./cloud-local.mjs";
 import { guardianSource, guardianSha256 } from "./cloud-control-runtime.mjs";
@@ -313,11 +313,23 @@ test("group launch permits exact siblings but reserves only this group's complet
   await assert.rejects(h.task({}, options).launch()); assert.equal(h.creates, 1);
 });
 
-for (const cancelAtProof of [false, true]) test(cancelAtProof
+for (const mode of ["ordinary", "cancel", "recover-marker-pending", "recover-marker-ready"]) test(mode.startsWith("recover-marker")
+  ? `a verified Browser marker drain enters ordinary failed-setup retirement, never native replay (${mode})`
+  : mode === "cancel"
   ? "cancellation at acknowledged valid setup proof preserves the host and lock"
   : "ingress verification failure stays outside admission and retires only with terminal custody", async (t) => {
-  const { h, options, fleet } = configured(t);
-  options.group = groupNames[1]; h.flags.active = true; h.flags.bootstrapPending = 1;
+  const recoverMarker = mode.startsWith("recover-marker"), cancelAtProof = mode === "cancel";
+  const markerCode = mode === "recover-marker-ready" ? 0 : 3;
+  let { h, options, fleet } = configured(t);
+  const group = recoverMarker ? "fullstack-browser" : groupNames[1];
+  if (recoverMarker) {
+    const values = input(), path = join(h.temp, "browser-fleet.json");
+    fleet = contract.fleetPlan({ ...values, provider: { accountId, context }, tokens: { [group]: values.tokens[group] } }, at, "sfo3",
+      { stagedPlacement: true, single: { group, indexSha256: "1".repeat(64), checkout: h.repo } });
+    writeFileSync(path, JSON.stringify(fleet));
+    options.fleet = path;
+  }
+  options.group = group; h.flags.active = true; h.flags.bootstrapPending = Number(markerCode === 3);
   // Replay the real guardian against the in-memory kernel, including the
   // actual controller requests and the original exit archive's custody bytes.
   const kernel = spawn(process.platform === "win32" ? "python" : "python3",
@@ -327,9 +339,16 @@ for (const cancelAtProof of [false, true]) test(cancelAtProof
   let stderr = ""; kernel.stderr.on("data", (part) => { stderr = (stderr + part).slice(-4096); });
   const closed = new Promise((resolve) => { kernel.on("error", (e) => resolve(String(e))); kernel.on("close", resolve); });
   t.after(async () => { kernel.stdin.end(); assert.equal(await closed, 0, stderr); });
-  const token = fleet.jobs[1].token;
+  const token = fleet.jobs.find((row) => row.group === group).token;
   kernel.stdin.write(JSON.stringify({ mode: "setup-fleet", token, source: guardianSource }) + "\n");
+  let originalMarker, observation = (value) => value;
   const run = async (binary, args, timeout, allowFail, expiry, control) => {
+    if (binary === "ssh" && args.at(-1).includes("CORTEN_MARKER_RECOVERY")) {
+      const s = h.saved(), { stdout } = h.run(binary, [...args.slice(0, -1), unitQuery(s)], timeout, allowFail);
+      const { request, receipt } = originalMarker;
+      const marker = markerCode === 0 ? `${JSON.stringify(bootstrapMarker(s))}\n` : null;
+      return { status: 0, stdout: JSON.stringify(observation({ request, receipt, result: receipt.result, host: receipt.host, marker, stdout })) };
+    }
     if (!control) return h.run(binary, args, timeout, allowFail);
     const s = h.saved(), script = args.at(-1), request = control.request;
     const exitArchive = request.epoch === "bootstrap" && script === bootstrapReadScript;
@@ -344,16 +363,20 @@ for (const cancelAtProof of [false, true]) test(cancelAtProof
     if (exitArchive) {
       assert.equal(h.flags.active, true);
       assert.equal(s.status, "running"); assert.equal(s.preBootstrapTerminal, undefined);
-      assert.equal(result.status, 3); assert.equal(h.deletes, 0);
+      assert.equal(result.status, markerCode); assert.equal(h.deletes, 0);
       h.flags.active = false;
     }
     kernel.stdin.write(JSON.stringify({ request, payload: binary === "ssh" ? `set -euo pipefail\n${script}\n` : "synthetic SFTP",
-      pack, code: result?.status ?? 0, ...(query ? { expected } : {}) }) + "\n");
+      pack, code: result?.status ?? 0, captureReceipt: recoverMarker && exitArchive, ...(query ? { expected } : {}) }) + "\n");
     const line = await lines.next(); assert.equal(line.done, false, stderr);
     const reply = JSON.parse(line.value);
     if (exitArchive) h.setArchive(archive([...metadata().slice(1),
       { name: "run.log", body: "benchmark job failed: stage=ssh-ingress-verification line=129 exit=1\n" }, { name: "control/" },
       ...Object.entries(reply.custody).map(([k, v]) => ({ name: "control/" + k, body: Buffer.from(v, "hex") }))]));
+    if (recoverMarker && exitArchive) {
+      originalMarker = { request, receipt: reply.receipt };
+      throw Object.assign(new Error("synthetic marker timeout"), { controlTreeUncertain: true });
+    }
     if (query) {
       if (cancelAtProof) h.flags.cancelled = true;
       return { status: 0, stdout: JSON.stringify({ schema: "benchmark-failed-setup-host/v2", hostId: s.id, unit: s.unit,
@@ -361,8 +384,44 @@ for (const cancelAtProof of [false, true]) test(cancelAtProof
     }
     return result;
   };
-  await assert.rejects(h.task({ run }, options).launch(), /ended before common bootstrap admission/);
-  assert.equal(h.saved().status, "starting"); assert.equal(h.saved().group, groupNames[1]);
+  const launch = () => h.task({ run, ...(recoverMarker ? { checkFleetAdmission: () => [] } : {}) }, options).launch();
+  if (recoverMarker) {
+    await assert.rejects(launch(), /synthetic marker timeout/);
+    assert.equal(await h.task({ run }).collect(), 3);
+    assert.equal(h.saved().control.ledger.at(-1).localTerminal, false);
+    unlinkSync(join(h.local, "operation.lock"));
+    unlinkSync(join(h.base, ".groups-launch.lock"));
+    const collect = () => h.task({ run, recoveryApproval: { policy: "failed-bootstrap-marker-only",
+      reservationSha256: digest(readFileSync(h.statePath)) } }, { recoverBootstrapMarker: true }).collect();
+    const bytes = readFileSync(h.statePath);
+    for (const corrupt of [
+      (p) => ({ ...p, request: { ...p.request, sequence: 0 } }),
+      (p) => ({ ...p, receipt: { ...p.receipt, samples: [] } }),
+      (p) => ({ ...p, result: { ...p.result, code: 1 } }),
+      (p) => ({ ...p, marker: "{}\n" }),
+      (p) => ({ ...p, host: { ...p.host, hostname: "other" } }),
+      (p) => ({ ...p, stdout: p.stdout.replace("ActiveState=inactive", "ActiveState=active") }),
+    ]) {
+      observation = corrupt;
+      await assert.rejects(collect());
+      assert.deepEqual(readFileSync(h.statePath), bytes);
+      assert.equal(h.deletes, 0);
+    }
+    observation = (value) => value;
+    assert.equal(await collect(), 1);
+    const s = h.saved(), row = s.control.ledger.find((entry) => entry.request.invocation.id === originalMarker.request.invocation.id);
+    assert.equal(row.localTerminal, true); assert.equal(row.code, markerCode);
+    assert.equal(s.preBootstrapTerminal.markerReceiptSha256, digest(JSON.stringify(originalMarker.receipt)));
+    assert.equal(s.status, "retired"); assert.equal(s.retirement.kind, "setup-failed"); assert.ok(s.destroyedAt);
+    assert.equal(s.bootstrapReady, undefined); assert.equal(s.control.monitor.phase, "pending");
+    assert.equal(s.fullGroupQualified, false); assert.equal(h.inspections, 0); assert.equal(h.deletes, 1);
+    verifyFailedSetupRetirement(h.local, s);
+    assert.equal(await collect(), 1);
+    assert.equal(h.deletes, 1);
+    return;
+  }
+  await assert.rejects(launch(), /ended before common bootstrap admission/);
+  assert.equal(h.saved().status, "starting"); assert.equal(h.saved().group, group);
   assert.ok(h.saved().preBootstrapTerminal); assert.equal(h.saved().bootstrapReady, undefined);
   assert.deepEqual(h.saved().control.sealed, []); assert.equal(h.saved().control.monitor.phase, "pending");
   assert.equal(h.saved().control.ledger.at(-2).code, 3);
@@ -1826,6 +1885,46 @@ test("first official group waits for the bound common bootstrap marker, not nati
   assert.equal(saved.status, "running"); assert.ok(saved.bootstrapReady.sha256); assert.ok(saved.bootstrapReady.observedAt);
   assert.equal(saved.fullGroupQualified, false); assert.equal(h.creates, 1);
   assert.equal(h.calls.filter((c) => c[0] === "ssh" && c.at(-1).startsWith("if test ! -e /bench/bootstrap-ready.json")).length, 2);
+});
+
+test("an approved collect reaches the pinned guest after an uncertain Browser marker read", async (t) => {
+  const group = "fullstack-browser", round = "r184";
+  const h = harness(t, { round, active: true }), values = input();
+  const fleet = contract.fleetPlan({ ...values, round, provider: { accountId, context }, tokens: { [group]: values.tokens[group] } }, at, "sfo3",
+    { stagedPlacement: true, single: { group, indexSha256: "1".repeat(64), checkout: h.repo } });
+  const path = join(h.temp, "browser-fleet.json");
+  writeFileSync(path, JSON.stringify(fleet));
+  let observations = 0;
+  const run = (binary, argv, timeout, allowFail, expiry, control) => {
+    if (binary === "ssh" && argv.at(-1) === bootstrapReadScript)
+      throw Object.assign(new Error("synthetic marker timeout"), { controlTreeUncertain: true });
+    if (binary === "ssh" && argv.at(-1).includes("CORTEN_MARKER_RECOVERY")) {
+      assert.ok(argv.includes("StrictHostKeyChecking=yes") && argv.includes("GlobalKnownHostsFile=none"));
+      assert.equal(timeout, 30000);
+      assert.equal(control, undefined);
+      observations++;
+      return { status: 1, stdout: "", error: new Error("synthetic receipt missing") };
+    }
+    return h.run(binary, argv, timeout, allowFail, expiry, control);
+  };
+  await assert.rejects(h.task({ run, checkFleetAdmission: () => [] }, { collect: undefined, detach: true, commit,
+    sshKey: "42", accountId, context, group, fleet: path }).launch(), /synthetic marker timeout/);
+  const bytes = readFileSync(join(h.local, "state.json"));
+  assert.equal(h.saved().control.ledger.at(-1).localTerminal, false);
+  assert.equal(await h.task({ run }).collect(), 3);
+  assert.equal(observations, 0);
+  const recoveryApproval = { policy: "failed-bootstrap-marker-only", reservationSha256: digest(bytes) };
+  const recover = () => h.task({ run, recoveryApproval }, { recoverBootstrapMarker: true }).collect();
+  // A retained owner is not cleared by the controller.
+  await assert.rejects(recover(), /retained custody/);
+  unlinkSync(join(h.local, "operation.lock"));
+  unlinkSync(join(h.base, ".groups-launch.lock"));
+  h.flags.active = false;
+  await assert.rejects(recover(), /marker recovery proof unavailable/);
+  assert.equal(observations, 1);
+  assert.equal(h.deletes, 0);
+  assert.equal(h.saved().archiveSha256, undefined);
+  assert.deepEqual(readFileSync(join(h.local, "state.json")), bytes);
 });
 
 const bootId = "12345678-90ab-cdef-1234-567890abcdef";

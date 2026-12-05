@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
 import { preloginUserData, roundName, savedLoadLayout, savedPlacement, selection, stagedFleet, terminalUnit, validateState } from "./cloud-contract.mjs";
+import { bootstrapReadScript } from "./cloud-remote.mjs";
 
 export const useBootstrapSshKeepalive = (fleet) => stagedFleet(fleet) && !!fleet.single && !fleet.single.offlineHandoff
   && ["json-api", "fullstack-browser"].includes(fleet.single.group);
@@ -180,7 +181,7 @@ export function full(value, pattern, label) {
 }
 export function validateOptions(o) {
   assert.ok(o && typeof o === "object" && !Array.isArray(o));
-  const allowed = ["round", "stateDir", "detach", "collect", "r21MeasuredCheckout", "absentMeasuredCheckout", "sealedMeasuredCheckout", "exitArchiveSha256", "unusedBootstrapKnownHosts", "cancelMixedWait", "retireFailedNative", "commit", "sshKey", "accountId", "context", "deliverAudit", "auditGroup", "campaign", "approveSubject", "group", "fleet"];
+  const allowed = ["round", "stateDir", "detach", "collect", "r21MeasuredCheckout", "absentMeasuredCheckout", "sealedMeasuredCheckout", "exitArchiveSha256", "unusedBootstrapKnownHosts", "recoverBootstrapMarker", "cancelMixedWait", "retireFailedNative", "commit", "sshKey", "accountId", "context", "deliverAudit", "auditGroup", "campaign", "approveSubject", "group", "fleet"];
   assert.ok(Object.keys(o).every((k) => allowed.includes(k)), "unknown option/override");
   roundName(o.round); assert.ok(Number(o.round.slice(1)) >= 17, "official campaigns start at r17");
   assert.ok(typeof o.stateDir === "string" && isAbsolute(o.stateDir) && !/[\r\n\0]/.test(o.stateDir)
@@ -208,6 +209,9 @@ export function validateOptions(o) {
     assert.ok(typeof o.sealedMeasuredCheckout === "string" && isAbsolute(o.sealedMeasuredCheckout)
       && !/^[\\/]{2}|["$%\r\n\0]/.test(o.sealedMeasuredCheckout), "absolute local measured checkout required");
   }
+  if (o.recoverBootstrapMarker !== undefined)
+    assert.ok(o.recoverBootstrapMarker === true && o.collect && !o.r21MeasuredCheckout && !o.absentMeasuredCheckout
+      && !o.sealedMeasuredCheckout && o.unusedBootstrapKnownHosts === undefined, "bootstrap marker recovery is a separate collection mode");
   if (o.detach) {
     full(o.commit, /[a-f0-9]{40}/, "full measured commit required"); full(o.sshKey, /[1-9]\d*/, "SSH key ID required");
     providerIdentity({ accountId: o.accountId, context: o.context });
@@ -235,6 +239,7 @@ export function parseDropletArgs(args) {
   for (let i = 1; i < args.length; i++) {
     const flag = args[i]; assert.ok(!seen.has(flag), "duplicate option"); seen.add(flag);
     if (flag === "--retire-failed-native") o.retireFailedNative = true;
+    else if (flag === "--recover-bootstrap-marker") o.recoverBootstrapMarker = true;
     else if (flag === "--cancel-mixed-wait") o.cancelMixedWait = true;
     else if (flag === "--detach" || flag === "--collect") o[flag.slice(2)] = true;
     else if (Object.hasOwn(values, flag)) { const value = args[++i]; assert.ok(value && !value.startsWith("--"), "option needs value"); o[values[flag]] = value; }
@@ -269,6 +274,29 @@ export function cancellationState(value) {
     full(value[key], /[a-f0-9]{64}/, "cancellation evidence hash");
 }
 export const unitQuery = (s) => `systemctl show ${s.unit} --property=Id --property=LoadState --property=FragmentPath --property=ActiveState --property=Restart --property=MainPID --property=ExecMainCode --property=ExecMainStartTimestamp`;
+const commandSha256 = (command) => createHash("sha256").update(`set -euo pipefail\n${command}\n`).digest("hex");
+const matchesSsh = (row, command) => row?.request.invocation.channel === "ssh"
+  && row.request.invocation.requestSha256 === commandSha256(command);
+const acknowledgedSsh = (row, command) => row?.localTerminal === true && row.code === 0 && matchesSsh(row, command);
+
+export const bootstrapMarkerRecoveryPolicy = "failed-bootstrap-marker-only";
+export function bootstrapMarkerRecoveryRow(s) {
+  if (s.group !== "fullstack-browser" || s.fleet?.single?.group !== s.group || s.fleet.single.offlineHandoff
+    || !s.id || !s.ip || !s.createIntentAt || !s.launchHostKeySha256 || s.bootstrapReady
+    || s.control?.monitor?.phase !== "pending" || s.control.monitor.registrationSha256 || s.control.sealed.length
+    || s.fullGroupQualified !== false) return;
+  const recovered = s.preBootstrapTerminal?.markerReceiptSha256;
+  if (recovered ? !(s.status === "starting" || s.status === "retired" && s.retirement?.kind === "setup-failed")
+    : s.status !== "running" || s.preBootstrapTerminal || s.evidence || s.archiveSha256 || s.deletionIntentAt) return;
+  const ledger = s.control.ledger, rows = ledger.filter((row) => row.request.epoch === "bootstrap"), last = rows.at(-1);
+  if (rows.length < 3 || !rows.every((row, i) => row === ledger[i] && !row.request.seal)
+    || !rows.slice(0, -1).every((row) => row.localTerminal)
+    || !rows.some((row) => acknowledgedSsh(row, `systemctl start ${s.unit}`))
+    || !acknowledgedSsh(rows.at(-2), unitQuery(s)) || !matchesSsh(last, bootstrapReadScript)
+    || last.request.invocation.deadlineMs > 30000) return;
+  if (recovered ? last.localTerminal && [0, 3].includes(last.code) && ledger.slice(rows.length).every((row) => row.request.epoch === "collection")
+    : last.localTerminal === false && rows.length === ledger.length) return last;
+}
 function reappearance(r) {
   assert.ok(r && typeof r === "object" && !Array.isArray(r) && JSON.stringify(Object.keys(r).sort()) === '["at","dropletId","via"]'
     && ["exact-get", "inventory"].includes(r.via) && typeof r.at === "string" && new Date(r.at).toISOString() === r.at
@@ -298,18 +326,21 @@ export function controllerState(s, round, options) {
   }
   if (s.preBootstrapTerminal !== undefined) {
     const p = s.preBootstrapTerminal, m = s.control?.monitor;
-    assert.deepEqual(Object.keys(p).sort(), ["hostId", "invocation", "ip", "monitorId", "stdout"]);
+    const recovered = p.markerReceiptSha256 !== undefined;
+    assert.deepEqual(Object.keys(p).sort(), ["hostId", "invocation", "ip", ...(recovered ? ["markerReceiptSha256"] : []), "monitorId", "stdout"]);
     assert.ok(s.status === "starting" || s.status === "retired" && s.retirement?.kind === "setup-failed");
     assert.ok(m?.phase === "pending" && !m.registrationSha256 && !s.bootstrapReady && !s.control.sealed.length);
     assert.ok(!s.validation && !s.collectedAt && !s.evidenceOutcome && s.exitCode === undefined);
     assert.ok(s.id === p.hostId && s.ip === p.ip && m.id === p.monitorId);
     assert.ok(typeof p.stdout === "string" && Buffer.byteLength(p.stdout) <= 4096 && terminalUnit(p.stdout, s));
     const rows = s.control.ledger.filter((r) => r.request.epoch === "bootstrap"), last = rows.at(-1);
-    const matched = (row, command) => row.localTerminal && row.code === 0 && row.request.invocation.channel === "ssh"
-      && row.request.invocation.requestSha256 === createHash("sha256").update(`set -euo pipefail\n${command}\n`).digest("hex");
     assert.ok(rows.length > 1 && rows.every((r, i) => r === s.control.ledger[i] && r.localTerminal && !r.request.seal)
       && s.control.ledger.slice(rows.length).every((r) => r.request.epoch === "collection"));
-    assert.ok(rows.some((r) => matched(r, `systemctl start ${s.unit}`)) && matched(last, unitQuery(s)) && last.request.invocation.id === p.invocation);
+    if (recovered) {
+      full(p.markerReceiptSha256, /[a-f0-9]{64}/, "recovered marker receipt digest");
+      assert.equal(bootstrapMarkerRecoveryRow(s), last, "recovered marker custody differs");
+    } else assert.ok(rows.some((r) => acknowledgedSsh(r, `systemctl start ${s.unit}`)) && acknowledgedSsh(last, unitQuery(s)));
+    assert.equal(last.request.invocation.id, p.invocation);
   }
   if (s.mixedCancellation !== undefined) {
     assert.equal(s.group, "mixed-production"); assert.equal(s.round, "r21");

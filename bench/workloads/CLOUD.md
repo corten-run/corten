@@ -530,6 +530,27 @@ The first two retain custody and never poll again. Only an acknowledged exit 3
 uses the existing bounded poll. These labels do not attest to monitor
 registration, establish a cause for r64, or grant a recovery action.
 
+For a monitored independent Fullstack Browser launch with only the final marker
+read unsettled, ordinary collect stays pending even after the guest's 45-minute
+bootstrap-admission wait ends. The guest can pack a failed-setup archive; it
+does not update the controller's local ledger. The marker's own SSH and guest
+watcher have a separate bound of at most 30 seconds.
+
+After accounting for the original local process tree and preserving and releasing
+its locks by the [custody step below](#failed-allocation-retirement), preview
+`cloud-production.mjs ROUND --state-dir ABSOLUTE_GROUP_STATE_ROOT --collect
+--recover-bootstrap-marker --print-approval` from a clean merged descendant with
+the same measured job generators. Review the round, exact host, launch,
+invocation and saved key digest; approval also attests the original local tree
+is gone. Replace the preview flag with `--approve-reviewed-merged-ready HASH`.
+This mode only reads the original request, exit and drained session receipt over
+launch-pinned SSH. A missing receipt, a mismatched marker or boot, a live unit,
+or any evidence of native admission refuses. It neither retries the marker nor
+registers a monitor. It records the original receipt's digest alongside the
+terminal observation, then uses the existing failed-setup archive and fresh
+host proof, which must see the same receipt. Only that path can retire the
+exact host. It cannot qualify an attempt or make an unsettled attempt retryable.
+
 For `offline-never-started` and `create-errored-contradicted` it adds fixed text
 naming the pinned route, `--collect --unused-bootstrap-known-hosts`; for
 `create-contradiction-unpublished` it names the custody step and the

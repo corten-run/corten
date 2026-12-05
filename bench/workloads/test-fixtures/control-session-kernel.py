@@ -535,6 +535,8 @@ with patch.object(scope["pathlib"], "Path", Path), patch.object(scope["subproces
         if interactive:
             assert not errors, errors
             response = {"proof": current["proof"]} if current["query"] else {}
+            if step.get("captureReceipt"):
+                response["receipt"] = json.loads(data[str(root / ("receipt-" + identifier + ".json"))])
             if current["pack"]:
                 response["custody"] = {p.rsplit("/", 1)[-1]: v.hex() for p, v in data.items() if p.startswith("/bench/control/")}
             print(json.dumps(response), flush=True)
