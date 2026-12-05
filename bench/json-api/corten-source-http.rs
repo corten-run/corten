@@ -21,8 +21,7 @@ async fn exchange(
     let host = url.host_str().ok_or("native record source requires a host")?;
     let authority = url.port().map_or_else(|| host.to_owned(), |port| format!("{host}:{port}"));
     let path = url.query().map_or_else(|| url.path().to_owned(), |query| format!("{}?{query}", url.path()));
-    let mut request =
-        Request::get(path).header(header::HOST, authority).header(header::ACCEPT, "*/*").header(header::CONNECTION, "close");
+    let mut request = Request::get(path).header(header::HOST, authority).header(header::ACCEPT, "*/*");
     if let Some(parent) = traceparent {
         request = request.header("traceparent", parent);
     }

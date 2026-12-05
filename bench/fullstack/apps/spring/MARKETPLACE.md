@@ -16,9 +16,16 @@ and `/api/marketplace/`; other page/form errors retain native handling.
 Error classification uses Spring's parsed request path and native path patterns,
 so percent-encoded and matrix-parameter aliases retain the same JSON behavior as
 the canonical routes. The aliases remain enabled; non-JSON routes stay native.
-Catalog and Marketplace record JSON reads use the native ten-second deadline in
-every profile. Catalog HTML reads and default-profile Marketplace page and form
-reads have no explicit request/read deadline.
+Catalog and Marketplace record JSON reads use one ten-second deadline for headers
+and body in every profile. They use the same pooled JDK client but wait for their
+deadline's cancel or stream close before answering. Catalog HTML reads and
+default-profile Marketplace page and form reads have no explicit request/read
+deadline. Matched Marketplace pages and writes keep the Spring factory's timer.
+On the JSON routes a non-200 status is classified only after the bounded body
+read reaches its framed end. A complete 404 is still missing; a truncated or
+stalled 404 is an upstream I/O failure (500). The bytes of non-200 responses are
+discarded, not parsed or returned. Successful reads still use the same typed
+Jackson parser.
 
 `MARKETPLACE_SOURCE=fixture` loads `MARKETPLACE_FIXTURE_PATH` once at startup
 (default `/fixtures/marketplace.json`). Otherwise each request reads one record
@@ -195,11 +202,12 @@ retains its ProblemDetail response. Other HTTP, connection and parse errors are
 not reclassified. This is conventional app-level mixed adaptation, not a new
 global error mapper or admission to the legacy full-stack matched tier.
 
-The factory's native timer cancels a held-header exchange and also closes an
-unfinished response body. With this Spring version a stalled body instead surfaces
-as JacksonIOException wrapping IOException, so it remains an error, not a claimed
-504 deadline category. A body deadline can bound work without proving every native
-error shape satisfies the mixed deadline status predicate.
+For JSON, a held-header timeout still produces 504 for Marketplace and 500 for
+Catalog. A stalled body is 500, even if the headers arrived with 404. The
+[local HTTP/1.1 control](transport-proof/README.md#mvc-json-response-completion)
+holds the exact JDK socket close and checks that neither route has started its
+answer. This is not proof that a remote application stopped, or that a caller
+disconnect propagates through MVC.
 
 `MarketplaceDeadlineTest` uses real sockets and embedded Tomcat to check the
 unchanged default page reads beyond ten seconds, matched healthy/fixture reads, exact native

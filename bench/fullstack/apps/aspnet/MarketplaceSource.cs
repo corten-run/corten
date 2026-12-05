@@ -47,6 +47,10 @@ public sealed class MarketplaceSource
         if (Parent(traceParent) is { } parent) request.Headers.Add("traceparent", parent);
         using var response = await http.SendAsync(request,
             HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        // Complete the framed native response before interpreting its status. A truncated 404
+        // is a transport error, not a missing record. Keep successful JSON and Razor streaming.
+        if (nativeJson && !response.IsSuccessStatusCode)
+            await response.Content.CopyToAsync(Stream.Null, cancellationToken);
         if (response.StatusCode == System.Net.HttpStatusCode.NotFound) return null;
         response.EnsureSuccessStatusCode();
         return await response.Content.ReadFromJsonAsync<MarketplaceRecord>(Json, cancellationToken)

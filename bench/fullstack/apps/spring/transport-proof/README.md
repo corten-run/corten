@@ -52,3 +52,42 @@ no application rendering, middleware, session or write behavior. A local pass
 would establish only this loopback HTTP/1.1 behavior, not a specific native Netty
 transport. The unchanged Mixed driver, all locales, and production qualification
 still need separate evidence.
+
+## MVC JSON response completion
+
+Run the separate raw HTTP/1.1 control on a disposable MVC copy with the same JDK
+and Maven. From the Spring app directory:
+
+```sh
+(
+    set -eu
+    work=$(mktemp -d)
+    trap 'rm -rf -- "$work"' EXIT
+    cp -R pom.xml .mvn src "$work/"
+    cp transport-proof/mvc/JsonUpstreamCompletionTest.java "$work/src/test/java/bench/itempage/"
+    cd "$work"
+    mvn -B -Dtest=JsonUpstreamCompletionTest \
+        -Djdk.httpclient.keepalive.timeout=1 -Djdk.httpclient.disableRetryConnect=true \
+        -Djdk.httpclient.redirects.retrylimit=1 -Djdk.httpclient.HttpClient.log=channel test
+)
+```
+
+The keepalive and retry flags match the pinned app before the test JVM creates
+any clients. The logging flag enables the test's socket-close fence; the app
+does not need logging to enforce the deadline. Each route checks one upstream
+GET and the unchanged gzip/deflate offer. Complete 200 (identity, gzip or
+deflate), 404 and 503 messages need their last declared byte or chunk terminator
+without socket EOF. The truncated 200 contains complete JSON but not a complete
+HTTP body. Truncation and an upstream abort before headers return 500.
+
+Spring Framework 7.0.10's [JDK request factory timeout](https://github.com/spring-projects/spring-framework/blob/v7.0.10/spring-web/src/main/java/org/springframework/http/client/JdkClientHttpRequest.java)
+cancels the header future or closes the stream. Temurin 27.0.1.1+4's
+[HTTP/1.1 exchange](https://github.com/openjdk/jdk27u/blob/jdk-27.0.1.1%2B4/src/java.net.http/share/classes/jdk/internal/net/http/Http1Exchange.java)
+can notify the waiter before closing the connection. The control pauses
+[PlainHttpConnection.close](https://github.com/openjdk/jdk27u/blob/jdk-27.0.1.1%2B4/src/java.net.http/share/classes/jdk/internal/net/http/PlainHttpConnection.java)
+at its log immediately before channel close for the exact socket, and checks
+that MVC has not started responding. It then releases the close and checks
+peer EOF and the MVC error. It covers a silent upstream and stalled 200 and 404
+bodies on both routes. The test does not establish remote work stopped or
+closure ordering for unrelated I/O failures, HTTP/2 or TLS. It neither generates
+a production v2 native audit nor qualifies a run.

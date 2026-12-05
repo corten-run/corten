@@ -2,11 +2,11 @@ package bench.itempage;
 
 import java.io.File;
 import java.net.http.HttpClient;
-import java.time.Duration;
 import java.util.Map;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.util.DefaultUriBuilderFactory;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
@@ -14,7 +14,8 @@ import tools.jackson.databind.ObjectMapper;
 public class CatalogSource {
     private final ObjectMapper json;
     private final RestClient api;
-    private final RestClient jsonApi;
+    private final HttpClient client;
+    private final DefaultUriBuilderFactory uris;
     private final Map<String, CatalogRecord> fixture;
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -26,11 +27,9 @@ public class CatalogSource {
 
     CatalogSource(ObjectMapper json, String base, String fixturePath) {
         this.json = json;
-        var client = HttpClient.newHttpClient();
+        client = HttpClient.newHttpClient();
+        uris = new DefaultUriBuilderFactory(base);
         api = RestClient.builder().baseUrl(base).requestFactory(new JdkClientHttpRequestFactory(client)).build();
-        var bounded = new JdkClientHttpRequestFactory(client);
-        bounded.setReadTimeout(Duration.ofSeconds(10));
-        jsonApi = api.mutate().requestFactory(bounded).build();
         fixture = fixturePath != null
                 ? json.readValue(new File(fixturePath),
                         new TypeReference<Map<String, CatalogRecord>>() {})
@@ -38,21 +37,18 @@ public class CatalogSource {
     }
 
     public CatalogRecord get(String id) {
-        return get(api, id);
-    }
-
-    public CatalogRecord getJson(String id) {
-        return get(jsonApi, id);
-    }
-
-    private CatalogRecord get(RestClient upstream, String id) {
         if (fixture != null) return fixture.get(id);
-        return upstream.get().uri("/catalog/records/{id}", id).exchange((req, res) -> {
+        return api.get().uri("/catalog/records/{id}", id).exchange((req, res) -> {
             if (res.getStatusCode().value() == 404) return null;
             if (res.getStatusCode().value() != 200) throw new IllegalStateException("catalog API returned " + res.getStatusCode());
             var record = json.readValue(res.getBody(), CatalogRecord.class);
             if (record == null) throw new IllegalStateException("Missing catalog record");
             return record;
         });
+    }
+
+    public CatalogRecord getJson(String id) {
+        if (fixture != null) return fixture.get(id);
+        return JsonRecordRead.get(client, uris.expand("/catalog/records/{id}", id), null, json, CatalogRecord.class, "catalog");
     }
 }

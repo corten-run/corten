@@ -59,6 +59,16 @@ malformed responses, redirects, deadlines, disconnect cleanup and recovery. Raw
 observations stay under ignored `tests/results/`. These are correctness checks,
 not production qualification, native audit receipts or benchmark throughput.
 
+The native record JSON timeout sends its 504 after local teardown of the connected
+upstream socket, not after an observation at the peer. To check this on the Linux
+production image, run
+`node bench/fullstack/apps/drogon/tests/json-terminal-http.mjs IMAGE STRACE_DIR`
+with a directory containing a Linux `strace` binary and any libraries it needs
+that are absent from the image. The local trace checks both descriptors close
+before the 504 write and exactly one upstream GET for both payloads. The body
+controls send valid JSON but withhold a Content-Length byte or the last chunk.
+This does not claim DNS/TLS-stage cancellation or change page/form behavior.
+
 The page lifetime driver uses the shared mixed plan's unmodified API slow GET paths
 for all three locales: healthy completion, real caller abort after upstream entry,
 and server deadline. It retains per-trace fetch/complete/cancel/pending observations

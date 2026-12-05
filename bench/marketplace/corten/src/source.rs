@@ -157,6 +157,10 @@ mod tests {
                     assert_ne!(req.read_line(&mut head).unwrap(), 0);
                 }
                 assert!(head.starts_with("GET /marketplace/records/item_1 HTTP/1.1\r\n"));
+                let headers: Vec<_> = head.lines().skip(1).filter(|line| !line.is_empty()).map(str::to_ascii_lowercase).collect();
+                assert_eq!(headers.len(), 2, "{headers:?}");
+                assert!(headers.contains(&format!("host: {addr}")));
+                assert!(headers.contains(&"accept: */*".to_owned()));
                 if let Some(partial) = partial {
                     socket.write_all(partial).unwrap();
                 }

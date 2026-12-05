@@ -56,7 +56,7 @@ struct Read
     trantor::TimerId watch = 0;
     bool completed = false;
 
-    void finish(Result result, const drogon::HttpResponsePtr &response)
+    void finish(Result result, const drogon::HttpResponsePtr &response, bool settleTimeout = false)
     {
         if (completed) return;
         completed = true;
@@ -73,13 +73,22 @@ struct Read
         }
         caller.reset();
         auto callback = std::move(done);
-        callback(result, response);
+        if (settleTimeout && result == Result::Timeout)
+        {
+            // Drogon 1.9.14 retains the HttpClient until its timeout callback returns.
+            // Its Trantor client destruction then queues removal of the socket channel.
+            // Enqueue the reply behind that removal, without waiting for the peer.
+            loop->queueInLoop([loop = loop, callback = std::move(callback)]() mutable {
+                loop->queueInLoop([callback = std::move(callback)] {
+                    callback(Result::Timeout, nullptr);
+                });
+            });
+        }
+        else callback(result, response);
     }
 };
-}  // namespace
-
-void get(const drogon::HttpRequestPtr &caller, const std::string &prefix, const std::string &id, Callback done,
-         const trace_context::Context &trace)
+void readRecord(const drogon::HttpRequestPtr &caller, const std::string &prefix, const std::string &id, Callback done,
+                const trace_context::Context &trace, bool settleTimeout)
 {
     auto read = std::make_shared<Read>();
     read->caller = caller;
@@ -116,10 +125,23 @@ void get(const drogon::HttpRequestPtr &caller, const std::string &prefix, const 
         if (auto read = weak.lock(); read && !read->completed && !read->caller->connected())
             read->finish(Result::Aborted, nullptr);
     });
-    read->client->http->sendRequest(request, [read](drogon::ReqResult result, const drogon::HttpResponsePtr &response) {
+    read->client->http->sendRequest(request, [read, settleTimeout](drogon::ReqResult result, const drogon::HttpResponsePtr &response) {
         read->finish(result == drogon::ReqResult::Ok ? Result::Ok :
-                     result == drogon::ReqResult::Timeout ? Result::Timeout : Result::Failed, response);
+                     result == drogon::ReqResult::Timeout ? Result::Timeout : Result::Failed, response, settleTimeout);
     }, 10.0); // Covers connect, response headers and the complete body, not just time to headers.
+}
+}  // namespace
+
+void get(const drogon::HttpRequestPtr &caller, const std::string &prefix, const std::string &id, Callback done,
+         const trace_context::Context &trace)
+{
+    readRecord(caller, prefix, id, std::move(done), trace, false);
+}
+
+void getJson(const drogon::HttpRequestPtr &caller, const std::string &prefix, const std::string &id, Callback done,
+             const trace_context::Context &trace)
+{
+    readRecord(caller, prefix, id, std::move(done), trace, true);
 }
 
 drogon::HttpResponsePtr problem(drogon::HttpStatusCode status)
