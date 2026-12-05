@@ -6,7 +6,7 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 @SpringBootApplication
 public class Application {
     public static void main(String[] args) {
-        // Every upstream client (java.net.http, which RestClient uses here) must not reuse a pooled
+        // The JDK clients used by RestClient must not reuse a pooled
         // connection idle for the 5 s keep-alive each benchmark upstream advertises: a read written
         // to a connection the upstream is closing is lost (bench/fullstack/README.md). The JDK keeps
         // one 30 s by default and has no per-client setting; it reads this property when the first
