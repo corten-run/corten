@@ -7,6 +7,7 @@ import { descriptor as jsonDescriptor } from "../json-api/contract.mjs";
 import { groupNames } from "./registry.mjs";
 import { selection } from "./cloud-contract.mjs";
 import { documentedCoverage } from "./docs.mjs";
+import { coverage } from "./evidence.mjs";
 import { plan } from "./plan.mjs";
 import { deploymentPlan } from "./deployments.mjs";
 import { runnerFor } from "./run.mjs";
@@ -50,6 +51,28 @@ test("planning discovers current official options, but never fabricates ready ev
 test("documented group and retained evidence matrices are generated from the registry", () => {
   const doc = readFileSync(new URL("README.md", import.meta.url), "utf8");
   assert.equal(doc, documentedCoverage(doc), "run node bench/workloads/docs.mjs");
+});
+
+test("planning does not give supplied evidence a new workload contract", () => {
+  const name = "live-delivery";
+  const [cell] = coverage(name).cells;
+  const measured = { ...cell, implementation: "implemented", parity: "passed", measurement: "complete",
+    reason: "Reported by the supplied ledger", artifact: "native.json", metrics: { rps: 1 } };
+  const ledger = { ...coverage(name, [measured]), readyForLoad: true };
+  assert.throws(() => plan(name, ledger.cells), /versioned coverage ledger/);
+  assert.throws(() => plan(name, null), /versioned coverage ledger/);
+  for (const mismatch of [
+    { schema: "benchmark-group-coverage/v0" }, { registry: "old-registry" }, { group: "recoverable-live" },
+    { contractSha256: "0".repeat(64) }, { apps: ledger.apps.slice(0, -1) }, { cases: [] },
+  ]) {
+    assert.throws(() => plan(name, { ...ledger, ...mismatch }), /does not match the current group contract/);
+  }
+  assert.throws(() => plan(name, { ...ledger, cells: [{ ...measured, parity: "failed" }] }), /unequal work/);
+  const supplied = plan(name, ledger);
+  assert.equal(supplied.coverageSource, "supplied-ledger-not-replayed");
+  assert.deepEqual(supplied.coverage, coverage(name, [measured]));
+  assert.ok(!Object.hasOwn(supplied.coverage, "readyForLoad"));
+  assert.ok(!Object.hasOwn(plan(name), "coverageSource"));
 });
 
 test("each group supported by the fleet points to it without promising availability or qualification", () => {

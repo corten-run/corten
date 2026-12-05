@@ -2,12 +2,13 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { nightly } from "../marketplace/droplet-contract.mjs";
 import { cpuSettings, phases } from "../catalog/contract.mjs";
 import { groupDescriptor } from "../catalog/group.mjs";
 import { descriptor as jsonDescriptor } from "../json-api/contract.mjs";
-import { coverage } from "./evidence.mjs";
-import { definition, groupNames, registrySchema, retainedFamilies, selectedApps, standaloneDiagnostics, validateInventory } from "./registry.mjs";
+import { coverage, evidenceSchema } from "./evidence.mjs";
+import { contractSha256, definition, groupNames, registrySchema, retainedFamilies, selectedApps, standaloneDiagnostics, validateInventory } from "./registry.mjs";
 import { deploymentPlan } from "./deployments.mjs";
 import { runnerFor } from "./run.mjs";
 import { catalogFleetPlacement } from "./cloud-contract.mjs";
@@ -28,13 +29,23 @@ const groupedFleet = Object.freeze({
 });
 const nativeOnly = "this native runner does not launch or collect droplets; see groupedFleet";
 
-export function plan(name, evidence = []) {
+function coverageRows(name, evidence, apps, cases) {
+  assert.ok(evidence && !Array.isArray(evidence) && Array.isArray(evidence.cells),
+    "supply a versioned coverage ledger, not detached cells");
+  assert.ok(evidence.schema === evidenceSchema && evidence.registry === registrySchema && evidence.group === name
+    && evidence.contractSha256 === contractSha256(name) && isDeepStrictEqual(evidence.apps, apps)
+    && isDeepStrictEqual(evidence.cases, cases), "supplied evidence does not match the current group contract");
+  return evidence.cells;
+}
+
+export function plan(name, evidence) {
   validateInventory();
-  const d = definition(name);
+  const d = definition(name), apps = selectedApps(name);
   return {
     registry: registrySchema, group: name, title: d.title,
     capabilities: d.capabilities, popular: d.popular, performant: d.performant,
-    selected: selectedApps(name), coverage: coverage(name, evidence),
+    selected: apps, coverage: coverage(name, evidence === undefined ? undefined : coverageRows(name, evidence, apps, d.cases)),
+    ...(evidence === undefined ? {} : { coverageSource: "supplied-ledger-not-replayed" }),
     deploymentIntent: deploymentPlan(name),
     execution: name === "localized-marketplace" ? {
       runner: "bench/marketplace/droplet.mjs", group: name,
@@ -85,8 +96,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const args = process.argv.slice(2);
   if (args.length === 1 && args[0] === "--markdown") console.log(markdown());
   else {
-    assert.ok(args.length === 1 || args.length === 3 && args[1] === "--evidence", "usage: node bench/workloads/plan.mjs <group> [--evidence cells.json], or --markdown");
-    const evidence = args.length === 3 ? JSON.parse(readFileSync(args[2], "utf8")) : [];
+    assert.ok(args.length === 1 || args.length === 3 && args[1] === "--evidence", "usage: node bench/workloads/plan.mjs <group> [--evidence coverage.json], or --markdown");
+    const evidence = args.length === 3 ? JSON.parse(readFileSync(args[2], "utf8")) : undefined;
     console.log(JSON.stringify(plan(args[0], evidence), null, 2));
   }
 }
