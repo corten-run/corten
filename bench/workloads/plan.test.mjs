@@ -67,7 +67,13 @@ test("planning does not give supplied evidence a new workload contract", () => {
   ]) {
     assert.throws(() => plan(name, { ...ledger, ...mismatch }), /does not match the current group contract/);
   }
-  assert.throws(() => plan(name, { ...ledger, cells: [{ ...measured, parity: "failed" }] }), /unequal work/);
+  const failed = { ...cell, implementation: "implemented", parity: "failed", reason: "Retained failure" };
+  const failedLedger = coverage(name, [failed]);
+  assert.equal(plan(name, failedLedger).coverage.cells[0].parity, "failed");
+  assert.throws(() => plan(name, { ...failedLedger, cells: failedLedger.cells.slice(1) }), /every adapter\/case/);
+  assert.throws(() => plan(name, { ...ledger, cells: [] }), /every adapter\/case/);
+  assert.throws(() => plan(name, { ...failedLedger, cells: [failedLedger.cells[1], ...failedLedger.cells.slice(1)] }), /duplicate coverage cell/);
+  assert.throws(() => plan(name, { ...ledger, cells: [{ ...measured, parity: "failed" }, ...ledger.cells.slice(1)] }), /unequal work/);
   const supplied = plan(name, ledger);
   assert.equal(supplied.coverageSource, "supplied-ledger-not-replayed");
   assert.deepEqual(supplied.coverage, coverage(name, [measured]));

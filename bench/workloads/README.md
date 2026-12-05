@@ -215,7 +215,8 @@ node --test bench/workloads/*.test.mjs
 
 The optional `--evidence` input takes a full versioned `coverage.json` ledger, not a bare
 array of cells. Use the measured checkout: the ledger's group, contract hash, adapter
-roster and cases must match the plan's. The plan displays supplied cells as
+roster and cases must match the plan's, and every adapter/case cell must be present.
+The plan displays supplied cells as
 `supplied-ledger-not-replayed`. It does not check source, images or raw artifacts or
 carry forward a readiness verdict; use the native verifier for those checks.
 

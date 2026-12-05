@@ -35,6 +35,7 @@ function coverageRows(name, evidence, apps, cases) {
   assert.ok(evidence.schema === evidenceSchema && evidence.registry === registrySchema && evidence.group === name
     && evidence.contractSha256 === contractSha256(name) && isDeepStrictEqual(evidence.apps, apps)
     && isDeepStrictEqual(evidence.cases, cases), "supplied evidence does not match the current group contract");
+  assert.equal(evidence.cells.length, apps.length * cases.length, "supplied evidence must include every adapter/case cell");
   return evidence.cells;
 }
 
