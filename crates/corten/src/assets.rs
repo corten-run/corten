@@ -1109,11 +1109,14 @@ pub(crate) fn finish_match(condition: &PendingMatch, res: &mut Response, encoded
             crate::compress::weaken_etag(headers);
         }
     }
-    for name in
-        [header::CONTENT_TYPE, header::CONTENT_LENGTH, header::CONTENT_ENCODING, header::CONTENT_RANGE, header::ACCEPT_RANGES]
-    {
-        headers.remove(name);
+    headers.remove(header::CONTENT_TYPE);
+    headers.remove(header::CONTENT_LENGTH);
+    // A coding selected by compress::finish already proves that neither is present.
+    if !encoded {
+        headers.remove(header::CONTENT_ENCODING);
+        headers.remove(header::CONTENT_RANGE);
     }
+    headers.remove(header::ACCEPT_RANGES);
     if refused {
         crate::cache::Cache::no_store().apply(res);
         crate::cache::settle_refused(res);
@@ -1597,6 +1600,22 @@ mod tests {
             assert_eq!(res.headers()[header::ETAG], expected);
             assert_eq!(res.headers()[header::ETAG].is_sensitive(), already_weak);
         }
+    }
+
+    #[test]
+    fn a_late_asset_304_strips_existing_encoding_and_range_fields() {
+        let tag = etag(42, None);
+        let mut res = StatusCode::OK.into_response();
+        let fields = res.headers_mut();
+        fields.insert(header::ETAG, tag.clone());
+        fields.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        fields.insert(header::CONTENT_RANGE, HeaderValue::from_static("bytes 0-9/20"));
+        let pending = PendingMatch { strong: None, not_modified: true, etag: tag.clone(), range: None };
+        assert!(finish_match(&pending, &mut res, false));
+        assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(res.headers()[header::ETAG], tag);
+        assert!(!res.headers().contains_key(header::CONTENT_ENCODING));
+        assert!(!res.headers().contains_key(header::CONTENT_RANGE));
     }
 
     fn dir(name: &str, files: &[(&str, &str)]) -> Scratch {
