@@ -227,15 +227,21 @@ test("the workload guide, generator and read-only planner keep Corten and JSON c
   }
 });
 
-test("the multicore guide keeps Corten and JSON parity without rebuilding unrelated apps", () => {
+test("the multicore guide and standalone checker keep Corten and JSON parity without rebuilding unrelated apps", () => {
   const guide = "bench/workloads/multicore/README.md";
-  const paths = [guide, "changelog.d/branch-i1445-native-topology-1.md"];
-  assert.deepEqual(selectScope(allApps, paths), { apps: ["corten"], json: true });
-  assert.equal(selectEvidence(paths), true);
-  assert.equal(selectKernel(paths), true);
+  const checker = "bench/workloads/multicore/topology.mjs";
+  const checkerTest = "bench/workloads/multicore-topology.test.mjs";
+  const paths = [guide, checker, checkerTest, "changelog.d/branch-i2775-topology-scope-1.md"];
+  for (const change of [[guide], [checker], [checkerTest], paths]) {
+    assert.deepEqual(selectScope(allApps, change), { apps: ["corten"], json: true });
+    assert.equal(selectEvidence(change), true);
+    assert.equal(selectKernel(change), true);
+    assert.equal(selectRequestCost(change), false);
+  }
+  assert.match(packageScripts["check:workloads"], /(?:^| )bench\/workloads\/\*\.test\.mjs(?: |$)/);
   assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/apps/gin/Dockerfile"]),
     { apps: ["corten", "gin"], json: true });
-  for (const shared of ["bench/workloads/multicore/express.mjs", guide + ".bak"]) {
+  for (const shared of ["bench/workloads/multicore/express.mjs", guide + ".bak", checker + ".bak", checkerTest + ".bak"]) {
     assert.deepEqual(selectScope(allApps, [shared]), { apps: allApps, json: true });
     assert.deepEqual(selectScope(allApps, [...paths, shared]), { apps: allApps, json: true });
   }

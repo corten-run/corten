@@ -738,8 +738,11 @@ and the apps that share a driver it changed (`aspnet-aot` runs the JSON jobs ins
 to the framework's Rust inputs (`crates`, `Cargo.toml`, `Cargo.lock`, `.cargo`, the toolchain
 files) or to `bench/catalog/corten` selects Corten. The standalone Corten Cargo locks under
 `bench/marketplace/corten` and `bench/live/apps/corten`, this guide and the listed fleet-controller files
-select Corten and both JSON jobs. This includes `bench/workloads/fleet.mjs` and its unit
-test. The workload CI test (`ci.test.mjs`) and the bootstrap tests (`cloud-bootstrap.test.mjs` and
+select Corten and both JSON jobs. The standalone multicore topology checker
+(`bench/workloads/multicore/topology.mjs`) and its dedicated `multicore-topology.test.mjs`
+use the same selection and retain the workload and Benchmark Evidence checks. The fleet list
+includes `bench/workloads/fleet.mjs` and its unit test. The workload CI test (`ci.test.mjs`)
+and the bootstrap tests (`cloud-bootstrap.test.mjs` and
 `cloud-bootstrap-execution.test.mjs`) also select Corten and both JSON jobs. All three still run in
 `npm run check:workloads`; the Linux SSH ingress check still runs in Benchmark Evidence.
 The [server dependency refresh note](../fullstack/server-refresh.md), Fullstack guide,
