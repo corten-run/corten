@@ -1101,7 +1101,13 @@ pub(crate) fn finish_match(condition: &PendingMatch, res: &mut Response, encoded
     let headers = res.headers_mut();
     #[cfg(feature = "compress")]
     if encoded {
-        crate::compress::weaken_etag(headers);
+        // The checked tag is ours. Only the strong identity tag is a quoted 16-digit hash
+        // without a coding suffix or a weak prefix.
+        if condition.etag.as_bytes().len() == IDENTITY_TAG_LEN {
+            headers.insert(header::ETAG, weak_identity_etag(&condition.etag));
+        } else {
+            crate::compress::weaken_etag(headers);
+        }
     }
     for name in
         [header::CONTENT_TYPE, header::CONTENT_LENGTH, header::CONTENT_ENCODING, header::CONTENT_RANGE, header::ACCEPT_RANGES]
@@ -1152,6 +1158,9 @@ fn finish_range(res: &mut Response, value: &[u8]) -> bool {
 fn weak_etag(hash: u64) -> HeaderValue {
     HeaderValue::try_from(format!("W/\"{hash:016x}\"")).expect("hex tag")
 }
+
+#[cfg(feature = "compress")]
+const IDENTITY_TAG_LEN: usize = b"\"0000000000000000\"".len();
 
 #[cfg(feature = "compress")]
 fn weak_identity_etag(etag: &HeaderValue) -> HeaderValue {
@@ -1565,6 +1574,28 @@ mod tests {
             for coding in ["zst", "br", "gz"] {
                 assert_eq!(etag(hash, Some(coding)), format!("\"{hash:016x}-{coding}\"").as_str());
             }
+        }
+    }
+
+    #[cfg(feature = "compress")]
+    #[test]
+    fn encoded_conditional_assets_weaken_the_original_tag() {
+        use crate::compress::Coding;
+        let hash = u64::MAX;
+        for (tag, expected, already_weak) in [
+            (etag(hash, None), "W/\"ffffffffffffffff\"", false),
+            (etag(hash, Some(Coding::Brotli.tag())), "W/\"ffffffffffffffff-br\"", false),
+            (etag(hash, Some(Coding::Gzip.tag())), "W/\"ffffffffffffffff-gz\"", false),
+            (weak_etag(hash), "W/\"ffffffffffffffff\"", true),
+        ] {
+            let mut res = StatusCode::OK.into_response();
+            res.headers_mut().insert(header::ETAG, tag.clone());
+            res.headers_mut().get_mut(header::ETAG).unwrap().set_sensitive(already_weak);
+            let pending = PendingMatch { strong: None, not_modified: true, etag: tag, range: None };
+            assert!(finish_match(&pending, &mut res, true));
+            assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
+            assert_eq!(res.headers()[header::ETAG], expected);
+            assert_eq!(res.headers()[header::ETAG].is_sensitive(), already_weak);
         }
     }
 
