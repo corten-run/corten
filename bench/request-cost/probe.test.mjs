@@ -63,9 +63,10 @@ test("a held FIN needs the first post-shutdown read to wait and the same socket 
   const waiting = recv("Failure(0xb)", 1);
   const eof = recv("Success(0x0)");
   const closed = "SYSCALL[7,1](3) sys_close ( 4 ) [sync] --> Success(0x0)";
+  const reuse = "SYSCALL[7,1](41) sys_socket ( 2, 1, 0 ) [sync] --> Success(0x4)";
   const plan = { head: 4, bodyEnd: 8, end: 13, connections: 2, heldFin: true };
   const good = [...ready, shut, waiting, eof, closed];
-  assert.deepEqual(await checkPostReads([...good, ...good], plan),
+  assert.deepEqual(await checkPostReads([...good, reuse, recv("Success(0x1)"), ...good], plan),
     { head: 4, end: 13, starts: [0, 0], close: POST_CLOSE_SEQUENCE, drained: 2 });
   for (const bad of [
     [...ready, waiting, shut, eof, closed],
@@ -73,6 +74,8 @@ test("a held FIN needs the first post-shutdown read to wait and the same socket 
     [...ready, shut, recv("Failure(0xb)", 1, 8), eof, closed],
     [...ready, shut, recv("Success(0x0)", 1), waiting, closed],
     [...ready, shut, waiting, closed],
+    [...ready, shut, waiting, closed, reuse, shut, eof, closed],
+    [...ready, shut, waiting, recv("Success(0x0)", 0), closed],
     [...ready, shut, waiting, eof, closed.replace("4 )", "8 )")],
   ]) {
     await assert.rejects(checkPostReads([...good, ...bad], plan), /waiting read and then FIN on connection 2/);

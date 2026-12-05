@@ -35,6 +35,7 @@ function socketReads(onAccept, closing) {
     }
     if (operation === "close") {
       if (ok && value === 0) {
+        socket = undefined;
         closing?.closed();
         writeClosed = false;
       }
@@ -58,7 +59,7 @@ function socketReads(onAccept, closing) {
 /** @param {CloseRead} close @param {number} asked @param {boolean} ok @param {number} result */
 function closeRead(close, asked, ok, result) {
   close.first ??= asked === 1 && !ok && result === 11 ? "waiting" : "other";
-  if (ok && result === 0) close.eof = true;
+  if (asked > 0 && ok && result === 0) close.eof = true;
 }
 
 /** Follow the live log between writes. A timer only retries a read of the log; it never releases a piece.
