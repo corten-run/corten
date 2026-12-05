@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve as path, sep } from "node:path";
@@ -1343,7 +1343,8 @@ async function turned(t, name, perf, wrk, { once = false, stall = null, signal =
   // unpatched code, without needing to signal a fixture by PID. Ignore TERM for deadline cases.
   const linger = `exec '${process.execPath}' -e '${signal ? "" : 'process.on("SIGTERM", () => {}); '}`
     + `const path = process.argv[1]; require("node:net").createServer(c => c.destroy()).listen(path + "/alive-" + process.pid + ".sock", () => `
-    + `require("node:fs").writeFileSync(path + "/stalled", "1\\n")); setTimeout(() => process.exit(0), 12000)' '${join(tmp, name)}'`;
+    + `require("node:fs").writeFileSync(path + "/stalled", "1\\n")); setTimeout(() => { `
+    + `require("node:fs").writeFileSync(path + "/self-exited", "1\\n"); process.exit(0); }, 12000)' '${join(tmp, name)}'`;
   stand(`${name}-tools`, "perf", `${first}while [ $# -gt 0 ]; do [ "$1" = -o ] && { '${cat}' '${join(dir, "perf.out")}' >"$2"; ${stall === "perf" ? linger : "exit 0"}; }; shift; done; exit 2`);
   stand(`${name}-tools`, "wrk", stall === "wrk" ? `'${cat}' '${join(dir, "wrk.out")}'; ${linger}` : `exec '${cat}' '${join(dir, "wrk.out")}'`);
   const signals = join(dir, "signals");
@@ -1411,6 +1412,7 @@ for (const stall of ["wrk", "perf"]) {
     assert.match(r.said, new RegExp(`${stall} did not finish within`));
     assert.equal(r.csv, "pair,version,requests,cycles_u\n");
     assert.equal(r.raw.length, 0);
+    assert.ok(!existsSync(join(r.work, "self-exited")), `${stall} finished by itself before the supervisor stopped it`);
     assert.deepEqual(r.running, []);
     assert.deepEqual(r.busy, []);
   });
@@ -1425,6 +1427,30 @@ for (const stall of ["wrk", "perf"]) {
     assert.deepEqual(r.busy, []);
   });
 }
+
+test("the turn supervisor retains a failure and exits with stderr full and unread", FIFOS, () => {
+  const name = "turn-blocked-stderr", dir = join(tmp, name);
+  mkdirSync(dir);
+  stand(name, "perf", "exit 1");
+  const [input, stderr] = ["input", "stderr"].map((name) => {
+    const fifo = join(dir, name);
+    assert.equal(spawnSync("mkfifo", [fifo]).status, 0);
+    return openSync(fifo, constants.O_RDWR | constants.O_NONBLOCK);
+  });
+  try {
+    const chunk = Buffer.alloc(4096);
+    assert.throws(() => { for (let i = 0; i < 1024; i++) writeSync(stderr, chunk); }, { code: "EAGAIN" });
+    const perf = join(dir, "stat.perf"), wrk = join(dir, "load.wrk");
+    writeFileSync(perf, ""); writeFileSync(wrk, "");
+    const r = spawnSync(process.execPath, [join(here, "turn-tools.mjs"), "1", "1", "cycles", perf, wrk, "0", "unused"], {
+      env: { ...process.env, PATH: `${dir}:${process.env.PATH}` }, stdio: [input, "ignore", stderr],
+      timeout: 4000, killSignal: "SIGKILL",
+    });
+    assert.ifError(r.error);
+    assert.equal(r.status, 1);
+    assert.equal(readFileSync(`${perf}.tools.log`, "utf8"), "turn tools: perf ended with status 1\n");
+  } finally { closeSync(input); closeSync(stderr); }
+});
 
 test("killing turns.sh closes the leases for the tools and the server", LINUX, async (t) => {
   const r = await turned(t, "turn-kill-wrk", COUNTED, RESULTS, { stall: "wrk", signal: "SIGKILL" });

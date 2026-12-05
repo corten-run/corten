@@ -309,7 +309,9 @@ turn() { # <pair> <base|head>: A's turns are the CSV's base rows, B's its head r
     result=0; wait "$turn_sup" || result=$?
     exec 8>&-
     turn_sup=
-    [ "$result" = 0 ] || fail "pair $pair_ $version_ tool failure (status $result)"
+    # The supervisor records the failure. Another stderr write here could wait on the same
+    # unread pipe that the helper just stopped waiting on.
+    [ "$result" = 0 ] || exit 1
     # Its perf and wrk output, each read once, as bytes, by answers.mjs: it appends them to the raw
     # log as they are and, when they are a turn to record, the turn's row to the CSV.
     answers turn "$tp" "$tw" "$events" "$pair_" "$version_" "$raw" "$csv" || exit 1

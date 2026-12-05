@@ -1,7 +1,7 @@
 // One perf/wrk turn. EOF on the shell's private input (including shell death) or a signal
 // stops both tools. Only the still-owned direct children are signalled, through their handles.
 import { spawn } from "node:child_process";
-import { closeSync, constants, fstatSync, openSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, writeSync } from "node:fs";
 
 const [seconds, pid, events, perfOutput, wrkOutput, loadCpus, ...wrkArgs] = process.argv.slice(2);
 const deadline = (Number(seconds) + 5) * 1000;
@@ -14,6 +14,18 @@ if (!/^[1-9][0-9]*$/.test(seconds ?? "") || deadline > 2 ** 31 - 1 || !wrkArgs.l
 
 const active = new Map();
 let output, startWrk, signalWork, escalation, reapLimit, stopping = false, startedWrk = false;
+let log, writes = 0, flushLimit;
+function report(reason) {
+  const line = `turn tools: ${reason}\n`;
+  // Failure diagnostics stay beside the turn even when the caller is not reading stderr.
+  // Do not reuse a pre-existing path or open a FIFO.
+  try {
+    log ??= openSync(`${perfOutput}.tools.log`, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+    writeSync(log, line);
+  } catch { /* stderr is still best effort if the record cannot be written */ }
+  writes++;
+  process.stderr.write(line, () => { if (--writes === 0) clearTimeout(flushLimit); });
+}
 function closeOutput() {
   if (output !== undefined) closeSync(output);
   output = undefined;
@@ -24,12 +36,13 @@ function finish() {
   clearTimeout(escalation);
   clearTimeout(reapLimit);
   process.stdin.destroy();
+  if (writes && flushLimit === undefined) flushLimit = setTimeout(() => process.exit(1), 250);
 }
 function stop(reason) {
   if (stopping) return;
   stopping = true;
   process.exitCode = 1;
-  console.error(`turn tools: ${reason}`);
+  report(reason);
   clearTimeout(startWrk);
   closeOutput();
   for (const { timer } of active.values()) clearTimeout(timer);
@@ -40,7 +53,7 @@ function stop(reason) {
     escalation = setTimeout(() => { signalWork = setImmediate(() => {
       for (const { child } of active.values()) child.kill("SIGKILL");
       reapLimit = setTimeout(() => {
-        console.error(`turn tools: cleanup unconfirmed for ${[...active.keys()].join(" and ")}`);
+        report(`cleanup unconfirmed for ${[...active.keys()].join(" and ")}`);
         process.exit(1);
       }, grace);
     }); }, grace);
