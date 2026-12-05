@@ -13383,8 +13383,8 @@ rules something out.
     or later request to refuse. Both comparisons use only the bytes the pipe accepted for the
     connection that sent the 400, including partial writes and the probe. A planned write after
     a closed connection, or bytes accepted only by a replay that sent 431, cannot supply the
-    evidence. The 431 is of the class only where the bytes its own connection had accepted when
-    it answered reach the limit too, and each refusal only where its connection closed in the
+    evidence. The 431 is of the class only where the bytes its own pipe accepted reach the
+    limit too, and each refusal only where its connection closed in the
     snapshot that holds its end; both hold on the replay path as well. Each check can only take
     a stream out of the class (`a_431_sent_before_its_head_reached_the_limit_is_not_listed` and
     `a_head_limit_refusal_that_does_not_close_behind_it_is_not_listed`, the two gaps of
@@ -13856,11 +13856,22 @@ rules something out.
     same complete 431 with `connection: close` (RFC 9110 section 5.4 requires a 4xx; RFC 6585
     section 5 defines 431) and close; hyper's pipe had taken 64 of the request's 69 bytes. The
     capture now takes the snapshot behind the last request whatever part of it went out and
-    records how many of its bytes each pipe took, and the judge reads as sent only the part
-    that went out to a connection that sent something behind it, so bytes neither such
-    connection was sent cannot describe a request one of them answered or refused
+    records how many of its bytes each pipe took
     (`an_answer_to_a_last_request_cut_short_by_its_close_is_compared`, which fails with the old
-    capture). The four are alike in both builds, and so is stream 16977 of seed 6101454330,
+    capture). The judge walks each connection's accepted bytes separately, including its probe
+    prefix when it sent something behind the probe. A rule about a probe causing a close without
+    another answer also uses bytes that pipe took from the probe, as does the fourth class when
+    checking a cut refusal. No connection can borrow the other pipe's longer probe
+    prefix: the fifth class requires the whole CONNECT head on each connection, and a synthetic
+    unequal-probe control rejects the exact tunnel and refusal if either capture lacks its end
+    (`a_tunnel_refusal_needs_the_whole_connect_on_each_connection`). These captures record what
+    the pipe accepted by the exchange's end, not what the parser saw before answering: on the
+    four streams the closing drain let Corten's pipe take the last five bytes after its answer.
+    The gate does not infer that those bytes were parsed
+    ([#2760 Judge the gate's refusals by the bytes the judged connection took](https://github.com/corten-run/corten/issues/2760)).
+    The same follow-up pins `Quiet` to the size of `Duration` at compile time; neither the
+    stored timer layout nor the connection's work changes.
+    The four are alike in both builds, and so is stream 16977 of seed 6101454330,
     which the old capture fails in the same way. The canonical long release gate moved no
     stream: built with all features and with the default ones, each with the stream trace,
     every listed stream has the class and trace it had before the fix (the runs of the change
@@ -14224,9 +14235,9 @@ rules something out.
     `main` was then merged again (`b7f8f4e46`), with the half-close change as it landed, the
     gate's capture fix among it (above), and
     [#2652 Only the router 405 supplies a route Allow header](https://github.com/corten-run/corten/pull/2652)
-    (above). The judge
-    reads the stream's bytes as the capture now gives them: the gate's last request only as far
-    as it went out to a connection that sent something behind it. With hyper's 431 seen behind a
+    (above). At that merge the judge read the gate's last request only as far as it went out to
+    a connection that sent something behind it, using the longer prefix when both did. With
+    hyper's 431 seen behind a
     narrow pipe, the first class's rule for a head Corten's refused at the limit where hyper's
     seemed to wait (above) no longer held any of the streams it had listed. In debug runs with
     the rule and with it taken out, 23891 of seed 4400556945, 26829 of 4402042081, 20637 of
