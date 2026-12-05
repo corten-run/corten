@@ -382,3 +382,19 @@ The fullstack Leptos and Topcoat apps and the live Topcoat app now lock `cookie`
 instead of 0.18.2 for [RUSTSEC-2026-0594](https://rustsec.org/advisories/RUSTSEC-2026-0594.html).
 This changes a dependency input for new builds, not the inputs or results of earlier rounds.
 It does not establish that the apps used the affected feature or that their performance changed.
+
+## Workspace and standalone lock refresh
+
+This refresh takes the compatible non-Hyper pins tracked in
+[#2554 Cargo.lock and ten benchmark locks still build hyper 1.12.0, zstd 1.5.7 and 13 other crates past the 3-day publish age: #2017 closed with only the pin-project refresh](https://github.com/corten-run/corten/issues/2554).
+It updates the workspace and matching dependency entries in the standalone Catalog Corten,
+Marketplace Corten, Fullstack axum + Maud, Leptos, ntex, Proa and Topcoat, and Live Topcoat locks.
+The independent Hyper update owns the reference change; no Hyper entry changes here.
+
+Bundled zstd advances from 1.5.7 to 1.6.0 through `zstd-sys`.
+The Corten Catalog and Marketplace Dockerfiles continue to link the system libzstd; their lock
+changes do not install a new system library. `brotli-decompressor` advances to 6.4.1 from 6.3.2
+in the workspace and from the previously locked 6.2 or 6.3 releases in the standalone graphs.
+No manifests, app sources or image recipes change.
+These are inputs to future builds only: earlier images, reservations and evidence keep their
+recorded versions. A changed lock does not establish a performance effect.
