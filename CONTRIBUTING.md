@@ -350,13 +350,13 @@ A new smoke step names
 its part in its condition and in exactly one group's `parts`, or `browser` fails.
 The `rust-release` job runs [the HTTP/1.1 differential gate's long test](docs/design.md#choice-own-http1)
 after the release suite, with no path filter. It requires one passing test and its report of
-fixed and 250,000 seeded streams. A pull request that changes either connection reports the seed,
-stream counts and listed-difference totals from its candidate's CI log.
+fixed and 250,000 seeded streams for each of two builds: the release suite's `--all-features`
+build and the framework library with default features. A pull request that changes either
+connection reports the seed, stream counts and listed-difference totals from its candidate's CI log.
 The same step logs a numeric trace for each listed difference. Compare the tested base and
 candidate logs by `stream=` rather than line order, which can vary with worker scheduling.
-The test pins those totals class by class, exactly, with the refusals a replay held, for each
-feature set: one for a build with `compress` (`--all-features`, as CI builds it) and one for a
-build without it, such as the default features. Behind an unused `Upgrade` hyper drops the part of
+The test pins those totals class by class, exactly, with the refusals a replay held, for both
+feature sets. Behind an unused `Upgrade` hyper drops the part of
 a refusal it has not flushed, and `compress` changes the bytes of the answers before it, so the two
 builds list different totals. Each set's current totals were measured the same in Linux containers
 held to 2, 4 and 8 CPUs ([the account](docs/design.md#choice-own-http1) says which). After it the job

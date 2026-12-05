@@ -683,6 +683,13 @@ for name in H1_FUZZ_ONLY H1_FUZZ_SEED H1_FUZZ_STREAMS; do
     exit 97
   fi
 done
+if [[ -v CALLS ]]; then
+  printf '%s\\n' "$*" >> "$CALLS"
+fi
+# The run without --all-features answers with DEFAULT_* where a case sets them.
+if [[ " $* " != *" --all-features "* ]]; then
+  SUMMARY=\${DEFAULT_SUMMARY-$SUMMARY} REPORT=\${DEFAULT_REPORT-$REPORT} STATUS=\${DEFAULT_STATUS-$STATUS}
+fi
 printf '%s\\n' "$SUMMARY" "$REPORT"
 exit "$STATUS"
 `, { mode: 0o755 });
@@ -707,6 +714,37 @@ exit "$STATUS"
       H1_FUZZ_ONLY: "0", H1_FUZZ_SEED: "1", H1_FUZZ_STREAMS: "1",
     });
     assert.equal(result.status, want, result.error ?? result.stdout + result.stderr);
+  }
+  // The totals are pinned for each feature set, so the step runs the gate twice: in the release
+  // suite's all-feature build, then corten-run alone with its default features, and either run
+  // failing, or missing its test or report, fails the step.
+  const calls = join(dir, "calls");
+  const passing = run(gate.run, {
+    PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir, CALLS: calls, SUMMARY: pass, REPORT: report, STATUS: "0",
+  });
+  assert.equal(passing.status, 0, passing.error ?? passing.stdout + passing.stderr);
+  const invoked = readFileSync(calls, "utf8").trim().split("\n").map(line => line.split(" "));
+  assert.equal(invoked.length, 2, JSON.stringify(invoked));
+  for (const args of invoked) {
+    for (const word of ["test", "--locked", "--release", "--lib", longTestName, "--exact", "--ignored"]) {
+      assert.ok(args.includes(word), `${word} in ${args.join(" ")}`);
+    }
+  }
+  assert.ok(invoked[0].includes("--workspace") && invoked[0].includes("--all-features"), invoked[0].join(" "));
+  assert.ok(invoked[1].includes("-p") && invoked[1].includes("corten-run"), invoked[1].join(" "));
+  assert.ok(!invoked[1].includes("--all-features") && !invoked[1].includes("--workspace"), invoked[1].join(" "));
+  for (const [DEFAULT_SUMMARY, DEFAULT_REPORT, DEFAULT_STATUS, want] of /** @type {[string, string, string, number][]} */ ([
+    ["test result: ok. 0 passed; 0 failed; 1 ignored;", report, "0", 1],
+    [pass, "not a gate report", "0", 1],
+    [pass, "H1 FUZZ seed=1 streams=252454", "0", 1],
+    [pass, `${report}\n${report}`, "0", 1],
+    [pass, report, "101", 101],
+  ])) {
+    const result = run(gate.run, {
+      PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir, SUMMARY: pass, REPORT: report, STATUS: "0",
+      DEFAULT_SUMMARY, DEFAULT_REPORT, DEFAULT_STATUS,
+    });
+    assert.equal(result.status, want, result.error ?? `${DEFAULT_SUMMARY} ${DEFAULT_REPORT}: ${result.stdout}${result.stderr}`);
   }
   for (const EVENT of ["pull_request", "push", "workflow_dispatch"]) {
     for (const SCOPE of ["success", "failure", "cancelled", "skipped"]) {

@@ -289,22 +289,31 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt,llvm-tools && rustup default stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked --release --workspace --all-features
-      # Keep the workspace feature selection so Cargo reuses the release suite's library harness.
+      # The gate's totals are pinned for each feature set. The first run keeps the workspace
+      # feature selection so Cargo reuses the release suite's library harness; the second builds
+      # only corten-run's library tests, with its default features.
       - name: Run the full HTTP/1.1 differential gate
         shell: bash
         env:
           H1_FUZZ_TRACE: '1'
         run: |
-          env -u H1_FUZZ_ONLY -u H1_FUZZ_SEED -u H1_FUZZ_STREAMS \
-            cargo test --locked --release --workspace --all-features --lib -- \
-            tests::h1_fuzz::own_and_hyper_answer_every_stream_of_a_long_run_alike \
-            --exact --ignored --nocapture --color never 2>&1 | tee "$RUNNER_TEMP/h1-long.log"
-          # libtest returns success even if the exact name matched no test. Require the gate's report too.
-          if [ "$(grep -cE '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/h1-long.log")" != 1 ] ||
-             ! grep -qF 'H1 FUZZ seed=' "$RUNNER_TEMP/h1-long.log"; then
-            echo '::error::Expected exactly one passing HTTP/1.1 differential gate test and its stream report.'
-            exit 1
-          fi
+          canonical_gate() {
+            local features=$1 log="$RUNNER_TEMP/h1-long-$1.log"
+            shift
+            env -u H1_FUZZ_ONLY -u H1_FUZZ_SEED -u H1_FUZZ_STREAMS \
+              cargo test --locked --release "$@" --lib -- \
+              tests::h1_fuzz::own_and_hyper_answer_every_stream_of_a_long_run_alike \
+              --exact --ignored --nocapture --color never 2>&1 | tee "$log"
+            # libtest returns success even if the exact name matched no test. Require its report too.
+            if [ "$(grep -cE '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$log")" != 1 ] ||
+               [ "$(grep -c '^H1 FUZZ seed=' "$log")" != 1 ] ||
+               ! grep -q '^H1 FUZZ seed=20261124 streams=' "$log"; then
+              echo "::error::Expected exactly one passing HTTP/1.1 differential gate test and its stream report ($features features)."
+              return 1
+            fi
+          }
+          canonical_gate all --workspace --all-features
+          canonical_gate default -p corten-run
       # The same gate at nine more fixed seeds, so its result is not one seed's: no failure at any,
       # the class bounds, no totals pinned.
       - name: Run the HTTP/1.1 differential gate at more seeds
