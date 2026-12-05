@@ -514,6 +514,7 @@ pub struct App<M = ()> {
     layout_reads: Vec<Arc<dyn crate::layout::Erased>>,
     /// How many bytes of `Public` answers the app keeps ([`App::kept_answers`]).
     kept: usize,
+    invalidation: Option<crate::KeptAnswers>,
     middleware: M,
 }
 
@@ -665,6 +666,7 @@ impl App {
             access_log: false,
             layout_reads: Vec::new(),
             kept: crate::kept::BOUND,
+            invalidation: None,
             middleware: (),
         }
     }
@@ -707,12 +709,52 @@ impl App {
             access_log: self.access_log,
             layout_reads: self.layout_reads,
             kept: self.kept,
+            invalidation: self.invalidation,
             middleware,
         }
     }
 }
 
 impl<M: Middleware> App<M> {
+    /// Make an app and give its setup a handle to the answers it will keep. Put the handle in
+    /// the routes' state or capture it in a task. It has no effect until the router is built.
+    /// Call once for the app whose answers the handle will drop.
+    ///
+    /// ```
+    /// use corten::{prelude::*, KeptAnswers};
+    ///
+    /// #[corten::routes(state = KeptAnswers)]
+    /// mod url {
+    ///     #[route("/items", get = crate::items)]
+    ///     pub struct Items;
+    ///
+    ///     #[route("/edit", post = crate::edit)]
+    ///     pub struct Edit;
+    /// }
+    ///
+    /// async fn items() -> Public<String> {
+    ///     Public::new(std::time::Duration::from_secs(60), "item\n".repeat(256))
+    /// }
+    ///
+    /// async fn edit(State(kept): State<KeptAnswers>) -> corten::http::StatusCode {
+    ///     // Once the change is visible to readers:
+    ///     kept.changed(&url::Items);
+    ///     corten::http::StatusCode::NO_CONTENT
+    /// }
+    ///
+    /// # fn main() {
+    /// let app = App::with_kept_invalidation(|kept| App::new(url::router(kept)));
+    /// # let _ = app;
+    /// # }
+    /// ```
+    pub fn with_kept_invalidation(make: impl FnOnce(crate::KeptAnswers) -> Self) -> Self {
+        let kept = crate::KeptAnswers::new();
+        let mut app = make(kept.clone());
+        assert!(app.invalidation.is_none(), "corten: kept invalidation is set twice for one app");
+        app.invalidation = Some(kept);
+        app
+    }
+
     /// Writes one `INFO` event with target `corten::access` for each response, outside every
     /// stage and app layer. Off unless set, in the app `corten new` writes too.
     ///
@@ -991,7 +1033,8 @@ impl<M: Middleware> App<M> {
     /// URL asked for once seldom takes a page's room and a page's handler runs twice before
     /// its page is kept. A write to a page's path drops what is
     /// kept there, whatever it is answered, and so does one that redirects to it; a
-    /// change made any other way (a task, another instance) shows when the lifetime ends. None is kept
+    /// handler or app task can also name a changed path with [`crate::KeptAnswers::changed`].
+    /// A change made in another instance shows here when the lifetime ends. None is kept
     /// under `corten dev`, where the log says instead, once for each route and verdict, whether a
     /// release build would keep a `Public` route's answer to a `GET` that shows nothing about who
     /// asks while its store has room, and if not the first reason (a bound of 0 among them); an
@@ -1733,6 +1776,8 @@ impl<M: Middleware> App<M> {
         // release build, but nothing is kept in it, and each `Public` route says in the log what
         // a release build does with its answer (`crate::router::Telling`).
         shared.kept = if !table.keeps() { None } else { crate::kept::Answers::new(self.kept) };
+        let invalidation =
+            self.invalidation.filter(|_| !dev).zip(shared.kept.as_ref()).map(|(handle, answers)| (handle, answers.clone()));
         if dev {
             table = table.telling();
         }
@@ -1758,11 +1803,11 @@ impl<M: Middleware> App<M> {
         for wrap in self.layers {
             router = wrap(router);
         }
-        if self.access_log {
-            router.access_log(outside)
-        } else {
-            router
+        let router = if self.access_log { router.access_log(outside) } else { router };
+        if let Some((handle, answers)) = invalidation {
+            handle.bind(&answers);
         }
+        router
     }
 }
 
