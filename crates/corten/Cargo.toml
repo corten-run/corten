@@ -64,11 +64,19 @@ memchr = "2.6"
 # Float digits for views and JSON, several times faster than `core::fmt`. Corten's own in the
 # default build, with no crates of its own; serde_json shares it when feature `json` is on.
 zmij = "1"
-# `macros` for `tokio::select!` in the accept loop and shutdown. 1.44 for `task::coop`, which the
+# `macros` for `tokio::select!` in the accept loop and shutdown. `task::coop` (1.44), which the
 # send timeout reads so a wake from the task's budget does not count as a client making room.
-# `io-util` for `AsyncReadExt::read_buf`, which reads into a buffer's spare room without `unsafe`
-# in Corten (`App::own_http1`'s read buffer).
-tokio = { version = "1.44", default-features = false, features = ["io-util", "macros", "net", "rt", "signal", "sync", "time"] }
+# 1.47, the first whose `net` feature takes `socket2` 0.6, so the `socket2` below is the one in
+# its tree in every build. `io-util` for `AsyncReadExt::read_buf`, which reads into a buffer's
+# spare room without `unsafe` in Corten (`App::own_http1`'s read buffer).
+tokio = { version = "1.47", default-features = false, features = ["io-util", "macros", "net", "rt", "signal", "sync", "time"] }
+# The one in Tokio's tree (its `net` feature, from the version above): the one read Corten's own
+# connection makes as it closes a TCP connection (`App::own_http1`) asks the kernel with a
+# non-blocking `recv`, where Tokio's `try_read` answers from cached readiness and can miss bytes
+# queued behind the last request, so the socket would close unread and reset the answer. Without
+# it, that read needs `unsafe` or a duplicated descriptor on every close
+# (docs/design.md#own-http1-half-close).
+socket2 = "0.6"
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 # Always on for `Form` and `Query`; `json` adds the derive.
 serde = { version = "1", default-features = false, features = ["std"] }

@@ -41,7 +41,8 @@ uses the same two), `http` (the HTTP types apps name as `corten::http`), `http-b
 (the body trait hyper and its clients share), `bytes` (bodies and multipart pieces),
 `matchit` (the router's path matching) and `percent-encoding` (its parameters, and the escapes
 in a route's query), `tokio`
-(sockets, signals, timers), `futures-util`, `pin-project-lite` (bodies and streams without
+(sockets, signals, timers), `socket2` (in Tokio's tree: the one kernel read `App::own_http1`'s
+connection makes as it closes a TCP connection), `futures-util`, `pin-project-lite` (bodies and streams without
 `unsafe`), `tower-layer` and `tower-service` (at the edges: `App::layer`, and `corten::Router` as a `Service`), `getrandom`
 (CSP nonces), `zmij` (float digits), `memchr` (searching a multipart body for its boundary),
 `form_urlencoded` (forms and other query strings), `serde`, `tracing` and `corten-macros` (no

@@ -209,16 +209,18 @@ test("live preserves historical-mode guard, unchanged defaults, registered ports
   }
 });
 
-test("reviewed live CLI parser adds only the isolated mode and retains explicit rejections", async () => {
+test("reviewed live CLI parser keeps runtime observations out of isolated mode", async () => {
   const source = readFileSync(join(root, "bench/live/parity.mjs"), "utf8").replaceAll("\r\n", "\n");
   const parser = source.slice(source.indexOf("export async function main("));
-  assert.equal(createHash("sha256").update(parser).digest("hex"), "e861be48ad779e70cb399475a286e76e69d36a4d5926a5f030aef51290c9f303");
-  assert.ok(source.includes('export async function run({ group, out, apps: requested, build = false, round, profile = "bounded", measure = false, isolated = false })'));
+  assert.equal(createHash("sha256").update(parser).digest("hex"), "f2197f7b31bd2beda27e0f7668d0df38639ba9053b5ffd507bf1f9df9ea4b711");
+  assert.ok(source.includes('export async function run({ group, out, apps: requested, build = false, round, profile = "bounded",\n  measure = false, isolated = false, runtimeObservations = false })'));
   const { runRound } = await import("../../live/parity.mjs");
   for (const group of ["live-delivery", "recoverable-live"]) {
     await assert.rejects(runRound(group, ["w1", "--duration", "1"]), /unknown argument/);
     await assert.rejects(runRound(group, ["w1", "--profile"]), /needs a value/);
     await assert.rejects(runRound(group, ["w1", "--isolated", "--isolated"]), /duplicate isolation flag/);
+    await assert.rejects(runRound(group, ["w1", "--isolated", "--runtime-observations"]), /runtime observations are standalone only/);
+    await assert.rejects(runRound(group, { round: "w1", isolated: true, runtimeObservations: true }), /runtime observations are standalone only/);
     await assert.rejects(runRound(group, ["../escape"]), /safe round/);
   }
 });

@@ -44,6 +44,7 @@ dependencies = [
  "percent-encoding",
  "pin-project-lite",
  "serde",
+ "socket2",
  "tokio",
  "tower-layer",
  "tower-service",

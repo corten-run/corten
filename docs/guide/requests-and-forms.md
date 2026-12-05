@@ -2040,8 +2040,10 @@ async fn export(caller: Caller<Viewer>) -> corten::Result<Media> {
 An export too large to hold (every order as CSV, an archive) is `Media::stream(type, chunks)`,
 with `chunks` a stream of `Result<Bytes, E>`: each chunk goes out as it is made, so the client
 has the first before the last exists, and the stream is pulled only as fast as the client reads,
-so memory stays at a few chunks. When the client leaves, the stream is dropped, and with it what
-makes it: a cursor closes, a channel's sender fails. Read what can fail before returning it (the
+so memory stays at a few chunks. When the connection drops the stream, it also drops what makes
+it: a cursor closes, a channel's sender fails. With `own_http1`, a clean close can look like a
+half-close, so this need not happen as soon as the client leaves
+([connection behavior](app.md#cortens-own-connection)). Read what can fail before returning it (the
 first page of rows, the file being there), since that error is still an error page; once the
 stream starts, the status and headers are sent, and an `Err` chunk ends the connection without
 the body's end, so the browser reports the download failed, and the error is logged with each
@@ -2055,9 +2057,9 @@ the connection ends there as for a failure. A text type is compressed a chunk at
 else gzip, never brotli, ended when the stream ends; uncompressed for a client that takes neither
 zstd nor gzip), so make chunks of some kilobytes, a few hundred rows, not a row each. No `ETag`
 is made for a stream, and the request's deadline bounds the handler, not the download:
-`App::send_timeout` closes the connection of a client that stops reading, but nothing bounds a
-source that stops making chunks while the client waits, so give each page's read a time
-limit (a query timeout). A failed chunk is logged with the media type only, so its error should
+`App::send_timeout` bounds a stalled write (and a quiet wait after a FIN with `own_http1`),
+but a client that keeps its sending side open can still wait on a source that has stopped making
+chunks. Give each page's read a time limit (a query timeout). A failed chunk is logged with the media type only, so its error should
 say which export it was.
 auction-room's bid history (`examples/auction-room/src/app.rs`, `history`) reads a lot's bids a
 page at a time this way.
