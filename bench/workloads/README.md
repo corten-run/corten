@@ -209,9 +209,16 @@ browser captures, independent deployment review or a complete measured matrix.
 ```sh
 node bench/workloads/plan.mjs catalog-page
 node bench/workloads/plan.mjs localized-marketplace
-node bench/workloads/plan.mjs fullstack-browser --evidence cells.json
+node bench/workloads/plan.mjs live-delivery --evidence bench/live/evidence/native-delivery/coverage.json
 node --test bench/workloads/*.test.mjs
 ```
+
+The optional `--evidence` input takes a full versioned `coverage.json` ledger, not a bare
+array of cells. Use the measured checkout: the ledger's group, contract hash, adapter
+roster and cases must match the plan's, and every adapter/case cell must be present.
+The plan displays supplied cells as
+`supplied-ledger-not-replayed`. It does not check source, images or raw artifacts or
+carry forward a readiness verdict; use the native verifier for those checks.
 
 Planning is read-only and never creates cloud work. For an authorized official localized
 round use the [marketplace launch and collection procedure](../marketplace/nightly.md), with
