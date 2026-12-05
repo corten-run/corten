@@ -212,11 +212,26 @@ mod tests {
 
     #[tokio::test]
     async fn native_not_found_requires_a_complete_upstream_response() {
-        use std::io::{BufRead, BufReader, Write};
+        use std::{
+            io::{BufRead, BufReader, ErrorKind, Write},
+            time::Instant,
+        };
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
         let source = Source::api(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
         let upstream = std::thread::spawn(move || {
-            let (mut socket, _) = listener.accept().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut socket = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < deadline, "no GET arrived");
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(error) => panic!("accept failed: {error}"),
+                }
+            };
+            socket.set_nonblocking(false).unwrap();
             socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             let mut request = BufReader::new(&mut socket);
             let mut line = String::new();
