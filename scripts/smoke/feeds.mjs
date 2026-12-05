@@ -10,6 +10,33 @@ const observe = (name, wait, timeout) => driverStep(name, wait.then(() => true, 
   throw new Error(`${name} failed`, { cause });
 }), timeout + 1000);
 
+export function recordRetryFetch() {
+  const w = /** @type {any} */ (window);
+  const probe = (w.__retriedFetchProbe ??= {});
+  if (probe.closed || probe.restore) return;
+  const fetch_ = window.fetch;
+  const fetches = (probe.fetches = /** @type {{ at: number, by: number }[]} */ ([]));
+  /** @type {typeof fetch} */
+  const hook = (input, init) => {
+    if (!probe.closed && String(input).endsWith("/feed/retried")) fetches.push({ at: performance.now(), by: w.__timerRunning() });
+    return fetch_.call(window, input, init);
+  };
+  probe.restore = () => {
+    if (window.fetch === hook) window.fetch = fetch_;
+  };
+  window.fetch = hook;
+}
+
+export function stopRetryFetch() {
+  const w = /** @type {any} */ (window);
+  const probe = (w.__retriedFetchProbe ??= {});
+  // The driver's setup call may still arrive after its deadline and this cleanup.
+  probe.closed = true;
+  probe.restore?.();
+  delete probe.restore;
+  delete probe.fetches;
+}
+
 export function feedRecovery(page, errors, located) {
   const wasLocated = located.value;
   /** @type {Map<string, { stop: () => Promise<string>, remove: () => Promise<void> }>} */
@@ -251,16 +278,7 @@ async function recoveryCases(page, errors, located, feeds) {
   // count went on), and the feed goes live. Each snapshot request and source records the timer
   // whose callback started it, which must be the one set after the failure before it.
   const { retriedFeed, retriedLive, retriedStates, retriedAt } = await withCleanup(async () => {
-    await driverStep("feed retried: record fetch timers", page.evaluate(() => {
-      const w = /** @type {any} */ (window);
-      const fetch_ = window.fetch;
-      const fetches = (w.__retriedFetches = /** @type {{ at: number, by: number }[]} */ ([]));
-      w.__retriedRestore = () => void (window.fetch = fetch_);
-      window.fetch = (input, init) => {
-        if (String(input).endsWith("/feed/retried")) fetches.push({ at: performance.now(), by: w.__timerRunning() });
-        return fetch_.call(window, input, init);
-      };
-    }));
+    await driverStep("feed retried: record fetch timers", page.evaluate(recordRetryFetch));
     const retriedFeed = await feedTimes("retried", (n) => (n === 1 ? { status: 503 } : "retry: 60000\n\n"), { snapshot: (n) => (n <= 4 ? 500 : 200) });
     // Long enough for a loaded browser that runs each timer seconds late; it ends once live.
     const retriedLive = await feedLive("retried", 1, 60_000);
@@ -269,7 +287,7 @@ async function recoveryCases(page, errors, located, feeds) {
     const retriedAt = await driverStep("feed retried: read the retry timers", page.evaluate(() => {
       const w = /** @type {any} */ (window);
       const timers = /** @type {number[]} */ (w.__timers);
-      const fetches = /** @type {{ at: number, by: number }[]} */ (w.__retriedFetches);
+      const fetches = /** @type {{ at: number, by: number }[]} */ (w.__retriedFetchProbe.fetches);
       const sources = w.__sources
         .filter((/** @type {EventSource} */ s) => s.url.includes("/feed/retried/live"))
         .map((/** @type {any} */ s) => ({ next: /** @type {number | undefined} */ (s.nextTimer), by: /** @type {number} */ (s.openedBy) }));
@@ -280,12 +298,7 @@ async function recoveryCases(page, errors, located, feeds) {
     return { retriedFeed, retriedLive, retriedStates, retriedAt };
   }, () => cleanUp(
     () => unrouteFeed("retried"),
-    () => driverStep("feed retried: restore fetch", page.evaluate(() => {
-      const w = /** @type {any} */ (window);
-      w.__retriedRestore?.();
-      delete w.__retriedRestore;
-      delete w.__retriedFetches;
-    })),
+    () => driverStep("feed retried: restore fetch", page.evaluate(stopRetryFetch)),
   ));
   const retriedGaps = retriedAt.fetches.slice(1).map((f, i) => Math.round(f.at - retriedAt.fetches[i].at));
   check(

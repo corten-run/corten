@@ -1,11 +1,34 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { feedRecovery } from "./feeds.mjs";
+import { feedRecovery, recordRetryFetch, stopRetryFetch } from "./feeds.mjs";
 
 const never = () => new Promise(() => {});
 const snapshot = "**/feed/refused";
 const live = `${snapshot}/live*`;
+
+for (const stoppedFirst of [true, false]) test(`the retry probe leaves fetch alone when ${stoppedFirst ? "setup starts after cleanup" : "cleanup follows setup"}`, async (t) => {
+  const calls = [];
+  const original = async (...args) => { calls.push(args); return "answer"; };
+  const pageWindow = { fetch: original, __timerRunning: () => 7 };
+  const priorWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", { value: pageWindow, configurable: true });
+  t.after(() => priorWindow ? Object.defineProperty(globalThis, "window", priorWindow) : delete globalThis.window);
+  if (stoppedFirst) {
+    stopRetryFetch();
+    recordRetryFetch();
+  } else {
+    recordRetryFetch();
+    assert.notEqual(pageWindow.fetch, original);
+    const options = { cache: "no-store" };
+    assert.equal(await pageWindow.fetch("/feed/retried", options), "answer");
+    assert.deepEqual(calls, [["/feed/retried", options]]);
+    assert.deepEqual(pageWindow.__retriedFetchProbe.fetches.map((entry) => entry.by), [7]);
+    stopRetryFetch();
+  }
+  assert.equal(pageWindow.fetch, original);
+  assert.deepEqual(pageWindow.__retriedFetchProbe, { closed: true });
+});
 
 test("feed recovery bounds a stalled live route installation and removes only its handlers", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
