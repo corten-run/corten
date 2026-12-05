@@ -1575,12 +1575,13 @@ node bench/workloads/cloud-production.mjs ROUND --state-dir ABSOLUTE_CHILD_ROOT 
 ```
 
 The bounded archive must bind the reservation, match the measured commit in
-`host.txt`, and match the saved helper digest and each archived request to its
-own saved ledger entry. Earlier registrations and receipts must name the saved
-invocation and host on one boot; a receipt must agree with the saved command
-exit. The archive must retain the final marker request and its watcher failure
-without a drain receipt, an empty campaign, and the final `native-entry` exit 2
-at the source line from the acknowledged uploaded job.
+`host.txt`, and match the saved helper digest. Each earlier acknowledged command
+requires its request, registration and result, bound to the saved ledger.
+Registrations and receipts must name the saved invocation and host on one boot;
+the result must match the saved exit and any archived receipt. The archive must
+retain the final marker request and its watcher failure without a drain receipt,
+an empty campaign, and the final `native-entry` exit 2 at the source line from
+the acknowledged uploaded job.
 The apply checks the saved account before and after one exact-ID GET; only 404
 can record `destroyedAt`. It sends no SSH or DELETE and records no deletion
 intent, native result, or qualification. It keeps the original archive and

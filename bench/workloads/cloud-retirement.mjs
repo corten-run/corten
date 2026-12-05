@@ -1970,7 +1970,16 @@ export function verifyAbsentLaunchTree(local, extracted, state) {
   assert.ok(isDeepStrictEqual(read("binding.json"), binding), "guest archive binding differs");
   assert.ok(fileHash(join(control, "helper.py"), 1024 * 1024) === binding.helperSha256, "archived helper digest differs");
   const ledger = new Map(state.control.ledger.map((entry) => [entry.request.invocation.id, entry]));
-  const names = readdirSync(control);
+  const names = new Set(readdirSync(control)), results = new Map();
+  for (const [id, entry] of ledger) {
+    if (!entry.localTerminal) continue;
+    assert.ok(names.has(`request-${id}.json`), "archived acknowledged request missing");
+    assert.ok(names.has(`registration-${id}.json`), "archived acknowledged registration missing");
+    assert.ok(names.has(`result-${id}.json`), "archived acknowledged result missing");
+    const result = read(`result-${id}.json`);
+    assert.ok(result?.transport === "exited" && result.code === entry.code, "archived control result differs");
+    results.set(id, result);
+  }
   let bootId;
   for (const name of names) {
     if (["binding.json", "helper.py", "mutex"].includes(name)) continue;
@@ -1989,10 +1998,10 @@ export function verifyAbsentLaunchTree(local, extracted, state) {
     assert.ok(boot === bootId, "archived control boot differs");
     // These earlier receipts corroborate saved acknowledgements; they never stand in for the missing marker.
     if (kind === "receipt") assert.ok(record.schema === "benchmark-control-session/v2" && entry.localTerminal
-      && record.result?.transport === "exited" && record.result.code === entry.code, "archived control result differs");
+      && isDeepStrictEqual(record.result, results.get(match[2])), "archived control result differs");
   }
   const id = row.request.invocation.id;
-  assert.ok(names.includes(`request-${id}.json`), "archived marker request missing");
+  assert.ok(names.has(`request-${id}.json`), "archived marker request missing");
   const failure = read(`watch-failure-${id}.json`);
   assert.ok(failure && Object.keys(failure).length === 1 && Number.isSafeInteger(failure.helperLine) && failure.helperLine > 0
     && !lstatSync(join(control, `receipt-${id}.json`), { throwIfNoEntry: false }), "original marker watcher failure without drain required");

@@ -1625,16 +1625,24 @@ async function absentBrowserLaunch(t) {
   const { request: earlier, code } = s.control.ledger[0], earlierFile = `control/request-${earlier.invocation.id}.json`;
   const host = { hostname: s.name, bootId: "11111111-2222-3333-4444-555555555555" };
   const registration = { invocation: earlier.invocation, host };
+  const result = (code) => ({ transport: "exited", code, releasedMonoNs: "10", completedMonoNs: "20" });
   // Earlier receipts can contain hundreds of census rows, unlike the small request and registration.
   const processes = Array.from({ length: 16 }, (_, pid) => ({ pid, executable: "/usr/bin/python3", commandSha256: "a".repeat(64) }));
   const samples = Array.from({ length: 112 }, () => ({ processes }));
-  const receipt = { schema: "benchmark-control-session/v2", ...registration, samples, result: { transport: "exited", code } };
+  const receipt = { schema: "benchmark-control-session/v2", ...registration, samples, result: result(code) };
+  const acknowledged = s.control.ledger.filter((entry) => entry.localTerminal).flatMap(({ request, code }) => {
+    const id = request.invocation.id;
+    return [
+      { name: `control/request-${id}.json`, body: JSON.stringify(request) },
+      { name: `control/registration-${id}.json`, body: JSON.stringify({ invocation: request.invocation, host }) },
+      { name: `control/result-${id}.json`, body: JSON.stringify(result(code)) },
+    ];
+  });
   const entries = [{ name: "campaign/" }, { name: "control/" }, { name: "host.txt", body: `source-commit=${s.commit}\n` },
     { name: "exit-code", body: "2\n" }, { name: "run.log", body: `benchmark job failed: stage=native-entry line=${line} exit=2\n` },
     { name: "control/binding.json", body: JSON.stringify(bindings) },
     { name: "control/helper.py", body: guardianSource },
-    { name: earlierFile, body: JSON.stringify(earlier) },
-    { name: `control/registration-${earlier.invocation.id}.json`, body: JSON.stringify(registration) },
+    ...acknowledged,
     { name: `control/receipt-${earlier.invocation.id}.json`, body: JSON.stringify(receipt) },
     { name: `control/request-${id}.json`, body: JSON.stringify(request) },
     { name: `control/watch-failure-${id}.json`, body: '{"helperLine":255}\n' }];
@@ -1735,6 +1743,37 @@ test("absent Browser launch refuses contradictory archived control identity or s
     assert.equal(counts(), initial);
     assert.deepEqual(readFileSync(h.statePath), before);
   }
+});
+
+test("absent Browser launch requires acknowledged registrations and consistent command results", async (t) => {
+  const cases = [
+    ["missing registrations", /archived acknowledged registration missing/],
+    ["missing request", /archived acknowledged request missing/],
+    ["missing result", /archived acknowledged result missing/],
+    ["different exit code", /archived control result differs/],
+    ["different completion", /archived control result differs/],
+  ];
+  for (const [label, error] of cases) await t.test(label, async (t) => {
+    const { h, deps, s, entries, input, before, argv, approve, counts } = await absentBrowserLaunch(t);
+    h.hosts([]);
+    const id = s.control.ledger[0].request.invocation.id, resultPath = `control/result-${id}.json`;
+    const next = entries.flatMap((entry) => {
+      if (label === "missing registrations" && /^control\/(registration|receipt)-/.test(entry.name)
+        || label === "missing request" && entry.name === `control/request-${id}.json`
+        || label === "missing result" && entry.name === resultPath) return [];
+      if (entry.name !== resultPath || label.startsWith("missing")) return [entry];
+      const result = JSON.parse(entry.body);
+      if (label === "different exit code") result.code = 7;
+      else result.completedMonoNs = "21";
+      return [{ ...entry, body: JSON.stringify(result) }];
+    });
+    const altered = archive(next);
+    writeFileSync(input, altered);
+    const apply = await approve(argv(s.id, digest(altered))), initial = counts();
+    await assert.rejects(productionMain(apply, deps), error);
+    assert.equal(counts(), initial);
+    assert.deepEqual(readFileSync(h.statePath), before);
+  });
 });
 
 test("absent Browser launch preview refuses an already recovered marker without writing custody", async (t) => {
