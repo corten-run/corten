@@ -415,7 +415,7 @@ pub(crate) fn settle_drawn(res: &mut Response, seen: Seen, path: &str, drew_key:
     // 5.2.2.3), `must-understand` with or without a value: the header is left as written unless the
     // answer is personal, and a `private` beside them is not trusted.
     let (mut no_store, mut is_private, mut must_understand) = (false, false, false);
-    let (mut lines, mut quoted, mut text) = (0, false, true);
+    let (mut lines, mut unquoted_text) = (0, true);
     // A kept answer given again carries its mark with what was kept, not as an extension.
     let typed = res.extensions().get::<Typed>().copied().or_else(|| crate::kept::Kept::typed(res.extensions()));
     // For a partial (below), whether any reader could find a `no-store` in its header
@@ -454,15 +454,19 @@ pub(crate) fn settle_drawn(res: &mut Response, seen: Seen, path: &str, drew_key:
                 is_private |= says.private;
                 must_understand |= says.must_understand;
                 lines += 1;
-                quoted |= line.as_bytes().contains(&b'"');
-                text &= line.to_str().is_ok();
                 if seen.partial {
                     mentioned |= mentions_no_store(line.as_bytes());
                 }
             }
+            // Only no-store or private needs the shape check. If either is present, check the
+            // whole header, including any lines before the directive.
+            if no_store || is_private {
+                let is_unquoted_text = |line: &HeaderValue| !line.as_bytes().contains(&b'"') && line.to_str().is_ok();
+                unquoted_text = if lines == 1 { is_unquoted_text(entry.get()) } else { entry.iter().all(is_unquoted_text) };
+            }
         }
     }
-    let plain = lines == 1 && !quoted && text;
+    let plain = lines == 1 && unquoted_text;
     let cookie = !seen.nonce && sets_cookie(res.headers());
     let bug = if seen.nonce {
         Some("its HTML has this request's CSP nonce (req.nonce() in the layout, or a handler that takes Nonce)")
@@ -508,7 +512,7 @@ pub(crate) fn settle_drawn(res: &mut Response, seen: Seen, path: &str, drew_key:
             // Already a plain `private` with its `no-store`: a lifetime beside them goes, as on
             // every answer that drew a form's new submit key ([`keyed_private`]).
             keyed_private(headers);
-        } else if quoted || !text {
+        } else if !unquoted_text {
             headers.insert(header::CACHE_CONTROL, NO_STORE);
         } else if lines > 1 {
             let mut joined = Vec::new();
