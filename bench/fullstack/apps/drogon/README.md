@@ -15,7 +15,7 @@ the per-thread idle-client pool is bounded. Aggregate concurrency/body limits an
 DNS/TLS-stage cancellation are not qualified by this work.
 
 The image builds Drogon at upstream commit
-[`571161281f`](https://github.com/drogonframework/drogon/commit/571161281fb14bc583a33d84b527985cb7b084cf),
+[571161281f](https://github.com/drogonframework/drogon/commit/571161281fb14bc583a33d84b527985cb7b084cf),
 after v1.9.14, for [drogonframework/drogon#2665 fix: harden HTTP message framing on request and response paths](https://github.com/drogonframework/drogon/pull/2665): the record
 client then reads a chunked response through its trailer section and final blank line
 before reporting it. No Drogon release carries the fix yet; return to a tagged release once
