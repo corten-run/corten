@@ -313,7 +313,7 @@ test("group launch permits exact siblings but reserves only this group's complet
   await assert.rejects(h.task({}, options).launch()); assert.equal(h.creates, 1);
 });
 
-for (const mode of ["ordinary", "cancel", "recover-marker-pending", "recover-marker-ready", "recover-marker-changed", "recover-marker-lock",
+for (const mode of ["ordinary", "cancel", "recover-marker-pending", "recover-marker-ready", "recover-marker-changed", "recover-marker-lock", "recover-marker-download",
   "recover-marker-expired", "recover-marker-unsent"]) test(mode.startsWith("recover-marker")
   ? `a verified Browser marker drain enters ordinary failed-setup retirement, never native replay (${mode})`
   : mode === "cancel"
@@ -343,6 +343,19 @@ for (const mode of ["ordinary", "cancel", "recover-marker-pending", "recover-mar
   const token = fleet.jobs.find((row) => row.group === group).token;
   kernel.stdin.write(JSON.stringify({ mode: "setup-fleet", token, source: guardianSource }) + "\n");
   const retirementPath = join(h.local, "failed-setup-host.json"), lock = join(h.local, "operation.lock");
+  const download = join(h.local, "results.tgz.download"), downloadReplacement = Buffer.from("replacement bytes\n");
+  let downloadReplaced = false, transfers = 0;
+  const transferCheckpoint = productionDispatch({
+    processRun(...args) { transfers++; return h.run(...args); },
+    interrupted() {
+      if (!downloadReplaced) {
+        fs.renameSync(download, download + ".held");
+        writeFileSync(download, downloadReplacement, { flag: "wx" });
+        downloadReplaced = true;
+      }
+      return false;
+    },
+  });
   let originalMarker, observation = (value) => value, guestFault, replacement, offset = 0, preflightExpired = false,
     unsent = mode === "recover-marker-unsent", deleteExpiry;
   if (mode === "recover-marker-expired") {
@@ -398,7 +411,8 @@ for (const mode of ["ordinary", "cancel", "recover-marker-pending", "recover-mar
     const expected = query && { sequence: request.sequence, requests: s.control.ledger.slice(0, -1).map((r) => r.request),
       binding: { round: s.round, commit, token, helperSha256: guardianSha256 },
       queryArgv: ["/usr/bin/python3", "-", s.id, s.unit, JSON.stringify(Object.fromEntries(Object.entries(remoteFiles(s)).map(([k, v]) => [k, digest(v)]))), "1"] };
-    const result = query ? null : await h.run(binary, args, timeout, allowFail);
+    const result = query ? null : mode === "recover-marker-download" && binary === "scp" && script === download
+      ? await transferCheckpoint(binary, args, timeout, allowFail, expiry, control) : await h.run(binary, args, timeout, allowFail);
     if (exitArchive) {
       assert.equal(h.flags.active, true);
       assert.equal(s.status, "running"); assert.equal(s.preBootstrapTerminal, undefined);
@@ -472,6 +486,18 @@ for (const mode of ["ordinary", "cancel", "recover-marker-pending", "recover-mar
       assert.deepEqual(readFileSync(lock), replacement);
       assert.equal(h.deletes, 0);
       assert.equal(h.saved().control.ledger.at(-1).request.invocation.id, originalMarker.request.invocation.id);
+      return;
+    }
+    if (mode === "recover-marker-download") {
+      const error = await collect().then(() => null, (cause) => cause);
+      assert.ok(downloadReplaced);
+      assert.ok(readFileSync(download).equals(downloadReplacement), "SFTP overwrote the replacement download");
+      assert.match(error?.message ?? "", /archive download destination changed/);
+      assert.equal(readFileSync(download + ".held").length, 0);
+      assert.equal(transfers, 0);
+      assert.equal(h.deletes, 0);
+      assert.equal(h.saved().archiveSha256, undefined);
+      assert.equal(h.saved().deletionIntentAt, undefined);
       return;
     }
     if (mode === "recover-marker-expired" || mode === "recover-marker-unsent") {

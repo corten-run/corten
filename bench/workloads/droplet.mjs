@@ -2151,15 +2151,18 @@ else ${pack}; fi` : pack, 11 * 60000);
           }
           // Reserve the destination before SCP, so a crash cannot make it look retryable.
           const transfer = async (checkDestination) => {
-            const custody = markerStateBytes ? requireMarkerState : checkDestination
-              && ((empty) => { checkCollectionLock(); checkObservation?.(); checkDestination(empty); });
+            const custody = checkDestination && ((empty) => {
+              checkCollectionLock?.(); requireMarkerState(); checkObservation?.(); checkDestination(empty);
+            });
             await scp(`root@${state.ip}:/bench/results.tgz`, download, custody);
             custody?.();
             durableCopy(download, `${archive}.synced`, hash, { archive, check: custody });
             checkCollectionLock?.();
           };
-          if (checkCollectionLock) { checkCollectionLock(); await withReservedDownload(download, transfer); }
-          else { requireMarkerState(); durable(download, ""); await transfer(); }
+          if (checkCollectionLock || markerStateBytes) {
+            checkCollectionLock?.(); requireMarkerState();
+            await withReservedDownload(download, transfer);
+          } else { durable(download, ""); await transfer(); }
           state.archiveSha256 = hash;
           verifyArchive(); checkCollectionLock?.(); save();
         } else verifyArchive();

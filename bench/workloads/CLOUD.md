@@ -1597,8 +1597,9 @@ from the archived watcher failures, not from the receipt, so a group retired thi
 way can be continued. The proof adds no write: the failure, archive and exit
 stay as they were, and it never qualifies the group.
 
-The drain proof observes host state that can change, so its DELETE carries the
-same deadline as the pinned unused proof: 60 seconds from the local start of the
+Marker-recovered v2 receipts follow the v3 drain proof's dispatch and withdrawal
+rules below. The drain proof observes host state that can change, so its DELETE
+carries the same deadline as the pinned unused proof: 60 seconds from the local start of the
 host query, checked after the retirement's exact host read, before and after the
 receipt is written, again after the intent's evidence verification immediately
 before the intent is saved, after the DELETE's account preflight and in the
@@ -1607,12 +1608,12 @@ is saved only after that preflight and the deadline check that follows it, as th
 exit-one retirement's is, so a proof that expires during the preflight (or a
 preflight that fails) leaves its receipt and recorded digest with no intent, and
 the next collect recovers them on a fresh proof as below; so does a drain proof
-that expires during the intent's evidence verification. The pinned unused and
-v1 and v2 setup retirements save their intent before the DELETE's preflight, as
+that expires during the intent's evidence verification. The pinned unused, v1 setup,
+and other v2 setup retirements save their intent before the DELETE's preflight, as
 before (a pinned unused proof that expires during that verification likewise
-saves no intent); a v1 or v2 setup retirement keeps its existing check of 60 seconds from
-the proof's end, made before the intent. Expiry before the intent does not
-consume the intent; expiry after the intent forbids another DELETE whenever that
+saves no intent); those v1 and v2 setup retirements keep their existing check of
+60 seconds from the proof's end, made before the intent. Expiry before the intent
+does not consume it; expiry after the intent forbids another DELETE whenever that
 DELETE may have been sent, so a later collect only verifies the saved receipt and
 checks exact absence. For a drain proof, the only window after the intent is the
 interval before the request (the dispatch guards, the production checkpoint and
@@ -1638,7 +1639,7 @@ An interrupted withdrawal is reconciled only under the checks below. Any
 other outcome after the intent keeps the intent, with recovery by exact absence
 alone: a request that started (an HTTP error, a timeout or a lost
 acknowledgement), an unacknowledged worker result, or a refusal by the
-controller's own dispatch guard. The pinned unused and v1 and v2 setup
+controller's own dispatch guard. The pinned unused, v1 setup, and other v2 setup
 retirements send their DELETE without `allowFail`, as before, so for them any
 expiry after the intent keeps the intent.
 
@@ -1696,9 +1697,9 @@ What the next collect does with it depends on the retirement kind:
    `destroyedAt`, with no second DELETE.
 2. If a drain withdrawal could not publish the restored state but left a complete
    proof stage, the next collect under its operation lock verifies the existing
-   v3 receipt and compares the stage byte for byte with the proof reconstructed
-   from the exact saved intent. Only a positive exact-ID read allows the collect
-   to finish the withdrawal and retire on a fresh drain proof. The interrupted
+   v3 or marker-recovered v2 receipt and compares the stage byte for byte with the
+   proof reconstructed from the exact saved intent. Only a positive exact-ID read
+   allows the collect to finish the withdrawal and retire on a fresh drain proof. The interrupted
    receipt is then kept for archival only. If operator cleanup already removed
    the host, even a complete stage leaves the intent in place: collect confirms
    exact absence and records `destroyedAt` without sending a DELETE. A failed or
