@@ -155,6 +155,7 @@ class TraceContextHttpTest {
         } finally {
             if (nativeSource.delay != null) nativeSource.delay.release.countDown();
             if (bodyDelay.get() != null) bodyDelay.get().release.countDown();
+            nativeSource.close();
             upstream.stop(0);
             workers.shutdownNow();
             assertTrue(workers.awaitTermination(10, TimeUnit.SECONDS));

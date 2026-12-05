@@ -6,6 +6,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.Map;
+import jakarta.annotation.PreDestroy;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
@@ -23,12 +24,13 @@ import tools.jackson.databind.cfg.CoercionInputShape;
 import tools.jackson.databind.type.LogicalType;
 
 @Component
-public class MarketplaceSource {
+public class MarketplaceSource implements AutoCloseable {
     private static final Duration UPSTREAM_DEADLINE = Duration.ofSeconds(10);
 
     private final ObjectMapper json;
     private final RestClient api;
     private final RestClient boundedApi;
+    private final JsonRecordRead records;
     private final String base;
     private final Map<String, MarketplaceRecord> fixture;
     private final ObjectMapper writeJson;
@@ -47,6 +49,10 @@ public class MarketplaceSource {
     }
 
     MarketplaceSource(ObjectMapper json, String base, String fixturePath, String profile) {
+        this(json, base, fixturePath, profile, null);
+    }
+
+    MarketplaceSource(ObjectMapper json, String base, String fixturePath, String profile, JsonRecordRead records) {
         this.json = json;
         writeJson = json.rebuild()
                 .enable(DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES,
@@ -61,12 +67,14 @@ public class MarketplaceSource {
                 .build();
         writeRecord = writeJson.readerFor(MarketplaceRecord.class);
         this.base = base;
+        if (fixturePath == null) UriComponentsBuilder.fromUriString(base);
         var client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build();
         boundedApi = restClient(client, UPSTREAM_DEADLINE);
         api = "matched".equals(profile) ? boundedApi : restClient(client, null);
         fixture = fixturePath != null
                 ? writeJson.readValue(new File(fixturePath),
                         new TypeReference<Map<String, MarketplaceRecord>>() {}) : null;
+        this.records = records == null && fixturePath == null ? new JsonRecordRead() : records;
     }
 
     private static RestClient restClient(HttpClient client, Duration deadline) {
@@ -75,16 +83,28 @@ public class MarketplaceSource {
         return RestClient.builder().requestFactory(factory).build();
     }
 
+    @PreDestroy
+    @Override public void close() {
+        if (records != null) records.close();
+    }
+
     public MarketplaceRecord get(String id) {
         return get(id, null);
     }
 
     public MarketplaceRecord get(String id, String traceparent) {
-        return get(api, id, false, traceparent);
+        return get(id, false, traceparent);
     }
 
     public MarketplaceRecord getJson(String id, String traceparent) {
-        return get(boundedApi, id, false, traceparent);
+        if (fixture != null) return fixture.get(id);
+        try {
+            return records.get(recordUri(id), traceparent, json, MarketplaceRecord.class, "marketplace");
+        } catch (ResourceAccessException failure) {
+            if (failure.getCause() instanceof HttpTimeoutException)
+                throw new ResponseStatusException(HttpStatus.GATEWAY_TIMEOUT, null, failure);
+            throw failure;
+        }
     }
 
     public MarketplaceRecord getForWrite(String id) {
@@ -92,13 +112,16 @@ public class MarketplaceSource {
     }
 
     public MarketplaceRecord getForWrite(String id, String traceparent) {
-        return get(api, id, true, traceparent);
+        return get(id, true, traceparent);
     }
 
-    private MarketplaceRecord get(RestClient client, String id, boolean write, String traceparent) {
+    private URI recordUri(String id) {
+        return UriComponentsBuilder.fromUriString(base).path("/marketplace/records/{id}").encode().buildAndExpand(id).toUri();
+    }
+
+    private MarketplaceRecord get(String id, boolean write, String traceparent) {
         if (fixture != null) return fixture.get(id);
-        URI uri = UriComponentsBuilder.fromUriString(base).path("/marketplace/records/{id}").encode().buildAndExpand(id).toUri();
-        var read = client.get().uri(uri);
+        var read = api.get().uri(recordUri(id));
         if (traceparent != null) read.header("traceparent", traceparent);
         try {
             return read.exchange((req, res) -> {
@@ -110,7 +133,7 @@ public class MarketplaceSource {
                 return record;
             });
         } catch (ResourceAccessException failure) {
-            if (client == boundedApi && failure.getCause() instanceof HttpTimeoutException)
+            if (api == boundedApi && failure.getCause() instanceof HttpTimeoutException)
                 throw new ResponseStatusException(HttpStatus.GATEWAY_TIMEOUT, null, failure);
             throw failure;
         }

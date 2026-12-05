@@ -47,14 +47,15 @@ import tools.jackson.core.JacksonException;
 class MarketplaceDeadlineTest {
     private static final JsonMapper JSON = JsonMapper.builder()
             .propertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE).build();
-    private static MarketplaceSource nativeSource;
+    private static String marketplaceBase;
+    private static String marketplaceProfile;
     private static String catalogBase;
 
     @Configuration(proxyBeanMethods = false)
     @EnableAutoConfiguration
     @Import({MarketplaceController.class, RecordJsonErrors.class})
     static class TestApplication {
-        @Bean MarketplaceSource marketplaceSource() { return nativeSource; }
+        @Bean MarketplaceSource marketplaceSource() { return new MarketplaceSource(JSON, marketplaceBase, null, marketplaceProfile); }
     }
 
     @Configuration(proxyBeanMethods = false)
@@ -101,8 +102,8 @@ class MarketplaceDeadlineTest {
     }
 
     @Test void defaultsKeepAReadThatExceedsTheMatchedBudget() throws Exception {
-        try (var upstream = new Upstream(11000, false, 200)) {
-            var source = new MarketplaceSource(JSON, upstream.base(), null);
+        try (var upstream = new Upstream(11000, false, 200);
+                var source = new MarketplaceSource(JSON, upstream.base(), null)) {
             assertEquals(MarketplaceTest.sample(), source.get("item_1"));
             upstream.assertCounters(1, 1, 0, 0);
         }
@@ -117,7 +118,8 @@ class MarketplaceDeadlineTest {
                 upstream.responseBody = Arrays.copyOf(bytes, bytes.length + 1);
                 upstream.responseBody[bytes.length] = ' ';
             }
-            nativeSource = new MarketplaceSource(JSON, upstream.base(), null, "");
+            marketplaceBase = upstream.base();
+            marketplaceProfile = "";
             try (var context = new SpringApplicationBuilder(TestApplication.class)
                         .run("--server.port=0", "--spring.lifecycle.timeout-per-shutdown-phase=2s");
                     var client = HttpClient.newHttpClient()) {
@@ -140,8 +142,8 @@ class MarketplaceDeadlineTest {
     }
 
     @Test void matchedHealthyReadsWritesAndFixturesKeepNativeRecords() throws Exception {
-        try (var upstream = new Upstream(0, false, 200)) {
-            var source = new MarketplaceSource(JSON, upstream.base(), null, "matched");
+        try (var upstream = new Upstream(0, false, 200);
+                var source = new MarketplaceSource(JSON, upstream.base(), null, "matched")) {
             assertEquals(MarketplaceTest.sample(), source.get("item_1", "trace-read"));
             assertEquals(MarketplaceTest.sample(), source.getForWrite("item_1", "trace-write"));
             upstream.assertCounters(2, 2, 0, 0);
@@ -158,8 +160,8 @@ class MarketplaceDeadlineTest {
     }
 
     @Test void matchedHeaderTimeoutMapsOnlyTheNativeTimeoutTo504() throws Exception {
-        try (var upstream = new Upstream(40000, false, 200)) {
-            var source = new MarketplaceSource(JSON, upstream.base(), null, "matched");
+        try (var upstream = new Upstream(40000, false, 200);
+                var source = new MarketplaceSource(JSON, upstream.base(), null, "matched")) {
             long start = System.nanoTime();
             var failure = assertThrows(RuntimeException.class, () -> source.get("item_1"));
             long elapsedMs = (System.nanoTime() - start) / 1000000;
@@ -174,8 +176,8 @@ class MarketplaceDeadlineTest {
     }
 
     @Test void matchedBodyTimeoutClosesTheNativeReadWithoutInventingATimeoutCategory() throws Exception {
-        try (var upstream = new Upstream(40000, true, 200)) {
-            var source = new MarketplaceSource(JSON, upstream.base(), null, "matched");
+        try (var upstream = new Upstream(40000, true, 200);
+                var source = new MarketplaceSource(JSON, upstream.base(), null, "matched")) {
             long start = System.nanoTime();
             var failure = assertThrows(RuntimeException.class, () -> source.get("item_1"));
             long elapsedMs = (System.nanoTime() - start) / 1000000;
@@ -189,31 +191,34 @@ class MarketplaceDeadlineTest {
     }
 
     @Test void matchedNonTimeoutFailuresAreNotRelabeled() throws Exception {
-        try (var missing = new Upstream(0, false, 404); var failed = new Upstream(0, false, 502)) {
-            assertNull(new MarketplaceSource(JSON, missing.base(), null, "matched").get("item_1"));
-            assertThrows(IllegalStateException.class,
-                    () -> new MarketplaceSource(JSON, failed.base(), null, "matched").get("item_1"));
+        try (var missing = new Upstream(0, false, 404); var failed = new Upstream(0, false, 502);
+                var missingSource = new MarketplaceSource(JSON, missing.base(), null, "matched");
+                var failedSource = new MarketplaceSource(JSON, failed.base(), null, "matched")) {
+            assertNull(missingSource.get("item_1"));
+            assertThrows(IllegalStateException.class, () -> failedSource.get("item_1"));
             missing.assertCounters(1, 1, 0, 0);
             failed.assertCounters(1, 1, 0, 0);
         }
-        try (var malformed = new Upstream(0, false, 200)) {
+        try (var malformed = new Upstream(0, false, 200);
+                var source = new MarketplaceSource(JSON, malformed.base(), null, "matched")) {
             malformed.responseBody = "{".getBytes(StandardCharsets.UTF_8);
-            assertThrows(JacksonException.class,
-                    () -> new MarketplaceSource(JSON, malformed.base(), null, "matched").get("item_1"));
+            assertThrows(JacksonException.class, () -> source.get("item_1"));
             malformed.assertCounters(1, 1, 0, 0);
         }
         var unavailable = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
         String base = "http://127.0.0.1:" + unavailable.getLocalPort();
         unavailable.close();
-        var failure = assertThrows(ResourceAccessException.class,
-                () -> new MarketplaceSource(JSON, base, null, "matched").get("item_1"));
-        assertFalse(failure.getCause() instanceof HttpTimeoutException);
+        try (var source = new MarketplaceSource(JSON, base, null, "matched")) {
+            var failure = assertThrows(ResourceAccessException.class, () -> source.get("item_1"));
+            assertFalse(failure.getCause() instanceof HttpTimeoutException);
+        }
     }
 
     @Test @Timeout(60)
     void nativeMvcResolvesTheSharedPageJsonAndPostDeadlineWithoutCommittingAlerts() throws Exception {
         try (var upstream = new Upstream(40000, false, 200)) {
-            nativeSource = new MarketplaceSource(JSON, upstream.base(), null, "matched");
+            marketplaceBase = upstream.base();
+            marketplaceProfile = "matched";
             try (var context = new SpringApplicationBuilder(TestApplication.class).run("--server.port=0");
                     var client = HttpClient.newBuilder().cookieHandler(new CookieManager()).build()) {
                 String base = "http://127.0.0.1:" + ((WebServerApplicationContext) context).getWebServer().getPort();

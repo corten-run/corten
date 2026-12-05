@@ -27,7 +27,7 @@ var nativeRecords = []struct {
 	{"marketplace", "item_1", "/marketplace/fr-FR/item_1", func() any { return sampleMarketplace() }},
 }
 
-func nativeSourceRouter(t *testing.T, name, source, base string, record any) (*gin.Engine, *http.Client, *http.Client) {
+func nativeSourceRouter(t *testing.T, name, source, base string, record any) (*gin.Engine, *http.Client, *recordJSONClient) {
 	t.Helper()
 	prefix := strings.ToUpper(name)
 	t.Setenv(prefix+"_SOURCE", source)
@@ -45,7 +45,8 @@ func nativeSourceRouter(t *testing.T, name, source, base string, record any) (*g
 	}
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
-	var client, jsonClient *http.Client
+	var client *http.Client
+	var jsonClient *recordJSONClient
 	if name == "catalog" {
 		s, err := newCatalogSource()
 		if err != nil {
@@ -63,7 +64,6 @@ func nativeSourceRouter(t *testing.T, name, source, base string, record any) (*g
 	}
 	if client != nil {
 		t.Cleanup(client.CloseIdleConnections)
-		t.Cleanup(jsonClient.CloseIdleConnections)
 	}
 	return router, client, jsonClient
 }
@@ -340,7 +340,7 @@ func TestNativeSourceDeadlineAndCallerAbort(t *testing.T) {
 						awaitNative(t, started, "upstream start")
 						_ = conn.Close()
 					} else {
-						bound := sourceClient.Timeout
+						bound := sourceClient.timeout
 						if bound <= 0 || bound > 30*time.Second {
 							t.Errorf("source has no bounded total read deadline: %v", bound)
 							bound = 300 * time.Millisecond
