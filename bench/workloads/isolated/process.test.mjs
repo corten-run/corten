@@ -6,13 +6,52 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { browserSealRefusal, browserSealUnsettled, limits, requestBrowserExecutableSeal, startupOutcome, supervise } from "./process.mjs";
+import { browserDockerGateEnv, browserMonotonicMs, browserSealRefusal, browserSealUnsettled, browserTeardownRefusal, limits,
+  publishBrowserTeardownSample, requestBrowserExecutableSeal, requestBrowserTeardownSlot, startupOutcome, supervise } from "./process.mjs";
 import { fakeChild } from "./test-fixtures/process.mjs";
 
 const cwd = fileURLToPath(new URL("../../../", import.meta.url));
 const plan = (...args) => ({ executable: "node", argv: ["bench/workloads/dispatcher-fixtures/native.mjs", ...args], shell: false });
 const sealTask = "browser-01234567-abc", sealImages = ["sha256:" + "a".repeat(64)], sealContainers = ["b".repeat(64)];
 const sealRequest = { type: "browser-executable-seal", task: sealTask, images: sealImages, containers: sealContainers };
+
+test("the Browser supervisor relays one fresh slot for the bound gate, never after cancellation", async (t) => {
+  const abort = new AbortController(), ready = Promise.withResolvers(), acks = [];
+  const child = fakeChild(ready.resolve), send = child.send;
+  child.send = (message, sent) => {
+    if (message.type === "browser-teardown-slot-ack") { acks.push(message); sent(null); }
+    else send(message, sent);
+  };
+  t.mock.method(childProcess, "spawn", () => child);
+  const gate = "1:2", running = supervise(plan("unused"), { cwd, env: { [browserDockerGateEnv]: gate },
+    log() {}, signal: abort.signal, onBrowserExecutableSeal() {} });
+  try {
+    await ready.promise;
+    const request = (id) => child.emit("message", { type: "browser-teardown-slot", id });
+    publishBrowserTeardownSample(gate, 100);
+    request(1);
+    publishBrowserTeardownSample("1:3", 200);
+    assert.deepEqual(acks, []);
+    publishBrowserTeardownSample(gate, 300);
+    publishBrowserTeardownSample(gate, 400);
+    request(2); abort.abort();
+    publishBrowserTeardownSample(gate, 500);
+    request(3);
+    assert.deepEqual(acks, [{ type: "browser-teardown-slot-ack", id: 1, deadline: 300 }, { type: "browser-teardown-slot-ack", id: 3 }]);
+  } finally { child.close(0); await running; }
+});
+
+test("the Browser runner rejects an expired slot and ignores unrelated replies", async () => {
+  const channel = new EventEmitter(), now = browserMonotonicMs();
+  channel.connected = true;
+  channel.send = ({ id }, sent) => {
+    sent(null);
+    channel.emit("message", { type: "browser-teardown-slot-ack", id: id + 1, deadline: now + 800 });
+    channel.emit("message", { type: "browser-teardown-slot-ack", id, deadline: now });
+  };
+  await assert.rejects(requestBrowserTeardownSlot(channel), { message: browserTeardownRefusal });
+  assert.equal(channel.listenerCount("message"), 0);
+});
 
 for (const mode of ["on time", "timeout", "late completion"]) test(`Browser supervisor checkpoint: ${mode} with separate startup and checkpoint bounds`, { timeout: 3000 }, async (t) => {
   let now = 100;

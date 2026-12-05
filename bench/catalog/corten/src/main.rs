@@ -1,4 +1,6 @@
 mod source;
+#[path = "../../../json-api/corten-source-http.rs"]
+mod source_http;
 mod views;
 
 use corten::prelude::*;

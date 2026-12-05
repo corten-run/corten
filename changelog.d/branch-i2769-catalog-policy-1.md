@@ -1,0 +1,1 @@
+- Catalog-only CI selector edits still check all Catalog adapters without rerunning Request Cost. [#2769 Catalog-only selector changes rerun the full Request Cost measurement](https://github.com/corten-run/corten/issues/2769)

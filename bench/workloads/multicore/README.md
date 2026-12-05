@@ -8,6 +8,30 @@ process affinity and topology observations, and native Catalog and JSON API pari
 allocation under both fixture and HTTP upstream. Verify companion services' resource bounds
 and parity separately. Passing a topology check alone does not admit a candidate to timing.
 
+### Check one live container before timing
+
+On the Linux Docker host with the full cgroup v2 hierarchy mounted, run the
+read-only topology check against a container you already started and its
+expected immutable image. Pass the intended budget, not Docker's reported
+settings. For example, for one application process on CPUs 0 and 1:
+
+```sh
+node bench/workloads/multicore/topology.mjs "$container_id" "$expected_image_id" 2 0-1 1073741824 0
+```
+
+The last argument is the number of direct worker processes: zero for a
+single process, or the vCPU count for a primary plus workers. The probe
+checks kernel quota and CPU set, the cgroup hard memory limit (`memory.max`),
+and every observed thread's affinity. It refuses paused, restarting or frozen
+observations, nested app cgroups, parent CPU quota or hard memory limits, and
+differences in container identity or process/thread census observed between the
+two samples. This is not an atomic or continuous observation. It does not
+check swap limits or reclaim throttling (`memory.high`). A Docker Desktop or
+delegated cgroup view is not a substitute for the host hierarchy. Keep the
+output with the untimed parity observation. Establish actual core utilization,
+runtime-specific worker settings, process roles, and the bounds of companions
+such as the upstream separately.
+
 ## Express with Node cluster
 
 For Catalog page and JSON API only, keep the selected Express image, middleware, source and
@@ -92,6 +116,34 @@ names only as a sanity check: even an untimed request can start a blocking
 thread with the same name, for example to resolve an upstream hostname. The
 local API read control used a numeric upstream IP. These observations do not
 establish per-worker utilization or scaling.
+
+## Spring Boot with a bounded JVM processor count
+
+For Catalog page and JSON API's `catalog-v1` payload, use the normal Spring
+image and its `java -jar app.jar` entrypoint. Keep one JVM at every point,
+including one vCPU. Set `JAVA_TOOL_OPTIONS=-XX:ActiveProcessorCount=N` for
+`N` equal to `1`, `2`, `4` or `8`, with the matching container quota and
+affinity. For example, give the two-vCPU app `--cpus=2 --cpuset-cpus=0-1`
+and `--env JAVA_TOOL_OPTIONS=-XX:ActiveProcessorCount=2`. Use the ordinary
+empty profile for JSON API and preserve the usual fixture or HTTP upstream
+settings. The Spring Catalog page is a standalone read control: Spring is
+not in the grouped Catalog page roster, and setting `PROFILE=catalog-lean`
+does not make its Catalog implementation lean or establish parity. Keep one
+aggregate 1 GiB app memory limit and account for the upstream separately under
+its own CPU and memory limits.
+
+The current Spring Boot 4.1.2 recipe runs Temurin 27.0.1.1. The
+[Java 27 launcher documentation](https://docs.oracle.com/en/java/javase/27/docs/specs/man/java.html#advanced-runtime-options-for-java)
+describes how this option sets the processor count the VM uses to size pools
+such as garbage collection and ForkJoinPool (checked 2026-12-04). It does not
+fix the number of Tomcat threads or bind them to CPUs. For an untimed control,
+put `-XX:+PrintFlagsFinal -XshowSettings:system` before `-jar app.jar`. Check
+that `ActiveProcessorCount` was set to `N` and that the effective CPU count
+matches. The effective count alone can match without the override. Independently
+check `cpu.max`, `cpuset.cpus.effective`, `memory.max`, the JVM's process and
+thread affinity, and the actual JVM and Tomcat thread topology before
+qualification. Leave the startup diagnostics out of timing. Do not use the
+ordinary default launch as the one-vCPU point for this series.
 
 ## FastAPI worker topology is not yet comparable
 

@@ -10,7 +10,8 @@ import { build } from "esbuild";
 import { parse } from "yaml";
 import { teardownReserve } from "../bench/marketplace/alert-probe-run.mjs";
 import { sourceRoots } from "../bench/workloads/isolated/contract.mjs";
-import { eventPaths, mainPushBase, selectEvidence, selectKernel, selectRequestCost, selectScope } from "./benchmark-scope.mjs";
+import { catalogScopeInputs, eventPaths, mainPushBase, selectEvidence, selectKernel, selectRequestCost } from "./benchmark-scope.mjs";
+import { selectCatalog } from "./catalog-scope.mjs";
 import { LIMIT, LIST, run as checkBenchSize } from "./bench-size.mjs";
 import { canReuseRust } from "./ci-rust-scope.mjs";
 import { runExampleSmoke } from "./ci-example-scope.mjs";
@@ -21,6 +22,7 @@ const root = new URL("../", import.meta.url);
 const workflow = parse(readFileSync(new URL(".github/workflows/catalog.yml", root), "utf8"));
 const allApps = JSON.parse(workflow.jobs.scope.env.PARITY_APPS);
 const packageScripts = JSON.parse(readFileSync(new URL("package.json", root), "utf8")).scripts;
+const selectScope = (apps, paths) => selectCatalog(apps, paths, catalogScopeInputs);
 
 for (const [name, paths, apps, json] of [
   ["framework only", ["crates/corten/src/lib.rs", "Cargo.toml", "Cargo.lock"], ["corten"], false],
@@ -208,8 +210,8 @@ test("the Catalog Docker cleanup test stays in the harness without unrelated ada
   }
 });
 
-test("the workload guide, generator and offline test keep Corten and JSON checks only", () => {
-  const paths = ["README.md", "docs.mjs", "plan.test.mjs"].map(name => `bench/workloads/${name}`);
+test("the workload guide, generator and read-only planner keep Corten and JSON checks only", () => {
+  const paths = ["README.md", "docs.mjs", "plan.mjs", "plan.test.mjs"].map(name => `bench/workloads/${name}`);
   const guideChange = [...paths, "changelog.d/branch-i1321-evidence-index-1.md"];
   for (const change of [...paths.map(path => [path]), guideChange]) {
     assert.deepEqual(selectScope(allApps, change), { apps: ["corten"], json: true }, change.join(", "));
@@ -219,7 +221,7 @@ test("the workload guide, generator and offline test keep Corten and JSON checks
   assert.match(packageScripts["check:workloads"], /(?:^| )bench\/workloads\/\*\.test\.mjs(?: |$)/);
   assert.deepEqual(selectScope(allApps, [...guideChange, "bench/fullstack/apps/astro/package-lock.json"]),
     { apps: ["corten", "astro"], json: true });
-  for (const shared of ["bench/workloads/registry.mjs", "bench/workloads/plan.mjs", "bench/workloads/docs.mjs.bak",
+  for (const shared of ["bench/workloads/registry.mjs", "bench/workloads/run.mjs", "bench/workloads/plan.mjs.bak", "bench/workloads/docs.mjs.bak",
     "bench/workloads/other/plan.test.mjs", "scripts/benchmark-scope.mjs"]) {
     assert.deepEqual(selectScope(allApps, [...guideChange, shared]), { apps: allApps, json: true }, shared);
   }
@@ -2181,6 +2183,52 @@ test("Request Cost's scope reads a pull request's merge against its first parent
   // The base changed the framework after the fork; the pull request changed a guide.
   assert.equal(scope(fork, "docs/guide/views.md"), "run=false\n");
   assert.equal(scope("main", "crates/corten-macros/src/lib.rs"), "run=true\n");
+});
+
+test("Catalog policy alone selects full parity but does not run Request Cost", t => {
+  const script = fileURLToPath(new URL("./benchmark-scope.mjs", import.meta.url));
+  const scope = paths => {
+    const { cwd, git, write, commit, merge } = fixture(t);
+    const output = join(cwd, "scope-output");
+    write("initial");
+    const base = commit();
+    git("switch", "--quiet", "--detach", base);
+    for (const path of paths) write(path);
+    const event = prEvent(merge(commit()));
+    writeFileSync(output, "");
+    const env = fixtureGitEnv({ ...event, GITHUB_OUTPUT: output, PARITY_APPS: JSON.stringify(allApps) });
+    for (const command of ["catalog-cumulative-v1", "request-cost"]) {
+      execFileSync(process.execPath, [script, command], { cwd, env });
+    }
+    return readFileSync(output, "utf8");
+  };
+  const catalogPolicy = "scripts/catalog-scope.mjs";
+  const parity = `apps=${JSON.stringify(allApps)}\njson=true\n`;
+  assert.equal(scope([catalogPolicy]), `${parity}run=false\n`);
+  for (const path of ["scripts/benchmark-scope.mjs", ".github/workflows/request-cost.yml", "crates/corten/src/lib.rs", "bench/catalog/.gitattributes"]) {
+    assert.equal(scope([catalogPolicy, path]), `${parity}run=true\n`, path);
+  }
+  assert.equal(selectEvidence([catalogPolicy]), true);
+  assert.equal(selectKernel([catalogPolicy]), true);
+});
+
+test("Request Cost does not load the Catalog policy module", t => {
+  const { cwd, write, commit, merge } = fixture(t);
+  write("initial");
+  commit();
+  write("scripts/catalog-scope.mjs", 'throw new Error("Catalog module must not load here");\n');
+  const event = prEvent(merge(commit()));
+  const source = new URL("./benchmark-scope.mjs", import.meta.url);
+  const script = join(cwd, "scripts", "benchmark-scope.mjs");
+  const output = join(cwd, "output");
+  // Use the actual entry point next to a Catalog module that refuses at load time.
+  writeFileSync(script, readFileSync(source));
+  const env = fixtureGitEnv({ ...event, GITHUB_OUTPUT: output, PARITY_APPS: JSON.stringify(allApps) });
+  execFileSync(process.execPath, [script, "request-cost"], { cwd, env });
+  assert.equal(readFileSync(output, "utf8"), "run=false\n");
+  const catalog = spawnSync(process.execPath, [script, "catalog-cumulative-v1"], { cwd, env, encoding: "utf8" });
+  assert.equal(catalog.status, 1);
+  assert.match(catalog.stderr, /Catalog module must not load here/);
 });
 
 test("Request Cost runs for pull requests alone, in one job that always scopes, counts only what the scope selects and asks nothing of the token", () => {
