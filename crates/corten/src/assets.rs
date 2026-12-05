@@ -230,7 +230,7 @@ pub(crate) fn favicon(assets: Option<&Arc<Assets>>, staged: bool) -> Table {
             let icon = icon.clone();
             async move {
                 match icon {
-                    Some((assets, path)) => assets.serve(path, &method, &headers, FAVICON_CACHE, Url::Fixed, delivery),
+                    Some((assets, path)) => assets.serve(path, (&method, &headers, None), FAVICON_CACHE, Url::Fixed, delivery),
                     None => {
                         let mut res = (StatusCode::NOT_FOUND, [(header::CACHE_CONTROL, NO_FAVICON_CACHE)]).into_response();
                         res.extensions_mut().insert(crate::page::AsIs);
@@ -868,7 +868,7 @@ impl Assets {
                     } else {
                         (HeaderValue::from_static("no-cache"), Url::Old)
                     };
-                    assets.serve(&path, &parts.method, &parts.headers, cache, url, delivery)
+                    assets.serve(&path, (&parts.method, &parts.headers, Some(&parts.extensions)), cache, url, delivery)
                 }
             }),
         )
@@ -880,8 +880,7 @@ impl Assets {
     fn serve(
         &self,
         path: &str,
-        method: &Method,
-        headers: &HeaderMap,
+        (method, headers, _extensions): (&Method, &HeaderMap, Option<&http::Extensions>),
         cache: HeaderValue,
         url: Url,
         delivery: Delivery,
@@ -929,7 +928,10 @@ impl Assets {
                 || (not_modified
                     && match strong {
                         Some(FileMatch::Any) => true,
-                        None => matches!(delivery, Delivery::App),
+                        None => {
+                            matches!(delivery, Delivery::App)
+                                && _extensions.is_none_or(|ext| ext.get::<IdentityOffer>().is_none())
+                        }
                         _ => false,
                     }));
         #[cfg(not(feature = "compress"))]
@@ -1054,6 +1056,45 @@ fn match_list<'a>(first: &'a [u8], mut rest: impl Iterator<Item = &'a [u8]>, eta
     }
 }
 
+/// App's asset check across middleware. Only the route gets its original identity decision;
+/// middleware can replace the request and its headers before the route sees them.
+pub(crate) struct AppMatch {
+    pending: std::sync::OnceLock<Box<PendingMatch>>,
+    #[cfg(feature = "compress")]
+    identity: bool,
+}
+
+#[cfg(feature = "compress")]
+#[derive(Clone, Copy)]
+struct IdentityOffer;
+
+impl AppMatch {
+    pub(crate) fn new(_identity: bool) -> Self {
+        Self {
+            pending: std::sync::OnceLock::new(),
+            #[cfg(feature = "compress")]
+            identity: _identity,
+        }
+    }
+
+    #[cfg(feature = "compress")]
+    pub(crate) fn mark_offer(&self, req: &mut crate::http::Request) {
+        if self.identity && req.headers().contains_key(header::IF_NONE_MATCH) {
+            req.extensions_mut().insert(IdentityOffer);
+        }
+    }
+
+    pub(crate) fn remember(&self, res: &mut Response) {
+        if let Some(pending) = res.extensions_mut().remove::<Box<PendingMatch>>() {
+            let _ = self.pending.set(pending);
+        }
+    }
+
+    pub(crate) fn into_pending(self) -> Option<Box<PendingMatch>> {
+        self.pending.into_inner()
+    }
+}
+
 /// An App asset still awaiting its final representation. Its tag also identifies the same file
 /// when middleware wraps the body without changing the representation.
 #[derive(Clone)]
@@ -1062,12 +1103,6 @@ pub(crate) struct PendingMatch {
     not_modified: bool,
     etag: HeaderValue,
     range: Option<HeaderValue>,
-}
-
-impl PendingMatch {
-    pub(crate) fn take(res: &mut Response) -> Option<Box<Self>> {
-        res.extensions_mut().remove::<Box<Self>>()
-    }
 }
 
 /// Resolve the conditions on the whole response first (RFC 9110 §14.2), then apply a range

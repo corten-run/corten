@@ -228,7 +228,7 @@ pub(crate) type Stack = Arc<[Arc<dyn Erased>]>;
 pub(crate) struct Ends<'a> {
     pub(crate) route: Option<crate::router::Route>,
     pub(crate) signal: &'a crate::Signal,
-    pub(crate) asset: Option<&'a std::sync::OnceLock<Box<crate::assets::PendingMatch>>>,
+    pub(crate) asset: Option<&'a crate::assets::AppMatch>,
 }
 
 /// The rest of the request after the app's middleware: the area's or API's middleware still to
@@ -285,6 +285,10 @@ fn handle<'a>(ends: &'a Ends<'a>, mut req: Request) -> impl Future<Output = Resp
         // No extractor can read this request's signal. Keyed still watches the answer.
         None
     };
+    #[cfg(feature = "compress")]
+    if let Some(asset) = ends.asset {
+        asset.mark_offer(&mut req);
+    }
     let answer = match &ends.route {
         Some(route) => Either::Left(route.call(req)),
         // Made as it is polled, so the future holds no response while it waits: with one held
@@ -365,9 +369,7 @@ impl<F: Future<Output = Response>> Future for Keyed<'_, F> {
             }
             if let Some(slot) = this.ends.asset {
                 // Remember the check before middleware can rebuild the answer without extensions.
-                if let Some(pending) = crate::assets::PendingMatch::take(res) {
-                    let _ = slot.set(pending);
-                }
+                slot.remember(res);
             }
         }
         polled

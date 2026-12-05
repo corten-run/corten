@@ -353,6 +353,51 @@ async fn revalidation_keeps_a_small_or_incompressible_files_strong_tag() {
 
 #[cfg(feature = "compress")]
 #[tokio::test]
+async fn asset_revalidation_uses_the_offer_before_middleware() {
+    struct RewriteOffer;
+    impl crate::Middleware for RewriteOffer {
+        async fn call(&self, mut req: crate::http::Request, next: impl crate::Next) -> Response {
+            if req.headers_mut().remove(header::ACCEPT_ENCODING).is_none() {
+                req.headers_mut().insert(header::ACCEPT_ENCODING, ::http::HeaderValue::from_static("zstd"));
+            }
+            let mut res = next.run(req).await;
+            let seen = ::http::HeaderValue::from_static(match res.status() {
+                StatusCode::OK => "200",
+                StatusCode::NOT_MODIFIED => "304",
+                _ => panic!("unexpected asset status"),
+            });
+            res.headers_mut().insert("x-test-asset-status", seen);
+            res
+        }
+    }
+
+    let app = App::new(Routes::new()).assets(Captions).middleware(RewriteOffer).router();
+    for offer in [None, Some("zstd;q=0, br;q=0, gzip;q=0"), Some("zstd")] {
+        let offered = offer == Some("zstd");
+        let ask = || {
+            let req = Request::get(CAPTIONS_URL);
+            if let Some(offer) = offer {
+                req.header(header::ACCEPT_ENCODING, offer)
+            } else {
+                req
+            }
+        };
+        let whole = app.clone().oneshot(ask().body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(whole.status(), StatusCode::OK);
+        assert_eq!(whole.headers().contains_key(header::CONTENT_ENCODING), offered);
+        let tag = &whole.headers()[header::ETAG];
+        assert_eq!(tag.as_bytes().starts_with(b"W/"), offered);
+        let req = ask().header(header::IF_NONE_MATCH, tag).body(Body::empty()).unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(&res.headers()[header::ETAG], tag);
+        assert_eq!(res.headers()["x-test-asset-status"], if offered { "200" } else { "304" });
+        assert!(res.into_body().collect().await.unwrap().to_bytes().is_empty());
+    }
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
 async fn static_conditions_respect_the_assets_actual_coding_after_middleware() {
     struct AdjustCoding {
         strip_request: bool,
