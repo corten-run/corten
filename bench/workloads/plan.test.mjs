@@ -5,6 +5,7 @@ import { nightly } from "../marketplace/droplet-contract.mjs";
 import { groupDescriptor } from "../catalog/group.mjs";
 import { descriptor as jsonDescriptor } from "../json-api/contract.mjs";
 import { groupNames } from "./registry.mjs";
+import { selection } from "./cloud-contract.mjs";
 import { documentedCoverage } from "./docs.mjs";
 import { plan } from "./plan.mjs";
 import { deploymentPlan } from "./deployments.mjs";
@@ -37,18 +38,37 @@ test("planning discovers current official options, but never fabricates ready ev
       assert.equal(p.execution.runner, "bench/json-api/run.mjs");
       assert.deepEqual(p.execution.descriptor, jsonDescriptor());
       assert.equal(p.execution.status, "requires-exact-image-json-gates-and-independent-native-source-audits");
-      assert.match(p.execution.cloud, /not-integrated/);
+      assert.match(p.execution.cloud, /native runner does not launch or collect droplets/);
     } else {
       assert.equal(p.execution.status, "native-apparatus-requires-complete-qualification");
       assert.equal(p.execution.runner, runnerFor(name).entry);
       assert.ok(readFileSync(new URL(`../../${p.execution.runner}`, import.meta.url), "utf8").length > 0);
-      assert.match(p.execution.cloud, /not-integrated/);
+      assert.match(p.execution.cloud, /native runner does not launch or collect droplets/);
     }
   }
 });
 test("documented group and retained evidence matrices are generated from the registry", () => {
   const doc = readFileSync(new URL("README.md", import.meta.url), "utf8");
   assert.equal(doc, documentedCoverage(doc), "run node bench/workloads/docs.mjs");
+});
+
+test("each group supported by the fleet points to it without promising availability or qualification", () => {
+  const plans = selection().groups.map(({ group, apps }) => ({ group, apps, p: JSON.parse(JSON.stringify(plan(group))) }));
+  assert.deepEqual(plans.filter(({ p }) => !p.execution.groupedFleet).map(({ group }) => group), [],
+    "fleet groups missing from the read-only plans");
+  for (const { group, apps, p } of plans) {
+    const { groupedFleet, cloud } = p.execution;
+    assert.deepEqual(p.selected, apps, group);
+    assert.equal(groupedFleet?.runner, "bench/workloads/fleet.mjs", group);
+    assert.equal(groupedFleet.hostContract, "bench/workloads/cloud-contract.mjs");
+    assert.equal(groupedFleet.runbook, "bench/workloads/CLOUD.md");
+    assert.equal(groupedFleet.status, "plan-only; saved placement, approval and native qualification required");
+    if (group !== "catalog-page") {
+      for (const key of ["host", "loadLayout", "cpus"]) assert.ok(!Object.hasOwn(groupedFleet, key), `${group} ${key}`);
+      assert.doesNotMatch(cloud ?? "", /not-integrated/);
+    }
+    assert.ok(p.coverage.cells.every(({ measurement }) => measurement === "not-run"));
+  }
 });
 
 test("planning lists the paired reload probe separately from official inventory and coverage", () => {
