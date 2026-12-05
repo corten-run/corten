@@ -1535,7 +1535,9 @@ test("Browser CI scopes the workload suite, retaining its Python requirement and
 
 test("example browser groups omit only audited placement changes in the verified PR merge", async t => {
   const { cwd, env, git, write, commit, rename, merge } = fixture(t);
-  const audited = ["bench/placement/model.mjs", "bench/placement/pilot.mjs", "bench/placement/stats.test.mjs", "bench/placement/README.md"];
+  const audited = ["bench/placement/model.mjs", "bench/placement/pilot.mjs", "bench/placement/stats.test.mjs", "bench/placement/README.md",
+    "bench/placement/run.sh", "bench/placement/trend.test.mjs", "bench/placement/turn-tools.mjs", "bench/placement/turns.sh",
+    "bench/placement/verify.test.mjs"];
   const note = "changelog.d/branch-placement-1.md";
   const current = () => ({ ...env, ...prEvent(git("rev-parse", "HEAD")),
     EXAMPLE_PR_BASE: git("rev-parse", "HEAD^1"), EXAMPLE_PR_HEAD: git("rev-parse", "HEAD^2") });
@@ -1565,17 +1567,18 @@ test("example browser groups omit only audited placement changes in the verified
   ]) assert.equal(await runExampleSmoke({ ...event, ...overrides }, cwd), true);
 
   git("switch", "--quiet", "--detach", "main");
-  rename(audited[0], "scripts/smoke/placement.mjs");
+  rename("bench/placement/turn-tools.mjs", "scripts/smoke/placement.mjs");
   merge(commit());
   assert.equal(await runExampleSmoke(current(), cwd), true, "rename out of the allowlist");
 
   git("switch", "--quiet", "--detach", "main");
-  rename("scripts/smoke/placement.mjs", audited[0]);
+  rename("scripts/smoke/placement.mjs", "bench/placement/turn-tools.mjs");
   merge(commit());
   assert.equal(await runExampleSmoke(current(), cwd), true, "rename into the allowlist still removes a shared path");
 
   for (const path of ["examples/watchlist/src/main.rs", "scripts/smoke.mjs", "crates/corten/src/lib.rs",
-    ".github/workflows/ci.yml", ".node-version", "package-lock.json", "bench/placement/serve.mjs", "changelog.d/not-a-fragment.md"]) {
+    ".github/workflows/ci.yml", ".node-version", "package-lock.json", "bench/placement/serve.mjs", "bench/placement/turn-tools.mjs.bak",
+    "changelog.d/not-a-fragment.md"]) {
     git("switch", "--quiet", "--detach", "main");
     write(path, "mixed change\n");
     write(audited[0], "audited change\n");
@@ -1654,7 +1657,10 @@ test("the example scope step trusts only unchanged tooling and never omits anoth
   };
 
   topic();
-  write("bench/placement/pilot.mjs", "placement-only\n");
+  for (const file of ["README.md", "run.sh", "trend.test.mjs", "turn-tools.mjs", "turns.sh", "verify.test.mjs"]) {
+    write(`bench/placement/${file}`, "placement-only\n");
+  }
+  write("changelog.d/branch-turn-deadlines-1.md", "- Reviewed standalone placement change.\n");
   const positive = commit();
   merge(positive);
   for (const group of ["chromium-examples", "firefox-feeds", "webkit-gallery"]) {
