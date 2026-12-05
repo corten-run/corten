@@ -259,6 +259,7 @@ pub(super) fn app() -> App {
         .route("/stream", get(stream))
         .route("/drip", get(drip))
         .route("/none", get(|| async { StatusCode::NO_CONTENT }))
+        .route("/unchanged", get(|| async { StatusCode::NOT_MODIFIED }))
         .route("/close", get(|| async { ([(header::CONNECTION, "close")], "bye") }))
         .route("/wait", get(wait))
         .route("/unread", crate::router::any(|| async { "unread" }))
@@ -1164,16 +1165,16 @@ async fn fixture_body_reply(sent: &[u8], reply: &[u8], (class, index, asked, ver
             actual_headers.remove(header::CONNECTION);
         }
     }
-    // A connection frames the answer by its body's size where the app did not: a length where
-    // the size is known, the answer to a `HEAD` included, whose body it does not send; chunks
-    // where it is not. A 204 or 304 has no framing.
-    let framed_status = !matches!(expected.status, StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED);
-    let sends_body = asked != Asked::Head && framed_status;
+    // The router's head for a `HEAD` is the one sent: it says the length its `GET` would where
+    // that is known and none where it is not, and the connection adds none behind it, nor any
+    // framing to a 204 or 304. Any other answer the connection frames by its body's size where
+    // the app did not: a length where the size is known, chunks where it is not.
+    let sends_body = asked != Asked::Head && !matches!(expected.status, StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED);
     let mut chunked = false;
-    if framed_status && !expected.headers.contains_key(header::CONTENT_LENGTH) {
+    if sends_body && !expected.headers.contains_key(header::CONTENT_LENGTH) {
         if let Some(size) = body.size_hint().exact() {
             expected.headers.insert(header::CONTENT_LENGTH, HeaderValue::from(size));
-        } else if sends_body {
+        } else {
             expected.headers.insert(header::TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
             chunked = true;
         }
@@ -1204,14 +1205,15 @@ async fn fixture_body_reply(sent: &[u8], reply: &[u8], (class, index, asked, ver
 
 /// The stricter rule may explain changed framing or a cut, not a different answer by the app.
 /// Check it before giving a body class to the wire and close comparison.
-async fn checked_refusal(sent: &[u8], own: &Outcome, refused: Refused) -> Option<Refused> {
+async fn checked_refusal(sent: &[u8], own: &Outcome, refused: Refused) -> Result<Refused, &'static str> {
     let (class, index, ..) = refused;
     if matches!(class, BARE_LF | CHUNK_LINE) {
         let wire = own.wire();
-        let earlier = before_answer(&wire, index)?;
-        fixture_body_reply(sent, &wire[earlier.len()..], refused).await?;
+        let mismatch = "the reply to the refused body differs from the fixture's";
+        let earlier = before_answer(&wire, index).ok_or(mismatch)?;
+        fixture_body_reply(sent, &wire[earlier.len()..], refused).await.ok_or(mismatch)?;
     }
-    Some(refused)
+    Ok(refused)
 }
 
 /// `long_and_malformed`: the independent evidence for the first class ([`limit_and_grammar`]),
@@ -1559,13 +1561,15 @@ fn framed(request: &httparse::Request<'_, '_>) -> Option<Option<Framed>> {
 
 /// Whether `request` asked for a `100 Continue` (RFC 9110 section 10.1.1): HTTP/1.1, with content
 /// its head frames as the request parser takes framing ([`framed`]: chunks, or a length above zero),
-/// and `100-continue` on each `Expect` line it has, one at least.
+/// and `100-continue` on the last `Expect` line, as both connections read it.
 fn asks_to_continue(request: &httparse::Request<'_, '_>) -> bool {
-    let mut expects = request.headers.iter().filter(|field| field.name.eq_ignore_ascii_case("expect")).peekable();
     request.version == Some(1)
         && matches!(framed(request), Some(Some(Framed::Chunks | Framed::Length(1..))))
-        && expects.peek().is_some()
-        && expects.all(|expect| expect.value.eq_ignore_ascii_case(b"100-continue"))
+        && request
+            .headers
+            .iter()
+            .rfind(|field| field.name.eq_ignore_ascii_case("expect"))
+            .is_some_and(|expect| expect.value.eq_ignore_ascii_case(b"100-continue"))
 }
 
 /// Whether `body`, the bytes behind `request`'s head, is the start of the body that head frames as
@@ -3041,8 +3045,17 @@ async fn judged(
     let mut judged =
         Judged { verdict: Verdict::Same, replayed: false, replayed_refusals: 0, replayed_limits: 0, half_close_connects: 0 };
     let limit = limit(index);
+    // A refused answer that is not the fixture's leaves the stream without its stricter class,
+    // and a stream no other class lists fails for that reason, not for what the judge then finds.
+    let mut not_the_fixtures = None;
     let stricter = match counted.and_then(|counted| class_by_bytes(&sent, ours, limit).filter(|(class, ..)| *class == counted)) {
-        Some(refused) => checked_refusal(own_sent, ours, refused).await,
+        Some(refused) => match checked_refusal(own_sent, ours, refused).await {
+            Ok(refused) => Some(refused),
+            Err(reason) => {
+                not_the_fixtures = Some(reason);
+                None
+            }
+        },
         None => None,
     };
     let long_and_malformed = match stricter {
@@ -3127,7 +3140,7 @@ async fn judged(
     // Still unlisted: requests answered on behind hyper's close, held by hyper's answers to
     // them sent alone. After the half-close class, which holds a stream whose client closed
     // its side to hyper's own bytes for the same writes and so is the stricter of the two.
-    judged.verdict = match verdict {
+    let verdict = match verdict {
         Verdict::Unlisted(_) | Verdict::Laxer(_) => {
             if answered_on(&sent, stream, theirs, ours, hyper).await {
                 Verdict::Listed(ANSWERED_ON)
@@ -3136,6 +3149,10 @@ async fn judged(
             }
         }
         _ => verdict,
+    };
+    judged.verdict = match (verdict, not_the_fixtures) {
+        (Verdict::Unlisted(_) | Verdict::Laxer(_), Some(reason)) => Verdict::Unlisted(reason),
+        (verdict, _) => verdict,
     };
     judged
 }
@@ -3165,8 +3182,8 @@ async fn refused_behind_the_last_request(
     if class_by_bytes(stream, own, limit).map(|(class, ..)| class) == Some(class) {
         return None;
     }
-    if checked_refusal(own_sent, own, refused).await.is_none() {
-        return Some(Verdict::Unlisted("the reply to the refused body differs from the fixture's"));
+    if let Err(reason) = checked_refusal(own_sent, own, refused).await {
+        return Some(Verdict::Unlisted(reason));
     }
     let closed = Outcome { closed: true, ..own.clone() };
     Some(match judge(hyper, &closed, long_and_malformed, stricter) {
@@ -3567,12 +3584,12 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
         const EXPECTED_GENERATED: usize = 250_000;
         assert_eq!(seed, EXPECTED_SEED, "the canonical long run's seed");
         assert_eq!(all.streams - fixed_streams, EXPECTED_GENERATED, "the canonical long run's generated stream count");
-        // Exact for each feature set, and measured the same in Linux containers held to 2, 4 and
-        // 8 CPUs (the account says which). Behind an unused Upgrade, hyper drops the part of a
-        // parser refusal it has not flushed when its connection ends, and how much that is
-        // depends on the bytes of the answers before it, which `compress` changes (`vary:
-        // accept-encoding`): so the fourth class's cuts, and the replays that hold some of them,
-        // differ with that feature and with the bytes written before a refusal. In particular,
+        // Exact for each feature set, measured in a Linux container held to four CPUs and in CI's
+        // `rust-release` job on its hosted runner; no other CPU count was run. Behind an unused
+        // Upgrade, hyper drops the part of a parser refusal it has not flushed when its connection
+        // ends, and how much that is depends on the bytes of the answers before it, which
+        // `compress` changes (`vary: accept-encoding`): so the fourth class's cuts, and the
+        // replays that hold some of them, differ with that feature and with the bytes written before a refusal. In particular,
         // keeping Allow on the router's own 405 changes where the refusal is cut. Alike, then
         // listed: head at the limit, bare LF among trailers, length with chunks, a refusal behind
         // an unused Upgrade, a refused CONNECT, a size line outside the grammar, empty lines past
@@ -4143,7 +4160,7 @@ async fn one_answer_more_to_the_refused_body_is_listed_only_framed_as_a_server_f
         assert!(wrong.is_empty(), "{class}: {wrong:?}");
         assert_eq!(framed_well.len(), 5, "{class}");
         for own in &framed_well {
-            assert_eq!(checked_refusal(sent.as_bytes(), own, refused.unwrap()).await, None, "{class}: {own:?}");
+            assert!(checked_refusal(sent.as_bytes(), own, refused.unwrap()).await.is_err(), "{class}: {own:?}");
         }
     }
     let silent = Outcome { before: Sent::default(), closed: false, after: Sent::default(), closed_after: false };
@@ -4189,7 +4206,118 @@ async fn one_answer_more_to_the_refused_body_must_match_the_fixture() {
             assert_eq!(class_by_bytes(sent, &candidate, 700).map(|(c, at, ..)| (c, at)), Some((class, 1)), "{label}");
             let result = verdict_of(&stream, &hyper, &candidate, Some(class)).await;
             assert_eq!(result == Verdict::Listed(class), listed, "{class}: {label}: {result:?}");
+            if !listed {
+                assert_eq!(result, Verdict::Unlisted("the reply to the refused body differs from the fixture's"), "{label}");
+            }
         }
+    }
+}
+
+/// What Corten's connection sends for one request, `line` and `fields` with a chunked body whose
+/// last size line is refused (the sixth class), from the start of that answer.
+async fn fixture_refused_reply(
+    server: &tokio::sync::mpsc::UnboundedSender<DuplexStream>,
+    line: &str,
+    fields: &str,
+) -> (Vec<u8>, String, Refused) {
+    let text = format!("{line} HTTP/1.1\r\n{fields}transfer-encoding: chunked\r\n\r\n2\r\nhi\r\n0 \r\n\r\n");
+    let stream = Stream { index: 1, writes: vec![text.into_bytes()], closes: false, pipe: WIDE };
+    let own = exchange(server, &stream).await;
+    let sent = stream.bytes();
+    let refused = class_by_bytes(&sent, &own, 700).unwrap();
+    assert_eq!((refused.0, refused.1), (CHUNK_LINE, 0), "{line}: {own:?}");
+    (sent, String::from_utf8(own.wire().into_owned()).unwrap(), refused)
+}
+
+/// An answer with no content is held to the head the router gives it: a `HEAD` says its `GET`'s
+/// length where that is known (`/`) and none where it is not (`/stream`), and a 204 or 304 has no
+/// framing. A length of zero, chunks or a byte of content added to any of them fails.
+#[tokio::test(start_paused = true)]
+async fn fixture_reply_to_a_refused_body_preserves_framing_without_content() {
+    let server = serve(true, 700);
+    for (line, status, length) in [
+        ("HEAD /", "200 OK", Some("content-length: 2\r\n")),
+        ("HEAD /stream", "200 OK", None),
+        ("GET /none", "204 No Content", None),
+        ("GET /unchanged", "304 Not Modified", None),
+    ] {
+        let (sent, reply, refused) = fixture_refused_reply(&server, line, "host: localhost\r\n").await;
+        let (head, content) = reply.split_once("\r\n\r\n").unwrap();
+        assert!(head.starts_with(&format!("HTTP/1.1 {status}\r\n")), "{line}: {reply:?}");
+        assert!(content.is_empty() && !head.contains("transfer-encoding:"), "{line}: {reply:?}");
+        assert_eq!(head.contains("content-length:"), length.is_some(), "{line}: {reply:?}");
+        assert_eq!(fixture_body_reply(&sent, reply.as_bytes(), refused).await, Some(()), "{line}: {reply:?}");
+
+        let wrong_length = match length {
+            Some(length) => reply.replacen(length, "content-length: 0\r\n", 1),
+            None => format!("{head}\r\ncontent-length: 0\r\n\r\n"),
+        };
+        for wrong in [wrong_length, format!("{head}\r\ntransfer-encoding: chunked\r\n\r\n"), format!("{reply}x")] {
+            assert_eq!(fixture_body_reply(&sent, wrong.as_bytes(), refused).await, None, "{line}: {wrong:?}");
+        }
+    }
+}
+
+/// A body of unknown size is held chunk by chunk, and one that fails (`/echo`, given the body's
+/// error) ends where the fixture's does, with no last chunk and none of the data read before.
+#[tokio::test(start_paused = true)]
+async fn fixture_reply_to_a_refused_body_checks_chunks_and_the_body_error() {
+    let server = serve(true, 700);
+    let (sent, reply, refused) = fixture_refused_reply(&server, "GET /stream", "host: localhost\r\n").await;
+    let (head, content) = reply.split_once("\r\n\r\n").unwrap();
+    assert!(head.contains("transfer-encoding: chunked"), "{head:?}");
+    assert!(content.starts_with("5\r\nfirst\r\n") && content.ends_with("4\r\nlast\r\n0\r\n\r\n"));
+    assert_eq!(fixture_body_reply(&sent, reply.as_bytes(), refused).await, Some(()));
+    let wrong = reply.replacen("first", "other", 1);
+    assert_eq!(fixture_body_reply(&sent, wrong.as_bytes(), refused).await, None);
+
+    let (sent, reply, refused) = fixture_refused_reply(&server, "POST /echo", "host: localhost\r\n").await;
+    let (head, content) = reply.split_once("\r\n\r\n").unwrap();
+    assert!(head.contains("transfer-encoding: chunked") && content.is_empty(), "{reply:?}");
+    assert_eq!(fixture_body_reply(&sent, reply.as_bytes(), refused).await, Some(()));
+    for body in ["0\r\n\r\n", "2\r\nhi\r\n"] {
+        let wrong = format!("{reply}{body}");
+        assert_eq!(fixture_body_reply(&sent, wrong.as_bytes(), refused).await, None, "{wrong:?}");
+    }
+}
+
+/// The fixture's answer to a client that asked to close says so, and an HTTP/1.1 request with no
+/// `Host` line is the router's 400 by the mark both connections give it, not the app's answer.
+#[tokio::test(start_paused = true)]
+async fn fixture_reply_to_a_refused_body_checks_the_clients_close_and_host_mark() {
+    let server = serve(true, 700);
+    let fields = "host: localhost\r\nconnection: close\r\n";
+    let (sent, reply, refused) = fixture_refused_reply(&server, "POST /seen", fields).await;
+    assert!(reply.contains("connection: close\r\n") && reply.ends_with(" body failed"), "{reply:?}");
+    assert_eq!(fixture_body_reply(&sent, reply.as_bytes(), refused).await, Some(()));
+    let without_close = reply.replace("connection: close\r\n", "");
+    assert_eq!(fixture_body_reply(&sent, without_close.as_bytes(), refused).await, None, "{without_close:?}");
+
+    let (_, answered, _) = fixture_refused_reply(&server, "GET /", "host: localhost\r\n").await;
+    let (sent, reply, refused) = fixture_refused_reply(&server, "GET /", "").await;
+    assert!(reply.starts_with("HTTP/1.1 400 Bad Request\r\n"), "{reply:?}");
+    assert_eq!(fixture_body_reply(&sent, reply.as_bytes(), refused).await, Some(()));
+    assert_eq!(fixture_body_reply(&sent, answered.as_bytes(), refused).await, None, "{answered:?}");
+}
+
+/// A `100 Continue` before the answer is taken where the last `Expect` line asks for it, as both
+/// connections read it, whatever an earlier one says; and refused where it does not.
+#[tokio::test(start_paused = true)]
+async fn fixture_reply_to_a_refused_body_checks_the_last_expect_field() {
+    let server = serve(true, 700);
+    for (expect, interim) in [
+        ("expect: 100-continue\r\n", true),
+        ("expect: nonsense\r\nExpect: 100-Continue\r\n", true),
+        ("expect: 100-continue\r\nExpect: nonsense\r\n", false),
+        ("", false),
+    ] {
+        let fields = format!("host: localhost\r\n{expect}");
+        let (sent, reply, refused) = fixture_refused_reply(&server, "POST /seen", &fields).await;
+        assert_eq!(reply.as_bytes().starts_with(CONTINUE), interim, "{expect:?}: {reply:?}");
+        assert!(reply.ends_with(" body failed"), "{reply:?}");
+        assert_eq!(fixture_body_reply(&sent, reply.as_bytes(), refused).await, Some(()), "{expect:?}");
+        let wrong = [CONTINUE, reply.as_bytes()].concat();
+        assert_eq!(fixture_body_reply(&sent, &wrong, refused).await, None, "{expect:?}");
     }
 }
 

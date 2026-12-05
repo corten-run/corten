@@ -358,8 +358,8 @@ candidate logs by `stream=` rather than line order, which can vary with worker s
 The test pins those totals class by class, exactly, with the refusals a replay held, for both
 feature sets. Behind an unused `Upgrade` hyper drops the part of
 a refusal it has not flushed, and `compress` changes the bytes of the answers before it, so the two
-builds list different totals. Each set's current totals were measured the same in Linux containers
-held to 2, 4 and 8 CPUs ([the account](docs/design.md#choice-own-http1) says which). After it the job
+builds list different totals. Each set's current totals were measured in a Linux container held
+to four CPUs and in this job, on its hosted runner; no other CPU count was run. After it the job
 runs the same gate at nine more fixed seeds, 30,000 streams made at random at each, and requires
 one passing test and one report of 30,000 streams for each of those seeds and no other: no
 failure at any seed, the bound of the head-limit and switch classes at each and the stricter
