@@ -74,7 +74,8 @@
 //!    sent the same bytes as hyper before the response to the refused request, whether or not
 //!    it answered that request; if a final answer began, its head must be complete and framed as
 //!    a server frames one (one length of digits, or chunks alone, or neither; no chunks on HTTP/1.0
-//!    or to an HTTP/1.0 request; nothing behind its end; no 2xx to a `CONNECT`). It is never one
+//!    or to an HTTP/1.0 request; nothing behind its end; no 2xx to a `CONNECT`). Its head and
+//!    any body bytes must match the fixture given that request and a failing body. It is never one
 //!    in which Corten's connection is the laxer but
 //!    for one answer more of the app's, to that very request, whose failed body hyper's, open in
 //!    both snapshots, is still reading; a laxer stream not so held stays laxer. Where the gate's
@@ -89,8 +90,10 @@
 //!    a length of zero, whether hyper's answered that request or closed before it did.
 //! 4. Behind an unused `Upgrade` or a refused `CONNECT`, either of which leaves hyper an upgrade
 //!    ready, hyper can close with only a prefix of a parser refusal, before the last request or
-//!    in the answer to it. Own sends the whole refusal, with the same bytes before it. A cut
-//!    before the status code is listed only if replaying the same writes to hyper over a wide
+//!    in the answer to it. Own sends the whole refusal, with the same bytes before it. A cut is
+//!    listed where it reaches the status code and the head behind the answered requests, in the
+//!    bytes hyper's connection accepted, can reach no app (the common parser refuses it, or it
+//!    does not end within the limit), or where replaying the same writes to hyper over a wide
 //!    pipe reproduces own's complete outcome. Own's refusal is judged on the whole capture, and
 //!    both connections must close in the snapshot in which its end arrived.
 //! 5. Own replaces a successful `CONNECT`, whose head frames no body or frames the bytes behind
@@ -803,7 +806,7 @@ fn method_length(bytes: &[u8]) -> usize {
 /// Which stricter class, [`BARE_LF`] or [`CHUNK_LINE`], a chunked body at the start of `body`
 /// falls in, read as [`chunked`] reads it: the first size line that hyper takes and RFC 9112
 /// 7.1.1 does not have, or an LF with no CR before it among its trailers.
-fn refused_body(body: &[u8]) -> Option<&'static str> {
+fn refused_body(body: &[u8], mut data: impl FnMut(&[u8])) -> Option<&'static str> {
     let mut at = 0;
     loop {
         let line = find(&body[at..], b"\n").map(|end| at + end + 1)?;
@@ -826,6 +829,7 @@ fn refused_body(body: &[u8]) -> Option<&'static str> {
             }
         }
         let next = at.checked_add(size).filter(|next| body.get(*next..).is_some_and(|rest| rest.starts_with(b"\r\n")))?;
+        data(&body[at..next]);
         at = next + 2;
     }
 }
@@ -907,7 +911,7 @@ fn framings_of(sent: &[u8], answered: usize) -> Option<(bool, Option<&'static st
     let httparse::Status::Complete(head) = request.parse(&sent[from..]).ok()? else { return None };
     let named = |name: &str| request.headers.iter().any(|header| header.name.eq_ignore_ascii_case(name));
     let (length, chunks) = (named("content-length"), named("transfer-encoding"));
-    let body = if !length && chunks { refused_body(&sent[from + head..]) } else { None };
+    let body = if !length && chunks { refused_body(&sent[from + head..], |_| {}) } else { None };
     let asked = match request.method {
         Some("HEAD") => Asked::Head,
         Some("CONNECT") => Asked::Connect,
@@ -1086,6 +1090,128 @@ fn bare_lf_reply(wire: &[u8], asked: Asked, version: Option<u8>) -> Option<usize
         }
     };
     framed.then_some(wire.len())
+}
+
+/// Check the response to the failed body independently of either connection. Give the fixture
+/// the parsed request and the data before the bad line, then an error rather than a successful
+/// end of body. In particular `/seen` must report that failure with the request's fingerprint,
+/// and `/echo` never yields any data from a failed body.
+async fn fixture_body_reply(sent: &[u8], reply: &[u8], (class, index, asked, version): Refused) -> Option<()> {
+    use ::http::{HeaderName, HeaderValue, Version};
+    use http_body::Body as _;
+    use std::io::Write as _;
+
+    let sent = &sent[unanswered_from(sent, index)?..];
+    let mut fields = [httparse::EMPTY_HEADER; 100];
+    let mut request = httparse::Request::new(&mut fields);
+    let httparse::Status::Complete(head) = request.parse(sent).ok()? else { return None };
+    if version != Some(1) || !matches!(framed(&request), Some(Some(Framed::Chunks))) {
+        return None;
+    }
+    let mut chunks = Vec::new();
+    if refused_body(&sent[head..], |data| chunks.push(Ok(Bytes::copy_from_slice(data))))? != class {
+        return None;
+    }
+    let wire = if let Some(final_reply) = reply.strip_prefix(CONTINUE) {
+        if !asks_to_continue(&request) {
+            return None;
+        }
+        final_reply
+    } else {
+        reply
+    };
+    if wire.is_empty() {
+        return Some(());
+    }
+    // The error both connections give the app for a body that breaks its framing, so a route
+    // that says why its body failed says it in the same words.
+    chunks.push(Err(crate::h1::body::Broken::Reading));
+    let mut replay = ::http::Request::builder().method(request.method?).uri(request.path?).version(Version::HTTP_11);
+    let headers = replay.headers_mut()?;
+    let mut closes = false;
+    for field in request.headers {
+        let name = HeaderName::from_bytes(field.name.as_bytes()).ok()?;
+        let value = HeaderValue::from_bytes(field.value).ok()?;
+        closes |= name == header::CONNECTION
+            && field.value.split(|&byte| byte == b',').any(|token| token.trim_ascii().eq_ignore_ascii_case(b"close"));
+        headers.append(name, value);
+    }
+    let mut request = replay.body(Body::from_stream(futures_util::stream::iter(chunks))).ok()?;
+    // Both connections' services mark an HTTP/1.1 request read with no `Host` line before the
+    // router, whose host check refuses it by that mark.
+    crate::security::mark_unnamed(&mut request);
+    let (mut expected, mut body) = app().router().oneshot(request).await.unwrap().into_parts();
+    let mut fields = [httparse::EMPTY_HEADER; 100];
+    let mut actual = httparse::Response::new(&mut fields);
+    let content = &wire[response_head(wire, &mut actual)?..];
+    if actual.version != version
+        || actual.code != Some(expected.status.as_u16())
+        || actual.reason != expected.status.canonical_reason()
+    {
+        return None;
+    }
+    let mut actual_headers = ::http::HeaderMap::new();
+    for field in actual.headers {
+        actual_headers.append(HeaderName::from_bytes(field.name.as_bytes()).ok()?, HeaderValue::from_bytes(field.value).ok()?);
+    }
+    // The connection can learn that it will close before it sends the head, or while it
+    // drains the body after starting the answer. An app or client that asked to close is
+    // different: the answer must say so.
+    if !expected.headers.contains_key(header::CONNECTION) {
+        if closes {
+            expected.headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
+        } else if actual_headers.get_all(header::CONNECTION).iter().map(HeaderValue::as_bytes).eq([b"close".as_slice()]) {
+            actual_headers.remove(header::CONNECTION);
+        }
+    }
+    // A connection frames the answer by its body's size where the app did not: a length where
+    // the size is known, the answer to a `HEAD` included, whose body it does not send; chunks
+    // where it is not. A 204 or 304 has no framing.
+    let framed_status = !matches!(expected.status, StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED);
+    let sends_body = asked != Asked::Head && framed_status;
+    let mut chunked = false;
+    if framed_status && !expected.headers.contains_key(header::CONTENT_LENGTH) {
+        if let Some(size) = body.size_hint().exact() {
+            expected.headers.insert(header::CONTENT_LENGTH, HeaderValue::from(size));
+        } else if sends_body {
+            expected.headers.insert(header::TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
+            chunked = true;
+        }
+    }
+    expected.headers.insert(header::DATE, HeaderValue::from_static("-"));
+    if actual_headers != expected.headers {
+        return None;
+    }
+    let mut wanted = Vec::new();
+    if sends_body {
+        while let Some(frame) = body.frame().await {
+            let Ok(frame) = frame else { return wanted.starts_with(content).then_some(()) };
+            let data = frame.into_data().ok()?;
+            if chunked && !data.is_empty() {
+                write!(&mut wanted, "{:X}\r\n", data.len()).unwrap();
+                wanted.extend_from_slice(&data);
+                wanted.extend_from_slice(b"\r\n");
+            } else {
+                wanted.extend_from_slice(&data);
+            }
+        }
+        if chunked {
+            wanted.extend_from_slice(b"0\r\n\r\n");
+        }
+    }
+    wanted.starts_with(content).then_some(())
+}
+
+/// The stricter rule may explain changed framing or a cut, not a different answer by the app.
+/// Check it before giving a body class to the wire and close comparison.
+async fn checked_refusal(sent: &[u8], own: &Outcome, refused: Refused) -> Option<Refused> {
+    let (class, index, ..) = refused;
+    if matches!(class, BARE_LF | CHUNK_LINE) {
+        let wire = own.wire();
+        let earlier = before_answer(&wire, index)?;
+        fixture_body_reply(sent, &wire[earlier.len()..], refused).await?;
+    }
+    Some(refused)
 }
 
 /// `long_and_malformed`: the independent evidence for the first class ([`limit_and_grammar`]),
@@ -1901,7 +2027,7 @@ fn refusal_prefix(sent: &[u8]) -> Option<Cow<'_, [u8]>> {
 
 enum SwitchDifference {
     RefusalCut {
-        has_status: bool,
+        parser_confirmed: bool,
     },
     /// Hyper's cut begins the other of the first class's two statuses than own's refusal has.
     LimitRefusalCut,
@@ -1931,7 +2057,7 @@ impl SwitchDifference {
             (differs(replay, own, long_and_malformed) == Verdict::Listed(LIMIT_OR_GRAMMAR)).then_some(LIMIT_OR_GRAMMAR)
         };
         match self {
-            Self::RefusalCut { has_status } if has_status || replay == Some(own) => Some(UNUSED_UPGRADE),
+            Self::RefusalCut { parser_confirmed } if parser_confirmed || replay == Some(own) => Some(UNUSED_UPGRADE),
             Self::RefusalCut { .. } | Self::LimitRefusalCut => held(),
             Self::ConnectRefused => Some(CONNECT_REFUSED),
             Self::ConnectRefusedUnanswered { prior, version } => {
@@ -1962,6 +2088,19 @@ fn tunnel(theirs: &[u8], version: u8) -> bool {
 /// sent its refusal, even if hyper's refusal was cut before its first byte. A close caused by
 /// the probe alone cannot account for a refusal already sent before it.
 fn switch_difference(sent: &[u8], hyper: &Outcome, own: &Outcome) -> Option<SwitchDifference> {
+    switch_difference_observed(sent, (sent, usize::MAX), hyper, own)
+}
+
+/// [`switch_difference`], with `submitted`, the bytes hyper's connection accepted, and `limit`,
+/// its limit on a head: a cut that reaches the status code is taken without a replay only where
+/// the head behind the answered requests in those bytes can reach no app, refused by the parser
+/// both use or not ending within the limit. Any other cut is held by a replay, or not listed.
+fn switch_difference_observed(
+    sent: &[u8],
+    (submitted, limit): (&[u8], usize),
+    hyper: &Outcome,
+    own: &Outcome,
+) -> Option<SwitchDifference> {
     if hyper.closed != own.closed || !hyper.closed_after || !own.closed_after || (own.after.0.is_empty() && !own.closed) {
         return None;
     }
@@ -2005,7 +2144,17 @@ fn switch_difference(sent: &[u8], hyper: &Outcome, own: &Outcome) -> Option<Swit
     if !interim && offered && [BAD, b"414 URI Too Long", LONG].into_iter().any(parser_refusal) {
         let prefix = refusal_prefix(theirs)?;
         if prefix.len() < last.len() && last.starts_with(&prefix) {
-            return Some(SwitchDifference::RefusalCut { has_status: prefix.len() >= version.len() + 3 });
+            // A status code alone could begin an answer of the app's. It is hyper's own refusal
+            // where the head behind the answered requests, in the bytes hyper's connection
+            // accepted, can reach no app: the parser both use refuses it (with 431 for more
+            // fields than it holds, 400 for the rest), or it does not end within the limit.
+            // Without such bytes, a replay must hold the cut.
+            let mut fields = [httparse::EMPTY_HEADER; 100];
+            let parser_confirmed = prefix.len() >= version.len() + 3
+                && unanswered_from(sent, answered).and_then(|from| submitted.get(from..)).is_some_and(|head| {
+                    httparse::Request::new(&mut fields).parse(head).is_err() || head.get(..limit).is_some_and(|head| !head_ends(head))
+                });
+            return Some(SwitchDifference::RefusalCut { parser_confirmed });
         }
         // A cut of the first class's other refusal: hyper's 400 where own's is 431, or 431 where
         // 400. Only a replay can list it ([`SwitchDifference::listed`]).
@@ -2837,7 +2986,7 @@ struct Found {
     empty_lines: usize,
     long_methods: usize,
     unused_upgrades: usize,
-    /// Cut refusals whose status code was confirmed by replay rather than seen in the first run.
+    /// Cut refusals that needed a replay to prove a parser refusal.
     replayed_refusals: usize,
     /// Of the first class, the streams in which hyper cut its refusal and a replay over a wide
     /// pipe held the cut exact.
@@ -2891,7 +3040,10 @@ async fn judged(
     let mut judged =
         Judged { verdict: Verdict::Same, replayed: false, replayed_refusals: 0, replayed_limits: 0, half_close_connects: 0 };
     let limit = limit(index);
-    let stricter = counted.and_then(|counted| class_by_bytes(&sent, ours, limit).filter(|(class, ..)| *class == counted));
+    let stricter = match counted.and_then(|counted| class_by_bytes(&sent, ours, limit).filter(|(class, ..)| *class == counted)) {
+        Some(refused) => checked_refusal(own_sent, ours, refused).await,
+        None => None,
+    };
     let long_and_malformed = match stricter {
         Some((LONG_METHOD, ..)) => long_method_grammar(theirs, hyper_sent, wide_hyper).await,
         _ => limit_and_grammar((theirs, hyper_sent), (ours, own_sent), limit, wide_hyper).await,
@@ -2899,15 +3051,18 @@ async fn judged(
     let verdict = match judge(theirs, ours, long_and_malformed, stricter) {
         verdict @ Verdict::Unlisted(_) => {
             refused_behind_the_last_request((&stream.bytes(), own_sent), theirs, ours, long_and_malformed, counted, limit)
+                .await
                 .unwrap_or(verdict)
         }
         verdict => verdict,
     };
     let verdict = match verdict {
         Verdict::Unlisted(_) | Verdict::Laxer(_) => {
-            if let Some(candidate) = switch_difference(&sent, theirs, ours) {
-                let replays =
-                    matches!(candidate, SwitchDifference::RefusalCut { has_status: false } | SwitchDifference::LimitRefusalCut);
+            if let Some(candidate) = switch_difference_observed(&sent, (hyper_sent, limit), theirs, ours) {
+                let replays = matches!(
+                    candidate,
+                    SwitchDifference::RefusalCut { parser_confirmed: false } | SwitchDifference::LimitRefusalCut
+                );
                 let unanswered = matches!(candidate, SwitchDifference::ConnectRefusedUnanswered { .. });
                 let replay = if replays && stream.pipe != WIDE {
                     let wide = Stream { pipe: WIDE, ..stream.clone() };
@@ -2993,7 +3148,7 @@ async fn judged(
 /// before that request with the same bytes, so that the two are then the same, the stream is still
 /// held to the class's rule for the refused answer ([`refused_as`]): listed, or failing, never
 /// counted alike. `None` where that is not the stream's case.
-fn refused_behind_the_last_request(
+async fn refused_behind_the_last_request(
     (stream, own_sent): (&[u8], &[u8]),
     hyper: &Outcome,
     own: &Outcome,
@@ -3008,6 +3163,9 @@ fn refused_behind_the_last_request(
     let Some(refused @ (class @ (BARE_LF | CHUNK_LINE), ..)) = stricter else { return None };
     if class_by_bytes(stream, own, limit).map(|(class, ..)| class) == Some(class) {
         return None;
+    }
+    if checked_refusal(own_sent, own, refused).await.is_none() {
+        return Some(Verdict::Unlisted("the reply to the refused body differs from the fixture's"));
     }
     let closed = Outcome { closed: true, ..own.clone() };
     Some(match judge(hyper, &closed, long_and_malformed, stricter) {
@@ -3926,50 +4084,55 @@ async fn an_open_silent_peer_is_not_listed_as_a_narrow_pipe_refusal_at_the_limit
 /// chunks alone, or neither, and never a 2xx to a `CONNECT`, which opens a tunnel (code review 3);
 /// no framing on a 204, and no chunks on an HTTP/1.0 answer (RFC 9110 section 8.6, RFC 9112
 /// section 6.1; code re-review 5). Each wrong framing is behind a body its right one would frame,
-/// so that framing alone keeps it out (security re-review 5).
-#[test]
-fn one_answer_more_to_the_refused_body_is_listed_only_framed_as_a_server_frames_one() {
+/// so that framing alone keeps it out (security re-review 5). The framing is the judge's part
+/// alone: before the judge is given the class, the answer must be the fixture's
+/// ([`checked_refusal`]), so none of these answers made up for `/seen`, framed well or not, is
+/// listed in a run ([`one_answer_more_to_the_refused_body_must_match_the_fixture`]).
+#[tokio::test(start_paused = true)]
+async fn one_answer_more_to_the_refused_body_is_listed_only_framed_as_a_server_frames_one() {
     let reply = |line: &str, fields: &str, body: &str| {
         format!("{line}\r\nx-content-type-options: nosniff\r\n{fields}date: -\r\n\r\n{body}")
     };
-    let app = |fields: &str, body: &str| reply("HTTP/1.1 200 X", fields, body);
+    let app = |fields: &str, body: &str| reply("HTTP/1.1 200 OK", fields, body);
     let one = app("content-length: 2\r\n", "hi");
     let reading = Outcome { before: one.as_str().into(), closed: false, after: Sent::default(), closed_after: false };
     let closed =
         |before: String| Outcome { before: before.as_str().into(), closed: true, after: Sent::default(), closed_after: true };
     for class in [BARE_LF, CHUNK_LINE] {
-        let refused = class_by_bytes(
-            format!(
-                "GET / HTTP/1.1\r\nhost: a\r\n\r\nPOST /seen HTTP/1.1\r\nhost: a\r\ntransfer-encoding: chunked\r\n\r\n{}",
-                if class == BARE_LF { "0\r\nx: 1\n\r\n" } else { "5 \r\nhello\r\n0\r\n\r\n" }
-            )
-            .as_bytes(),
-            &closed(one.clone() + &app("", "")),
-            700,
+        let sent = format!(
+            "GET / HTTP/1.1\r\nhost: a\r\n\r\nPOST /seen HTTP/1.1\r\nhost: a\r\ntransfer-encoding: chunked\r\n\r\n{}",
+            if class == BARE_LF { "0\r\nx: 1\n\r\n" } else { "5 \r\nhello\r\n0\r\n\r\n" }
         );
+        let refused = class_by_bytes(sent.as_bytes(), &closed(one.clone() + &app("", "")), 700);
         assert_eq!(refused.map(|(found, index, ..)| (found, index)), Some((class, 1)));
-        let answered = |line: &str, fields: &str, body: &str| {
-            judge(&reading, &closed(one.clone() + &reply(line, fields, body)), false, refused)
+        let mut framed_well = Vec::new();
+        let mut answered = |line: &str, fields: &str, body: &str| {
+            let own = closed(one.clone() + &reply(line, fields, body));
+            let verdict = judge(&reading, &own, false, refused);
+            if verdict == Verdict::Listed(class) {
+                framed_well.push(own);
+            }
+            verdict
         };
-        let more = |fields: &str, body: &str| answered("HTTP/1.1 200 X", fields, body);
+        let mut more = |fields: &str, body: &str| answered("HTTP/1.1 200 OK", fields, body);
         assert_eq!(more("content-length: 6\r\n", "failed"), Verdict::Listed(class));
         assert_eq!(more("transfer-encoding: chunked\r\n", "2\r\nhi\r\n0\r\n\r\n"), Verdict::Listed(class));
         assert_eq!(more("", "failed"), Verdict::Listed(class));
-        assert_eq!(answered("HTTP/1.1 204 X", "", ""), Verdict::Listed(class), "an empty 204");
-        assert_eq!(answered("HTTP/1.0 200 X", "content-length: 6\r\n", "failed"), Verdict::Listed(class), "HTTP/1.0");
+        assert_eq!(answered("HTTP/1.1 204 No Content", "", ""), Verdict::Listed(class), "an empty 204");
+        assert_eq!(answered("HTTP/1.0 200 OK", "content-length: 6\r\n", "failed"), Verdict::Listed(class), "HTTP/1.0");
         let cases = [
-            ("two lengths", "HTTP/1.1 200 X", "content-length: 2\r\ncontent-length: 5\r\n", "hi"),
+            ("two lengths", "HTTP/1.1 200 OK", "content-length: 2\r\ncontent-length: 5\r\n", "hi"),
             (
                 "a length and chunks",
-                "HTTP/1.1 200 X",
+                "HTTP/1.1 200 OK",
                 "transfer-encoding: chunked\r\ncontent-length: 2\r\n",
                 "2\r\nhi\r\n0\r\n\r\n",
             ),
-            ("a signed length", "HTTP/1.1 200 X", "content-length: +2\r\n", "hi"),
-            ("a coding other than chunked", "HTTP/1.1 200 X", "transfer-encoding: gzip\r\n", "2\r\nhi\r\n0\r\n\r\n"),
-            ("an empty 204 with a length", "HTTP/1.1 204 X", "content-length: 0\r\n", ""),
-            ("an empty 204 with chunks", "HTTP/1.1 204 X", "transfer-encoding: chunked\r\n", ""),
-            ("chunks on an HTTP/1.0 answer", "HTTP/1.0 200 X", "transfer-encoding: chunked\r\n", "2\r\nhi\r\n0\r\n\r\n"),
+            ("a signed length", "HTTP/1.1 200 OK", "content-length: +2\r\n", "hi"),
+            ("a coding other than chunked", "HTTP/1.1 200 OK", "transfer-encoding: gzip\r\n", "2\r\nhi\r\n0\r\n\r\n"),
+            ("an empty 204 with a length", "HTTP/1.1 204 No Content", "content-length: 0\r\n", ""),
+            ("an empty 204 with chunks", "HTTP/1.1 204 No Content", "transfer-encoding: chunked\r\n", ""),
+            ("chunks on an HTTP/1.0 answer", "HTTP/1.0 200 OK", "transfer-encoding: chunked\r\n", "2\r\nhi\r\n0\r\n\r\n"),
         ];
         let wrong: Vec<_> = cases
             .iter()
@@ -3977,6 +4140,10 @@ fn one_answer_more_to_the_refused_body_is_listed_only_framed_as_a_server_frames_
             .filter(|(_, verdict)| matches!(verdict, Verdict::Listed(_)))
             .collect();
         assert!(wrong.is_empty(), "{class}: {wrong:?}");
+        assert_eq!(framed_well.len(), 5, "{class}");
+        for own in &framed_well {
+            assert_eq!(checked_refusal(sent.as_bytes(), own, refused.unwrap()).await, None, "{class}: {own:?}");
+        }
     }
     let silent = Outcome { before: Sent::default(), closed: false, after: Sent::default(), closed_after: false };
     let tunnel = closed(app("", ""));
@@ -3988,6 +4155,41 @@ fn one_answer_more_to_the_refused_body_is_listed_only_framed_as_a_server_frames_
     assert!(!matches!(verdict, Verdict::Listed(_)), "a 2xx to a CONNECT: {verdict:?}");
     let post = format!("POST /echo HTTP/1.1\r\nhost: localhost\r\n{body}");
     assert_eq!(judge(&silent, &tunnel, false, class_by_bytes(post.as_bytes(), &tunnel, 700)), Verdict::Listed(CHUNK_LINE));
+}
+
+/// A framed answer to the bad body is not enough: `/seen` must send its diagnostic for that
+/// request. A properly framed 204, a different header, and a different payload all fail the gate.
+#[tokio::test(start_paused = true)]
+async fn one_answer_more_to_the_refused_body_must_match_the_fixture() {
+    let server = serve(true, 700);
+    for (class, body) in [(BARE_LF, "0\r\nx: 1\n\r\n"), (CHUNK_LINE, "5 \r\nhello\r\n0\r\n\r\n")] {
+        let text = format!("GET / HTTP/1.1\r\nhost: localhost\r\n\r\nPOST /seen HTTP/1.1\r\nhost: localhost\r\ntransfer-encoding: chunked\r\n\r\n{body}");
+        let stream = Stream { index: 1, writes: vec![text.into_bytes()], closes: false, pipe: WIDE };
+        let own = exchange(&server, &stream).await;
+        let wire = own.wire();
+        let prior = before_answer(&wire, 1).unwrap();
+        let reply = std::str::from_utf8(&wire[prior.len()..]).unwrap();
+        assert!(own.closed && reply.ends_with(" body failed"), "{own:?}");
+        let hyper = Outcome { before: Sent(prior.to_vec()), closed: false, after: Sent::default(), closed_after: false };
+        let (head, diagnostic) = reply.split_once("\r\n\r\n").unwrap();
+        let offset = prior.len();
+        let last = |reply: &str| closed_with(&[&wire[..offset], reply.as_bytes()].concat());
+        for (label, candidate, listed) in [
+            ("the fixture reply", own.clone(), true),
+            ("a cut in the diagnostic", last(&format!("{head}\r\n\r\n{}", &diagnostic[..10])), true),
+            ("a well-framed 204", last("HTTP/1.1 204 No Content\r\nx-content-type-options: nosniff\r\ndate: -\r\n\r\n"), false),
+            ("another status with the same body", last(&reply.replacen("200 OK", "201 Created", 1)), false),
+            ("an extra header", last(&format!("{head}\r\nx-extra: value\r\n\r\n{diagnostic}")), false),
+            ("a different payload", last(&reply.replace(" body failed", " body passed")), false),
+            ("a different fingerprint", last(&format!("{head}\r\n\r\nseen 0000000000000000 body failed")), false),
+            ("an unrelated byte behind the reply", last(&format!("{reply}x")), false),
+        ] {
+            let sent = &stream.writes[0];
+            assert_eq!(class_by_bytes(sent, &candidate, 700).map(|(c, at, ..)| (c, at)), Some((class, 1)), "{label}");
+            let result = verdict_of(&stream, &hyper, &candidate, Some(class)).await;
+            assert_eq!(result == Verdict::Listed(class), listed, "{class}: {label}: {result:?}");
+        }
+    }
 }
 
 /// The tenth class takes hyper's answer that says it closes, where Corten's is the same answer
@@ -4856,7 +5058,6 @@ async fn a_long_method_behind_a_half_close_takes_the_replays_400_to_a_malformed_
 /// review 7, security review 2).
 #[tokio::test(start_paused = true)]
 async fn a_size_line_the_last_request_finished_is_listed_only_closed_behind_what_own_had_sent() {
-    let begun = "HTTP/1.1 200 OK\r\nx-content-type-options: nosniff\r\ntransfer-encoding: chunked\r\ndate: -\r\n\r\n";
     let post = |line: &str| Stream {
         index: 1,
         writes: vec![format!("POST /echo HTTP/1.1\r\nhost: localhost\r\ntransfer-encoding: chunked\r\n\r\n{line}").into_bytes()],
@@ -4869,6 +5070,10 @@ async fn a_size_line_the_last_request_finished_is_listed_only_closed_behind_what
         after: after.into(),
         closed_after,
     };
+    let sent = post("5;");
+    let own = exchange(&serve(true, limit(sent.index)), &sent).await;
+    let begun = std::str::from_utf8(&own.before.0).unwrap();
+    assert!(begun.ends_with("\r\n\r\n") && own.closed_after, "{own:?}");
     let reading = outcome(begun, "", false);
     let closes = outcome(begun, "", true);
     assert_eq!(verdict_of(&post("5;"), &reading, &closes, Some(CHUNK_LINE)).await, Verdict::Listed(CHUNK_LINE));
@@ -4907,7 +5112,10 @@ async fn a_size_line_the_last_request_finished_behind_hypers_close_is_listed_or_
     // connection wrote it before the gate's last request finished that line, and so before it
     // knew it would close (RFC 9112 section 9.6 asks for the close option of a server that knows),
     // so its answer is not held to carry one (security review 6, third round).
-    let unsaid = b"HTTP/1.1 200 OK\r\nx-content-type-options: nosniff\r\ncontent-length: 2\r\ndate: -\r\n\r\nhi";
+    let actual = std::str::from_utf8(&hyper.before.0).unwrap();
+    let unsaid = actual.replace("\r\nconnection: close\r\n", "\r\n");
+    assert!(unsaid.ends_with("\r\n\r\nfirst"), "{unsaid:?}");
+    let unsaid = unsaid.as_bytes();
     let verdicts = [
         verdict_of(&stream, &hyper, &open(&hyper.before.0), Some(CHUNK_LINE)).await,
         verdict_of(&stream, &closed_with(misframed), &open(misframed), Some(CHUNK_LINE)).await,
@@ -5279,7 +5487,9 @@ async fn a_head_limit_refusal_that_does_not_close_behind_it_is_not_listed() {
 fn the_gate_lists_only_the_exact_switch_differences() {
     let outcome = |before: &str| Outcome { before: before.into(), closed: true, after: Sent::default(), closed_after: true };
     let get = "GET / HTTP/1.1\r\nhost: localhost\r\n\r\n";
-    let offer = "GET / HTTP/1.1\r\nhost: localhost\r\nupgrade: echo\r\n\r\n";
+    let offer_only = "GET / HTTP/1.1\r\nhost: localhost\r\nupgrade: echo\r\n\r\n";
+    let bad = "GET / HTTP/1.2\r\n\r\n";
+    let offer = format!("{offer_only}{bad}");
     let connect = "CONNECT /unread HTTP/1.1\r\nhost: localhost\r\n\r\n";
     let prior = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nhi";
     let refused = "HTTP/1.1 400 Bad Request\r\nconnection: close\r\ncontent-length: 0\r\ndate: -\r\n\r\n";
@@ -5289,6 +5499,33 @@ fn the_gate_lists_only_the_exact_switch_differences() {
         self::switch_difference(sent, hyper, own).and_then(|candidate| candidate.listed(hyper, None, own, true))
     };
     assert_eq!(switch_difference(offer.as_bytes(), &short, &whole), Some(UNUSED_UPGRADE));
+    // A captured status code could begin the app's answer. No head behind the offer, a valid
+    // one, or malformed bytes hyper's connection never accepted show no refusal of hyper's own:
+    // only a replay that sends own's outcome holds the cut (code review, finding 2).
+    assert_eq!(switch_difference(offer_only.as_bytes(), &short, &whole), None);
+    let digits = outcome(&format!("{prior}HTTP/1.1 400"));
+    let valid = format!("{offer_only}{get}");
+    let app_replay = outcome(&format!("{prior}HTTP/1.1 400 Bad Request\r\nx-content-type-options: nosniff\r\n\r\n"));
+    for (planned, submitted) in [(offer_only, offer_only), (valid.as_str(), valid.as_str()), (offer.as_str(), offer_only)] {
+        let candidate = || switch_difference_observed(planned.as_bytes(), (submitted.as_bytes(), 700), &digits, &whole).unwrap();
+        assert_eq!(candidate().listed(&digits, None, &whole, false), None, "{planned:?}");
+        assert_eq!(candidate().listed(&digits, Some(&app_replay), &whole, false), None, "{planned:?}");
+        assert_eq!(candidate().listed(&digits, Some(&whole), &whole, false), Some(UNUSED_UPGRADE), "{planned:?}");
+    }
+    // A 431 cut is hyper's own where the head behind the offer has more fields than the parser
+    // holds, or does not end within the limit, in what hyper's connection accepted; not where a
+    // short head with a hundred fields at most could reach the app.
+    let too_large = "HTTP/1.1 431 Request Header Fields Too Large\r\nconnection: close\r\ncontent-length: 0\r\ndate: -\r\n\r\n";
+    let (whole_431, cut_431) = (outcome(&format!("{prior}{too_large}")), outcome(&format!("{prior}HTTP/1.1 431 Request")));
+    let fields = |count: usize| (0..count).map(|at| format!("x-{at}: 1\r\n")).collect::<String>();
+    let many = format!("{offer_only}GET / HTTP/1.1\r\nhost: localhost\r\n{}\r\n", fields(101));
+    let hundred = format!("{offer_only}GET / HTTP/1.1\r\nhost: localhost\r\n{}\r\n", fields(99));
+    let unfinished = format!("{offer_only}GET / HTTP/1.1\r\nhost: localhost\r\nx-long: {}", "v".repeat(800));
+    for (sent, limit, listed) in [(&many, 1 << 20, true), (&unfinished, 700, true), (&unfinished, 1 << 20, false), (&hundred, 1 << 20, false)] {
+        let candidate = switch_difference_observed(sent.as_bytes(), (sent.as_bytes(), limit), &cut_431, &whole_431).unwrap();
+        let found = candidate.listed(&cut_431, None, &whole_431, false);
+        assert_eq!(found, listed.then_some(UNUSED_UPGRADE), "{limit}: {}", &sent[..sent.len().min(90)]);
+    }
     for cut in ["", "HTTP/1.1 ", "HTTP/1.1 40"] {
         let cut = outcome(&format!("{prior}{cut}"));
         assert_eq!(switch_difference(offer.as_bytes(), &cut, &whole), None);
@@ -5356,9 +5593,8 @@ fn the_gate_lists_only_the_exact_switch_differences() {
     let not_found = "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n";
     let behind_refused = |last: &str| outcome(&format!("{not_found}{last}"));
     let (short_refused, whole_refused) = (behind_refused("HTTP/1.1 400 Bad Request\r\nconnection: clo"), behind_refused(refused));
-    assert_eq!(switch_difference(connect.as_bytes(), &short_refused, &whole_refused), Some(UNUSED_UPGRADE));
+    assert_eq!(switch_difference(format!("{connect}{bad}").as_bytes(), &short_refused, &whole_refused), Some(UNUSED_UPGRADE));
     let connect10 = "CONNECT localhost:443 HTTP/1.0\r\nhost: localhost\r\nconnection: keep-alive\r\n\r\n";
-    let bad = "GET / HTTP/1.2\r\n\r\n";
     let sent = format!("{connect10}{bad}");
     let prior10 = "HTTP/1.0 404 Not Found\r\nconnection: keep-alive\r\ncontent-length: 0\r\n\r\n";
     let refused10 = "HTTP/1.0 400 Bad Request\r\ncontent-length: 0\r\ndate: -\r\n\r\n";
@@ -6074,9 +6310,9 @@ fn a_size_line_outside_the_grammar_is_found_by_its_bytes() {
     for line in [" x\r\n", "\n", ";a\rb\r\n", "x\r\n"] {
         assert!(!outside_the_grammar(line.as_bytes()), "{line:?}");
     }
-    assert_eq!(refused_body(b"5 \r\nhello\r\n0\r\n\r\n"), Some(CHUNK_LINE));
-    assert_eq!(refused_body(b"5\r\nhello\r\n0\r\na: b\n\r\n"), Some(BARE_LF));
-    assert_eq!(refused_body(b"5;a=\"b c\"\r\nhello\r\n0\r\n\r\n"), None);
+    assert_eq!(refused_body(b"5 \r\nhello\r\n0\r\n\r\n", |_| {}), Some(CHUNK_LINE));
+    assert_eq!(refused_body(b"5\r\nhello\r\n0\r\na: b\n\r\n", |_| {}), Some(BARE_LF));
+    assert_eq!(refused_body(b"5;a=\"b c\"\r\nhello\r\n0\r\n\r\n", |_| {}), None);
 }
 
 /// The listed class is of the head that was refused, not of the stream: a refusal counts as one

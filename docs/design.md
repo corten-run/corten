@@ -13105,12 +13105,17 @@ rules something out.
     hyper sent a strict prefix of the refusal, before the last request of a stream or in the
     answer to it. The judge reads the last accepted request's version from the shared request
     prefix. The whole refusal must have that version, with no `Connection` line on HTTP/1.0.
-    The prefix must reach the status code, or replaying the same writes over a wide pipe to
-    hyper must reproduce Corten's complete outcome. In both cases the bytes before the refusal
-    must agree. A cut Date masks only bytes shaped like the value the servers write; its CR and
-    any bytes behind it remain in the prefix. Corten's refusal is judged on the whole capture,
-    and both connections must close in the snapshot in which its end arrived. Hyper's tunnel
-    head must be complete, with CRLF line ends. One `100 Continue`, exactly that and unframed,
+    A matching prefix that reaches the status code suffices only where the head behind the
+    answered requests, in the bytes hyper's connection accepted, can reach no app: the common
+    parser refuses it (hyper answers more fields than it holds with 431, any other refusal with
+    400), or it does not end within the limit on a head. A status code alone could begin an
+    answer of the app's. Otherwise replaying the same writes over a wide pipe to hyper must
+    reproduce Corten's complete outcome. In both cases the bytes before the refusal must agree.
+    A cut Date masks only bytes shaped like the value the servers write; its CR and any bytes
+    behind it remain in the prefix (`the_gate_lists_only_the_exact_switch_differences`).
+    Corten's refusal is judged on the whole capture, and both connections must close in the
+    snapshot in which its end arrived. Hyper's tunnel head must be complete, with CRLF line
+    ends. One `100 Continue`, exactly that and unframed,
     both sent an HTTP/1.1 `CONNECT` that asked for it (content its head frames as the request
     parser takes framing, chunks as the last coding or a length of digits above zero, identical
     length lines counting as one, not both, and `Expect: 100-continue` on each of its `Expect`
@@ -13322,9 +13327,16 @@ rules something out.
     `a_chunked_answer_more_to_a_refused_http_1_0_request_is_not_listed`), with nothing behind
     the body it frames (none behind an
     answer to `HEAD` or a 204 or 304, no more than its length, nothing behind the last chunk),
-    and no 2xx to a `CONNECT`, which opens a tunnel: a streaming body may fail after the head
-    has gone out. The refusal is judged on the whole capture, and the close is taken in the
-    snapshot in which the final answer ended. For
+    and no 2xx to a `CONNECT`, which opens a tunnel
+    (`one_answer_more_to_the_refused_body_is_listed_only_framed_as_a_server_frames_one`). Framing
+    alone does not list it: the gate also gives the fixture the refused request with a body that
+    returns its data up to the refused line, then fails with the error the connection gives
+    the app, and requires that answer's status, version and headers, framed by its body's size
+    where the app did not frame it and apart from the transport's close option where neither
+    the app nor the client asked for it, and a whole or cut prefix of its body
+    (`one_answer_more_to_the_refused_body_must_match_the_fixture`). A streaming body can
+    fail after the head has gone out. The refusal is judged on the whole capture, and the close
+    is taken in the snapshot in which the final answer ended. For
     both framing fields it requires a complete server 400 with a zero-length body, which RFC 9112
     section 6.3 allows a server (it may refuse such a request, and must close behind its
     answer), whether hyper's connection read the body by its chunks and answered or gave the
