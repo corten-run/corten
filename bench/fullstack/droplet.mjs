@@ -169,6 +169,8 @@ let startUnconfirmed = false;
 // never came back (custodyUnconfirmed): something else may be acting on the droplet, so this run
 // neither collects from it nor destroys it.
 let custodyRefused = false;
+/** @type {string | null} */
+let progressRefusal = null;
 // Why a step of the launch that checks its custody (the custody check, the clear, the builds and
 // the unit's files) failed on its last try without saying whether it refused, or null: no answer
 // from the droplet within its time limit, ssh's own failure (exit 255) such as a dropped
@@ -488,14 +490,19 @@ const launch = async () => {
     // fails. Then, before anything that round left is removed (its progress file below, or all of
     // /bench), its progress file is read as run-all.mjs reads it at a start: a count step that
     // started in this boot and did not end may have left a perf in the kernel, which only a reboot
-    // ends, and removing that file would leave run-all.mjs nothing to refuse on (round.mjs,
-    // relaunchError). The full-stack round's file is read whatever the suite, as every suite's unit
-    // has this name and clears /bench. A lock another launch holds is not tried again.
+    // ends, and removing its journal would leave run-all.mjs nothing to refuse on (round.mjs,
+    // relaunchError). Read all full-stack journals whatever the suite, as every suite clears /bench.
+    // A lock another launch holds is not tried again.
     const progressFile = `/bench/bench/fullstack/results-${round}.progress`;
     const check = relaunchCustody(unitName, progressFile);
     const custody = /** @type {{ stdout?: string }} */ (await custodyStep(() => retry(3, () => remote(`${takeLaunch(lock, token)}\n${check}`, 2, { quiet: true }), lockHeldElsewhere)));
     const refused = relaunchError(String(custody.stdout ?? ""));
-    if (refused) throw new Error(`round ${round} may not start again on the droplet at ${host}: ${refused}. Start it on a new droplet, or, for a count step that started in this boot, reboot this one first (a new boot ID)`);
+    if (refused) {
+      custodyRefused = true;
+      progressRefusal = refused;
+      mayDestroy = false;
+      throw new Error(`round ${round} may not start on the droplet at ${host}: ${refused}. Start it on a new droplet, or, for a count step that started in this boot, reboot this one first (a new boot ID)`);
+    }
 
     const from = flag("from");
     const resumeFullstack = Boolean(from && suite === "fullstack" && !dropletId);
@@ -800,8 +807,8 @@ try {
   if (custodyRefused) {
     const why = custodyUnconfirmed !== null
       ? `a step that checks its lock ${custodyUnconfirmed}, so whether another launch holds or took its lock, or the round's unit or progress file changed after its custody check, is not known, and it is taken as refused`
-      : "another launch holds or took its lock, or the round's unit could not be confirmed stopped, or the round's unit or progress file changed after its custody check";
-    console.log(`round ${round}'s launch on the droplet at ${host} was refused: ${why}. Nothing is downloaded from that droplet and it is left as it is${dropletId && !keep ? ` (droplet ${dropletId}: once no launch or round of ${round} is using it, delete it with doctl compute droplet delete ${dropletId} --force)` : ""}`);
+      : progressRefusal ?? "another launch holds or took its lock, or the round's unit or the host's progress journals could not be confirmed unchanged and safe to clear";
+    console.log(`round ${round}'s launch on the droplet at ${host} was refused: ${why}. Nothing is downloaded from that droplet and it is left as it is${dropletId && !keep && !progressRefusal ? ` (droplet ${dropletId}: once no launch or round is using it, delete it with doctl compute droplet delete ${dropletId} --force)` : ""}`);
     throw e;
   }
   // Only a round whose unit reads ended (inactive or failed with no job queued, in two snapshots

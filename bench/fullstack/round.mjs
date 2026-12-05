@@ -3,6 +3,7 @@
 // unit a round runs under on a droplet. No side effects.
 import { spawnSync } from "node:child_process";
 import { fstatSync, readSync, writeSync } from "node:fs";
+import { posix } from "node:path";
 import { HALT_EXIT } from "./count-perf.mjs";
 
 /** run-all.mjs's steps, in order. The builds come last, so a slow one costs no other step its time. */
@@ -328,6 +329,68 @@ export function countRestartError(progress, bootId) {
 }
 const BOOT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+// Keep the entire observation small enough to pass back as one shell argument at the clear.
+const journalBudget = 32_768;
+const journalName = "results-[A-Za-z0-9._-]+\\.progress";
+
+/** Read the boot ID and every progress journal as one sorted observation, or print nothing.
+ * @param {string} directory
+ */
+export const countProgressSnapshot = (directory) => [
+  `boot=$(cat /proc/sys/kernel/random/boot_id) || exit 1`,
+  `dir=${quote(directory)}`,
+  `rows=$(`,
+  `  set -o pipefail`,
+  `  if [ ! -e "$dir" ] && [ ! -L "$dir" ]; then exit 0; fi`,
+  `  [ ! -L "$dir" ] && cd -- "$dir" || exit 1`,
+  `  LC_ALL=C find . -maxdepth 1 -name 'results-*.progress' -printf '%f\\0' | LC_ALL=C sort -z | (`,
+  `    size=0`,
+  `    while IFS= read -r -d '' file; do`,
+  `      [[ "$file" =~ ^${journalName}$ ]] && [ ! -L "$file" ] && [ -f "$file" ] || exit 1`,
+  `      data=$(timeout 5s head -c ${journalBudget} -- "$file" | base64 -w0) || exit 1`,
+  `      size=$((size + \${#file} + \${#data} + 2))`,
+  `      [ "$size" -le ${journalBudget} ] || exit 1`,
+  `      printf '%s %s\\n' "$file" "$data"`,
+  `    done`,
+  `  )`,
+  `) || exit 1`,
+  `printf '%s\\nprogress-v1\\n' "$boot"`,
+  `[ -z "$rows" ] || printf '%s\\n' "$rows"`,
+  `printf 'end progress\\n'`,
+].join("\n");
+
+/** @param {string} output */
+export function readCountProgress(output) {
+  const normalized = output.replaceAll("\r\n", "\n");
+  if (normalized.length > journalBudget + 100 || !normalized.endsWith("\nend progress\n")) return null;
+  const [boot, version, ...rows] = normalized.slice(0, -"end progress\n".length).split("\n");
+  if (!BOOT_ID.test(boot) || version !== "progress-v1" || rows.pop() !== "") return null;
+  /** @type {Map<string, string>} */
+  const journals = new Map();
+  const row = new RegExp(`^(${journalName}) ([A-Za-z0-9+/]*={0,2})$`);
+  let last = "";
+  for (const line of rows) {
+    const match = row.exec(line);
+    if (!match || match[1] <= last) return null;
+    const bytes = Buffer.from(match[2], "base64"), contents = bytes.toString("utf8");
+    if (bytes.toString("base64") !== match[2] || !Buffer.from(contents).equals(bytes)) return null;
+    last = match[1];
+    journals.set(last, contents);
+  }
+  return { boot, journals };
+}
+
+/** @param {ReturnType<typeof readCountProgress>} snapshot @param {string} [except] */
+export function hostCountError(snapshot, except) {
+  if (!snapshot) return "the droplet's boot ID and progress journals could not be read, so whether a perf or probe may still run is not known";
+  for (const [file, text] of snapshot.journals) {
+    if (file === except) continue;
+    const why = countRestartError(text, snapshot.boot);
+    if (why) return `${file}: ${why}`;
+  }
+  return null;
+}
+
 /**
  * What is read of a round's unit to tell whether it has ended, in one `systemctl show` (one
  * GetAll of the unit's properties, which systemd answers in one reply, so its state and its queued
@@ -413,11 +476,10 @@ export const snapshotsEnded = (before, after) => {
  *   read, is the same as the first (snapshotsEnded), so the unit was ended when each was taken: a
  *   start that completed after the first reads as changed. A run that started and ended between
  *   them may not (unitProperties); the clear's second check re-reads the progress file and refuses
- *   if it changed (clearAfterCustody).
+ *   if any journal changed (clearAfterCustody).
  * A unit that cannot be confirmed so may be running, so this refuses rather than fails: the
- * launch then leaves the droplet as it is. Only a boot ID or progress file that cannot be read
- * fails (exit 1). Then it prints this boot's ID and the full-stack round's progress file, base64
- * ("present <base64>", or "absent"), which relaunchError reads, in one write once both are read.
+ * launch then leaves the droplet as it is. The host's progress journals must also be readable.
+ * It prints the snapshot only after the second check, for relaunchError to inspect.
  * With `observe` (clearAfterCustody's second check) it disables and stops nothing: it only reads,
  * so a unit that started again since the first check reads as active, or enabled, or with a job
  * queued, or changed between its snapshots, and refuses.
@@ -430,11 +492,9 @@ export const relaunchCustody = (unitName, progressFile, { unitDir = "/etc/system
   const name = `${unitName}.service`;
   const service = quote(name);
   const cgRoot = quote(cgroupRoot);
-  const progress = quote(progressFile);
   // What a state that should not be is read after: the stop, or (only reading) the first check.
   const since = observe ? "since the launch's custody check" : "after its stop";
   return [
-    `fail() { echo "unit ${unitName}: $*" >&2; exit 1; }`,
     `refuse() { echo "unit ${unitName}: $*" >&2; exit 4; }`,
     unitSnapshot(unitName),
     // One property of a snapshot.
@@ -473,19 +533,13 @@ export const relaunchCustody = (unitName, progressFile, { unitDir = "/etc/system
     `  populated=$(printf '%s\\n' "$events" | sed -n 's/^populated \\([01]\\)$/\\1/p')`,
     `  [ "$populated" = 0 ] || refuse "it still has processes ${since} (or its control group's events say nothing of them)"`,
     `fi`,
-    `boot=$(cat /proc/sys/kernel/random/boot_id) || fail "this boot's ID could not be read"`,
-    `if [ -e ${progress} ] || [ -L ${progress} ]; then`,
-    `  saved=$(base64 -w0 < ${progress}) || fail "the progress file could not be read"`,
-    `  report="present $saved"`,
-    `else`,
-    `  report=absent`,
-    `fi`,
+    `report=$(bash -c ${quote(countProgressSnapshot(posix.dirname(progressFile)))}) || refuse "the progress file inventory could not be read"`,
     // The same snapshot after everything else read here: the unit was ended at both, and a start
     // that completed after the first reads as changed (one that came and went between them may
     // not; the clear re-reads the progress file).
     `after=$(snap) || refuse "its state and job could not be read again"`,
     `[ "$after" = "$before" ] || refuse "it changed while its custody was read (from $before to $after), so it may have started"`,
-    `printf '%s\\n%s\\n' "$boot" "$report"`,
+    `printf '%s\\n' "$report"`,
   ].join("\n");
 };
 
@@ -614,7 +668,7 @@ export const clearAfterCustody = ({ lock, token, custody, expected, clear }) => 
     `if [ "$(cat ${marker} 2>/dev/null)" = ${quote(token)} ]; then exit 0; fi`,
     `now=$(bash -c ${quote(custody)}) || { echo "the round's unit could not be confirmed stopped and disabled, as the launch's custody check read it, at its clear (above), so nothing is cleared" >&2; exit 4; }`,
     `want=$(printf '%s' ${quote(want)} | base64 -d) || exit 1`,
-    `[ "$now" = "$want" ] || { echo "the round's unit or progress file changed between the launch's custody check and its clear, so nothing is cleared" >&2; exit 4; }`,
+    `[ "$now" = "$want" ] || { echo "the round's unit or progress journal inventory changed between the launch's custody check and its clear, so nothing is cleared" >&2; exit 4; }`,
     `(${clear}) || exit 1`,
     `printf '%s' ${quote(token)} > ${marker} || exit 1`,
   ].join("\n");
@@ -622,19 +676,11 @@ export const clearAfterCustody = ({ lock, token, custody, expected, clear }) => 
 
 /**
  * Why a round may not start again on a droplet it ran on, read from relaunchCustody's output, or
- * null: countRestartError on the progress file as the droplet holds it, before anything clears it,
- * so a count step that started in this boot and did not end (a perf it started may still run) is
- * refused as run-all.mjs would refuse it. Output that does not read as relaunchCustody's is
- * refused too: what the progress file holds is then not known.
+ * null. Refuse an unfinished count from any round in this boot, or an unreadable observation.
  * @param {string} output
  */
 export function relaunchError(output) {
-  const read = /^([^\n]*)\n(?:absent|present ([A-Za-z0-9+/]*={0,2}))\n?$/.exec(output.replaceAll("\r\n", "\n"));
-  const bytes = read?.[2] === undefined ? Buffer.alloc(0) : Buffer.from(read[2], "base64");
-  if (!read || (read[2] !== undefined && bytes.toString("base64") !== read[2])) {
-    return "the droplet's boot ID and the round's progress file could not be read, so whether a perf or probe its count step started may still run is not known";
-  }
-  return countRestartError(bytes.toString("utf8"), read[1].trim() || null);
+  return hostCountError(readCountProgress(output));
 }
 
 /**
