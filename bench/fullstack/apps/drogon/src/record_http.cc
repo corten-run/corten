@@ -61,7 +61,8 @@ struct Read
         if (completed) return;
         completed = true;
         loop->invalidateTimer(watch);
-        if (result == Result::Ok && response && !response->ifCloseConnection() && idle.size() < 16)
+        if (result == Result::Ok && response && response->statusCode() >= drogon::k200OK &&
+            !response->ifCloseConnection() && idle.size() < 16)
         {
             client->idleSince = std::chrono::steady_clock::now();
             idle.push_back(std::move(client));
