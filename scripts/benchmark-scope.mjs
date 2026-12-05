@@ -61,7 +61,9 @@ export function selectScope(allApps, paths) {
   let json = false;
   for (const path of paths) {
     if (notCatalogInputs.has(path)) continue;
-    if (matches(path, rustInputs) || matches(path, ["bench/catalog/corten"])) {
+    if (path === "scripts/catalog-leptos-tools.sh" || path === "scripts/ci-apparatus-tools.mjs") {
+      selected.add("leptos");
+    } else if (matches(path, rustInputs) || matches(path, ["bench/catalog/corten"])) {
       selected.add("corten");
     } else if (workloadFilesForCortenOnly.has(path) || fullstackStandaloneFiles.has(path) || browserDOMFiles.has(path)
       || path === "bench/catalog/README.md"

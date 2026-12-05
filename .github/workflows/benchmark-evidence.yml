@@ -78,6 +78,9 @@ jobs:
   evidence-tools:
     needs: scope
     if: needs.scope.outputs.run == 'true' && !(github.event_name == 'workflow_dispatch' && (inputs.native_only || inputs.cold_tools))
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-26.04
     timeout-minutes: 40
     outputs:
@@ -85,6 +88,11 @@ jobs:
       base: ${{ steps.export.outputs.base }}
       binding: ${{ steps.export.outputs.binding }}
       sha256: ${{ steps.export.outputs.sha256 }}
+      main-artifact: ${{ steps.main-tools.outputs.artifact }}
+      main-run: ${{ steps.main-tools.outputs.run }}
+      main-base: ${{ steps.main-tools.outputs.base }}
+      main-key: ${{ steps.main-tools.outputs.key }}
+      main-sha256: ${{ steps.main-tools.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -92,9 +100,26 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version-file: .node-version
-      - id: export
+      - name: Find a matching signed Git install on main
+        id: main-tools
+        if: >-
+          github.event_name == 'pull_request' &&
+          startsWith(github.workflow_ref, format('{0}/.github/workflows/benchmark-evidence.yml@', github.repository))
         continue-on-error: true
-        run: bash scripts/benchmark-evidence-tools.sh export "$RUNNER_TEMP/evidence-git"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base=$(bash scripts/benchmark-evidence-tools.sh base)
+          printf 'base=%s\n' "$base" >> "$GITHUB_OUTPUT"
+          key=$(bash scripts/benchmark-evidence-tools.sh input-key "$base")
+          printf 'key=%s\n' "$key" >> "$GITHUB_OUTPUT"
+          node scripts/ci-apparatus-tools.mjs "$key"
+      - id: export
+        if: steps.main-tools.outputs.artifact == ''
+        continue-on-error: true
+        env:
+          RESOLVED_PLAYWRIGHT_BASE: ${{ steps.main-tools.outputs.base }}
+        run: bash scripts/benchmark-evidence-tools.sh export "$RUNNER_TEMP/evidence-git" "$RESOLVED_PLAYWRIGHT_BASE"
       - id: upload
         if: steps.export.outcome == 'success'
         continue-on-error: true
@@ -113,6 +138,9 @@ jobs:
     if: >-
       ${{ !cancelled() && needs.scope.result == 'success' && needs.scope.outputs.run == 'true'
       && !(github.event_name == 'workflow_dispatch' && inputs.native_only) }}
+    permissions:
+      contents: read
+      actions: read
     name: benchmark evidence (${{ matrix.suite }})
     runs-on: ubuntu-26.04
     timeout-minutes: 40
@@ -148,17 +176,38 @@ jobs:
         with:
           artifact-ids: ${{ needs.evidence-tools.outputs.artifact }}
           path: ${{ runner.temp }}/evidence-git
+      - id: download-main
+        name: Download the verified main-run Git install
+        if: needs.evidence-tools.result == 'success' && needs.evidence-tools.outputs.main-artifact != ''
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.evidence-tools.outputs.main-run }}
+          artifact-ids: ${{ needs.evidence-tools.outputs.main-artifact }}
+          path: ${{ runner.temp }}/main-evidence-git
+          # Check the retained ZIP against the lookup's expected digest before extraction below.
+          # Transport failure can use signed source; complete but invalid bytes must fail.
+          skip-decompress: true
+          digest-mismatch: warn
       - name: Verify the install and prepare the Git-capable Playwright image
         env:
           DOWNLOAD_OUTCOME: ${{ steps.download.outcome }}
+          MAIN_DOWNLOAD_OUTCOME: ${{ steps.download-main.outcome }}
+          MAIN_PLAYWRIGHT_BASE: ${{ needs.evidence-tools.outputs.main-base }}
+          MAIN_TOOL_KEY: ${{ needs.evidence-tools.outputs.main-key }}
+          MAIN_TOOL_SHA256: ${{ needs.evidence-tools.outputs.main-sha256 }}
           PLAYWRIGHT_BASE: ${{ needs.evidence-tools.outputs.base }}
           TOOL_BINDING: ${{ needs.evidence-tools.outputs.binding }}
           TOOL_SHA256: ${{ needs.evidence-tools.outputs.sha256 }}
         run: |
-          if [[ "$DOWNLOAD_OUTCOME" == success ]]; then
+          if [[ "$MAIN_DOWNLOAD_OUTCOME" == success ]]; then
+            bash scripts/benchmark-evidence-tools.sh reuse-main "$RUNNER_TEMP/main-evidence-git" "$MAIN_PLAYWRIGHT_BASE" "$MAIN_TOOL_KEY" "$MAIN_TOOL_SHA256"
+          elif [[ "$DOWNLOAD_OUTCOME" == success ]]; then
             bash scripts/benchmark-evidence-tools.sh reuse "$RUNNER_TEMP/evidence-git" "$PLAYWRIGHT_BASE" "$TOOL_BINDING" "$TOOL_SHA256"
           else
-            echo "::notice::No same-run Git install downloaded; using the cold build."
+            echo "::notice::No verified Git install downloaded; using the cold build."
             bash scripts/benchmark-evidence-tools.sh cold
           fi
       - name: Run serial evidence controls as the checkout owner

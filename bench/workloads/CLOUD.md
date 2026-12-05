@@ -812,9 +812,12 @@ delivery or terminal frame. The acknowledged
 unit start and sealed bootstrap may be followed only by the unacknowledged SSH
 unit-status query.
 The original three locks and the distinct stopped recovery lock must all remain
-unchanged. The reader pins their bytes and file identities and does not infer
-that either PID was reused. The external archive and proof hashes bind reviewed
-evidence; the receipt does not replay the archive or qualify the attempt.
+unchanged. Recording the receipt requires both owner PIDs to be absent. The reader
+pins the locks' bytes and file identities. When replaying an existing receipt, a
+present PID is historical only if its observed process start is strictly newer
+than the recorded owner times, every original lock and the receipt. An ambiguous
+PID still refuses. The external archive and proof hashes bind reviewed evidence;
+the receipt does not replay the archive or qualify the attempt.
 Other groups use normal approval. A JSON API replacement must be monitored and
 needs a higher round and a different reviewed merged commit. Preparation and
 approval both refuse offline mode, including a previously saved reservation.
@@ -2929,6 +2932,24 @@ With the genuine guardian binding in place, guarded install checks the boot
 file's bytes, type, ownership and mode, atomically replaces it with the condition
 on the binding, and reloads systemd. Neither condition stops an existing
 manager or changes SSH, PAM or session ownership.
+
+New monitored single-group continuation launches for JSON API and Fullstack
+Browser use fixed cloud-config with `ClientAliveInterval 10` and
+`ClientAliveCountMax 2` to help OpenSSH close connections whose clients no
+longer answer. This does not close healthy idle connections, and the job still
+requires zero root sessions. The operating system's running listener determines
+whether keepalives take effect. The optional step follows the root-manager
+step in early `bootcmd`. Ubuntu orders that cloud-init service before `sshd.service`.
+The hook only runs while both the service and socket report inactive. It checks
+the two fixed directives in Noble's standard file layout without waiting for
+host keys. This checks the files, not any custom sshd startup arguments. It
+installs them without replacing an existing file only after that check. A
+different include layout, a `Match` block, an unsupported directive spelling,
+an earlier drop-in or an unsuccessful check warns but does not fail cloud-init.
+The hook does not reload SSH or remove a published drop-in.
+The new host state records `sshKeepalive: true` so retirement binds the create
+payload, not whether the listener applied it. Existing hosts, offline handoff,
+and benchmark job, packer and unit bytes are unchanged.
 
 Both this handoff and the preceding `"after-start"` handoff keep the same
 quiet interval. The last login before the drain starts the

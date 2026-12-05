@@ -172,7 +172,12 @@ native workload apparatus on a pull request only when the verified merge diff ch
 of the three exact test drivers in `scripts/ci-workload-scope.mjs` and no other files except
 optional changelog notes or the no-JavaScript Watchlist driver's own unit test with that driver.
 It still runs the ordinary Rust and example-browser gates and remaining host fixture checks.
-Pushes, manual runs and unknown diffs run all the suites. The Fullstack guide and the
+Conversely, the example groups omit their browser runs for a verified pull request merge that
+changes only the exact placement analysis paths in `scripts/ci-example-scope.mjs` and optional
+changelog notes. The ordinary repository check still runs placement tests, the Firefox group still
+runs the Listings Feed resource fixtures, and the benchmark apparatus keeps its own scope. Pushes,
+manual runs and unknown diffs run all the suites.
+The Fullstack guide and the
 paired-counter files listed in the [Catalog guide](bench/catalog/README.md) have the same scope;
 the counter tests run in `npm run check`. Unlisted workload files can be shared parity inputs. Other files
 beside the locks can be shared drivers. Benchmark Evidence selection is unchanged.
@@ -329,9 +334,11 @@ browser smokes in three groups, one engine of the watchlist's smoke in each. The
 request into `main` that only edits the [multicore guide](bench/workloads/multicore/README.md)
 plus optional changelog fragments, use a `codex/prose-` branch to ask CI to reuse Rust coverage.
 A `codex/bench-input-` branch can do the same for regular-file edits to `package.json` or
-`package-lock.json` in one of the standalone Astro, Nuxt, or SvelteKit benchmark apps, with
-optional changelog fragments and that app's existing dependency note (`bench/fullstack/server-refresh.md`
-for Astro and Nuxt, `bench/fullstack/README.md` for SvelteKit). Other branches do not start
+`package-lock.json` in one of the standalone Astro, Nuxt, or SvelteKit benchmark apps, or in
+React Router and TanStack Start separately or together. Those are the only apps that can be
+combined. Optional changelog fragments and the existing dependency note are allowed
+(`bench/fullstack/README.md` for SvelteKit, `bench/fullstack/server-refresh.md` for the others).
+Other branches do not start
 the scope job. The branch name is not proof: the exact base's
 selector must verify the candidate merge's diff, and that base's full main CI push must
 have passed. An unknown diff, missing proof, or any other changed input runs both lanes;
@@ -390,6 +397,9 @@ matrix and fails if a required group fails.
 Add new watchlist runtime checks to the matching area in [`scripts/smoke/`](scripts/smoke/),
 and new gallery checks to the matching widget or area in [`examples/ui-gallery/smoke/`](examples/ui-gallery/smoke/).
 The entry points order the areas, including those that share pages, routes, or listeners.
+Name and bound browser-driver setup and cleanup calls. Put a case's private page in an owned
+context with `withPage`; remove its routes before closing it, even when the check fails. A case
+using a shared page should remove only its own fixtures, not close the shared page.
 
 A browser smoke that goes five minutes without finishing a check stops itself (`scripts/stall.mjs`),
 printing the last check it finished and, for the runtime's smoke, the requests still loading; give a
@@ -561,15 +571,21 @@ install with a mismatched receipt is refused. No PR artifact seeds another run. 
 force a cold setup for comparison or after a tooling security refresh, dispatch that
 workflow with `cold_tools`.
 
-Framework CI's browser benchmark apparatus searches for that same recipe key and accepts
-only artifacts from completed, successful Benchmark Evidence runs on this repository's
-`main` pushes. CI downloads by immutable run and artifact ID and requires GitHub's archive
-digest check before rebuilding the final image and running its partial-clone check.
-There is no reuse from PRs or dispatched runs. A different base digest or declared
-recipe misses the old key. With no verified download, CI builds from signed Git source
-within the existing job deadline. Dispatch CI on `main` with `cold_apparatus_tools` to
-exercise that path even when a matching artifact exists. Cold CI does not publish a
-reusable Git install. Neither setup path skips browser or saved-source checks.
+Framework CI's browser benchmark apparatus and direct Benchmark Evidence pull requests
+search for that same recipe key and accept only artifacts from completed, successful
+Benchmark Evidence runs on this repository's `main` pushes. They download by immutable run
+and artifact ID. Framework CI requires the download action's digest check; Benchmark
+Evidence checks the retained ZIP against the digest from the verified run's artifact
+metadata before extracting the single install. A downloaded archive that fails this
+check is refused, not rebuilt cold. Both rebuild the final image and run its partial-clone
+check. A different base digest or declared recipe misses the old key, so the first PR
+with a changed key needs a fresh same-run signed export. If a download is unavailable,
+each suite builds from signed Git source within its existing deadline. A PR that reuses
+a main install does not export it again. Direct main pushes continue producing independent
+signed exports. No PR or dispatched artifact can seed another run. Dispatch CI on
+`main` with `cold_apparatus_tools` to force its signed
+build even when a matching artifact exists; cold apparatus CI does not publish an
+install. Neither setup path skips browser or saved-source checks.
 
 ## Cluster integration tests
 
@@ -886,10 +902,12 @@ establish a general ranking.
       since the row before when the run's head descends from that row's commit, and since the
       release otherwise, and opens nothing. A run that is not past it has not shown the cost
       to be under +2%. A row reads the one commit of `main` it names against the release it
-      names (the first, of 2026-11-26, `056aba61c` against `v0.2.0`) and no change merged after
-      that commit, and a release takes the kit's counts of its candidate
-      against the last release whenever no row reads that candidate
-      ([RELEASING.md](RELEASING.md#readiness-checkpoints) says which row does).
+      names and no change merged after that commit. The 2026-11-26 row reads both workloads at
+      `056aba61c` against `v0.2.0`. The 2026-12-03 row reads only `unstaged` at `380ead3e1`
+      against `v0.3.1` and says nothing about the cost of `plain`. A release takes the kit's
+      counts of its candidate against the last release whenever no row reads that candidate
+      with every workload read ([RELEASING.md](RELEASING.md#readiness-checkpoints) gives the
+      full rule).
 
       A reading published under the rule as it stood before this paragraph was on `main` stays
       published, is never withdrawn and is read by the rule it was made under. One that was not

@@ -175,6 +175,20 @@ withholds a browser-offer stage's delta if any pass has incomplete or zero codin
 or if the passes do not all declare the same single supported non-identity coding. Even
 matching declarations do not prove equal middleware or bytes. The runner and its synthetic
 replay tests do not establish any comparative result.
+
+### Observed runtime versions
+
+A completed timed run records `runtime-observations.json` after the last load pass, before
+final cleanup. Each native part of a split round has its own receipt. The runner probes only
+the final image IDs it recorded for that round's candidates, in short-lived containers with
+no network. It keeps normalized installed versions or fixed unavailable reasons, not raw
+process output. Native binaries without a runtime probe are marked unavailable; an installed
+version is neither a build toolchain version nor a trace of which runtime the application used.
+
+Replay from the measured checkout requires the receipt for producers that declare it, checks
+its app and image bindings and its post-load window, and compares it to the summary. Older
+producers did not record this evidence and still replay without it. Runtime observations do
+not alter the timing profiles or qualify an app that failed the other gates.
 An optional convergence pass is identity-only context for v7, not a like-for-like comparison
 or evidence for any browser-offer cell; its coverage denominator includes the full v7 matrix.
 

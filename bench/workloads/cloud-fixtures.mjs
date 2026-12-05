@@ -74,7 +74,7 @@ export function harness(t, flags = {}) {
   const base = flags.stateRoot ?? (flags.fleetGroup === undefined ? slot : join(slot, flags.fleetGroup));
   const round = flags.round ?? "r21", local = join(base, `groups-${round}`), statePath = join(local, "state.json");
   mkdirSync(repo);
-  if (!flags.stateRoot) mkdirSync(slot);
+  if (!flags.stateRoot) mkdirSync(slot, { recursive: true });
   const hostId = flags.hostId ?? "123";
   let s = { ...reservation({ round, commit, token: flags.token ?? "0123456789abcdef" }), createIntentAt: new Date().toISOString(),
     status: "running", id: hostId, ip: "192.0.2.10", provider: { accountId, context }, fullGroupQualified: false };

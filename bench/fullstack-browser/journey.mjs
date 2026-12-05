@@ -3,20 +3,22 @@ import { performance } from "node:perf_hooks";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { settings, alertsFromReadback, nativeFailures, sha256 } from "./contract.mjs";
-import { architecture, classifyDisabledPreloads, LeptosSubmitTeardownError, nativeDOM, nativeForm, observeLeptosSubmit, observeNetwork, responseDocument,
+import { architecture, classifyDisabledPreloads, LeptosSubmitTeardownError, nativeDOM, nativeForm, NuxtSubmitTeardownError, observeLeptosSubmit, observeNuxtSubmit, observeNetwork, responseDocument,
   sanitizeNative, visibleDOM, observedContext, closeObservedContext } from "./observe.mjs";
 import { UpstreamAudit, reconcileUpstream, upstreamReadFailures } from "./upstream.mjs";
 import { reconcileRequests } from "./ledger.mjs";
-import { accountsForActionResources, cleanupObserved, cortenHoverReleaseAt, replayDocumentNavigation, replayJSReplacement,
-  replayHotwireDocumentResources, replayLeptosDocumentResources, replaySvelteKitDocumentResources, unattributedCleanup } from "./document-navigation.mjs";
+import { accountsForActionResources, astroEnhancedAction, cleanupObserved, cortenHoverReleaseAt, replayDocumentNavigation, replayJSReplacement,
+  replayHotwireDocumentResources, replayLeptosDocumentResources, replaySvelteKitDocumentResources, unattributedCleanup,
+  usesReplacementDocumentResources } from "./document-navigation.mjs";
 import { comparePage } from "../marketplace/check.mjs";
 import { labels } from "../marketplace/records.mjs";
-import { leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, writeDestination } from "./navigation.mjs";
+import { leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, replacementHome, writeDestination } from "./navigation.mjs";
 import { mutationProbes } from "./probes.mjs";
-import { hotwireResourceObserverSource, installResourceObserver, leptosResourceObserverSource, ResourceAudit } from "./resources.mjs";
+import { hotwireResourceObserverSource, installResourceObserver, leptosResourceObserverSource, nuxtResourceObserverSource, ResourceAudit } from "./resources.mjs";
 import { PlatformLifecycle, validatePlatformRetirement, classifyNoJSRequests, hotwireProgressPending, hotwireRenderFramePending } from "./lifecycle.mjs";
 import { BindingLinkObserver } from "./binding-links.mjs";
-import { beginBindingWindow, finishBindingWindow, replayActionBinding } from "./binding-window.mjs";
+import { beginBindingWindow, bindingFormSelector, finishBindingWindow, nuxtActionWriteEndpoint, nuxtBindingReceiptSha256, replayActionBinding } from "./binding-window.mjs";
+import { inspectScopedBinding } from "./scopes.mjs";
 import { retainPublicJSON } from "./native-responses.mjs";
 
 function lateHomeBinding(evidence, events) {
@@ -43,7 +45,6 @@ function lateHomeBinding(evidence, events) {
 }
 
 const nativeNetworkEvent = ({ event }) => event.startsWith("Network.") || event === "native-response-body" || event === "native-document-body";
-const astroRouteActions = new Set(["navigate", "filter", "sort", "show-all", "accepted-write", "invalid-email", "invalid-price"]);
 
 // A semantic DOM observation, not an application-provided "hydrated" mark.
 export function semanticSignature() {
@@ -106,6 +107,26 @@ export async function waitForAstroRoute(page, prior, deadline) {
   }
   throw timeout;
 }
+
+export async function waitForInitialReactHydration(page, deadline) {
+  // Synchronize the initial read, not the readiness verdict. React can still
+  // mutate input attributes after the load and network-idle events.
+  const timeout = new Error("React initial hydration did not finish within the action deadline");
+  while (performance.now() < deadline) {
+    let timer;
+    try {
+      const ready = await Promise.race([
+        page.evaluate(() => Number.isFinite(globalThis.__hydratedAt)
+          && globalThis.__hydratedAt >= 0 && globalThis.__hydratedAt <= performance.now()),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(timeout), Math.max(0, deadline - performance.now())); }),
+      ]);
+      if (performance.now() >= deadline) throw timeout;
+      if (ready) return;
+    } finally { clearTimeout(timer); }
+    await new Promise((resolve) => setTimeout(resolve, Math.max(0, Math.min(25, deadline - performance.now()))));
+  }
+  throw timeout;
+}
 function message(step, locale, record) {
   if (step.kind === "invalid-email") return labels[locale].invalid_email;
   if (step.kind === "invalid-price") return labels[locale].invalid_price;
@@ -140,7 +161,7 @@ export async function readStore(base, specification, request, observation = null
     return { ...observed, outcome: "read" };
   } catch (e) { e.readback = { ...observed, reason: e.message }; throw e; }
 }
-export async function dispatch(page, step, deadline) {
+export async function dispatch(page, step, deadline, pinnedForm = null) {
   const options = () => {
     if (deadline === undefined) return undefined;
     const timeout = deadline - performance.now();
@@ -156,7 +177,21 @@ export async function dispatch(page, step, deadline) {
     await form.locator('[name="sort"]').selectOption(step.query.sort ?? "asc", options());
     return form.locator('[type="submit"]').click(options());
   }
-  const form = page.locator(".marketplace__alert form");
+  if (pinnedForm) {
+    const controls = [];
+    try {
+      for (const selector of ['[name="email"]', '[name="target_price"]', '[type="submit"]']) {
+        const control = await pinnedForm.$(selector);
+        assert.ok(control, nuxtSubmitMissing);
+        controls.push(control);
+      }
+      await controls[0].fill(step.input.email, options());
+      await controls[1].fill(step.input.target_price, options());
+      if (step.kind === "invalid-email") await pinnedForm.evaluate((f) => { f.noValidate = true; });
+      return await controls[2].click(options());
+    } finally { await Promise.all(controls.map((control) => control.dispose().catch(() => {}))); }
+  }
+  const form = page.locator(bindingFormSelector);
   await form.locator('[name="email"]').fill(step.input.email, options());
   await form.locator('[name="target_price"]').fill(step.input.target_price, options());
   // Only bypass HTML validation for the server-invalid test. Native submit,
@@ -177,16 +212,18 @@ export async function runJourney({ browser, app, base, profile, records, readbac
   const context = await observedContext(browser, { javaScriptEnabled: profile.js, viewport: environment.viewport, serviceWorkers: "block", reducedMotion: "reduce" }, observation, "application");
   if (observation) evidence.context = observation.byContext.get(context).id;
   const traceCortenLanding = app === "corten" && profile.js;
+  const traceAstro = app === "astro" && profile.js;
   const traceLeptos = app === "leptos" && profile.js;
   const traceSvelteKit = app === "sveltekit" && profile.js;
   const traceHotwire = app === "rails" && profile.js;
-  if (!traceCortenLanding && !traceLeptos && !traceSvelteKit && !traceHotwire) await context.addInitScript(installResourceObserver);
+  const traceNuxt = app === "nuxt" && profile.js;
+  if (!traceCortenLanding && !traceAstro && !traceLeptos && !traceSvelteKit && !traceHotwire && !traceNuxt) await context.addInitScript(installResourceObserver);
   context.setDefaultTimeout(settings.actionTimeoutMs); context.setDefaultNavigationTimeout(settings.actionTimeoutMs);
   let network, lifecycle, resources, bindings, documentResources;
   const runtimeErrors = [];
   const started = performance.now();
   const leptosWrites = app === "leptos" && profile.js;
-  evidence.clock = { origin: "node.performance.now", startedAt: started, ...(observation || leptosWrites ? { timeOrigin: performance.timeOrigin } : {}) };
+  evidence.clock = { origin: "node.performance.now", startedAt: started, ...(observation || leptosWrites || traceNuxt ? { timeOrigin: performance.timeOrigin } : {}) };
   const upstream = new UpstreamAudit(counters);
   evidence.upstreamLedger = upstream.ledger;
   const closeCaseContext = async () => {
@@ -211,14 +248,19 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     }
     lifecycle = new PlatformLifecycle(cdp, await browser.newBrowserCDPSession(), { javaScriptEnabled: profile.js,
       ...(traceLeptos ? { leptosHome: true } : {}), ...(leptosWrites ? { leptosWrites } : {}),
-      ...(traceSvelteKit ? { svelteKitData: true } : {}), ...(traceHotwire ? { hotwireHome: true } : {}) }); await lifecycle.enable();
+      ...(traceSvelteKit ? { svelteKitData: true } : {}), ...(traceHotwire ? { hotwireHome: true } : {}),
+      ...(traceAstro ? { astroHistory: true } : {}),
+      ...(app === "nuxt" ? { nuxtDocumentResources: true } : {}),
+      ...(app === "nuxt" || usesReplacementDocumentResources(app) ? { replacementHome: true } : {}) }); await lifecycle.enable();
     network.attachCDP(cdp, lifecycle);
     resources = new ResourceAudit(page, cdp, profile.js, lifecycle);
     await lifecycle.enableDomains(); await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
-    if (traceCortenLanding) await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})(true);`);
+    if (traceCortenLanding || traceAstro)
+      await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})(true);`, traceAstro ? "astro" : undefined);
     if (traceLeptos) await lifecycle.observeLeptosRegistrations(leptosResourceObserverSource);
     if (traceSvelteKit) await lifecycle.observeCortenRegistrations(`(${installResourceObserver.toString()})("sveltekit");`, "sveltekit");
     if (traceHotwire) await lifecycle.observeCortenRegistrations(hotwireResourceObserverSource, "hotwire");
+    if (traceNuxt) await lifecycle.observeCortenRegistrations(nuxtResourceObserverSource, "nuxt");
     if (environment.network) await cdp.send("Network.emulateNetworkConditions", environment.network);
     await cdp.send("Emulation.setCPUThrottlingRate", { rate: environment.cpu });
     await lifecycle.startObservation();
@@ -248,9 +290,27 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       const offset = network.rows.length, errorsAt = runtimeErrors.length, networkErrorsAt = network.failures.length;
       const before = await page.evaluate(semanticSignature);
       const nativeBefore = await page.evaluate(nativeDOM);
-      if (app === "nextjs" && profile.js && step.input) row.bindingWindow = await beginBindingWindow(cdp, lifecycle, resources,
+      if (profile.js && step.input && app === "nextjs") row.bindingWindow = await beginBindingWindow(cdp, lifecycle, resources,
         { instance: evidence.bindingInstance, case: profile.key, action: step.id });
-      row.formBefore = await nativeForm(page, nativeBefore, app, profile.js, cdp, Boolean(step.input), row.bindingWindow); row.componentsBefore = nativeBefore.components;
+      row.formBefore = await nativeForm(page, nativeBefore, app, profile.js, cdp, Boolean(step.input) && !traceNuxt, row.bindingWindow);
+      row.componentsBefore = nativeBefore.components;
+      const nuxtWrite = traceNuxt && Boolean(step.input);
+      let nuxtForm;
+      if (nuxtWrite) {
+        let stage = "mounted handle";
+        try {
+          if (row.formBefore) nuxtForm = await page.$(bindingFormSelector);
+          assert.ok(nuxtForm);
+          row.bindingWindow = await beginBindingWindow(cdp, lifecycle, resources,
+            { instance: evidence.bindingInstance, case: profile.key, action: step.id }, (observing) => { stage = observing; });
+          stage = "scoped handler inspection";
+          const receipt = await inspectScopedBinding(cdp, app, page.url(), row.formBefore.action, row.bindingWindow);
+          row.formBefore.enhancement = receipt.binding;
+          row.formBefore.bindingObservation = { trace: receipt.trace, reason: receipt.reason, window: row.bindingWindow.id };
+          row.bindingWindow.nuxtReceiptSha256 = nuxtBindingReceiptSha256(row.formBefore);
+          if (receipt.sites) row.bindingWindow.nuxtSites = receipt.sites;
+        } catch { row.failures.push(`Nuxt pre-dispatch form observation unavailable: ${stage}`); }
+      }
       if (row.bindingWindow) await finishBindingWindow(lifecycle, row.bindingWindow, row.formBefore?.enhancement);
       const leptosForm = leptosWrites && step.input ? await observeLeptosSubmit(page, row.formBefore) : null;
       if (leptosForm) {
@@ -278,11 +338,21 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       let astroBefore;
       try {
         let response;
+        let finishNuxtSubmit;
         try {
-          if (profile.js && evidence.architecture === "astro" && astroRouteActions.has(step.kind))
+          if (traceAstro && evidence.architecture === "astro" && astroEnhancedAction(step.kind))
             astroBefore = await readAstroAnnouncement(page, deadline);
+          if (nuxtWrite) {
+            assert.ok(nuxtForm && row.bindingWindow?.nuxtSites, nuxtSubmitMissing);
+            finishNuxtSubmit = await observeNuxtSubmit(cdp, row.bindingWindow);
+            assert.ok(finishNuxtSubmit, nuxtSubmitMissing);
+          }
           response = step.kind === "initial" ? await page.goto(base + step.path, { waitUntil: "load" })
-            : await dispatch(page, step, astroBefore ? deadline : undefined);
+            : await dispatch(page, step, astroBefore || nuxtWrite ? deadline : undefined, nuxtForm);
+          if (finishNuxtSubmit) {
+            const finish = finishNuxtSubmit; finishNuxtSubmit = null;
+            row.nuxtSubmit = await finish();
+          }
           if (response?.status) row.navigationResponse = { status: response.status(), path: new URL(response.url()).pathname };
           row.timing.dispatchMs = performance.now() - at;
           if (step.kind !== "initial") await waitForSemanticChange(page, before, row.observerTransitions, deadline);
@@ -292,11 +362,15 @@ export async function runJourney({ browser, app, base, profile, records, readbac
           await page.waitForLoadState("networkidle");
           await network.settle(offset, deadline, Boolean(step.input));
           if (astroBefore) await waitForAstroRoute(page, astroBefore, deadline);
+          if (profile.js && step.kind === "initial" && usesReplacementDocumentResources(app))
+            await waitForInitialReactHydration(page, deadline);
           if (profile.js) await observedFrame(page, deadline);
           await network.settle(offset, deadline, Boolean(step.input));
           row.timing.settledObservedMs = performance.now() - at;
         } finally {
           if (leptosForm) row.leptosSubmit = await leptosForm.finish();
+          try { if (finishNuxtSubmit) row.nuxtSubmit = await finishNuxtSubmit(); }
+          finally { await nuxtForm?.dispose().catch(() => {}); }
         }
         row.resourcesAtDOM = await resources.checkpoint();
         if (traceHotwire) {
@@ -332,8 +406,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
         row.domPassed = true;
       } catch (e) {
         // An isolated-world listener may still be installed. Do not read more
-        // page evidence; stop the journey and close the context in its finally.
-        if (e instanceof LeptosSubmitTeardownError) throw e;
+        // page evidence; stop the journey and close the context before sealing.
+        if (e instanceof LeptosSubmitTeardownError || e instanceof NuxtSubmitTeardownError) throw e;
         row.failures.push(e.message);
         // A timeout must retain the page that actually failed, not only the
         // planned action. Extraction may itself fail; retain that reason too.
@@ -361,18 +435,26 @@ export async function runJourney({ browser, app, base, profile, records, readbac
         if (releaseAt && releaseAt < deadline && performance.now() < releaseAt)
           await new Promise((resolve) => setTimeout(resolve, Math.ceil(releaseAt - performance.now())));
       }
+      if (traceAstro && row.resourcesAtDOM?.unattributedDetails?.length)
+        row.astroRuntimeAtDOM = await lifecycle.documentResourceReceipt(row.resourcesAtDOM);
       if (traceSvelteKit && row.resourcesAtDOM?.unattributedDetails?.length)
         row.svelteKitRuntimeAtDOM = await lifecycle.svelteKitResourceReceipt(row.resourcesAtDOM);
       if (traceHotwire && row.resourcesAtDOM?.unattributedDetails?.length)
         row.hotwireRuntimeAtDOM = await lifecycle.hotwireResourceReceipt(row.resourcesAtDOM);
+      if (traceNuxt && row.resourcesAtDOM?.unattributedDetails?.length)
+        row.nuxtRuntimeAtDOM = await lifecycle.documentResourceReceipt(row.resourcesAtDOM);
       row.resources = await resources.checkpoint();
       lifecycle.recordDocument(row.dom, row.resources);
       if (traceCortenLanding && row.resources.unattributedDetails?.length)
         row.cortenRuntimeResources = await lifecycle.cortenResourceReceipt(row.resources);
+      if (traceAstro && row.resources.unattributedDetails?.length)
+        row.astroRuntimeResources = await lifecycle.documentResourceReceipt(row.resources);
       if (traceSvelteKit && row.resources.unattributedDetails?.length)
         row.svelteKitRuntimeResources = await lifecycle.svelteKitResourceReceipt(row.resources);
       if (traceHotwire && row.resources.unattributedDetails?.length)
         row.hotwireRuntimeResources = await lifecycle.hotwireResourceReceipt(row.resources);
+      if (traceNuxt && row.resources.unattributedDetails?.length)
+        row.nuxtRuntimeResources = await lifecycle.documentResourceReceipt(row.resources);
       row.retired = resources.retired(previousResources, row.resources);
       if (previousResources && previousResources.realm !== row.resources.realm) {
         row.platformRetirement = { realm: previousResources.realm, retiredAt: at };
@@ -425,7 +507,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     evidence.failures.push(...evidence.steps.flatMap((s) => s.lifecycleFailures.map((f) => `${s.action.kind}: ${f}`)));
     const cleanupPhase = await upstream.begin("cleanup");
     evidence.nativeCleanup = await resources.cleanup({ timeoutMs: settings.maxCleanupMs, observationMs: settings.observationMs, network,
-      runtimeErrors, leptosHome: traceLeptos, svelteKit: traceSvelteKit, hotwire: traceHotwire });
+      runtimeErrors, leptosHome: traceLeptos, svelteKit: traceSvelteKit, hotwire: traceHotwire, nuxt: traceNuxt,
+      home: app === "nuxt" || usesReplacementDocumentResources(app) ? replacementHome : "/" });
     evidence.nativeCleanup.upstream = await upstream.end(cleanupPhase);
     const documentLanding = evidence.nativeCleanup.outcome === "unsupported" && evidence.nativeCleanup.retired?.owned === null
       && evidence.nativeCleanup.before?.realm !== evidence.nativeCleanup.after?.realm;
@@ -449,7 +532,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     if (!traceLeptos && !traceSvelteKit && !traceHotwire && evidence.nativeCleanup.outcome === "failed") evidence.failures.push(...evidence.nativeCleanup.failures);
   } catch (e) {
     evidence.failures.push(e.message);
-    if (e instanceof LeptosSubmitTeardownError) {
+    if (e instanceof LeptosSubmitTeardownError || e instanceof NuxtSubmitTeardownError) {
       evidence.steps.at(-1).failures.push(e.message);
       await closeCaseContext();
     }
@@ -477,6 +560,16 @@ export async function runJourney({ browser, app, base, profile, records, readbac
         evidence.functionalChecksPassed = false;
         row.failures.push("Next binding proof lacks its native pre-dispatch observation window");
         evidence.failures.push(`${row.action.id}: Next binding observation cannot replay`);
+      }
+    }
+    if (traceNuxt) for (const row of evidence.steps.filter((r) => r.action.input)) {
+      const posts = row.requests.filter((r) => r.method === "POST");
+      if (posts.length !== 1 || !nuxtActionWriteEndpoint(row, posts[0], evidence, profile.key)) {
+        evidence.functionalChecksPassed = false;
+        if (!row.failures.includes(nuxtSubmitMissing)) {
+          row.failures.push(nuxtSubmitMissing);
+          evidence.failures.push(`${row.action.id}: ${nuxtSubmitMissing}`);
+        }
       }
     }
     if (evidence.platformLifecycle) {
@@ -552,7 +645,12 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       && isDeepStrictEqual(evidence.requestLedger, evidence.harnessClosedRequestLedger)) evidence.lateHomeTail = lateHomeTail;
     if (lifecycle) try { await lifecycle.close(); } catch (error) { evidence.failures.push(`Platform observer detach: ${error.message}`); }
   }
-  if (evidence.steps.some((row) => row.resources && Object.values(row.resources.unattributed).some(Boolean)
+  if (usesReplacementDocumentResources(app) && profile.js) {
+    if (evidence.jsDocumentNavigationProof?.replacementDocumentResources?.length !== profile.steps.length)
+      evidence.gaps.push("Document resource proof unavailable");
+  } else if (traceNuxt ? evidence.jsDocumentNavigationProof?.nuxtDocumentResources?.length !== profile.steps.length
+    : traceAstro ? evidence.jsDocumentNavigationProof?.astroDocumentResources?.length !== profile.steps.length
+    : evidence.steps.some((row) => row.resources && Object.values(row.resources.unattributed).some(Boolean)
     && !(traceLeptos || traceSvelteKit || traceHotwire ? documentResources?.actions.includes(row.action.id)
       : accountsForActionResources(evidence.jsDocumentNavigationProof, row.action.id))))
     evidence.gaps.push("Native resources without provable marketplace ownership remain in the document-start ledger");

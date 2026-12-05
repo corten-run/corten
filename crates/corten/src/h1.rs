@@ -526,15 +526,10 @@ struct Conn<I> {
     read_failed: bool,
     /// Bytes still allowed after an upload was given up; never reset, as `ends` is terminal.
     discard_left: usize,
-    send_timeout: Option<Duration>,
-    /// A quiet wait after EOF or the discard cap, allocated only when needed: bytes written
-    /// at its last start and the deadline for more progress. Once the connection closes, the
-    /// closing drain's deadline ([`Conn::start_drain`]).
-    quiet: Option<(u64, Pin<Box<tokio::time::Sleep>>)>,
-    /// The runtime the server runs on has a clock, as it found once when it started
-    /// ([`has_clock`]). Without one no timer is made: no quiet wait is bounded, and the
-    /// connection closes without the closing drain.
-    clock: bool,
+    /// The bound on a quiet wait after EOF or the discard cap, and once the connection closes
+    /// the closing drain's deadline ([`Conn::start_drain`]). One field, as every connection
+    /// holds it from when it is accepted.
+    quiet: Quiet,
     /// The task has waited since the last answer's head was written: the date is brought up to
     /// date before the next is, and a body asked for more is asked after a look for its
     /// client's end ([`Conn::poll_body`]).
@@ -575,6 +570,41 @@ const PASSED: usize = 8_192 + 16_384;
 const QUIET: Duration = Duration::from_secs(60);
 /// The longest a closing connection reads past what its client sent behind the last answer.
 const DRAIN: Duration = Duration::from_millis(50);
+
+/// A connection's bound on a quiet wait ([`Conn::poll_quiet`]) and on its closing drain
+/// ([`Conn::start_drain`]): as large as a [`Duration`], the timer allocated only when one runs.
+enum Quiet {
+    /// The runtime the server runs on has no clock, as it found once when it started
+    /// ([`has_clock`]): no timer is made, no quiet wait is bounded, and the connection closes
+    /// without the closing drain.
+    Clockless,
+    /// No timer runs; a quiet wait is bounded by this: the send timeout, or [`QUIET`].
+    Idle(Duration),
+    /// A timer runs.
+    Timed(Pin<Box<Timed>>),
+}
+
+impl Quiet {
+    /// The quiet bound, where the runtime has a clock.
+    fn bound(&self) -> Option<Duration> {
+        match self {
+            Quiet::Clockless => None,
+            Quiet::Idle(bound) => Some(*bound),
+            Quiet::Timed(timed) => Some(timed.bound),
+        }
+    }
+}
+
+pin_project_lite::pin_project! {
+    struct Timed {
+        // What `Quiet::Idle` held.
+        bound: Duration,
+        // Bytes written when the quiet wait last started.
+        written: u64,
+        #[pin]
+        timer: tokio::time::Sleep,
+    }
+}
 
 /// Why an answer cannot go on, for [`Conn::end_with`].
 enum End {
@@ -633,9 +663,10 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             eof: false,
             read_failed: false,
             discard_left: PASSED,
-            send_timeout,
-            quiet: None,
-            clock,
+            quiet: match clock {
+                true => Quiet::Idle(send_timeout.unwrap_or(QUIET)),
+                false => Quiet::Clockless,
+            },
             waited: true,
             vectored,
         }
@@ -1022,25 +1053,23 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// there is no bound ([`has_clock`]): the wait lasts as long as the app's work does.
     #[inline(never)]
     fn poll_quiet(&mut self, cx: &mut Context<'_>, flushed: bool) -> io::Result<()> {
+        let Some(bound) = self.quiet.bound() else { return Ok(()) };
         if !flushed {
-            self.quiet = None;
+            self.quiet = Quiet::Idle(bound);
             return Ok(());
         }
-        let timeout = self.send_timeout.unwrap_or(QUIET);
-        if self.quiet.is_none() {
-            match timer(self.clock, timeout) {
-                Some(timer) => self.quiet = Some((self.gone, timer)),
-                None => return Ok(()),
+        if let Quiet::Idle(_) = self.quiet {
+            self.quiet = Quiet::Timed(timer(bound, bound, self.gone));
+        }
+        let Quiet::Timed(timed) = &mut self.quiet else { return Ok(()) };
+        let mut timed = timed.as_mut().project();
+        if *timed.written != self.gone {
+            *timed.written = self.gone;
+            if let Some(until) = tokio::time::Instant::now().checked_add(*timed.bound) {
+                timed.timer.as_mut().reset(until);
             }
         }
-        let Some((written, timer)) = &mut self.quiet else { return Ok(()) };
-        if *written != self.gone {
-            *written = self.gone;
-            if let Some(until) = tokio::time::Instant::now().checked_add(timeout) {
-                timer.as_mut().reset(until);
-            }
-        }
-        if timer.as_mut().poll(cx).is_ready() {
+        if timed.timer.poll(cx).is_ready() {
             return Err(io::Error::new(io::ErrorKind::TimedOut, "corten: no answer progress past the send timeout"));
         }
         Ok(())
@@ -1048,7 +1077,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
 
     /// The quiet bound has fired ([`Conn::poll_quiet`]).
     fn quiet_ran_out(&self) -> bool {
-        self.quiet.as_ref().is_some_and(|(_, timer)| timer.is_elapsed())
+        matches!(&self.quiet, Quiet::Timed(timed) if timed.timer.is_elapsed())
     }
 
     /// How [`serve`] ends a connection whose answer cannot go on ([`End`]). After a failed read
@@ -1933,7 +1962,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// closed with what is unread, which can reset the answer before it.
     #[cold]
     fn start_drain(&mut self, initial: usize) -> Option<usize> {
-        self.quiet = Some((self.gone, timer(self.clock, DRAIN)?));
+        let bound = self.quiet.bound()?;
+        self.quiet = Quiet::Timed(timer(bound, DRAIN, self.gone));
         Some(self.discard_left - initial)
     }
 
@@ -1961,8 +1991,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             return Poll::Ready(());
         }
         match &mut self.quiet {
-            Some((_, timer)) => timer.as_mut().poll(cx),
-            None => Poll::Ready(()),
+            Quiet::Timed(timed) => timed.as_mut().project().timer.poll(cx),
+            Quiet::Clockless | Quiet::Idle(_) => Poll::Ready(()),
         }
     }
 
@@ -1994,12 +2024,13 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     }
 }
 
-/// A timer that fires `after` from now, for the quiet bound or the closing drain, where the
-/// runtime has a clock (`clock`, [`has_clock`]); `None` where it has none.
+/// A timer that fires `after` from now, for the quiet bound or the closing drain, on a runtime
+/// that has a clock ([`has_clock`]): `bound` is the quiet bound it keeps, and `written` the bytes
+/// written as it starts.
 #[cold]
 #[inline(never)]
-fn timer(clock: bool, after: Duration) -> Option<Pin<Box<tokio::time::Sleep>>> {
-    clock.then(|| Box::pin(tokio::time::sleep(after)))
+fn timer(bound: Duration, after: Duration, written: u64) -> Pin<Box<Timed>> {
+    Box::pin(Timed { bound, written, timer: tokio::time::sleep(after) })
 }
 
 /// Whether the runtime this is called on has a clock (a time driver). On one built without it
@@ -2109,12 +2140,19 @@ where
                 });
                 answer.await
             };
-            let Ok((mut body, written)) = answered else {
-                // The handler did not answer before the quiet bound, and the 503 goes in its place;
-                // or a read failed (a reset, or a TLS stream's end without `close_notify`), and the
-                // answers already made go out if the transport takes them without waiting.
-                conn.end_with(if conn.quiet_ran_out() { End::Cut } else { End::Failed }).await;
-                return None;
+            // The error is dropped before the wait that follows it: one left in `answered` would be
+            // held across that wait, with room of its own in every connection's future.
+            let (mut body, written) = match answered {
+                Ok(answer) => answer,
+                Err(error) => {
+                    drop(error);
+                    // The handler did not answer before the quiet bound, and the 503 goes in its
+                    // place; or a read failed (a reset, or a TLS stream's end without
+                    // `close_notify`), and the answers already made go out if the transport takes
+                    // them without waiting.
+                    conn.end_with(if conn.quiet_ran_out() { End::Cut } else { End::Failed }).await;
+                    return None;
+                }
             };
             let Some((mut coding, mut last)) = written else {
                 conn.close().await;
@@ -2145,11 +2183,14 @@ where
                     // client gets the answers before it and no part of this one, as with hyper;
                     // otherwise what it has is cut short. After a failed read those answers go
                     // only as far as the transport takes them without waiting.
-                    Err(_) if conn.unwrite() => {
-                        conn.end_with(End::Cut).await;
+                    Err(error) => {
+                        // Dropped before the wait below, so it takes no room in the future.
+                        drop(error);
+                        if conn.unwrite() {
+                            conn.end_with(End::Cut).await;
+                        }
                         return None;
                     }
-                    Err(_) => return None,
                 }
             } else if conn.feed.is_some() && conn.finish_empty().await.is_err() {
                 // As for a response with a body, a reset can cancel an empty answer while the
@@ -2174,9 +2215,8 @@ where
                     let read = conn.poll_behind(cx);
                     conn.waited |= read.is_pending();
                     read
-                })
-                .await;
-                if read.is_err() {
+                });
+                if read.await.is_err() {
                     // The answer is whole; after a failed read of the body it and those before it
                     // go out only as far as the transport takes them without waiting.
                     conn.end_with(End::Failed).await;
@@ -2308,7 +2348,7 @@ mod tests {
             assert_eq!(conn.discard_left, PASSED.saturating_sub(bytes));
             assert_eq!(conn.eof, fin && bytes < PASSED, "an available EOF is not hidden by a positive read");
             conn.bound_wait(&mut cx, true).unwrap();
-            assert!(conn.quiet.is_some());
+            assert!(matches!(conn.quiet, Quiet::Timed(_)));
             tokio::time::advance(timeout + Duration::from_millis(1)).await;
             assert_eq!(conn.bound_wait(&mut cx, true).unwrap_err().kind(), io::ErrorKind::TimedOut);
         }

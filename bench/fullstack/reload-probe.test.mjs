@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -10,7 +10,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
 import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
-import { expectedShelf, fixturePath, heading, headingEdit, pair, pairOrder, sourceEdit, verifyShelf, withPairedSaves } from "./paired-reload-input.mjs";
+import { expectedShelf, fixturePath, heading, headingEdit, nextConfig, pair, pairedCheckout, pairedToolVersions, pairOrder, sourceEdit, verifyShelf, withPairedCheckout, withPairedReceipt, withPairedSaves } from "./paired-reload-input.mjs";
 import { linkedProbeGit, observeSave, probeHeadings, probeSourcePath, replaceProbeSource, watchDevStream, watchlistSource, withProbeCleanup, withProbeLock, withProbePage } from "./reload-probe.mjs";
 
 test("paired reload changes the same visible heading in each real home view and nothing else", () => {
@@ -41,6 +41,267 @@ test("paired reload refuses shared or unequal measurement slots before accessing
   for (const args of [["1234", "01234"], ["1234", "65536"], ["1234", "5678", "3"], ["1234", "5678", "2", "extra"]]) {
     assert.throws(() => execFileSync(process.execPath, [fileURLToPath(script), ...args], { timeout: 5000, stdio: "pipe" }),
       /Usage: node bench\/fullstack\/paired-reload\.mjs/);
+  }
+});
+
+function pairedGitFixture(t, overrides = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "corten-paired-checkout-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const primary = join(dir, "primary"), linked = join(dir, "linked");
+  const other = "next.config.ts";
+  const files = {
+    [nextConfig]: "{}\n", [other]: "export default {};\n", [fixturePath]: "{}\n", "Cargo.lock": "version = 4\n",
+    ".node-version": "26.13.1\n",
+    "bench/fullstack/apps/nextjs/package-lock.json": "{}\n",
+    ...Object.fromEntries(pair.map((input) => [input.path, `${input.anchor}\n`])),
+    ...overrides,
+  };
+  for (const [path, content] of Object.entries(files)) {
+    const file = join(primary, path);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, content);
+  }
+  const env = fixtureGitEnv();
+  const git = (args) => execFileSync("git", args, { cwd: primary, env, encoding: "utf8", timeout: 5000 }).trim();
+  git(["init", "--quiet"]);
+  git(["config", "core.autocrlf", "false"]);
+  git(["add", "--", ...Object.keys(files)]);
+  git(["-c", "user.name=Probe test", "-c", "user.email=probe@example.invalid", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "test"]);
+  git(["worktree", "add", "--quiet", "--detach", linked]);
+  return { primary, linked, checkout: linkedProbeGit(linked, env), commit: git(["rev-parse", "HEAD"]), files, other };
+}
+
+test("paired reload checks its version pin and installed tool manifests before reporting versions", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "corten-paired-tools-"));
+  t.after(() => rmSync(root, { recursive: true }));
+  const nextDir = "bench/fullstack/apps/nextjs";
+  const manifest = join(root, nextDir, "node_modules/next/package.json");
+  mkdirSync(dirname(manifest), { recursive: true });
+  const source = (path) => readFileSync(new URL(`../../${path}`, import.meta.url));
+  const harness = JSON.parse(source("package-lock.json"));
+  const nextLock = JSON.parse(source(`${nextDir}/package-lock.json`));
+  const node = `v${source(".node-version").toString().trim()}`;
+  const next = nextLock.packages["node_modules/next"].version;
+  const tracked = (path) => ({ bytes: path === "package-lock.json"
+    ? Buffer.from(JSON.stringify(harness)) : source(path) });
+  const capture = () => pairedToolVersions(root, tracked, node);
+  assert.throws(() => pairedToolVersions(root, tracked, "v0.0.0"), /needs the Node version in .node-version/);
+  assert.throws(capture, /installed next manifest does not match/);
+
+  writeFileSync(manifest, JSON.stringify({ name: "next", version: next }));
+  const observed = capture();
+  assert.equal(observed.node, node);
+  assert.equal(observed.next, next);
+  assert.equal(observed.playwrightTest, harness.packages["node_modules/@playwright/test"].version);
+  assert.equal(observed.playwright, harness.packages["node_modules/playwright"].version);
+  assert.equal(observed.playwrightCore, harness.packages["node_modules/playwright-core"].version);
+  assert.match(observed.harnessLockSha256, /^[0-9a-f]{64}$/);
+
+  writeFileSync(manifest, JSON.stringify({ name: "next", version: "0.0.0" }));
+  assert.throws(capture, /installed next manifest does not match/);
+  writeFileSync(manifest, JSON.stringify({ name: "next", version: next }));
+  delete harness.packages["node_modules/playwright-core"];
+  assert.throws(capture, /installed playwright-core manifest does not match/);
+});
+
+test("paired reload reads the exact root Node pin through linked-checkout source checks", async (t) => {
+  const { linked, checkout, files } = pairedGitFixture(t);
+  await withPairedCheckout(linked, checkout, async ({ tracked }) => {
+    assert.equal(tracked(".node-version").bytes.toString("utf8"), files[".node-version"]);
+    assert.throws(() => tracked(".git/config"), /repository-relative probe input path/);
+  });
+});
+
+test("paired reload withholds a receipt if the installed toolchain changes during sampling", async (t) => {
+  const nextDir = "bench/fullstack/apps/nextjs";
+  const appLock = `${nextDir}/package-lock.json`;
+  const source = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
+  const { linked, checkout, files } = pairedGitFixture(t, {
+    ".node-version": source(".node-version"),
+    "package-lock.json": source("package-lock.json"),
+    [appLock]: source(appLock),
+  });
+  const node = `v${files[".node-version"].trim()}`;
+  const next = JSON.parse(files[appLock]).packages["node_modules/next"].version;
+  const manifest = join(linked, nextDir, "node_modules/next/package.json");
+  const lock = join(linked, ".paired-reload");
+  mkdirSync(dirname(manifest), { recursive: true });
+  const install = (version) => writeFileSync(manifest, JSON.stringify({ name: "next", version }));
+  let samples = 0;
+  const run = (nextVersion) => withProbeLock(lock, (owned) =>
+    withPairedReceipt(linked, checkout, node, async ({ tracked }, versions) => {
+      assert.equal(versions.next, next);
+      const [corten, nextSite] = pair.map((input) => {
+        const { file, bytes } = tracked(input.path);
+        return sourceEdit(input, bytes, () => file, owned);
+      });
+      return withPairedSaves(corten, nextSite, async () => {
+        corten.save("Corten sample");
+        nextSite.save("Next sample");
+        samples++;
+        if (nextVersion) install(nextVersion);
+        return [12, 34];
+      });
+    }));
+  await assert.rejects(run(), /installed next manifest does not match/);
+  assert.equal(samples, 0, "a refused installation cannot start sampling");
+  install(next);
+  assert.deepEqual(await run(), [12, 34]);
+  await assert.rejects(run("0.0.0"), /installed next manifest does not match/);
+  assert.equal(samples, 2, "the changed installation should refuse only after sampling");
+  for (const { path } of pair) assert.equal(readFileSync(join(linked, path), "utf8"), files[path]);
+  assert.equal(existsSync(lock), false);
+});
+
+test("paired reload admits only an unstaged Next config rewrite in the linked checkout", (t) => {
+  const { linked, checkout, commit, files, other } = pairedGitFixture(t);
+  assert.equal(pairedCheckout(checkout), commit);
+  writeFileSync(join(linked, nextConfig), '{"include": [".next/types/**/*.ts"]}\n');
+  writeFileSync(join(linked, "untracked-build-output.txt"), "not part of tracked source");
+  assert.equal(pairedCheckout(checkout), commit);
+
+  const changed = /has tracked changes other than/;
+  writeFileSync(join(linked, other), "export default { reactStrictMode: false };\n");
+  assert.throws(() => pairedCheckout(checkout), changed);
+  writeFileSync(join(linked, other), files[other]);
+  checkout(["add", "--", nextConfig]);
+  assert.throws(() => pairedCheckout(checkout), changed);
+  // Even if the worktree would match HEAD, the staged update is still different.
+  writeFileSync(join(linked, nextConfig), files[nextConfig]);
+  assert.throws(() => pairedCheckout(checkout), changed);
+  checkout(["add", "--", nextConfig]);
+  assert.equal(pairedCheckout(checkout), commit);
+
+  for (const flag of ["assume-unchanged", "skip-worktree"]) {
+    checkout(["update-index", `--${flag}`, "--", other]);
+    writeFileSync(join(linked, other), "export default { reactStrictMode: false };\n");
+    assert.throws(() => pairedCheckout(checkout), /hidden or unmerged index paths/);
+    checkout(["update-index", `--no-${flag}`, "--", other]);
+    writeFileSync(join(linked, other), files[other]);
+  }
+  assert.equal(pairedCheckout(checkout), commit);
+});
+
+test("paired reload checks tracked source even if the Git filesystem monitor missed the edit", (t) => {
+  const { linked, checkout, other } = pairedGitFixture(t);
+  writeFileSync(join(linked, "fsmonitor.sh"), "#!/bin/sh\nprintf '%s\\0' token\n", { mode: 0o755 });
+  checkout(["config", "core.fsmonitor", "./fsmonitor.sh"]);
+  checkout(["config", "core.fsmonitorHookVersion", "2"]);
+  const status = ["status", "--porcelain=v2", "--untracked-files=no"];
+  checkout(status);
+  checkout(["update-index", "--fsmonitor-valid", "--", other]);
+  writeFileSync(join(linked, other), "export default { reactStrictMode: false };\n");
+  assert.equal(checkout(status), "", "ordinary Git status should miss the fixture change");
+  assert.throws(() => pairedCheckout(checkout), /has tracked changes other than/);
+});
+
+test("paired reload checks contents when the size and modification time did not change", (t) => {
+  const { linked, checkout, other } = pairedGitFixture(t);
+  const file = join(linked, other);
+  const stamp = new Date("2020-01-01T00:00:00.000Z");
+  utimesSync(file, stamp, stamp);
+  checkout(["config", "core.trustctime", "false"]);
+  checkout(["config", "core.checkStat", "minimal"]);
+  checkout(["update-index", "--refresh"]);
+  const clean = statSync(file);
+  writeFileSync(file, "export default [];\n");
+  utimesSync(file, stamp, stamp);
+  const changed = statSync(file);
+  assert.equal(changed.size, clean.size);
+  assert.equal(changed.mtimeMs, clean.mtimeMs);
+  assert.equal(checkout(["status", "--porcelain=v2"]), "", "ordinary Git status should miss the fixture change");
+  assert.throws(() => pairedCheckout(checkout), /has tracked changes other than/);
+});
+
+for (const name of ["hide-change", "unset", "unspecified"]) {
+  test(`paired reload refuses the Git clean filter ${name} that would hide a tracked source change`, (t) => {
+    const { primary, linked, checkout, other } = pairedGitFixture(t);
+    const content = Buffer.from("export default { reactStrictMode: false };\n");
+    writeFileSync(join(linked, other), content);
+    writeFileSync(join(primary, ".git", "info", "attributes"), `${other} filter=${name}\n`);
+    checkout(["config", `filter.${name}.clean`, "printf 'export default {};\\n'"]);
+    assert.equal(checkout(["hash-object", `--path=${other}`, "--stdin"], content), checkout(["rev-parse", `HEAD:${other}`]));
+    assert.throws(() => pairedCheckout(checkout), /content-transforming Git attributes/);
+  });
+}
+
+test("paired reload distinguishes untracked output from an intent-to-add index entry", (t) => {
+  const { linked, checkout, commit } = pairedGitFixture(t);
+  const newPath = "late-source.ts";
+  writeFileSync(join(linked, newPath), "export default {};\n");
+  assert.equal(pairedCheckout(checkout), commit);
+  checkout(["add", "--intent-to-add", "--", newPath]);
+  assert.throws(() => pairedCheckout(checkout), /has tracked changes other than/);
+});
+
+test("paired reload preserves its source refusal when temporary index cleanup fails", (t) => {
+  const { linked, checkout, other } = pairedGitFixture(t);
+  writeFileSync(join(linked, other), "export default { reactStrictMode: false };\n");
+  const remove = rmSync;
+  const failure = new Error("temporary index cleanup failed");
+  const hook = t.mock.method(fs, "rmSync", (dir, options) => {
+    remove(dir, options);
+    if (String(dir).startsWith(join(tmpdir(), "corten-paired-index-"))) throw failure;
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => pairedCheckout(checkout), (error) => {
+      assert.ok(error instanceof AggregateError);
+      assert.equal(error.errors[1], failure);
+      assert.equal(error.errors[0], error.cause);
+      assert.match(error.errors[0].message, /has tracked changes other than/);
+      return true;
+    });
+  } finally {
+    hook.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test("paired reload binds its fixture to the named commit instead of replacement refs", async (t) => {
+  const { linked, checkout, commit, files } = pairedGitFixture(t);
+  const file = join(linked, fixturePath);
+  writeFileSync(file, '{"replacement": true}\n');
+  checkout(["add", "--", fixturePath]);
+  const tree = checkout(["write-tree"]);
+  const replacement = checkout(["-c", "user.name=Probe test", "-c", "user.email=probe@example.invalid",
+    "commit-tree", tree, "-m", "replacement"]);
+  checkout(["replace", commit, replacement]);
+  writeFileSync(file, files[fixturePath]);
+  checkout(["add", "--", fixturePath]);
+  const replacedFixture = execFileSync("git", ["show", `${commit}:${fixturePath}`],
+    { cwd: linked, env: fixtureGitEnv(), encoding: "utf8", timeout: 5000 });
+  assert.equal(replacedFixture.trim(), '{"replacement": true}');
+  await withPairedCheckout(linked, checkout, async ({ commit: stated, fixture }) => {
+    assert.equal(stated, commit);
+    assert.equal(fixture.toString("utf8"), files[fixturePath]);
+  });
+});
+
+test("paired reload restores both sources and withholds samples when checked inputs change during the run", async (t) => {
+  const { linked, checkout, files, other } = pairedGitFixture(t);
+  const lock = join(linked, ".paired-reload");
+  const samples = [1, 2];
+  const run = (changedPath) => withProbeLock(lock, (owned) =>
+    withPairedCheckout(linked, checkout, async ({ tracked }) => {
+      const [corten, next] = pair.map((input) => {
+        const { file, bytes } = tracked(input.path);
+        return sourceEdit(input, bytes, () => file, owned);
+      });
+      return withPairedSaves(corten, next, async () => {
+        corten.save("Corten sample");
+        next.save("Next sample");
+        if (changedPath) writeFileSync(join(linked, changedPath), "changed after admission\n");
+        return samples;
+      });
+    }));
+  assert.deepEqual(await run(), samples);
+  for (const [path, error] of [[nextConfig, /build inputs changed/], [other, /has tracked changes other than/]]) {
+    await assert.rejects(run(path), error);
+    for (const input of pair) assert.equal(readFileSync(join(linked, input.path), "utf8"), files[input.path]);
+    assert.equal(existsSync(lock), false);
+    assert.equal(readFileSync(join(linked, path), "utf8"), "changed after admission\n");
+    writeFileSync(join(linked, path), files[path]);
   }
 });
 

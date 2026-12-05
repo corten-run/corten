@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
 import { classifyNoJSRequests, nativeNetworkRequests } from "./lifecycle.mjs";
-import { svelteKitDataProof, svelteKitDataType } from "./navigation.mjs";
+import { astroClientRouterPath, astroClientRouterSha256, svelteKitDataProof, svelteKitDataType } from "./navigation.mjs";
 import { nativeOriginId } from "./cancellations.mjs";
 import { encodedSha256 } from "./json-records.mjs";
 
@@ -103,11 +103,13 @@ function bindSameDocumentReads(evidence, network) {
   }
   if (!network.routeReads.length) return;
   const { steps, requestLedger: ledger } = evidence;
-  const clock = svelteKit || hotwire ? nativeRequestClock(j.events) : null;
   need(Array.isArray(steps), "Same-document parser URL requires an action ledger");
   const initial = steps[0]?.dom?.native;
+  const astro = evidence.architecture === "astro" && evidence.environment?.js === true && initial?.markers?.astro === true
+    && Array.isArray(initial.scriptPaths) && initial.scriptPaths.includes(astroClientRouterPath);
+  const clock = svelteKit || hotwire || astro ? nativeRequestClock(j.events) : null;
   // The native requests are Fetches; the semantic transports are not interchangeable.
-  const transport = evidence.architecture === "corten" ? "fetch"
+  const transport = evidence.architecture === "corten" || astro ? "fetch"
     : evidence.architecture === "hotwire" && initial?.turbo === true && initial.turboDisabled === false ? "turbo" : svelteKit ? "router" : null;
   need(transport, "Same-document parser URL requires a supported action ledger architecture");
   const ordered = (...times) => times.every((t, i) => finite(t) && (!i || times[i - 1] <= t));
@@ -205,6 +207,37 @@ function bindSameDocumentReads(evidence, network) {
         request.dispatch.receivedAt, request.terminal.receivedAt, request.body?.receivedAt, row.resourcesAtDOM.at, row.resources.at, doc.observedAt),
     "Same-document parser URL does not bind to the action, original Document or observation window");
     need(!svelteKit || clock?.startedAfter(request, row.dispatchStartedAt), "SvelteKit item request did not start after the action");
+    need(!astro || clock?.startedAfter(request, row.dispatchStartedAt), "Astro item request did not start after the action");
+    if (astro) {
+      const histories = j.events.filter((r) => r.event === "Page.navigatedWithinDocument" && r.frame === doc.frame
+        && row.dispatchStartedAt <= r.receivedAt && r.receivedAt <= doc.identityObservation.finishedAt);
+      const history = histories.at(-1), initiator = request.dispatch.astroInitiator;
+      const scripts = network.requests.filter(({ dispatch: d }) => d.frame === doc.frame && d.loader === doc.loader && d.path === astroClientRouterPath);
+      const [script] = scripts, realm = j.realms.find((r) => r.realm === doc.realm);
+      const matchesCaller = (receipt) => receipt?.realm === doc.realm && receipt.scope === doc.scope
+        && receipt.frame === doc.frame && receipt.loader === doc.loader && isDeepStrictEqual(initiator, {
+          scriptId: receipt.scriptId, context: receipt.context, uniqueId: receipt.uniqueId,
+          urlSha256: receipt.urlSha256, scriptSha256: receipt.scriptSha256,
+        });
+      // ClientRouter may update history state at the original address before
+      // the one change to the new URL. An intermediate destination is not proved.
+      need(j.contextConfiguration?.astroHistory === true && request.dispatch.initiator?.type === "script"
+        && typeof initiator?.scriptId === "string" && /^\d{1,16}$/.test(initiator.scriptId)
+        && initiator.context === realm?.context && initiator.uniqueId === doc.identityObservation.uniqueId
+        && matchesCaller(row.astroRuntimeAtDOM) && matchesCaller(row.astroRuntimeResources)
+        && scripts.length === 1 && script.dispatch.type === "Script" && script.dispatch.method === "GET"
+        && script.dispatch.redirectStatus === null && script.dispatch.sameDocumentOrigin === true && script.response?.status === 200
+        && script.dispatch.urlSha256 === initiator.urlSha256 && initiator.scriptSha256 === astroClientRouterSha256
+        && script.body?.bodySha256 === initiator.scriptSha256 && ordered(script.body.receivedAt, request.dispatch.receivedAt)
+        && history && histories.length <= 3
+        && histories.every((r) => r.navigationType === "historyApi" && r.loader === doc.loader && r.scheme === request.dispatch.scheme)
+        && before.identityObservation.documentSha256 !== doc.identityObservation.documentSha256
+        && histories.slice(0, -1).every((r) => r.path === before.path && r.urlSha256 === before.identityObservation.documentSha256)
+        && history.path === doc.path
+        && history.urlSha256 === doc.identityObservation.documentSha256
+        && ordered(request.terminal.receivedAt, history.receivedAt, row.resourcesAtDOM.at),
+      "Astro item fetch lacks a ClientRouter initiator and bound address change");
+    }
     const html = (r) => r?.method === "GET" && r.resource === "fetch" && typeof r.type === "string" && /^text\/html(?:\s*;|$)/i.test(r.type);
     const rows = Array.isArray(row.requests) ? row.requests.filter(svelteKit ? data : html) : [];
     const assigned = rows[0];

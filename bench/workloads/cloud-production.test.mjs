@@ -13,16 +13,17 @@ import { controllerPaths, nativePaths, parseProductionArgs, productionMain, prod
 import { benchPackagePaths, publicError } from "./droplet.mjs";
 import { captureValidation, localCompilerMissing } from "./cloud-validation-snapshot.mjs";
 import { createProviderEngine } from "./cloud-engine-test-fixture.mjs";
-import { fleetPlan, reservation, savedPlacement } from "./cloud-contract.mjs";
+import { fleetPlan, preloginUserData, reservation, savedPlacement } from "./cloud-contract.mjs";
 import { groupNames } from "./registry.mjs";
 import { bootstrapReadScript, remoteFiles, sourceUrl } from "./cloud-remote.mjs";
-import { providerFailure } from "./cloud-options.mjs";
+import { preloginUserDataFor, providerFailure } from "./cloud-options.mjs";
 import { registration as streamRegistration } from "./test-fixtures/control-stream-fixture.mjs";
 import { controlRegistration, controlRequest, guardianSha256 } from "./cloud-control-runtime.mjs";
 import { deploymentSha256 } from "./deployments.mjs";
 import { digest, extractArchive } from "./cloud-local.mjs";
 import { idleArchiveScript } from "./cloud-sealed-collection.mjs";
 import { fleetOperationPlan } from "./fleet.mjs";
+import { continuationAdmission, continuationLock } from "./group-continuation.mjs";
 import { fixtureGitEnv, withFixtureGitEnv } from "../../scripts/fixture-git.mjs";
 
 function productionHarness(t, flags = {}) {
@@ -1522,27 +1523,55 @@ test("current saved-verifier checkout requirement fails before any provider acce
   assert.ok(p.calls.every(([binary]) => binary === "git")); assert.equal(p.h.deletes, 0);
 });
 
-function groupProduction(t, flags = {}) {
-  flags.fleetGroup = groupNames[0];
+function groupProduction(t, flags = {}, singleGroup) {
+  const group = singleGroup ?? groupNames[0];
+  if (singleGroup) flags.fleetSlot = join("continuation", group);
+  flags.fleetGroup = group;
   const p = productionHarness(t, flags), root = dirname(p.h.base), path = join(root, "fleet-r21.json");
+  const continuationRoot = dirname(root), index = "[]";
+  if (singleGroup) writeFileSync(join(continuationRoot, "index.json"), index);
   const fleet = fleetPlan({ round: "r21", commit, token: "f".repeat(16), sshKey: "42", provider: { accountId, context },
-    tokens: Object.fromEntries(groupNames.map((group, i) => [group, (i + 1).toString(16).padStart(16, "0")])) },
-    undefined, undefined, { stagedPlacement: true });
+    tokens: Object.fromEntries((singleGroup ? [group] : groupNames).map((name, i) => [name, (i + 1).toString(16).padStart(16, "0")])) },
+    undefined, undefined, { stagedPlacement: true,
+      ...(singleGroup ? { single: { group, checkout: p.h.repo, indexSha256: digest(index) } } : {}) });
   writeFileSync(path, JSON.stringify(fleet));
-  const values = [...p.args("--detach"), "--group", groupNames[0], "--fleet", path];
+  const values = [...p.args("--detach"), "--group", group, "--fleet", path];
   return { p, path, fleet, values, async approval() {
     assert.equal(await productionMain([...values, "--print-approval"], p.deps), 3);
+    const continuation = singleGroup ? await continuationAdmission(continuationRoot, group, { repo: p.h.repo }) : undefined;
     const { subject, approvalSha256 } = await fleetOperationPlan({ root, round: "r21", detach: true }, { repo: p.h.repo,
       plan: (options, deps) => productionPlan(options, { ...deps, roleCheck: p.deps.roleCheck }),
-      run: (binary, argv, timeout = 60000) => p.deps.spawn(binary, argv, { timeout }) });
+      run: (binary, argv, timeout = 60000) => p.deps.spawn(binary, argv, { timeout }), continuation });
     const childApproval = p.stdout.at(-1).approvalSha256;
     assert.equal(subject.jobs[0].approvalSha256, childApproval);
     writeFileSync(join(root, "launch-intent.json"), JSON.stringify({ schema: "benchmark-group-fleet-staged-launch-intent/v1",
       approvalSha256, subject }));
     writeFileSync(join(root, ".fleet-operation.lock"), JSON.stringify({ pid: process.pid, approvalSha256 }));
+    if (singleGroup) writeFileSync(join(continuationRoot, continuationLock), JSON.stringify({ pid: process.pid, group }));
     return [...values, "--approve-reviewed-merged-ready", childApproval];
   } };
 }
+
+test("an approved single-group POST uses the exact SSH policy already saved in the launch state", async (t) => {
+  for (const [group, marked] of [["json-api", true], ["fullstack-browser", true], ["catalog-page", false]]) {
+    const g = groupProduction(t, {}, group), { h, deps } = g.p, fake = deps.providerRequest, posts = [];
+    deps.providerRequest = async (request) => {
+      if (request.method !== "POST") return fake(request);
+      posts.push({ path: request.path, body: request.body, state: h.saved() });
+      return { status: 422, value: null }; // Stop after observing the real composed request.
+    };
+    const approved = await g.approval();
+    await assert.rejects(productionMain(approved, deps), (error) => providerFailure(error)?.code === "create-http");
+    assert.equal(posts.length, 1, group);
+    const [{ path, body, state }] = posts;
+    assert.equal(path, "/v2/droplets");
+    assert.equal(state.group, group);
+    assert.equal(state.status, "creating");
+    assert.equal(state.sshKeepalive, marked || undefined, group);
+    assert.equal(body.user_data, marked ? preloginUserDataFor(true) : preloginUserData, group);
+    if (marked) assert.notEqual(body.user_data, preloginUserData);
+  }
+});
 
 test("v5 child CLI cannot launch without staged fleet admission or override its region", async (t) => {
   const g = groupProduction(t);

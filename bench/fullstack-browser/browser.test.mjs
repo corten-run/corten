@@ -511,6 +511,11 @@ test("pinned Nuxt 4.6.4 production form binds before its real fetch and independ
       assert.equal(nuxtWriteEndpoint(form, post, action), path);
       assert.equal(nuxtWriteEndpoint({ ...form, enhancement: { path, transport: "fetch" } }, post, action), null);
       assert.equal(nuxtWriteEndpoint({ ...form, bindingObservation: { ...form.bindingObservation, trace: [] } }, post, action), null);
+      for (const [field, wrong] of [
+        ["rawFunctionSha256", "3996b6920e849bc296ff1239ed97a7cfbad8f4dd04323637e7454e3776c6185b"],
+        ["forwardFunctionSha256", "d7619ff16a9e4ee77462d1541f223a5311c7dda3ea3ac247c827a263136d074b"],
+        ["forwardFunctionSha256", "0".repeat(64)],
+      ]) assert.equal(nuxtWriteEndpoint({ ...form, enhancement: { ...form.enhancement, [field]: wrong } }, post, action), null);
       assert.equal(nuxtWriteEndpoint(form, { ...post, path: "/api/marketplace/item_2" }, action), null);
       assert.equal(nuxtWriteEndpoint(form, { ...post, resource: "document" }, action), null);
       for (const url of [`${base}${path}?hidden=fixture`, `http://localhost${path}`]) {

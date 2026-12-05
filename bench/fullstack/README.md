@@ -1493,6 +1493,9 @@ three runs:
    The upload leaves out the working tree's own
    `results-<round>.progress` and `results-<round>.log` files, and `droplet.mjs` refuses an
    archive that holds one, as the clear comes before the upload is unpacked.
+   Without custom `TAR_OPTIONS`, the launcher uses those case-sensitive exclusions for untracked
+   files when checking image provenance. Tracked changes, staged changes and untracked files with
+   a different case still count.
    A droplet
    that does not answer for 15 minutes while `droplet.mjs` waits or collects is power-cycled,
    with the same effect (the full comparison only; `--collect` gives up, leaving the droplet,
@@ -1850,7 +1853,12 @@ three runs:
     inputs the same: checkout commit or launcher upload hash, tier/edge, repeat count, CPU sets,
     memory cap, storage driver and optional build loops. Start a new name if those differ or the
     old rows do not record them.
-    Old rows remain readable. A checkout must have no tracked edits. The full-stack launcher
+    Old rows remain readable. A checkout must have no tracked edits. `build.mjs` uses Git and
+    `tar` to stage its Docker contexts from the named commit before measuring anything. Local
+    untracked files, Git attributes outside the commit, and inherited tar options cannot change
+    those contexts; each uses its own committed `.dockerignore`. Start a new
+    round to use this source rule instead of adding to older local-checkout rows. The separate
+    warm Docker-build and editor diagnostics are not part of this snapshot. The full-stack launcher
     hashes a fresh upload once before unpacking it. On a reused host, `--from` requires that
     stamp and uses the existing extracted files without uploading the caller's current tree.
     On that path conformance records the image commit as unknown, not the caller's commit.
@@ -2861,10 +2869,20 @@ Chromium keeps a separate context per app, blocks service workers and off-origin
 and disables the HTTP cache through request interception. Local dev SSE and WebSocket are
 allowed. The saved samples include the write, native development rebuild/update, and Playwright
 visibility polling. They are not first-paint timestamps, production timings, or measurements of
-equal build work. The receipt records the checkout, declared fixture digest and observed shelf, lock digests, effective Next
-TypeScript config digest, browser, Node, host platform, sampling order and raw samples. Record the
-actual dev commands, toolchain versions, host and cache conditions beside it. This command does not
-publish a baseline.
+equal build work. The probe checks for tracked changes before sampling and after restoring both
+edits. It compares contents through a temporary Git index without cached file metadata or
+replacement refs. Normal line-ending normalization is allowed; other Git content transformations
+on tracked files are refused. An unstaged rewrite of the Next.js TypeScript config is the only
+allowed change; its effective bytes must match at both checks. Index flags that hide tracked
+changes and intent-to-add files are refused.
+The probe checks its own Node version and the reported versions in the installed Playwright and
+Next.js package manifests against the checkout's version pin and npm locks, before and after
+sampling. The receipt records those versions, both npm lock digests, the Cargo lock digest, the
+checkout, declared fixture digest and observed shelf, effective Next TypeScript config digest,
+browser, host platform, sampling order and raw samples. Package version checks do not verify the
+installed package bytes. The probe does not attest the running servers or observe edits
+made and reverted between checks. Record the actual dev commands, toolchain versions, host and
+cache conditions beside it. This command does not publish a baseline.
 
 No other editor or build should write in the worktree. The probe restores both originals after
 success or handled failure when it still owns their bytes, and emits no receipt if either restore

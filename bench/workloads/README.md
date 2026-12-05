@@ -163,6 +163,11 @@ node bench/workloads/run.mjs fullstack-browser w1 --build --out bench/fullstack-
 ```
 
 The first command only prints the exact native invocation and pending deployment intent.
+The separate read-only group plan (`node bench/workloads/plan.mjs json-api`) lists
+`execution.groupedFleet` for every group and points to the [cloud runbook](CLOUD.md).
+It does not check provider availability, reserve a host, authorize a launch, or validate
+a result. Catalog's fixed grouped placement is shown separately from standalone Catalog;
+for other groups use the exact placement and options saved by the fleet controller.
 Execution delegates to the group's own runner, preserving its defaults, native exit status
 and raw evidence. The browser example requires a new output directory and the native runner's
 explicit development round (`wN`).
@@ -334,8 +339,10 @@ per-group commands in [Implementation status](#implementation-status), not these
 No grouped `save-to-reload` implementation or qualified result is recorded. The
 [standalone paired probe](../fullstack/README.md#paired-save-to-visible-reload) covers one warm
 source edit in Corten Card Market and Next.js; the registry lists it separately in
-`standaloneDiagnostics`, outside the campaign contract. The serialized group inventory retains
-its older wording for compatible replay. It lists the
+`standaloneDiagnostics`, outside the campaign contract. The read-only `plan.mjs` output lists
+those diagnostics in the same separate field, not as group coverage or results. Its
+`retainedFamiliesNote` marks the historical wording in both copies of the group inventory,
+which is unchanged for compatible replay. The registry lists the
 [standalone Watchlist diagnostic](../fullstack/README.md#watchlist-save-to-visible-reload)
 separately as `watchlist-save-to-reload`, scoped to Corten. It observes a Rust edit in
 `corten dev` only; it supplies no comparative or grouped result.

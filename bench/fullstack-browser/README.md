@@ -340,7 +340,10 @@ Both block service workers and disable cache, including across the journey. Read
 visible/enabled native controls after load, not an app-supplied hydration timestamp. Recorded
 action times are host-observed dispatch/first semantic DOM change/settled upper bounds,
 including automation overhead; settled observations include Chromium's 500 ms network-idle
-interval. Arrival starts at `about:blank`, not the historical cross-site start profile;
+interval. The initial JS snapshot for TanStack Start and React Router also waits within
+the action deadline for their existing hydration marker so input writes during the commit
+cannot race the DOM read. The marker is neither timed separately nor accepted as proof of
+readiness, DOM contents, or cleanup. Arrival starts at `about:blank`, not the historical cross-site start profile;
 COOP process switching is not controlled. These are not precise paint or hydration measurements.
 Request byte observations
 include HTML/CSS/JS/WASM/data, encoded body sizes, decoded body lengths and Playwright's
@@ -587,9 +590,19 @@ new route announcer to contain text and the native view transition to end, withi
 existing action deadline. The visible-change timestamp is taken before this wait.
 The prior announcement and action dispatch share that deadline. Each poll reads
 the realm and announcement together without retaining the old node or taking a
-resource-ownership sample.
-No-JavaScript and document replacements keep their existing checks. This changes
-when the stable DOM is read, not request attribution, DOM mutation refusal or cleanup.
+resource-ownership sample. ClientRouter's seven persistent registrations must
+match the exact served module and live document at both action checkpoints.
+An enhanced action cannot replace the document. For item-route reads, the
+first native fetch caller after the harness wrapper must have the same parsed
+script ID and live context as the ClientRouter at both checkpoints, with a
+digest matching its served response in that loader. A bounded prefix of
+history updates at the old address may precede the one exact destination
+before the DOM checkpoint; no further history events are admitted through
+the settled identity read. The first Home sample must be clear
+of unassigned work, and no ClientRouter script may load on Home.
+The final action's live and retired scope inventory must still match at the
+pre-Home sample. Retired roots must be empty, and Home uses an ordinary document
+navigation to a layout without ClientRouter. No-JavaScript keeps its existing checks.
 
 `mutationProbes` captures separate real HTTP POSTs through the same cookie jar after the
 journey: a foreign Origin, cross-site Fetch Metadata, and a missing record. It discovers the
@@ -748,6 +761,15 @@ resource or framework transport checks. An eligible full-document cleanup still 
 settled, clean live landing through the terminal window; the dead DOM and counts are not
 invented. See [the JS replacement proof and its limits](LIFECYCLE.md#js-enabled-document-replacement).
 
+TanStack Start and React Router link to `/?marketplace-cleanup=1` from Marketplace as a fresh document without scripts.
+Chromium must observe that exact Home request; ordinary `/` still hydrates for the separate Fullstack timing runner. In their JS cases,
+the exact global listener registrations on Window and Document must stay stable at both
+checkpoints of each action within one proved document, and again just before Home. The
+Marketplace scope must stay live and unchanged within that document. React Router has the
+same requirement for listeners on connected elements outside that scope. The separate native
+proof must confirm the old document was destroyed and Home is clean. This does not excuse
+new registrations, timers, subscriptions, or retained resources on a replaced Marketplace scope.
+
 `lifecycle.mjs` correlates observed instrumentation realms with native default execution
 contexts, frame/loader commits, target discovery and page WebSocket/EventSource receipts.
 The native journal is frozen before harness context closure; the post-harness journal is
@@ -810,6 +832,22 @@ With the pinned tools and Docker available, set `CORTEN_NATIVE_LEPTOS=1` and
 run `node --test bench/fullstack-browser/leptos-native.test.mjs` to build the
 production image and check the saved writes in a fixture and an API case.
 This local check does not qualify the selected cases or the full group.
+
+The fixed Nuxt benchmark app disables `experimental.appManifest`: it serves SSR
+against a fixed deployment with no manifest-dependent redirects or prerendered
+payload discovery. This turns off Nuxt's background manifest warmup and deployment
+update detection for future builds, including Catalog. It is an app-input change,
+not a timeout change or a recommendation for apps that use deployment updates.
+Browser replay requires the exact compiled submit wrappers and five document-owned
+listeners from the delivered runtime body and live default context. It requires the
+same registrations until observed retirement. For marked Home, replay binds the
+exact destination and live document through the terminal seal, rejects any
+main-frame URL change after landing and any landing Script
+requests, and checks that the resource checkpoints show no live registrations.
+The separate [Nuxt HTTP test](../fullstack/apps/nuxt/marketplace-http.test.mjs)
+checks for no script tags in the marked Home response, including inline scripts;
+the Browser parser receipt does not enumerate inline scripts. Unknown listeners,
+timers, and network traffic are not exempt.
 
 Every invocation also writes `captures/<app>.json` (`browser-journey-capture/v1`) and
 `captures/manifest.json` (`native-browser-strict-export/v1`). `capture.mjs` projects only

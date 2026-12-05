@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { browserCaptureSchema, validateBrowserCapture } from "../workloads/browser.mjs";
 import { candidates, settings as nativeSettings, sha256 } from "./contract.mjs";
-import { leptosActionProbesProved, leptosWriteEndpoint, leptosWriteMissing, navigationDestination, writeDestination } from "./navigation.mjs";
+import { leptosActionProbesProved, leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtSubmitMissing, writeDestination } from "./navigation.mjs";
+import { nuxtActionWriteEndpoint } from "./binding-window.mjs";
 import { reconcileRequests } from "./ledger.mjs";
 import { accountsForActionResources, replayDocumentNavigation, replayJSReplacement,
-  replayHotwireDocumentResources, replayLeptosDocumentResources, replaySvelteKitDocumentResources } from "./document-navigation.mjs";
+  replayHotwireDocumentResources, replayLeptosDocumentResources, replaySvelteKitDocumentResources, usesReplacementDocumentResources } from "./document-navigation.mjs";
 import { reconcileUpstream } from "./upstream.mjs";
 import { replayActionBinding } from "./binding-window.mjs";
 import { validateBindingArtifact } from "./binding-artifact.mjs";
@@ -69,6 +70,8 @@ export function projectCase(cell, profile, app, settings, bindingArtifact = null
     assert.deepEqual(jsNavigation, e.jsDocumentNavigationProof, "Stored JS document replacement proof differs from native receipts");
     assert.equal(jsNavigation.outcome, "proved", jsNavigation.reason);
   }
+  if (usesReplacementDocumentResources(app) && profile.js)
+    assert.equal(jsNavigation?.replacementDocumentResources?.length, profile.steps.length, "Document resource proof unavailable");
   const leptos = app === "leptos" && profile.js
     ? replayLeptosDocumentResources(e, profile, { observationMs: settings.cleanupObservationMs, maxCleanupMs: settings.maxCleanupMs,
       actionTimeoutMs: nativeSettings.actionTimeoutMs }, app) : null;
@@ -101,6 +104,16 @@ export function projectCase(cell, profile, app, settings, bindingArtifact = null
   }
   assert.ok(e && e.functionalChecksPassed && Array.isArray(e.failures) && !e.failures.length && Array.isArray(e.gaps) && !e.gaps.length, "Native failures or unresolved evidence gaps remain");
   assert.ok(e.clock?.origin === "node.performance.now" && Number.isFinite(e.clock.startedAt), "Native timestamp origin missing");
+  if (app === "nuxt" && profile.js) {
+    for (const row of e.steps.filter((r) => r.action.input)) {
+      const posts = row.requests.filter((r) => r.method === "POST");
+      assert.ok(posts.length === 1 && nuxtActionWriteEndpoint(row, posts[0], e, profile.key), nuxtSubmitMissing);
+    }
+    assert.ok(jsNavigation?.nuxtDocumentResources?.length === profile.steps.length && jsNavigation.cleanup === true,
+      "Nuxt document registration and retirement proof unavailable");
+  }
+  if (app === "astro" && profile.js)
+    assert.equal(jsNavigation?.astroDocumentResources?.length, profile.steps.length, "Astro document registration proof unavailable");
   assert.ok(e.provenance?.stillSameProcess, "Native process continuity not observed");
   assert.ok(navigation || jsNavigation?.cleanup || e.nativeCleanup?.outcome === "observed", "Retired native cleanup/probe not observed");
   const baseline = owned(e.resourceBaseline.unattributed);

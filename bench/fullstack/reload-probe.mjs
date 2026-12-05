@@ -11,8 +11,11 @@ export function linkedProbeGit(root, env = process.env) {
   if (Object.keys(clean).length !== Object.keys(env).length) {
     throw new Error("Remove inherited Git repository selectors before running the source probe");
   }
-  /** @param {string[]} argv @param {Buffer} [input] */
-  const git = (argv, input) => execFileSync("git", argv, { cwd: root, env: clean, encoding: "utf8", timeout: 5000, input }).trim();
+  /** @param {string[]} argv @param {Buffer} [input] @param {string} [isolatedIndex] */
+  const git = (argv, input, isolatedIndex) => execFileSync("git", ["--no-replace-objects", ...argv], {
+    cwd: root, env: isolatedIndex ? { ...clean, GIT_INDEX_FILE: isolatedIndex } : clean,
+    encoding: "utf8", maxBuffer: 8 * 1024 * 1024, timeout: isolatedIndex ? 30_000 : 5000, input,
+  }).trim();
   if (realpathSync(git(["rev-parse", "--show-toplevel"])) !== realpathSync(root) ||
       git(["rev-parse", "--path-format=absolute", "--git-dir"]) === git(["rev-parse", "--path-format=absolute", "--git-common-dir"])) {
     throw new Error("Use a dedicated linked worktree for the temporary source edit");
@@ -24,7 +27,7 @@ export const watchlistSource = "examples/watchlist/src/home.rs";
 
 /** @param {string} root @param {string} [path] */
 export function probeSourcePath(root, path = watchlistSource) {
-  if (!path.split("/").every((part) => /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/.test(part))) {
+  if (path !== ".node-version" && !path.split("/").every((part) => /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/.test(part))) {
     throw new Error("Use a repository-relative probe input path");
   }
   const file = join(realpathSync(root), path);
