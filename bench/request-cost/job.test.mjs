@@ -97,7 +97,10 @@ function fixture(t, { merged = true, escapedPath = false, realPlan = false } = {
   const [copy, checkout, builds, calls] = ["kit", "checkout", escapedPath ? "builds\\with a backslash" : "builds", "calls"].map((name) => join(at, name));
   mkdirSync(copy);
   mkdirSync(checkout);
-  for (const file of ["job.sh", "requests.mjs"]) copyFileSync(join(kit, file), join(copy, file));
+  copyFileSync(join(kit, "job.sh"), join(copy, "job.sh"));
+  // Exercise the real case list without keeping a second list of its module dependencies.
+  const requests = new URL("./requests.mjs", import.meta.url).href;
+  writeFileSync(join(copy, "requests.mjs"), `export { cases } from ${JSON.stringify(requests)};\n`);
   for (const [name, lines] of Object.entries(standIns)) writeFileSync(join(copy, name), `${name.endsWith(".sh") ? "#!/bin/sh\n" : ""}${lines.join("\n")}\n`);
   copyFileSync(join(copy, "count.mjs"), join(copy, "idle.mjs"));
   if (realPlan) {

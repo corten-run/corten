@@ -75,6 +75,11 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `switch`, `switch-own` | `switch`, with `App::own_http1` off and on | `GET /socket` with a WebSocket handshake, once per connection | 101, `Connection: upgrade`, `Upgrade: websocket`, the expected `Sec-WebSocket-Accept`, `88 00` (an empty WebSocket close frame, hexadecimal), then EOF |
 | `close`, `close-own` | `switch`, with `App::own_http1` off and on | `GET /socket` with `Connection: close`, once per connection | 200, `Connection: close`, length-framed `ok`, then EOF |
 | `quiet-timeout-own`, `quiet-timeout-10-own` | `quiet`, with `App::own_http1(true)` and a 4 ms send timeout | `GET /wait` over HTTP/1.1 or HTTP/1.0, then close only the client's writing side while the handler stays pending | Bodyless 503 at the request's HTTP version, `Cache-Control: private, no-store`, `Connection: close` only for HTTP/1.1, then clean EOF |
+| `half-close-reply-own` | `fin-reply`, with `App::own_http1(true)` and the default send timeout | HTTP/1.1 `GET /wait`, then close only the client's writing side while the handler waits for the socket's EOF | Plain `200` with `waited`, one `Content-Length`, no `Connection` field, then clean EOF |
+| `abandoned-upload-cap-own` | `discard`, with `App::own_http1(true)` and a 4 ms send timeout | An HTTP/1.1 POST with `Expect: 100-continue`: send one byte to the handler, then 24 KiB to discard, without completing the body or sending FIN | One exact interim 100, then an empty 503 with `Cache-Control: private, no-store` and `Connection: close`, then clean EOF |
+| `closing-drain-own` | `switch`, with `App::own_http1(true)` over plain TCP | `GET /socket` with `Connection: close`, then 128 queued GETs and FIN on that socket | One length-framed 200 with `ok` and `Connection: close`, then clean EOF |
+| `body-reset-own` | `api`, with `App::own_http1(true)` | `POST /baseline11?a=1&b=2` with `Expect: 100-continue`, one byte of the declared 400, then TCP reset after that byte is read | One exact `100 Continue` before the reset; no final reply is expected |
+| `stalled-offer-own` | `stalled-offer`, with `App::own_http1(true)` and a probe-only transport wrapper | Sixteen small numbered GETs, then FIN; the wrapper keeps the writer pending until it presents the read error | Sixteen whole 200s with bodies 1 to 16 in order, then clean EOF |
 | `unstaged` | `api` | `GET /unstaged11?a=1&b=2`: the same answer from a route that says `unstaged` | `3` |
 | `pipeline` | `api` | `GET /pipeline`: an `unstaged` route | `ok` |
 | `text` | `pages` | `GET /text` | `ok` |
@@ -111,8 +116,9 @@ for review; it does not measure native submission or browser work.
 
 **The cases with the switch on.** The probe explicitly selects the connection, regardless of
 the app default: every case without `-own` runs on hyper. All but `get-handed-own`,
-`quiet-timeout-own` and `quiet-timeout-10-own` repeat requests on hyper, so that a change to
-Corten's own HTTP/1.1 connection
+`quiet-timeout-own`, `quiet-timeout-10-own`, `half-close-reply-own`,
+`abandoned-upload-cap-own`, `closing-drain-own`, `body-reset-own` and
+`stalled-offer-own` repeat requests on hyper, so that a change to Corten's own HTTP/1.1 connection
 ([design Choice 78](../../docs/design.md#choice-own-http1)) is counted. These include the bare
 `get`, `unstaged` and `pipeline` (also 16 at a time), `get-browser` and `page-browser` with a
 browser's lines, and `unstaged-any-long`, whose head is longer than the connection's first read
@@ -410,6 +416,57 @@ maximum tick interval; the extra 250 ms gives the connection task and clock time
 The quiet-timeout cases instead use a 4 ms send timeout and the clock's 10 ms minimum tick.
 They use the same settle time and count the whole connection, including the clock's work.
 They do not isolate the quiet timer's cost or subtract the idle work of a faster tick.
+
+The delayed `200` uses the default send timeout. A probe-only wrapper notifies that connection's
+handler when a real read reports EOF; the handler yields before returning. The wrapper passes
+through the underlying reads and writes unchanged. The answer capture checks the wire only.
+For each counted quiet `503` or delayed `200` window (including allocation counts), the kit reads the serving thread's
+syscall trace: every accepted socket, including warm-up, must read exactly the request and then
+EOF on a nonempty read before its first write attempt. The write must eventually send bytes;
+the client checks the whole answer and clean EOF. In each serving-thread profile, every
+connection must arm the quiet timer, and only the timed-out connections may call the last-reply
+writer. The count includes the EOF notification, handler yield and turnover;
+it does not measure latency or the quiet bound's cost in isolation.
+
+The abandoned upload declares 32 KiB, waits for an exact HTTP/1.1 `100 Continue`, then sends one
+byte. The handler reads only that byte, drops the upload and stays pending. The driver waits
+for that read before sending the remaining 24 KiB. In counted windows the live syscall trace
+sets this boundary; answer-only runs observe the socket's received bytes and empty receive queue
+with Linux `ss`. Replay checks the interim write, the isolated application byte, and exact
+discard in reads of at most 4 KiB before the first final write attempt on every accepted socket.
+No peer EOF may precede the final reply. This counts the discard cap's quiet failure and
+connection's turnover together, not either in isolation. There is no switch-off counterpart
+with this discard policy.
+
+The closing drain uses the same route as `close-own` with a train of pipelined requests behind
+the closing one. The queued bytes exceed the initial read but fit inside the drain's bound.
+The client checks that only the closing request is answered. Beyond the complete reply, the
+count needs the serving thread's trace on every accepted socket: a successful write-side
+shutdown, a successful one-byte kernel read, then the rest of the queued bytes through peer
+EOF and close. At least one byte of the pipeline must already have been read before the
+first write attempt. A lone 200 or a receive before shutdown is not that evidence. There is no
+switch-off case for this particular plain TCP drain.
+
+The body reset uses the ordinary route that reads a full text body. After exactly one
+`100 Continue`, the client sends one byte, waits for it to be read, then resets the TCP
+connection instead of sending FIN. The count requires the serving thread to read that
+byte and then get Linux `ECONNRESET` on the same accepted socket while the declared body
+is still incomplete. Corten reports a read failure to the pending body reader. The
+trace must end with that socket closed. An answer-only capture holds just the interim
+reply; it does not prove what error the server read. The count includes connection
+turnover, not just error handling, and has no switch-off counterpart.
+
+The stalled offer uses a probe-only `serve_wrapped` transport. It holds output until
+the first write has returned pending and the real socket has read the client's FIN.
+It presents that EOF as `UnexpectedEof` and lets the pending writer take what it can in
+the same poll. A TCP reset could not demonstrate successful delivery of the replies.
+This is a controlled read error, not a TLS test or a claim that plain TCP treats FIN as
+an error. The serving thread's syscall trace has to show the whole request batch, then
+EOF, a single write of the small reply batch, write-side shutdown and close on every
+socket. The two Callgrind dumps also have to show calls to Corten's `Conn::offer` totaling
+one per connection in each window. The answer check requires all sixteen complete replies
+in order. The figures include all sixteen requests per connection and the wrapper, not
+just the offer. There is no switch-off equivalent to the Corten offer.
 
 The wait is not the proof. Both kinds of run count direct external calls to `free` whose
 Callgrind caller name contains `corten::watch::Clock`'s `start` or `tick` on a thread other
@@ -728,7 +785,8 @@ reading must carry the sweep proof.
 
 An ordinary answer capture contains one whole answer by its `Content-Length`, with nothing
 after it, and must match the case. The post-body pair instead has two length-framed answers in
-order, each checked against its request. A switch capture contains the 101 head and exactly
+order, each checked against its request. An abandoned-upload capture keeps the exact interim
+100 before its length-framed 503; neither frame may be missing. A switch capture contains the 101 head and exactly
 the expected WebSocket close frame. There is no `Content-Length` or `Transfer-Encoding` on
 that 101: the client reads through EOF, and the comparator bypasses the length parser and checks
 the complete saved bytes with the case oracle. Anything else is no figure or no answer, and a

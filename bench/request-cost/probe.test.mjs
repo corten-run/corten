@@ -8,8 +8,210 @@ import { mkdtempSync, appendFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Connection, send, sendEach } from "./probe.mjs";
+import { abandonedUpload, checkDiscardReads, CONTINUE, expectContinue } from "./abandoned-upload.mjs";
+import { checkClosingDrains } from "./closing-drain.mjs";
+import { checkBodyResets, resetUpload } from "./body-reset.mjs";
+import { checkFinReplies, quietCalls, witnessedQuiet } from "./fin-reply.mjs";
+import { checkOfferWrites, offerCalls } from "./stalled-offer.mjs";
 import { cases, postReadBounds } from "./requests.mjs";
 import { checkPostReads, checkSplitReads, followReads, POST_CLOSE_SEQUENCE } from "./split-reads.mjs";
+
+test("the abandoned-upload fixture never finishes its HTTP body and straddles the discard cap by one byte", () => {
+  const atCap = abandonedUpload(8123, true);
+  const below = abandonedUpload(8123, false);
+  assert.deepEqual(atCap.head, below.head);
+  assert.equal(atCap.head.latin1Slice(), "POST /discard HTTP/1.1\r\nHost: localhost:8123\r\nContent-Length: 32768\r\nExpect: 100-continue\r\n\r\n");
+  assert.deepEqual(atCap.first, Buffer.from("x"));
+  assert.deepEqual(below.first, atCap.first);
+  assert.equal(atCap.tail.length, 24 * 1024);
+  assert.deepEqual(below.tail, atCap.tail.subarray(1));
+  assert.ok(atCap.first.length + atCap.tail.length < 32768);
+});
+
+test("the upload waits for one exact interim answer rather than accepting a final or incomplete one", async () => {
+  async function* pieces(...chunks) { for (const chunk of chunks) yield Buffer.from(chunk); }
+  const wire = "HTTP/1.1 100 Continue\r\n\r\n";
+  const stream = pieces(wire.slice(0, 10), wire.slice(10), "final");
+  assert.deepEqual(await expectContinue(stream), Buffer.from(wire));
+  assert.deepEqual(await stream.next(), { value: Buffer.from("final"), done: false });
+  for (const wrong of ["HTTP/1.1 417 Expectation Failed\r\n\r\n", wire.slice(0, -1), wire + wire, wire + "premature final"]) {
+    await assert.rejects(expectContinue(pieces(wrong)), /not one exact 100 Continue/);
+  }
+});
+
+const accept = "SYSCALL[7,1](288) sys_accept4 ( 3, 0x10, 0x20, 526336 ) [sync] --> Success(0x4)";
+const close = "SYSCALL[7,1](3) sys_close ( 4 ) [sync] --> Success(0x0)";
+const read = (result, fd = 4, size = 4096, flags = 0) => `SYSCALL[7,1](45) sys_recvfrom ( ${fd}, 0x123, ${size}, ${flags}, 0x0, 0x0 ) ${result}`;
+const data = read("[sync] --> Success(0x25)");
+const eof = read("[sync] --> Success(0x0)");
+const write = (result = "[sync] --> Success(0x2)", fd = 4) => `SYSCALL[7,1](20) sys_writev ( ${fd}, 0x123, 1 ) ${result}`;
+const plan = { requestBytes: 37, connections: 1 };
+
+test("quiet-bound counts require the production arm and the expected last-reply branch", () => {
+  const part = (/** @type {string} */ name, /** @type {number} */ n) => `cfn=${name}\ncalls=${n} 0x0\n0x0 100\n`;
+  const unrelated = part("tokio::time::sleep", 240) + part("corten::h1::timer_elsewhere", 240) +
+    part("corten::h1::Conn<I>::write_last_again", 240) + part("probe::Conn<I>::write_last", 240);
+  const arm = part("corten::h1::timer", 239) + part("corten::h1::timer'2", 1);
+  const fire = part("<corten::h1::Conn<corten::watch::Watched<TcpStream>>>::write_last", 240);
+  assert.deepEqual(quietCalls(unrelated + arm + fire), { armed: 240, fired: 240 });
+  assert.deepEqual(quietCalls(unrelated + arm + fire.replace("cfn=", "fn=")), { armed: 240, fired: 0 });
+  assert.ok(witnessedQuiet(quietCalls(arm + fire), 240, true));
+  assert.ok(witnessedQuiet(quietCalls(arm), 240, false));
+  for (const [profile, timedOut] of [[unrelated, true], [fire, true], [arm, true], [arm + fire, false]]) {
+    assert.equal(witnessedQuiet(quietCalls(String(profile)), 240, Boolean(timedOut)), false);
+  }
+});
+
+test("a stalled offer's writes and shutdown follow that socket's EOF", async () => {
+  const plan = { requestBytes: 37, connections: 1 };
+  const shut = "SYSCALL[7,1](48) sys_shutdown ( 4, 1 ) [sync] --> Success(0x0)";
+  const complete = [accept, data, eof, write(), shut, close];
+  assert.deepEqual(await checkOfferWrites(complete, plan), plan);
+  assert.deepEqual(await checkOfferWrites([...complete, ...complete], { ...plan, connections: 2 }), { ...plan, connections: 2 });
+  for (const [lines, why] of [
+    [[accept, data, write(), eof, shut, close], /did not write the small batch once after EOF/],
+    [[accept, eof, write(), shut, close], /saw EOF before the whole batch/],
+    [[accept, data, read("[sync] --> Failure(0x68)"), write(), shut, close], /kernel read error rather than EOF/],
+    [[accept, data, read("[sync] --> Success(0)", 9), write(), shut, close], /did not write the small batch once after EOF/],
+    [[accept, data, eof, write(), write(), shut, close], /did not write the small batch once after EOF/],
+    [[accept, data, eof, write(), shut, shut, close], /did not shut its write side once/],
+    [[accept, data, eof, write(), close], /closed without the completed write-side shutdown/],
+    [[accept, data, eof, write(), shut], /lacks a completed close/],
+  ]) {
+    assert.ok(why instanceof RegExp && Array.isArray(lines));
+    await assert.rejects(checkOfferWrites(lines, plan), why);
+  }
+});
+
+test("a count uses calls to the production offer, not the adapter or a name prefix", () => {
+  const part = (name, n) => `cfn=${name}\ncalls=${n} 0x0\n0x0 100\n`;
+  const other = part("probe::stalled_offer::offer", 400) + part("corten::h1::Conn::offer_again", 5);
+  const hit = part("<corten::h1::Conn<corten::watch::Watched<probe::StalledOffer<TcpStream>>>>::offer", 239);
+  assert.equal(offerCalls(other + hit + part("corten::h1::Conn<I>::offer", 1)), 240);
+  assert.equal(offerCalls(other + hit.replace("cfn=", "fn=")), 0);
+});
+
+test("an incomplete body reset is proved by a same-socket read error after the interim and prefix", async () => {
+  const plan = { head: 37, first: 1, connections: 1 };
+  const continued = write(`[sync] --> Success(${CONTINUE.length})`);
+  const first = read("[sync] --> Success(1)");
+  const reset = read("[sync] --> Failure(0x68)");
+  const asyncReset = [read("--> [async] ..."), "SYSCALL[7,2](45) ... [async] --> Failure(0xb)", "SYSCALL[7,1](45) ... [async] --> Failure(0x68)"];
+  const prefix = [accept, data, continued, first];
+  const complete = [...prefix, ...asyncReset, close];
+  assert.deepEqual(await checkBodyResets(complete, plan), plan);
+  const two = { ...plan, connections: 2 };
+  const other = [accept.replace("Success(0x4)", "Success(0x5)"), ...[data, continued, first, reset, close].map(line => line.replace("( 4", "( 5"))];
+  assert.deepEqual(await checkBodyResets([...prefix, ...other.slice(0, -1), reset, close, other.at(-1)], two), two);
+  for (const [lines, why] of [
+    [[...prefix, eof, close], /saw EOF instead of a reset/],
+    [[...prefix, read("[sync] --> Failure(0x6e)"), close], /did not read ECONNRESET/],
+    [[...prefix, read("[sync] --> Failure(0x68)", 5), close], /closed without reading the reset/],
+    [[...prefix, read("[sync] --> Failure(0x68)", 4, 4096, 2), close], /closed without reading the reset/],
+    [[...prefix.slice(0, -1), reset, close], /did not read ECONNRESET after the first upload byte/],
+    [[...prefix, write("[sync] --> Failure(0xb)"), reset, close], /attempted a write outside the interim/],
+    [[...prefix, reset, write(), close], /attempted a write after the reset/],
+    [[...prefix, reset, write("[sync] --> Failure(0x20)"), close], /attempted a write after the reset/],
+    [[...prefix, reset], /lacks a completed socket close/],
+  ]) {
+    assert.ok(why instanceof RegExp && Array.isArray(lines));
+    await assert.rejects(checkBodyResets(lines, plan), why);
+  }
+});
+
+test("a closing drain proves the direct kernel read after writing and shutting the same socket", async () => {
+  const plan = { head: 37, tail: 4099, connections: 1 };
+  const shutdown = "SYSCALL[7,1](48) sys_shutdown ( 4, 1 ) [sync] --> Success(0x0)";
+  const first = read("[sync] --> Success(39)");
+  const one = read("[sync] --> Success(1)", 4, 1);
+  const rest = read("[sync] --> Success(4096)");
+  const complete = [accept, first, write(), shutdown, one, rest, eof, close];
+  assert.deepEqual(await checkClosingDrains(complete, plan), plan);
+  const two = { ...plan, connections: 2 };
+  assert.deepEqual(await checkClosingDrains([...complete, ...complete], two), two);
+  const other = complete.map((line, at) => at === 0 ? line.replace("Success(0x4)", "Success(0x5)") : line.replace("( 4", "( 5"));
+  const overlap = [...complete.slice(0, -2), ...other.slice(0, -2), ...complete.slice(-2), ...other.slice(-2)];
+  assert.deepEqual(await checkClosingDrains(overlap, two), two);
+  await assert.rejects(checkClosingDrains([...complete.slice(0, -1), ...complete], two), /reused a socket before closing it/);
+  await assert.rejects(checkClosingDrains([...complete.slice(0, -1), ...other], two), /lacks a completed socket close on connection 1/);
+  await assert.rejects(checkClosingDrains(complete, two), /accepted 1 of 2/);
+  for (const [lines, why] of [
+    [[accept, first, write(), one, rest, shutdown, eof, close], /did not shut its write side.*before draining/],
+    [[accept, first, write(), shutdown.replace(", 1 )", ", 0 )"), one, rest, eof, close], /saw EOF before draining/],
+    [[accept, first, write(), shutdown.replace("Success(0x0)", "Failure(0x9)"), one, rest, eof, close], /saw EOF before draining/],
+    [[accept, first, write(), shutdown, read("[sync] --> Success(1)", 8, 1), rest, eof, close], /did not read one byte directly/],
+    [[accept, first, write(), shutdown, read("[sync] --> Success(1)", 4, 2), rest, eof, close], /did not read one byte directly/],
+    [[accept, first, write(), shutdown, one, eof, close], /saw EOF before draining/],
+    [[accept, first, write(), shutdown, one, rest, close], /closed before the drain reached EOF/],
+    [[accept, first, write(), shutdown, one, rest, write(), eof, close], /attempted a write after shutdown/],
+    [[accept, data, write(), shutdown, one, rest, eof, close], /attempted a reply before reading any queued bytes/],
+    [[accept, first, write(), shutdown, one, read("[sync] --> Success(4096)", 4, 4097), eof, close], /read outside the bounded drain/],
+  ]) {
+    assert.ok(why instanceof RegExp && Array.isArray(lines));
+    await assert.rejects(checkClosingDrains(lines, plan), why);
+  }
+});
+
+test("the discard trace binds the interim, separate first byte, cap and final reply to each socket", async () => {
+  const plan = { head: 37, first: 1, tail: 4097, connections: 1 };
+  const continued = write(`[sync] --> Success(${CONTINUE.length})`);
+  const app = read("[sync] --> Success(1)");
+  const part = read("[sync] --> Success(4096)");
+  const last = read("[sync] --> Success(1)", 4, 1);
+  const again = { ...plan, connections: 2 };
+  const complete = [accept, data, continued, app, part, last, write(), close];
+  assert.deepEqual(await checkDiscardReads(complete, plan), plan);
+  assert.deepEqual(await checkDiscardReads([...complete, ...complete], again), again);
+  await assert.rejects(checkDiscardReads([...complete, ...complete], plan), /extra accept/);
+  await assert.rejects(checkDiscardReads(complete, again), /accepted 1 of 2/);
+  await assert.rejects(checkDiscardReads([...complete, ...complete.slice(0, -2)], again), /lacks a complete discard and later reply on connection 2/);
+  for (const [lines, why] of [
+    [[accept, data, continued, eof, app, part, last, write()], /saw EOF before the final reply/],
+    [[accept, data, continued, app, part, write("[sync] --> Failure(0xb)"), last, write()], /attempted the final reply before the cap/],
+    [[accept, data, continued, app, part, read("[sync] --> Success(1)", 8, 1), write()], /attempted the final reply before the cap/],
+    [[accept, data, continued, app, part, read("[sync] --> Success(1)", 4, 2), write()], /outside the bounded discard/],
+    [[accept, data, app, continued, part, last, write()], /separate app-byte read after the interim reply/],
+    [[accept, data, continued, read("[sync] --> Success(2)"), part, last, write()], /separate app-byte read/],
+    [[accept, continued, data, app, part, last, write()], /attempted the interim reply before the head/],
+    [[accept, data, write(`[sync] --> Success(${CONTINUE.length + 1})`), app, part, last, write()], /more than the interim reply/],
+  ]) {
+    assert.ok(why instanceof RegExp && Array.isArray(lines));
+    await assert.rejects(checkDiscardReads(lines, plan), why);
+  }
+});
+
+test("each serial accepted socket reads the whole request and EOF before replying", async () => {
+  const two = { ...plan, connections: 2 };
+  const lines = [accept, read("[sync] --> Failure(0xb)"), read("[sync] --> Success(17)"), read("[sync] --> Success(20)"),
+    write(undefined, 8), read("--> [async] ..."), "SYSCALL[7,2](45) ... [async] --> Success(0x19)", "SYSCALL[7,1](45) ... [async] --> Success(0x0)",
+    write("--> [async] ..."), "SYSCALL[7,1](20) ... [async] --> Success(0x2)", close,
+    accept, data, eof, write("[sync] --> Failure(0xb)"), write(), close];
+  assert.deepEqual(await checkFinReplies(lines, two), two);
+  await assert.rejects(checkFinReplies(lines, plan), /more than 1 connections/);
+  await assert.rejects(checkFinReplies(lines.slice(-6), two), /accepted 1 of 2/);
+});
+
+test("the HTTP reply alone, a failed read, a zero-length read, and another socket cannot prove EOF", async () => {
+  for (const fake of [undefined, read("[sync] --> Failure(0xb)"), read("[sync] --> Success(0x0)", 4, 0),
+    read("[sync] --> Success(0x0)", 4, 4096, 2), read("[sync] --> Success(0x0)", 8), eof.replace("[7,1]", "[7,2]")]) {
+    await assert.rejects(checkFinReplies([accept, data, ...(fake ? [fake] : []), write(), close], plan), /write before EOF/);
+  }
+  await assert.rejects(checkFinReplies([accept, data, write("[sync] --> Failure(0xb)"), eof, write(), close], plan), /write before EOF/);
+  await assert.rejects(checkFinReplies([accept, eof, write(), close], plan), /before the complete request/);
+  await assert.rejects(checkFinReplies([accept, data, eof, data, write(), close], plan), /unexpected request bytes/);
+});
+
+test("a failed or unrelated write does not complete the proof, even when the descriptor is reused", async () => {
+  for (const notAReply of [write(undefined, 8), write("[sync] --> Failure(0xb)"), write("[sync] --> Success(0x0)"), write("--> [async] ...")]) {
+    await assert.rejects(checkFinReplies([accept, data, eof, notAReply, close, accept, data, eof, write(), close], { ...plan, connections: 2 }), /lacks EOF followed by a reply on connection 1/);
+  }
+  await assert.rejects(checkFinReplies([accept, data, eof, close, write()], plan), /lacks EOF followed by a reply/);
+});
+
+test("a fatal read on the accepted socket cannot be followed by a clean FIN witness", async () => {
+  const reset = read("[sync] --> Failure(0x68)");
+  await assert.rejects(checkFinReplies([accept, data, reset, eof, write(), close], plan), /read a socket error/);
+});
 
 test("the live trace waits for a complete successful receive on the accepted descriptor", async () => {
   const dir = mkdtempSync(join(tmpdir(), "split-reads-"));
@@ -135,7 +337,78 @@ test("the live post turnover holds the body until its own head is read, then rec
 
 const ok = (/** @type {string} */ body, more = "", status = "200 OK") => `HTTP/1.1 ${status}\r\ncontent-length: ${body.length}\r\ndate: now\r\n${more}\r\n${body}`;
 
-test("quiet timeout receives the complete request and FIN before checking the versioned 503", async (t) => {
+test("the live discard case keeps its writing side open, sending the tail only after an isolated first read", async (t) => {
+  const name = "abandoned-upload-cap-own";
+  const final = ok("", "Connection: close\r\nCache-Control: private, no-store\r\n", "503 Service Unavailable");
+  const sockets = new Set();
+  let complete = 0;
+  const server = net.createServer({ allowHalfOpen: true }, (socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+    const { head, first, tail } = abandonedUpload(/** @type {number} */ (socket.localPort), true);
+    let unread = Buffer.alloc(0);
+    socket.on("data", (chunk) => {
+      unread = Buffer.concat([unread, chunk]);
+      if (unread.length === head.length) {
+        assert.deepEqual(unread, head);
+        socket.write(CONTINUE);
+      } else if (unread.length === head.length + 1) {
+        assert.deepEqual(unread.subarray(head.length), first);
+        server.emit("first");
+      } else if (unread.length === head.length + first.length + tail.length) {
+        assert.equal(socket.readableEnded, false);
+        assert.deepEqual(unread.subarray(head.length + first.length), tail);
+        complete++;
+        socket.end(final);
+      }
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise((resolve) => { for (const socket of sockets) socket.destroy(); server.close(resolve); }));
+  const { port } = /** @type {net.AddressInfo} */ (server.address());
+  const got = await sendEach(name, port, 3, 2000, {
+    async firstRead() { await once(server, "first", { signal: AbortSignal.timeout(1800) }); },
+  });
+  assert.equal(complete, 3);
+  assert.equal(got.latin1Slice(), CONTINUE + final.replace("date: now", "date: -"));
+});
+
+test("an unfinished upload sends a real reset only after the server reads the prefix", { skip: process.platform !== "linux" }, async (t) => {
+  const sockets = new Set();
+  const finishes = [];
+  const server = net.createServer({ allowHalfOpen: true }, (socket) => {
+    sockets.add(socket);
+    const { head, first } = resetUpload(/** @type {number} */ (socket.localPort));
+    let received = Buffer.alloc(0);
+    let code;
+    finishes.push(new Promise((resolve) => socket.once("close", (hadError) => {
+      sockets.delete(socket);
+      resolve({ received, code, hadError });
+    })));
+    socket.on("error", (error) => { code = /** @type {NodeJS.ErrnoException} */ (error).code; });
+    socket.on("data", (chunk) => {
+      received = Buffer.concat([received, chunk]);
+      if (received.equals(head)) socket.write(CONTINUE);
+      if (received.equals(Buffer.concat([head, first]))) server.emit("first");
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise((resolve) => { for (const socket of sockets) socket.destroy(); server.close(resolve); }));
+  const { port } = /** @type {net.AddressInfo} */ (server.address());
+  const name = "body-reset-own";
+  const answer = await sendEach(name, port, 3, 2000, {
+    async firstRead() { await once(server, "first", { signal: AbortSignal.timeout(1800) }); },
+  });
+  assert.deepEqual(answer, Buffer.from(CONTINUE));
+  assert.deepEqual(await Promise.race([
+    Promise.all(finishes),
+    once(server, "unexpected", { signal: AbortSignal.timeout(2000) }),
+  ]), Array(3).fill({ received: cases[name]?.request(port), code: "ECONNRESET", hadError: true }));
+});
+
+test("half-close and closing-drain cases send the complete request and FIN, and check the whole reply", async (t) => {
   const sockets = new Set();
   const received = [];
   let reply = "";
@@ -158,7 +431,9 @@ test("quiet timeout receives the complete request and FIN before checking the ve
   const policy = "Cache-Control: private, no-store\r\n";
   const full = ok("", `Connection: close\r\n${policy}`, "503 Service Unavailable");
   const old = ok("", policy, "503 Service Unavailable").replace("HTTP/1.1", "HTTP/1.0");
-  for (const [name, answer] of [["quiet-timeout-own", full], ["quiet-timeout-10-own", old]]) {
+  const successful = ok("waited", "Content-Type: text/plain; charset=utf-8\r\n");
+  const closing = ok("ok", "Connection: close\r\n");
+  for (const [name, answer] of [["quiet-timeout-own", full], ["quiet-timeout-10-own", old], ["half-close-reply-own", successful], ["closing-drain-own", closing]]) {
     assert.ok(name && answer);
     reply = answer;
     assert.equal((await sendEach(name, port, 1, 1500)).latin1Slice(), answer.replace("date: now", "date: -"));
