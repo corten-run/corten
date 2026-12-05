@@ -186,7 +186,7 @@ const MAP = (align, late = ".text.crc") => [row(0x1000, 0x400, 64, ".text"), row
 let made = 0;
 const PROBE = "fn main() {}\n";
 const numbered = (edit = () => {}) => (p) => { p.R = 2; p.workloads[0].K = 5; p.workloads[0].sizedFrom = "an A/A made up for a test"; p.pilot = { K: 30, why: "made up for a test" }; edit(p); };
-function results({ part = "gated", change = () => 0, edit = () => {}, align = 16, map = MAP(align), touch = () => {}, sizedFrom = null, phaseFrom = null, dry = null, model = "Made-up CPU", runId = RUN, answerHandoffs = false } = {}) {
+function results({ part = "gated", change = () => 0, edit = () => {}, align = 16, map = MAP(align), touch = () => {}, sizedFrom = null, phaseFrom = null, dry = null, model = "Made-up CPU", runId = RUN } = {}) {
   const dir = join(tmp, `run-${++made}`), work = join(dir, "work"), res = join(work, "results");
   mkdirSync(join(dir, "probe", "src"), { recursive: true });
   writeFileSync(join(dir, "probe", "src", "main.rs"), PROBE);
@@ -201,7 +201,6 @@ function results({ part = "gated", change = () => 0, edit = () => {}, align = 16
   const put = (f, text) => { mkdirSync(dirname(join(res, f)), { recursive: true }); writeFileSync(join(res, f), text); };
   if (dry) put("DRYRUN", "DRY RUN: a test of the scripts, read for nothing\n");
   put("run-id", `${runId}\n`);
-  if (answerHandoffs) put("answer-handoffs", `${runId}\n`);
   put("schedule.txt", readFileSync(join(work, "plan", "schedule.txt")));
   put("host-id.txt", `model ${model}\nmicrocode 0x1\nkernel 6.12.0\nos Debian GNU/Linux 13 (trixie)\n`);
   const sha = (name) => Buffer.from(name.padEnd(32, ".")).toString("hex"), used = new Set();
@@ -436,7 +435,8 @@ function sameHandoff(put, dir, proof) {
 
 test("new known GET reports require post-stop answer seals but historical GET reports still read", () => {
   const at = join("change-plain", "p001", "answers");
-  const dir = results({ answerHandoffs: true, touch: (_, put, r) => {
+  const runId = `sealed-v1-${RUN}`;
+  const dir = results({ runId, touch: (_, put, r) => {
     const bins = new Set();
     for (const s of r.schedule) {
       for (const b of sides(s.comparison, s.i, r.P, r.Q)) bins.add(b);
@@ -451,13 +451,19 @@ test("new known GET reports require post-stop answer seals but historical GET re
   const changed = report(dir);
   assert.equal(changed.exit, 1);
   has(changed.json.problems["change-plain"], "is not the verdict of the outcome");
+  const id = join(dir, "run-id");
+  writeFileSync(id, `${RUN}\n`);
+  const downgraded = report(dir);
+  assert.equal(downgraded.exit, 1);
+  has(downgraded.json.problems["change-plain"], `placement.txt line 4 is "run ${runId}", not "run ${RUN}"`);
+  writeFileSync(id, `${runId}\n`);
   writeFileSync(verdict, "answers: same\n");
   rmSync(join(dir, at, "confirmed.txt"));
   const missing = report(dir);
   assert.equal(missing.exit, 1);
   has(missing.json.problems["change-plain"], "confirmed.txt");
-  writeFileSync(join(dir, "answer-handoffs"), "not this run\n");
-  has(report(dir).json.refused, "answer-handoffs does not identify this run");
+  writeFileSync(id, `sealed-v2-${RUN}\n`);
+  has(report(dir).json.refused, "run-id is not a run's id");
   assert.equal(report(results()).exit, 0);
 });
 
@@ -702,6 +708,8 @@ test("replay labels the saved admission and rejects a pilot citing itself", () =
   assert.equal(offline.json.phaseAdmission.reverified, false);
   assert.match(offline.md, /Admission as recorded at resolution \(not re-verified by this replay\)/);
   assert.doesNotMatch(offline.md, /Admission checked/);
+  save({ run: `sealed-v1-${a.run}` });
+  assert.equal(report(dir).exit, 0);
   for (const fields of [{ run: RUN }, { plan: saved.plan }]) {
     save(fields);
     const self = report(dir);

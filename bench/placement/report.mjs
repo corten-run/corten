@@ -87,6 +87,8 @@ export function readPairs(file, onBytes) {
   });
 }
 
+const runIdPattern = /^(?:sealed-v1-)?[0-9a-f-]{36}$/;
+
 /** A results directory as run.sh left it: { refused: [why] } or the run with its placements. */
 export function read(dir) {
   const refused = [];
@@ -111,15 +113,9 @@ export function read(dir) {
   const hostId = Object.fromEntries(text("host-id.txt").replace(/\n$/, "").split("\n").map((l) => [l.split(" ")[0], l.slice(l.indexOf(" ") + 1).trim()]));
   if (saved.sized && saved.sized.model !== hostId.model) refused.push(`K was checked from an A/A read on "${saved.sized.model}", and this run's host is "${hostId.model}": an A/A sizes a run on its own setup`);
   const runId = text("run-id").trim();
-  if (!/^[0-9a-f-]{36}$/.test(runId)) refused.push("run-id is not a run's id");
-  let markedAnswers = false;
-  try {
-    markedAnswers = true;
-    if (!regularBytes(join(dir, "answer-handoffs")).equals(Buffer.from(`${runId}\n`))) refused.push("answer-handoffs does not identify this run");
-  } catch (e) {
-    if (e.code === "ENOENT") markedAnswers = false;
-    else refused.push(`answer-handoffs: ${e.message}`);
-  }
+  if (!runIdPattern.test(runId)) refused.push("run-id is not a run's id");
+  // The placement records must name this same ID, so a missing sidecar cannot turn a new run into a legacy read.
+  const markedAnswers = runId.startsWith("sealed-v1-");
   const dry = saved.dry ?? null;
   if (existsSync(join(dir, "DRYRUN")) !== Boolean(dry)) refused.push("the results and their plan do not agree on whether this is a dry run");
   let r;
@@ -132,7 +128,7 @@ export function read(dir) {
     if (a?.run === runId || a?.plan === planSha) refused.push("balanced-phase admission cites the run itself or its own plan");
     else if (!a || a.record !== r.phaseFrom || !Number.isFinite(a.explained) || a.explained < 0.5 || a.explained > 1 || a.eligible !== true || a.noSizeThrough !== K_MAX ||
         !Array.isArray(a.counts) || a.counts.length !== 16 || a.counts.some((n) => !Number.isInteger(n) || n < 3) ||
-        typeof a.cpuModel !== "string" || !a.cpuModel || typeof a.run !== "string" || !/^[0-9a-f-]{36}$/.test(a.run) ||
+        typeof a.cpuModel !== "string" || !a.cpuModel || typeof a.run !== "string" || !runIdPattern.test(a.run) ||
         typeof a.plan !== "string" || !/^[0-9a-f]{64}$/.test(a.plan)) refused.push("no usable ordinary pilot admission for the declared phaseFrom record");
     else if (a.cpuModel !== hostId.model) refused.push(`the qualifying ordinary pilot was read on '${a.cpuModel}', not this run's CPU model '${hostId.model}'`);
     if (part === "gated" && (saved.sized?.K !== K || saved.sized.balancedPhase !== true)) refused.push("a balanced-phase gated run needs a K checked from a balanced-phase A/A");

@@ -402,10 +402,11 @@ one of the commands above with its output under `<run dir>/log`:
    expected difference: `turns.sh` holds its two sides to each other, and this holds them to the
    release's body.
 
-   New runs write their run ID in `answer-handoffs`. Their standalone report checks
+   New `run-id` values start with `sealed-v1-`, and every placement records and must match that
+   same ID. Their standalone report checks
    the verification logs and each placement's `answers/confirmed.txt`, sealed difference, bodies
    and verdict, for the known GET as well as declarative requests. Historical known-GET runs
-   without that field still read their saved verdicts; historical declarative runs still require
+   with bare IDs still read their saved verdicts; historical declarative runs still require
    their existing request-bound proof. The seal detects changes relative to the recorded
    confirmation, not replacement of an entire evidence tree and its confirmations.
 4. It reads each gated part's `report.json`, keeps the row as `<run dir>/row.md` and then adds
