@@ -287,13 +287,19 @@ Finish records faults without requesting another command stop. The original samp
 times and first fault remain; there is no clean terminal clock or qualification.
 For each ordinary Browser removal, the runner waits at most two seconds for the
 next completed, clean sample. Only that sample grants one removal. Lock wait,
-terminal inspection and removal share a host-monotonic cutoff 800 ms after the
-sample's timestamp, leaving at least 200 ms of the unchanged one-second census
-budget. A late or missing grant refuses ordinary teardown. Already-failed runs
-still try exact-ID cleanup. The exclusive lock covers the terminal participant
-receipt through the Docker CLI's `close`, including SIGKILL on a client timeout.
-Client closure is not daemon acknowledgement; late daemon effects or a census
-that exhausts its budget still fail closed. Deadline faults use fixed codes for
+terminal inspection and removal share a host-monotonic cutoff measured from
+census start. The observer reserves the measured capture duration plus 50 ms
+(at least 200 ms) within the unchanged one-second census budget. If less than
+100 ms remains for removal, it waits for another clean sample within the same
+two-second request. A late or missing grant refuses ordinary teardown;
+already-failed runs can still try exact-ID cleanup if no CLI missed its cutoff.
+At cutoff an unsettled CLI fails teardown with
+`Browser Docker teardown CLI unsettled at cutoff`. The exclusive lock remains
+held through the CLI's `close`, even after SIGKILL. The runner retains the
+original container ID, does not retry or mutate the remaining resources, and
+does not qualify the run. Client closure is not daemon acknowledgement; late
+daemon effects or a census that exhausts its budget still fail closed.
+Deadline faults use fixed codes for
 lock wait, list, inspect and post-capture (`deadline-lock-wait`, `deadline-list`,
 `deadline-inspect`, `deadline-post-capture`).
 

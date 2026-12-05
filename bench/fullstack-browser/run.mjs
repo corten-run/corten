@@ -53,6 +53,7 @@ const docker = (args) => command("docker", args);
 const inspect = async (id) => JSON.parse(await docker(["inspect", id]))[0];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 class BrowserIsolationError extends Error {}
+const browserTeardownUnsettled = "Browser Docker teardown CLI unsettled at cutoff";
 export function captureLiveInputs(store, source) {
   return source.files.map((file) => {
     const body = readRegular(join(repo, file.path)), text = body.toString("utf8");
@@ -70,6 +71,7 @@ export function imageEvidence(info, commit) {
     buildContextSha256: labels["run.corten.browser.context-sha256"] ?? null };
 }
 export class OwnedDocker {
+  #retainedTeardownId;
   constructor(task, ledger = null, isolated = false, browserDockerGate) {
     this.task = task; this.ledger = ledger; this.isolated = isolated; this.containers = new Set(); this.images = new Set(); this.network = null;
     this.browserDockerGate = browserDockerGate;
@@ -104,6 +106,7 @@ export class OwnedDocker {
     const meta = this.participants.get(id), info = JSON.parse(await command("docker", ["inspect", id], budget()))[0];
     const image = JSON.parse(await command("docker", ["image", "inspect", info.Image], budget()))[0];
     const snapshot = participantSnapshot(info, image);
+    if (phase === "terminal") budget();
     this.record({ event: "participant", phase, ...meta, snapshot });
     this.volumes.set(id, snapshot.mounts.filter((m) => m.type === "volume").map((m) => m.volume));
     if (this.isolated && meta.role !== "artifact" && phase !== "terminal") {
@@ -144,6 +147,7 @@ export class OwnedDocker {
   }
   async remove(id, unpaced = false) {
     assert.ok(this.containers.has(id), "refusing cleanup of an unowned container");
+    if (this.#retainedTeardownId) throw new BrowserIsolationError(browserTeardownUnsettled);
     let info, observationError;
     try { info = await inspect(id); } catch (error) { observationError = error; }
     if (info) {
@@ -161,36 +165,60 @@ export class OwnedDocker {
       throw error;
     }
     const budget = () => {
+      if (this.#retainedTeardownId) throw new BrowserIsolationError(browserTeardownUnsettled);
       const remaining = deadline === undefined ? 30000 : deadline - browserMonotonicMs();
       if (remaining < 1) throw new BrowserIsolationError(browserTeardownRefusal);
       return remaining;
     };
-    let removed, late;
-    try {
+    const unsettled = () => {
+      this.#retainedTeardownId = id;
+      return new BrowserIsolationError(browserTeardownUnsettled);
+    };
+    const closing = (async () => {
       // A refused gate must not publish a terminal transition that a cleanup retry repeats.
       try { if (info && this.ledger) await this.participant(id, "terminal", budget); } catch (error) { observationError = error; }
-      removed = await commandResult("docker", ["rm", "-f", "-v", id], { timeout: budget() });
-      late = deadline !== undefined && (removed.timedOut || browserMonotonicMs() >= deadline);
+      const result = await commandResult("docker", ["rm", "-f", "-v", id], { timeout: budget() });
+      if (deadline !== undefined && (result.timedOut || browserMonotonicMs() >= deadline)) throw unsettled();
+      return result;
+    })().finally(() => unlock?.());
+    let timer, removed;
+    try {
+      if (deadline === undefined) removed = await closing;
+      else removed = await Promise.race([closing, new Promise((_, reject) => {
+        // Report the cutoff independently of close. Only closing owns the lock.
+        timer = setTimeout(() => reject(unsettled()), Math.max(0, deadline - browserMonotonicMs()));
+      })]);
+    } finally {
+      clearTimeout(timer);
     }
-    finally { unlock?.(); }
     if (!removed.timedOut && !removed.spawnError && !removed.signal && Number.isInteger(removed.code)) this.record({ event: "remove", kind: "container", id, code: removed.code });
-    if (late && (removed.timedOut || removed.spawnError || removed.signal || removed.code !== 0))
-      throw new BrowserIsolationError(browserTeardownRefusal);
     assert.ok(!removed.timedOut && !removed.spawnError && !removed.signal && removed.code === 0, "Owned Docker removal not acknowledged");
     this.containers.delete(id); await this.inventories("all");
-    if (late) throw new BrowserIsolationError(browserTeardownRefusal);
     if (observationError) throw observationError;
   }
   async cleanup(seal, unpaced = false) {
     const errors = [];
-    for (const id of [...this.containers]) try { await this.remove(id, unpaced); } catch (e) {
-      errors.push(e.message);
-      if (!unpaced && e instanceof BrowserIsolationError && this.containers.has(id)) {
-        // The attempt already failed. Still try the existing exact-ID cleanup
-        // when a faulted observer can no longer grant a slot.
-        unpaced = true;
-        try { await this.remove(id, true); } catch (failure) { errors.push(failure.message); }
+    const finish = async () => {
+      try { await this.inventories("all"); await this.inventories("owned"); } catch (error) { errors.push(error.message); }
+      return errors;
+    };
+    for (const id of [...this.containers]) {
+      if (this.#retainedTeardownId) break;
+      try { await this.remove(id, unpaced); } catch (e) {
+        errors.push(e.message);
+        if (!this.#retainedTeardownId && !unpaced && e instanceof BrowserIsolationError && this.containers.has(id)) {
+          // The attempt already failed. Still try the existing exact-ID cleanup
+          // when a faulted observer can no longer grant a slot.
+          unpaced = true;
+          try { await this.remove(id, true); } catch (failure) { errors.push(failure.message); }
+        }
       }
+    }
+    if (this.#retainedTeardownId) {
+      // A late daemon effect is possible even after CLI close. Keep custody
+      // instead of retrying the removal or mutating the remaining resources.
+      if (!errors.includes(browserTeardownUnsettled)) errors.push(browserTeardownUnsettled);
+      return finish();
     }
     if (this.network) try {
       const info = JSON.parse(await docker(["network", "inspect", this.network]))[0];
@@ -222,8 +250,7 @@ export class OwnedDocker {
         this.record({ event: "remove", kind: "image", id: image.Id, code: 0 });
       }
     } catch (e) { errors.push(e.message); }
-    try { await this.inventories("all"); await this.inventories("owned"); } catch (error) { errors.push(error.message); }
-    return errors;
+    return finish();
   }
 }
 export function browserDockerLimits(role, isolated) {

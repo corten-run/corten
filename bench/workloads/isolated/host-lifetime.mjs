@@ -20,6 +20,7 @@ const fields = ["cgroup.procs", "cgroup.events", "cpu.stat", "cpu.max", "cpuset.
 const root = "/sys/fs/cgroup";
 const sampleIntervalMs = 100, maximumSampleGapMs = 1000;
 const browserTeardownReserveMs = 200;
+const browserTeardownMarginMs = 50;
 const browserStorageYieldMs = 50;
 const browserDockerCaptureReserveMs = 50;
 const observationOperations = new WeakMap();
@@ -955,8 +956,10 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
   }
   function sample(timing, terminalGateDeadline) {
     const previous = lastSampleAt;
-    let scope;
-    const capture = browserSeal ? () => collectSample(timing, terminalGateDeadline, (processes) => { scope = processes; })
+    let scope, captureStarted;
+    const capture = browserSeal ? () => collectSample(timing, terminalGateDeadline, (processes, started) => {
+      scope = processes; captureStarted = started;
+    })
       : timing !== undefined || terminalGateDeadline !== undefined ? () => collectSample(timing, terminalGateDeadline) : collectSample;
     const observed = pending ? pending.transaction(capture) : capture();
     // Admission and capture commit precede notification: startup cancellation
@@ -970,10 +973,13 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
       }
       sealSamples.emit("sample", discontinuity || !!observed.docker.gaps.length);
       if (!closed && !observerError && !faultNotified && !discontinuity && !observed.docker.gaps.length) {
-        // Grant one removal after a complete sample; never renew its start time
-        // or spend the next census's reserve. hrtime is shared by both processes.
-        const remaining = Math.floor(lastSampleMono + maximumSampleGapMs - browserTeardownReserveMs - performance.now());
-        publishBrowserTeardownSample(captureGate.identity, browserMonotonicMs() + remaining);
+        // Leave enough time for another census like this one, plus a margin.
+        // An undersized slot does not consume the bounded IPC request.
+        const now = performance.now();
+        const reserve = Math.max(browserTeardownReserveMs, now - captureStarted + browserTeardownMarginMs);
+        const remaining = Math.floor(captureStarted + maximumSampleGapMs - reserve - now);
+        if (remaining >= sampleIntervalMs)
+          publishBrowserTeardownSample(captureGate.identity, browserMonotonicMs() + remaining);
       }
     }
     if (discontinuity || observed.docker?.gaps.length) {
@@ -1003,6 +1009,7 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
       const reserve = terminalGateDeadline === undefined && !(browser && timing !== undefined);
       return lockBrowserDocker(captureGate, false, gateDeadline, reserve ? browserDockerCaptureReserveMs + browserStorageYieldMs : 0);
     });
+    const captureStarted = recordScope && performance.now();
     try {
       observed = snapshot(path, executables, pending, lastSampleAt, timing, previousCensusProcesses, inline, gateDeadline);
       observedMono = captureGate ? performance.now() : undefined;
@@ -1041,7 +1048,7 @@ export async function beginLifetime({ campaign, binding, invocation, directory, 
     admitInlineLookups();
     if (executableCensus || inline) previousCensusProcesses = processes;
     samples++; lastSampleAt = observed.at; lastSampleMono = observedMono;
-    recordScope?.(processes);
+    recordScope?.(processes, captureStarted);
     return observed;
   }
   // The fresh bootstrap still waits for IPC outside this empty command scope.

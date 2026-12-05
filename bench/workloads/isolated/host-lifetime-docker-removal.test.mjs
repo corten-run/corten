@@ -471,6 +471,53 @@ test("r182: a late request waits for a fresh sample before the 683 ms Browser re
   assert.equal((await f.finish()).status, "verified", JSON.stringify(f.terminal.observerFailures));
 });
 
+test("a nonempty Browser census reserves its measured time before granting removal", linux, async (t) => {
+  const { gate } = anchor(t);
+  const f = await fixture(t, [], true, undefined, 0, false, null, gate);
+  const live = "b".repeat(64), pid = 5000, scope = `/system.slice/docker-${live}.scope`;
+  const image = "sha256:" + "c".repeat(64);
+  const startedAt = new Date(f.clock).toISOString();
+  let inspectMs = 200;
+  f.docker = (args) => {
+    const [operation, container] = args.slice(3);
+    if (operation === "ls") { f.clock += 50; return live; }
+    assert.deepEqual([operation, container], ["inspect", live]);
+    f.clock += inspectMs;
+    return JSON.stringify([{ Id: live, Image: image, RestartCount: 0,
+      State: { Status: "running", Pid: pid, Running: true, StartedAt: startedAt } }]);
+  };
+  f.override = (path) => {
+    if (path === `/proc/${pid}/cgroup`) return `0::${scope}\n`;
+    if (path === `/sys/fs/cgroup${scope}/cgroup.procs`) return `${pid}\n`;
+    if (path === `/sys/fs/cgroup${scope}/cgroup.events`) return "populated 1\n";
+  };
+
+  let deadline;
+  t.after(waitForBrowserTeardownSample(gate.identity, (value) => { deadline = value; }));
+  f.clock += 100; await f.tick();
+  const crampedGrant = deadline;
+  if (crampedGrant !== undefined)
+    t.after(waitForBrowserTeardownSample(gate.identity, (value) => { deadline = value; }));
+  inspectMs = 100;
+  f.clock += 50; await f.tick();
+  const sampled = f.samples().at(-1);
+  assert.equal(sampled.docker.participants.find((part) => part.container.id === live).kernel.stat, stat(pid));
+  assert.ok(deadline > f.clock, "the next 250 ms census grants a usable slot");
+  let unlock = lockBrowserDocker(gate, true);
+  f.flock = (_args, _options, acquire) => {
+    // A 520 ms removal would settle at +770 ms, but the next census
+    // needs 50 ms to list and two 100 ms inspects. Cap it at the grant.
+    f.clock = Math.min(sampled.at + 770, deadline - 10); unlock(); unlock = undefined;
+    return acquire();
+  };
+  try { f.clock += 50; await f.tick(); }
+  finally { unlock?.(); delete f.flock; }
+  f.docker = () => "";
+  const proof = await f.finish();
+  assert.equal(proof.status, "verified", JSON.stringify(f.terminal.observerFailures));
+  assert.equal(crampedGrant, undefined, "a sample with less than one interval left must not consume the waiter");
+});
+
 test("the Browser census fences exact removal across list and inspect; terminal census keeps its own anchor", linux, async (t) => {
   const { gate, close } = anchor(t), peer = reopenBrowserDockerGate(gate);
   t.after(() => closeSync(peer));
@@ -1167,7 +1214,7 @@ test("a refused removal gate leaves no duplicate terminal receipt after exact cl
   assert.equal(groupQualificationPassed(summary), false);
 });
 
-test("a timed-out exact rm holds through CLI close; a late daemon removal still leaves a gap", linux, async (t) => {
+test("a slow rm close fails at the cutoff while holding the exact-ID lock; late daemon removal still leaves a gap", linux, async (t) => {
   const { gate } = anchor(t), records = [], signals = [];
   const owned = new OwnedDocker(task, null, true, gate);
   owned.containers.add(id); owned.record = (event) => records.push(event);
@@ -1184,7 +1231,8 @@ test("a timed-out exact rm holds through CLI close; a late daemon removal still 
     child.kill = (signal) => { signals.push(signal); return true; };
     enter(child);
   });
-  const rejected = assert.rejects(owned.remove(id), /Browser Docker teardown slot unavailable/);
+  let failure;
+  const rejected = owned.remove(id).catch((error) => { failure = error; });
   const child = await entered;
   try {
     t.mock.timers.tick(799);
@@ -1194,14 +1242,22 @@ test("a timed-out exact rm holds through CLI close; a late daemon removal still 
     assert.equal(probe(gate, "-s"), 75);
     child.emit("exit", null, "SIGKILL");
     await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(failure?.message, "Browser Docker teardown CLI unsettled at cutoff");
+    assert.equal(probe(gate, "-s"), 75);
+    assert.equal(owned.containers.has(id), true);
+    assert.deepEqual(records, []);
+    await assert.rejects(owned.remove(id, true), { message: failure.message });
+    assert.deepEqual(await owned.cleanup(), [failure.message]);
     assert.equal(probe(gate, "-s"), 75);
   } finally {
     child.stdout.end(); child.stderr.end(); child.emit("close", null, "SIGKILL");
     await rejected;
+    await new Promise((resolve) => setImmediate(resolve));
   }
   assert.equal(probe(gate, "-s"), 0);
   assert.deepEqual(records, []);
   assert.equal(owned.containers.has(id), true);
+  await assert.rejects(owned.remove(id, true), { message: failure.message });
 
   t.mock.timers.reset();
   delete process.connected; delete process.send;
