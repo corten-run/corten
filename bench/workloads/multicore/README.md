@@ -100,22 +100,26 @@ image and its `java -jar app.jar` entrypoint. Keep one JVM at every point,
 including one vCPU. Set `JAVA_TOOL_OPTIONS=-XX:ActiveProcessorCount=N` for
 `N` equal to `1`, `2`, `4` or `8`, with the matching container quota and
 affinity. For example, give the two-vCPU app `--cpus=2 --cpuset-cpus=0-1`
-and `--env JAVA_TOOL_OPTIONS=-XX:ActiveProcessorCount=2`. Preserve
-`PROFILE=catalog-lean` for Catalog page and the empty profile for JSON API,
-with the usual fixture or HTTP upstream settings. Keep one aggregate 1 GiB
-app memory limit and account for the upstream separately under its own CPU
-and memory limits.
+and `--env JAVA_TOOL_OPTIONS=-XX:ActiveProcessorCount=2`. Use the ordinary
+empty profile for JSON API and preserve the usual fixture or HTTP upstream
+settings. The Spring Catalog page is a standalone read control: Spring is
+not in the grouped Catalog page roster, and setting `PROFILE=catalog-lean`
+does not make its Catalog implementation lean or establish parity. Keep one
+aggregate 1 GiB app memory limit and account for the upstream separately under
+its own CPU and memory limits.
 
 The current Spring Boot 4.1.2 recipe runs Temurin 27.0.1.1. The
 [Java 27 launcher documentation](https://docs.oracle.com/en/java/javase/27/docs/specs/man/java.html#advanced-runtime-options-for-java)
 describes how this option sets the processor count the VM uses to size pools
 such as garbage collection and ForkJoinPool (checked 2026-12-04). It does not
 fix the number of Tomcat threads or bind them to CPUs. For an untimed control,
-put `-XshowSettings:system` before `-jar app.jar` and inspect the effective CPU
-count. Independently check `cpu.max`, `cpuset.cpus.effective`, `memory.max`, and
-the JVM's process and thread affinity. Leave the startup diagnostic out of
-timing. Do not use the ordinary default launch as the one-vCPU point for this
-series.
+put `-XX:+PrintFlagsFinal -XshowSettings:system` before `-jar app.jar`. Check
+that `ActiveProcessorCount` was set to `N` and that the effective CPU count
+matches. The effective count alone can match without the override. Independently
+check `cpu.max`, `cpuset.cpus.effective`, `memory.max`, the JVM's process and
+thread affinity, and the actual JVM and Tomcat thread topology before
+qualification. Leave the startup diagnostics out of timing. Do not use the
+ordinary default launch as the one-vCPU point for this series.
 
 ## FastAPI worker topology is not yet comparable
 
