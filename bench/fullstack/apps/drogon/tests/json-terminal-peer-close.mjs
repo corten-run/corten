@@ -13,7 +13,7 @@ assert.ok(image && tracer, 'usage: node tests/json-terminal-peer-close.mjs IMAGE
 const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', timeout: 30_000 }).trim();
 const name = 'drogon-json-peer-close-' + process.pid;
 const requests = [];
-let launched = false;
+let containerId;
 const upstream = createServer(req => {
   requests.push(req.method + ' ' + req.url);
   req.socket.end();
@@ -23,7 +23,7 @@ try {
   upstream.listen(0, '0.0.0.0');
   await once(upstream, 'listening');
   const port = upstream.address().port;
-  docker('run', '-d', '--rm', '--name', name, '--cpus', '1', '--memory', '1g',
+  const started = docker('run', '-d', '--rm', '--name', name, '--cpus', '1', '--memory', '1g',
     '--label', 'agent.owner=codex', '--label', 'agent.task=i2412-drogon',
     ...(process.platform === 'linux' ? ['--add-host', 'host.docker.internal:host-gateway'] : []),
     '-p', '127.0.0.1::8080', '-v', resolve(tracer) + ':/probe:ro', '-e', 'LD_LIBRARY_PATH=/probe',
@@ -31,8 +31,9 @@ try {
     '-e', 'API_BASE=http://host.docker.internal:' + port, '--entrypoint', '/probe/strace', image,
     '-f', '-yy', '-s', '128', '-o', '/proc/self/fd/1',
     '-e', 'trace=shutdown,write,writev,sendto,sendmsg,close', '/usr/bin/env', '-u', 'LD_LIBRARY_PATH', '/app/server');
-  launched = true;
-  const base = 'http://127.0.0.1:' + docker('port', name, '8080/tcp').split(':').at(-1);
+  assert.match(started, /^[a-f0-9]{64}$/, 'docker run acknowledged a container ID');
+  containerId = started;
+  const base = 'http://127.0.0.1:' + docker('port', containerId, '8080/tcp').split(':').at(-1);
   let ready = false;
   for (let i = 0; i < 30 && !ready; i++) {
     try { ready = (await fetch(base + '/api/alerts', { signal: AbortSignal.timeout(500) })).ok; } catch { /* starting */ }
@@ -49,7 +50,7 @@ try {
     assert.match(response.headers.get('content-type'), /^application\/problem\+json(?:;|$)/);
     assert.deepEqual(await response.json(), { status: 502, title: 'Bad Gateway' });
     assert.deepEqual(requests, ['GET ' + path], 'one exact upstream GET, no retry');
-    const trace = docker('logs', name).split(/\r?\n/);
+    const trace = docker('logs', containerId).split(/\r?\n/);
     const rows = trace.slice(cursor);
     cursor = trace.length;
     const reply = rows.findIndex(row => row.includes('HTTP/1.1 502') && / = [1-9]\d*$/.test(row));
@@ -71,7 +72,7 @@ try {
   assert.deepEqual(failures, [], 'both local upstream descriptors close before the 502 write');
 } finally {
   try {
-    if (launched) docker('rm', '-f', name);
+    if (containerId) docker('rm', '-f', containerId);
   } finally {
     const closed = new Promise(resolve => upstream.close(resolve));
     upstream.closeAllConnections();

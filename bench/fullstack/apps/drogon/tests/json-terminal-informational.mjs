@@ -18,7 +18,7 @@ const requests = [];
 const sockets = new Set();
 const agent = new Agent({ keepAlive: true, maxSockets: 1 });
 let accepted = 0;
-let launched = false;
+let containerId;
 let upgraded;
 const upstream = createServer((req, res) => {
   requests.push(req.method + ' ' + req.url);
@@ -57,7 +57,7 @@ try {
   upstream.listen(0, '0.0.0.0');
   await once(upstream, 'listening');
   const port = upstream.address().port;
-  docker('run', '-d', '--rm', '--name', name, '--cpus', '1', '--memory', '1g',
+  const started = docker('run', '-d', '--rm', '--name', name, '--cpus', '1', '--memory', '1g',
     '--label', 'agent.owner=codex', '--label', 'agent.task=i2412',
     ...(process.platform === 'linux' ? ['--add-host', 'host.docker.internal:host-gateway'] : []),
     '-p', '127.0.0.1::8080', '-e', 'CATALOG_SOURCE=api', '-e', 'MARKETPLACE_SOURCE=api',
@@ -65,8 +65,9 @@ try {
     ...(tracer ? ['-v', resolve(tracer) + ':/probe:ro', '-e', 'LD_LIBRARY_PATH=/probe',
       '--entrypoint', '/probe/strace', image, '-f', '-yy', '-s', '128', '-o', '/proc/self/fd/1',
       '-e', 'trace=shutdown,write,writev,sendto,sendmsg,close', '/usr/bin/env', '-u', 'LD_LIBRARY_PATH', '/app/server'] : [image]));
-  launched = true;
-  const base = 'http://127.0.0.1:' + docker('port', name, '8080/tcp').split(':').at(-1);
+  assert.match(started, /^[a-f0-9]{64}$/, 'docker run acknowledged a container ID');
+  containerId = started;
+  const base = 'http://127.0.0.1:' + docker('port', containerId, '8080/tcp').split(':').at(-1);
   let ready = false;
   for (let i = 0; i < 30 && !ready; i++) {
     try { ready = (await fetch(base + '/api/alerts', { signal: AbortSignal.timeout(500) })).ok; } catch { /* starting */ }
@@ -85,7 +86,7 @@ try {
   assert.deepEqual(second.body, record);
   console.log('catalog/informational: 502 then 200, 2 upstream GETs on 2 accepted connections');
   if (tracer) {
-    const rows = docker('logs', name).split(/\r?\n/);
+    const rows = docker('logs', containerId).split(/\r?\n/);
     const reply = rows.findIndex(row => row.includes('HTTP/1.1 502') && / = [1-9]\d*$/.test(row));
     const sent = rows.findIndex(row => row.includes('GET ' + path + ' HTTP/1.1') && row.includes(':' + port + ']>'));
     const descriptor = row => /\b(\d+<TCP:\[[^\]]+\]>)/.exec(row ?? '')?.[1];
@@ -105,7 +106,7 @@ try {
 } finally {
   agent.destroy();
   try {
-    if (launched) docker('rm', '-f', name);
+    if (containerId) docker('rm', '-f', containerId);
   } finally {
     const closed = new Promise(resolve => upstream.close(resolve));
     for (const socket of sockets) socket.destroy();

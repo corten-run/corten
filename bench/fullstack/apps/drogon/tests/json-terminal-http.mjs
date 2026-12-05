@@ -13,7 +13,7 @@ assert.ok(image && tracer, 'usage: node tests/json-terminal-http.mjs IMAGE STRAC
 const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', timeout: 30_000 }).trim();
 const records = { catalog: catalogRecords(), marketplace: marketplaceRecords() };
 const name = 'drogon-json-terminal-' + process.pid;
-let requests = [], fault, launched = false;
+let requests = [], fault, containerId;
 const upstream = createServer((req, res) => {
   requests.push(req.method + ' ' + req.url);
   const [, kind, , id] = req.url.split('/');
@@ -32,7 +32,7 @@ try {
   upstream.listen(0, '0.0.0.0');
   await once(upstream, 'listening');
   const port = upstream.address().port;
-  docker('run', '-d', '--name', name, '--cpus', '1', '--memory', '1g',
+  const started = docker('run', '-d', '--name', name, '--cpus', '1', '--memory', '1g',
     '--label', 'agent.owner=codex', '--label', 'agent.task=' + name,
     ...(process.platform === 'linux' ? ['--add-host', 'host.docker.internal:host-gateway'] : []),
     '-p', '127.0.0.1::8080', '-v', resolve(tracer) + ':/probe:ro', '-e', 'LD_LIBRARY_PATH=/probe',
@@ -40,8 +40,9 @@ try {
     '-e', 'API_BASE=http://host.docker.internal:' + port, '--entrypoint', '/probe/strace', image,
     '-f', '-yy', '-s', '128', '-o', '/proc/self/fd/1',
     '-e', 'trace=shutdown,write,writev,sendto,sendmsg,close', '/usr/bin/env', '-u', 'LD_LIBRARY_PATH', '/app/server');
-  launched = true;
-  const base = 'http://127.0.0.1:' + docker('port', name, '8080/tcp').split(':').at(-1);
+  assert.match(started, /^[a-f0-9]{64}$/, 'docker run acknowledged a container ID');
+  containerId = started;
+  const base = 'http://127.0.0.1:' + docker('port', containerId, '8080/tcp').split(':').at(-1);
   let ready = false;
   for (let i = 0; i < 30 && !ready; i++) {
     try { ready = (await fetch(base + '/api/alerts', { signal: AbortSignal.timeout(500) })).ok; } catch { /* starting */ }
@@ -63,7 +64,7 @@ try {
       assert.match(response.headers.get('content-type'), /^application\/problem\+json(?:;|$)/);
       assert.deepEqual(await response.json(), { status: 504, title: 'Gateway Timeout' });
       assert.deepEqual(requests, ['GET ' + path], 'one exact upstream GET, no retry');
-      const trace = docker('logs', name).split(/\r?\n/);
+      const trace = docker('logs', containerId).split(/\r?\n/);
       const rows = trace.slice(cursor);
       cursor = trace.length;
       const reply = rows.findLastIndex(row => row.includes('HTTP/1.1 504') && / = [1-9]\d*$/.test(row));
@@ -88,7 +89,7 @@ try {
   assert.deepEqual(failures, [], 'both local upstream descriptors close before the 504 write');
 } finally {
   try {
-    if (launched) docker('rm', '-f', '-v', name);
+    if (containerId) docker('rm', '-f', '-v', containerId);
   } finally {
     const closed = new Promise(resolve => upstream.close(resolve));
     upstream.closeAllConnections();
