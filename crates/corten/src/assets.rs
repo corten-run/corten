@@ -219,6 +219,7 @@ const NO_FAVICON_CACHE: HeaderValue = HeaderValue::from_static("public, max-age=
 /// with its ETag and a day's cache; with neither, a 404 with no body and an hour's cache. Chosen
 /// once, at startup, and no layout read or page runs for it (#1056).
 pub(crate) fn favicon(assets: Option<&Arc<Assets>>, staged: bool) -> Table {
+    let delivery = if staged { Delivery::App } else { Delivery::Direct };
     let icon = assets.and_then(|assets| {
         let path = ["favicon.ico", "favicon.svg"].into_iter().find(|path| assets.files.contains_key(*path))?;
         Some((assets.clone(), path))
@@ -229,7 +230,7 @@ pub(crate) fn favicon(assets: Option<&Arc<Assets>>, staged: bool) -> Table {
             let icon = icon.clone();
             async move {
                 match icon {
-                    Some((assets, path)) => assets.serve(path, &method, &headers, FAVICON_CACHE, Url::Fixed, staged),
+                    Some((assets, path)) => assets.serve(path, &method, &headers, FAVICON_CACHE, Url::Fixed, delivery),
                     None => {
                         let mut res = (StatusCode::NOT_FOUND, [(header::CACHE_CONTROL, NO_FAVICON_CACHE)]).into_response();
                         res.extensions_mut().insert(crate::page::AsIs);
@@ -840,15 +841,15 @@ impl Assets {
     /// The route serving files without App's final compression pass.
     #[cfg(test)]
     pub(crate) fn routes(self: &Arc<Self>) -> Table {
-        self.file_routes(false)
+        self.file_routes(Delivery::Direct)
     }
 
     /// The route App serves with its own, before its final compression pass.
-    pub(crate) fn app_routes(self: &Arc<Self>) -> Table {
-        self.file_routes(true)
+    pub(crate) fn app_routes(self: &Arc<Self>, middleware: bool) -> Table {
+        self.file_routes(if middleware { Delivery::App } else { Delivery::AppUnchanged })
     }
 
-    fn file_routes(self: &Arc<Self>, staged: bool) -> Table {
+    fn file_routes(self: &Arc<Self>, delivery: Delivery) -> Table {
         let assets = self.clone();
         Table::new().route(
             &format!("{}/{{version}}/{{*path}}", self.mount),
@@ -867,7 +868,7 @@ impl Assets {
                     } else {
                         (HeaderValue::from_static("no-cache"), Url::Old)
                     };
-                    assets.serve(&path, &parts.method, &parts.headers, cache, url, staged)
+                    assets.serve(&path, &parts.method, &parts.headers, cache, url, delivery)
                 }
             }),
         )
@@ -876,7 +877,15 @@ impl Assets {
     /// The file at `path`, asked for at a URL of the kind `url`. None there: a `404` no file
     /// answered, marked as the router's own is (`crate::cache::Unshared`), since the app's error
     /// page drawn in its place may be about who is asking.
-    fn serve(&self, path: &str, method: &Method, headers: &HeaderMap, cache: HeaderValue, url: Url, staged: bool) -> Response {
+    fn serve(
+        &self,
+        path: &str,
+        method: &Method,
+        headers: &HeaderMap,
+        cache: HeaderValue,
+        url: Url,
+        delivery: Delivery,
+    ) -> Response {
         let Some(file) = self.files.get(path) else {
             return crate::cache::unshared(StatusCode::NOT_FOUND.into_response());
         };
@@ -919,8 +928,27 @@ impl Assets {
             && (body.len() as u64) >= crate::compress::MIN_SIZE;
         #[cfg(not(feature = "compress"))]
         let may_encode = false;
+        // With no app middleware, the original offer reaches final encoding unchanged. If it
+        // cannot code this file, a satisfiable range need not build and then replace a whole body.
+        #[cfg(feature = "compress")]
+        let early_range = (may_encode
+            && ranged
+            && strong == Some(FileMatch::Strong)
+            && !not_modified
+            && matches!(delivery, Delivery::AppUnchanged))
+        .then(|| range_header(headers, &etag, true))
+        .flatten()
+        .filter(|_| {
+            !headers.contains_key(header::ACCEPT_ENCODING)
+                || !file.body.worth_coding()
+                || !crate::compress::negotiate(headers).any()
+        })
+        .and_then(|value| byte_range(value.as_bytes(), body.len())?.ok());
+        #[cfg(not(feature = "compress"))]
+        let early_range = None;
         // An App refusal is sent after error rendering, even if middleware discarded extensions.
-        let late = staged && (strong == Some(FileMatch::Miss) || may_encode);
+        let late =
+            !matches!(delivery, Delivery::Direct) && (strong == Some(FileMatch::Miss) || (may_encode && early_range.is_none()));
         if !late && strong == Some(FileMatch::Miss) {
             return precondition_failed(etag);
         }
@@ -953,16 +981,25 @@ impl Assets {
             etag: etag.clone(),
             range: may_encode.then(|| range_header(headers, &etag, ranged).cloned()).flatten(),
         });
-        let range = (!late)
-            .then(|| range_header(headers, &etag, ranged).and_then(|value| byte_range(value.as_bytes(), body.len())))
-            .flatten();
+        let range = early_range.map(Ok).or_else(|| {
+            (!late)
+                .then(|| range_header(headers, &etag, ranged).and_then(|value| byte_range(value.as_bytes(), body.len())))
+                .flatten()
+        });
         let head = [
             (header::CONTENT_TYPE, HeaderValue::from_static(file.content_type)),
             (header::CACHE_CONTROL, cache),
             (header::ETAG, etag),
         ];
+        #[allow(unused_mut)]
         let mut res = match range {
-            None => (head, body).into_response(),
+            None => match condition {
+                Some(condition) => {
+                    let body = crate::http::Body::for_asset(body, condition);
+                    (head, crate::response::typed(body, "application/octet-stream")).into_response()
+                }
+                None => (head, body).into_response(),
+            },
             Some(Ok(range)) => {
                 let at = content_range(&range, body.len());
                 let mut res = (StatusCode::PARTIAL_CONTENT, head, body.slice(range)).into_response();
@@ -973,9 +1010,6 @@ impl Assets {
         };
         #[cfg(feature = "compress")]
         crate::compress::encoded_headers(res.headers_mut(), file.content_type, coding);
-        if let Some(condition) = condition {
-            res.extensions_mut().insert(Box::new(condition));
-        }
         res
     }
 }
@@ -1026,18 +1060,11 @@ fn match_list<'a>(first: &'a [u8], mut rest: impl Iterator<Item = &'a [u8]>, eta
 
 /// An App asset still awaiting its final representation. Its tag also identifies the same file
 /// when middleware wraps the body without changing the representation.
-#[derive(Clone)]
 pub(crate) struct PendingMatch {
     strong: Option<FileMatch>,
     not_modified: bool,
     etag: HeaderValue,
     range: Option<HeaderValue>,
-}
-
-impl PendingMatch {
-    pub(crate) fn take(res: &mut Response) -> Option<Box<Self>> {
-        res.extensions_mut().remove::<Box<Self>>()
-    }
 }
 
 /// Resolve the conditions on the whole response first (RFC 9110 §14.2), then apply a range
@@ -1084,7 +1111,12 @@ fn finish_range(res: &mut Response, value: &[u8]) -> bool {
             let at = content_range(&range, len);
             let bytes = bytes.slice(range);
             *res.status_mut() = StatusCode::PARTIAL_CONTENT;
-            *res.body_mut() = crate::http::Body::from(bytes);
+            let body = res.body_mut();
+            if let Some(held) = body.held_mut() {
+                *held = bytes;
+            } else {
+                *body = crate::http::Body::from(bytes);
+            }
             let headers = res.headers_mut();
             headers.remove(header::CONTENT_LENGTH);
             headers.insert(header::CONTENT_RANGE, at);
@@ -1114,7 +1146,22 @@ fn range_header<'a>(headers: &'a HeaderMap, etag: &HeaderValue, ranged: bool) ->
 }
 
 fn content_range(range: &std::ops::Range<usize>, len: usize) -> HeaderValue {
-    HeaderValue::try_from(format!("bytes {}-{}/{len}", range.start, range.end - 1)).expect("digits")
+    let mut text = [0; b"bytes -/".len() + 3 * 20];
+    let mut at = 0;
+    for (prefix, n) in [("bytes ", range.start), ("-", range.end - 1), ("/", len)] {
+        for part in [prefix.as_bytes(), crate::ascii::digits(n as u64, &mut [0; 20])] {
+            text[at..at + part.len()].copy_from_slice(part);
+            at += part.len();
+        }
+    }
+    HeaderValue::from_bytes(&text[..at]).expect("digits are a valid header")
+}
+
+#[derive(Clone, Copy)]
+enum Delivery {
+    Direct,
+    App,
+    AppUnchanged,
 }
 
 /// What a URL a file is asked for at names, which decides its tag and whether it is sent in part.
@@ -1590,6 +1637,14 @@ mod tests {
         for ignored in ["bytes=9-0", "bytes=0-1,5-6", "items=0-1", "bytes=+1-2", "bytes=a-", "bytes", "bytes=-"] {
             assert_eq!(at(ignored), None, "{ignored}");
         }
+    }
+
+    #[test]
+    fn content_range_prints_the_inclusive_last_byte() {
+        assert_eq!(content_range(&(0..1), 1), "bytes 0-0/1");
+        assert_eq!(content_range(&(3..1024), 3520), "bytes 3-1023/3520");
+        let len = usize::MAX;
+        assert_eq!(content_range(&(len - 2..len), len), format!("bytes {}-{}/{len}", len - 2, len - 1));
     }
 
     /// A video seeks: a range of a file is sent as a 206 of those bytes, named by `Content-Range`,

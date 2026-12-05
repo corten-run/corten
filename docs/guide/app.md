@@ -1870,6 +1870,9 @@ A mismatch is a bare `412` with the
 selected ETag and `Cache-Control: private, no-store`, not the app's error page. The fixed icon
 and a whole file compressed as it is sent have weak tags, so only `*` can satisfy their
 `If-Match`. A range sent unencoded still compares against the unencoded file's strong tag.
+Without app middleware, when the request cannot select an encoding for the file, a satisfiable
+range with a matching tag is prepared directly. For a response eligible for dynamic encoding,
+middleware can still change what is sent before the final precondition and range are decided.
 
 A file is sent with the type its extension names: scripts, styles, HTML, JSON and source maps,
 web manifests, images, fonts, `wasm`, video (`mp4`, `webm`), captions (`vtt`), text
