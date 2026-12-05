@@ -986,13 +986,13 @@ impl Assets {
                 etag: etag.clone(),
                 range: (may_encode && !not_modified).then(|| range_header(headers, &etag, ranged).cloned()).flatten(),
             };
-            let mut res = crate::response::typed(crate::http::Body::from(body), file.content_type);
+            let body = crate::http::Body::conditional_asset(body, Box::new(condition));
+            let mut res = crate::response::typed(body, file.content_type);
             let headers = res.headers_mut();
             headers.insert(header::CACHE_CONTROL, cache);
             headers.insert(header::ETAG, etag);
             #[cfg(feature = "compress")]
             crate::compress::encoded_headers(headers, file.content_type, coding);
-            res.extensions_mut().insert(Box::new(condition));
             return res;
         }
         let range = range_header(headers, &etag, ranged).and_then(|value| byte_range(value.as_bytes(), body.len()));
@@ -1077,18 +1077,11 @@ pub(crate) fn mark_identity_offer(req: &mut crate::http::Request) {
 
 /// An App asset still awaiting its final representation. Its tag also identifies the same file
 /// when middleware wraps the body without changing the representation.
-#[derive(Clone)]
 pub(crate) struct PendingMatch {
     strong: Option<FileMatch>,
     not_modified: bool,
     etag: HeaderValue,
     range: Option<HeaderValue>,
-}
-
-impl PendingMatch {
-    pub(crate) fn take(res: &mut Response) -> Option<Box<Self>> {
-        res.extensions_mut().remove::<Box<Self>>()
-    }
 }
 
 /// Resolve the conditions on the whole response first (RFC 9110 §14.2), then apply a range
