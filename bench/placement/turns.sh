@@ -205,7 +205,7 @@ halt() { # <A|B>...: stops those servers that run, together, within about 15 s
 # A shell-only signal interrupts wait. Closing the helper's input stops its two children;
 # never send a signal by PID from the shell. The helper takes at most two seconds each for
 # TERM and KILL; leave slack for its exit to be observed before stopping the servers.
-turn_sup=
+turn_sup=; turn_cleanup=
 stop_turn() {
     [ -n "$turn_sup" ] || return 0
     hold
@@ -219,7 +219,8 @@ stop_turn() {
     fi
     turn_sup=
 }
-trap 'stop_turn; halt A B || :' EXIT
+finish_turns() { stop_turn; halt A B || :; }
+trap 'if [ -n "$turn_cleanup" ]; then finish_turns 2>&4; else finish_turns; fi' EXIT
 trap 'exit 1' HUP INT PIPE TERM
 ready() { # <A|B> <port>: that server answers, its process number from serve.mjs is then in $a or $b, and it is on the server's CPU
     i=0
@@ -287,12 +288,16 @@ turn() { # <pair> <base|head>: A's turns are the CSV's base rows, B's its head r
     tp=$out/turn-$1-$2.perf; tw=$out/turn-$1-$2.wrk
     answers put "$tp" || exit 1
     answers put "$tw" || exit 1
+    answers put "$tp.tools.log" || exit 1
     if [ "$2" = base ]; then fresh A; pid=$a; port=$aport; else fresh B; pid=$b; port=$bport; fi
     set -- -t"$WRK_T" -c"$WRK_C" -d"${secs}s"
     if [ "$wire" != yes ]; then
         while IFS= read -r h; do [ -z "$h" ] || set -- "$@" -H "$h"; done <"$HEADERS"
     fi
     hold
+    # Keep one regular diagnostic stream for both tool failure and its EXIT cleanup.
+    exec 4>>"$tp.tools.log"
+    turn_cleanup=1
     lease=$tp.fifo
     mkfifo "$lease" 5>&- 6>&-
     exec 8<>"$lease" 9<"$lease"
@@ -312,6 +317,8 @@ turn() { # <pair> <base|head>: A's turns are the CSV's base rows, B's its head r
     # The supervisor records the failure. Another stderr write here could wait on the same
     # unread pipe that the helper just stopped waiting on.
     [ "$result" = 0 ] || exit 1
+    turn_cleanup=
+    exec 4>&-
     # Its perf and wrk output, each read once, as bytes, by answers.mjs: it appends them to the raw
     # log as they are and, when they are a turn to record, the turn's row to the CSV.
     answers turn "$tp" "$tw" "$events" "$pair_" "$version_" "$raw" "$csv" || exit 1

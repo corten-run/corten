@@ -478,8 +478,8 @@ while it ran.
 The turn supervisor runs on the driver CPU and keeps the tool arguments and intended load window.
 On a tool failure or loss of its shell, it sends TERM to the tools it still owns, waits up to two
 seconds before KILL, and allows two more seconds to observe exit. It refuses an unconfirmed cleanup.
-It records tool failures beside the turn as `turn-<pair>-<side>.perf.tools.log` rather than waiting
-indefinitely for an unread stderr pipe.
+The tool failure and its shell cleanup record use `turn-<pair>-<side>.perf.tools.log`, not an
+unread stderr pipe. The placement runner names that log on failure after the turn shell exits.
 It does not signal unrelated processes or recursively stop a substituted tool's descendants; the
 stock `perf` command's `sleep` is itself bounded, and the placement's outer deadline still covers
 the whole group. The new supervisor is a changed apparatus input, not evidence of unchanged timing.

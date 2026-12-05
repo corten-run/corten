@@ -1168,7 +1168,7 @@ require("node:http").createServer((q, s) => { if (${readied} && q.url === "/") n
  * turns.sh has exited, to wait for its output to close before returning; pairs: turns.sh's;
  * delay: how long after when holds a line to send signal.
  */
-async function stopping(t, name, { base, head, path = "/page", signal = null, when = null, servers = {}, before = null, first = null, closing = 12000, pairs = 0, delay = 0 }) {
+async function stopping(t, name, { base, head, path = "/page", signal = null, when = null, servers = {}, before = null, first = null, closing = 12000, pairs = 0, delay = 0, stderr = "pipe", limitMs = 60000 }) {
   const cpu = /: *(\d+)/.exec(spawnSync("taskset", ["-cp", String(process.pid)], { encoding: "utf8" }).stdout)?.[1];
   assert.ok(cpu, "taskset names no CPU this process may run on");
   for (const port of [18081, 18082]) assert.ok(!taken(port), `port ${port} is in use, and the kit's ports are fixed: this test needs 18081 and 18082 free`);
@@ -1186,13 +1186,13 @@ async function stopping(t, name, { base, head, path = "/page", signal = null, wh
   });
   if (before !== null) await before(work);
   const env = { ...process.env, KIT: here, PORT_A: "18081", PORT_B: "18082", START: "$BIN $PORT", REQ_PATH: path, STATUS: "200", EVENTS: "cycles:u", CPU_SERVER: cpu, CPU_LOAD: cpu, WRK_T: "1", WRK_C: "1", TURN: "1", WARMUP: "0", EXPECT: "", HEADERS: join(plan, "headers.txt"), SCRIPT: join(plan, "request.lua"), MASK_JSON: join(plan, "mask.json"), ...(first ? { PATH: `${first}:${process.env.PATH}` } : {}) };
-  const began = Date.now(), child = spawn("sh", [join(here, "turns.sh"), join(work, "compare"), "plain", String(pairs), join(work, "bin", "base"), join(work, "bin", "head")], { stdio: ["ignore", "pipe", "pipe"], env });
+  const began = Date.now(), child = spawn("sh", [join(here, "turns.sh"), join(work, "compare"), "plain", String(pairs), join(work, "bin", "base"), join(work, "bin", "head")], { stdio: ["ignore", "pipe", stderr], env });
   let said = "";
   child.stdout.on("data", (d) => { said += d; });
-  child.stderr.on("data", (d) => { said += d; });
+  child.stderr?.on("data", (d) => { said += d; });
   const exited = new Promise((done) => child.on("exit", (status, sig) => done({ status, signal: sig })));
   const closed = new Promise((done) => child.on("close", done));
-  const limit = setTimeout(() => child.kill("SIGKILL"), 60000);
+  const limit = setTimeout(() => child.kill("SIGKILL"), limitMs);
   let sent = false, sentTime = null;
   if (signal !== null) {
     while (noted(join(work, when)).length === 0 && child.exitCode === null && child.signalCode === null && Date.now() - began < 30000) await wait(20);
@@ -1431,28 +1431,33 @@ for (const stall of ["wrk", "perf"]) {
   });
 }
 
-test("the turn supervisor retains a failure and exits with stderr full and unread", FIFOS, () => {
-  const name = "turn-blocked-stderr", dir = join(tmp, name);
-  mkdirSync(dir);
-  stand(name, "perf", "exit 1");
-  const [input, stderr] = ["input", "stderr"].map((name) => {
-    const fifo = join(dir, name);
-    assert.equal(spawnSync("mkfifo", [fifo]).status, 0);
-    return openSync(fifo, constants.O_RDWR | constants.O_NONBLOCK);
-  });
+test("turns.sh retains tool and cleanup failures with stderr full and unread", LINUX, async (t) => {
+  const name = "turn-blocked-stderr", fixture = `${name}-tools`, dir = join(tmp, fixture);
+  const failed = join(dir, "tool-failed"), preload = join(dir, "cleanup.mjs");
+  stand(fixture, "perf", `: >'${failed}'; exit 1`);
+  // Leave the real server teardown in place. Make successfully draining the servers report a
+  // nonzero result after perf fails; the shell's refusal should reach the same note as perf's.
+  writeFileSync(preload, `import { existsSync } from "node:fs";
+    const exit = process.exit;
+    process.exit = code => exit(code === 0 && existsSync(${JSON.stringify(failed)}) ? 9 : code);`);
+  stand(fixture, "node", `case "\${1##*/}" in serve.mjs) exec '${process.execPath}' --import '${preload}' "$@";; esac; exec '${process.execPath}' "$@"`);
+  const fifo = join(dir, "stderr");
+  assert.equal(spawnSync("mkfifo", [fifo]).status, 0);
+  const stderr = openSync(fifo, constants.O_RDWR | constants.O_NONBLOCK);
   try {
     const chunk = Buffer.alloc(4096);
     assert.throws(() => { for (let i = 0; i < 1024; i++) writeSync(stderr, chunk); }, { code: "EAGAIN" });
-    const perf = join(dir, "stat.perf"), wrk = join(dir, "load.wrk");
-    writeFileSync(perf, ""); writeFileSync(wrk, "");
-    const r = spawnSync(process.execPath, [join(here, "turn-tools.mjs"), "1", "1", "cycles", perf, wrk, "0", "unused"], {
-      env: { ...process.env, PATH: `${dir}:${process.env.PATH}` }, stdio: [input, "ignore", stderr],
-      timeout: 4000, killSignal: "SIGKILL",
-    });
-    assert.ifError(r.error);
-    assert.equal(r.status, 1);
-    assert.equal(readFileSync(`${perf}.tools.log`, "utf8"), "turn tools: perf ended with status 1\n");
-  } finally { closeSync(input); closeSync(stderr); }
+    const yielding = stubborn("aaaa", false, { yields: true });
+    const r = await stopping(t, name, { base: "aaaa", head: "aaaa", servers: { base: yielding, head: yielding }, first: dir, pairs: 1, stderr, limitMs: 12000 });
+    assert.equal(r.signal, null, r.said);
+    assert.equal(r.status, 1, r.said);
+    const note = readFileSync(join(r.work, "compare", "turn-1-base.perf.tools.log"), "utf8");
+    assert.match(note, /turn tools: perf ended with status 1\n/);
+    assert.match(note, /serve\.mjs, stopping A's server, ended with status 9\n/);
+    assert.equal(readFileSync(join(r.work, "compare", "counts-plain.csv"), "utf8"), "pair,version,requests,cycles_u\n");
+    assert.deepEqual(r.running, []);
+    assert.deepEqual(r.busy, []);
+  } finally { closeSync(stderr); }
 });
 
 test("killing turns.sh closes the leases for the tools and the server", LINUX, async (t) => {

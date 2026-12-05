@@ -328,9 +328,8 @@ done
 case "$out" in
   */turn-*.perf) binary=$(tr '\\000' '\\n' <"/proc/$pid/cmdline" | sed -n '2p'); printf '%s %s\\n' "$out" "\${binary##*/}" >>'${observed}';;
 esac
-running=100.00
-case "$out" in */change-plain/p001/turn-1-head.perf) running=99.00;; esac
-for event in $(printf '%s' "$events" | tr ',' ' '); do printf '12345,,%s,1000,%s,,\\n' "$event" "$running"; done >"$out"`);
+case "$out" in */change-plain/p001/turn-1-head.perf) exit 7;; esac
+for event in $(printf '%s' "$events" | tr ',' ' '); do printf '12345,,%s,1000,100.00,,\\n' "$event"; done >"$out"`);
   exec("wrk", 'printf "RESULT 100 0 0 0 0 0\\n"');
   writeFileSync(join(dir, "plan.json"), JSON.stringify(pl));
   ok(process.execPath, join(kit, "plan.mjs"), join(dir, "plan.json"), "gated", "plain", work);
@@ -348,7 +347,9 @@ for event in $(printf '%s' "$events" | tr ',' ' '); do printf '12345,,%s,1000,%s
   const r = run("sh", [join(kit, "run.sh"), work], 600000);
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.match(r.stdout, /RUN-ENDED incomplete: a comparison without all its placements has no bound/);
+  assert.match(r.stdout, /Turn failure and cleanup details: .*\/change-plain\/p001\/turn-1-head\.perf\.tools\.log/);
   const res = (...p) => readFileSync(join(work, "results", ...p), "utf8");
+  assert.match(res("change-plain", "p001", "turn-1-head.perf.tools.log"), /perf ended with status 7/);
   const verified = res("verify", "verdicts.txt");
   for (const q of Q) assert.ok(verified.includes(`head-p${q} as head: answers: same;`));
   const reads = readFileSync(observed, "utf8").trim().split("\n");

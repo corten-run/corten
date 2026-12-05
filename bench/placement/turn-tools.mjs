@@ -6,17 +6,15 @@ import { closeSync, constants, fstatSync, openSync, writeSync } from "node:fs";
 const [seconds, pid, events, perfOutput, wrkOutput, loadCpus, ...wrkArgs] = process.argv.slice(2);
 const deadline = (Number(seconds) + 5) * 1000;
 const grace = 2000;
-let log;
 function report(reason) {
   // Do not write to inherited stderr: writing to a full pipe can block before a timer or
-  // an exit callback runs. Keep the failure beside this turn in a new regular file.
+  // an exit callback runs. The shell gives us its regular failure and cleanup log on fd 4.
   try {
-    log ??= openSync(`${perfOutput}.tools.log`, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
-    writeSync(log, `turn tools: ${reason}\n`);
+    if (fstatSync(4).isFile()) writeSync(4, `turn tools: ${reason}\n`);
   } catch { /* storage failure cannot turn this into a successful turn */ }
 }
 if (!/^[1-9][0-9]*$/.test(seconds ?? "") || deadline > 2 ** 31 - 1 || !wrkArgs.length) {
-  if (perfOutput) report("invalid turn duration or missing wrk arguments");
+  report("invalid turn duration or missing wrk arguments");
   process.exit(1);
 }
 
@@ -32,7 +30,6 @@ function finish() {
   clearTimeout(escalation);
   clearTimeout(reapLimit);
   process.stdin.destroy();
-  if (log !== undefined) { closeSync(log); log = undefined; }
 }
 function stop(reason) {
   if (stopping) return;
