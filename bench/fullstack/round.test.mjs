@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -14,7 +14,7 @@ import { admitCount, beginCount, checkCountCollection, countFinish, countIdentit
 import { acknowledgments, countRow, measurePerfCounts, parsePerCpuCounts, parsePerfCounts, passEvents, perfCountArgs, perfProbeArgs, PROBE_SETS, probeVerdict, runBounded, selectedCpus, UnconfirmedPerf } from "./count-perf.mjs";
 import { maxPasses } from "./passes.mjs";
 import { roundsIn } from "./trend.mjs";
-import { appendLine, browserSuite, buildBudgetMinutes, buildStep, buildsLeft, calls, clearAfterCustody, compiledFirst, countHalt, countRestartError, fixtureError, fullstackHours, hostOnlyFile, hoursFor, launchLock, mayStart, outputReleaseMs, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, resumeAt, roundNameError, roundOutputTarArgs, runSteps, snapshotsEnded, startMinutes, startSettled, startUnit, steps, stepsUntil, superviseCall, takeLaunch, unit, unitSnapshot, uploadedSourceDirty } from "./round.mjs";
+import { appendLine, browserSuite, buildBudgetMinutes, buildStep, buildsLeft, calls, clearAfterCustody, compiledFirst, countHalt, countProgressSnapshot, countRestartError, fixtureError, fullstackHours, hostOnlyFile, hoursFor, launchLock, mayStart, outputReleaseMs, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, resumeAt, roundNameError, roundOutputTarArgs, runSteps, snapshotsEnded, startMinutes, startSettled, startUnit, steps, stepsUntil, superviseCall, takeLaunch, unit, unitSnapshot, uploadedSourceDirty } from "./round.mjs";
 
 test("a new round starts at its first step, or at from", () => {
   assert.deepEqual(resumeAt(""), { ended: null, skip: null, app: null, next: "cold-start", boots: 0, built: [] });
@@ -369,6 +369,7 @@ const fakeSystemctl = [
   '  start) [ -z "$FAKE_STARTED" ] || : > "$FAKE_STARTED"; [ -z "$FAKE_START_DONE" ] || echo "all done" >> "$FAKE_START_DONE"; exit "${FAKE_START_RC:-0}" ;;',
   '  is-active) exit "${FAKE_ACTIVE_RC:-0}" ;;',
   '  list-jobs) [ -z "$FAKE_JOBS_FAIL" ] || exit 1; if [ -n "$FAKE_JOBS" ] && [ -e "$FAKE_JOBS" ]; then cat "$FAKE_JOBS"; fi ;;',
+  '  list-units) [ -z "$FAKE_PEERS_FAIL" ] || exit 1; printf "%s\\n" "$FAKE_PEERS" ;;',
   '  daemon-reload) [ -z "$FAKE_RELOAD_HOOK" ] || sh "$FAKE_RELOAD_HOOK" ;;',
   '  is-enabled) echo "${FAKE_ENABLED-disabled}"; [ "${FAKE_ENABLED-disabled}" = enabled ] ;;',
   "esac",
@@ -522,6 +523,16 @@ test("a relaunch reads the round's progress file only once systemd confirms its 
     const same = ok({}, "observe unchanged", observed);
     stopsNothing(same, "observe unchanged");
     assert.equal(same.stdout, stopped.stdout);
+    const installedPeer = join(units, "corten-bench-r2.service");
+    // An installed peer may be an older unit that does not take the gate, even if inactive
+    // at this instant and its prior journal is complete. Do not try to stop or remove it.
+    writeFileSync(installedPeer, "ExecStart=/bin/bash /bench/round-r2.sh\n");
+    stopsNothing(refused({}, /different benchmark unit is installed/, "legacy peer", observed), "legacy peer");
+    assert.ok(existsSync(installedPeer));
+    rmSync(installedPeer);
+    stopsNothing(refused({ FAKE_PEERS: "corten-bench-r2.service loaded active running Peer" }, /different benchmark unit is loaded/, "loaded peer", observed), "loaded peer");
+    stopsNothing(refused({ FAKE_PEERS_FAIL: "1" }, /other loaded benchmark units could not be checked/, "peer inventory failed", observed), "peer inventory failed");
+    ok({ FAKE_PEERS: "corten-bench-r1.service loaded inactive dead Round" }, "the target is the only loaded unit", observed);
     // A peer journal added after the first observation must fence the actual clear.
     const lock = join(root, "launch.lock"), sentinel = join(root, "keep");
     symlinkSync("ours", lock);
@@ -552,6 +563,76 @@ test("a relaunch reads the round's progress file only once systemd confirms its 
     mkdirSync(progress);
     refused({}, /the progress file inventory could not be read/, "progress unreadable");
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("an installed round cannot start after the last journal scan and before the checkout clear", { skip: process.platform !== "linux" && "needs Linux flock" }, () => {
+  const root = mkdtempSync(join(tmpdir(), "round-clear-gate-"));
+  try {
+    const state = join(root, "state"), checkout = join(root, "checkout");
+    mkdirSync(state);
+    mkdirSync(checkout);
+    const lock = join(state, "launch-r1.lock"), script = join(checkout, "peer.sh");
+    const peer = join(checkout, "results-r2.progress"), started = join(root, "started");
+    const attempted = join(root, "attempted");
+    symlinkSync("ours", lock);
+    writeFileSync(script, `printf 't start count\\n' > ${quote(peer)}; touch ${quote(started)}\n`);
+    const start = unit({ description: "peer round", script, log: join(root, "log"), atBoot: true, hours: 1, checkoutGate: state })
+      .split("\n").find((line) => line.startsWith("ExecStart="))?.slice("ExecStart=".length);
+    assert.ok(start);
+    const custody = (/** @type {boolean} */ tryPeer) => [
+      `snapshot=$(bash -c ${quote(countProgressSnapshot(checkout))}) || exit 1`,
+      ...(tryPeer ? [`(${start}); printf '%s\\n' "$?" > ${quote(attempted)}`] : []),
+      'printf "%s\\n" "$snapshot"',
+    ].join("\n");
+    const sh = (/** @type {string} */ command) => spawnSync("bash", ["-c", command], { encoding: "utf8", timeout: 5000 });
+    const first = sh(custody(false));
+    assert.equal(first.status, 0, first.stderr);
+    const clear = (/** @type {string} */ clear, tryPeer = false) => sh(clearAfterCustody({ lock, token: "ours", custody: custody(tryPeer), expected: first.stdout, clear }));
+    // Reverse ordering: a round that already owns the gate prevents even the final scan.
+    const blocked = sh(`exec 8<${quote(state)}; flock -nx 8 || exit 99; bash -c ${quote(clearAfterCustody({ lock, token: "ours", custody: custody(true), expected: first.stdout, clear: "exit 99" }))}`);
+    assert.equal(blocked.status, 4, blocked.stderr);
+    assert.match(blocked.stderr, /the shared benchmark checkout is in use/);
+    assert.ok(!existsSync(attempted));
+
+    // The same installed unit can run when the gate is free. A contention result must not be a
+    // missing executable or an ordinary failure of the peer script.
+    assert.equal(sh(start).status, 0);
+    assert.ok(existsSync(started));
+    rmSync(started);
+    rmSync(peer);
+    const result = clear(`rm -rf -- ${quote(checkout)}`, true);
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(!existsSync(checkout));
+    assert.ok(!existsSync(started), "the peer started and its newly written journal was lost at clear");
+    assert.equal(readFileSync(attempted, "utf8"), "4\n");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("journal inventory distinguishes a genuinely missing directory from a hidden descendant", { skip: process.platform !== "linux" && "needs Linux's /proc and permissions" }, () => {
+  const root = mkdtempSync(join(tmpdir(), "round-hidden-journal-"));
+  const restricted = join(root, "restricted");
+  try {
+    chmodSync(root, 0o755);
+    mkdirSync(restricted);
+    const actual = join(restricted, "bench", "fullstack");
+    mkdirSync(actual, { recursive: true });
+    writeFileSync(join(actual, "results-r2.progress"), "t start count\n");
+    const asReader = process.getuid?.() === 0 ? { uid: 65534, gid: 65534 } : {};
+    const snapshot = (/** @type {string} */ dir) => spawnSync("bash", ["-c", countProgressSnapshot(dir)], { ...asReader, encoding: "utf8", timeout: 5000 });
+    assert.match(snapshot(actual).stdout, /results-r2\.progress /);
+    const missing = snapshot(join(root, "missing", "fullstack"));
+    assert.equal(missing.status, 0, missing.stderr);
+    assert.match(missing.stdout, /progress-v1\nend progress\n$/);
+    chmodSync(restricted, 0o644);
+    const hidden = snapshot(actual);
+    assert.equal(hidden.status, 1, "an unsearchable path is not proof of an empty inventory");
+    assert.equal(hidden.stdout, "");
+  } finally {
+    if (existsSync(restricted)) chmodSync(restricted, 0o755);
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -3054,7 +3135,7 @@ test("quote makes one shell word of any text", { skip: spawnSync("bash", ["-c", 
 test("the unit starts again at boot only when asked, and refuses what systemd would read itself", () => {
   const options = { description: "corten benchmark round r10", script: "/bench/round-r10.sh", log: "/bench/r10.log", hours: 11 };
   const atBoot = unit({ ...options, atBoot: true });
-  assert.match(atBoot, /^ExecStart=\/bin\/bash \/bench\/round-r10\.sh$/m);
+  assert.match(atBoot, /^ExecStart=\/usr\/bin\/flock -nxF -E 4 \/var\/lib\/corten-bench \/bin\/bash \/bench\/round-r10\.sh$/m);
   assert.match(atBoot, /^StandardOutput=append:\/bench\/r10\.log$/m);
   assert.match(atBoot, /^WantedBy=multi-user\.target$/m);
   assert.match(atBoot, /^RuntimeMaxSec=39600$/m);

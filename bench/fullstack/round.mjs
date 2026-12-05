@@ -341,8 +341,19 @@ export const countProgressSnapshot = (directory) => [
   `dir=${quote(directory)}`,
   `rows=$(`,
   `  set -o pipefail`,
-  `  if [ ! -e "$dir" ] && [ ! -L "$dir" ]; then exit 0; fi`,
-  `  [ ! -L "$dir" ] && cd -- "$dir" || exit 1`,
+  `  [[ "$dir" == /* && "$dir" != *$'\\n'* ]] && cd / || exit 1`,
+  `  IFS=/ read -r -a parts <<< "\${dir#/}"`,
+  `  for part in "\${parts[@]}"; do`,
+  `    [[ -n "$part" && "$part" != . && "$part" != .. && -x . && ! -L "./$part" ]] || exit 1`,
+  `    if [ ! -e "./$part" ]; then`,
+  // A failed stat behind an unreadable directory is not evidence of absence.
+  `      present=$(find . -mindepth 1 -maxdepth 1 -printf '%f\\0' | (while IFS= read -r -d '' entry; do if [ "$entry" = "$part" ]; then printf x; fi; done)) || exit 1`,
+  `      [ -z "$present" ] || exit 1`,
+  `      exit 0`,
+  `    fi`,
+  `    cd -- "./$part" || exit 1`,
+  `  done`,
+  `  [ -x . ] || exit 1`,
   `  LC_ALL=C find . -maxdepth 1 -name 'results-*.progress' -printf '%f\\0' | LC_ALL=C sort -z | (`,
   `    size=0`,
   `    while IFS= read -r -d '' file; do`,
@@ -515,6 +526,16 @@ export const relaunchCustody = (unitName, progressFile, { unitDir = "/etc/system
     `for link in ${quote(unitDir)}/*.wants/${service} ${quote(unitDir)}/*.requires/${service}; do`,
     `  if [ -e "$link" ] || [ -L "$link" ]; then refuse "$link is left, so a boot could start it"; fi`,
     `done`,
+    // Every standalone suite uses /bench. A different installed unit may predate the gate
+    // and start without taking it (even if its journal reads ended at this instant).
+    ...(observe ? [
+      `peers=$(find ${quote(unitDir)} -mindepth 1 -maxdepth 1 -name 'corten-bench-*.service' ! -name ${service} -printf x -quit) || refuse "other installed benchmark units could not be checked"`,
+      `[ -z "$peers" ] || refuse "a different benchmark unit is installed for the shared checkout; use a fresh droplet or independently retire the other unit"`,
+      `loaded=$(systemctl list-units --all --plain --no-legend --no-pager 'corten-bench-*.service') || refuse "other loaded benchmark units could not be checked"`,
+      `while read -r other rest; do`,
+      `  case "$other" in ''|${service}) ;; *) refuse "a different benchmark unit is loaded for the shared checkout; use a fresh droplet or independently retire the other unit" ;; esac`,
+      `done <<< "$loaded"`,
+    ] : []),
     // The unit's state and its queued job from one query, before everything else read here.
     `before=$(snap) || refuse "its state and job could not be read"`,
     `job=$(field "$before" Job)`,
@@ -551,7 +572,8 @@ export const relaunchCustody = (unitName, progressFile, { unitDir = "/etc/system
  * removes, and kept across a reboot.
  * @param {string} round
  */
-export const launchLock = (round) => `/var/lib/corten-bench/launch-${round}.lock`;
+const checkoutGate = "/var/lib/corten-bench";
+export const launchLock = (round) => `${checkoutGate}/launch-${round}.lock`;
 
 /**
  * Whether a path in droplet.mjs's upload is a file only a droplet's round writes and run-all.mjs
@@ -666,6 +688,9 @@ export const clearAfterCustody = ({ lock, token, custody, expected, clear }) => 
   return [
     ownsLaunch(lock, token),
     `if [ "$(cat ${marker} 2>/dev/null)" = ${quote(token)} ]; then exit 0; fi`,
+    // Lock the state directory, not a file under /bench which the clear could unlink.
+    `exec 9<${quote(posix.dirname(lock))} || exit 4`,
+    `flock -nx 9 || { echo "the shared benchmark checkout is in use or its lock could not be acquired, so nothing is cleared" >&2; exit 4; }`,
     `now=$(bash -c ${quote(custody)}) || { echo "the round's unit could not be confirmed stopped and disabled, as the launch's custody check read it, at its clear (above), so nothing is cleared" >&2; exit 4; }`,
     `want=$(printf '%s' ${quote(want)} | base64 -d) || exit 1`,
     `[ "$now" = "$want" ] || { echo "the round's unit or progress journal inventory changed between the launch's custody check and its clear, so nothing is cleared" >&2; exit 4; }`,
@@ -871,12 +896,13 @@ export const quote = (/** @type {string} */ text) => `'${text.replaceAll("'", "'
  * started it: it runs `script` with bash and appends everything it prints to `log`. With
  * `atBoot` it starts again when the droplet restarts (run-all.mjs --unattended then goes on).
  * systemd stops it, and everything it started, after `hours` (each start counts afresh).
- * @param {{ description: string, script: string, log: string, atBoot: boolean, hours: number }} options
+ * @param {{ description: string, script: string, log: string, atBoot: boolean, hours: number, checkoutGate?: string }} options
  */
-export function unit({ description, script, log, atBoot, hours }) {
+export function unit({ description, script, log, atBoot, hours, checkoutGate: gate = checkoutGate }) {
   if (!(hours > 0)) throw new Error("a unit needs a time limit");
   // systemd reads % and $ in these lines itself, and a line break would end one.
-  if ([description, script, log].some((v) => /[%$\n]/.test(v))) throw new Error("a unit value may not contain %, $ or a line break");
+  if ([description, script, log, gate].some((v) => /[%$\n]/.test(v))) throw new Error("a unit value may not contain %, $ or a line break");
+  if (!/^\/[a-zA-Z0-9_./-]+$/.test(gate)) throw new Error("a unit checkout gate must be an absolute unquoted directory");
   return [
     "[Unit]",
     `Description=${description}`,
@@ -886,7 +912,8 @@ export function unit({ description, script, log, atBoot, hours }) {
     "[Service]",
     "Type=exec",
     "Environment=HOME=/root",
-    `ExecStart=/bin/bash ${script}`,
+    // Take the gate before Bash opens the checkout's script, and keep it through exec.
+    `ExecStart=/usr/bin/flock -nxF -E 4 ${gate} /bin/bash ${script}`,
     `RuntimeMaxSec=${Math.round(hours * 3600)}`,
     `StandardOutput=append:${log}`,
     "StandardError=inherit",

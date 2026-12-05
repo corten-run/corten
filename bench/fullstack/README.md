@@ -1426,7 +1426,9 @@ three runs:
    a start that completed meanwhile, refuses. Agreeing snapshots show the unit ended at both
    moments, not that no run came and went between them: systemd unloads a stopped unit that is not
    enabled, which then reads as one that never ran. The clear's second check re-reads every progress
-   journal (below). A unit not confirmed stopped so is refused, as the clear's refusal is below: the
+   journal (below). It proves that a missing journal directory is absent through a searchable path;
+   a hidden path or an unreadable directory refuses instead of standing for an empty inventory.
+   A unit not confirmed stopped so is refused, as the clear's refusal is below: the
    launch downloads nothing and leaves the droplet, even one it created.
    It refuses the launch if any journal shows a count step that started in this boot and did not
    end, or if a journal is unreadable or ends in a cut line. It also refuses if the complete
@@ -1440,7 +1442,15 @@ three runs:
    is still this launch's and runs one at a time with the others (but the upload, which only writes
    `/bench/src.tgz` for a step that does to unpack), and the clear runs in one step with a second
    check that must read as the first did and only reads (it disables and stops nothing), so a unit
-   that started again since refuses. A step refused that way, or because another launch holds or
+   that started again since refuses. The final check and clear also take an exclusive lock on
+   the shared state directory `/var/lib/corten-bench`, outside the checkout. New standalone units
+   take that same lock before opening their script and hold it until exit: a round cannot start
+   between the last journal read and the clear, and a clear cannot run while a unit holds the lock.
+   Reuse refuses a different installed or loaded standalone benchmark unit rather than assuming
+   it uses the new lock. Use a fresh droplet or independently retire that service before reusing
+   the checkout. The original unit can be relaunched after the existing stop and disable checks;
+   do not start legacy units or unattended commands manually during a managed launch.
+   A step refused that way, or because another launch holds or
    took the lock, downloads nothing (it would land beside the other launch's results) and leaves
    the droplet, even one this launch created, with how to delete it. So does a step that checks the
    lock whose answer never came back on its last try (no answer within its time limit, or ssh's own
