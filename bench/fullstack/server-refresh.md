@@ -5,6 +5,21 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Base image re-pin, 2026-12-05
+
+The Docker Official Images' Linux/amd64 manifests show a newer Debian 13.8 base
+for Python and Ruby and a newer Ubuntu 26.04 build for the two Spring images.
+Pin the image indexes in the recipes and their matching tools. No app dependency
+lock or workload changed. New builds use different inputs; the older entries
+below still describe their own builds, and this update implies no speed change.
+
+| Image | New pinned index digest |
+| --- | --- |
+| `python:3.15.2-slim` | `sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e` |
+| `ruby:4.0.10-slim` | `sha256:ccc3afdcf3fdf474e7faea6b82ee071e5744c1c045bbf126cc9ecd407f8ce0df` |
+| `maven:3.10-eclipse-temurin-27` | `sha256:6cf6dbf7adbc1b36134edad7a1f0f0b3c1b2426f0ad9d1816e8aced6cee814c8` |
+| `eclipse-temurin:27-jre` | `sha256:3c6bf5a5c6d9365435904811c1909a6e34a6a10e9244a77443eebc9291d4f0c7` |
+
 ## Versions
 
 | App | Selected versions | Primary evidence |

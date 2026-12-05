@@ -156,6 +156,15 @@ test("server recipes use the refreshed production toolchain", () => {
   }
 });
 
+test("Spring's Catalog and Mixed recipes use the same pinned base images", () => {
+  const images = (file) => [...readFileSync(join(repo, "bench/fullstack/apps/spring", file), "utf8")
+    .matchAll(/^FROM (\S+)/gm)].map(([, image]) => image);
+  const catalog = images("Dockerfile");
+  assert.equal(catalog.length, 2);
+  assert.deepEqual(images("Dockerfile.mixed"), catalog);
+  for (const image of catalog) assert.match(image, /@sha256:[a-f0-9]{64}$/);
+});
+
 test("native .NET CI tests use each production SDK", () => {
   const workflow = parseYaml(readFileSync(join(repo, ".github/workflows/catalog.yml"), "utf8"));
   for (const [app, job, name] of [
