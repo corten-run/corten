@@ -782,10 +782,9 @@ establish a general ranking.
          kit runs for the connection it changes is of this fifth kind. The exception that
          counted changes to code only the opt-in switch ran ended when the switch became the
          default ([design Choice 76](docs/design.md#choice-counted-or-measured) keeps it as
-         history). Making the switch the default is itself read once across placements, with
-         the switch on against off, on the tree that makes that change; no single-build
-         reading decides or binds that reading
-         ([design Choice 78](docs/design.md#choice-own-http1)).
+         history). The maintainer waived the separate same-tree placement reading for making
+         the switch the default ([design Choice 78](docs/design.md#choice-own-http1)). The
+         waiver does not change which later changes are measured or how they are read.
       6. A count over the budget, allocations or idle memory that rise, or a case the kit
          cannot count (Counted, below).
       7. A change whose reason is a win in cycles, time or requests a second.
@@ -983,10 +982,8 @@ establish a general ranking.
       it. This single-build reading and the CPU-win rule above do not decide a touched workload
       whose single-build bound's distance from its threshold is inside its recorded placement
       spread or, where none applies, the default band, or one read across placements (a
-      threshold one build read outside stays as that build read it, in a pull request's
-      comparison; the reading before `App::own_http1` becomes the default is decided by its
-      placement run alone); both are decided as
-      described below.
+      threshold one build read outside stays as that build read it in a pull request's
+      comparison); both are decided as described below.
 
       A negative control whose bound is at or above +1% but under the layout floor that applies
       to it may go ahead when its user instructions pass a screen: the median of the paired
@@ -1097,10 +1094,7 @@ establish a general ranking.
       the reading by the rules above, binding by policy, not because placement is shown unable to
       move it. Each threshold a plan declared for a workload, its margin and a reduction, is
       tested on its own distance: one outside stays as one build read it, whatever a placement
-      run then reads, and that run reads only those left inside, but for the case that follows
-      and for the reading before `App::own_http1` becomes the default, which is not a pull
-      request's: its plan's thresholds are read across placements whatever one build reads
-      ([design Choice 78](docs/design.md#choice-own-http1)).
+      run then reads, and that run reads only those left inside, but for the case that follows.
       One case is read otherwise, the catalog's `page` and `json`, since no tool reads the image
       `count.mjs` starts across placements
       ([design Choice 72](docs/design.md#choice-placement-runs)). Where a plan reads one or more
@@ -1299,9 +1293,8 @@ establish a general ranking.
       placements is under +1% and its A/A resolves. A placement that fails a check above, or has
       fewer than R valid pairs, leaves its comparison with no bound, which does not pass; no
       placement is rerun, replaced or dropped for its result. A layout floor never applies to a
-      workload read across placements. In a pull request's comparison (not the reading before
-      `App::own_http1` becomes the default, which its placement run alone decides), a
-      single-build run stays valid, and binding for each
+      workload read across placements. In a pull request's comparison, a single-build run
+      stays valid, and binding for each
       workload its plan read that way whose distance from its threshold is outside the spread or
       the default band, by the test above, or that had no spread that applied under a plan
       declared before the Choice on `main` gave a default band, which the band does not test

@@ -212,12 +212,13 @@ document, so the layout is never stale.
 ## Corten's own connection
 
 `corten::serve` reads and answers requests on Corten's own connection by default, including
-request bodies, HTTP/1.0 keep-alive and HTTP/1.1 protocol switches. The default is meant to
-use the connection that does less work per request and holds less memory while idle, subject to
-the same-tree measurements and compatibility checks in
-[design Choice 78](../design.md#choice-own-http1).
-
-Default reading: pending on the candidate tree. <!-- default reading: pending -->
+request bodies, HTTP/1.0 keep-alive and HTTP/1.1 protocol switches. On the default candidate
+`3064be1fda`, the Request Cost probes measured fewer instructions on `get`, `post`, `pipeline`
+and `close`, fewer allocations on `get`, and fewer live bytes on idle connections than hyper.
+The dedicated-host reading on the earlier tree `4614847263` measured fewer cycles on `post`
+and `switch`, but did not read `get`. The maintainer waived the cycle reading on the new tree;
+there is no `get` cycle claim for this default. [Design Choice 78](../design.md#choice-own-http1)
+records the evidence, the waiver and the compatibility checks that still apply.
 
 To use hyper for every connection instead, turn the switch off:
 

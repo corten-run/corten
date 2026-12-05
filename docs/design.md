@@ -9747,8 +9747,9 @@ rules something out.
     its threshold lands inside the applicable placement spread or the default band.** See
     [Pull requests, item 2](../CONTRIBUTING.md#pull-requests) for the placement-run gate and
     procedure. [Choice 76](#choice-counted-or-measured) decides which changes owe a measured
-    reading. The separate [Choice 78](#choice-own-http1) reading before `App::own_http1` becomes
-    the default is decided across placements alone.
+    reading. The former [Choice 78](#choice-own-http1) requirement for making `App::own_http1`
+    the default would have been decided across placements alone; its waiver does not change
+    this Choice's procedure.
 
     Relink the same objects with never-called pads rather than shuffle function order or compile
     each placement afresh: the draw we want to vary is where the linker puts the code, not its
@@ -10518,10 +10519,11 @@ rules something out.
     estimated, for the first two most of the spread is noise from turn to turn, which
     [a correction to the decision record](https://github.com/corten-run/corten/issues/2361#issuecomment-7279563639)
     states in place of its first reading. The trade-off was that a
-    regression the counts do not show could go unnoticed until the tree that makes the connection
-    the default is read across placements against the switch off ([Choice 78](#choice-own-http1)).
-    The counts from each pull request help narrow down where such a regression came from. The
-    rule ended when the switch became the default, which took its premise away: every app that
+    regression the counts do not show could go unnoticed until a same-tree placement reading.
+    The maintainer waived that reading for the default on 2026-12-05
+    ([Choice 78](#choice-own-http1)). If a regression is found later, the counts from each pull
+    request can help trace it, but do not bound its cycle cost. The rule ended when the switch
+    became the default, which took its premise away: every app that
     leaves the switch alone now runs that code. Since then
     [Pull requests, item 2.1](../CONTRIBUTING.md#pull-requests) holds a change to either
     connection to its whole list, as it holds any other change: one of a listed kind, a change
@@ -10542,8 +10544,8 @@ rules something out.
     move it. The default flip reopens which rows represent an app that leaves the switch alone:
     it now runs on the connection counted by the `-own` rows. The probe still selects each
     connection explicitly, so the existing rows and their comparisons do not change modes.
-    The default decision needs a same-tree reading of off against on ([Choice 78](#choice-own-http1)),
-    not a comparison of the kit's like-named rows across two commits.
+    The waiver does not turn the kit's like-named rows across two commits into a switch-off
+    against switch-on comparison, or change which later work is counted or measured.
 
     The trend's first run. Its first run with every workload read was a condition under Revisit
     when (below), and that run has been made. It read `main` at `056aba61c` against `v0.2.0`
@@ -10820,8 +10822,8 @@ rules something out.
     live-byte rule keeps four pages as an initial tolerance, not as evidence that a live
     allocation is only placement); bet, historical (the counts of individual changes to code
     that ran only with `App::own_http1` on, under the exception that ended with the default,
-    help find the cause of a regression that first shows up in cycles in the reading before
-    the default; the counts do not bound that cost); measured (the
+    may help find the cause of a later regression; the counts do not bound its cycle cost);
+    measured (the
     request-body placement run took 13 hours 33 minutes of a dedicated host; in its
     base-against-base pilots, under `evidence/own-http1-bodies-2277`, placement medians had a
     standard deviation of 1.23% to 1.73%, and the fit above, a model of those pilots whose
@@ -10961,12 +10963,10 @@ rules something out.
     not chosen against); a job comes to tell the kinds a count cannot judge
     from a diff, so the line says nothing the job does not know and can be dropped; or a reading
     across placements comes to cost what a count does, so cycles can be asked of every change;
-    or the placement reading before the default misses a threshold its plan declares on a
-    workload, the +1% margin or a CPU-cost win, or leaves one unresolved. Reopen this Choice
-    before the default changes and look for the cause in the counts from the pull requests
-    covered by the rule that ended with the flip; or the request-cost kit stops exercising either
-    connection in the cases that cover it, so changes on that connection become the fifth kind
-    again; or a pull request counted
+    or a later reading finds a regression attributable to code counted under the former
+    switch-on exception, when those counts can help trace the cause; or the request-cost kit
+    stops exercising either connection in the cases that cover it, so changes on that connection
+    become the fifth kind again; or a pull request counted
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
 
@@ -11077,7 +11077,10 @@ rules something out.
     2026-12-03, the second trend row and its evidence at `d970c2478` (`evidence/trend-2026-12-03`):
     the run and dry run exits, times, resolved plan, `plain` pilot and sizing refusal,
     the answer difference and the `unstaged` gated report's recorded change and both directions
-    of its A/A. The run was not repeated.
+    of its A/A. The run was not repeated;
+    2026-12-05, the former switch-on exception and the default reading at `3064be1fda` read
+    against the maintainer's waiver in [Choice 78](#choice-own-http1). The exception stays
+    historical and the counted and measured rules still apply to both connections. No new run.
 
 77. <a id="choice-deadline-timer"></a>**A connection keeps one timer for its requests' deadlines.**
     A request's deadline needs a timer once its handler waits
@@ -11689,12 +11692,37 @@ rules something out.
     requests and their bodies, including on a kept HTTP/1.0 connection, and commits HTTP/1.1
     protocol switches without opening `CONNECT` tunnels. No request hands off to hyper. An app
     that calls `App::own_http1(false)` uses hyper for every connection.**
-    The default is meant to use the connection that does less work per request and holds less
-    memory while idle, now that it can read bodies, keep HTTP/1.0 connections and switch
-    protocols itself. The historical readings below motivate the change but do not decide it.
+    On 2026-12-05 the maintainer [waived the dedicated-host cycle reading for the default](https://github.com/corten-run/corten/pull/2636#issuecomment-7438782630)
+    at `3064be1fda`. The default rests on four pieces of evidence, comparing Corten's own
+    connection against hyper on the same tree in each comparison:
 
-    Default reading: pending. Each workload will compare the switch off and on using the same
-    candidate tree. <!-- default reading: pending -->
+    1. On the earlier tree `4614847263`, the [dedicated-host cycle reading](https://github.com/corten-run/corten/pull/2636#issuecomment-7374869486)
+       measured `post` at -11.64% (bounds -11.84% to -11.37%, 89 placements) and `switch` at
+       -5.63% (bounds -5.98% to -5.36%, 18 placements). It left `get` unread because its A/A
+       pilot was ineligible (lag-1 autocorrelation, p = 0.025), not because `get` read slower
+       ([the reading decision](https://github.com/corten-run/corten/pull/2636#issuecomment-7370695819)).
+    2. On `3064be1fda`, the hosted [Request Cost run](https://github.com/corten-run/corten/actions/runs/47518596229/job/145669627483)
+       measured `get` at 16,625 against 17,852 instructions per request (-6.9%) and 13 against
+       15 allocations; `post` at 19,363 against 22,512 instructions (-14.0%); `pipeline` at
+       9,368 against 10,678 (-12.3%); and `close` at 25,289 against 27,226 (-7.1%).
+    3. On the same head, the measured live bytes over 5,000 idle connections were 35,338,400
+       against 101,899,424 after one request, and 22,621,024 against 93,581,024 before any byte.
+    4. On the same head, the canonical differential gate against hyper held its pins at seed
+       20261124: 256,094 alike and 1,724 listed with all features, 256,132 alike and 1,686 listed
+       with the default features, and none failed. Where the connections differ, Corten follows
+       RFC 9110 and RFC 9112, as the cases below explain.
+
+    Instructions are not cycles. The cycle cost of Corten's reads, writes, timers and wakeups
+    on `get` is not established, nor is the 3% `get` cycle reduction the former condition
+    asked for. The refusal rules, the half-close rule and `main`'s asset preconditions changed
+    after the cycle reading. The hosted counts for each change show no rise, but do not extend
+    the earlier cycle results to this head.
+
+    The waiver leaves `App::own_http1(false)` as the documented way back to hyper. A long-gate
+    failure at the merge commit on `main` turns the default back off before release. Reopen this
+    decision if the weekly trend run or a later HttpArena run shows a throughput or latency
+    regression attributable to the connection. The kit remains available for a `get` reading
+    then.
 
     [Choice 25](#choice-axum-router), step 2, kept hyper's protocol because framing is
     where a server's worst bugs live and nothing measured pointed at it. This reopened that step
@@ -14561,8 +14589,7 @@ rules something out.
     request bodies are read on Corten's connection, which they now are (A request's body,
     above: this condition also allowed a handoff shown to cost a connection with bodies
     nothing in cycles and no more memory than hyper's own, but that handoff is gone);
-    the placement run below reads a CPU-cost win on the requests without a body and meets +1%
-    on the others; a security review of the connection and the gate has been made by someone
+    a security review of the connection and the gate has been made by someone
     who wrote neither, with nothing it found left open; the gate, or a fixed test where the
     gate cannot, covers what it does not send today; and the tree that makes the connection the
     default passes the long run as described below, with no new class.
@@ -14616,24 +14643,20 @@ rules something out.
     2 seconds against none with it off
     ([#2644 A new client waits longer under a flood of one-byte chunks on Corten's own connection](https://github.com/corten-run/corten/issues/2644)).
 
-    The placement run reads the tree that makes the connection the default, with bodies read
-    here, the switch on against off, under a plan declared before the run
-    ([Choice 72](#choice-placement-runs)), across placements, and only that run decides it: no
-    single-build reading decides or binds it. The plan declares its workloads before the run,
-    at least one for the requests without a body, read for the CPU-cost win above and held to
-    +1% (in the placement kit, `reads: ["margin", "reduction"]`), and at least one for
-    requests with a body, held to +1%, as are any others it reads (`reads: ["margin"]`, with
-    `reduction: null`). It says which
-    request kinds the `-own` cases of the request-cost kit counted under the exception
-    [Choice 76](#choice-counted-or-measured) kept until the default (now history there) each
-    workload stands for (for example a bodyless
-    `GET`, a fixed-length or chunked `POST`, pipelined requests, a browser's header lines), and
-    names each such kind no workload stands for and says why it is left unread; the review of
-    the plan accepts the choice. The placement kit cannot time a protocol switch today, so this
-    reading has no workload for a switch's own cycles; the request-cost kit's
-    [`switch-own` case](../bench/request-cost/README.md#the-cases) counts a switch's
-    instructions. Whether the default waits for a way to time a switch, or goes ahead with that
-    count, is part of the default decision and is not decided here.
+    **The former cycle requirement.** It called for reading the switch on against off on the
+    tree that made the connection the default, with bodies read here, under a plan declared
+    before the run ([Choice 72](#choice-placement-runs)). Only the run across placements would
+    decide it; no single-build reading would bind it. At least one bodiless request was to show
+    a CPU-cost win and meet the +1% margin (`reads: ["margin", "reduction"]`); at least one
+    request with a body, and any other workload read, was to meet +1% (`reads: ["margin"]`, with
+    `reduction: null`). The plan and its review were to name what each workload stood for among
+    the `-own` cases counted under [Choice 76](#choice-counted-or-measured)'s former exception,
+    and explain which kinds were left unread. When this requirement was written, the placement
+    kit could not time a protocol switch. The request-cost kit's
+    [`switch-own` case](../bench/request-cost/README.md#the-cases) counted its instructions, and
+    the requirement left open whether to wait for a cycle reading of a switch. The later
+    dedicated-host reading of `post` and `switch` is recorded above, along with what the waiver
+    leaves unmeasured.
 
     The maintainer first made a placement reading of a request with a browser's header lines
     a condition on 2026-11-27 ([Choice 76](#choice-counted-or-measured)). The plan posted on
@@ -14655,9 +14678,9 @@ rules something out.
     on one CPU model, not a reading of latency, throughput, memory or TLS. The readings predate
     Corten reading request bodies, switching protocols and keeping HTTP/1.0 connections on its
     own connection.
-    This read the earlier browser-header condition, not the cycles condition now held on the
-    tree that makes the connection the default. The 2026-11-30 decision did not withdraw that
-    condition, so it stands, met by these readings, beside the reading before the default.
+    These readings met the earlier browser-header condition, which the 2026-11-30 decision did
+    not withdraw. They did not read the default candidate and do not satisfy its former cycle
+    requirement, waived on 2026-12-05.
 
     The long run tests both connections on the tree as it stands, so a pass is evidence about
     that tree and not about each change in it: a difference one change brings and a later one
@@ -14772,10 +14795,15 @@ rules something out.
     write by looking at what the client sent and can hold an answer back from a client that is
     waiting for it.
 
-    Evidence for the default reading is pending. The earlier evidence below stands for the
-    builds and modes it names, not for every workload on the default candidate.
-
-    Stands on: measured (instructions and allocations a request and bytes an idle connection
+    Stands on: measured (on `3064be1fda`, one hosted Request Cost run, with the switch on
+    against off: fewer instructions per request on `get`, `post`, `pipeline` and `close`,
+    13 against 15 allocations on `get`, and fewer live bytes over 5,000 idle connections,
+    above); measured (one earlier dedicated-host reading on `4614847263`, with the switch
+    on against off: -11.64% cycles on `post` across 89 placements and -5.63% on `switch`
+    across 18; the ineligible `get` pilot gave no comparison); measured (the canonical gate
+    at `3064be1fda`, seed 20261124, one comparison per feature set, pinned totals and no
+    failures in either); platform (RFC 9110 and RFC 9112 for the differences from hyper,
+    as recorded below); measured (instructions and allocations a request and bytes an idle connection
     holds, by `bench/request-cost` as it is on `main`, callgrind over a socket with jemalloc
     preloaded, three counts of each case that agree within 1 and three runs of each idle figure
     over 5,000 connections, for `main` at `0e1d764fb`, for this change at `568aa8d1a`, with the
@@ -15112,8 +15140,10 @@ rules something out.
     and deliberate dependencies, no new items or crates for bodies and protocol switches, and
     for the close read only `socket2`, already in Tokio's tree, above, Value 6).
 
-    Revisit when: the default reading becomes available, or a condition for keeping the default
-    is found not to hold; a change to when this connection writes, or to how much it offers a
+    Revisit when: the weekly trend run or a later HttpArena run shows a throughput or latency
+    regression attributable to the connection, or a condition for keeping the default is found
+    not to hold (turn the default back off before release if the long gate fails at the merge to
+    `main`); a change to when this connection writes, or to how much it offers a
     socket in one write, which takes the flood's reading again; a kernel is found to take a write past the send buffer
     otherwise than the one traced; a request-cost or cycles reading shows the count changes
     the existing batching benefit; the gate meets a difference that is not on its list, which
@@ -15154,10 +15184,9 @@ rules something out.
     the gate stops comparing with hyper, which takes the ninth class off its list; the kit's cases
     with the switch on count a case further from the counts above, taken with the call added
     by hand, than the +0.5% budget of [Choice 76](#choice-counted-or-measured), so the two
-    probes are not one program; a placement reading with the switch on against off, on the tree
-    that makes the connection the default or on another CPU model, no longer meets the +1% margin
-    on one of the three workloads above, or misses or leaves unresolved a threshold that
-    reading's plan declares on a workload, the +1% margin or a CPU-cost win;
+    probes are not one program; a later placement reading with the switch on against off
+    misses or leaves unresolved a threshold its plan declares, without requiring such a
+    reading before the default changes;
     `http` changes how a `HeaderName` is made or compared, or gains a constant for a name on the
     list; a browser sends a name on most requests that the list lacks, or no longer sends one
     it has; a front end named above changes the case it writes a name in; hyper is fixed
@@ -15503,7 +15532,12 @@ rules something out.
     each feature set, read stream by stream against this branch's run before the merge and
     `main`'s run with the capture fix, the nine more seeds and the 17 fixed seeds at 30,000
     streams with each feature set, and 64 seeds no list had held at 30,000 streams in a release
-    build with all features, above.
+    build with all features, above;
+    2026-12-05, for the waiver at `3064be1fda`, the maintainer's decision record linked above:
+    the dedicated-host cycle results at `4614847263` and the decision to leave `get` unread,
+    the hosted Request Cost report's instruction, allocation and allocator live-byte figures at
+    `3064be1fda`, and the canonical gate totals for both feature sets. None of those runs was
+    repeated for the waiver.
 
 ## Rules
 
