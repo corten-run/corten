@@ -162,6 +162,59 @@ test("Noble mirror marker is true-only and does not change earlier bounded APT j
   }
 });
 
+test("saved needrestart suspension affects only the bootstrap environment", () => {
+  const suspend = "export NEEDRESTART_SUSPEND=1\n", restore = "unset NEEDRESTART_SUSPEND\n";
+  for (const offlineHandoff of [false, true]) {
+    const saved = { ...savedBootstrap(offlineHandoff), boundedBootstrapApt: true,
+      ...(offlineHandoff ? {} : { nobleSecurityMirror: true }) };
+    const before = uploadedFiles(controllerState(saved, saved.round));
+    if (!offlineHandoff) {
+      // The monitored Noble job generated on main before the suspension marker.
+      assert.equal(createHash("sha256").update(before["job.sh"]).digest("hex"),
+        "f7ee73b3f714689cd3dfc6609e665d44d26915915f5e6c0db1067bf5c439d7da");
+    }
+    assert.deepEqual(uploadedFiles({ __proto__: { suspendBootstrapNeedrestart: true }, ...saved }), before);
+    const marked = JSON.parse(JSON.stringify({ ...saved, suspendBootstrapNeedrestart: true }));
+    const after = uploadedFiles(controllerState(marked, marked.round));
+    const job = after["job.sh"];
+    assert.ok(job.indexOf(suspend) >= 0 && job.indexOf(suspend) < job.indexOf("apt-get "));
+    assert.ok(job.indexOf(restore) > job.indexOf("apt-get install -y -qq nodejs"));
+    assert.match(job, /^unset NEEDRESTART_SUSPEND\nbootstrap_stage=upstream-image$/m);
+    assert.deepEqual({ ...after, "job.sh": job.replace(suspend, "").replace(restore, "") }, before);
+  }
+  const saved = { ...savedBootstrap(), boundedBootstrapApt: true };
+  for (const suspendBootstrapNeedrestart of [false, null, undefined, "true", 1])
+    assert.throws(() => controllerState({ ...saved, suspendBootstrapNeedrestart }, saved.round), /needrestart suspension/);
+  assert.throws(() => uploadedFiles({ ...savedBootstrap(), suspendBootstrapNeedrestart: true }), /needrestart suspension/);
+});
+
+test("bootstrap passes needrestart suspension to APT, including the Git build dependencies", {
+  skip: process.platform !== "linux",
+}, (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "bootstrap-needrestart-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  writeFileSync(join(cwd, "apt-get"), `#!/bin/bash
+test "\${NEEDRESTART_SUSPEND:-}" = 1 || exit 91
+printf '%s\\n' "$*" >> calls
+`, { mode: 0o700 });
+  const saved = { ...savedBootstrap(true), boundedBootstrapApt: true, suspendBootstrapNeedrestart: true };
+  const job = uploadedFiles(saved)["job.sh"];
+  const start = job.indexOf("export DEBIAN_FRONTEND=noninteractive\n");
+  const end = job.indexOf("\nexport PATH=/usr/local/sbin:", job.indexOf("bootstrap_stage=git-install\n"));
+  assert.ok(start >= 0 && end > start);
+  const preflight = 'test "$(command -v apt-get)" = "$PWD/apt-get" && test -x "$PWD/apt-get" || exit 92\n';
+  const run = spawnSync("/bin/bash", ["--norc", "-Eeuo", "pipefail", "-c", preflight + job.slice(start, end)], {
+    cwd, env: { PATH: cwd + ":/usr/bin:/bin" }, encoding: "utf8", timeout: 5000,
+  });
+  assert.ifError(run.error);
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  const calls = readFileSync(join(cwd, "calls"), "utf8").trimEnd().split("\n");
+  assert.equal(calls.length, 3);
+  assert.match(calls[0], /update -qq --error-on=any$/);
+  assert.match(calls[1], /install -y -qq gnupg/);
+  assert.match(calls[2], /install -y -qq .* libssl-dev /);
+});
+
 test("the uploaded APT step bounds retries and stops helpers before retry or install", { skip: process.platform !== "linux" }, (t) => {
   const cwd = mkdtempSync(join(tmpdir(), "bootstrap-apt-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));

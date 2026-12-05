@@ -326,6 +326,9 @@ export function validateState(s, round, options) {
   if (Object.hasOwn(s, "boundedBootstrapApt"))
     assert.ok(s.boundedBootstrapApt === true && dedicated && stagedFleet(s.fleet)
       && s.quietBootstrap === "prelogin" && s.control, "bounded bootstrap APT requires a controlled prelogin v5 reservation");
+  if (Object.hasOwn(s, "suspendBootstrapNeedrestart"))
+    assert.ok(s.suspendBootstrapNeedrestart === true && Object.hasOwn(s, "boundedBootstrapApt"),
+      "needrestart suspension requires a reservation with bounded bootstrap APT");
   if (Object.hasOwn(s, "nobleSecurityMirror"))
     assert.ok(s.nobleSecurityMirror === true && Object.hasOwn(s, "boundedBootstrapApt")
       && s.host.image === "ubuntu-24-04-x64" && s.control?.monitor,
@@ -1015,6 +1018,7 @@ update_package_indexes`;
 
 export function remoteFiles(s) {
   validateRemoteFileState(s);
+  const suspendNeedrestart = Object.hasOwn(s, "suspendBootstrapNeedrestart");
   const loadLayout = savedLoadLayout(s);
   const placement = savedPlacement(s);
   const sshIngress = bootstrapWorkspaceScript(s) === dedicatedWorkspace;
@@ -1123,7 +1127,7 @@ bootstrap_stage=package-services
 ${sshIngress ? "timeout -k 5 30 " : ""}systemctl disable --now apt-daily.timer apt-daily-upgrade.timer${sshIngress ? "" : " || true"}
 timeout 900 systemd-run --quiet --property=After=apt-daily.service --property=After=apt-daily-upgrade.service --wait /bin/true
 export DEBIAN_FRONTEND=noninteractive
-bootstrap_stage=package-prerequisites
+${suspendNeedrestart ? "export NEEDRESTART_SUSPEND=1\n" : ""}bootstrap_stage=package-prerequisites
 ${Object.hasOwn(s, "nobleSecurityMirror") ? nobleSecuritySource + "\n" : ""}${Object.hasOwn(s, "boundedBootstrapApt") ? boundedIndexUpdate : "timeout 900 apt-get update -qq"}
 timeout 900 apt-get install -y -qq gnupg curl ca-certificates build-essential
 ${sshIngress ? `bootstrap_stage=ssh-ingress-install
@@ -1168,7 +1172,7 @@ timeout 900 npm --prefix bench ci --no-audit --no-fund
 timeout 900 npm --prefix bench/browser ci --no-audit --no-fund
 ${s.skipHostChromium ? "" : `bootstrap_stage=browser-install
 timeout 900 npx --no-install playwright install --with-deps chromium
-`}bootstrap_stage=upstream-image
+`}${suspendNeedrestart ? "unset NEEDRESTART_SUSPEND\n" : ""}bootstrap_stage=upstream-image
 timeout 900 docker pull ${s.trixieUpstream ? upstreamImages.trixie : upstreamImages.bookworm}
 bootstrap_stage=rust-install
 timeout 900 bash -o pipefail -c 'curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal'

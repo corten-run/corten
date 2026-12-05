@@ -1008,7 +1008,7 @@ function externalFailureFixture(p) {
     const markedCatalog = posted && group === "catalog-page";
     const state = posted ? { ...initial, ...(group !== "fullstack-browser" ? { skipHostChromium: true } : {}),
       status: "creating", createPending: { dropletId: "701", actionId: "801" },
-      ...(markedCatalog ? { quietBootstrap: "prelogin", rootSessionDiagnostic: true, boundedBootstrapApt: true } : {}),
+      ...(markedCatalog ? { quietBootstrap: "prelogin", rootSessionDiagnostic: true, boundedBootstrapApt: true, suspendBootstrapNeedrestart: true } : {}),
       ...(sshKeepalive ? { quietBootstrap: "prelogin", sshKeepalive: true } : {}),
       control: { schema: "benchmark-control-ledger/v1", helperSha256: guardianSha256, ledger: [], sealed: [],
         monitor: { ...monitor, phase: "pending" } } } : { ...initial, status: "running",
