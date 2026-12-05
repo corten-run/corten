@@ -229,6 +229,44 @@ async fn an_unsendable_response_head_leaves_the_previous_reply_whole() {
     }
 }
 
+#[cfg(feature = "log")]
+#[tokio::test(start_paused = true)]
+async fn an_unsendable_response_head_warns_once_and_closes_without_bytes() {
+    let lines = Lines(Arc::default());
+    let _logging = log_to(&lines);
+    for (headers, streaming, reason) in [
+        (&[("content-length", "4")][..], false, "Content-Length does not match the response body size"),
+        (&[("content-length", "not-a-length")][..], false, "invalid Content-Length"),
+        (&[("content-length", "5"), ("content-length", "4")][..], true, "conflicting Content-Length values"),
+        (&[("content-length", "5"), ("transfer-encoding", "chunked")][..], false, "conflicting response framing fields"),
+    ] {
+        for minor in [0, 1] {
+            let ran = Ledger::default();
+            let case = move || {
+                let body =
+                    if streaming { unknown(stream::iter([Ok(Bytes::from_static(b"five!"))])) } else { Body::from("five!") };
+                let mut response = reply("case", body);
+                for (name, value) in headers {
+                    response.headers_mut().append(*name, http::HeaderValue::from_static(value));
+                }
+                response
+            };
+            let mut client = connect(app(&ran, case), true, PIPE);
+            client.write_all(format!("GET /case HTTP/1.{minor}\r\nhost: localhost\r\n\r\n{AFTER}").as_bytes()).await.unwrap();
+            assert!(eof(&mut client).await.is_empty(), "HTTP/1.{minor}: {reason}");
+            assert_eq!(*ran.lock().unwrap(), ["case"], "HTTP/1.{minor}: {reason}");
+            let bytes = std::mem::take(&mut *lines.0.lock().unwrap());
+            let text = std::str::from_utf8(&bytes).unwrap();
+            let warnings: Vec<_> = text.lines().map(str::trim_start).filter(|line| line.starts_with("WARN ")).collect();
+            assert_eq!(
+                warnings,
+                [format!("WARN corten::h1: cannot send response head; closing connection: {reason}")],
+                "HTTP/1.{minor}: {reason}"
+            );
+        }
+    }
+}
+
 /// A final informational answer is replaced with an empty `500` that ends the connection, while a
 /// task the handler started holds the request's unfinished upload. The own connection's `101` to
 /// HTTP/1.0 is a switch it refuses: as for a refused switch on HTTP/1.1, the connection closes
