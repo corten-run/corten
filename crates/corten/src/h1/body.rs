@@ -41,8 +41,14 @@
 //! nothing). A size line has no limit of its own on hyper's connection beyond its extensions' and
 //! a size that fits 64 bits. Here the zeros before a size's first other digit and the spaces and
 //! tabs before a `;` are counted with the extensions' bytes, against the same 16 KiB a body, so
-//! a client cannot send framing that brings no byte of the body without end; nothing of them is
-//! kept.
+//! a client cannot send framing that brings no byte of the body without end. They are not kept as
+//! bytes of their own, but they are read into the same allocation as the pieces the app is given
+//! (a piece shares its read's buffer, [`super::Inbox::take`]), and skipping them does not free it:
+//! an app that keeps the pieces it is given as they came, and does not copy them into one, keeps
+//! alive the read each came in, padding and all, up to one read a piece (8 KiB, and at most
+//! 256 KiB once reads have grown). That is bounded by the bytes the client sends and by the app's
+//! deadline ([`crate::App::deadline`]), where it has one, as with hyper, whose pieces share its
+//! reads' buffers too.
 //!
 //! **Nothing is read ahead of the app.** The connection reads the socket for a body only when the
 //! app has asked the body for a piece and there is none ([`Coming`]'s `poll_frame`), and gives it

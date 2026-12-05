@@ -613,19 +613,19 @@ impl Default for Connections {
             send_timeout: Some(Duration::from_secs(60)),
             max: None,
             drain: Drain { grace: GRACE, most: GRACE.max(DEADLINE), each: false },
-            own: own_in_tests(),
+            own: default_own_http1(),
         }
     }
 }
 
-/// Whether the crate's tests override the default connection (CONTRIBUTING.md, Checks).
-fn own_in_tests() -> bool {
+/// In unit tests the two passes select hyper and Corten explicitly (CONTRIBUTING.md, Checks).
+fn default_own_http1() -> bool {
     #[cfg(test)]
     {
         own_http1_test_override(std::env::var_os("CORTEN_TEST_OWN_HTTP1").as_deref())
     }
     #[cfg(not(test))]
-    false
+    true
 }
 
 #[cfg(test)]
@@ -1295,7 +1295,7 @@ impl<M: Middleware> App<M> {
     }
 
     /// Whether [`serve`] reads and answers HTTP/1.1 requests with Corten's own connection code
-    /// in the place of hyper's: off unless set. With it on, a connection's requests are read
+    /// in the place of hyper's: on unless set to `false`. With it on, a connection's requests are read
     /// and answered by Corten, including request bodies, HTTP/1.0 keep-alive, WebSocket
     /// handshakes and relayed protocol switches. Corten does not open `CONNECT` tunnels on
     /// its own connection: it answers an app's `2xx` with `501 Not Implemented` and closes.
@@ -1329,8 +1329,8 @@ impl<M: Middleware> App<M> {
     /// takes with its connection the answers before it that had not been sent; and a client that
     /// pipelines requests and reads no answer holds more of the server's memory than it does
     /// with hyper, in the kernel's socket buffers: about 4 KB a connection in the one flood
-    /// measured (`docs/design.md#choice-own-http1`, with what was measured and what would make
-    /// this the default). Behind a proxy that does not pipeline, that last does not arise.
+    /// measured (`docs/design.md#choice-own-http1`, with the conditions for the default).
+    /// Behind a proxy that does not pipeline, that last does not arise.
     ///
     /// **Handlers run ahead of a client that does not read.** For requests without a body,
     /// hyper flushes each answer before it begins the next request. With this on, after finishing
@@ -1338,10 +1338,12 @@ impl<M: Middleware> App<M> {
     /// before beginning another request. Answers to requests with bodies count too. Neither a
     /// handler wait, a body read that waits, nor a partial write resets the count on its own.
     /// The 16 KiB buffer threshold can require a flush sooner. A flush says the transport took
-    /// the bytes, not that the client read them. A handler can still run for a request whose answer
-    /// is never sent. A proxy that does not pipeline limits how far handlers can run ahead, but
-    /// even a single request can run after its client leaves with a clean FIN. Apps with costly
-    /// handlers or side effects should bound that work themselves, by client or concurrency.
+    /// the bytes, not that the client read them. A handler can still run for a request whose
+    /// answer is never sent, which hyper would not have begun. A proxy that does not pipeline
+    /// limits how far handlers can run ahead, but even a single request can run after its client
+    /// leaves with a clean FIN. An app whose handlers are costly, or change something, should set
+    /// `App::own_http1(false)` or bound that work itself (for each client, or by how much runs at
+    /// once).
     pub fn own_http1(mut self, enabled: bool) -> Self {
         self.connections.own = enabled;
         self
