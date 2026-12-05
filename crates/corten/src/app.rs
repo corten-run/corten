@@ -3044,12 +3044,12 @@ impl<S: Steps> Layer<S> {
             credentials.personal(|| headers.contains_key(header::AUTHORIZATION))
         };
         let has = if !own && mount.is_none() { cache::request_tags(req.method(), headers, accepts_coding) } else { None };
+        let watch = Watch(self.signal(&credentials, body_limit));
+        let cors = cors.cloned();
         #[cfg(feature = "compress")]
         if own && !accepts_coding && S::has_middleware(&self.steps.scope(scope)) {
             crate::assets::mark_identity_offer(req);
         }
-        let watch = Watch(self.signal(&credentials, body_limit));
-        let cors = cors.cloned();
         if let Some(nonce) = &nonce {
             req.extensions_mut().insert(nonce.clone());
         }
