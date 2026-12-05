@@ -17,9 +17,10 @@ Error classification uses Spring's parsed request path and native path patterns,
 so percent-encoded and matrix-parameter aliases retain the same JSON behavior as
 the canonical routes. The aliases remain enabled; non-JSON routes stay native.
 Catalog and Marketplace record JSON reads use one ten-second deadline for headers
-and body in every profile. They use pooled JDK clients and wait for the deadline's
-cancel or stream close before answering. A failed header read waits for the pinned
-JDK's active reader task to close the upstream channel before returning the error.
+and body in every profile. The deadline cannot interrupt a stalled DNS lookup of the
+upstream host; that answer waits for the lookup to return. They use one pooled Apache
+HttpClient per source, which discards a failed connection before the error reaches
+the handler, and wait for the deadline's cancel to return before answering.
 Catalog HTML reads and default-profile Marketplace page and form reads have no
 explicit request/read deadline. Matched Marketplace pages and writes keep the
 Spring factory's timer.
