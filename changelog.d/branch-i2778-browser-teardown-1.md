@@ -1,0 +1,1 @@
+- Fullstack Browser tears down containers after a fresh host sample, reports the stage of a missed sample deadline, and keeps owned images if the executable seal is refused. See [#2778 Fullstack Browser r182 cancels when Nuxt teardown holds the Docker lock past the observer's sample deadline](https://github.com/corten-run/corten/issues/2778).

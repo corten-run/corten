@@ -285,10 +285,17 @@ recorded fault, or if the settled command's ordinary final capture misses its
 deadline, finish gets one fresh gate budget of at most one second to record drain.
 Finish records faults without requesting another command stop. The original sample
 times and first fault remain; there is no clean terminal clock or qualification.
-The runner holds its exclusive lock from before the terminal participant receipt
-through the Docker CLI's `close`, including after a client timeout. That is not
-daemon acknowledgement: a late daemon removal can still create an observation
-gap, which fails closed.
+For each ordinary Browser removal, the runner waits at most two seconds for the
+next completed, clean sample. Only that sample grants one removal. Lock wait,
+terminal inspection and removal share a host-monotonic cutoff 800 ms after the
+sample's timestamp, leaving at least 200 ms of the unchanged one-second census
+budget. A late or missing grant refuses ordinary teardown. Already-failed runs
+still try exact-ID cleanup. The exclusive lock covers the terminal participant
+receipt through the Docker CLI's `close`, including SIGKILL on a client timeout.
+Client closure is not daemon acknowledgement; late daemon effects or a census
+that exhausts its budget still fail closed. Deadline faults use fixed codes for
+lock wait, list, inspect and post-capture (`deadline-lock-wait`, `deadline-list`,
+`deadline-inspect`, `deadline-post-capture`).
 
 The exact bound Linux Live Delivery and Recoverable Live `native-feed-measure`
 invocations use the same gate. Live keeps its 100 ms interval and its existing
@@ -405,7 +412,9 @@ supervisor's checkpoint each have a fixed five-minute limit. A refused checkpoin
 or an acknowledgement after the deadline blocks qualification. Runtime expiry or
 caller cancellation aborts a pending checkpoint and sends one refusal immediately
 on the connected channel rather than spending the stop grace waiting for the hash.
-The runner still attempts owned cleanup when it reaches its cleanup path, and the native cleanup
+The runner still attempts owned container and network cleanup. If the checkpoint
+refuses, it leaves owned images intact, retaining their exact IDs in the native
+execution cleanup inventories for separate verified cleanup. The native cleanup
 receipt still requires original-ID removal and confirmed absence. After runner
 cleanup the supervisor allows up to five seconds for an outstanding image
 inspect or hash helper to close. If still unconfirmed, it does not finalize host
