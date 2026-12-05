@@ -378,6 +378,24 @@ test("cloud-account settlement tests keep workload coverage without selecting Ca
   }
 });
 
+test("the isolated host durability test keeps its own checks without selecting Catalog", () => {
+  const path = "bench/workloads/isolated/host-lifetime-durability.test.mjs";
+  const paths = [path, "changelog.d/branch-i2795-durable-sample-prefix-1.md"];
+  assert.ok(existsSync(new URL(path, root)));
+  assert.deepEqual(selectScope(allApps, paths), { apps: [], json: false });
+  assert.equal(selectEvidence(paths), true);
+  assert.equal(selectKernel(paths), true);
+  assert.ok(packageScripts["check:groups:evidence:core"].split(" ").includes(path));
+  const kernelDriver = readFileSync(new URL("scripts/benchmark-kernel-ci.sh", root), "utf8");
+  assert.ok(kernelDriver.split(/\s+/).includes(path));
+
+  assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/apps/rails/app.rb"]),
+    { apps: ["rails"], json: false });
+  for (const shared of ["bench/workloads/isolated/host-lifetime.mjs", `${path}.bak`]) {
+    assert.deepEqual(selectScope(allApps, [...paths, shared]), { apps: allApps, json: true }, shared);
+  }
+});
+
 test("Catalog always starts its scope job and gates parity and JSON on the selected inputs", () => {
   assert.equal(workflow.on.pull_request, null);
   assert.deepEqual(workflow.on.push, { branches: ["main"] });

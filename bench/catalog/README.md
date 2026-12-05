@@ -788,6 +788,11 @@ jobs. The tests still run in `npm run check:workloads`; all three paths still se
 Benchmark Evidence and the kernel checks. The production deployment and account
 code still use the shared-input rule.
 
+The isolated `bench/workloads/isolated/host-lifetime-durability.test.mjs` also does not
+select Catalog harness, parity or JSON jobs. Benchmark Evidence and the native Linux
+kernel check both run it directly. Changes to the host observer itself still use the
+shared-input rule.
+
 The runner creates the shared upstream container with `--pull=missing`. Docker reuses
 the pinned Node image for the requested platform or downloads it within the ten-minute
 preparation deadline. The round folder retains the create output in `prepare-upstream.log`.
