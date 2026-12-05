@@ -179,7 +179,8 @@ struct Captions;
 impl crate::assets::Embed for Captions {
     const DIR: &'static str = "";
     const OWNER: &'static str = "tests::assets::Captions";
-    const FILES: &'static [(&'static str, &'static [u8])] = &[("captions.vtt", &[b'x'; 2048])];
+    const FILES: &'static [(&'static str, &'static [u8])] =
+        &[("captions.vtt", &[b'x'; 2048]), ("short.vtt", b"WEBVTT\n"), ("picture.png", &[b'x'; 2048])];
 }
 
 #[cfg(feature = "compress")]
@@ -291,21 +292,122 @@ async fn if_match_uses_the_static_representation_the_app_will_send() {
 
 #[cfg(feature = "compress")]
 #[tokio::test]
-async fn a_wildcard_revalidation_uses_the_selected_files_tag() {
+async fn revalidation_uses_the_selected_files_tag() {
     let app = App::new(Routes::new()).assets(Captions).router();
-    let request = || Request::get(CAPTIONS_URL).header(header::ACCEPT_ENCODING, "zstd");
-    let whole = app.clone().oneshot(request().body(Body::empty()).unwrap()).await.unwrap();
-    assert_eq!(whole.headers()[header::CONTENT_ENCODING], "zstd");
-    let tag = &whole.headers()[header::ETAG];
-    let revalidate = request().header(header::IF_MATCH, "*").header(header::IF_NONE_MATCH, tag).body(Body::empty()).unwrap();
-    let res = app.oneshot(revalidate).await.unwrap();
-    assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
-    assert_eq!(&res.headers()[header::ETAG], tag);
+    for method in [::http::Method::GET, ::http::Method::HEAD] {
+        for coding in [None, Some("identity"), Some("zstd;q=0, br;q=0, gzip;q=0"), Some("zstd")] {
+            let request = || {
+                let request = Request::builder().method(method.clone()).uri(CAPTIONS_URL);
+                if let Some(coding) = coding {
+                    request.header(header::ACCEPT_ENCODING, coding)
+                } else {
+                    request
+                }
+            };
+            let whole = app.clone().oneshot(request().body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(whole.status(), StatusCode::OK);
+            assert_eq!(
+                whole.headers().get(header::CONTENT_ENCODING).and_then(|value| value.to_str().ok()),
+                coding.filter(|&coding| coding == "zstd")
+            );
+            let tag = &whole.headers()[header::ETAG];
+            let stale = request().header(header::IF_NONE_MATCH, "\"older\"").body(Body::empty()).unwrap();
+            let res = app.clone().oneshot(stale).await.unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            assert_eq!(&res.headers()[header::ETAG], tag);
+            for wildcard in [false, true] {
+                let mut revalidate = request().header(header::IF_NONE_MATCH, tag);
+                if wildcard {
+                    revalidate = revalidate.header(header::IF_MATCH, "*");
+                }
+                let res = app.clone().oneshot(revalidate.body(Body::empty()).unwrap()).await.unwrap();
+                assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
+                assert_eq!(&res.headers()[header::ETAG], tag);
+                assert_eq!(res.headers().get(header::VARY), whole.headers().get(header::VARY));
+                assert!(res.into_body().collect().await.unwrap().to_bytes().is_empty());
+            }
+        }
+    }
 }
 
 #[cfg(feature = "compress")]
 #[tokio::test]
-async fn if_match_respects_the_assets_actual_coding_after_middleware() {
+async fn revalidation_keeps_a_small_or_incompressible_files_strong_tag() {
+    let app = App::new(Routes::new()).assets(Captions).router();
+    for file in ["short.vtt", "picture.png"] {
+        let path = format!("/assets/000000000000/{file}");
+        let request = || Request::get(path.as_str()).header(header::ACCEPT_ENCODING, "zstd");
+        let whole = app.clone().oneshot(request().body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(whole.status(), StatusCode::OK);
+        assert!(!whole.headers().contains_key(header::CONTENT_ENCODING));
+        let tag = &whole.headers()[header::ETAG];
+        assert!(!tag.as_bytes().starts_with(b"W/"));
+        let revalidate = request().header(header::IF_NONE_MATCH, tag).body(Body::empty()).unwrap();
+        let res = app.clone().oneshot(revalidate).await.unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(&res.headers()[header::ETAG], tag);
+        assert_eq!(res.headers().get(header::VARY), whole.headers().get(header::VARY));
+        assert!(res.into_body().collect().await.unwrap().to_bytes().is_empty());
+    }
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn asset_revalidation_uses_the_offer_before_middleware() {
+    struct RewriteOffer {
+        clear_extensions: bool,
+    }
+    impl crate::Middleware for RewriteOffer {
+        async fn call(&self, mut req: crate::http::Request, next: impl crate::Next) -> Response {
+            if req.headers_mut().remove(header::ACCEPT_ENCODING).is_none() {
+                req.headers_mut().insert(header::ACCEPT_ENCODING, ::http::HeaderValue::from_static("zstd"));
+            }
+            if self.clear_extensions {
+                // Forward the router's selected path, but not the App's request extensions.
+                let matched = req.extensions_mut().remove::<crate::router::MatchedPath>().unwrap();
+                req.extensions_mut().clear();
+                req.extensions_mut().insert(matched);
+            }
+            let mut res = next.run(req).await;
+            let seen = ::http::HeaderValue::from_static(match res.status() {
+                StatusCode::OK => "200",
+                StatusCode::NOT_MODIFIED => "304",
+                _ => panic!("unexpected asset status"),
+            });
+            res.headers_mut().insert("x-test-asset-status", seen);
+            res
+        }
+    }
+
+    let cases = [(false, None), (false, Some("zstd;q=0, br;q=0, gzip;q=0")), (false, Some("zstd")), (true, None)];
+    for (clear_extensions, offer) in cases {
+        let app = App::new(Routes::new()).assets(Captions).middleware(RewriteOffer { clear_extensions }).router();
+        let offered = offer == Some("zstd");
+        let ask = || {
+            let req = Request::get(CAPTIONS_URL);
+            if let Some(offer) = offer {
+                req.header(header::ACCEPT_ENCODING, offer)
+            } else {
+                req
+            }
+        };
+        let whole = app.clone().oneshot(ask().body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(whole.status(), StatusCode::OK);
+        assert_eq!(whole.headers().contains_key(header::CONTENT_ENCODING), offered);
+        let tag = &whole.headers()[header::ETAG];
+        assert_eq!(tag.as_bytes().starts_with(b"W/"), offered);
+        let req = ask().header(header::IF_NONE_MATCH, tag).body(Body::empty()).unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(&res.headers()[header::ETAG], tag);
+        assert_eq!(res.headers()["x-test-asset-status"], if offered || clear_extensions { "200" } else { "304" });
+        assert!(res.into_body().collect().await.unwrap().to_bytes().is_empty());
+    }
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn static_conditions_respect_the_assets_actual_coding_after_middleware() {
     struct AdjustCoding {
         strip_request: bool,
     }
@@ -331,8 +433,15 @@ async fn if_match_respects_the_assets_actual_coding_after_middleware() {
         let ordinary = app.clone().oneshot(request().body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(ordinary.headers().contains_key(header::CONTENT_ENCODING), strip_request);
         let ask = request().header(header::IF_MATCH, identity).body(Body::empty()).unwrap();
-        let res = app.oneshot(ask).await.unwrap();
+        let res = app.clone().oneshot(ask).await.unwrap();
         outcomes.push((res.status(), res.headers()[header::ETAG] == ordinary.headers()[header::ETAG]));
+        let tag = &ordinary.headers()[header::ETAG];
+        let req = request().header(header::IF_NONE_MATCH, tag).header(header::RANGE, "bytes=0-10").body(Body::empty()).unwrap();
+        let not_modified = app.oneshot(req).await.unwrap();
+        assert_eq!(not_modified.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(&not_modified.headers()[header::ETAG], tag);
+        assert!(!not_modified.headers().contains_key(header::CONTENT_RANGE));
+        assert!(not_modified.into_body().collect().await.unwrap().to_bytes().is_empty());
     }
     assert_eq!(
         outcomes,
@@ -355,14 +464,24 @@ async fn middleware_content_does_not_inherit_an_asset_precondition() {
     }
 
     let app = App::new(Routes::new()).assets(Captions).middleware(ReplaceBody).router();
+    let plain = App::new(Routes::new()).assets(Captions).router();
+    let whole = plain.oneshot(Request::get(CAPTIONS_URL).body(Body::empty()).unwrap()).await.unwrap();
+    let tag = &whole.headers()[header::ETAG];
     let req = Request::get(CAPTIONS_URL)
         .header(header::ACCEPT_ENCODING, "zstd")
         .header(header::IF_MATCH, "\"other-file\"")
         .body(Body::empty())
         .unwrap();
-    let res = app.oneshot(req).await.unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), "middleware answer");
+    let revalidate = Request::get(CAPTIONS_URL)
+        .header(header::ACCEPT_ENCODING, "zstd")
+        .header(header::IF_NONE_MATCH, tag)
+        .body(Body::empty())
+        .unwrap();
+    for request in [req, revalidate] {
+        let res = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), "middleware answer");
+    }
 }
 
 #[cfg(feature = "compress")]

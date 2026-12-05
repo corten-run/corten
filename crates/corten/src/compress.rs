@@ -570,16 +570,14 @@ fn no_transform(line: &HeaderValue) -> bool {
 /// (`page::VARY`, `page::VARY_LANGUAGE`) does not name it, and every page has one: a line is
 /// compared with those before it is split, and a test holds the two to what splitting them finds.
 pub(crate) fn vary(headers: &mut HeaderMap) {
-    let page = |line: &&HeaderValue| {
-        let line = line.as_bytes();
-        line == crate::page::VARY.as_bytes() || line == crate::page::VARY_LANGUAGE.as_bytes()
-    };
-    let already = headers
-        .get_all(header::VARY)
-        .iter()
-        .filter(|line| !page(line))
-        .filter_map(|v| v.to_str().ok())
-        .any(|v| v.split(',').map(str::trim_ascii).any(|f| f.eq_ignore_ascii_case("accept-encoding") || f == "*"));
+    let already = headers.get_all(header::VARY).iter().any(|line| match line.as_bytes() {
+        // An asset's own line can pass through middleware to the final encoder unchanged.
+        b"accept-encoding" => true,
+        text if text == crate::page::VARY.as_bytes() || text == crate::page::VARY_LANGUAGE.as_bytes() => false,
+        _ => line
+            .to_str()
+            .is_ok_and(|v| v.split(',').map(str::trim_ascii).any(|f| f.eq_ignore_ascii_case("accept-encoding") || f == "*")),
+    });
     if !already {
         headers.append(header::VARY, HeaderValue::from_static("accept-encoding"));
     }
@@ -640,7 +638,7 @@ impl Precompressed {
         }
     }
 
-    fn worth_coding(&self) -> bool {
+    pub(crate) fn worth_coding(&self) -> bool {
         compressible(crate::api::media_type(self.content_type)) && (self.identity.len() as u64) >= MIN_SIZE
     }
 
@@ -837,6 +835,18 @@ mod tests {
                 let lines: Vec<_> = headers.get_all(header::VARY).iter().map(|v| v.to_str().unwrap()).collect();
                 assert_eq!(lines, [line.as_str(), "accept-encoding"]);
             }
+        }
+    }
+
+    #[test]
+    fn vary_keeps_an_existing_encoding_field_or_wildcard() {
+        for line in ["accept-encoding", "Accept-Encoding", "User-Agent, Accept-Encoding", " * "] {
+            let mut headers = HeaderMap::new();
+            headers.append(header::VARY, HeaderValue::from_static("origin"));
+            headers.append(header::VARY, HeaderValue::from_static(line));
+            let original = headers.clone();
+            vary(&mut headers);
+            assert_eq!(headers, original);
         }
     }
 
