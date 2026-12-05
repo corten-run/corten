@@ -136,6 +136,283 @@ async fn a_range_through_the_app_is_answered_as_the_file_server_answers_it() {
     assert_eq!(whole.into_body().collect().await.unwrap().to_bytes().len(), icon_bytes.len());
 }
 
+#[tokio::test]
+async fn a_rebuilt_static_refusal_does_not_draw_the_error_page() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static ERROR_PAGES: AtomicUsize = AtomicUsize::new(0);
+
+    async fn count_error(failure: Failure, req: Req) -> HtmlResult {
+        ERROR_PAGES.fetch_add(1, Ordering::Relaxed);
+        asset_error_page(failure, req).await
+    }
+
+    struct Rebuild;
+    impl crate::Middleware for Rebuild {
+        async fn call(&self, req: crate::http::Request, next: impl crate::Next) -> Response {
+            let (mut parts, body) = next.run(req).await.into_parts();
+            parts.extensions.clear();
+            Response::from_parts(parts, body)
+        }
+    }
+
+    let css = App::new(policy_url::router()).assets(RefusedStatic).middleware(Rebuild).error_page(count_error, ()).router();
+    let icon = App::new(policy_url::router()).assets(IconStatic).middleware(Rebuild).error_page(count_error, ()).router();
+    for (app, path) in [(css, "/assets/000000000000/style.css"), (icon, "/favicon.ico")] {
+        let request = || Request::get(path).header(header::ACCEPT, "text/html");
+        let whole = app.clone().oneshot(request().body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(whole.status(), StatusCode::OK);
+        let tag = whole.headers()[header::ETAG].clone();
+        let req = request().header(header::IF_MATCH, "\"earlier-file\"").body(Body::empty()).unwrap();
+        let refused = app.oneshot(req).await.unwrap();
+        assert_eq!(refused.status(), StatusCode::PRECONDITION_FAILED);
+        assert_eq!(refused.headers()[header::ETAG], tag);
+        assert_eq!(refused.headers()[header::CACHE_CONTROL], "private, no-store");
+        assert!(refused.into_body().collect().await.unwrap().to_bytes().is_empty());
+    }
+    assert_eq!(ERROR_PAGES.load(Ordering::Relaxed), 0);
+}
+
+#[cfg(feature = "compress")]
+struct Captions;
+
+#[cfg(feature = "compress")]
+impl crate::assets::Embed for Captions {
+    const DIR: &'static str = "";
+    const OWNER: &'static str = "tests::assets::Captions";
+    const FILES: &'static [(&'static str, &'static [u8])] = &[("captions.vtt", &[b'x'; 2048])];
+}
+
+#[cfg(feature = "compress")]
+const CAPTIONS_URL: &str = "/assets/000000000000/captions.vtt";
+
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn late_static_refusals_cannot_be_shared() {
+    let app = App::new(policy_url::router())
+        .assets(Captions)
+        .middleware(super::cache::CdnRecaches(Some("public, max-age=60")))
+        .error_page(asset_error_page, ())
+        .router();
+    let ask = || Request::get(CAPTIONS_URL).header(header::ACCEPT, "text/html");
+    let whole = app.clone().oneshot(ask().body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(whole.status(), StatusCode::OK);
+    assert_eq!(whole.headers()["cdn-cache-control"], "public, max-age=60");
+    let tag = whole.headers()[header::ETAG].clone();
+
+    for (req, status, cache, range) in [
+        (ask().header(header::IF_MATCH, "\"an-old-tag\""), StatusCode::PRECONDITION_FAILED, "private, no-store", None),
+        (
+            ask().header(header::IF_MATCH, &tag).header(header::RANGE, "bytes=4096-"),
+            StatusCode::RANGE_NOT_SATISFIABLE,
+            "private, no-cache",
+            Some("bytes */2048"),
+        ),
+    ] {
+        let res = app.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(res.status(), status);
+        assert_eq!(res.headers()[header::CACHE_CONTROL], cache);
+        assert_eq!(res.headers().get(header::CONTENT_RANGE).map(|value| value.to_str().unwrap()), range);
+        assert!(!res.headers().contains_key("cdn-cache-control"));
+        assert!(res.extensions().get::<crate::cache::Unshared>().is_some());
+        assert!(res.into_body().collect().await.unwrap().to_bytes().is_empty());
+    }
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn if_match_uses_the_static_representation_the_app_will_send() {
+    use ::http::Method;
+
+    let app = App::new(policy_url::router()).assets(Captions).error_page(asset_error_page, ()).router();
+    let ask = |method, headers: &[(http::HeaderName, &str)]| {
+        let mut req = Request::builder().method(method).uri(CAPTIONS_URL);
+        for (name, value) in headers {
+            req = req.header(name, *value);
+        }
+        app.clone().oneshot(req.body(Body::empty()).unwrap())
+    };
+    let identity = ask(Method::GET, &[]).await.unwrap();
+    assert_eq!(identity.status(), StatusCode::OK);
+    let identity_tag = identity.headers()[header::ETAG].to_str().unwrap();
+    let zstd = ask(Method::GET, &[(header::ACCEPT_ENCODING, "zstd")]).await.unwrap();
+    assert_eq!(zstd.headers()[header::CONTENT_ENCODING], "zstd");
+    let zstd_tag = zstd.headers()[header::ETAG].to_str().unwrap();
+    assert_eq!(zstd_tag.strip_prefix("W/"), Some(identity_tag));
+
+    for method in [Method::GET, Method::HEAD] {
+        for tag in [identity_tag, zstd_tag] {
+            let res = ask(
+                method.clone(),
+                &[(header::ACCEPT_ENCODING, "zstd"), (header::IF_MATCH, tag), (header::IF_NONE_MATCH, identity_tag)],
+            )
+            .await
+            .unwrap();
+            assert_eq!(res.status(), StatusCode::PRECONDITION_FAILED, "{method} {tag}");
+            assert_eq!(res.headers()[header::ETAG], zstd_tag);
+            assert_eq!(res.headers()[header::CACHE_CONTROL], "private, no-store");
+            assert!(res.into_body().collect().await.unwrap().to_bytes().is_empty(), "no file or error page");
+        }
+    }
+    let whole = ask(Method::GET, &[(header::ACCEPT_ENCODING, "zstd"), (header::IF_MATCH, "*")]).await.unwrap();
+    assert_eq!(whole.status(), StatusCode::OK);
+    assert_eq!(whole.headers()[header::CONTENT_ENCODING], "zstd");
+    for range in [
+        [(header::RANGE, "items=0-1"), (header::IF_RANGE, identity_tag)],
+        [(header::RANGE, "bytes=0-1023"), (header::IF_RANGE, "\"stale\"")],
+        [(header::RANGE, "bytes=0-1023"), (header::IF_RANGE, identity_tag)],
+        [(header::RANGE, "bytes=4096-"), (header::IF_RANGE, identity_tag)],
+    ] {
+        let headers = [(header::ACCEPT_ENCODING, "zstd"), (header::IF_MATCH, identity_tag), range[0].clone(), range[1].clone()];
+        let refused = ask(Method::GET, &headers).await.unwrap();
+        assert_eq!(refused.status(), StatusCode::PRECONDITION_FAILED);
+        assert_eq!(refused.headers()[header::ETAG], zstd_tag);
+    }
+
+    let range = ask(Method::GET, &[(header::IF_MATCH, identity_tag), (header::RANGE, "bytes=0-1023")]).await.unwrap();
+    assert_eq!(range.status(), StatusCode::PARTIAL_CONTENT);
+    assert!(!range.headers().contains_key(header::CONTENT_ENCODING));
+    assert_eq!(range.headers()[header::ETAG], identity_tag);
+    assert_eq!(range.into_body().collect().await.unwrap().to_bytes().as_ref(), &[b'x'; 1024]);
+    for wildcard in [false, true] {
+        let mut headers = vec![(header::ACCEPT_ENCODING, "zstd"), (header::RANGE, "bytes=0-1023")];
+        if wildcard {
+            headers.push((header::IF_MATCH, "*"));
+        }
+        let part = ask(Method::GET, &headers).await.unwrap();
+        assert_eq!(part.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(part.headers()[header::CONTENT_RANGE], "bytes 0-1023/2048");
+        assert!(!part.headers().contains_key(header::CONTENT_ENCODING));
+    }
+    let unsatisfied = ask(Method::GET, &[(header::IF_MATCH, identity_tag), (header::RANGE, "bytes=4096-")]).await.unwrap();
+    assert_eq!(unsatisfied.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(unsatisfied.headers()[header::CONTENT_RANGE], "bytes */2048");
+    assert!(unsatisfied.into_body().collect().await.unwrap().to_bytes().is_empty());
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn a_wildcard_revalidation_uses_the_selected_files_tag() {
+    let app = App::new(Routes::new()).assets(Captions).router();
+    let request = || Request::get(CAPTIONS_URL).header(header::ACCEPT_ENCODING, "zstd");
+    let whole = app.clone().oneshot(request().body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(whole.headers()[header::CONTENT_ENCODING], "zstd");
+    let tag = &whole.headers()[header::ETAG];
+    let revalidate = request().header(header::IF_MATCH, "*").header(header::IF_NONE_MATCH, tag).body(Body::empty()).unwrap();
+    let res = app.oneshot(revalidate).await.unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(&res.headers()[header::ETAG], tag);
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn if_match_respects_the_assets_actual_coding_after_middleware() {
+    struct AdjustCoding {
+        strip_request: bool,
+    }
+    impl crate::Middleware for AdjustCoding {
+        async fn call(&self, mut req: crate::http::Request, next: impl crate::Next) -> Response {
+            if self.strip_request {
+                req.headers_mut().remove(header::ACCEPT_ENCODING);
+            }
+            let mut res = next.run(req).await;
+            if !self.strip_request {
+                res.headers_mut().insert(header::CACHE_CONTROL, "no-cache, no-transform".parse().unwrap());
+            }
+            res
+        }
+    }
+
+    let mut outcomes = Vec::new();
+    for strip_request in [true, false] {
+        let app = App::new(Routes::new()).assets(Captions).middleware(AdjustCoding { strip_request }).router();
+        let identity = app.clone().oneshot(Request::get(CAPTIONS_URL).body(Body::empty()).unwrap()).await.unwrap();
+        let identity = &identity.headers()[header::ETAG];
+        let request = || Request::get(CAPTIONS_URL).header(header::ACCEPT_ENCODING, "zstd");
+        let ordinary = app.clone().oneshot(request().body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(ordinary.headers().contains_key(header::CONTENT_ENCODING), strip_request);
+        let ask = request().header(header::IF_MATCH, identity).body(Body::empty()).unwrap();
+        let res = app.oneshot(ask).await.unwrap();
+        outcomes.push((res.status(), res.headers()[header::ETAG] == ordinary.headers()[header::ETAG]));
+    }
+    assert_eq!(
+        outcomes,
+        [(StatusCode::PRECONDITION_FAILED, true), (StatusCode::OK, true)],
+        "the identity tag holds only when the response keeps its identity coding and tag",
+    );
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn middleware_content_does_not_inherit_an_asset_precondition() {
+    struct ReplaceBody;
+    impl crate::Middleware for ReplaceBody {
+        async fn call(&self, req: crate::http::Request, next: impl crate::Next) -> Response {
+            let mut res = next.run(req).await;
+            *res.body_mut() = Body::from("middleware answer");
+            res.headers_mut().remove(header::ETAG);
+            res
+        }
+    }
+
+    let app = App::new(Routes::new()).assets(Captions).middleware(ReplaceBody).router();
+    let req = Request::get(CAPTIONS_URL)
+        .header(header::ACCEPT_ENCODING, "zstd")
+        .header(header::IF_MATCH, "\"other-file\"")
+        .body(Body::empty())
+        .unwrap();
+    let res = app.oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), "middleware answer");
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn wrapping_or_rebuilding_the_same_response_keeps_the_assets_conditions() {
+    struct WrapBody {
+        rebuild: bool,
+    }
+    impl crate::Middleware for WrapBody {
+        async fn call(&self, req: crate::http::Request, next: impl crate::Next) -> Response {
+            let (mut parts, body) = next.run(req).await.into_parts();
+            if self.rebuild {
+                parts.extensions.clear();
+            }
+            Response::from_parts(parts, Body::from_stream(body.into_data_stream()))
+        }
+    }
+
+    for rebuild in [false, true] {
+        let app = App::new(Routes::new()).assets(Captions).middleware(WrapBody { rebuild }).router();
+        let request = || Request::get(CAPTIONS_URL);
+        let whole = app.clone().oneshot(request().body(Body::empty()).unwrap()).await.unwrap();
+        let tag = whole.headers()[header::ETAG].clone();
+        assert_eq!(whole.into_body().collect().await.unwrap().to_bytes().as_ref(), &[b'x'; 2048]);
+        for (name, value, status) in [
+            (header::IF_MATCH, "\"other-file\"".parse().unwrap(), StatusCode::PRECONDITION_FAILED),
+            (header::IF_NONE_MATCH, tag.clone(), StatusCode::NOT_MODIFIED),
+        ] {
+            let mut req = request().header(&name, value);
+            if name == header::IF_NONE_MATCH {
+                req = req.header(header::IF_MATCH, "*");
+            }
+            let res = app.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(res.status(), status);
+            assert_eq!(res.headers()[header::ETAG], tag);
+            assert!(res.into_body().collect().await.unwrap().to_bytes().is_empty());
+        }
+        for wildcard in [false, true] {
+            let mut req = request().header(header::RANGE, "bytes=0-1023");
+            if wildcard {
+                req = req.header(header::IF_MATCH, "*");
+            }
+            let part = app.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(part.status(), StatusCode::PARTIAL_CONTENT);
+            assert_eq!(part.headers()[header::CONTENT_RANGE], "bytes 0-1023/2048");
+            assert_eq!(part.into_body().collect().await.unwrap().to_bytes().as_ref(), &[b'x'; 1024]);
+        }
+    }
+}
+
 /// An API at `/` leaves `/favicon.ico` to Corten, the icon or the empty 404 whatever the client
 /// accepts, unless the API has a route there (#1056).
 #[tokio::test]

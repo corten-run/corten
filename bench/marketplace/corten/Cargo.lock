@@ -478,6 +478,9 @@ name = "marketplace-corten"
 version = "0.1.0"
 dependencies = [
  "corten-run",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "reqwest",
  "serde",
  "serde_json",

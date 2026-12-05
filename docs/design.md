@@ -3990,7 +3990,14 @@ rules something out.
     iOS plays media only from a server that answers ranges. A `GET` of a versioned URL, this
     version's or an old one's, for a file sent unencoded answers one range as a `206` with its
     `Content-Range`, a range the file cannot hold as a bare `416`, and `If-Range` keeps the range only for
-    the tag of the bytes sent, compared byte for byte (RFC 9110). An old version's URL is answered
+    the tag of the bytes sent, compared byte for byte. First `If-Match` must hold (RFC 9110): an exact
+    strong tag of the selected encoding in the list or `*` for an existing file. Otherwise a bare
+    `412` carries the selected tag and `private, no-store` without sending those bytes or running
+    the error page. The fixed favicon and a whole file compressed as it is sent have weak tags,
+    so only `*` can satisfy their `If-Match`. Adding a range cannot make a failed precondition
+    pass; an unencoded range keeps the unencoded file's strong tag. A stored Brotli or gzip tag
+    hashes the encoded bytes, since an encoder update can change
+    them without changing the URL. An old version's URL is answered
     from this version's file, `no-cache`, under that file's strong tag, so a page still holding an
     old version's URLs after a deploy (a tab left open, a page a cache kept) still plays and seeks
     its clip: every deploy renames every file, so refusing those ranges would stop the clip for
@@ -4000,13 +4007,15 @@ rules something out.
     a weak tag. The cost, which this Choice brings: a server cannot tell an older version's URL
     from a newer one's, so while a fleet runs two versions, or when a deploy lands between two
     ranges of one playback, a file whose bytes changed can be answered from either version at
-    either URL. A client that sends `If-Range` then gets the whole file; one that does not may
-    join ranges of two versions and play neither. Sending other versions' URLs whole prevented
+    either URL. A client that sends the old tag in `If-Range` then gets the whole file; in `If-Match`,
+    it gets a `412`. Without a version check a client may join ranges of two versions and play neither.
+    Sending other versions' URLs whole prevented
     that, and was traded for Safari playing them; a file whose bytes did not change has the same
     tag and bytes in both. No answer advertises ranges: the header is optional and browsers send
     `Range` without it. The PWA's worker leaves a range to the network, since its cache holds whole
-    files and cannot hold a `206`, and the video or audio a player loads too (a request whose
-    destination is `video` or `audio`): one without a range (Playwright's Linux WebKit sends one
+    files and cannot hold a `206`, and an `If-Match` request so the origin can check it. It also
+    leaves the video or audio a player loads (a request whose destination is `video` or `audio`):
+    one without a range (Playwright's Linux WebKit sends one
     first) would otherwise be stored whole, downloading the whole video, which a player does not
     read back from the cache; its captions and poster are cached like any versioned file. Not
     chosen: `Accept-Ranges: bytes` on every file (optional, above); an old version's URL sent whole
@@ -4031,8 +4040,8 @@ rules something out.
     and 12,024.05 (12,024.05 to 12,025.49) on `92d38464`, with ranges at this version's URL only,
     +197 (+1.7%); then 12,024.02 (12,023.98 to 12,024.06) on `84719c0f` and 12,026.06 (12,026.01
     to 12,026.08) on a build whose request path is `a7b1c808`'s, with old URLs ranged too, +2);
-    reasoned (one range per answer and a tag naming the bytes sent keep a client that sends
-    `If-Range` from joining bytes of two files).
+    reasoned (one range per answer and a tag naming the bytes sent keep a client that uses a strong
+    validator in `If-Range` or `If-Match` from joining bytes of two files).
 
     Revisit when: Safari or iOS on real hardware, not tested here, will not play or seek a clip
     served this way, or a client that matters will not seek without `Accept-Ranges`; a clip is

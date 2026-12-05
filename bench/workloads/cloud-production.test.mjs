@@ -1540,7 +1540,7 @@ function groupProduction(t, flags = {}, singleGroup) {
     assert.equal(await productionMain([...values, "--print-approval"], p.deps), 3);
     const continuation = singleGroup ? await continuationAdmission(continuationRoot, group, { repo: p.h.repo }) : undefined;
     const { subject, approvalSha256 } = await fleetOperationPlan({ root, round: "r21", detach: true }, { repo: p.h.repo,
-      plan: (options, deps) => productionPlan(options, { ...deps, roleCheck: p.deps.roleCheck }),
+      plan: (options, deps) => productionPlan(options, { ...deps, roleCheck: p.deps.roleCheck, compiler: p.deps.compiler }),
       run: (binary, argv, timeout = 60000) => p.deps.spawn(binary, argv, { timeout }), continuation });
     const childApproval = p.stdout.at(-1).approvalSha256;
     assert.equal(subject.jobs[0].approvalSha256, childApproval);
@@ -1551,6 +1551,55 @@ function groupProduction(t, flags = {}, singleGroup) {
     return [...values, "--approve-reviewed-merged-ready", childApproval];
   } };
 }
+
+test("Browser marker recovery binds a fresh descendant approval and does not dispatch from preview", async (t) => {
+  const flags = { active: true }, g = groupProduction(t, flags, "fullstack-browser"), { h, deps, stdout } = g.p;
+  deps.compiler = () => true;
+  const launch = await g.approval();
+  const spawn = deps.spawn;
+  let markerReads = 0;
+  deps.spawn = (binary, argv, options) => {
+    if (binary === "ssh" && options.input?.endsWith(bootstrapReadScript + "\n"))
+      return { status: null, error: new Error("synthetic marker deadline") };
+    if (binary === "ssh" && options.input?.includes("CORTEN_MARKER_RECOVERY")) {
+      markerReads++;
+      assert.equal(argv.at(-1), "/bin/bash -s");
+      assert.ok(argv.includes("StrictHostKeyChecking=yes") && argv.includes("GlobalKnownHostsFile=none"));
+      return { status: 1, stdout: "", stderr: "" };
+    }
+    return spawn(binary, argv, options);
+  };
+  await assert.rejects(productionMain(launch, deps), (error) => providerFailure(error)?.detail === "local-control-uncertain");
+  const collect = [...g.p.args(), "--recover-bootstrap-marker"];
+  const preview = () => productionMain([...collect, "--print-approval"], deps);
+  await assert.rejects(preview(), /retained custody/);
+  const root = dirname(h.base);
+  for (const path of [join(h.local, "operation.lock"), join(h.base, ".groups-launch.lock"),
+    join(root, ".fleet-operation.lock"), join(dirname(root), continuationLock)]) unlinkSync(path);
+  await assert.rejects(preview(), /merged repair controller required/);
+  flags.wrongHead = true;
+  deps.compiler = () => false; // This mode cannot run native replay.
+  const keyPath = join(h.local, "known_hosts"), key = readFileSync(keyPath);
+  writeFileSync(keyPath, "changed launch key\n");
+  await assert.rejects(preview(), /saved host key differs from launch/);
+  assert.equal(markerReads, 0);
+  writeFileSync(keyPath, key);
+  assert.equal(await preview(), 3);
+  const view = stdout.at(-1), state = readFileSync(h.statePath);
+  assert.equal(view.controllerCommit, "b".repeat(40));
+  assert.equal(view.recovery.measuredCommit, commit);
+  assert.equal(view.recovery.invocation, h.saved().control.ledger.at(-1).request.invocation.id);
+  assert.equal(view.reservationSha256, digest(state));
+  assert.equal(view.launchHostKeySha256, digest(key));
+  assert.match(view.declaration, /local-process-tree-gone/);
+  assert.equal(markerReads, 0);
+  await assert.rejects(productionMain([...collect, "--approve-reviewed-merged-ready", "d".repeat(64)], deps), /exact action required/);
+  assert.equal(markerReads, 0);
+  await assert.rejects(productionMain([...collect, "--approve-reviewed-merged-ready", view.approvalSha256], deps), /marker recovery proof unavailable/);
+  assert.equal(markerReads, 1);
+  assert.equal(h.deletes, 0);
+  assert.deepEqual(readFileSync(h.statePath), state);
+});
 
 test("an approved single-group POST uses the exact SSH policy already saved in the launch state", async (t) => {
   for (const [group, marked] of [["json-api", true], ["fullstack-browser", true], ["catalog-page", false]]) {

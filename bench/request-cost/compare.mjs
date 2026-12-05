@@ -63,6 +63,7 @@ import { allocatorTotals, isAllocatorCalls, nonRequestCalls, watchSweep } from "
 import { COUNTED, FLOOR_WORD, TURNOVER_ALLOCATION_PACE, WARM, checkIdleSample, idleRise, median, sent } from "./figures.mjs";
 import { REFUSAL, builtWithoutOwnHttp1 } from "./own-http1.mjs";
 import { cases, postReadBounds, recorded } from "./requests.mjs";
+import { POST_CLOSE_SEQUENCE } from "./split-reads.mjs";
 
 /** Idle readings taken on each build, and the counts of a case `count.mjs` takes in a run. */
 export const RUNS = 3;
@@ -166,8 +167,11 @@ export function figure(text, expect, refused) {
     if (!scenario?.afterPost) return true;
     if (receipt?.case !== expect.case || !Number.isSafeInteger(receipt.port) || receipt.port < 1 || receipt.port > 65535) return false;
     const { head, bodyEnd, end } = postReadBounds(scenario.request(receipt.port));
+    const connections = WARM + found.requests;
+    if (scenario.own ? receipt.close !== POST_CLOSE_SEQUENCE || receipt.drained !== connections
+      : Object.hasOwn(receipt, "close") || Object.hasOwn(receipt, "drained")) return false;
     return receipt.head === head && receipt.end === end && Array.isArray(receipt.starts) &&
-      receipt.starts.length === WARM + found.requests && receipt.starts.every((/** @type {unknown} */ offset) => whole(offset) && Number(offset) < bodyEnd - head);
+      receipt.starts.length === connections && receipt.starts.every((/** @type {unknown} */ offset) => whole(offset) && Number(offset) < bodyEnd - head);
   };
   const swept = (/** @type {any} */ reading) => {
     const proof = watchSweep(reading.watchProfiles, found.requests);

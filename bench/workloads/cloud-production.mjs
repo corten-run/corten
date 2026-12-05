@@ -5,7 +5,7 @@ import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { benchPackagePaths, controller, publicError, sealedWithdrawal } from "./droplet.mjs";
 import { digest, regular, resolveStateRoot } from "./cloud-local.mjs";
-import { absentCollectionCandidate, absentCollectionPolicy, bootstrapProviderMode, controllerFailure, controllerState, full, parseDropletArgs, providerFailure, routeStages,
+import { absentCollectionCandidate, absentCollectionPolicy, bootstrapMarkerRecoveryPolicy, bootstrapMarkerRecoveryRow, bootstrapProviderMode, controllerFailure, controllerState, full, parseDropletArgs, providerFailure, routeStages,
   sealedCollectionCandidate, sealedCollectionPolicy, unsentCreate, unsentDelete } from "./cloud-options.mjs";
 import { controlCheckpoint, shellTransport } from "./cloud-transport.mjs";
 import { sourceUrl } from "./cloud-remote.mjs";
@@ -98,7 +98,7 @@ export async function productionPlan(options, { repo = checkout, run, compiler =
     if ((await run("git", ["cat-file", "-e", `${head}:${path}`], 60000, true)).status !== 0) missing.push(path);
   // Native replay (ordinary collection, and so a launch's) reads this checkout's bench compiler.
   if ((options.detach || options.collect && options.unusedBootstrapKnownHosts === undefined && !options.r21MeasuredCheckout
-    && options.absentMeasuredCheckout === undefined && options.sealedMeasuredCheckout === undefined) && !compiler()) missing.push(localCompilerMissing);
+    && options.absentMeasuredCheckout === undefined && options.sealedMeasuredCheckout === undefined && !options.recoverBootstrapMarker) && !compiler()) missing.push(localCompilerMissing);
   let reservationSha256 = null, deliverySha256 = null, fleetSha256, recovery, launchHostKeySha256;
   if (options.group !== undefined) {
     const bytes = regular(resolve(options.fleet), 1024 * 1024), fleet = requireStagedFleet(JSON.parse(bytes));
@@ -152,6 +152,20 @@ export async function productionPlan(options, { repo = checkout, run, compiler =
         policy: interrupted ? "unacknowledged-first-upload-never-written-only" : settled ? "settled-uploads-unused-only-no-qualification"
           : saved.createContradicted ? "contradicted-create-posted-droplet-unused-only-no-qualification"
           : offlineNeverStarted(saved) ? "offline-never-started-posted-create-unused-only-no-qualification" : "first-ssh-unused-only-no-qualification" };
+    } else if (options.recoverBootstrapMarker) {
+      const local = join(physicalRequest, `groups-${options.round}`), row = bootstrapMarkerRecoveryRow(saved);
+      assert.ok(row, "only an exact pre-registration Browser marker can use marker recovery");
+      handoffLocks(local, holdingOperationLock);
+      assert.notEqual(saved.commit, head, "merged repair controller required");
+      await run("git", ["merge-base", "--is-ancestor", saved.commit, head]);
+      // The retirement verifier must regenerate the exact measured remote files.
+      for (const path of ["bench/workloads/registry.mjs", "bench/workloads/cloud-contract.mjs", "bench/workloads/cloud-remote.mjs"])
+        assert.equal((await run("git", ["show", `${saved.commit}:${path}`])).stdout, loadedSources.get(path), "measured group layout or remote job differs");
+      const { stagedChildIntent } = await import("./fleet.mjs");
+      launchHostKey(local, saved);
+      launchHostKeySha256 = saved.launchHostKeySha256;
+      recovery = { policy: bootstrapMarkerRecoveryPolicy, measuredCommit: saved.commit, hostId: saved.id, unit: saved.unit,
+        invocation: row.request.invocation.id, intent: stagedChildIntent(physicalRequest, saved) };
     } else if (options.cancelMixedWait) {
       ownedMixedWait(saved); assert.equal(saved.status, "running");
       for (const key of ["mixedCancellation", "archiveSha256", "evidence", "deletionIntentAt", "collectedAt"]) assert.equal(saved[key], undefined);
@@ -262,6 +276,7 @@ export async function productionPlan(options, { repo = checkout, run, compiler =
     ...(recovery ? { recovery } : {}),
     declaration: options.unusedBootstrapKnownHosts !== undefined
       ? "operator-confirmed-original-local-process-tree-gone-and-exact-host-key-verified-for-unused-bootstrap-retirement-only"
+      : options.recoverBootstrapMarker ? "operator-confirmed-original-local-process-tree-gone-for-failed-bootstrap-marker-recovery-only"
       : options.cancelMixedWait ? "operator-approved-after-merged-independent-review-for-one-owned-mixed-wait-cancellation-not-audit-or-delete"
       : options.r21MeasuredCheckout ? "operator-approved-after-merged-independent-review-for-one-sealed-child-collection"
       : recovery?.policy === absentCollectionPolicy ? "operator-approved-for-read-only-absence-and-measured-replay-only"
@@ -410,7 +425,7 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
     write(JSON.stringify({ action: plan.subject.action, controllerCommit: plan.subject.controllerCommit, round: options.round,
       ...(plan.subject.launchHostKeySha256 ? { launchHostKeySha256: plan.subject.launchHostKeySha256 } : {}),
       ...(plan.subject.recovery ? { recovery: plan.subject.recovery, reservationSha256: plan.subject.reservationSha256 } : {}),
-      ...(options.unusedBootstrapKnownHosts !== undefined ? { declaration: plan.subject.declaration } : {}),
+      ...(options.unusedBootstrapKnownHosts !== undefined || options.recoverBootstrapMarker ? { declaration: plan.subject.declaration } : {}),
       approvalSha256: plan.approvalSha256, missing: plan.missing, fullGroupQualified: false }));
     return plan.missing.length ? 2 : 3; // Preview is never qualified execution success.
   }
@@ -597,10 +612,10 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
       ? { remainingPlacement: { region: admission.placement.region, intentSha256: admission.sha256 } } : {}) } : {}),
     ...(options.unusedBootstrapKnownHosts === undefined ? {} : { unusedBootstrapApproval: {
       reservationSha256: plan.subject.reservationSha256, knownHostsSha256: plan.subject.recovery.knownHostsSha256,
-    } }), ...(absenceOnly || sealedRecovery || options.retireFailedNative || options.cancelMixedWait || options.r21MeasuredCheckout ? {
+    } }), ...(absenceOnly || sealedRecovery || options.retireFailedNative || options.cancelMixedWait || options.r21MeasuredCheckout || options.recoverBootstrapMarker ? {
       recoveryApproval: { controllerCommit: plan.subject.controllerCommit, reservationSha256: plan.subject.reservationSha256,
         ...(absenceOnly || sealedRecovery || options.r21MeasuredCheckout || isFailedExitOnePolicy(plan.subject.recovery?.policy)
-          || ["grouped-preplan-failure-custody-only", handoffRetirementPolicy].includes(plan.subject.recovery?.policy)
+          || ["grouped-preplan-failure-custody-only", handoffRetirementPolicy, bootstrapMarkerRecoveryPolicy].includes(plan.subject.recovery?.policy)
           ? plan.subject.recovery : {}) },
     } : {}) });
   let result;
