@@ -62,8 +62,12 @@ import { parseArgs } from "node:util";
 import { allocatorTotals, isAllocatorCalls, nonRequestCalls, watchSweep } from "./allocations.mjs";
 import { COUNTED, FLOOR_WORD, TURNOVER_ALLOCATION_PACE, WARM, checkIdleSample, idleRise, median, sent } from "./figures.mjs";
 import { REFUSAL, builtWithoutOwnHttp1 } from "./own-http1.mjs";
-import { cases, postReadBounds, recorded } from "./requests.mjs";
+import { cases, OFFER_REPLIES, postReadBounds, recorded } from "./requests.mjs";
 import { POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
+import { discardPlan } from "./abandoned-upload.mjs";
+import { closingDrainPlan } from "./closing-drain.mjs";
+import { resetPlan } from "./body-reset.mjs";
+import { witnessedQuiet } from "./fin-reply.mjs";
 
 /** Idle readings taken on each build, and the counts of a case `count.mjs` takes in a run. */
 export const RUNS = 3;
@@ -170,18 +174,40 @@ export function figure(text, expect, refused) {
   const whole = (/** @type {unknown} */ n) => Number.isSafeInteger(n) && /** @type {number} */ (n) >= 0;
   const scenario = cases[String(expect.case)];
   const turnover = scenario?.turnover;
+  const fin = scenario?.quiet || scenario?.replyAfterFin;
   const validPort = (/** @type {number} */ port) => Number.isSafeInteger(port) && port >= 1 && port <= 65535;
-  const witnessedRefusal = (/** @type {any} */ receipt) => {
-    if (!scenario?.parkedFin) return receipt === undefined;
-    return receipt?.case === expect.case && validPort(receipt.port) &&
-      receipt.close === REFUSAL_CLOSE_SEQUENCE && receipt.end === scenario.request(receipt.port).length &&
-      receipt.drained === WARM + found.requests;
-  };
-  const witnessedPost = (/** @type {any} */ receipt) => {
-    if (!scenario?.afterPost) return true;
-    if (receipt?.case !== expect.case || !validPort(receipt.port)) return false;
-    const { head, bodyEnd, end } = postReadBounds(scenario.request(receipt.port));
+  const witnessed = (/** @type {any} */ reading) => {
+    const refusal = reading.refusalClose;
     const connections = WARM + found.requests;
+    if (scenario?.parkedFin) {
+      return refusal?.case === expect.case && validPort(refusal.port) &&
+        refusal.close === REFUSAL_CLOSE_SEQUENCE && refusal.end === scenario.request(refusal.port).length &&
+        refusal.drained === connections;
+    }
+    if (refusal !== undefined) return false;
+    const receipt = scenario?.stalledOffer ? reading.offerReads : scenario?.bodyReset ? reading.resetReads : scenario?.closingDrain ? reading.drainReads : scenario?.discardUpload ? reading.discardReads
+      : fin ? reading.finReply : scenario?.afterPost ? reading.postReads : null;
+    if (!scenario?.afterPost && !fin && !scenario?.discardUpload && !scenario?.closingDrain && !scenario?.bodyReset && !scenario?.stalledOffer) return true;
+    if (receipt?.case !== expect.case || !validPort(receipt.port)) return false;
+    if (scenario.discardUpload) {
+      const { head, first, tail } = discardPlan(receipt.port);
+      return receipt.head === head && receipt.first === first && receipt.tail === tail && receipt.connections === WARM + found.requests;
+    }
+    if (scenario.closingDrain) {
+      const { head, tail } = closingDrainPlan(receipt.port);
+      return receipt.head === head && receipt.tail === tail && receipt.connections === WARM + found.requests;
+    }
+    if (scenario.bodyReset) {
+      const { head, first } = resetPlan(receipt.port);
+      return receipt.head === head && receipt.first === first && receipt.connections === WARM + found.requests;
+    }
+    const request = scenario.request(receipt.port);
+    if (scenario.stalledOffer) return receipt.requestBytes === request.length && receipt.replies === OFFER_REPLIES &&
+      receipt.connections === WARM + found.requests && receipt.offers?.warm === WARM && receipt.offers?.counted === found.requests;
+    if (fin) return receipt.requestBytes === request.length && receipt.connections === WARM + found.requests &&
+      witnessedQuiet(receipt.bound?.warm, WARM, Boolean(scenario.quiet)) &&
+      witnessedQuiet(receipt.bound?.counted, found.requests, Boolean(scenario.quiet));
+    const { head, bodyEnd, end } = postReadBounds(request);
     if (scenario.own ? receipt.close !== POST_CLOSE_SEQUENCE || receipt.drained !== connections
       : Object.hasOwn(receipt, "close") || Object.hasOwn(receipt, "drained")) return false;
     return receipt.head === head && receipt.end === end && Array.isArray(receipt.starts) &&
@@ -195,7 +221,7 @@ export function figure(text, expect, refused) {
     const sound = ["allocations", "frees"].every((kind) => whole(found[kind]) && (!turnover || (
       whole(found.serving?.[kind]) && whole(found.others?.[kind]) && found[kind] === found.serving[kind] + found.others[kind]
     )));
-    if (!sound || found.allocations < found.requests || !witnessedPost(found.postReads) || !witnessedRefusal(found.refusalClose)) return null;
+    if (!sound || found.allocations < found.requests || !witnessed(found)) return null;
     if (turnover) {
       if (found.pace?.batch !== TURNOVER_ALLOCATION_PACE.batch || found.pace?.pauseMs !== TURNOVER_ALLOCATION_PACE.pauseMs) return null;
       const sweep = swept(found);
@@ -236,7 +262,7 @@ export function figure(text, expect, refused) {
   if (!Array.isArray(counts) || !Array.isArray(windows) || counts.length !== RUNS || windows.length !== RUNS || found.median !== median(counts)) return null;
   const sound = windows.every((window, at) => {
     if (!window || !whole(window.instructions) || window.instructions < found.requests || counts[at] !== Math.round(window.instructions / found.requests) || !Number.isFinite(window.seconds) || window.seconds < 0 || !whole(window.others) || !whole(window.threads)) return false;
-    if (!witnessedPost(window.postReads) || !witnessedRefusal(window.refusalClose)) return false;
+    if (!witnessed(window)) return false;
     if (!turnover) return true;
     const sweep = swept(window);
     return whole(window.serving) && window.serving >= found.requests && window.instructions === window.serving + window.others &&
@@ -521,7 +547,8 @@ export function compare(base, head, { description = "", names = { base: "base", 
     return [found.base?.figure ?? null, found.head.figure];
   };
 
-  const labelFor = (/** @type {string} */ name) => cases[name]?.afterPost ? `${code(name)} (per connection)` : code(name);
+  const perConnection = (/** @type {string} */ name) => cases[name]?.afterPost || cases[name]?.stalledOffer;
+  const labelFor = (/** @type {string} */ name) => perConnection(name) ? `${code(name)} (per connection)` : code(name);
   const instructions = [...namesOfCases.map((name) => ({ name, file: `count-${name}.json`, label: labelFor(name) })), ...DEEP.map((name) => ({ name, file: `count-16-${name}.json`, label: `${code(name)}, 16 at a time` }))].map(({ name, file, label }) => {
     const [b, h] = figuresFor(file, `${label}'s instructions`);
     const waived = waiveComparison(name, h !== null);
@@ -537,7 +564,7 @@ export function compare(base, head, { description = "", names = { base: "base", 
     if (!b || !h) return [label, b ? whole(b.median) : "none", h ? whole(h.median) : "none", "", "", runs(b), runs(h), waived ? "not compared" : "no figure"];
     const high = over(b.median, h.median);
     // The budget in instructions is the most a case may rise by: 0.5% of base's, rounded down.
-    if (high) against.push(`${label} runs ${whole(h.median - b.median)} more instructions ${cases[name]?.afterPost ? "per connection" : "a request"} than base's ${whole(b.median)}, over the budget of ${whole(Math.floor(b.median / 200))} (+0.5%)`);
+    if (high) against.push(`${label} runs ${whole(h.median - b.median)} more instructions ${perConnection(name) ? "per connection" : "a request"} than base's ${whole(b.median)}, over the budget of ${whole(Math.floor(b.median / 200))} (+0.5%)`);
     return [label, whole(b.median), whole(h.median), signed(h.median - b.median), percent(b.median, h.median, 3), runs(b), runs(h), high ? "over the budget" : ""];
   });
 
@@ -557,7 +584,7 @@ export function compare(base, head, { description = "", names = { base: "base", 
     const after = h.allocations;
     const more = after - before;
     const difference = `in ${whole(h.requests)}`;
-    if (more > 0) against.push(`${code(name)} makes ${whole(more)} more allocations ${difference} ${cases[name]?.afterPost ? "connections" : "requests"} (${whole(before)} to ${whole(after)})`);
+    if (more > 0) against.push(`${code(name)} makes ${whole(more)} more allocations ${difference} ${perConnection(name) ? "connections" : "requests"} (${whole(before)} to ${whole(after)})`);
     return [labelFor(name), each(b), each(h), `${signed(more)} ${difference}`, percent(before, after), calls(b), calls(h), more > 0 ? "rose" : ""];
   });
 
@@ -695,12 +722,14 @@ export function compare(base, head, { description = "", names = { base: "base", 
   }
 
   const pairs = namesOfCases.filter((name) => cases[name]?.afterPost);
+  const offers = namesOfCases.filter((name) => cases[name]?.stalledOffer);
   const markdown = [
     `## What a request costs: ${code(short(names.head))} against ${code(short(names.base))}`,
     verdict,
     ...(single ? ["The tables show one set of observed readings, not a comparison."] : oneBinary === undefined ? [] : ["The tables below show the available readings from two runs of one binary, not a comparison of two binaries."]),
     answered,
     ...(pairs.length > 0 ? [`For ${pairs.map(code).join(", ")}, the instructions and allocations are per connection and include both requests, not just the refusal.`] : []),
+    ...(offers.length > 0 ? [`For ${offers.map(code).join(", ")}, the instructions and allocations are per connection and include all ${OFFER_REPLIES} requests, not just the offer.`] : []),
     "### Instructions per request or connection",
     table(single ? ["Case", "Observed median", "Counts"] : ["Case", "Base", "Head", "Difference", "Percent", "Base's counts", "Head's counts", "Rule"], instructions),
     "### Allocations per request or connection",

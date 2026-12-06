@@ -21,6 +21,9 @@ import { WARM } from "./figures.mjs";
 import { counted } from "./probe.mjs";
 import { cases, postReadBounds, unexpected } from "./requests.mjs";
 import { POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
+import { discardPlan } from "./abandoned-upload.mjs";
+import { closingDrainPlan } from "./closing-drain.mjs";
+import { resetPlan } from "./body-reset.mjs";
 import { answer } from "./test-answer.mjs";
 
 const kit = dirname(fileURLToPath(import.meta.url));
@@ -475,13 +478,32 @@ function seedReadings(at) {
       case: expect.case, port, head, end, starts: Array(WARM + expect.requests).fill(0),
       ...(scenario.own && { close: POST_CLOSE_SEQUENCE, drained: WARM + expect.requests }),
     } } : {};
+    const bound = (/** @type {number} */ n) => ({ armed: n, fired: scenario?.quiet ? n : 0 });
+    const fin = scenario?.quiet || scenario?.replyAfterFin ? { finReply: {
+      case: expect.case, port, requestBytes: scenario.request(port).length, connections: WARM + expect.requests,
+      bound: { warm: bound(WARM), counted: bound(expect.requests) },
+    } } : {};
+    const discard = scenario?.discardUpload ? { discardReads: {
+      case: expect.case, port, ...discardPlan(port), connections: WARM + expect.requests,
+    } } : {};
+    const drain = scenario?.closingDrain ? { drainReads: {
+      case: expect.case, port, ...closingDrainPlan(port), connections: WARM + expect.requests,
+    } } : {};
+    const reset = scenario?.bodyReset ? { resetReads: {
+      case: expect.case, port, ...resetPlan(port), connections: WARM + expect.requests,
+    } } : {};
+    const offer = scenario?.stalledOffer ? { offerReads: {
+      case: expect.case, port, requestBytes: scenario.request(port).length, replies: 16,
+      connections: WARM + expect.requests, offers: { warm: WARM, counted: expect.requests },
+    } } : {};
     const refusal = scenario?.parkedFin ? { refusalClose: {
       case: expect.case, port, end: scenario.request(port).length, close: REFUSAL_CLOSE_SEQUENCE, drained: WARM + expect.requests,
     } } : {};
+    const witnesses = { ...post, ...refusal, ...fin, ...discard, ...drain, ...reset, ...offer };
     const receipt = expect.kind === "allocations" ? { allocations: 16_000, frees, calls: { malloc: 16_000, free: frees }, ...(turnover && {
       serving: { allocations: 16_000, frees: 0, calls: { malloc: 16_000 } }, others: { allocations: 0, frees }, ...sweep, pace: { batch: 160, pauseMs: 1250 },
-    }), ...post, ...refusal } : expect.kind === "instructions" ? { counts: [1000, 1000, 1000], median: 1000, windows: Array(3).fill({
-      instructions, seconds: 1, others: turnover ? 100_243 : 243, threads: 1, ...(turnover && { serving: instructions - 100_243, ...sweep }), ...post, ...refusal,
+    }), ...witnesses } : expect.kind === "instructions" ? { counts: [1000, 1000, 1000], median: 1000, windows: Array(3).fill({
+      instructions, seconds: 1, others: turnover ? 100_243 : 243, threads: 1, ...(turnover && { serving: instructions - 100_243, ...sweep }), ...witnesses,
     }) } : { page: 4096, before: 4096, after: 8192, grown: 4096, bytes: 1, allocator: { live: 4096, threadNet: 0, active: 4096 }, sweepNanos: [1, 2] };
     writeFileSync(join(at, file), JSON.stringify({ ...expect, ...receipt }));
   }
