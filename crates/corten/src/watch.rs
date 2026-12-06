@@ -503,6 +503,7 @@ fn said_as_http11(version: http::Version) -> http::Version {
 /// What [`Answer`] does with a final 101 before it is handed on.
 pub(crate) trait FinishSwitch {
     fn finish(&self, res: &mut crate::response::Response);
+    fn tunnel(&self) {}
 }
 
 impl FinishSwitch for () {
@@ -514,6 +515,12 @@ impl FinishSwitch for Option<crate::upgrade::HyperOffer> {
     #[inline]
     fn finish(&self, res: &mut crate::response::Response) {
         crate::upgrade::finish_hyper(self.as_ref(), res, |body| *body = Body::empty());
+    }
+
+    fn tunnel(&self) {
+        if let Some(offer) = self {
+            offer.start_tunnel();
+        }
     }
 }
 
@@ -540,8 +547,11 @@ where
         let switched = if status == http::StatusCode::SWITCHING_PROTOCOLS {
             this.hyper_offer.finish(&mut res);
             res.status() == status
+        } else if this.connect && status.is_success() {
+            this.hyper_offer.tunnel();
+            true
         } else {
-            this.connect && status.is_success()
+            false
         };
         let watch = this.watch.take().filter(|_| !switched);
         Poll::Ready(Ok(res.map(|body| Answered { body, watch })))

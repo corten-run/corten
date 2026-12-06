@@ -335,6 +335,9 @@ pub(crate) enum TunnelRoute {
 #[derive(Clone)]
 struct TunnelNative(Native);
 
+#[derive(Clone)]
+struct TunnelHyper(HyperRequest);
+
 /// Called at the tunnel endpoint, after policy and middleware, even when the handler does
 /// not take the socket. A successful answer still ends HTTP in that case.
 pub(crate) fn admit_tunnel(req: &mut http::Request<impl Sized>) {
@@ -365,15 +368,28 @@ pub fn on(req: &mut crate::http::Request) -> impl Future<Output = io::Result<Str
                 }));
                 native = Some(take);
             }
-        } else {
-            hyper = req.extensions_mut().remove::<OnUpgrade>();
+        } else if let (Some(TunnelHyper(offer)), Some(on)) =
+            (req.extensions_mut().remove::<TunnelHyper>(), req.extensions_mut().remove::<OnUpgrade>())
+        {
+            // A raw hyper upgrade can resolve for a 101 too. Release this handle only for
+            // the matching request's final successful CONNECT response.
+            let (send, take) = tokio::sync::oneshot::channel();
+            if offer.0.register((
+                on,
+                Box::new(|on| {
+                    let _ = send.send(on);
+                }),
+            )) {
+                hyper = Some(take);
+            }
         }
     }
     async move {
         if let Some(take) = native {
             return take.await.map_err(io::Error::other);
         }
-        if let Some(on) = hyper {
+        if let Some(take) = hyper {
+            let on = take.await.map_err(io::Error::other)?;
             return on.await.map(|io| Stream(StreamIo::Hyper(TokioIo::new(io)))).map_err(io::Error::other);
         }
         Err(io::Error::other("no CONNECT tunnel on this request"))
@@ -526,11 +542,7 @@ pub(crate) struct Offered {
 
 impl Offered {
     pub(crate) fn for_tunnel(extensions: &mut http::Extensions, expects: bool) -> Self {
-        let native = Native(Arc::new(Offer {
-            protocols: Selection::Lines(Vec::new()),
-            websocket_key: None,
-            pending: Mutex::new(Pending::Open),
-        }));
+        let native = Native(Arc::new(Offer::tunnel()));
         extensions.insert(TunnelNative(native.clone()));
         Self { native, expects }
     }
@@ -585,10 +597,23 @@ impl HyperOffer {
     /// extensions, which are empty.
     #[inline]
     pub(crate) fn for_request<B>(req: &mut http::Request<B>) -> Option<Self> {
-        if req.extensions().get::<OnUpgrade>().is_some() && req.method() == Method::GET {
-            Self::capture(req)
-        } else {
-            None
+        req.extensions().get::<OnUpgrade>()?;
+        match *req.method() {
+            Method::GET => Self::capture(req),
+            Method::CONNECT
+                if req.version() == Version::HTTP_11 && req.uri().authority().is_some() && req.uri().scheme().is_none() =>
+            {
+                let request = HyperRequest(Arc::new(Offer::tunnel()));
+                req.extensions_mut().insert(TunnelHyper(request.clone()));
+                Some(Self(request))
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn start_tunnel(&self) {
+        if let Pending::Work((on, start)) = self.0 .0.close() {
+            start(on);
         }
     }
 
@@ -667,6 +692,10 @@ where
 }
 
 impl<W> Offer<W> {
+    fn tunnel() -> Self {
+        Self { protocols: Selection::Lines(Vec::new()), websocket_key: None, pending: Mutex::new(Pending::Open) }
+    }
+
     fn new(headers: &HeaderMap) -> Self {
         Self {
             protocols: Selection::from_headers(headers),

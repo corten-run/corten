@@ -1438,6 +1438,39 @@ async fn a_tunnel_runs_after_host_and_app_policy_and_holds_its_connection_permit
 }
 
 #[tokio::test]
+async fn a_tunnel_future_fails_if_a_layer_replaces_the_success() {
+    for own in [false, true] {
+        let (closed, mut results) = mpsc::unbounded_channel();
+        let app = routes(Table::new())
+            .connect(move |mut req| {
+                let closed = closed.clone();
+                async move {
+                    let on = crate::upgrade::on(&mut req);
+                    tokio::spawn(async move {
+                        closed.send(on.await.is_err()).unwrap();
+                    });
+                    StatusCode::CREATED
+                }
+            })
+            .layer(tower::util::MapResponseLayer::new(|res: Response| {
+                if res.status() == StatusCode::CREATED {
+                    (StatusCode::FORBIDDEN, "declined").into_response()
+                } else {
+                    res
+                }
+            }));
+        let server = Server::start(app, own, None);
+        let mut client = server.client();
+        client.write_all(b"CONNECT localhost:443 HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
+        assert!(head(&mut client).await.starts_with("HTTP/1.1 403 "));
+        assert_eq!(tokio::time::timeout(WAIT, results.recv()).await.unwrap(), Some(true));
+        client.write_all(SENTINEL.as_bytes()).await.unwrap();
+        assert!(tail(&mut client).await.ends_with(b"sentinel answer"));
+        server.stop().await;
+    }
+}
+
+#[tokio::test]
 async fn connect_target_forms_with_and_without_a_body() {
     for own in [false, true] {
         let (read, mut bodies) = mpsc::unbounded_channel();

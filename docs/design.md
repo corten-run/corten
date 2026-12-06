@@ -13117,7 +13117,8 @@ rules something out.
     handler a future for `Stream`: the own connection proves the request end and flushes as for
     a 101, then hands over its buffered suffix and watched socket; the alternate connection
     uses hyper's own upgrade. The permit stays until the socket drops; the HTTP timeouts no
-    longer apply, and tunnel work can select the same process drain as a switch (Limit 13).
+    longer apply, and tunnel work can select the same process drain as a switch
+    ([Limit 13](#limit-protocol-switch)).
     With no taker a successful tunnel ends HTTP and the socket is dropped. The access event
     records the wire status and zero content bytes, not the tunnel traffic. What follows is of
     a `CONNECT` to a path that a route takes, not of the authority-form endpoint. A route's non-switching refusal remains an ordinary
@@ -15277,7 +15278,7 @@ rules something out.
     a body's trailers, or a head with both a `Content-Length` and a `Transfer-Encoding`, which
     takes the gate's second or third class off its list; `httparse` in hyper's
     tree and Corten's part versions; hyper changes HTTP/1.0 persistence or close-delimited
-    answers, or offers a constructor for `Upgraded`; an app needs a native `CONNECT` tunnel;
+    answers, or offers a constructor for `Upgraded`;
     HTTP/2 changes which transport supplies switched streams; reading a body ahead of the app
     is proposed, which reopens what a connection holds for a body no handler reads; a count
     with the switch off moves away from `main` by more than
