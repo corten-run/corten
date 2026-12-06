@@ -347,7 +347,7 @@ async fn per_core_custom_listeners_keep_pending_accepts_when_another_address_win
             }),
         );
     let server = tokio::spawn(async move {
-        let router = App::new(Routes::from(routes)).security(crate::security::Policy::new().proxy("127.0.0.0/8")).router();
+        let router = App::new(Routes::from(routes)).policy(crate::security::Policy::new().proxy("127.0.0.0/8")).router();
         let connections = Connections { max: Some(1), ..Connections::default() };
         serve_workers(
             listeners,
