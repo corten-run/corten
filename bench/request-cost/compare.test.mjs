@@ -120,7 +120,7 @@ function printed(file, measured, page = 4_096) {
     connections: WARM + of.requests, bound: { warm: bound(WARM), counted: bound(of.requests) } } } : {};
   const discard = scenario?.discardUpload ? { discardReads: { case: of.case, port, ...discardPlan(port), connections: WARM + of.requests } } : {};
   const drain = scenario?.closingDrain ? { drainReads: { case: of.case, port, ...closingDrainPlan(port), connections: WARM + of.requests } } : {};
-  const reset = scenario?.bodyReset ? { resetReads: { case: of.case, port, ...resetPlan(port), connections: WARM + of.requests } } : {};
+  const reset = turnover === "reset" ? { resetReads: connections } : scenario?.bodyReset ? { resetReads: { case: of.case, port, ...resetPlan(port), connections: WARM + of.requests } } : {};
   const offer = scenario?.stalledOffer ? { offerReads: { case: of.case, port, requestBytes: scenario.request(port).length,
     replies: 16, connections: WARM + of.requests, offers: { warm: WARM, counted: of.requests } } } : {};
   const refusal = scenario?.parkedFin ? { refusalClose: {
@@ -702,6 +702,25 @@ test("own post-body counts must all prove the current close sequence without cha
         assert.equal(figure(JSON.stringify(run), expect[file]), null, "a single extra malloc still refuses");
       }
     }
+  }
+});
+
+test("a reset figure needs a failed read on every warm and counted socket", () => {
+  for (const [file, measured] of [["count-reset-own.json", [20_000, 20_000, 20_002]], ["allocations-reset-own.json", [16_000, 16_000]]]) {
+    const run = JSON.parse(printed(file, measured));
+    assert.notEqual(figure(JSON.stringify(run), expect[file]), null);
+    const last = run.windows?.at(-1) ?? run;
+    const bodyFile = file.replace("reset-own", "body-reset-own");
+    const bodyRun = JSON.parse(printed(bodyFile, measured));
+    const body = bodyRun.windows?.at(-1) ?? bodyRun;
+    const correct = last.resetReads;
+    [last.resetReads, body.resetReads] = [body.resetReads, last.resetReads];
+    assert.equal(figure(JSON.stringify(run), expect[file]), null, "an upload reset cannot witness a head read");
+    assert.equal(figure(JSON.stringify(bodyRun), expect[bodyFile]), null, "a head reset cannot witness an upload prefix");
+    last.resetReads = correct - 1;
+    assert.equal(figure(JSON.stringify(run), expect[file]), null);
+    delete last.resetReads;
+    assert.equal(figure(JSON.stringify(run), expect[file]), null);
   }
 });
 

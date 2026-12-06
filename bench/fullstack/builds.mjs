@@ -349,20 +349,23 @@ export const sourceDockerfile = (/** @type {string} */ name) => {
  * @param {string} command
  */
 export const stepScript = (command) => [
-  "rm -f /tmp/anon-peak",
+  'scratch=$(mktemp -d "${TMPDIR:-/tmp}/corten-build-step.XXXXXXXXXX") || exit 1',
+  "sampler=",
+  'stop() { if [[ -n $sampler ]]; then kill "$sampler" 2>/dev/null; wait "$sampler" 2>/dev/null || :; sampler=; fi; }',
+  "trap 'stop; rm -f -- \"$scratch/step.log\" \"$scratch/anon-peak\"; rmdir -- \"$scratch\"' EXIT",
   "get() { local k v; [[ -r $1 ]] || { echo 0; return; }; while read -r k v; do if [[ $k == \"$2\" ]]; then echo \"$v\"; return; fi; done < \"$1\"; echo 0; }",
   "usec() { get /sys/fs/cgroup/cpu.stat usage_usec; }",
   "anon() { local k v; while read -r k v; do if [[ $k == anon ]]; then a=$v; return; fi; done < /sys/fs/cgroup/memory.stat; }",
-  "sample() { local m=0 a=0 t; exec {t}<> <(:); trap 'echo \"$m\" > /tmp/anon-peak; exit 0' TERM; while :; do anon; (( a > m )) && m=$a; read -r -t 0.2 -u \"$t\" _; done; }",
+  "sample() { local m=0 a=0 t; exec {t}<> <(:); trap 'echo \"$m\" > \"$scratch/anon-peak\"; exit 0' TERM; while :; do anon; (( a > m )) && m=$a; read -r -t 0.2 -u \"$t\" _; done; }",
   "sample & sampler=$!",
   "c=$(usec); s=$(date +%s%N)",
-  `if ! (${command}) > /tmp/step.log 2>&1; then kill $sampler 2>/dev/null; tail -n 80 /tmp/step.log; echo "BENCH oomKills $(get /sys/fs/cgroup/memory.events oom_kill)"; echo 'BENCH failed'; exit 1; fi`,
+  `if ! (${command}) > "$scratch/step.log" 2>&1; then stop; tail -n 80 "$scratch/step.log"; echo "BENCH oomKills $(get /sys/fs/cgroup/memory.events oom_kill)"; echo 'BENCH failed'; exit 1; fi`,
   "e=$(date +%s%N)",
-  "kill $sampler 2>/dev/null; wait $sampler 2>/dev/null",
-  "cat /tmp/step.log",
+  "stop",
+  'cat "$scratch/step.log"',
   "echo \"BENCH ms $(( (e - s) / 1000000 ))\"",
   "echo \"BENCH cpuUsec $(( $(usec) - c ))\"",
-  "echo \"BENCH anonPeakBytes $(cat /tmp/anon-peak 2>/dev/null || echo 0)\"",
+  "echo \"BENCH anonPeakBytes $(cat \"$scratch/anon-peak\" 2>/dev/null || echo 0)\"",
 ].join("\n");
 
 /**

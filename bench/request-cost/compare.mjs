@@ -179,6 +179,8 @@ export function figure(text, expect, refused) {
   const witnessed = (/** @type {any} */ reading) => {
     const refusal = reading.refusalClose;
     const connections = WARM + found.requests;
+    if (turnover === "reset") return refusal === undefined && reading.resetReads === connections;
+    if (!scenario?.bodyReset && reading.resetReads !== undefined) return false;
     if (scenario?.parkedFin) {
       return refusal?.case === expect.case && validPort(refusal.port) &&
         refusal.close === REFUSAL_CLOSE_SEQUENCE && refusal.end === scenario.request(refusal.port).length &&
