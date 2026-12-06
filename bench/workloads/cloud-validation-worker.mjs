@@ -15,6 +15,7 @@ try {
   // Grow the source budget only for the exact new replay dependencies.
   const additionalSources = new Set([
     "bench/catalog/cgroup.mjs",
+    "bench/catalog/runtime-version.mjs",
     "bench/fullstack-browser/document-navigation.mjs",
     "bench/fullstack-browser/late-home.mjs",
     "bench/fullstack/edge.mjs",
@@ -23,6 +24,7 @@ try {
     "bench/hardening/dependency-recovery-contract.mjs",
     "bench/json-api/load-resource-proof.mjs",
     "bench/json-api/placement.mjs",
+    "bench/live/runtime-observations.mjs",
     "bench/typescript.mjs",
     "bench/workloads/isolated/native-roles.mjs",
   ]);

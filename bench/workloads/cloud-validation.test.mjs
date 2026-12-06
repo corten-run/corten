@@ -365,11 +365,13 @@ test("semver snapshot pins same-read library bytes before actual worker executio
 
 test("only named replay dependencies extend the worker source budget", { timeout: 15000 }, async (t) => {
   const paths = validationPaths.filter((path) => path === "bench/catalog/cgroup.mjs" || path === "bench/typescript.mjs" || path === "bench/fullstack/edge.mjs"
+    || path === "bench/catalog/runtime-version.mjs" || path === "bench/live/runtime-observations.mjs"
     || path === "bench/fullstack-browser/document-navigation.mjs" || path === "bench/fullstack-browser/late-home.mjs"
     || path === "bench/json-api/load-resource-proof.mjs" || path === "bench/json-api/placement.mjs"
     || path === "bench/workloads/isolated/native-roles.mjs" || /^bench\/hardening\/(?:bounded-requests\.mjs$|dependency-recovery-)/.test(path));
   assert.deepEqual(paths, [
     "bench/catalog/cgroup.mjs",
+    "bench/catalog/runtime-version.mjs",
     "bench/fullstack-browser/document-navigation.mjs",
     "bench/fullstack-browser/late-home.mjs",
     "bench/fullstack/edge.mjs",
@@ -378,6 +380,7 @@ test("only named replay dependencies extend the worker source budget", { timeout
     "bench/hardening/dependency-recovery-contract.mjs",
     "bench/json-api/load-resource-proof.mjs",
     "bench/json-api/placement.mjs",
+    "bench/live/runtime-observations.mjs",
     "bench/typescript.mjs",
     "bench/workloads/isolated/native-roles.mjs",
   ]);
@@ -659,7 +662,7 @@ test("complete fixed native graph and pinned TypeScript evaluate captured bytes 
 test("catalog timed replay uses exact captured source and missing or changed closure stays blocked", { timeout: 15000 }, async (t) => {
   const path = "bench/catalog/timed.mjs";
   assert.equal(validationPaths.filter((p) => p === path).length, 1);
-  assert.equal(validationPaths.includes("bench/catalog/runtime-version.mjs"), false, "capture does not depend on the probe producer");
+  assert.equal(validationPaths.includes("bench/live/runtime-probe.mjs"), false, "replay does not execute the probe producer");
   assert.equal(validationPaths.includes("bench/catalog/load-outcome.js"), false, "k6-only producer code is not a native replay dependency");
   const h = await fakeNative(t, `import {timedRawSchema} from "../../catalog/timed.mjs";
     import {runtimeRawSchema, verifyRuntimeReceipt} from "../../catalog/apparatus.mjs";
@@ -685,6 +688,23 @@ test("catalog timed replay uses exact captured source and missing or changed clo
   git(h.repo, "rm", "--cached", "--", path);
   git(h.repo, "-c", "user.name=Synthetic test", "-c", "user.email=synthetic@example.invalid", "-c", "core.hooksPath=", "commit", "-qm", "Missing timed replay source");
   assert.throws(() => captureFixture(git(h.repo, "rev-parse", "HEAD"), { root: h.repo }), /validation unavailable/);
+});
+
+test("sealed replay loads the Live receipt verifier, not the probe entry", { timeout: 15000 }, async (t) => {
+  const h = await fakeNative(t, `export async function validateCampaign() {
+    const { verifyLiveRuntimeReceipt } = await import("../../live/runtime-observations.mjs");
+    const plan = { group: "live-delivery", round: "synthetic", commit: "a".repeat(40),
+      runtimeObservationSources: { "bench/live/runtime-probe.mjs": "b".repeat(64) } };
+    const imageId = "sha256:" + "c".repeat(64), containerId = "d".repeat(64);
+    const receipt = { schema: "native-live-runtime-observations/v1", group: plan.group, round: plan.round,
+      commit: plan.commit, sources: plan.runtimeObservationSources, apps: { express: { imageId, containerId,
+        observation: { status: "observed", imageId, engine: "node", version: "26.13.1" } } } };
+    const verified = verifyLiveRuntimeReceipt(receipt, plan, new Map([["express", { imageId, containerId }]]));
+    let producerUnavailable = false;
+    try { await import("../../live/runtime-probe.mjs"); } catch { producerUnavailable = true; }
+    return { release: verified.express.observation.version, producerUnavailable };
+  }`, { realGraph: true });
+  assert.deepEqual(await h.inspect(h.input), { release: "26.13.1", producerUnavailable: true });
 });
 
 test("successor capture and worker can replay a measured commit without the Catalog probe", { timeout: 15000 }, async (t) => {

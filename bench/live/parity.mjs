@@ -328,7 +328,9 @@ export async function run({ group, out, apps: requested, build = false, round, p
 export async function runLiveAdapters({ group, out, requested, build, round, profile, measure, isolated, runtimeObservations = false },
   { spawn = spawnSync, chromium, signal: testSignal, journey = browserJourney, fanout = fanoutJourney } = {}) {
   assert.equal(typeof runtimeObservations, "boolean", "invalid Live runtime observation option");
-  assert.ok(!runtimeObservations || !isolated, "Live runtime observations are standalone only");
+  assert.ok(!runtimeObservations || !isolated || liveGroup(group) && profile === "native-feed"
+    && build === true && measure === true && requested === undefined,
+  "isolated Live runtime observations require a full built native-feed measurement");
   const prepared = runtimeObservations ? {
     entry: await readFile(join(root, liveRuntimeSources[0])), sources: await runtimeSourceHashes(),
   } : null;
@@ -616,7 +618,10 @@ export async function runRound(group, args) {
       if (args[i] === "--apps") { assert.ok(args[i + 1], "--apps needs a value"); apps = args[++i]; }
       else if (args[i] === "--build") build = true;
       else if (args[i] === "--measure") measure = true;
-      else if (args[i] === "--runtime-observations") runtimeObservations = true;
+      else if (args[i] === "--runtime-observations") {
+        assert.equal(runtimeObservations, false, "duplicate runtime observation flag");
+        runtimeObservations = true;
+      }
       else if (args[i] === "--isolated") { assert.equal(isolated, false, "duplicate isolation flag"); isolated = true; }
       else if (args[i] === "--profile") { assert.ok(args[i + 1], "--profile needs a value"); profile = args[++i]; }
       else assert.fail(`unknown argument: ${args[i]}`);

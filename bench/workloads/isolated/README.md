@@ -113,9 +113,13 @@ production procedure adds measurement and the native matched profile), `mixed-pr
 the same timing, resources, and gates),
 `native-feed-measure` for either live group
 (native-feed for every candidate, 1,044 events, queue 1,024/history 1,025, then the native
-1/2/4-browser measurement levels), and [`client-heavy-comparison-v1`](../../client-heavy/README.md#dedicated-comparison-recipe)
+1/2/4-browser measurement levels), `native-feed-runtime-observations` for either
+live group (same windows, with a post-window runtime receipt bound to the measured
+source), and [`client-heavy-comparison-v1`](../../client-heavy/README.md#dedicated-comparison-recipe)
 for dedicated client-heavy campaigns. No arbitrary numeric tuning, caller-selected profile,
 sustained attack override or alternative deployment selection is accepted.
+The runtime receipt recipe can be bound and replayed, but is not yet admitted
+by the cloud launch path. Existing default and saved recipes need no receipt.
 
 `reviewSubject(request)` returns the exact source/registry/round/recipe subject hash.
 A review declaration has schema `benchmark-isolated-review/v1`, that `subjectSha256`,
