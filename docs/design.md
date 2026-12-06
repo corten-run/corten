@@ -14902,11 +14902,13 @@ rules something out.
     hyper's hand-over off [Limit 13](#limit-protocol-switch) once its fixed test reads so.
 
     Last checked: 2026-12-02, the dedicated host HttpArena runs at `4614847263`, including
-    the separate liveness observations; 2026-12-05, the waiver record at `3064be1fda`: the
-    earlier dedicated-host cycle figures, the hosted Request Cost report and the pinned
-    differential totals for both feature sets. None of those measurements was repeated
-    for the waiver. The source before this consolidation retains the
-    [full dated evidence and earlier premises](https://github.com/corten-run/corten/blob/58d5a53290183c0ae31d467e77f671fc899f8b36/docs/design.md#L14839-L15582).
+    the separate liveness observations (the preceding source retains the
+    [full dated evidence and earlier premises](https://github.com/corten-run/corten/blob/58d5a53290183c0ae31d467e77f671fc899f8b36/docs/design.md#L14839-L15582));
+    2026-12-05, for the waiver at `3064be1fda`, the maintainer's decision record linked above:
+    the dedicated-host cycle results at `4614847263` and the decision to leave `get` unread,
+    the hosted Request Cost report's instruction, allocation and allocator live-byte figures at
+    `3064be1fda`, and the canonical gate totals for both feature sets. None of those runs was
+    repeated for the waiver.
 
 ## Rules
 
