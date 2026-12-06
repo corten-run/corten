@@ -1,13 +1,5 @@
 import { socketEvents } from "./socket-events.mjs";
 
-export const OFFER_REPLIES = 16;
-
-/** @param {number} port */
-export function offerRequests(port) {
-  return Buffer.from(Array.from({ length: OFFER_REPLIES }, (_, i) =>
-    `GET /unstaged11?a=${i + 1} HTTP/1.1\r\nHost: localhost:${port}\r\n\r\n`).join(""));
-}
-
 /** Require a complete batch written only after the serving socket reads the client's FIN.
  * The probe's adapter makes the first attempted write pending before returning that FIN
  * as a read error. This trace proves the wire behavior, not entry to Conn::offer.

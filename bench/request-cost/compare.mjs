@@ -62,13 +62,12 @@ import { parseArgs } from "node:util";
 import { allocatorTotals, isAllocatorCalls, nonRequestCalls, watchSweep } from "./allocations.mjs";
 import { COUNTED, FLOOR_WORD, TURNOVER_ALLOCATION_PACE, WARM, checkIdleSample, idleRise, median, sent } from "./figures.mjs";
 import { REFUSAL, builtWithoutOwnHttp1 } from "./own-http1.mjs";
-import { cases, postReadBounds, recorded } from "./requests.mjs";
+import { cases, OFFER_REPLIES, postReadBounds, recorded } from "./requests.mjs";
 import { POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
 import { discardPlan } from "./abandoned-upload.mjs";
 import { closingDrainPlan } from "./closing-drain.mjs";
 import { resetPlan } from "./body-reset.mjs";
 import { witnessedQuiet } from "./fin-reply.mjs";
-import { OFFER_REPLIES } from "./stalled-offer.mjs";
 
 /** Idle readings taken on each build, and the counts of a case `count.mjs` takes in a run. */
 export const RUNS = 3;

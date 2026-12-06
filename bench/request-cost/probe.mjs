@@ -3,11 +3,11 @@ import { execFile, execFileSync, spawn } from "node:child_process";
 import { EventEmitter, on, once } from "node:events";
 import { createReadStream, existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
-import { abandonedUpload, checkDiscardReads, discardPlan, expectContinue } from "./abandoned-upload.mjs";
+import { checkDiscardReads, discardPlan, expectContinue } from "./abandoned-upload.mjs";
 import { checkClosingDrains, closingDrainPlan } from "./closing-drain.mjs";
-import { checkBodyResets, resetPlan, resetUpload } from "./body-reset.mjs";
+import { checkBodyResets, resetPlan } from "./body-reset.mjs";
 import { checkFinReplies, quietCalls, witnessedQuiet } from "./fin-reply.mjs";
-import { checkOfferWrites, offerCalls, OFFER_REPLIES } from "./stalled-offer.mjs";
+import { checkOfferWrites, offerCalls } from "./stalled-offer.mjs";
 import { checkPostReads, checkRefusalClose, checkSplitReads, followReads } from "./split-reads.mjs";
 import net from "node:net";
 import { join } from "node:path";
@@ -16,7 +16,7 @@ import { promisify } from "node:util";
 import { instructions, watchProfile, watchSweep } from "./allocations.mjs";
 import { COUNTED, TURNOVER_ALLOCATION_PACE, WARM, alone } from "./figures.mjs";
 import { REFUSAL, builtWithoutOwnHttp1 } from "./own-http1.mjs";
-import { Answers, cases, masked, postReadBounds, recorded, unexpected } from "./requests.mjs";
+import { abandonedUpload, Answers, cases, masked, OFFER_REPLIES, postReadBounds, recorded, resetUpload, unexpected } from "./requests.mjs";
 
 /**
  * The allocator every reading runs with: jemalloc preloaded with the thread cache the image

@@ -8,12 +8,12 @@ import { mkdtempSync, appendFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Connection, send, sendEach } from "./probe.mjs";
-import { abandonedUpload, checkDiscardReads, CONTINUE, expectContinue } from "./abandoned-upload.mjs";
+import { checkDiscardReads, expectContinue } from "./abandoned-upload.mjs";
 import { checkClosingDrains } from "./closing-drain.mjs";
-import { checkBodyResets, resetUpload } from "./body-reset.mjs";
+import { checkBodyResets } from "./body-reset.mjs";
 import { checkFinReplies, quietCalls, witnessedQuiet } from "./fin-reply.mjs";
 import { checkOfferWrites, offerCalls } from "./stalled-offer.mjs";
-import { cases, postReadBounds } from "./requests.mjs";
+import { abandonedUpload, cases, CONTINUE, postReadBounds, resetUpload } from "./requests.mjs";
 import { checkPostReads, checkRefusalClose, checkSplitReads, followReads, POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
 
 test("the abandoned-upload fixture never finishes its HTTP body and straddles the discard cap by one byte", () => {

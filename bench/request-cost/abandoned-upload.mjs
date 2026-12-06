@@ -1,18 +1,9 @@
 // Send a fixed-length upload in three pieces. The interim answer shows that the app
 // asked for the body; the read witness must then hold the tail behind the first byte.
 import { socketEvents } from "./socket-events.mjs";
+import { abandonedUpload, CONTINUE } from "./requests.mjs";
 
-export const CONTINUE = "HTTP/1.1 100 Continue\r\n\r\n";
 const interim = Buffer.from(CONTINUE);
-const DISCARD_CAP = 24 * 1024;
-
-/** @param {number} port @param {boolean} atCap */
-export function abandonedUpload(port, atCap) {
-  const head = Buffer.from(`POST /discard HTTP/1.1\r\nHost: localhost:${port}\r\nContent-Length: 32768\r\nExpect: 100-continue\r\n\r\n`);
-  const first = Buffer.from("x");
-  const tail = Buffer.alloc(DISCARD_CAP - Number(!atCap), 0x79);
-  return { head, first, tail };
-}
 
 /** @param {number} port */
 export function discardPlan(port) {

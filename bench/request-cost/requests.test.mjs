@@ -1,9 +1,24 @@
 // node --test bench/request-cost/requests.test.mjs
 import assert from "node:assert/strict";
+import { copyFileSync, mkdtempSync, rmdirSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 import zlib from "node:zlib";
-import { CONTINUE } from "./abandoned-upload.mjs";
-import { Answers, OWN, cases, countCases, masked, named, recorded, screenDocument, unexpected, unexpectedScreenDocument } from "./requests.mjs";
+import { Answers, CONTINUE, OWN, cases, countCases, masked, named, recorded, screenDocument, unexpected, unexpectedScreenDocument } from "./requests.mjs";
+
+test("the placement kit can load the one hashed request module without its neighbors", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "placement-request-module-"));
+  const file = join(dir, "requests.mjs");
+  copyFileSync(new URL("./requests.mjs", import.meta.url), file);
+  t.after(() => { unlinkSync(file); rmdirSync(dir); });
+  const copied = await import(pathToFileURL(file).href);
+  assert.equal(copied.chunkedBody(Buffer.from("a"), [1]).toString(), "1\r\na\r\n0\r\n\r\n");
+  for (const [name, scenario] of Object.entries(cases)) {
+    assert.deepEqual(copied.cases[name].request(8123), scenario.request(8123), name);
+  }
+});
 
 test("pipelined counts omit split, turnover and HTTP/1.0 cases and refuse them when named", () => {
   assert.deepEqual(countCases(undefined, 1), Object.keys(cases));

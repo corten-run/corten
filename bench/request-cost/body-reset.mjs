@@ -1,11 +1,5 @@
-import { CONTINUE } from "./abandoned-upload.mjs";
+import { CONTINUE, resetUpload } from "./requests.mjs";
 import { socketEvents } from "./socket-events.mjs";
-
-/** @param {number} port */
-export function resetUpload(port) {
-  const head = Buffer.from(`POST /baseline11?a=1&b=2 HTTP/1.1\r\nHost: localhost:${port}\r\nContent-Type: text/plain\r\nContent-Length: 400\r\nExpect: 100-continue\r\n\r\n`);
-  return { head, first: Buffer.from(" ") };
-}
 
 /** @param {number} port */
 export function resetPlan(port) {

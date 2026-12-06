@@ -1,7 +1,5 @@
 import zlib from "node:zlib";
-import { cases } from "./requests.mjs";
-import { CONTINUE } from "./abandoned-upload.mjs";
-import { OFFER_REPLIES } from "./stalled-offer.mjs";
+import { cases, CONTINUE, OFFER_REPLIES } from "./requests.mjs";
 
 const page = "<!DOCTYPE html><table><tr><td>119</td><td>A row of the page, about as long as a row of a listing is</td><td>833</td></tr></table></main></body></html>";
 

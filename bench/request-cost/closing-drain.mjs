@@ -1,12 +1,5 @@
 import { socketEvents } from "./socket-events.mjs";
-
-/** Queue more than the initial read brings in, but less than the bounded closing drain.
- * @param {number} port */
-export function closingPipeline(port) {
-  const head = `GET /socket HTTP/1.1\r\nHost: localhost:${port}\r\nConnection: close\r\n\r\n`;
-  const tail = `GET /socket HTTP/1.1\r\nHost: localhost:${port}\r\n\r\n`.repeat(128);
-  return { head, tail };
-}
+import { closingPipeline } from "./requests.mjs";
 
 /** @param {number} port */
 export function closingDrainPlan(port) {

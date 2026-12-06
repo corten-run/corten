@@ -1,10 +1,38 @@
 // The requests the kit sends, the answer each must get, and how a connection's bytes are split
-// into answers.
+// into answers. Placement copies and hashes this one file, so it has no local imports.
 import zlib from "node:zlib";
-import { abandonedUpload, CONTINUE } from "./abandoned-upload.mjs";
-import { resetUpload } from "./body-reset.mjs";
-import { OFFER_REPLIES, offerRequests } from "./stalled-offer.mjs";
-import { closingPipeline } from "./closing-drain.mjs";
+
+export const CONTINUE = "HTTP/1.1 100 Continue\r\n\r\n";
+export const OFFER_REPLIES = 16;
+const DISCARD_CAP = 24 * 1024;
+
+/** @param {number} port @param {boolean} atCap */
+export function abandonedUpload(port, atCap) {
+  const head = Buffer.from(`POST /discard HTTP/1.1\r\nHost: localhost:${port}\r\nContent-Length: 32768\r\nExpect: 100-continue\r\n\r\n`);
+  const first = Buffer.from("x");
+  const tail = Buffer.alloc(DISCARD_CAP - Number(!atCap), 0x79);
+  return { head, first, tail };
+}
+
+/** @param {number} port */
+export function resetUpload(port) {
+  const head = Buffer.from(`POST /baseline11?a=1&b=2 HTTP/1.1\r\nHost: localhost:${port}\r\nContent-Type: text/plain\r\nContent-Length: 400\r\nExpect: 100-continue\r\n\r\n`);
+  return { head, first: Buffer.from(" ") };
+}
+
+/** Queue more than the initial read brings in, but less than the bounded closing drain.
+ * @param {number} port */
+export function closingPipeline(port) {
+  const head = `GET /socket HTTP/1.1\r\nHost: localhost:${port}\r\nConnection: close\r\n\r\n`;
+  const tail = `GET /socket HTTP/1.1\r\nHost: localhost:${port}\r\n\r\n`.repeat(128);
+  return { head, tail };
+}
+
+/** @param {number} port */
+function offerRequests(port) {
+  return Buffer.from(Array.from({ length: OFFER_REPLIES }, (_, i) =>
+    `GET /unstaged11?a=${i + 1} HTTP/1.1\r\nHost: localhost:${port}\r\n\r\n`).join(""));
+}
 
 /** The header lines a browser sends with a navigation (Firefox 140's). */
 const BROWSER = [
