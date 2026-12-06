@@ -786,7 +786,8 @@ stay together on one runner; all turnover readings use the other.
    for its figure.
 4. The verdict verifies the two parts against the checkout, run and attempt, build records,
    and exact disjoint file inventories before assembling the original comparison input. A
-   missing, wrong or failed part cannot pass as a scope skip. To retry an infrastructure
+   missing, wrong or failed part cannot pass as a scope skip. Cancellation or a skipped
+   comparison on a counted run cannot count as a completed verdict. To retry an infrastructure
    failure, rerun all jobs: the verdict does not combine artifacts across attempts. It runs
    `compare.mjs` on the joined directories with the pull request's description, and
    writes what it prints to the job's summary: for each case base, head, the difference and
@@ -795,8 +796,9 @@ stay together on one runner; all turnover readings use the other.
    resident growth and what base's runs allow, each idle run's line with its resident
    before, after, growth and page size, each attempt that gave
    no figure, and one
-   line of verdict. The summary names the CPU model, tools and elapsed readings for each part.
-   The comparison's exit status is the required job's.
+   line of verdict. The summary names the compiler that built the probes, and the CPU model,
+   tools and elapsed readings for each part. The required job passes only when the scope proves
+   there is nothing to count or the comparison completes and passes.
 
 The hosted job starts with a fresh directory. When reusing one locally, `job.sh read` clears
 known readings and case captures from both sides before looking for a probe or checking the

@@ -2331,7 +2331,7 @@ test("Request Cost pairs two disjoint reads and requires one verdict, even when 
     const checkout = job.steps.find(step => step.uses?.startsWith("actions/checkout@"));
     assert.deepEqual(checkout.with, { "fetch-depth": 0, "persist-credentials": false });
   }
-  assert.deepEqual(prepare.outputs, { run: "${{ steps.scope.outputs.run }}" });
+  assert.deepEqual(prepare.outputs, { run: "${{ steps.scope.outputs.run }}", rustc: "${{ steps.build.outputs.rustc }}" });
   const scope = prepare.steps.findIndex(step => step.run === "node scripts/benchmark-scope.mjs request-cost");
   assert.deepEqual(prepare.steps.slice(0, scope + 1).map(step => [step.uses?.split("@")[0] ?? step.id, step.if]),
     [["actions/checkout", undefined], ["actions/setup-node", undefined], ["scope", undefined]]);
@@ -2339,7 +2339,11 @@ test("Request Cost pairs two disjoint reads and requires one verdict, even when 
     "steps.scope.outputs.run != 'true' && steps.scope.outputs.run != 'false'", ...Array(3).fill("steps.scope.outputs.run == 'true'"),
   ]);
   assert.match(prepare.steps[scope + 1].run, /\nexit 1\n$/);
-  assert.equal(prepare.steps.at(-2).run, 'bash bench/request-cost/job.sh build "$RUNNER_TEMP/request-cost"');
+  const buildStep = prepare.steps.at(-2);
+  assert.equal(buildStep.id, "build");
+  assert.match(buildStep.run, /^version=\$\(rustc \+stable --version\)$/m);
+  assert.match(buildStep.run, /^printf 'rustc=%s\\n' "\$version" >> "\$GITHUB_OUTPUT"$/m);
+  assert.match(buildStep.run, /^bash bench\/request-cost\/job\.sh build "\$RUNNER_TEMP\/request-cost"$/m);
   assert.deepEqual([read.needs, read.if, read.strategy],
     ["prepare", "needs.prepare.outputs.run == 'true'", { "fail-fast": false, matrix: { part: ["kept", "turnover"] } }]);
   assert.match(read.steps[0].run, /^echo "STOP_AT=\$\(\(\$\(date \+%s\) \+ 2160\)\)" >> "\$GITHUB_ENV"$/);
@@ -2348,11 +2352,13 @@ test("Request Cost pairs two disjoint reads and requires one verdict, even when 
   assert.match(collect, /^node bench\/request-cost\/shards\.mjs restore "\$builds"$/m);
   assert.match(collect, /^bash bench\/request-cost\/job\.sh read "\$builds" "\$cpu" --reuse-identical --part "\$PART"$/m);
   assert.match(collect, /^node bench\/request-cost\/shards\.mjs seal "\$builds" "\$PART" /m);
-  assert.deepEqual([verdict.needs, verdict.if], [["prepare", "read"], "${{ always() && !cancelled() }}"]);
+  assert.deepEqual([verdict.needs, verdict.if, verdict.steps[0].if], [["prepare", "read"], "${{ always() }}", "${{ always() }}"]);
   assert.deepEqual(verdict.steps[0].env, {
     PREPARE_RESULT: "${{ needs.prepare.result }}", PLAN_RUN: "${{ needs.prepare.outputs.run }}", READ_RESULT: "${{ needs.read.result }}",
+    WORKFLOW_CANCELLED: "${{ cancelled() }}",
   });
-  assert.ok(verdict.steps.slice(1).every(step => step.if === "needs.prepare.outputs.run == 'true'"));
+  assert.equal(verdict.steps[0].id, "prerequisites");
+  assert.ok(verdict.steps.slice(1, -1).every(step => step.if === "${{ success() && !cancelled() && needs.prepare.outputs.run == 'true' }}"));
   const attempt = "${{ github.run_id }}-${{ github.run_attempt }}";
   const upload = job => job.steps.find(step => step.uses?.startsWith("actions/upload-artifact@"));
   const download = job => job.steps.filter(step => step.uses?.startsWith("actions/download-artifact@"));
@@ -2365,13 +2371,23 @@ test("Request Cost pairs two disjoint reads and requires one verdict, even when 
   assert.ok([...download(read), ...download(verdict)].every(step =>
     step.uses === "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333"
     && !("run-id" in step.with) && !("merge-multiple" in step.with)));
-  const report = verdict.steps.at(-1).run;
+  const compare = verdict.steps.at(-2);
+  const report = compare.run;
+  assert.equal(compare.id, "compare");
+  assert.deepEqual(compare.env, { BUILD_RUSTC: "${{ needs.prepare.outputs.rustc }}" });
   assert.ok(report.indexOf("shards.mjs assemble") < report.indexOf("compare.mjs"));
   assert.match(report, /^node bench\/request-cost\/compare\.mjs .* --collection "\$joined\/collection" >/m);
   assert.match(report, /^ +echo "Run \$GITHUB_RUN_ID, attempt \$GITHUB_RUN_ATTEMPT, on /m);
+  assert.match(report, /^ +printf 'Compiler: %s\.\\n' "\$BUILD_RUSTC"$/m);
   assert.match(report, /^echo "Request Cost SHA-256: /m);
   assert.doesNotMatch(source, /secrets\.|github\.token|GITHUB_TOKEN/);
   assert.ok(report.includes(`jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH"`));
+  const complete = verdict.steps.at(-1);
+  assert.equal(complete.if, "${{ always() }}");
+  assert.deepEqual(complete.env, {
+    WORKFLOW_CANCELLED: "${{ cancelled() }}", PREREQUISITES_RESULT: "${{ steps.prerequisites.outcome }}",
+    PLAN_RUN: "${{ needs.prepare.outputs.run }}", COMPARE_RESULT: "${{ steps.compare.outcome }}",
+  });
 
   // Run the actual prerequisite script, including the two passing outcomes and false
   // scope combined with failed preparation. No GitHub, runner toolchain or artifacts needed.
@@ -2379,19 +2395,35 @@ test("Request Cost pairs two disjoint reads and requires one verdict, even when 
     const dir = mkdtempSync(join(tmpdir(), "corten-request-cost-verdict-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const summary = join(dir, "summary");
-    for (const [prep, plan, result, status] of [
+    for (const [prep, plan, result, status, cancelled = "false"] of [
       ["success", "true", "success", 0], ["success", "false", "skipped", 0],
       ["failure", "false", "skipped", 1], ["success", "true", "failure", 1],
       ["success", "true", "skipped", 1], ["success", "true", "cancelled", 1],
       ["success", "false", "success", 1], ["success", "", "skipped", 1],
+      ["success", "false", "skipped", 1, "true"], ["success", "true", "success", 1, "true"],
+      ["success", "false", "skipped", 1, ""],
     ]) {
       writeFileSync(summary, "");
       const run = spawnSync("bash", ["-eu", "-c", verdict.steps[0].run], {
         encoding: "utf8", timeout: 5_000,
-        env: { ...process.env, PREPARE_RESULT: prep, PLAN_RUN: plan, READ_RESULT: result, GITHUB_STEP_SUMMARY: summary },
+        env: { ...process.env, PREPARE_RESULT: prep, PLAN_RUN: plan, READ_RESULT: result,
+          WORKFLOW_CANCELLED: cancelled, GITHUB_STEP_SUMMARY: summary },
       });
-      assert.equal(run.status, status, `${prep}:${plan}:${result}`);
-      assert.equal(readFileSync(summary, "utf8").startsWith("Not counted"), prep === "success" && plan === "false" && result === "skipped");
+      assert.equal(run.status, status, `${prep}:${plan}:${result}:${cancelled}`);
+      assert.equal(readFileSync(summary, "utf8").startsWith("Not counted"), status === 0 && plan === "false");
+    }
+    for (const [cancelled, prep, plan, compare, status] of [
+      ["false", "success", "false", "skipped", 0], ["false", "success", "true", "success", 0],
+      ["false", "success", "true", "skipped", 1], ["false", "success", "true", "cancelled", 1],
+      ["false", "success", "true", "failure", 1], ["false", "failure", "false", "skipped", 1],
+      ["true", "success", "true", "skipped", 1], ["true", "success", "true", "success", 1],
+      ["true", "success", "false", "skipped", 1], ["", "success", "true", "success", 1],
+    ]) {
+      const run = spawnSync("bash", ["-eu", "-c", complete.run], {
+        encoding: "utf8", timeout: 5_000,
+        env: { ...process.env, WORKFLOW_CANCELLED: cancelled, PREREQUISITES_RESULT: prep, PLAN_RUN: plan, COMPARE_RESULT: compare },
+      });
+      assert.equal(run.status, status, `${cancelled}:${prep}:${plan}:${compare}`);
     }
   }
 });

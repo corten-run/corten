@@ -18,6 +18,7 @@ jobs:
     timeout-minutes: 25
     outputs:
       run: ${{ steps.scope.outputs.run }}
+      rustc: ${{ steps.build.outputs.rustc }}
     env:
       CARGO_TERM_COLOR: always
     steps:
@@ -42,9 +43,17 @@ jobs:
           sudo apt-get update && sudo apt-get install -y pkg-config libzstd-dev
       # One build directory is deliberate: the build path can change the probe bytes.
       - name: Build the probe against the merge base, then against the head, in one directory
+        id: build
         if: steps.scope.outputs.run == 'true'
         shell: bash
-        run: bash bench/request-cost/job.sh build "$RUNNER_TEMP/request-cost"
+        run: |
+          version=$(rustc +stable --version)
+          if [[ "$version" != 'rustc '* || "$version" == *$'\r'* || "$version" == *$'\n'* ]]; then
+            echo "::error::Request Cost could not record a single compiler version"
+            exit 1
+          fi
+          printf 'rustc=%s\n' "$version" >> "$GITHUB_OUTPUT"
+          bash bench/request-cost/job.sh build "$RUNNER_TEMP/request-cost"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: steps.scope.outputs.run == 'true'
         with:
@@ -112,19 +121,26 @@ jobs:
 
   request-cost:
     needs: [prepare, read]
-    # GitHub otherwise skips dependent jobs after failures. Only a proved scope no-op
-    # may return success without both reads.
-    if: ${{ always() && !cancelled() }}
+    # A skipped job satisfies a required check. Keep the verdict eligible even after a
+    # prerequisite fails or is cancelled; the first step refuses rather than skipping it.
+    if: ${{ always() }}
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - name: Check prerequisites
+        id: prerequisites
+        if: ${{ always() }}
         shell: bash
         env:
           PREPARE_RESULT: ${{ needs.prepare.result }}
           PLAN_RUN: ${{ needs.prepare.outputs.run }}
           READ_RESULT: ${{ needs.read.result }}
+          WORKFLOW_CANCELLED: ${{ cancelled() }}
         run: |
+          if [ "$WORKFLOW_CANCELLED" != false ]; then
+            echo "::error::Request Cost verdict refused because the run was cancelled or its status is unavailable"
+            exit 1
+          fi
           case "$PREPARE_RESULT:$PLAN_RUN:$READ_RESULT" in
             success:false:skipped)
               echo "Not counted, this pull request changes nothing the probe is built from or counted with (bench/request-cost/README.md, The hosted job)." >> "$GITHUB_STEP_SUMMARY"
@@ -133,33 +149,40 @@ jobs:
             *) echo "::error::Request Cost is missing a successful preparation or both readings"; exit 1 ;;
           esac
       - uses: actions/checkout@v7
-        if: needs.prepare.outputs.run == 'true'
+        if: ${{ success() && !cancelled() && needs.prepare.outputs.run == 'true' }}
         with:
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v7
-        if: needs.prepare.outputs.run == 'true'
+        if: ${{ success() && !cancelled() && needs.prepare.outputs.run == 'true' }}
         with:
           node-version-file: .node-version
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        if: needs.prepare.outputs.run == 'true'
+        if: ${{ success() && !cancelled() && needs.prepare.outputs.run == 'true' }}
         with:
           name: request-cost-build-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/request-cost
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        if: needs.prepare.outputs.run == 'true'
+        if: ${{ success() && !cancelled() && needs.prepare.outputs.run == 'true' }}
         with:
           name: request-cost-evidence-${{ github.run_id }}-${{ github.run_attempt }}-kept
           path: ${{ runner.temp }}/request-cost-kept
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        if: needs.prepare.outputs.run == 'true'
+        if: ${{ success() && !cancelled() && needs.prepare.outputs.run == 'true' }}
         with:
           name: request-cost-evidence-${{ github.run_id }}-${{ github.run_attempt }}-turnover
           path: ${{ runner.temp }}/request-cost-turnover
       - name: The table and the verdict
-        if: needs.prepare.outputs.run == 'true'
+        id: compare
+        if: ${{ success() && !cancelled() && needs.prepare.outputs.run == 'true' }}
         shell: bash
+        env:
+          BUILD_RUSTC: ${{ needs.prepare.outputs.rustc }}
         run: |
+          if [[ "$BUILD_RUSTC" != 'rustc '* ]]; then
+            echo "::error::Request Cost is missing the compiler used to build the probes"
+            exit 1
+          fi
           builds=$RUNNER_TEMP/request-cost
           joined=$RUNNER_TEMP/request-cost-joined
           node bench/request-cost/shards.mjs assemble "$builds" "$RUNNER_TEMP/request-cost-kept" "$RUNNER_TEMP/request-cost-turnover" "$joined"
@@ -173,8 +196,22 @@ jobs:
             jq . "$joined/runners.json"
             echo '~~~'
             echo
+            printf 'Compiler: %s.\n' "$BUILD_RUSTC"
             echo "Run $GITHUB_RUN_ID, attempt $GITHUB_RUN_ATTEMPT, on the paired readers listed above. Build seconds: $(paste -sd, "$builds/seconds" | sed 's/,/, /g'). The head is counted against the commit where it left the base's branch, not as merged: what the base gained since is in neither build. The description was read as it stood when this run started: a line added to it since is read by the next run a push or a reopening of the pull request starts, not by a rerun of this one."
           } | tee "$GITHUB_STEP_SUMMARY"
           digest=$(sha256sum < "$GITHUB_STEP_SUMMARY")
           echo "Request Cost SHA-256: ${digest%% *}"
           exit "$status"
+      - name: Require a completed verdict
+        if: ${{ always() }}
+        shell: bash
+        env:
+          WORKFLOW_CANCELLED: ${{ cancelled() }}
+          PREREQUISITES_RESULT: ${{ steps.prerequisites.outcome }}
+          PLAN_RUN: ${{ needs.prepare.outputs.run }}
+          COMPARE_RESULT: ${{ steps.compare.outcome }}
+        run: |
+          case "$WORKFLOW_CANCELLED:$PREREQUISITES_RESULT:$PLAN_RUN:$COMPARE_RESULT" in
+            false:success:false:skipped|false:success:true:success) ;;
+            *) echo "::error::Request Cost did not complete its required verdict"; exit 1 ;;
+          esac
