@@ -5166,8 +5166,13 @@ async fn an_answer_more_behind_a_body_past_the_connections_limits_is_not_listed(
 #[tokio::test(start_paused = true)]
 async fn a_last_unread_body_past_a_limit_fails_the_tenth_class_closed() {
     let base = stream(4_242, 24_673, &bases());
+    const TRAILER: &str = "x-t: 1\r\n";
+    // Count the terminating empty line too. The positive stays strictly below the byte
+    // limit; 100 of these fields pass the line-count check but exceed the byte limit.
+    let within = (limit(base.index) - 1 - 2) / TRAILER.len();
+    assert!(within < 100);
     let unread = |trailers: usize| {
-        let lines = "x-t: 1\r\n".repeat(trailers);
+        let lines = TRAILER.repeat(trailers);
         format!("POST /unread HTTP/1.1\r\nhost: localhost\r\ntransfer-encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n{lines}\r\n")
     };
     let (hyper, own, wide) = (serve(false, limit(base.index)), serve(true, limit(base.index)), serve(false, WIDE));
@@ -5175,7 +5180,7 @@ async fn a_last_unread_body_past_a_limit_fails_the_tenth_class_closed() {
     let theirs_alone = exchange(&hyper, &alone).await;
     assert!(theirs_alone.closed && answers(&theirs_alone.before.0) == [Answer { status: 200, apps: true }], "{theirs_alone:?}");
     let mut verdicts = Vec::new();
-    for trailers in [100, 101] {
+    for trailers in [within, 100, 101] {
         let mut stream = base.clone();
         stream.writes.last_mut().unwrap().extend_from_slice(unread(trailers).as_bytes());
         let (theirs, ours) = (observed_exchange(&hyper, &stream).await, observed_exchange(&own, &stream).await);
@@ -5186,7 +5191,8 @@ async fn a_last_unread_body_past_a_limit_fails_the_tenth_class_closed() {
         }
         verdicts.push(judged(&stream, [&hyper, &wide], &theirs, &ours, None).await.verdict);
     }
-    assert_eq!(verdicts, [Verdict::Listed(ANSWERED_ON), Verdict::Laxer("own answers more requests than hyper")]);
+    let refused = Verdict::Laxer("own answers more requests than hyper");
+    assert_eq!(verdicts, [Verdict::Listed(ANSWERED_ON), refused, refused]);
 }
 
 /// The strict walk ([`chunked_in_the_grammar`]) ends a chunked body where Corten's connection's
