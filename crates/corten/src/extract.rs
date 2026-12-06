@@ -258,7 +258,8 @@ async fn up_to(body: Body, max: usize, past: usize, over: Option<Over>) -> Resul
     let mut pieces: Vec<Bytes> = Vec::new();
     let mut small: Vec<u8> = Vec::new();
     let mut len: usize = 0;
-    while let Some(piece) = stream.next().await {
+    while !stream.finished() {
+        let Some(piece) = stream.next().await else { break };
         let piece = piece.map_err(|e| Error::corten(e).with_status(StatusCode::BAD_REQUEST))?;
         len = len.saturating_add(piece.len());
         if len > max {
@@ -266,6 +267,10 @@ async fn up_to(body: Body, max: usize, past: usize, over: Option<Over>) -> Resul
             // Read past, so the client reads the answer; a read that breaks here leaves the same.
             read_past(&mut stream, len, max.saturating_add(past), &mut Idle::new(None), over).await;
             return Ok(None);
+        }
+        if len == piece.len() && stream.finished() {
+            // A received frame can be a short slice of a much larger connection buffer.
+            return Ok(Some(if len < KEPT_AS_IT_CAME { Bytes::copy_from_slice(&piece) } else { piece }));
         }
         if piece.len() >= SMALL_PIECE {
             if !small.is_empty() {

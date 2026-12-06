@@ -1167,7 +1167,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         if !expects {
             self.feed(None); // No IO when reading only buffered bytes.
         }
-        http::Request::from_parts(parts, Body::new(crate::extract::Arriving(coming)))
+        http::Request::from_parts(parts, Body::arriving(coming))
     }
 
     /// One read for a body. Apart from the read for a head, and never inlined: a head's read is

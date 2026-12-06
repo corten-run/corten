@@ -613,6 +613,13 @@ pub(crate) struct Coming {
     shared: Arc<Ends>,
     /// What is left to give of a `Content-Length`; `None` for a chunked body.
     left: Option<u64>,
+    finished: bool,
+}
+
+impl Coming {
+    pub(crate) fn finished(&self) -> bool {
+        self.finished
+    }
 }
 
 impl http_body::Body for Coming {
@@ -626,14 +633,21 @@ impl http_body::Body for Coming {
         let mut shared = locked(&self.shared.app);
         if let Some(piece) = shared.piece.take() {
             shared.took = true;
+            let finished = shared.end == End::Whole && shared.trailers.is_none();
             drop(shared);
+            self.finished = finished;
             if let Some(left) = &mut self.left {
                 *left = left.saturating_sub(piece.len() as u64);
             }
             return Poll::Ready(Some(Ok(Frame::data(piece))));
         }
         match shared.end {
-            End::Whole => return Poll::Ready(shared.trailers.take().map(|trailers| Ok(Frame::trailers(*trailers)))),
+            End::Whole => {
+                let frame = shared.trailers.take().map(|trailers| Ok(Frame::trailers(*trailers)));
+                drop(shared);
+                self.finished = true;
+                return Poll::Ready(frame);
+            }
             End::Failed(why) => {
                 shared.end = End::Whole;
                 return Poll::Ready(Some(Err(why)));
@@ -720,7 +734,7 @@ impl Feed {
             Decoder::Length(length) => Some(length),
             Decoder::Chunked { .. } => None,
         };
-        (Coming { shared: self.shared.clone(), left }, reading.expects)
+        (Coming { shared: self.shared.clone(), left, finished: false }, reading.expects)
     }
 
     /// Where the connection is in the body: the connection's own, which nothing else waits for.
@@ -801,6 +815,36 @@ impl Drop for Feed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_final_frame_requires_the_feeds_end_not_just_its_declared_length() {
+        use http_body_util::BodyExt as _;
+        let bytes = Bytes::from_static(b"ab");
+        let feed = Feed::new(Decoder::length(2), false, true);
+        let (mut arriving, _) = feed.coming();
+        feed.give(bytes.clone(), true, None);
+        assert_eq!(arriving.frame().await.unwrap().unwrap().into_data().unwrap(), bytes);
+        assert!(arriving.finished());
+
+        let feed = Feed::new(Decoder::length(2), false, true);
+        let (mut arriving, _) = feed.coming();
+        feed.give(bytes.clone(), false, None);
+        feed.fail(Broken::Closed, None);
+        assert!(arriving.frame().await.unwrap().is_ok());
+        assert!(!arriving.finished());
+        assert!(arriving.frame().await.unwrap().is_err());
+
+        let feed = Feed::new(Decoder::chunked(1024), false, true);
+        let (mut arriving, _) = feed.coming();
+        feed.give(bytes, false, None);
+        let mut trailers = HeaderMap::new();
+        trailers.insert("x-end", http::HeaderValue::from_static("ok"));
+        feed.end(Some(trailers), None);
+        assert!(arriving.frame().await.unwrap().unwrap().is_data());
+        assert!(!arriving.finished());
+        assert_eq!(arriving.frame().await.unwrap().unwrap().into_trailers().unwrap()["x-end"], "ok");
+        assert!(arriving.finished());
+    }
 
     /// An extension read a byte at a time with [`extension`], as [`extensions_in`] reads it with
     /// the table made from it: the same result, count and refusals.

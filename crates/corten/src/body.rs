@@ -25,6 +25,8 @@ pub struct Body(Option<Pin<Box<dyn Piece>>>);
 
 /// A boxed body, which can hand over the bytes it holds whole without reading them.
 trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send + 'static {
+    fn into_reader(self: Pin<Box<Self>>) -> Reader;
+
     /// The rest of the body in its box, when it is held whole.
     fn whole_mut(self: Pin<&mut Self>) -> Option<&mut Bytes> {
         None
@@ -37,9 +39,9 @@ trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send + 'static {
 }
 
 /// The whole body, sent as one piece.
-struct Whole(Bytes);
+struct Whole<const RECEIVED: bool>(Bytes);
 
-impl http_body::Body for Whole {
+impl<const RECEIVED: bool> http_body::Body for Whole<RECEIVED> {
     type Data = Bytes;
     type Error = BoxError;
 
@@ -60,13 +62,17 @@ impl http_body::Body for Whole {
     }
 }
 
-impl Piece for Whole {
+impl<const RECEIVED: bool> Piece for Whole<RECEIVED> {
+    fn into_reader(self: Pin<Box<Self>>) -> Reader {
+        Reader::Held(Pin::into_inner(self).0)
+    }
+
     fn whole_mut(self: Pin<&mut Self>) -> Option<&mut Bytes> {
-        Some(&mut self.get_mut().0)
+        (!RECEIVED).then_some(&mut self.get_mut().0)
     }
 
     fn held(&self) -> Option<&Bytes> {
-        Some(&self.0)
+        (!RECEIVED).then_some(&self.0)
     }
 }
 
@@ -88,7 +94,11 @@ impl Body {
     /// A complete incoming frame. If the app returns it as its answer, it is still a received
     /// stream, not an app-created whole answer for `held` or `held_mut`.
     pub(crate) fn received(bytes: Bytes) -> Self {
-        Body::new(Whole(bytes))
+        Body(Some(Box::pin(Whole::<true>(bytes))))
+    }
+
+    pub(crate) fn arriving(body: crate::h1::body::Coming) -> Self {
+        Body(Some(Box::pin(Native(crate::extract::Arriving(body)))))
     }
 
     /// A body with nothing in it.
@@ -130,7 +140,7 @@ impl Body {
 
     /// The body's pieces as a stream (its trailers, if any, are skipped).
     pub fn into_data_stream(self) -> BodyDataStream {
-        BodyDataStream(self)
+        BodyDataStream(self.0.map_or_else(|| Reader::Held(Bytes::new()), Piece::into_reader))
     }
 }
 
@@ -160,7 +170,7 @@ macro_rules! whole {
         impl From<$ty> for Body {
             fn from(bytes: $ty) -> Self {
                 let bytes = Bytes::from(bytes);
-                if bytes.is_empty() { Body::empty() } else { Body(Some(Box::pin(Whole(bytes)))) }
+                if bytes.is_empty() { Body::empty() } else { Body(Some(Box::pin(Whole::<false>(bytes)))) }
             }
         }
     )*};
@@ -249,6 +259,9 @@ where
     B: http_body::Body<Data = Bytes> + Send + 'static,
     B::Error: Into<BoxError>,
 {
+    fn into_reader(self: Pin<Box<Self>>) -> Reader {
+        Reader::App(self)
+    }
 }
 
 pin_project_lite::pin_project! {
@@ -282,14 +295,58 @@ where
     S::Ok: Into<Bytes>,
     S::Error: Into<BoxError>,
 {
+    fn into_reader(self: Pin<Box<Self>>) -> Reader {
+        Reader::App(self)
+    }
+}
+
+/// Erased at the HTTP boundary, recovered once when a handler starts reading.
+struct Native(crate::extract::Arriving<crate::h1::body::Coming>);
+
+impl http_body::Body for Native {
+    type Data = Bytes;
+    type Error = BoxError;
+
+    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        Pin::new(&mut self.0).poll_frame(cx).map(|frame| frame.map(|f| f.map_err(Into::into)))
+    }
+    fn is_end_stream(&self) -> bool {
+        self.0.is_end_stream()
+    }
+    fn size_hint(&self) -> SizeHint {
+        self.0.size_hint()
+    }
+}
+
+impl Piece for Native {
+    fn into_reader(self: Pin<Box<Self>>) -> Reader {
+        Reader::Arriving(self)
+    }
+}
+
+enum Reader {
+    Held(Bytes),
+    Arriving(Pin<Box<Native>>),
+    App(Pin<Box<dyn Piece>>),
 }
 
 /// A [`Body`]'s pieces as a stream: [`Body::into_data_stream`].
-pub struct BodyDataStream(Body);
+pub struct BodyDataStream(Reader);
+
+impl BodyDataStream {
+    /// Never trust an arbitrary body's length or end hint to suppress a frame or an error.
+    pub(crate) fn finished(&self) -> bool {
+        match &self.0 {
+            Reader::Held(bytes) => bytes.is_empty(),
+            Reader::Arriving(reader) => reader.0 .0.finished(),
+            Reader::App(_) => false,
+        }
+    }
+}
 
 impl fmt::Debug for BodyDataStream {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("BodyDataStream").field(&self.0).finish()
+        f.debug_struct("BodyDataStream").finish_non_exhaustive()
     }
 }
 
@@ -299,10 +356,16 @@ impl Stream for BodyDataStream {
     #[inline]
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         loop {
-            match std::task::ready!(http_body::Body::poll_frame(Pin::new(&mut self.0), cx)) {
+            let frame = match &mut self.0 {
+                Reader::Held(bytes) => return Poll::Ready((!bytes.is_empty()).then(|| Ok(std::mem::take(bytes)))),
+                Reader::Arriving(reader) => http_body::Body::poll_frame(reader.as_mut(), cx),
+                Reader::App(reader) => reader.as_mut().poll_frame(cx),
+            };
+            match std::task::ready!(frame) {
                 Some(Ok(frame)) => match frame.into_data() {
                     Ok(data) => return Poll::Ready(Some(Ok(data))),
                     // A trailer: not part of the data.
+                    Err(_) if self.finished() => return Poll::Ready(None),
                     Err(_) => continue,
                 },
                 Some(Err(error)) => return Poll::Ready(Some(Err(error))),
