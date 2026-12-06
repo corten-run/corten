@@ -1093,9 +1093,9 @@ mod tests {
     /// is kept as it came.
     #[tokio::test]
     async fn a_small_body_is_copied_and_a_large_one_kept() {
-        let before = crate::body::FRAME_POLLS.get();
+        let before = crate::body::EMPTY_FRAME_POLLS.get();
         assert!(bytes_up_to(Body::empty(), 0).await.unwrap().unwrap().is_empty());
-        assert_eq!(crate::body::FRAME_POLLS.get(), before);
+        assert_eq!(crate::body::EMPTY_FRAME_POLLS.get(), before);
         let buffer = Bytes::from(vec![b'x'; 256 << 10]);
         for n in [2, super::KEPT_AS_IT_CAME - 1, super::KEPT_AS_IT_CAME] {
             for (body, polls) in [
@@ -1103,9 +1103,9 @@ mod tests {
                 (Body::received(buffer.slice(..n)), 0),
                 (Body::from_stream(stream::iter([Ok::<_, std::io::Error>(buffer.slice(..n))])), 2),
             ] {
-                let before = crate::body::FRAME_POLLS.get();
+                let (body, frame_polls) = body.count_frame_polls();
                 let read = bytes_up_to(body, n).await.unwrap().unwrap();
-                assert_eq!(crate::body::FRAME_POLLS.get() - before, polls);
+                assert_eq!(frame_polls(), polls);
                 assert_eq!(read.len(), n);
                 assert_eq!(read.as_ptr() == buffer.as_ptr(), n >= super::KEPT_AS_IT_CAME);
             }

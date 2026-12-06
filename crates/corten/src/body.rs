@@ -126,6 +126,50 @@ impl Body {
         self.0.as_ref().map_or(0, |body| std::mem::size_of_val(&**body))
     }
 
+    /// Count frame polls on a nonempty fixture without changing which bytes it holds whole.
+    #[cfg(test)]
+    pub(crate) fn count_frame_polls(self) -> (Self, impl Fn() -> usize) {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering::Relaxed},
+            Arc,
+        };
+
+        struct Counted(Pin<Box<dyn Piece>>, Arc<AtomicUsize>);
+
+        impl http_body::Body for Counted {
+            type Data = Bytes;
+            type Error = BoxError;
+
+            fn poll_frame(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+                let this = self.get_mut();
+                this.1.fetch_add(1, Relaxed);
+                this.0.as_mut().poll_frame(cx)
+            }
+
+            fn is_end_stream(&self) -> bool {
+                self.0.is_end_stream()
+            }
+
+            fn size_hint(&self) -> SizeHint {
+                self.0.size_hint()
+            }
+        }
+
+        impl Piece for Counted {
+            fn whole_mut(self: Pin<&mut Self>, include_received: bool) -> Option<&mut Bytes> {
+                self.get_mut().0.as_mut().whole_mut(include_received)
+            }
+
+            fn held(&self) -> Option<&Bytes> {
+                self.0.held()
+            }
+        }
+
+        let polls = Arc::new(AtomicUsize::new(0));
+        let body = Self(Some(Box::pin(Counted(self.0.expect("a boxed body fixture"), Arc::clone(&polls)))));
+        (body, move || polls.load(Relaxed))
+    }
+
     /// A body sent as `stream` gives each piece; an error ends it, and the connection with it.
     pub fn from_stream<S>(stream: S) -> Self
     where
@@ -200,7 +244,10 @@ impl From<Cow<'static, [u8]>> for Body {
 }
 
 #[cfg(test)]
-std::thread_local! { pub(crate) static FRAME_POLLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+std::thread_local! {
+    // An empty Body has no inner fixture to wrap. The cost probe only polls boxed bodies.
+    pub(crate) static EMPTY_FRAME_POLLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 impl http_body::Body for Body {
     type Data = Bytes;
@@ -208,10 +255,12 @@ impl http_body::Body for Body {
 
     #[inline]
     fn poll_frame(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
-        #[cfg(test)]
-        FRAME_POLLS.set(FRAME_POLLS.get() + 1);
         match &mut self.get_mut().0 {
-            None => Poll::Ready(None),
+            None => {
+                #[cfg(test)]
+                EMPTY_FRAME_POLLS.set(EMPTY_FRAME_POLLS.get() + 1);
+                Poll::Ready(None)
+            }
             Some(body) => body.as_mut().poll_frame(cx),
         }
     }

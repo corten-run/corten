@@ -27,9 +27,10 @@ rest read past until twice the limit has arrived, at most 64 MiB past it, so a b
 sending reads it, and refused unread when its length says it is longer than that), or with a 400
 when it cannot be read. An empty `Body` or one Corten already holds in memory, including a
 fixed-length body received whole with its request head, needs no frame polls when it fits the limit.
-Streamed bodies are read to the end even if the first piece matches the declared length. A body
-of one piece under 64 KiB is copied so keeping it never keeps the socket's larger read buffer;
-a piece of 64 KiB or more is kept without that copy.
+A streamed read that succeeds within the limit reads to the end; reaching the declared length
+alone does not finish it. A body received in one piece is copied under 64 KiB so keeping it
+never keeps the socket's larger read buffer, and is kept without that copy at 64 KiB or more.
+A body received in several pieces is joined.
 The limit is 2 MiB unless the app, an area or an API sets its own, as it
 sets a deadline: `App::body_limit`, `Area::body_limit`, `Api::body_limit` (in bytes; the
 innermost area or API that sets one decides), so `.api(|api| api.body_limit(16 << 20))` takes
