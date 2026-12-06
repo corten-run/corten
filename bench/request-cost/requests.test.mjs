@@ -22,7 +22,7 @@ test("the placement kit can load the one hashed request module without its neigh
 
 test("pipelined counts omit split, turnover and HTTP/1.0 cases and refuse them when named", () => {
   assert.deepEqual(countCases(undefined, 1), Object.keys(cases));
-  const notPipelined = /^(?:(?:switch|close|get-10|empty-leading-lines|(?:long|short)-method-head|post-long-(?:many-fields|method-byte)|many-request-fields)(?:-own)?|get-10-log-own|quiet-timeout(?:-10)?-own|half-close-reply-own|abandoned-upload-cap-own|closing-drain-own|body-reset-own|stalled-offer-own)$/;
+  const notPipelined = /^(?:(?:switch|close|get-10|empty-leading-lines|(?:long|short)-method-head|post-long-(?:many-fields|method-byte)|many-request-fields)(?:-own)?|get-10-log-own|unsendable-head-own|quiet-timeout(?:-10)?-own|half-close-reply-own|abandoned-upload-cap-own|closing-drain-own|body-reset-own|stalled-offer-own)$/;
   assert.deepEqual(countCases(undefined, 16), Object.keys(cases).filter((name) => !name.includes("-split") && !notPipelined.test(name)));
   for (const name of ["get-10", "get-10-own", "get-10-log-own"]) {
     assert.throws(() => countCases(`get,${name}`, 16), /does not pipeline HTTP\/1\.0/);
@@ -200,6 +200,15 @@ test("saved quiet-timeout captures keep the selected HTTP version and connection
   assert.match(String(recorded("quiet-timeout-10-own", wronglyClosed).why), /unexpected Connection field/);
 });
 
+test("a capture expected to be silent is held to the expectation it is given, not the named case's", () => {
+  const empty = Buffer.alloc(0);
+  assert.deepEqual(recorded("unsendable-head-own", empty), { bytes: empty, why: null });
+  assert.equal(recorded("unsendable-head-own", Buffer.from("HTTP/1.1 200 OK\r\n\r\n")).why, "expected no answer bytes");
+  const silent = { ...cases["unsendable-head-own"] };
+  assert.deepEqual(recorded("get", empty, silent), { bytes: empty, why: null });
+  assert.equal(recorded("get", Buffer.from("x"), silent).why, "expected no answer bytes");
+});
+
 test("a post-body capture keeps both complete answers in order and masks only their own heads", () => {
   const name = "post-long-many-fields";
   const first = answer("23", "Date: first\r\nETag: \"post\"\r\n");
@@ -318,6 +327,7 @@ test("each case is its request, byte for byte, to its configuration", () => {
     ...Object.fromEntries(own.map((name) => [`${name}-own`, [...expected[/** @type {keyof typeof expected} */ (name)], "own"]])),
     "get-handed-own": [...expected.get, "own", "post"],
     "get-10-log-own": [...expected["get-10"], "own", "log"],
+    "unsendable-head-own": ["unsendable-head", `GET /unsendable-head HTTP/1.1\r\n${host}\r\n`, "no-answer", "own"],
     "quiet-timeout-own": ["quiet", `GET /wait HTTP/1.1\r\n${host}\r\n`, "close", "fin-1.1", "own"],
     "quiet-timeout-10-own": ["quiet", `GET /wait HTTP/1.0\r\n${host}\r\n`, "close", "fin-1.0", "own"],
     "half-close-reply-own": ["fin-reply", `GET /wait HTTP/1.1\r\n${host}\r\n`, "close", "fin-before-reply", "own"],

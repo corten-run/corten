@@ -237,7 +237,7 @@ mod stalled_offer;
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: <port> <api|short-head|pages|public-page|answers|rebuilt|screen|check-mode|switch|prefills|quiet|fin-reply|discard|stalled-offer>";
+    let usage = "usage: <port> <api|short-head|pages|public-page|answers|rebuilt|screen|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|discard|stalled-offer>";
     let port: u16 = args.get(1).ok_or(usage)?.parse()?;
     if args.get(2).is_some_and(|name| name == "rebuilt") {
         if own_http1()? {
@@ -259,6 +259,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("prefills") => App::new(prefills_routes::router()),
         Some("check-mode") => App::new(mode_check::router()),
         Some("switch") => App::new(socket_switch::router()),
+        Some("unsendable-head") => App::new(unsendable::router()),
         #[cfg(feature = "own-http1")]
         Some("fin-reply") => App::new(fin_reply_routes::router()),
         Some("discard") => App::new(discard_routes::router()).send_timeout(std::time::Duration::from_millis(4)),
@@ -399,6 +400,16 @@ mod prefills_routes {
 }
 
 mod prefills;
+
+#[corten::routes]
+mod unsendable {
+    #[route("/unsendable-head", get = crate::wrong_length, unstaged)]
+    pub struct WrongLength;
+}
+
+async fn wrong_length() -> ([(corten::http::header::HeaderName, &'static str); 1], &'static str) {
+    ([(corten::http::header::CONTENT_LENGTH, "3")], "ok")
+}
 
 #[corten::routes]
 mod quiet_routes {

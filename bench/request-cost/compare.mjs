@@ -346,8 +346,8 @@ function taken(directory, { file, expect }, digest) {
 }
 
 /**
- * A case's capture: one whole answer the case must get, or the probe's exact refusal and no
- * capture at all. A directory with both files has contradictory evidence.
+ * A case's capture: the bytes the case must get (empty for a silent close), or the probe's
+ * exact refusal and no capture at all. A directory with both files has contradictory evidence.
  * @param {string} directory @param {string} name
  * @returns {{ bytes: Buffer, why: string | null, unsupported?: string }}
  */
@@ -362,7 +362,7 @@ function captured(directory, name) {
     return { bytes, why: "the refusal is not the probe's own line" };
   }
   try {
-    if (bytes.length === 0) return { bytes, why: "no capture" };
+    if (!present || (bytes.length === 0 && cases[name]?.turnover !== "no-answer")) return { bytes, why: "no capture" };
     return { bytes, why: recorded(name, bytes).why };
   } catch (error) {
     return { bytes, why: /** @type {Error} */ (error).message };

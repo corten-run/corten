@@ -72,6 +72,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `post-long-many-fields`, `post-long-many-fields-own` | Same as `long-method-head` | A staged POST with a 400-byte body, followed on the same socket by an over-limit method and too many fields | The kept POST's 200 and `23`, then Hyper's empty 431 or Corten's empty 501, then clean EOF |
 | `post-long-method-byte`, `post-long-method-byte-own` | Same as `long-method-head` | The same POST, then the over-limit method with a control byte beyond the head limit | The same 200, then Hyper's empty 400 or Corten's empty 501, then clean EOF |
 | `many-request-fields`, `many-request-fields-own` | Same as `options-star` | A GET with 101 fields, including `Host` | An empty 431 followed by close |
+| `unsendable-head-own` | `unsendable-head`, with `App::own_http1(true)` | `GET /unsendable-head`: an unstaged route returns `Content-Length: 3` with a two-byte body | No bytes, then clean EOF |
 | `switch`, `switch-own` | `switch`, with `App::own_http1` off and on | `GET /socket` with a WebSocket handshake, once per connection | 101, `Connection: upgrade`, `Upgrade: websocket`, the expected `Sec-WebSocket-Accept`, `88 00` (an empty WebSocket close frame, hexadecimal), then EOF |
 | `close`, `close-own` | `switch`, with `App::own_http1` off and on | `GET /socket` with `Connection: close`, once per connection | 200, `Connection: close`, length-framed `ok`, then EOF |
 | `quiet-timeout-own`, `quiet-timeout-10-own` | `quiet`, with `App::own_http1(true)` and a 4 ms send timeout | `GET /wait` over HTTP/1.1 or HTTP/1.0, then close only the client's writing side while the handler stays pending | Bodyless 503 at the request's HTTP version, `Cache-Control: private, no-store`, `Connection: close` only for HTTP/1.1, then clean EOF |
@@ -116,7 +117,7 @@ for review; it does not measure native submission or browser work.
 
 **The cases with the switch on.** The probe explicitly selects the connection, regardless of
 the app default: every case without `-own` runs on hyper. All but `get-handed-own`,
-`quiet-timeout-own`, `quiet-timeout-10-own`, `half-close-reply-own`,
+`unsendable-head-own`, `quiet-timeout-own`, `quiet-timeout-10-own`, `half-close-reply-own`,
 `abandoned-upload-cap-own`, `closing-drain-own`, `body-reset-own` and
 `stalled-offer-own` repeat requests on hyper, so that a change to Corten's own HTTP/1.1 connection
 ([design Choice 78](../../docs/design.md#choice-own-http1)) is counted. These include the bare
@@ -229,6 +230,19 @@ reads through server EOF, with both 300-byte writes stopping at the size limit s
 bytes are left for the server to discard. Each case adds one answer capture, three
 depth-one instruction windows and one allocation window per build, and no depth-16 or idle
 runs.
+
+`unsendable-head-own` counts an answer head that Corten's own connection refuses to send,
+not a refused request head. It uses a separate route tree and sends an ordinary GET without
+asking to close. There is no hyper twin: hyper does not take this refusal path. The client
+requires clean server EOF without any bytes on every connection, including the three used for
+capture. A successful capture is a present, zero-byte `.http` file; a missing file is not a
+capture. An empty close shows the wire behavior, not its cause: a build that closed cleanly
+before reaching the handler would pass the capture too. The framework's own tests check that
+the handler ran and the head was refused; the kit does not. The hosted job adds one capture, three instruction windows and one paced allocation
+window per build, all per connection, with no depth-16 or idle runs. The probe uses `serve_on`'s
+default subscriber, so a warning there would be formatted and written to stdout, which the kit
+discards for these runs. Callgrind counts the formatting, not the kernel's work on the write.
+Covering this path does not waive [item 2.1's rule for a new system call](../../CONTRIBUTING.md#pull-requests).
 
 A request that ends its connection also makes work for Corten's clock: it holds a weak
 reference to the connection's watch and frees it on its next tick. The turnover figures
@@ -878,7 +892,8 @@ order, each checked against its request. An abandoned-upload capture keeps the e
 100 before its length-framed 503; neither frame may be missing. A switch capture contains the 101 head and exactly
 the expected WebSocket close frame. There is no `Content-Length` or `Transfer-Encoding` on
 that 101: the client reads through EOF, and the comparator bypasses the length parser and checks
-the complete saved bytes with the case oracle. Anything else is no figure or no answer, and a
+the complete saved bytes with the case oracle. The unsendable head capture also bypasses the
+length parser: it must exist and hold exactly zero bytes. Anything else is no figure or no answer, and a
 reading with no figure on either build, a case either build
 gave no answer to, an idle reading not decided, and a base that did not build are each a case
 that cannot be counted. The
