@@ -77,7 +77,10 @@ fn LocallyQuotedMarkup() -> impl Render {
         ($($markup:tt)*) => { stringify!($($markup)*) };
     }
     let text = html! { <button on:document:keydown={shared::run(scope)}></button> };
-    crate::html! { <div>{text}</div><span></span> }
+    crate::html! {
+        <div>{text}</div>
+        <span></span>
+    }
 }
 
 #[test]
@@ -93,7 +96,10 @@ fn DisabledHandlerMarkup() -> impl Render {
     let not_rendered = html! { <button on:document:keydown={shared::run(scope)}></button> };
     #[cfg(any())]
     crate::html! { <button on:corten:error={shared::run(scope)}></button> };
-    html! { <div></div><span></span> }
+    html! {
+        <div></div>
+        <span></span>
+    }
 }
 
 #[component]
