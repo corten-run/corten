@@ -542,7 +542,8 @@ async fn weak_static_revalidation_accepts_the_same_tag_after_middleware() {
 
     let plain = App::new(Routes::new()).assets(Captions).router();
     let whole = plain.oneshot(Request::get(CAPTIONS_URL).body(Body::empty()).unwrap()).await.unwrap();
-    let weak = format!("W/{}", whole.headers()[header::ETAG].to_str().unwrap());
+    let strong = &whole.headers()[header::ETAG];
+    let weak = format!("W/{}", strong.to_str().unwrap());
     for (same, no_transform) in [(true, false), (true, true), (false, false)] {
         let app = App::new(Routes::new()).assets(Captions).middleware(Weaken { same, no_transform }).router();
         let request = || Request::get(CAPTIONS_URL).header(header::ACCEPT_ENCODING, "zstd");
@@ -559,6 +560,53 @@ async fn weak_static_revalidation_accepts_the_same_tag_after_middleware() {
             assert_eq!(res.headers()[header::ETAG], whole.headers()[header::ETAG]);
             assert_eq!(res.into_body().collect().await.unwrap().to_bytes().is_empty(), same);
         }
+        if same && !no_transform {
+            let req = request()
+                .header(header::IF_NONE_MATCH, weak.as_str())
+                .header(header::IF_MATCH, strong)
+                .body(Body::empty())
+                .unwrap();
+            let res = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(res.status(), StatusCode::OK, "a weak tag does not settle an exact If-Match");
+        }
+        if same && no_transform {
+            let req = request()
+                .header(header::IF_MATCH, strong)
+                .header(header::IF_RANGE, strong)
+                .header(header::RANGE, "bytes=0-10")
+                .body(Body::empty())
+                .unwrap();
+            let res = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(res.status(), StatusCode::OK, "a weak tag cannot carry a deferred range");
+            assert!(!res.headers().contains_key(header::CONTENT_RANGE));
+            assert_eq!(res.into_body().collect().await.unwrap().to_bytes().len(), 2048);
+        }
+    }
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn wildcard_static_revalidation_does_not_need_an_etag_on_the_unchanged_file() {
+    struct StripTag;
+    impl crate::Middleware for StripTag {
+        async fn call(&self, req: crate::http::Request, next: impl crate::Next) -> Response {
+            let mut res = next.run(req).await;
+            res.headers_mut().remove(header::ETAG);
+            res
+        }
+    }
+
+    let app = App::new(Routes::new()).assets(Captions).middleware(StripTag).router();
+    for (condition, status) in [("*", StatusCode::NOT_MODIFIED), ("\"stale\"", StatusCode::OK)] {
+        let req = Request::get(CAPTIONS_URL)
+            .header(header::ACCEPT_ENCODING, "zstd")
+            .header(header::IF_NONE_MATCH, condition)
+            .body(Body::empty())
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), status);
+        assert!(!res.headers().contains_key(header::ETAG));
+        assert_eq!(res.into_body().collect().await.unwrap().to_bytes().is_empty(), status == StatusCode::NOT_MODIFIED);
     }
 }
 
@@ -589,7 +637,12 @@ async fn middleware_content_does_not_inherit_an_asset_precondition() {
         .header(header::IF_NONE_MATCH, tag)
         .body(Body::empty())
         .unwrap();
-    for request in [req, revalidate] {
+    let wildcard = Request::get(CAPTIONS_URL)
+        .header(header::ACCEPT_ENCODING, "zstd")
+        .header(header::IF_NONE_MATCH, "*")
+        .body(Body::empty())
+        .unwrap();
+    for request in [req, revalidate, wildcard] {
         let res = app.clone().oneshot(request).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK);
         assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), "middleware answer");

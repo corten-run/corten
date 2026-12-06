@@ -1879,8 +1879,10 @@ instead, whatever its methods: one written as that path, or one with a parameter
 The fixed icon uses a weak content tag that stays the same when its background-compressed
 forms become ready. A versioned file's stored Brotli or gzip tag hashes the encoded bytes.
 When Corten selects the validator, a static `304` carries the same tag as the whole `200`,
-including the weak tag of a file compressed as it is sent. Middleware that changes the tag
-depending on the response status must keep its own `200` and `304` validators consistent.
+including the weak tag of a file compressed as it is sent. Corten can settle revalidation
+after middleware returns, so middleware can see a provisional `200` that is sent as a `304`.
+Middleware that changes the tag depending on the response status must keep its own `200`
+and `304` validators consistent.
 `If-Match` is checked first, before `If-None-Match` or a range: `*` matches an existing file,
 and a list must include the strong tag of the whole representation selected for that request.
 A mismatch is a bare `412` with the
