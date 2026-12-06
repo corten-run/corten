@@ -15667,7 +15667,7 @@ rules something out.
     27,152 / 27,144 with the offer moved into the head read at `27f9b14964`, and 27,159 /
     27,149 / 27,152 with the drop order restored at `737e4ddfb6`. Allocations per request
     were 24 on base and 23 on both heads. Each window verified a reset on every connection.
-    These are local counts; the hosted comparison for this change is pending.
+    These are local counts. The hosted comparison for this change is pending.
 
 ## Rules
 
