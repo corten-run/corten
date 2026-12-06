@@ -18,7 +18,7 @@ import { REFUSAL } from "./own-http1.mjs";
 import * as release from "./release.mjs";
 import { differences, releaseAnswer } from "./release-differences.mjs";
 import { cases, postReadBounds } from "./requests.mjs";
-import { assembleShards, restoreProbes, sealShard } from "./shards.mjs";
+import { assembleShards, buildSeconds, compilerVersion, restoreProbes, sealShard } from "./shards.mjs";
 import { POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
 import { answer } from "./test-answer.mjs";
 
@@ -26,6 +26,26 @@ const CASES = Object.keys(cases).length;
 /** The cases counted 16 at a time, and the idle readings, each taken RUNS times on a build. */
 const DEEPS = 5;
 const READINGS = 6;
+
+test("hosted Request Cost requires a complete stable compiler line and both build timings", (t) => {
+  const version = "rustc 1.100.1 (20ddd0171 2026-11-25)";
+  assert.equal(compilerVersion(version), version);
+  for (const bad of ["", "rustc ", "rustc mocked", "rustc 1.100.1", version + "\r", version + "\n", version + "\nextra"]) {
+    assert.throws(() => compilerVersion(bad), /expected a stable compiler version/);
+  }
+
+  const builds = mkdtempSync(join(tmpdir(), "request-cost-build-timing-"));
+  t.after(() => rmSync(builds, { recursive: true, force: true }));
+  const path = join(builds, "seconds");
+  assert.throws(() => buildSeconds(builds), /not a regular evidence path: seconds/);
+  const timing = "build base 12\nbuild head 0\n";
+  writeFileSync(path, timing);
+  assert.equal(buildSeconds(builds), "build base 12, build head 0");
+  for (const bad of ["", "build base 12\n", "build head 0\nbuild base 12\n", timing + "\n", timing + "answers 5\n"]) {
+    writeFileSync(path, bad);
+    assert.throws(() => buildSeconds(builds), /invalid build timing/);
+  }
+});
 
 const kit = dirname(fileURLToPath(import.meta.url));
 const names = Object.keys(cases);

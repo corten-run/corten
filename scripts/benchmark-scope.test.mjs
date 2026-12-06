@@ -2346,6 +2346,7 @@ test("Request Cost pairs two disjoint reads and requires one verdict, even when 
   const buildStep = prepare.steps.at(-2);
   assert.equal(buildStep.id, "build");
   assert.match(buildStep.run, /^version=\$\(rustc \+stable --version\)$/m);
+  assert.match(buildStep.run, /^node bench\/request-cost\/shards\.mjs compiler "\$version" > \/dev\/null$/m);
   assert.match(buildStep.run, /^printf 'rustc=%s\\n' "\$version" >> "\$GITHUB_OUTPUT"$/m);
   assert.match(buildStep.run, /^bash bench\/request-cost\/job\.sh build "\$RUNNER_TEMP\/request-cost"$/m);
   assert.deepEqual([read.needs, read.if, read.strategy],
@@ -2378,9 +2379,13 @@ test("Request Cost pairs two disjoint reads and requires one verdict, even when 
   const report = compare.run;
   assert.equal(compare.id, "compare");
   assert.deepEqual(compare.env, { BUILD_RUSTC: "${{ needs.prepare.outputs.rustc }}" });
+  assert.match(report, /^node bench\/request-cost\/shards\.mjs compiler "\$BUILD_RUSTC" > \/dev\/null$/m);
+  assert.match(report, /^build_seconds=\$\(node bench\/request-cost\/shards\.mjs build-seconds "\$builds"\)$/m);
+  assert.ok(report.indexOf("shards.mjs build-seconds") < report.indexOf("shards.mjs assemble"));
   assert.ok(report.indexOf("shards.mjs assemble") < report.indexOf("compare.mjs"));
   assert.match(report, /^node bench\/request-cost\/compare\.mjs .* --collection "\$joined\/collection" >/m);
   assert.match(report, /^ +echo "Run \$GITHUB_RUN_ID, attempt \$GITHUB_RUN_ATTEMPT, on /m);
+  assert.match(report, /Build seconds: \$build_seconds\./);
   assert.match(report, /^ +printf 'Compiler: %s\.\\n' "\$BUILD_RUSTC"$/m);
   assert.match(report, /^echo "Request Cost SHA-256: /m);
   assert.doesNotMatch(source, /secrets\.|github\.token|GITHUB_TOKEN/);

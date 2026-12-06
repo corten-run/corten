@@ -40,6 +40,18 @@ function read(/** @type {string} */ root, /** @type {string} */ path) {
   return /** @type {Buffer} */ (bytes(root, path)).toString("utf8");
 }
 
+export function compilerVersion(/** @type {string} */ value) {
+  assert.ok(/^rustc \d+\.\d+\.\d+ \([0-9a-f]{9} \d{4}-\d{2}-\d{2}\)$/.exec(value)?.[0] === value, "expected a stable compiler version");
+  return value;
+}
+
+export function buildSeconds(/** @type {string} */ builds) {
+  const value = read(builds, "seconds");
+  const timing = /^(build base \d+)\n(build head \d+)\n$/.exec(value);
+  assert.ok(timing && timing[0] === value, "invalid build timing");
+  return `${timing[1]}, ${timing[2]}`;
+}
+
 function identityOf(/** @type {Identity} */ id) {
   assert.ok([id.run, id.attempt].every((x) => typeof x === "string" && /^[1-9][0-9]*$/.test(x)), "expected a hosted run and attempt");
   assert.ok([id.merge, id.base, id.head].every((x) => typeof x === "string" && /^[0-9a-f]{40}$/.test(x)), "expected full source commits");
@@ -180,6 +192,14 @@ export function assembleShards(/** @type {string} */ builds, /** @type {Record<t
 
 const git = (/** @type {string[]} */ args) => execFileSync("git", args, { encoding: "utf8", timeout: 10_000 }).trim();
 if (import.meta.main) {
+  const [mode, builds, a, b, c] = process.argv.slice(2);
+  if (mode === "compiler" && builds && a === undefined) console.log(compilerVersion(builds));
+  else if (mode === "build-seconds" && builds && a === undefined) console.log(buildSeconds(builds));
+  else hostedShard(mode, builds, a, b, c);
+}
+
+/** @param {string} mode @param {string} builds @param {string} [a] @param {string} [b] @param {string} [c] */
+function hostedShard(mode, builds, a, b, c) {
   // This checkout is the immutable PR merge for the workflow, not the branch tip at download.
   const merge = git(["rev-parse", "HEAD"]);
   assert.ok(merge === process.env.GITHUB_SHA, "checkout differs from hosted merge commit");
@@ -187,7 +207,6 @@ if (import.meta.main) {
     run: process.env.GITHUB_RUN_ID ?? "", attempt: process.env.GITHUB_RUN_ATTEMPT ?? "", merge,
     base: git(["merge-base", "HEAD^1", "HEAD^2"]), head: git(["rev-parse", "HEAD^2"]),
   });
-  const [mode, builds, a, b, c] = process.argv.slice(2);
   if (mode === "restore" && builds && a === undefined) restoreProbes(builds, id);
   else if (mode === "seal" && builds && (a === "kept" || a === "turnover") && b && /^\d+$/.test(c ?? "")) {
     const cpu = Number(c);
@@ -196,5 +215,5 @@ if (import.meta.main) {
       node: process.version,
     });
   } else if (mode === "assemble" && builds && a && b && c) assembleShards(builds, { kept: a, turnover: b }, c, id);
-  else throw new Error("usage: shards.mjs restore BUILDS | seal BUILDS PART OUT CPU | assemble BUILDS KEPT TURNOVER OUT");
+  else throw new Error("usage: shards.mjs compiler VERSION | build-seconds BUILDS | restore BUILDS | seal BUILDS PART OUT CPU | assemble BUILDS KEPT TURNOVER OUT");
 }

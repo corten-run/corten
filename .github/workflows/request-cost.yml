@@ -48,10 +48,7 @@ jobs:
         shell: bash
         run: |
           version=$(rustc +stable --version)
-          if [[ "$version" != 'rustc '* || "$version" == *$'\r'* || "$version" == *$'\n'* ]]; then
-            echo "::error::Request Cost could not record a single compiler version"
-            exit 1
-          fi
+          node bench/request-cost/shards.mjs compiler "$version" > /dev/null
           printf 'rustc=%s\n' "$version" >> "$GITHUB_OUTPUT"
           bash bench/request-cost/job.sh build "$RUNNER_TEMP/request-cost"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -174,11 +171,9 @@ jobs:
         env:
           BUILD_RUSTC: ${{ needs.prepare.outputs.rustc }}
         run: |
-          if [[ "$BUILD_RUSTC" != 'rustc '* ]]; then
-            echo "::error::Request Cost is missing the compiler used to build the probes"
-            exit 1
-          fi
+          node bench/request-cost/shards.mjs compiler "$BUILD_RUSTC" > /dev/null
           builds=$RUNNER_TEMP/request-cost
+          build_seconds=$(node bench/request-cost/shards.mjs build-seconds "$builds")
           joined=$RUNNER_TEMP/request-cost-joined
           node bench/request-cost/shards.mjs assemble "$builds" "$RUNNER_TEMP/request-cost-kept" "$RUNNER_TEMP/request-cost-turnover" "$joined"
           jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/description.md"
@@ -192,7 +187,7 @@ jobs:
             echo '~~~'
             echo
             printf 'Compiler: %s.\n' "$BUILD_RUSTC"
-            echo "Run $GITHUB_RUN_ID, attempt $GITHUB_RUN_ATTEMPT, on the paired readers listed above. Build seconds: $(paste -sd, "$builds/seconds" | sed 's/,/, /g'). The head is counted against the commit where it left the base's branch, not as merged: what the base gained since is in neither build. The description was read as it stood when this run started: a line added to it since is read by the next run a push or a reopening of the pull request starts, not by a rerun of this one."
+            echo "Run $GITHUB_RUN_ID, attempt $GITHUB_RUN_ATTEMPT, on the paired readers listed above. Build seconds: $build_seconds. The head is counted against the commit where it left the base's branch, not as merged: what the base gained since is in neither build. The description was read as it stood when this run started: a line added to it since is read by the next run a push or a reopening of the pull request starts, not by a rerun of this one."
           } | tee "$GITHUB_STEP_SUMMARY"
           digest=$(sha256sum < "$GITHUB_STEP_SUMMARY")
           echo "Request Cost SHA-256: ${digest%% *}"
