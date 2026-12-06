@@ -567,7 +567,9 @@ async fn weak_static_revalidation_accepts_the_same_tag_after_middleware() {
                 .body(Body::empty())
                 .unwrap();
             let res = app.clone().oneshot(req).await.unwrap();
-            assert_eq!(res.status(), StatusCode::OK, "a weak tag does not settle an exact If-Match");
+            assert_eq!(res.status(), StatusCode::PRECONDITION_FAILED, "a weak tag cannot satisfy an exact If-Match");
+            assert_eq!(res.headers()[header::CACHE_CONTROL], "private, no-store");
+            assert!(res.into_body().collect().await.unwrap().to_bytes().is_empty());
         }
         if same && no_transform {
             let req = request()
@@ -577,9 +579,9 @@ async fn weak_static_revalidation_accepts_the_same_tag_after_middleware() {
                 .body(Body::empty())
                 .unwrap();
             let res = app.clone().oneshot(req).await.unwrap();
-            assert_eq!(res.status(), StatusCode::OK, "a weak tag cannot carry a deferred range");
+            assert_eq!(res.status(), StatusCode::PRECONDITION_FAILED, "If-Match fails before a deferred range");
             assert!(!res.headers().contains_key(header::CONTENT_RANGE));
-            assert_eq!(res.into_body().collect().await.unwrap().to_bytes().len(), 2048);
+            assert!(res.into_body().collect().await.unwrap().to_bytes().is_empty());
         }
     }
 }
@@ -587,26 +589,40 @@ async fn weak_static_revalidation_accepts_the_same_tag_after_middleware() {
 #[cfg(feature = "compress")]
 #[tokio::test]
 async fn wildcard_static_revalidation_does_not_need_an_etag_on_the_unchanged_file() {
-    struct StripTag;
+    struct StripTag {
+        copy: bool,
+    }
     impl crate::Middleware for StripTag {
         async fn call(&self, req: crate::http::Request, next: impl crate::Next) -> Response {
             let mut res = next.run(req).await;
             res.headers_mut().remove(header::ETAG);
+            if self.copy {
+                let body = std::mem::replace(res.body_mut(), Body::empty());
+                let bytes = body.collect().await.unwrap().to_bytes();
+                let copy = bytes.to_vec();
+                assert_ne!(copy.as_ptr(), bytes.as_ptr());
+                *res.body_mut() = Body::from(copy);
+            }
             res
         }
     }
 
-    let app = App::new(Routes::new()).assets(Captions).middleware(StripTag).router();
-    for (condition, status) in [("*", StatusCode::NOT_MODIFIED), ("\"stale\"", StatusCode::OK)] {
-        let req = Request::get(CAPTIONS_URL)
-            .header(header::ACCEPT_ENCODING, "zstd")
-            .header(header::IF_NONE_MATCH, condition)
-            .body(Body::empty())
-            .unwrap();
-        let res = app.clone().oneshot(req).await.unwrap();
-        assert_eq!(res.status(), status);
-        assert!(!res.headers().contains_key(header::ETAG));
-        assert_eq!(res.into_body().collect().await.unwrap().to_bytes().is_empty(), status == StatusCode::NOT_MODIFIED);
+    let plain = App::new(Routes::new()).assets(Captions).router();
+    let whole = plain.oneshot(Request::get(CAPTIONS_URL).body(Body::empty()).unwrap()).await.unwrap();
+    let tag = whole.headers()[header::ETAG].to_str().unwrap();
+    for copy in [false, true] {
+        let app = App::new(Routes::new()).assets(Captions).middleware(StripTag { copy }).router();
+        for (condition, status) in [("*", StatusCode::NOT_MODIFIED), (tag, StatusCode::OK)] {
+            let req = Request::get(CAPTIONS_URL)
+                .header(header::ACCEPT_ENCODING, "zstd")
+                .header(header::IF_NONE_MATCH, condition)
+                .body(Body::empty())
+                .unwrap();
+            let res = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(res.status(), status, "{condition}, copy={copy}");
+            assert!(!res.headers().contains_key(header::ETAG));
+            assert_eq!(res.into_body().collect().await.unwrap().to_bytes().is_empty(), status == StatusCode::NOT_MODIFIED);
+        }
     }
 }
 

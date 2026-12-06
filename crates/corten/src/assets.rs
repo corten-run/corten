@@ -1104,42 +1104,35 @@ pub(crate) fn finish_match(condition: &PendingMatch, res: &mut Response, encoded
     if res.status() != StatusCode::OK {
         return false;
     }
-    let refused = condition.strong == Some(FileMatch::Miss) || (encoded && condition.strong == Some(FileMatch::Strong));
+    let strong = condition.strong == Some(FileMatch::Strong);
+    let tag = res.headers().get(header::ETAG);
+    let unchanged = tag == Some(&condition.etag);
+    if !unchanged {
+        // A weak copy of the same tag identifies the selected file. It satisfies
+        // If-None-Match, but must fail an exact If-Match.
+        let same_weak = condition.etag.as_bytes().starts_with(b"\"")
+            && tag.is_some_and(|tag| tag.as_bytes().strip_prefix(b"W/") == Some(condition.etag.as_bytes()));
+        if !same_weak
+            && !matches!(&condition.answer, ConditionalAnswer::Existing(file) if res.body().held().is_some_and(|held| {
+                (held.len() == file.len() && held.as_ptr() == file.as_ptr()) || held == file
+            }))
+        {
+            return false;
+        }
+    }
+    let refused = condition.strong == Some(FileMatch::Miss) || (strong && (encoded || !unchanged));
     if !refused {
         match &condition.answer {
             ConditionalAnswer::Whole => return false,
-            ConditionalAnswer::Range(value) => {
-                return !encoded
-                    && res.headers().get(header::ETAG) == Some(&condition.etag)
-                    && finish_range(res, value.as_bytes());
-            }
+            ConditionalAnswer::Range(value) => return unchanged && !encoded && finish_range(res, value.as_bytes()),
             _ => {}
-        }
-    }
-    let same_file = match &condition.answer {
-        ConditionalAnswer::Existing(file) => {
-            res.body().held().is_some_and(|held| held.as_ptr() == file.as_ptr() && held.len() == file.len())
-        }
-        _ => false,
-    };
-    let tag = res.headers_mut().get_mut(header::ETAG);
-    let unchanged = tag.as_deref() == Some(&condition.etag);
-    // A weak copy of the same tag still satisfies If-None-Match, but not a strong precondition.
-    if !unchanged {
-        if refused || condition.strong == Some(FileMatch::Strong) {
-            return false;
-        }
-        let same_weak = condition.etag.as_bytes().starts_with(b"\"")
-            && tag.as_deref().is_some_and(|tag| tag.as_bytes().strip_prefix(b"W/") == Some(condition.etag.as_bytes()));
-        if !same_weak && !same_file {
-            return false;
         }
     }
     #[cfg(feature = "compress")]
     if encoded {
         // Only our strong identity tag is a quoted 16-digit hash without a coding suffix.
         if unchanged && condition.etag.as_bytes().len() == IDENTITY_TAG_LEN {
-            *tag.expect("the original tag was present") = weak_identity_etag(&condition.etag);
+            res.headers_mut().insert(header::ETAG, weak_identity_etag(&condition.etag));
         } else {
             crate::compress::weaken_etag(res.headers_mut());
         }
