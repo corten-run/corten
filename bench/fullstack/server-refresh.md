@@ -211,6 +211,11 @@ all 13 catalog, marketplace and alert unit checks passed, as did the marketplace
 HTTP suite (three checks, including both fixture and HTTP sources). These are
 local build and behavior checks, not a new timed result.
 
+The next lockfile refresh takes that nested `minimatch` to 11.0.10 for
+[GHSA-3924-r96c-gp9w](https://github.com/advisories/GHSA-3924-r96c-gp9w),
+within `glob`'s existing range. The separate `archiver` path is unchanged.
+This changes future Nuxt build inputs, not saved results or measured performance.
+
 ### Nuxt cross-spawn refresh
 
 Nuxt's lock takes [`cross-spawn` 7.1.2](https://registry.npmjs.org/cross-spawn/7.1.2)
