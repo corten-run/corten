@@ -26,7 +26,9 @@ async fn per_core_serves_one_listener_with_one_limit_and_one_shutdown() {
     let calls = Arc::new(AtomicUsize::new(0));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let routes = Table::new().route("/", get(|| async { std::thread::current().name().unwrap().to_owned() }));
+    let routes = Table::new()
+        .route("/", get(|| async { std::thread::current().name().unwrap().to_owned() }))
+        .route("/kept", crate::route::get(|| async { Public::new(Duration::from_secs(60), "kept".repeat(300)) }).0);
     let app = App::new(Routes::from(routes)).per_core().max_connections(2);
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let handshakes = calls.clone();
@@ -45,7 +47,7 @@ async fn per_core_serves_one_listener_with_one_limit_and_one_shutdown() {
     ));
     let ask = b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n";
     let mut workers = std::collections::BTreeSet::new();
-    for _ in 0..8 {
+    for n in 0..8 {
         let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
         stream.write_all(ask).await.unwrap();
         let worker = read_answer(&mut stream).await.1;
@@ -53,6 +55,10 @@ async fn per_core_serves_one_listener_with_one_limit_and_one_shutdown() {
         stream.write_all(ask).await.unwrap();
         assert_eq!(read_answer(&mut stream).await.1, worker);
         workers.insert(worker);
+        stream.write_all(b"GET /kept HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
+        let (headers, body) = read_answer(&mut stream).await;
+        assert_eq!(body, "kept".repeat(300));
+        assert_eq!(headers.contains("\r\nage:"), n != 0, "one kept store for all workers");
     }
     if std::thread::available_parallelism().unwrap().get() > 1 {
         assert!(workers.len() > 1, "one listener used only {workers:?}");
@@ -599,6 +605,16 @@ impl Drop for Held {
 /// closed within twice the send timeout of the stop, while that flush waits (#1742).
 #[tokio::test]
 async fn a_flush_that_waits_while_its_bytes_go_out_is_held_only_to_the_send_timeout() {
+    check_held_flush(false).await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_holds_wrapped_connections_to_the_send_timeout() {
+    check_held_flush(true).await;
+}
+
+async fn check_held_flush(per_core: bool) {
     use std::time::Instant;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     const BODY: usize = 768 << 10;
@@ -627,6 +643,7 @@ async fn a_flush_that_waits_while_its_bytes_go_out_is_held_only_to_the_send_time
     };
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let app = App::new(Routes::from(routes)).send_timeout(send);
+    let app = if per_core { app.per_core() } else { app };
     let server = tokio::spawn(crate::app::run(vec![listener], step, app, async {
         let _ = stopped.await;
     }));
