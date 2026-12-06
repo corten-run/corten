@@ -10,6 +10,7 @@ not remove that requirement.
 | Concern | Default | Override |
 |---|---|---|
 | Address | `HOST` (both loopback addresses, `127.0.0.1` and `[::1]`, so `localhost` answers at once however it resolves), `PORT` (`3000`) | environment; `corten::serve_on(listeners, app)` for listeners of your own (a Unix socket) with the same shutdown, `corten::serve_wrapped(listeners, move \|tcp\| acceptor.accept(tcp), app)` for HTTPS ([below](#your-own-listeners)) |
+| Where connections run | the runtime that called `serve` | `.per_core()` on Linux for many requests waiting on timers or I/O ([one event loop per core](#one-event-loop-per-core)) |
 | Names it answers to | `localhost`, names under it and IP addresses; any other requested name gets `421`; a missing HTTP/1.1 `Host`, or a repeated or malformed `Host`, gets `400` ([below](#host-names)) | `HOSTS=shop.example,.shop.example` in the environment, or `Policy::host("shop.example")` |
 | The document | none: each page brings its own, the app's layout component with the page in it (`req.page(html! { <Layout ..>..</Layout> })`); `corten new` writes the layout | the layout is the app's code ([views](views.md#the-document)) |
 | Routes | a `#[corten::routes]` module: each route names its handlers, and `router()` is what `App::new` takes; every handler is checked when the crate compiles, there and in `Area::route` and `Api::route` (Corten's `get`, `post`, ...), so no route reaches the app unchecked | |
@@ -1312,6 +1313,32 @@ untried. There is no supported `http2` feature yet.
 An app whose own default port is not 3000 (another service has it on that machine) passes its
 port, and `PORT` still overrides it: `corten::serve_on(corten::listeners(8320).await?, app)`,
 rather than setting `PORT` from the program, which is `unsafe` once threads may be running.
+
+## One event loop per core
+
+On Linux, try `corten::serve(App::new(url::router()).per_core()).await` when many connections
+wait concurrently on timers or asynchronous I/O. Each available CPU gets a single-threaded
+Tokio runtime with its own timers and I/O driver. Workers take turns accepting from the same
+listeners: even one HTTPS listener can use all of them. A connection's handshake, requests
+and the tasks its handlers spawn stay on its worker. The OS schedules the threads; the option
+does not pin them to CPUs. Off Linux the setting does nothing. Without it, `serve` uses the
+runtime you called it on.
+
+It is still one app. The workers share its router, cached answers, connection limit, timeouts
+and shutdown. App tasks run once on the calling runtime. Workers are shared by servers in the
+same process and last until the process exits. The option changes no HTTP or security headers.
+
+Use nonblocking handlers. A long computation or a blocking call stops the worker's other
+connections and can stall new accepts. `tokio::task::block_in_place` panics on these runtimes;
+move blocking work to `spawn_blocking`, and bound it across workers: each has its own blocking
+pool. A few busy proxy connections can leave other workers idle; there is no work stealing.
+
+A database pool opened in `main` still uses that runtime for its sockets. Measure throughput,
+CPU per request and tail latency with the actual pool, proxy and traffic before deploying. To
+keep pool I/O local, initialize a pool on each worker as its handlers first need it, dividing
+your **total** database connection budget rather than giving each worker the full pool. A busy
+worker cannot borrow an idle worker's pool slots. Keep the default when the gain does not pay
+for that trade ([design Choice 79](../design.md#choice-per-core)).
 
 ## The request path
 

@@ -1,0 +1,1 @@
+- On Linux, `App::per_core()` gives each worker its own event loop for apps with many requests waiting on timers or I/O. It is opt-in; the same connection limits, timeouts and HTTP defaults apply. See [One event loop per core](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#one-event-loop-per-core).
