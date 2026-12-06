@@ -7,6 +7,7 @@ use crate::{
 script::script!(mod shared = "shared.js");
 
 use crate::html as scoped_markup;
+use std::stringify as show_markup;
 
 #[component]
 fn DocumentKeyScope() -> impl Render {
@@ -47,6 +48,21 @@ fn QuotedHandlerSpelling() -> impl Render {
         <div>{stringify!(on:document:keydown={js::remove(scope)})}</div>
         <span>{stringify!(html! { <div on:sl-change={js::remove(scope)}></div> })}</span>
     }
+}
+
+#[component]
+fn RenamedQuotingMacro() -> impl Render {
+    html! {
+        <div>{show_markup!(<button on:sl-change={shared::run(scope)}></button>)}</div>
+        <span></span>
+    }
+}
+
+#[test]
+fn a_dashed_handler_spelling_in_a_renamed_quoting_macro_does_not_add_a_root() {
+    let html = RenamedQuotingMacro {}.to_html();
+    assert!(html.starts_with("<div>&lt;button"), "{html}");
+    assert!(html.ends_with("</div><span></span>"), "{html}");
 }
 
 #[component]
@@ -518,9 +534,22 @@ fn ShadowedPart() -> impl Render {
     html! { <button on:click={{use self::shared as js; js::run(scope)}}></button> }
 }
 
+mod alternate {
+    pub(super) use super::shared as js;
+}
+
+#[component(js = Field)]
+fn GroupedImportPart() -> impl Render {
+    html! { <button on:click={{use self::alternate::js::{self}; js::run(scope)}}></button> }
+}
+
 #[test]
 fn a_locally_imported_handler_in_a_part_takes_the_parts_scope() {
     assert_eq!(ShadowedPart {}.to_html(), r#"<button data-scope="shadowed-part" data-on='click:shared.run($c)'></button>"#,);
+    assert_eq!(
+        GroupedImportPart {}.to_html(),
+        r#"<button data-scope="grouped-import-part" data-on='click:shared.run($c)'></button>"#,
+    );
 }
 
 type ParentOutput = Ref<el::HTMLOutputElement, script::NoRows, script::ts::Number, script::Keyed>;

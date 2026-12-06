@@ -380,6 +380,8 @@ separately from `cargo test` and `corten check`; keep them in the app's CI too.
 A component with refs, whose handlers take `scope`, or whose script imports `keep` has one root
 element. A handler taking `scope` counts whether it listens on its element, on the document, or
 for a browser event with a dashed name or a Corten event such as `on:corten:error`.
+Write the component's final markup as `html! { ... }`, and use `html!` for fragments with these
+compound event names: the component macro cannot resolve renamed Rust macros.
 The root is where its refs and state end: `data-scope="offer-list"` marks it, and a ref
 resolves to the elements with that name inside the root and outside any nested component's root.
 Two `OfferList`s on one page never see each other's rows (a handler a component passes to a

@@ -3344,11 +3344,11 @@ fn passes_keyword(tokens: TokenStream, kw: &str) -> bool {
 /// Which roots the component's handler attributes use: its own, and its script owner's.
 pub(crate) fn handler_scopes(tokens: TokenStream, has_owner: bool) -> (bool, bool) {
     let mut roots = (false, false);
-    visit_inline_markup(tokens, has_owner, &mut |nodes, has_owner| scope_in_markup(nodes, has_owner, &mut roots));
+    scope_in_body(tokens, has_owner, &mut roots);
     roots
 }
 
-fn visit_inline_markup(tokens: TokenStream, has_owner: bool, markup: &mut impl FnMut(&[Node], bool)) {
+fn scope_in_body(tokens: TokenStream, has_owner: bool, roots: &mut (bool, bool)) {
     let tokens: Vec<_> = tokens.into_iter().collect();
     let has_owner = has_owner && !shadows_js(&tokens);
     for (i, token) in tokens.iter().enumerate() {
@@ -3358,43 +3358,45 @@ fn visit_inline_markup(tokens: TokenStream, has_owner: bool, markup: &mut impl F
             if ["stringify", "quote", "quote_spanned"].iter().any(|quoted| is_ident(name, quoted)) {
                 continue;
             }
-            // The invocation can be an import of `html!` under another name. The attribute
-            // macro sees the function, not its surrounding Rust imports; use the parsed
-            // handler attributes rather than the spelling of that import.
             if matches!(name, Some(TokenTree::Ident(_))) && passes_keyword(group.stream(), "scope") {
                 let (_, input) = inside_marker(group.stream());
                 let (_, input) = scope_marker(input);
                 if let Ok(nodes) = Cursor::new(input).nodes(None, false) {
-                    markup(&nodes, has_owner);
+                    // An unknown macro can be an alias of `html!` or a consumer of raw tokens.
+                    // Preserve recognition of single-name handlers there, as before, without
+                    // extending that assumption to the new compound names.
+                    scope_in_markup(&nodes, is_ident(name, "html"), has_owner, roots);
                 }
             }
         }
-        visit_inline_markup(group.stream(), has_owner, markup);
+        scope_in_body(group.stream(), has_owner, roots);
     }
 }
 
-fn scope_in_markup(nodes: &[Node], has_owner: bool, roots: &mut (bool, bool)) {
+fn scope_in_markup(nodes: &[Node], compound_events: bool, has_owner: bool, roots: &mut (bool, bool)) {
     for node in nodes {
         match node {
             Node::Element { attrs, children, .. } => {
                 for attr in attrs {
-                    if let Attr::On(_, _, value) = attr {
-                        scope_in_handler(value, has_owner, roots);
+                    if let Attr::On(name, _, value) = attr {
+                        if compound_events || !name.contains(['-', ':', '.']) {
+                            scope_in_handler(value, has_owner, roots);
+                        }
                     }
                 }
-                scope_in_markup(children, has_owner, roots);
+                scope_in_markup(children, compound_events, has_owner, roots);
             }
             Node::Component { props, children, .. } => {
                 for value in props.iter().filter_map(|prop| prop.handler.as_ref()) {
                     scope_in_handler(value, has_owner, roots);
                 }
                 if let Some(children) = children {
-                    scope_in_markup(children, has_owner, roots);
+                    scope_in_markup(children, compound_events, has_owner, roots);
                 }
             }
             Node::Block { bodies, .. } => {
                 for body in bodies {
-                    scope_in_markup(body, has_owner, roots);
+                    scope_in_markup(body, compound_events, has_owner, roots);
                 }
             }
             _ => {}
@@ -3413,20 +3415,26 @@ fn scope_in_handler(value: &TokenStream, has_owner: bool, roots: &mut (bool, boo
 // A block-local import or module can hide the generated `js` alias. Check imports at this
 // level only; a nested Rust block makes that decision when it is visited.
 fn shadows_js(tokens: &[TokenTree]) -> bool {
-    fn imports_js(tree: &[TokenTree]) -> bool {
+    fn imports_js(tree: &[TokenTree], parent_is_js: bool) -> bool {
         match tree {
             [.., as_kw, name] if is_ident(Some(as_kw), "as") => is_ident(Some(name), "js"),
-            [.., TokenTree::Group(list)] if list.delimiter() == Delimiter::Brace => {
+            [prefix @ .., TokenTree::Group(list)] if list.delimiter() == Delimiter::Brace => {
+                let parent_is_js = prefix
+                    .iter()
+                    .rev()
+                    .find(|t| matches!(t, TokenTree::Ident(_)))
+                    .map_or(parent_is_js, |t| is_ident(Some(t), "js"));
                 let tokens: Vec<_> = list.stream().into_iter().collect();
-                tokens.split(|t| is_punct(Some(t), ',')).any(imports_js)
+                tokens.split(|t| is_punct(Some(t), ',')).any(|tree| imports_js(tree, parent_is_js))
             }
+            [name] if is_ident(Some(name), "self") => parent_is_js,
             _ => is_ident(tree.last(), "js"),
         }
     }
     tokens.iter().enumerate().any(|(i, token)| {
         if is_ident(Some(token), "use") {
             let end = tokens[i + 1..].iter().position(|t| is_punct(Some(t), ';'));
-            end.is_some_and(|len| imports_js(&tokens[i + 1..i + 1 + len]))
+            end.is_some_and(|len| imports_js(&tokens[i + 1..i + 1 + len], false))
         } else {
             is_ident(Some(token), "mod") && is_ident(tokens.get(i + 1), "js")
         }
