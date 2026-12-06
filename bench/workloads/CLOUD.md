@@ -771,6 +771,22 @@ The old attempt remains `retained-download`, not retired or a result. Nothing
 here authorizes collecting, repacking or deleting it, or running offline. Only
 the new round's own collected and verified evidence can qualify the group.
 
+If separate operator cleanup has already removed the exact original allocation
+after the named replacement launched, an independent review can record that
+absence without modifying the retained records. The review binds the old
+reservation, stopped collector tree, original guest and terminal archive hash,
+the unchanged replacement launch, and an exact-ID 404 plus a complete
+same-account inventory. Keep the reviewed operator proof and raw archive
+outside Git and the attempt. While dispatch is stopped, publish an exclusive
+`receipts/retained-download-retired.json` in the original slot:
+`{ schema: "benchmark-retained-download-retired/v1", retainedReceiptSha256,
+abandonmentSha256, replacementLaunchSha256, archiveSha256, operatorProofSha256 }`.
+This is only an allocation-custody record. It grants no collect, DELETE,
+same-group retry, publication or qualification. The original stays in the
+history, but does not count as a live peer. Before a later allocation the
+controller rechecks this record and its original bindings and requires a fresh
+complete same-account census without the old ID, name or owner tag.
+
 If the exact named replacement consumed that unchanged proof and was
 subsequently retired with verified native-failure evidence and confirmed
 destruction, a still-unqualified group can prepare a normal higher monitored

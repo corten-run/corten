@@ -14,7 +14,7 @@ import { createContradiction, createErroredCustody, createErroredReceipt, create
   verifyUnusedEvidence } from "./cloud-retirement.mjs";
 import { assertContinuationPeerGroups, continuationIndex, continuationIndexSha256, continuationPeer, differsCatalogRoster, fleetBatchLock, fleetLockSnapshot, fleetRoot, historicalChildLocks, notCreated, outside, present, readCreateQuarantine, readFleet, readGroup,
   manifestOnly, postedContradiction, readExternalFailedHost, readLaunchIntent, readRemainingIntent, recheckCollectedGroup, recheckExternalFailedHost, recheckIndexedLaunchCustody, recheckSetupAttempt, reportBatch, sameReportBatch,
-  recheckRetainedRetryHistory, replacementQuarantine, retainedDownloadPeer, retainedReplacementIntent, settledRetainedReplacement,
+  recheckRetainedRetryHistory, replacementQuarantine, readRetiredDownload, retainedDownloadPeer, retainedReplacementIntent, settledRetainedReplacement,
   verifyCollectedGroup, verifyFleet, verifySetupRetry } from "./fleet-verify.mjs";
 
 export const continuationLock = ".continuation-operation.lock";
@@ -161,7 +161,9 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
   const createFailures = [], postedCreates = [], setupRetirements = [], exitOneRetirements = [], quarantinedCreates = [];
   const retainedLocks = [];
   const settledReplacements = new Map();
-  const retainedPeer = (attempt) => peers.find(({ fleet }) => fleet.root === attempt.attemptRoot);
+  const retiredDownloads = new Map();
+  const retainedPeer = (attempt) => retiredDownloads.get(attempt.attemptRoot)
+    ?? peers.find(({ fleet }) => fleet.root === attempt.attemptRoot);
   const settlement = (attempt) => {
     const { fleet, proof } = retainedPeer(attempt), { group } = proof;
     if (!settledReplacements.has(group)) {
@@ -184,10 +186,18 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
   const claim = (id) => { assert.ok(!ids.has(id), "duplicate continuation host identity"); ids.add(id); };
   const matchesCurrentContract = (selected) => groups.groups.some((s) => s.group === selected.group
     && s.contractSha256 === selected.contractSha256 && JSON.stringify(s.apps) === JSON.stringify(selected.apps));
-  const addPeer = (fleet, { proof, state } = continuationPeer(fleet)) => {
+  const addPeer = (fleet, { proof, state } = continuationPeer(fleet), retired) => {
     const { round, commit } = fleet.manifest;
-    assert.ok(!liveIps.has(proof.ip), "duplicate continuation peer address"); liveIps.add(proof.ip);
-    claim(proof.id); peers.push({ fleet, proof });
+    claim(proof.id);
+    if (retired) {
+      assert.notEqual(admittedGroup, state.group, "retired retained download does not approve retrying its own group");
+      retiredDownloads.set(fleet.root, { fleet, proof });
+      needsCensus.add(retired.accountId); unconfirmed.push(retired);
+      retainedLocks.push(() => recheckExternalFailedHost(root, retired));
+    } else {
+      assert.ok(!liveIps.has(proof.ip), "duplicate continuation peer address"); liveIps.add(proof.ip);
+      peers.push({ fleet, proof });
+    }
     const selected = fleet.manifest.selection.groups[0];
     attempts.get(state.group).push({ group: state.group, outcome: proof.kind ?? "running", round, commit, id: state.id, host: state.host,
       reservationCreatedAt: state.createdAt, manifestSha256: fleet.manifestSha256, selection: selected,
@@ -316,9 +326,10 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
   };
   const read = async (fleet, checkout, archives) => {
     const retained = retainedDownloadPeer(fleet);
+    const retired = readRetiredDownload(fleet, retained);
     if (retained) {
       assert.ok(!archives && attempts.has(retained.state.group), "retained download is not retained result evidence");
-      addPeer(fleet, retained);
+      addPeer(fleet, retained, retired);
       return;
     }
     const external = readExternalFailedHost(fleet);
@@ -543,6 +554,7 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
     for (const { fleet, proof } of peers) {
       const current = readFleet(fleet.root, fleet.manifest.round, { priorSelection: true });
       const peer = proof.kind === "retained-download" ? retainedDownloadPeer(current) : continuationPeer(current);
+      if (proof.kind === "retained-download") assert.ok(!readRetiredDownload(current, peer), "retained download is retired");
       assert.deepEqual(peer?.proof, proof, "continuation peer changed");
     }
     for (const { root, manifest, manifestSha256, lock, launch } of manifests) {

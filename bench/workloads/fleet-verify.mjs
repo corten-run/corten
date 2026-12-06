@@ -431,6 +431,7 @@ export function continuationPeer(fleet) {
 
 const retainedDownloadFile = "retained-download.json";
 const retainedAbandonmentFile = "retained-download-abandonment.json";
+const retiredDownloadFile = "retained-download-retired.json";
 const archiveObservation = "results.tgz.expected.sha256";
 
 function retainedDownloadConflict(name) {
@@ -535,6 +536,34 @@ export function retainedReplacementIntent(fleet, peer, provider) {
   return intent;
 }
 
+// This binds operator evidence about an already removed host, not a native
+// result. Creation still requires a fresh complete same-account census.
+export function readRetiredDownload(fleet, retained) {
+  const dir = join(fleet.root, "receipts"), path = join(dir, retiredDownloadFile);
+  if (!present(path)) return;
+  physical(dir);
+  const receipt = lockEvidence(path, 8192), record = quarantineJson(receipt.bytes);
+  const { proof, state } = retained ?? retainedDownloadPeer(fleet) ?? {};
+  assert.ok(proof?.replacement, "retained download retirement requires an abandoned download");
+  const replacement = readFleet(join(dirname(fleet.root), `${proof.group}--${proof.replacement.round}`),
+    proof.replacement.round, { priorSelection: true });
+  const { state: successor } = readGroup(replacement, proof.group);
+  assert.ok(successor?.id && successor.id !== proof.id && successor.createIntentAt
+    && replacement.manifest.single?.indexSha256 === fleet.manifest.single.indexSha256,
+  "retained download retirement requires the bound replacement");
+  const replacementLaunch = retainedReplacementIntent(replacement, proof, fleet.manifest.provider);
+  assert.deepEqual(record, {
+    schema: "benchmark-retained-download-retired/v1", retainedReceiptSha256: proof.receipt,
+    abandonmentSha256: proof.replacement.receipt, replacementLaunchSha256: replacementLaunch.sha256,
+    archiveSha256: full(record?.archiveSha256, /[a-f0-9]{64}/, "retained download retirement archive hash"),
+    operatorProofSha256: full(record?.operatorProofSha256, /[a-f0-9]{64}/, "retained download retirement operator proof"),
+  }, "retained download retirement binding differs");
+  assert.ok(stillSame(receipt, lockEvidence(path, 8192)), "retained download retirement receipt changed");
+  const { round, group, id, manifestSha256, stateSha256, intentSha256: launch } = proof;
+  return { round, group, id, manifestSha256, stateSha256, launch, root: fleet.root, accountId: state.provider.accountId,
+    nameSha256: digest(state.name), tagSha256: digest(state.tag), externalFailureSha256: receipt.sha256, retiredDownload: true };
+}
+
 export function settledRetainedReplacement(root, indexSha256, provider, peer) {
   const round = peer.replacement?.round, group = peer.group;
   assert.ok(round && dirname(peer.root) === root, "retained download requires its exact named replacement");
@@ -595,6 +624,8 @@ export function recheckContinuationPeers(root, indexSha256, provider, group, pee
     const { single } = fleet.manifest;
     assert.equal(single?.indexSha256, indexSha256, "peer continuation index changed");
     assert.equal(fleet.manifest.provider.accountId, provider.accountId, "peer belongs to another provider account");
+    if (proof.kind === "retained-download")
+      assert.ok(!present(join(fleet.root, "receipts", retiredDownloadFile)), "retained download is retired");
     const peer = proof.kind === "retained-download" ? retainedDownloadPeer(fleet) : continuationPeer(fleet);
     assert.deepEqual(peer?.proof, proof, "approved peer changed");
     bound.push({ group: single.group, proof });
@@ -944,7 +975,10 @@ export function readExternalFailedHost(fleet, { processStart = windowsProcessSta
 export function recheckExternalFailedHost(root, row, successor) {
   assert.equal(dirname(row.root), root, "external failure belongs to another continuation");
   const fleet = readFleet(row.root, row.round, { priorSelection: true });
-  assert.ok(isDeepStrictEqual(readExternalFailedHost(fleet), row), "external failure custody changed");
+  assert.ok(isDeepStrictEqual(row.retiredDownload ? readRetiredDownload(fleet) : readExternalFailedHost(fleet), row),
+    "external failure custody changed");
+  if (row.retiredDownload && successor) assert.notEqual(successor.single?.group, row.group,
+    "retired retained download does not approve retrying its own group");
   if (successor?.single?.group === row.group) {
     assert.ok(Number(successor.round.slice(1)) > Number(row.round.slice(1)), "external failure requires a higher round");
     assert.notEqual(successor.commit, fleet.manifest.commit, "retry after external failure requires a different measured commit");
