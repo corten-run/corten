@@ -53,7 +53,7 @@ const exact = (value, keys, at) => {
 // below cannot silently survive a change to their actual default/CLI implementation.
 const snapshotPins = freeze({
   ...(!clientParser ? { "bench/client-heavy/run.mjs": "71fc21c81f109b4ae43eb6585c675fe3e9eb49fa526de57ab20e8d4f48edbb8e" } : {}),
-  "bench/live/parity.mjs": "b8618a79c667846dd5325c68b4742770ea65084941c5ac07dacfd46264e5abd8",
+  "bench/live/parity.mjs": "cd1f457d70fd7f072e85f0edb97efafc6a4369d112454fd0fb3eea323d064edb",
 });
 const clientSourceRoots = Object.freeze([...(clientParser?.sourceRoots ?? [])]);
 export const sourceRoots = Object.freeze([...new Set(["Cargo.toml", "Cargo.lock", "package.json", "package-lock.json", ".dockerignore", ".gitignore",
