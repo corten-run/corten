@@ -12204,12 +12204,13 @@ rules something out.
     (`a_shutdown_that_waits_after_a_read_error_does_not_hold_the_connection`). Each failed
     before its fix. The client's input is gone by then, by a reset or a TLS stream cut short,
     so a wait on its writer buys nothing the server can count on, and a ready writer still
-    takes what is offered. The offer is made in the poll that finds a failed read for a head
-    or a delivery's failed look, and otherwise in the first poll of the close, not in a step of its own: a first placement, a check
-    after each delivery's poll and a wait of its own at the start of the close, cost
-    `close-own` about 35 instructions a request more in nine counts (a delivery's poll was no
-    longer inlined), and this one costs nothing those counts see. Reversal: wait for the answers and the
-    shutdown under the send timeout, as an orderly close does.
+    takes what is offered. The offer was first tried as a check after each delivery's poll and
+    a wait of its own at the start of the close. That cost `close-own` about 35 instructions a
+    request more in nine counts (a delivery's poll was no longer inlined). Making the offer
+    in the delivery's failed look or in the first poll of the close cost nothing those counts
+    could see. A failed read for a head now makes the offer in the poll that finds the error,
+    without a separate closing future. Reversal: wait for the answers and the shutdown under
+    the send timeout, as an orderly close does.
 
     *Decision: only a read the transport failed is a read error, and its offer is the only
     one.* The seventh review found that the read for a head took every error it met for a
@@ -12224,7 +12225,7 @@ rules something out.
     found that where the send before that read had waited, the read asked the writer once
     more after it failed, and the delivery behind it asked again in the same poll, so a
     writer that waited the first time and was ready the second was offered the answers
-    twice; a failed read there now goes straight to the close's one offer
+    twice. The failed read now makes the one offer itself
     (`a_read_error_behind_part_of_a_head_offers_the_answers_once`, with a writer that counts
     its calls). Each test failed before its fix. Reversal: take every error the read for a
     head meets for a failed read, as the sixth round did.

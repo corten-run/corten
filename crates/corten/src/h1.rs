@@ -1104,8 +1104,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// and if all of it went, the write side is shut, once and without waiting (over TLS, its
     /// `close_notify`). The socket is then dropped: a writer that takes neither does not hold the
     /// connection, and no closing drain follows. Every way a read error ends the connection comes
-    /// here: a delivery's look that finds it ([`Conn::poll_deliver`]), and a close after it
-    /// ([`Conn::close`]). It hands back `error`, which ends what called it.
+    /// here: the read for a head, a delivery's look that finds it ([`Conn::poll_deliver`]), or
+    /// a close after a failed read ([`Conn::close`]). It hands back `error` to its caller.
     #[cold]
     #[inline(never)]
     fn offer(&mut self, cx: &mut Context<'_>, error: io::Error) -> io::Error {
@@ -2105,8 +2105,8 @@ where
                         // Even behind part of a head, offer the answers once. Nothing may wait
                         // after this read failed, so the offer needs no separate closing future.
                         Err(error) => {
-                            let error = conn.fail_read(error);
-                            conn.offer(cx, error);
+                            drop(conn.fail_read(error));
+                            conn.offer(cx, io::ErrorKind::ConnectionAborted.into());
                             None
                         }
                     })
