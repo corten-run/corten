@@ -17,6 +17,7 @@ import { REFUSAL } from "./own-http1.mjs";
 import * as release from "./release.mjs";
 import { differences, releaseAnswer } from "./release-differences.mjs";
 import { cases, postReadBounds } from "./requests.mjs";
+import { assembleShards, restoreProbes, sealShard } from "./shards.mjs";
 import { POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
 import { answer } from "./test-answer.mjs";
 
@@ -1812,6 +1813,115 @@ test("a single verified observation reports only the head readings, and fails on
   const incomplete = compare(at.base, at.head, options);
   assert.deepEqual([incomplete.status, incomplete.holds], [1, false]);
   assert.match(incomplete.markdown, /Its evidence is incomplete: .*allocations has no figure on head.*idle memory .* has no figure on head.*`get` has no answer on head/);
+});
+
+function hostedPair(t, single = false) {
+  const at = builds(t);
+  const root = dirname(at.base);
+  const id = { run: "123", attempt: "2", merge: "a".repeat(40), base: "b".repeat(40), head: "c".repeat(40) };
+  const hash = (text) => createHash("sha256").update(text).digest("hex");
+  const probes = ["probe", single ? "probe" : "other probe"];
+  mkdirSync(join(root, "bin"));
+  for (const [i, side] of ["base", "head"].entries()) {
+    writeFileSync(join(at[side], "commit"), id[side] + "\n");
+    writeFileSync(join(at[side], "sha256"), hash(probes[i]) + "\n");
+    writeFileSync(join(at[side], "own-http1"), "with\n");
+    writeFileSync(join(root, "bin", id[side]), probes[i]);
+    writeFileSync(join(root, "bin", id[side] + ".own-http1"), "with\n");
+  }
+  const collection = single ? `single ${hash(probes[0])} with\n` : `pair ${probes.map(hash).join(" ")}\n`;
+  writeFileSync(join(root, "collection"), collection);
+  writeFileSync(join(root, "seconds"), "build base 6\nbuild head 5\nanswers 2\nreadings 1\n");
+  const artifacts = { kept: join(root, "kept-artifact"), turnover: join(root, "turnover-artifact") };
+  const seal = () => {
+    for (const [i, part] of ["kept", "turnover"].entries()) {
+      const plan = readings({ part }).map(({ file, script, options }) => [file, script, ...options].join(" "));
+      writeFileSync(join(root, "readings"), plan.join("\n") + "\n");
+      sealShard(root, part, artifacts[part], id, { cpu: i, model: `test CPU ${i}`, valgrind: "valgrind-test", node: process.version });
+    }
+  };
+  const out = join(root, "assembled");
+  return { at, root, id, out, artifacts, collection, seal };
+}
+
+test("the two hosted artifacts reproduce the ordinary verdict without mixing probes or CPUs", (t) => {
+  for (const single of [false, true]) {
+    const { at, root, id, out, artifacts, collection, seal } = hostedPair(t, single);
+    restoreProbes(root, id);
+    seal();
+    assembleShards(root, artifacts, out, id);
+    const options = { description: counting, collection };
+    const expected = compare(at.base, at.head, options);
+    assert.equal(expected.status, 0);
+    assert.deepEqual(compare(join(out, "base"), join(out, "head"), options), expected);
+    assert.equal(existsSync(join(out, "base", "answers", "get.http")), !single);
+    assert.deepEqual(JSON.parse(readFileSync(join(out, "runners.json"), "utf8")).map((r) => [r.part, r.cpu]), [["kept", 0], ["turnover", 1]]);
+  }
+});
+
+test("hosted assembly refuses missing, swapped, stale, or changed shard evidence before producing a verdict", (t) => {
+  const { root, id, out, artifacts, seal } = hostedPair(t);
+  seal();
+  assert.throws(() => assembleShards(root, { ...artifacts, turnover: join(root, "missing") }, out, id), /cannot read a shard receipt/);
+  assert.throws(() => assembleShards(root, { ...artifacts, turnover: artifacts.kept }, out, id), /does not match/);
+  assert.throws(() => assembleShards(root, artifacts, out, { ...id, attempt: "3" }), /does not match/);
+  assert.throws(() => assembleShards(root, artifacts, out, { ...id, merge: "d".repeat(40) }), /does not match/);
+  const foreign = join(artifacts.turnover, "head", "count-get.json");
+  writeFileSync(foreign, "unlisted");
+  assert.throws(() => assembleShards(root, artifacts, out, id), /unexpected shard artifact entry/);
+  unlinkSync(foreign);
+  const expected = join(artifacts.kept, "head", "count-get.json");
+  writeFileSync(expected, "substitute a figure");
+  assert.throws(() => assembleShards(root, artifacts, out, id), /does not match/);
+  unlinkSync(expected);
+  assert.throws(() => assembleShards(root, artifacts, out, id), /does not match/);
+  assert.equal(existsSync(out), false);
+});
+
+test("a different verified probe pair cannot reuse already sealed hosted artifacts", (t) => {
+  const { at, root, id, out, artifacts, seal } = hostedPair(t);
+  seal();
+  const replacement = "different verified probe";
+  writeFileSync(join(root, "bin", id.head), replacement);
+  writeFileSync(join(at.head, "sha256"), createHash("sha256").update(replacement).digest("hex") + "\n");
+  restoreProbes(root, id);
+  assert.throws(() => assembleShards(root, artifacts, out, id), /does not match/);
+  assert.equal(existsSync(out), false);
+});
+
+test("an unbuilt head cannot contribute readings but still receives the ordinary failure report", (t) => {
+  const { at, root, id, out, artifacts, seal } = hostedPair(t);
+  const collection = `pair ${readFileSync(join(at.base, "sha256"), "utf8").trim()} unbuilt\n`;
+  unlinkSync(join(at.head, "sha256"));
+  writeFileSync(join(at.head, "unbuilt"), "fixture failed to build\n");
+  writeFileSync(join(root, "collection"), collection);
+  seal();
+  assembleShards(root, artifacts, out, id);
+  assert.equal(existsSync(join(out, "head", "count-get.json")), false);
+  const result = compare(join(out, "base"), join(out, "head"), { description: counting, collection });
+  assert.equal(result.status, 1);
+  assert.match(result.markdown, /fixture failed to build/);
+});
+
+test("hosted assembly cannot turn a reading absent at collection time into a counted pass", (t) => {
+  const { at, root, id, out, artifacts, collection, seal } = hostedPair(t);
+  unlinkSync(join(at.head, "allocations-quiet-timeout-own.json"));
+  seal();
+  assembleShards(root, artifacts, out, id);
+  const result = compare(join(out, "base"), join(out, "head"), { description: counting, collection });
+  assert.equal(result.status, 1);
+  assert.match(verdict(result.markdown), /quiet-timeout-own.*allocations has no figure on head/);
+});
+
+test("hosted restoration and sealing require the exact probe bytes and the requested plan", (t) => {
+  const { root, id, artifacts } = hostedPair(t);
+  const binary = join(root, "bin", id.head);
+  writeFileSync(binary, "different bytes");
+  assert.throws(() => restoreProbes(root, id), /probe checksum differs/);
+  writeFileSync(binary, "other probe");
+  writeFileSync(join(root, "readings"), "wrong plan\n");
+  assert.throws(() => sealShard(root, "kept", artifacts.kept, id, { cpu: 0, model: "test", valgrind: "valgrind-test", node: process.version }), /wrong plan/);
+  assert.equal(existsSync(artifacts.kept), false);
 });
 
 test("a single-observation receipt cannot change the verdict for different, failed, or unverified builds", (t) => {
