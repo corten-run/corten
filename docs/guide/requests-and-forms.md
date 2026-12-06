@@ -28,7 +28,8 @@ less, the piece that crosses it read whole, so a browser still sending reads it;
 when its length says it is longer than that), or with a 400 when it cannot be read. An empty
 `Body` or one Corten already holds in memory needs no frame polls when it fits the limit. Corten's
 own connection hands over a fixed-length body received whole with its request head that way,
-unless the request expects `100 Continue` or switches protocols.
+unless the request expects `100 Continue` or may switch protocols (`CONNECT` or an `Upgrade`
+header), whether or not it does.
 A streamed read that succeeds within the limit reads to the end; reaching the declared length
 alone does not finish it. A body received in one piece is copied under 64 KiB so keeping it
 never keeps the socket's larger read buffer, and is kept without that copy at 64 KiB or more.
