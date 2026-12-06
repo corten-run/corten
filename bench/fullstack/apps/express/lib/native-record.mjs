@@ -22,14 +22,15 @@ export function readNativeRecord(href, { signal, headers, parse }) {
         try {
           signal?.throwIfAborted();
           if (!identity) throw new Error("Unsupported record response encoding");
-          if (status === 404) return resolve(null);
-          if (!ok) throw new Error(`record API returned ${status}`);
+          if (!ok && status !== 404) throw new Error(`record API returned ${status}`);
           if (failure || !res.complete || !res.readableEnded)
             throw failure ?? new Error("Incomplete record response");
+          if (status === 404) return resolve(null);
           resolve(parse(JSON.parse(utf8.decode(Buffer.concat(chunks)))));
         } catch (error) { reject(error); }
       });
       if (ok && identity) res.on("data", (part) => chunks.push(part));
+      else if (status === 404 && identity) res.resume();
       else res.destroy();
     });
     req.on("error", (error) => {
