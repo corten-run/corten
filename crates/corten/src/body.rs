@@ -191,12 +191,17 @@ impl From<Cow<'static, [u8]>> for Body {
     }
 }
 
+#[cfg(test)]
+std::thread_local! { pub(crate) static FRAME_POLLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 impl http_body::Body for Body {
     type Data = Bytes;
     type Error = BoxError;
 
     #[inline]
     fn poll_frame(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        #[cfg(test)]
+        FRAME_POLLS.set(FRAME_POLLS.get() + 1);
         match &mut self.get_mut().0 {
             None => Poll::Ready(None),
             Some(body) => body.as_mut().poll_frame(cx),

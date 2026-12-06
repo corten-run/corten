@@ -1100,13 +1100,51 @@ mod tests {
     async fn a_small_body_is_copied_and_a_large_one_kept() {
         let buffer = Bytes::from(vec![b'x'; 256 << 10]);
         for n in [2, super::KEPT_AS_IT_CAME - 1, super::KEPT_AS_IT_CAME] {
-            for body in
-                [Body::received(buffer.slice(..n)), Body::from_stream(stream::iter([Ok::<_, std::io::Error>(buffer.slice(..n))]))]
-            {
+            for (body, polls) in [
+                (Body::from(buffer.slice(..n)), 0),
+                (Body::received(buffer.slice(..n)), 0),
+                (Body::from_stream(stream::iter([Ok::<_, std::io::Error>(buffer.slice(..n))])), 2),
+            ] {
+                let before = crate::body::FRAME_POLLS.get();
                 let read = bytes_up_to(body, n).await.unwrap().unwrap();
+                assert_eq!(crate::body::FRAME_POLLS.get() - before, polls);
                 assert_eq!(read.len(), n);
                 assert_eq!(read.as_ptr() == buffer.as_ptr(), n >= super::KEPT_AS_IT_CAME);
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stream_can_fail_after_its_last_data_byte() {
+        use std::{
+            pin::Pin,
+            task::{Context, Poll},
+        };
+        struct FailsAtEnd(Option<Bytes>);
+        impl http_body::Body for FailsAtEnd {
+            type Data = Bytes;
+            type Error = std::io::Error;
+
+            fn poll_frame(
+                mut self: Pin<&mut Self>,
+                _: &mut Context<'_>,
+            ) -> Poll<Option<Result<http_body::Frame<Bytes>, Self::Error>>> {
+                Poll::Ready(Some(
+                    self.0.take().map(http_body::Frame::data).ok_or_else(|| std::io::Error::other("connection lost")),
+                ))
+            }
+
+            fn size_hint(&self) -> http_body::SizeHint {
+                http_body::SizeHint::with_exact(self.0.as_ref().map_or(0, |bytes| bytes.len() as u64))
+            }
+
+            fn is_end_stream(&self) -> bool {
+                self.0.is_none()
+            }
+        }
+        for data in [None, Some(Bytes::from_static(b"ok"))] {
+            let err = bytes_up_to(Body::new(FailsAtEnd(data)), 2).await.unwrap_err();
+            assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
         }
     }
 
