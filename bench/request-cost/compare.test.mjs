@@ -972,6 +972,21 @@ test("builds that answer differently are said to and fail nothing; a case either
   }
 });
 
+test("silent refusal needs a present, empty capture on both builds", (t) => {
+  const { base, head } = builds(t);
+  assert.equal(compare(base, head, { description: counting }).status, 0);
+  const missing = join(base, "answers", "unsendable-head-own.http");
+  rmSync(missing);
+  const absent = compare(base, head, { description: counting });
+  assert.equal(absent.status, 1);
+  assert.match(verdict(absent.markdown), /`unsendable-head-own` has no answer on base \(`no capture`\)/);
+  writeFileSync(missing, "");
+  writeFileSync(join(head, "answers", "unsendable-head-own.http"), answer("close-own"));
+  const nonempty = compare(base, head, { description: counting });
+  assert.equal(nonempty.status, 1);
+  assert.match(verdict(nonempty.markdown), /`unsendable-head-own` has no answer on head \(`expected no answer bytes`\)/);
+});
+
 test("the comparison requires one OPTIONS answer and the declared CONNECT status", (t) => {
   const { base, head } = builds(t);
   assert.equal(compare(base, head, { description: counting }).status, 0);
@@ -1210,7 +1225,7 @@ test("every switch-on row validates head's evidence the same way with or without
     for (const name of OWNED) {
       const at = join(head, "answers", `${name}.http`);
       if (state === "missing" || state === "refused") rmSync(at);
-      if (state === "malformed") writeFileSync(at, answer(name).subarray(0, -1));
+      if (state === "malformed") writeFileSync(at, cases[name]?.turnover === "no-answer" ? "H" : answer(name).subarray(0, -1));
       if (state === "wrong case") writeFileSync(at, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
       if (state === "refused") writeFileSync(join(head, "answers", `${name}.unsupported`), `${WITHOUT}\n`);
     }

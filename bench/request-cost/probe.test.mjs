@@ -224,6 +224,36 @@ test("turnover sends one request per socket and receives the bytes through serve
   await assert.rejects(sendEach("switch", port, 1, 150), /did not close/);
 });
 
+test("a silent turnover requires clean server EOF and rejects any reply byte", async (t) => {
+  const name = "unsendable-head-own";
+  const received = [];
+  let mode = "empty";
+  const server = net.createServer((socket) => {
+    socket.on("error", () => {});
+    let request = "";
+    socket.on("data", (chunk) => {
+      request += chunk.latin1Slice();
+      if (!request.includes("\r\n\r\n")) return;
+      received.push(request);
+      if (mode === "empty") socket.end();
+      else if (mode === "partial") socket.end("H");
+      else if (mode === "reset") socket.resetAndDestroy();
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const { port } = /** @type {net.AddressInfo} */ (server.address());
+  assert.deepEqual(await sendEach(name, port, 3, 1500), Buffer.alloc(0));
+  assert.deepEqual(received, Array(3).fill(cases[name]?.request(port).latin1Slice()));
+  mode = "partial";
+  await assert.rejects(sendEach(name, port, 1, 1500), /expected no answer bytes/);
+  mode = "reset";
+  await assert.rejects(sendEach(name, port, 1, 1500), /ECONNRESET|did not close cleanly/);
+  mode = "held";
+  await assert.rejects(sendEach(name, port, 1, 150), /did not close/);
+});
+
 test("send writes whole batches of the depth, each after the answers to the one before", async () => {
   const { reads } = await sending(() => ok("ok"), "pipeline", 10, 4);
   assert.equal(total(reads), 8);
