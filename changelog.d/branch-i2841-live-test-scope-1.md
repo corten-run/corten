@@ -1,0 +1,1 @@
+- Changes confined to the Live review and campaign tests keep Corten, JSON and Linux evidence checks without rebuilding unrelated Catalog adapters. See [#2841 Live-only test and fixture edits schedule every Catalog adapter parity job](https://github.com/corten-run/corten/issues/2841).

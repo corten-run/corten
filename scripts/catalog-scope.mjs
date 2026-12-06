@@ -10,6 +10,11 @@ const workloadFilesForCortenOnly = new Set(["README.md", "docs.mjs", "plan.mjs",
   "cloud-setup-recovery.test.mjs"].map(name => "bench/workloads/" + name));
 const fullstackStandaloneFiles = new Set(["README.md", "build.mjs", "droplet.mjs", "count-pairs.mjs", "count-perf.mjs",
   "count-pairs.test.mjs", "round.test.mjs"].map(name => "bench/fullstack/" + name));
+// These tests are not Catalog driver inputs. Keep checks that build from the root context.
+const liveTestsForCortenOnly = new Set([
+  "bench/live/review.test.mjs", "bench/workloads/isolated/adapters/live-delivery.test.mjs",
+  "bench/workloads/isolated/test-fixtures/live-campaign.mjs",
+]);
 const browserDOMVerifier = "bench/fullstack-browser/native-browser-dom.mjs";
 const browserDOMFiles = new Set([browserDOMVerifier, "bench/fullstack-browser/native-responses.test.mjs",
   "bench/fullstack-browser/README.md"]);
@@ -45,6 +50,7 @@ export function selectCatalog(allApps, paths, { tooling, rustInputs, matches }) 
     } else if (matches(path, rustInputs) || matches(path, ["bench/catalog/corten"])) {
       selected.add("corten");
     } else if (workloadFilesForCortenOnly.has(path) || fullstackStandaloneFiles.has(path) || browserDOMFiles.has(path)
+      || liveTestsForCortenOnly.has(path)
       || path === "bench/catalog/README.md"
       || path === "bench/catalog/cleanup.test.mjs"
       || path === "bench/fullstack/server-refresh.md"
