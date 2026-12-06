@@ -2423,5 +2423,6 @@ mod tests {
     }
 }
 
-// Last in the file, so the lines it adds move no location the release build carries.
+// Checked in test builds, and last in the file, so that the release build is the same binary.
+#[cfg(test)]
 const _: () = assert!(std::mem::size_of::<Quiet>() == std::mem::size_of::<Duration>());
