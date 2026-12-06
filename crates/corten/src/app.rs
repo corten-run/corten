@@ -1968,12 +1968,17 @@ where
     let router = app.router();
     let running = Running::start(tasks, finishing.signal().clone());
     let stopped = std::sync::OnceLock::new();
-    serve_router(listeners, wrap, router, connections, async {
+    let stop = async {
         stop.await;
         let _ = stopped.set(tokio::time::Instant::now());
         running.stop();
-    })
-    .await;
+    };
+    if connections.per_core && cfg!(target_os = "linux") && !listeners.is_empty() {
+        // Keep the workers' join set and registration state out of the default serving future.
+        Box::pin(serve_per_core(listeners, wrap, router, connections, stop)).await;
+    } else {
+        serve_router(listeners, wrap, router, connections, stop).await;
+    }
     let began = *stopped.get().expect("serving ends only after shutdown begins");
     running.finish(began + grace, grace).await;
     finishing.wait(began + grace, grace).await;
@@ -2062,62 +2067,93 @@ pub(crate) async fn serve_router<L, W, F, Io, E, D>(
     use futures_util::future::{join, join_all};
     // When shutdown begins: when it began, and how long connections may go on from then.
     let (stopped, watch) = tokio::sync::watch::channel(None);
-    let per_core = connections.per_core && cfg!(target_os = "linux");
-    let held = Held {
-        clock: crate::watch::Clock::start(connections.header_timeout, connections.send_timeout),
-        open: connections.max.map(|max| Arc::new(tokio::sync::Semaphore::new(max))),
-        bounds: connections.drain.each,
-        // Whether the runtime has a clock is asked here, once a server, and not by a
-        // connection, where a client could choose when ([`crate::h1::has_clock`]).
-        own: connections.own.then(|| OwnHttp1 { head: connections.head, clock: per_core || crate::h1::has_clock() }),
-    };
+    let (held, http) = connections.limits(crate::h1::has_clock);
     let wrap = Arc::new(wrap);
-    let mut http = hyper::server::conn::http1::Builder::new();
-    http.max_header_size(connections.head);
-    if connections.head > HYPER_BUFFER {
-        http.max_buf_size(connections.head);
+    let servers = listeners.into_iter().map(|listener| {
+        let (wrap, http, router, held) = (wrap.clone(), http.clone(), router.clone(), held.clone());
+        serve_listener(listener, wrap, http, router, held, watch.clone())
+    });
+    let drain = connections.drain;
+    let stopping = async {
+        stop.await;
+        let _ = stopped.send(Some(Closing { began: tokio::time::Instant::now(), drain }));
+    };
+    let ((), counts) = join(stopping, join_all(servers)).await;
+    report_drain(drain, counts.into_iter().sum());
+}
+
+impl Connections {
+    fn limits(self, has_clock: impl FnOnce() -> bool) -> (Held, hyper::server::conn::http1::Builder) {
+        let held = Held {
+            clock: crate::watch::Clock::start(self.header_timeout, self.send_timeout),
+            open: self.max.map(|max| Arc::new(tokio::sync::Semaphore::new(max))),
+            bounds: self.drain.each,
+            // Probe once per server, not once per client. A worker runtime always has a clock.
+            own: self.own.then(|| OwnHttp1 { head: self.head, clock: has_clock() }),
+        };
+        let mut http = hyper::server::conn::http1::Builder::new();
+        http.max_header_size(self.head);
+        if self.head > HYPER_BUFFER {
+            http.max_buf_size(self.head);
+        }
+        (held, http)
     }
+}
+
+/// The alternate serving future: only a server opting in creates it or polls its join set.
+async fn serve_per_core<L, W, F, Io, E, D>(
+    listeners: Vec<L>,
+    wrap: W,
+    router: Router,
+    connections: Connections,
+    stop: impl Future<Output = ()>,
+) where
+    L: Listener,
+    L::Addr: std::fmt::Debug + 'static,
+    W: Fn(L::Io) -> F + Send + Sync + 'static,
+    F: Future<Output = Result<(Io, D), E>> + Send + 'static,
+    Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    D: ConnectionData,
+{
+    let (stopped, watch) = tokio::sync::watch::channel(None);
+    let (held, http) = connections.limits(|| true);
+    let wrap = Arc::new(wrap);
     let drain = connections.drain;
     let stopping = async {
         stop.await;
         let _ = stopped.send(Some(Closing { began: tokio::time::Instant::now(), drain }));
     };
     let serving = async {
-        if per_core && !listeners.is_empty() {
-            let mut loops = tokio::task::JoinSet::new();
-            // One pending accept per address. None reserves a place while another address is
-            // ready, and an accept of a custom listener is not cancelled when another wins.
-            let workers = workers();
-            let local = worker_sockets(&listeners, workers);
-            let ready: Vec<_> = if let Some(local) = local {
-                drop(listeners);
-                local.into_iter().map(|sockets| WorkerListener::Local(accepts(sockets))).collect()
-            } else {
-                let shared = Arc::new(tokio::sync::Mutex::new(accepts(listeners)));
-                workers.iter().map(|_| WorkerListener::Shared(shared.clone())).collect()
-            };
-            for (listener, worker) in ready.into_iter().zip(workers) {
-                let (wrap, http, router, held, watch) = (wrap.clone(), http.clone(), router.clone(), held.clone(), watch.clone());
-                loops.spawn_on(async move { serve_listener(listener, wrap, http, router, held, watch).await }, worker);
-            }
-            let mut cut = 0;
-            while let Some(ended) = loops.join_next().await {
-                match ended {
-                    Ok(n) => cut += n,
-                    Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
-                    Err(error) => panic!("corten: connection worker ended: {error}"),
-                }
-            }
-            cut
+        let mut loops = tokio::task::JoinSet::new();
+        // One pending accept per address. None reserves a place while another address is
+        // ready, and an accept of a custom listener is not cancelled when another wins.
+        let workers = workers();
+        let ready: Vec<_> = if let Some(local) = worker_sockets(&listeners, workers) {
+            drop(listeners);
+            local.into_iter().map(|sockets| WorkerListener::Local(accepts(sockets))).collect()
         } else {
-            let servers = listeners.into_iter().map(|listener| {
-                let (wrap, http, router, held) = (wrap.clone(), http.clone(), router.clone(), held.clone());
-                serve_listener(listener, wrap, http, router, held, watch.clone())
-            });
-            join_all(servers).await.into_iter().sum::<usize>()
+            let shared = Arc::new(tokio::sync::Mutex::new(accepts(listeners)));
+            workers.iter().map(|_| WorkerListener::Shared(shared.clone())).collect()
+        };
+        for (listener, worker) in ready.into_iter().zip(workers) {
+            let (wrap, http, router, held, watch) = (wrap.clone(), http.clone(), router.clone(), held.clone(), watch.clone());
+            loops.spawn_on(async move { serve_listener(listener, wrap, http, router, held, watch).await }, worker);
         }
+        let mut cut = 0;
+        while let Some(ended) = loops.join_next().await {
+            match ended {
+                Ok(n) => cut += n,
+                Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+                Err(error) => panic!("corten: connection worker ended: {error}"),
+            }
+        }
+        cut
     };
-    let ((), cut) = join(stopping, serving).await;
+    let ((), cut) = futures_util::future::join(stopping, serving).await;
+    report_drain(drain, cut);
+}
+
+fn report_drain(drain: Drain, cut: usize) {
     if cut > 0 && drain.each {
         let (grace, most) = (drain.grace, drain.most);
         tracing::warn!("corten: closed {cut} connection(s) still answering after shutdown began, each once the longer of the grace ({grace:?}) and its request's deadline had passed (at most {most:?})");
