@@ -33,11 +33,13 @@
 //! server closed before that request had gone out whole ([`exchange_capturing`]). A stricter
 //! refusal, a refused `CONNECT` and requests answered behind hyper's close are judged by each
 //! connection's own bytes: what its pipe accepted of the stream, and of that request only where
-//! the connection sent something behind it ([`Exchange::answered_input`]), never the part only
-//! the other's pipe took. Those are the bytes the pipe took, not the ones the connection had
-//! parsed when it answered: a closing drain can take the rest of that request behind an answer.
-//! The check of a delayed 400 ([`refused_late`]) still finds malformed syntax in the planned
-//! stream, not in either pipe's bytes.
+//! the connection sent something behind it ([`Exchange::answered_input`]; a stricter refusal of
+//! that request itself is read from Corten's whole capture, [`refused_behind_the_last_request`]),
+//! never the part only the other's pipe took. Those are the bytes the pipe took, not the ones the
+//! connection had parsed when it answered: a closing drain can take the rest of that request
+//! behind an answer. Two checks still take evidence from the planned stream, not from either
+//! pipe's bytes: the delayed 400 ([`refused_late`]) finds malformed syntax there, and the replay
+//! behind an unfinished body ([`half_close_held_behind_an_unfinished_body`]) walks it.
 //!
 //! **What fails the gate**, for any stream:
 //! 1. Corten's own connection is laxer than hyper's: it answers more requests than hyper does

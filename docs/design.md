@@ -14312,17 +14312,22 @@ rules something out.
     [#2771 Differential gate follow-ups from the default flip's seventh reviews: a last request's body limits, control assertions and wording](https://github.com/corten-run/corten/issues/2771))
     changed the evidence for a stricter refusal, a refused `CONNECT` and requests answered
     behind hyper's close. These checks use each connection's accepted prefix, including that
-    pipe's part of the gate's last request only if the connection sent bytes after it. The
-    separate check for a delayed 400 still establishes malformed syntax from the planned stream,
-    not from either pipe's capture. A longer capture on hyper's side cannot complete the evidence
+    pipe's part of the gate's last request only if the connection sent bytes after it; a stricter
+    refusal of that request itself is read from Corten's whole capture
+    (`refused_behind_the_last_request`), still its own pipe's bytes. Two checks still take
+    evidence from the planned stream, not from either pipe's capture: the delayed 400
+    (`refused_late`) establishes malformed syntax there, and the sixth class's replay behind an
+    unfinished body (`half_close_held_behind_an_unfinished_body`) walks it. A longer capture on hyper's side cannot complete the evidence
     needed for a refusal on Corten's side (`a_stricter_refusal_is_read_from_the_bytes_its_own_pipe_took`). The fifth class needs the
     whole `CONNECT` head in each pipe that answered, a replay's among them
-    (`a_tunnel_refusal_needs_the_whole_connect_on_each_connection`, and
-    `the_gate_lists_only_the_exact_switch_differences` for the replay). These are the bytes a
+    (`a_tunnel_refusal_needs_the_whole_connect_on_each_connection`;
+    `the_gate_lists_only_the_exact_switch_differences` covers the half-close replay, and no test
+    yet fails without the check on the replay of a `CONNECT` hyper left unanswered, a check a real
+    hyper cannot reach). These are the bytes a
     pipe took by the exchange's end, not the ones its connection had parsed when it answered: a
-    closing drain can take the rest of the request behind an answer, and the gate does not take
-    such bytes to have been read. Where this connection answered the stream's last request with
-    the app's answer before its body had all come and closed behind, its pipe can have refused
+    closing drain can take the rest of the request behind an answer, and the gate cannot tell
+    such bytes from ones the connection read. Where this connection answered the last request it
+    answered with the app's answer before its body had all come and closed behind, its pipe can have refused
     the rest of the stream's writes; the tenth class then walks the rest of that body from the
     writes, never a head, an earlier body or the gate's last request, and the head must be in
     this connection's bytes (stream 33002 of seed 6100000013, listed before and after;
