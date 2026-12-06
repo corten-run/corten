@@ -2062,13 +2062,14 @@ pub(crate) async fn serve_router<L, W, F, Io, E, D>(
     use futures_util::future::{join, join_all};
     // When shutdown begins: when it began, and how long connections may go on from then.
     let (stopped, watch) = tokio::sync::watch::channel(None);
+    let per_core = connections.per_core && cfg!(target_os = "linux");
     let held = Held {
         clock: crate::watch::Clock::start(connections.header_timeout, connections.send_timeout),
         open: connections.max.map(|max| Arc::new(tokio::sync::Semaphore::new(max))),
         bounds: connections.drain.each,
         // Whether the runtime has a clock is asked here, once a server, and not by a
         // connection, where a client could choose when ([`crate::h1::has_clock`]).
-        own: connections.own.then(|| OwnHttp1 { head: connections.head, clock: crate::h1::has_clock() }),
+        own: connections.own.then(|| OwnHttp1 { head: connections.head, clock: per_core || crate::h1::has_clock() }),
     };
     let wrap = Arc::new(wrap);
     let mut http = hyper::server::conn::http1::Builder::new();
@@ -2086,7 +2087,7 @@ pub(crate) async fn serve_router<L, W, F, Io, E, D>(
         let _ = stopped.send(Some(Closing { began: tokio::time::Instant::now(), drain }));
     };
     let serving = async {
-        if connections.per_core && cfg!(target_os = "linux") {
+        if per_core && !listeners.is_empty() {
             let mut loops = tokio::task::JoinSet::new();
             // One pending accept per address. None reserves a place while another address is
             // ready, and an accept of a custom listener is not cancelled when another wins.
@@ -2144,38 +2145,22 @@ fn workers() -> &'static [tokio::runtime::Handle] {
     })
 }
 
-/// A worker waits its turn *before* reserving a connection slot. Each listening address keeps
-/// exactly the original socket, backlog and one outstanding accept, including for HTTPS. Tokio
-/// registers the accepted TCP stream on the accepting worker's reactor. No request takes this
-/// mutex; its FIFO order distributes connections among waiting workers.
 type Accepts<I, A> = stream::SelectAll<stream::BoxStream<'static, (I, A)>>;
 
+/// Each listening address keeps the original socket and backlog, including for HTTPS. Tokio
+/// registers the accepted TCP stream on the accepting worker's reactor. No request takes this
+/// mutex; its FIFO order distributes connections among waiting workers. A reserved connection
+/// slot can take a connection from *any* address, not just one that might stay idle.
 enum Source<L: Listener> {
     One(L),
     Shared(Arc<tokio::sync::Mutex<Accepts<L::Io, L::Addr>>>),
 }
 
 impl<L: Listener> Source<L> {
-    async fn next(
-        &mut self,
-        open: &Option<Arc<tokio::sync::Semaphore>>,
-    ) -> Option<((L::Io, L::Addr), Option<tokio::sync::OwnedSemaphorePermit>)> {
-        let place = async {
-            match open {
-                Some(open) => Some(open.clone().acquire_owned().await.expect("the semaphore is never closed")),
-                None => None,
-            }
-        };
+    async fn accept(&mut self) -> (L::Io, L::Addr) {
         match self {
-            Self::One(listener) => {
-                let permit = place.await;
-                Some((listener.accept().await, permit))
-            }
-            Self::Shared(shared) => {
-                let mut turn = shared.lock().await;
-                let permit = place.await;
-                turn.next().await.map(|io| (io, permit))
-            }
+            Self::One(listener) => listener.accept().await,
+            Self::Shared(shared) => shared.lock().await.next().await.expect("a listener's accept stream never ends"),
         }
     }
 }
@@ -2269,8 +2254,15 @@ where
     // closed because shutdown's drain ran out sends first, to be counted.
     let (alive, mut closed) = tokio::sync::mpsc::channel::<()>(1);
     loop {
-        let ((io, addr), permit) = tokio::select! {
-            accepted = source.next(&held.open) => match accepted { Some(io) => io, None => break },
+        let permit = match &held.open {
+            None => None,
+            Some(open) => tokio::select! {
+                permit = open.clone().acquire_owned() => Some(permit.expect("the semaphore is never closed")),
+                _ = stop.wait_for(Option::is_some) => break,
+            },
+        };
+        let (io, addr) = tokio::select! {
+            accepted = source.accept() => accepted,
             _ = stop.wait_for(Option::is_some) => break,
         };
         let addr: &dyn std::any::Any = &addr;
