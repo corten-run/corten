@@ -407,7 +407,7 @@ export class Answers {
  * @param {string} name @param {Buffer} bytes
  * @param {Omit<Case, "status"> & { status?: number }} [expected] The release-only reader may name a historical expectation. */
 export function recorded(name, bytes, expected = cases[name]) {
-  if (expected?.turnover === "no-answer") return { bytes, why: unexpected(name, bytes) };
+  if (expected?.turnover === "no-answer") return { bytes, why: checkAnswer(name, expected, bytes) };
   if (expected?.turnover === "switch") {
     const why = unexpected(name, bytes);
     return { why, bytes: why ? bytes : masked(bytes) };

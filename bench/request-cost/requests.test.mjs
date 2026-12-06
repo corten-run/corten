@@ -122,6 +122,15 @@ test("saved quiet-timeout captures keep the selected HTTP version and connection
   assert.match(String(recorded("quiet-timeout-10-own", wronglyClosed).why), /unexpected Connection field/);
 });
 
+test("a capture expected to be silent is held to the expectation it is given, not the named case's", () => {
+  const empty = Buffer.alloc(0);
+  assert.deepEqual(recorded("unsendable-head-own", empty), { bytes: empty, why: null });
+  assert.equal(recorded("unsendable-head-own", Buffer.from("HTTP/1.1 200 OK\r\n\r\n")).why, "expected no answer bytes");
+  const silent = { ...cases["unsendable-head-own"] };
+  assert.deepEqual(recorded("get", empty, silent), { bytes: empty, why: null });
+  assert.equal(recorded("get", Buffer.from("x"), silent).why, "expected no answer bytes");
+});
+
 test("a post-body capture keeps both complete answers in order and masks only their own heads", () => {
   const name = "post-long-many-fields";
   const first = answer("23", "Date: first\r\nETag: \"post\"\r\n");
