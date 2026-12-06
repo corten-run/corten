@@ -22,7 +22,7 @@ test("the placement kit can load the one hashed request module without its neigh
 
 test("pipelined counts omit split, turnover and HTTP/1.0 cases and refuse them when named", () => {
   assert.deepEqual(countCases(undefined, 1), Object.keys(cases));
-  const notPipelined = /^(?:(?:switch|close|get-10|empty-leading-lines|(?:long|short)-method-head|post-long-(?:many-fields|method-byte)|many-request-fields)(?:-own)?|get-10-log-own|unsendable-head-own|quiet-timeout(?:-10)?-own|half-close-reply-own|abandoned-upload-cap-own|closing-drain-own|body-reset-own|stalled-offer-own)$/;
+  const notPipelined = /^(?:(?:switch|close|get-10|empty-leading-lines|(?:long|short)-method-head|post-long-(?:many-fields|method-byte)|many-request-fields)(?:-own)?|get-10-log-own|unsendable-head-own|reset-own|quiet-timeout(?:-10)?-own|half-close-reply-own|abandoned-upload-cap-own|closing-drain-own|body-reset-own|stalled-offer-own)$/;
   assert.deepEqual(countCases(undefined, 16), Object.keys(cases).filter((name) => !name.includes("-split") && !notPipelined.test(name)));
   for (const name of ["get-10", "get-10-own", "get-10-log-own"]) {
     assert.throws(() => countCases(`get,${name}`, 16), /does not pipeline HTTP\/1\.0/);
@@ -36,6 +36,14 @@ test("pipelined counts omit split, turnover and HTTP/1.0 cases and refuse them w
 });
 
 const answer = (/** @type {string} */ body, more = "", status = "200 OK") => Buffer.from(`HTTP/1.1 ${status}\r\ncontent-length: ${Buffer.byteLength(body, "latin1")}\r\n${more}\r\n${body}`, "latin1");
+
+for (const [field, why] of [["Connection: close", /unexpected Connection: close/], ["Transfer-Encoding: chunked", /Content-Length/]]) {
+  test(`reset-own refuses ${field} on its length-framed kept answer`, () => {
+    const bytes = answer("3", `${field}\r\n`);
+    assert.match(String(unexpected("reset-own", bytes)), why);
+    assert.match(String(recorded("reset-own", bytes).why), why);
+  });
+}
 
 test("the successful reply after a half-close is a single plain 200 without Connection: close", () => {
   const name = "half-close-reply-own";
@@ -341,6 +349,7 @@ test("each case is its request, byte for byte, to its configuration", () => {
     ...Object.fromEntries(own.map((name) => [`${name}-own`, [...expected[/** @type {keyof typeof expected} */ (name)], "own"]])),
     "get-handed-own": [...expected.get, "own", "post"],
     "get-10-log-own": [...expected["get-10"], "own", "log"],
+    "reset-own": [...expected.get, "reset", "own"],
     "unsendable-head-own": ["unsendable-head", `GET /unsendable-head HTTP/1.1\r\n${host}\r\n`, "no-answer", "own"],
     "quiet-timeout-own": ["quiet", `GET /wait HTTP/1.1\r\n${host}\r\n`, "close", "fin-1.1", "own"],
     "quiet-timeout-10-own": ["quiet", `GET /wait HTTP/1.0\r\n${host}\r\n`, "close", "fin-1.0", "own"],
