@@ -1,47 +1,68 @@
 import { retrying } from "../steady.mjs";
-import { browserBug } from "../browser-bugs.mjs";
-import { base, engine, check } from "./helpers.mjs";
+import { base, engine, check, driverStep, openOwnedContext, openPage, watchlistBrowserBug, withCleanup, withPage } from "./helpers.mjs";
 
+/** @param {import("@playwright/test").Browser} browser */
 export async function openWatchlist(browser) {
   // A console error the browser logs for its own bug (scripts/browser-bugs.mjs) is not the page's.
-  const bug = browserBug(browser);
+  const bug = watchlistBrowserBug(browser);
   // A navigation Chromium aborts gives way to its error page, which would interrupt a retry made at
   // once (#839). The smoke's retry is for ERR_NETWORK_CHANGED, which a test cannot make; an abort it
   // can make (a refused connection, once) takes the same path.
   if (engine === "chromium") {
     for (const from of ["a page", "an error page"]) {
-      const aborted = retrying(await (await browser.newContext()).newPage(), "net::ERR_CONNECTION_REFUSED");
-      if (from === "an error page") {
-        // A failure the retry is not for, its error page shown and loaded before the check.
-        await aborted.route(`${base}/?e`, (route) => route.abort("addressunreachable"));
-        const shown = aborted.waitForEvent("framenavigated", {
-          predicate: (frame) => frame === aborted.mainFrame() && frame.url().startsWith("chrome-error://"),
-        });
-        await aborted.goto(`${base}/?e`).catch(() => {});
-        await shown;
-        await aborted.waitForLoadState("load");
-      }
-      const start = aborted.url();
-      let first = true;
-      await aborted.route(`${base}/`, (route) => {
-        if (!first) return route.continue();
-        first = false;
-        return route.abort("connectionrefused");
+      await withPage(browser, `Chromium navigation retry from ${from}`, async (page) => {
+        const aborted = retrying(page, "net::ERR_CONNECTION_REFUSED");
+        if (from === "an error page") {
+          // A failure the retry is not for, its error page shown and loaded before the check.
+          await driverStep("Chromium retry: install error-page route", aborted.route(`${base}/?e`,
+            (route) => route.abort("addressunreachable")));
+          await driverStep("Chromium retry: show the error page", Promise.all([
+            aborted.waitForEvent("framenavigated", {
+              predicate: (frame) => frame === aborted.mainFrame() && frame.url().startsWith("chrome-error://"),
+            }),
+            aborted.goto(`${base}/?e`).catch((error) => {
+              if (!String(error.message).includes("net::ERR_ADDRESS_UNREACHABLE")) throw error;
+            }),
+          ]), 30_000);
+          await driverStep("Chromium retry: load the error page", aborted.waitForLoadState("load"), 30_000);
+        }
+        const start = aborted.url();
+        let first = true;
+        await driverStep("Chromium retry: install refused-connection route", aborted.route(`${base}/`, (route) => {
+          if (!first) return route.continue();
+          first = false;
+          return route.abort("connectionrefused");
+        }));
+        const outcome = await driverStep("Chromium retry: navigate to Watchlist", aborted.goto(`${base}/`).then(
+          (res) => String(res?.status()),
+          (e) => String(e.message).split("\n")[0],
+        ), 65_000);
+        const fromErrorPage = start.startsWith("chrome-error://");
+        check(
+          `a navigation Chromium aborted is tried again after its error page, not interrupted by it, from ${from}`,
+          outcome === "200" && !first && fromErrorPage === (from === "an error page"),
+          `${outcome} from ${start}${first ? ", never aborted" : ""}`,
+        );
       });
-      const outcome = await aborted.goto(`${base}/`).then(
-        (res) => String(res?.status()),
-        (e) => String(e.message).split("\n")[0],
-      );
-      const fromErrorPage = start.startsWith("chrome-error://");
-      check(
-        `a navigation Chromium aborted is tried again after its error page, not interrupted by it, from ${from}`,
-        outcome === "200" && !first && fromErrorPage === (from === "an error page"),
-        `${outcome} from ${start}${first ? ", never aborted" : ""}`,
-      );
-      await aborted.context().close();
     }
   }
-  const page = await browser.newPage();
+  const name = "Watchlist startup";
+  const { context, init, close } = await openOwnedContext(browser, name);
+  let ready = false;
+  return withCleanup(async () => {
+    await init();
+    const fixture = await prepareWatchlist(browser, await openPage(context, name), bug);
+    ready = true;
+    return fixture;
+  }, async () => {
+    // After setup, this context belongs to the rest of the suite.
+    if (!ready) await close();
+  });
+}
+
+/** @param {import("@playwright/test").Browser} browser
+ * @param {import("@playwright/test").Page} page @param {(text: string) => boolean} bug */
+async function prepareWatchlist(browser, page, bug) {
   const errors = [];
   // Firefox logs an open stream that a full page load cuts (data-reload, an error page, a section
   // stylesheet that failed), and the stream the status check drops on purpose, as an error, in one
@@ -61,7 +82,7 @@ export async function openWatchlist(browser) {
   // an error closed it for good, on the page's own clock (`openedAt`, `closedAt`), and each timer
   // of half a second or more the page sets, so a wait the runtime asks for is read as asked, not
   // only as a loaded browser ran it: `nextTimer` is the index of the first one set after the close.
-  await page.addInitScript(() => {
+  await driverStep("Watchlist startup: install stream and timer init script", page.addInitScript(() => {
     const w = /** @type {any} */ (window);
     const timers = (w.__timers = /** @type {number[]} */ ([]));
     // The index of the recorded timer whose callback is running, so a source knows which opened it.
@@ -101,14 +122,16 @@ export async function openWatchlist(browser) {
         });
       }
     };
-  });
+  }));
   /** @param {string} part */
   const openStreams = (part) =>
-    page.evaluate((p) => (/** @type {any} */ (window)).__sources.filter((/** @type {EventSource} */ s) => s.url.includes(p) && s.readyState !== EventSource.CLOSED).length, part);
+    driverStep(`Watchlist: count open streams matching ${part}`, page.evaluate((p) =>
+      (/** @type {any} */ (window)).__sources.filter((/** @type {EventSource} */ s) => s.url.includes(p) && s.readyState !== EventSource.CLOSED).length, part));
   const openFeeds = () => openStreams("/feed/");
   /** Every feed source the page has opened, oldest first: true while open. */
   const feedSources = () =>
-    page.evaluate(() => (/** @type {any} */ (window)).__sources.filter((/** @type {EventSource} */ s) => s.url.includes("/feed/")).map((/** @type {EventSource} */ s) => s.readyState !== EventSource.CLOSED));
+    driverStep("Watchlist: read feed sources", page.evaluate(() =>
+      (/** @type {any} */ (window)).__sources.filter((/** @type {EventSource} */ s) => s.url.includes("/feed/")).map((/** @type {EventSource} */ s) => s.readyState !== EventSource.CLOSED)));
   // The next /watch post waits for `holdWatch` to settle before reaching the server, or fails as
   // if offline.
   /** @type {{ value: Promise<unknown> | null }} */
@@ -118,7 +141,7 @@ export async function openWatchlist(browser) {
   const abandoned = [];
   /** The requests failed on purpose, which are not abandoned. */
   const offline = new Set();
-  await page.route("**/watch", async (route) => {
+  await driverStep("Watchlist startup: install watch route", page.route("**/watch", async (route) => {
     const hold = holdWatch.value;
     holdWatch.value = null;
     if (failWatch.value) {
@@ -129,7 +152,7 @@ export async function openWatchlist(browser) {
     }
     await hold;
     await route.continue().catch(() => {});
-  });
+  }));
   // Navigation requests the runtime sends (`corten: nav`), prefetches included.
   /** @type {string[]} */
   const navRequests = [];
@@ -144,10 +167,10 @@ export async function openWatchlist(browser) {
   // WebKit's swaps are checked from inside the page here; the rest of the run hides the API, so
   // its navigations are full page loads, the documented fallback.
   if (engine === "webkit") {
-    const probe = await browser.newPage();
-    await probe.goto(base);
-    if (await probe.evaluate(() => "navigation" in window)) {
-      const seen = await probe.evaluate(async () => {
+    await withPage(browser, "WebKit navigation probe", async (probe) => {
+      await driverStep("WebKit navigation probe: open Watchlist", probe.goto(base), 30_000);
+      if (!await driverStep("WebKit navigation probe: read Navigation API presence", probe.evaluate(() => "navigation" in window))) return;
+      const seen = await driverStep("WebKit navigation probe: swap and restore", probe.evaluate(async () => {
         const until = async (/** @type {() => boolean} */ done) => {
           for (let i = 0; i < 100 && !done(); i += 1) await new Promise((resolve) => setTimeout(resolve, 50));
           return done();
@@ -160,30 +183,29 @@ export async function openWatchlist(browser) {
         history.back();
         const back = await until(() => document.title === "Stocks | Watchlist");
         return { news, border, back, kept: (/** @type {any} */ (window)).__marker === 1, path: location.pathname };
-      });
+      }), 15_000);
       check(
         "WebKit swaps a page in with its section stylesheet loaded, and back restores the last one",
         seen.news && seen.border === "4px" && seen.back && seen.kept && seen.path === "/",
         JSON.stringify(seen),
       );
-    }
-    await probe.close();
-    await page.addInitScript(() => {
+    });
+    await driverStep("Watchlist startup: install WebKit full-load fallback", page.addInitScript(() => {
       delete (/** @type {any} */ (Window.prototype)).navigation;
       delete (/** @type {any} */ (window)).navigation;
-    });
+    }));
   }
 
-  await page.goto(base);
-  {
-    const scoped = await browser.newPage();
-    await scoped.goto(`${base}/smoke/scoped`);
-    await scoped.waitForFunction(() => document.querySelector("output")?.value === "CSS1Compat");
+  await driverStep("Watchlist startup: open Watchlist", page.goto(base), 65_000);
+  await withPage(browser, "Scoped document probe", async (scoped) => {
+    await driverStep("Scoped document probe: open document", scoped.goto(`${base}/smoke/scoped`), 65_000);
+    await driverStep("Scoped document probe: wait for standards mode",
+      scoped.waitForFunction(() => document.querySelector("output")?.value === "CSS1Compat"), 30_000);
     check(
       "a scoped document keeps its doctype, standards mode and working refs under html",
-      await scoped.evaluate(() => document.doctype?.name === "html" && document.documentElement.getAttribute("data-scope") === "scoped-page" && document.querySelector("output")?.closest("[data-scope]") === document.documentElement),
+      await driverStep("Scoped document probe: read document scope", scoped.evaluate(() => document.doctype?.name === "html" && document.documentElement.getAttribute("data-scope") === "scoped-page" && document.querySelector("output")?.closest("[data-scope]") === document.documentElement)),
     );
-    const roots = await scoped.evaluate(async () => {
+    const roots = await driverStep("Scoped document probe: observe patch roots", scoped.evaluate(async () => {
       const { patch, patchRoots } = await import("corten");
       const [patchRoot, drawnOpen] = patchRoots();
       const __html = /** @type {any} */ (window).__html;
@@ -210,11 +232,11 @@ export async function openWatchlist(browser) {
       wrapper.remove();
       await Promise.resolve();
       return { replaced, expired, drawn, removed, script: out.dataset.patchRoot };
-    });
+    }));
     check("abort sees the patch's replacement or removal, not a script's removal, and drawn open survives script edits",
       roots.replaced === "smoke-patch-root" && roots.expired && roots.drawn && roots.removed === "removed" && roots.script === "none",
       JSON.stringify(roots));
-    await scoped.route("**/patch-order.js", (route) => route.fulfill({ contentType: "text/javascript", body: `
+    await driverStep("Scoped document probe: install patch-order route", scoped.route("**/patch-order.js", (route) => route.fulfill({ contentType: "text/javascript", body: `
       export const seen = { heard: 0 };
       let old;
       export function watch(signal) {
@@ -229,8 +251,8 @@ export async function openWatchlist(browser) {
         seen.current = el.querySelector("a").getAttribute("aria-current");
         document.dispatchEvent(new Event("smoke-patch-connect"));
       }
-    ` }));
-    const order = await scoped.evaluate(async () => {
+    ` })));
+    const order = await driverStep("Scoped document probe: observe patch order", scoped.evaluate(async () => {
       const { patch } = await import("corten");
       const __html = /** @type {any} */ (window).__html;
       const main = document.querySelector("main");
@@ -243,72 +265,73 @@ export async function openWatchlist(browser) {
       const scripts = document.querySelector('meta[name="corten-scripts"]')?.getAttribute("content");
       const { seen } = await import(new URL(`${scripts}patch-order.js`, location.href).href);
       return seen;
-    });
+    }));
     check("a ref-taking focus handler sees the first replacement before the patch ends", order.ref?.join() === "kept,new", JSON.stringify(order));
     check("a later patch connect sees the surviving and added refs", order.connectRefs?.join() === "kept,new", JSON.stringify(order));
     check("a removed component is aborted before a later patch connect dispatches an event",
       order.aborted && order.heard === 0, JSON.stringify(order));
     check("a later patch connect sees the applied CSS variables and current nav link",
       order.vars === "ready" && order.current === "page", JSON.stringify(order));
-    await scoped.close();
-  }
+  });
   // Without the Navigation API every navigation is a full page load, the documented fallback: the
   // checks of what a swap keeps check that instead, or are skipped.
-  const swaps = await page.evaluate(() => "navigation" in window);
+  const swaps = await driverStep("Watchlist startup: read Navigation API presence", page.evaluate(() => "navigation" in window));
   const noSwaps = "no Navigation API: navigations are full page loads";
   // Playwright's WebKit stores a Secure cookie from http://localhost but never sends it back.
   const signsIn = engine !== "webkit";
   const live = "[data-scope=live-prices]";
-  await page.waitForSelector(`${live}[data-status="live"]`, { timeout: 5000 }).catch(() => {});
-  check("on:connect runs the script's watch(), which subscribes to the feed", (await page.getAttribute(live, "data-status")) === "live");
-  {
-    const shared = await browser.newPage();
-    await shared.goto(`${base}/smoke/shared-refs`);
+  await driverStep("Watchlist startup: wait for feed", page.waitForSelector(`${live}[data-status="live"]`, { timeout: 5000 }).catch(() => {}), 10_000);
+  check("on:connect runs the script's watch(), which subscribes to the feed",
+    (await driverStep("Watchlist startup: read feed status", page.getAttribute(live, "data-status"), 30_000)) === "live");
+  await withPage(browser, "Shared refs probe", async (shared) => {
+    /** @template T @param {string} label @param {Promise<T>} work */
+    const step = (label, work) => driverStep(`Shared refs probe: ${label}`, work, 30_000);
+    await driverStep("Shared refs probe: open document", shared.goto(`${base}/smoke/shared-refs`), 65_000);
     const owners = shared.locator('section[data-scope="shared-refs-page"]');
     const first = owners.nth(0);
     const second = owners.nth(1);
     const firstPart = first.locator("#shared-ref-part-1");
     const secondPart = second.locator('[data-scope="part-boundary"] #shared-ref-part-2');
-    const untouched = await firstPart.elementHandle();
-    const directRef = await firstPart.getAttribute("data-ref");
-    const ref = await secondPart.getAttribute("data-ref");
+    const untouched = await step("find first part", firstPart.elementHandle());
+    const directRef = await step("read first ref", firstPart.getAttribute("data-ref"));
+    const ref = await step("read nested ref", secondPart.getAttribute("data-ref"));
     const readPart = async (/** @type {import('@playwright/test').Locator} */ owner, /** @type {string} */ expected) => {
       const out = owner.locator("output");
-      await out.evaluate((node) => { /** @type {HTMLOutputElement} */ (node).value = ""; });
-      await owner.getByRole("button", { name: "Read part" }).click();
-      await owner.getByText(expected, { exact: true }).and(out).waitFor();
+      await step(`clear output for ${expected}`, out.evaluate((node) => { /** @type {HTMLOutputElement} */ (node).value = ""; }));
+      await step(`click Read part for ${expected}`, owner.getByRole("button", { name: "Read part" }).click());
+      await step(`wait for output ${expected}`, owner.getByText(expected, { exact: true }).and(out).waitFor());
     };
     await readPart(first, "Original 1");
     await readPart(second, "Original 2");
-    await second.getByRole("textbox", { name: "Check shared handler scope" }).dispatchEvent("change");
-    await second.and(shared.locator('[title="Shared handler ran"]')).waitFor();
+    await step("dispatch handler change", second.getByRole("textbox", { name: "Check shared handler scope" }).dispatchEvent("change"));
+    await step("observe shared handler", second.and(shared.locator('[title="Shared handler ran"]')).waitFor());
     check("a shared handler passed through a scoped child receives the exporting parent's root",
-      (await first.getAttribute("title")) === null && (await second.locator('[data-scope="part-boundary"]').getAttribute("title")) === null);
+      (await step("read first handler title", first.getAttribute("title"))) === null &&
+      (await step("read nested handler title", second.locator('[data-scope="part-boundary"]').getAttribute("title"))) === null);
     const replace = () => Promise.all([
       shared.waitForResponse((r) => new URL(r.url()).pathname === "/smoke/shared-refs/2/replace"),
       second.getByRole("button", { name: "Replace part" }).click(),
     ]);
-    const [patch] = await replace();
-    const body = await patch.text();
-    await secondPart.and(second.getByText("Replacement 2", { exact: true })).waitFor();
+    const [patch] = await step("get replacement response", replace());
+    const body = await driverStep("Shared refs probe: read replacement body", patch.text());
+    await step("observe replaced part", secondPart.and(second.getByText("Replacement 2", { exact: true })).waitFor());
     await readPart(second, "Replacement 2");
     await readPart(first, "Original 1");
     check(
       "a standalone patch keeps its ref across a nested scope and only replaces the targeted owner instance",
       ref === "shared-refs-page/part" && directRef === ref && patch.headers()["corten-patch"] === "1" && body.includes(`data-ref="${ref}"`) &&
-        !body.includes("data-scope=") && (await secondPart.getAttribute("data-ref")) === ref &&
-        (await untouched.evaluate((node) => node.isConnected && node.textContent === "Original 1")),
+        !body.includes("data-scope=") && (await step("read replacement ref", secondPart.getAttribute("data-ref"))) === ref &&
+        (await driverStep("Shared refs probe: verify untouched part", untouched.evaluate((node) => node.isConnected && node.textContent === "Original 1"))),
       body,
     );
-    await secondPart.evaluate((node) => node.remove());
+    await step("remove patch target", secondPart.evaluate((node) => node.remove()));
     const diagnostic = shared.waitForEvent("console", (m) =>
       m.type() === "error" && m.text().includes("corten: patch element <p> needs an id that exists on the page"),
     );
-    await replace();
-    await diagnostic;
+    await step("observe missing-target diagnostic", Promise.all([replace(), diagnostic]));
     await readPart(first, "Original 1");
-    check("a standalone patch with a missing target reports it without inserting the part", (await shared.locator("#shared-ref-part-2").count()) === 0);
-    await shared.close();
-  }
+    check("a standalone patch with a missing target reports it without inserting the part",
+      (await driverStep("Shared refs probe: count unexpected parts", shared.locator("#shared-ref-part-2").count())) === 0);
+  });
   return { page, errors, swaps, noSwaps, live, feedSources, signsIn, failWatch, openFeeds, holdWatch, bug, cut, abandoned, openStreams, located, navRequests };
 }

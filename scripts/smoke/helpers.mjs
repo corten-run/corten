@@ -1,4 +1,5 @@
 import { chromium, firefox, webkit } from "@playwright/test";
+import { browserBug } from "../browser-bugs.mjs";
 import { steady } from "../steady.mjs";
 import { stall } from "../stall.mjs";
 import { validateServer, httpChecks } from "./http.mjs";
@@ -208,6 +209,22 @@ export function openPage(context, name) {
  * @type {WeakMap<import("@playwright/test").Browser, import("@playwright/test").Browser["newContext"]>} */
 const beforeInit = new WeakMap();
 
+/** @type {WeakMap<import("@playwright/test").Browser, () => void>} */
+const bugScripts = new WeakMap();
+
+/** @param {import("@playwright/test").Browser} browser */
+export function watchlistBrowserBug(browser) {
+  return browserBug(browser, (script) => bugScripts.set(browser, script));
+}
+
+/** @param {import("@playwright/test").Browser} browser
+ * @param {import("@playwright/test").BrowserContext} context */
+async function initSmokeContext(browser, context) {
+  if (beforeInit.has(browser)) await installTrustedTypes(context);
+  const script = bugScripts.get(browser);
+  if (script) await driverStep("install smoke WebKit CSP reporter", context.addInitScript(script));
+}
+
 /** Give the caller custody before init. Its setup clock must never include a close that init
  * failure requires. A context that arrives after the acquisition step failed is closed uninitialized.
  * @param {import("@playwright/test").Browser} browser
@@ -235,7 +252,7 @@ export async function openOwnedContext(browser, name, { options, closeMs, step }
   }
   return {
     context,
-    async init() { if (open) await installTrustedTypes(context); },
+    init: () => initSmokeContext(browser, context),
     close: async () => closeContext(context, name, closeMs),
   };
 }
@@ -427,11 +444,11 @@ function trusting(browser) {
   browser.newContext = async (...args) => {
     const context = await newContext(...args);
     try {
-      await installTrustedTypes(context);
+      await initSmokeContext(browser, context);
     } catch (error) {
       // The caller never gets the context if its init script fails.
       try {
-        await closeContext(context, "smoke Trusted Types setup");
+        await closeContext(context, "smoke context setup");
       } catch (cleanup) {
         console.error("smoke cleanup:", cleanup);
       }
