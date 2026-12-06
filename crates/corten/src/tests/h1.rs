@@ -2388,19 +2388,11 @@ async fn a_relayed_switch_takes_the_rest_of_its_connection() {
         got.push(answer);
         drop(client);
 
-        // A raw hyper tunnel, behind an answer, with its first bytes in the same write.
+        // A path route cannot start even a raw hyper tunnel. Earlier answers still go out.
         let mut client = TcpStream::connect(addr).await.unwrap();
         client.write_all(format!("{GET}CONNECT /tunnel HTTP/1.1\r\n{HOST}\r\nthrough").as_bytes()).await.unwrap();
-        if own {
-            let (answers, closed) = read(&mut client, SOON).await;
-            assert!(closed && statuses(&answers) == [200, 501] && !answers.contains("through"), "{answers}");
-        } else {
-            let answers = until(&mut client, "through").await;
-            assert_eq!(statuses(&answers), [200, 200], "{answers}");
-            assert!(!answers[answers.rfind("HTTP/1.1").unwrap()..].contains("content-length"), "{answers}");
-            client.write_all(b"the tunnel").await.unwrap();
-            assert_eq!(until(&mut client, "the tunnel").await, "the tunnel");
-        }
+        let (answers, closed) = read(&mut client, SOON).await;
+        assert!(closed && statuses(&answers) == [200, 501] && !answers.contains("through"), "own={own}: {answers}");
         drop(client);
 
         // An `Upgrade` the route does not take, and bodies: answered, and the connection goes on

@@ -1397,7 +1397,7 @@ async fn a_tunnel_runs_after_host_and_app_policy_and_holds_its_connection_permit
             .connect(move |mut req| {
                 let opened = opened.clone();
                 async move {
-                    assert_eq!(req.uri().authority().unwrap().as_str(), "localhost:443");
+                    assert_eq!(req.uri().authority().unwrap().as_str(), "other.example:443");
                     let on = crate::upgrade::on(&mut req);
                     tokio::spawn(async move {
                         opened.send(on.await.unwrap()).unwrap();
@@ -1406,23 +1406,30 @@ async fn a_tunnel_runs_after_host_and_app_policy_and_holds_its_connection_permit
                 }
             })
             .middleware(Authorize)
+            .policy(crate::Policy::new().host("proxy.example"))
             .max_connections(1);
         let server = Server::start(app, own, None);
         for (target, host, status) in [
-            ("localhost:443", "", 400),
-            ("localhost:443", "Host: localhost\r\nHost: localhost\r\n", 400),
-            ("localhost:65536", "Host: localhost\r\n", 400),
-            ("other.example:443", "Host: localhost\r\n", 421),
-            ("localhost:443", "Host: localhost\r\n", 407),
+            ("other.example:443", "", 400),
+            ("other.example:443", "Host: localhost\r\nHost: localhost\r\n", 400),
+            ("other.example:443", "Host: not a host\r\n", 400),
+            ("other.example:65536", "Host: other.example\r\n", 400),
+            ("other.example:443", "Host: other.example\r\n", 407),
         ] {
             let mut client = server.client();
             client.write_all(format!("CONNECT {target} HTTP/1.1\r\n{host}\r\n").as_bytes()).await.unwrap();
             let answer = head(&mut client).await;
             assert!(answer.starts_with(&format!("HTTP/1.1 {status} ")), "own={own}: {answer}");
+            assert!(answer.contains("connection: close\r\n"), "own={own}: {answer}");
+            tail(&mut client).await;
         }
+        let mut http = server.client();
+        http.write_all(b"GET /sentinel HTTP/1.1\r\nHost: other.example\r\nConnection: close\r\n\r\n").await.unwrap();
+        assert!(head(&mut http).await.starts_with("HTTP/1.1 421 "));
+        tail(&mut http).await;
         let mut first = server.client();
         first
-            .write_all(b"CONNECT localhost:443 HTTP/1.1\r\nHost: localhost\r\nProxy-Authorization: fixture\r\n\r\n")
+            .write_all(b"CONNECT other.example:443 HTTP/1.1\r\nHost: other.example\r\nProxy-Authorization: fixture\r\n\r\n")
             .await
             .unwrap();
         assert!(head(&mut first).await.starts_with("HTTP/1.1 201 "));
@@ -1461,11 +1468,81 @@ async fn a_tunnel_future_fails_if_a_layer_replaces_the_success() {
             }));
         let server = Server::start(app, own, None);
         let mut client = server.client();
-        client.write_all(b"CONNECT localhost:443 HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
-        assert!(head(&mut client).await.starts_with("HTTP/1.1 403 "));
+        client
+            .write_all(format!("CONNECT localhost:443 HTTP/1.1\r\nHost: localhost\r\n\r\n{SENTINEL}").as_bytes())
+            .await
+            .unwrap();
+        let answer = head(&mut client).await;
+        assert!(answer.starts_with("HTTP/1.1 403 ") && answer.contains("connection: close\r\n"), "{answer}");
         assert_eq!(tokio::time::timeout(WAIT, results.recv()).await.unwrap(), Some(true));
-        client.write_all(SENTINEL.as_bytes()).await.unwrap();
-        assert!(tail(&mut client).await.ends_with(b"sentinel answer"));
+        assert_eq!(tail(&mut client).await, b"declined");
+        server.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn a_tunnel_endpoint_refuses_framing_before_the_handler_on_both_connections() {
+    async fn not_called(_: Request<Body>) -> StatusCode {
+        panic!("framed CONNECT reached the handler")
+    }
+    for own in [false, true] {
+        let app = routes(Table::new()).connect(not_called).layer(tower::util::MapRequestLayer::new(|mut req: Request<Body>| {
+            if req.headers().contains_key("x-strip-framing") {
+                req.headers_mut().remove(header::CONTENT_LENGTH);
+                req.headers_mut().remove(header::TRANSFER_ENCODING);
+                req.headers_mut().remove(header::EXPECT);
+            }
+            req
+        }));
+        let server = Server::start(app, own, None);
+        for strip in ["", "X-Strip-Framing: yes\r\n"] {
+            for (fields, content, status) in [
+                ("Content-Length: 4\r\n", "body", 400),
+                ("Content-Length: 4\r\n", "", 400),
+                ("Transfer-Encoding: chunked\r\n", "0\r\n\r\n", 400),
+                ("Expect: 100-continue\r\n", "", 417),
+            ] {
+                let mut client = server.client();
+                let mut request =
+                    format!("CONNECT relay.example:443 HTTP/1.1\r\nHost: relay.example\r\n{strip}{fields}\r\n{content}");
+                if !content.is_empty() {
+                    request.push_str(SENTINEL);
+                }
+                client.write_all(request.as_bytes()).await.unwrap();
+                let answer = head(&mut client).await;
+                assert!(answer.starts_with(&format!("HTTP/1.1 {status} ")), "own={own}, {fields:?}: {answer}");
+                assert!(answer.contains("connection: close\r\n"), "{answer}");
+                assert!(tail(&mut client).await.is_empty());
+            }
+        }
+        server.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn connect_cannot_switch_with_101_or_with_a_success_before_the_endpoint() {
+    struct ShortCircuit;
+    impl crate::Middleware for ShortCircuit {
+        async fn call(&self, req: Request<Body>, next: impl crate::Next) -> Response {
+            if req.headers().contains_key("x-short-circuit") {
+                StatusCode::OK.into_response()
+            } else {
+                next.run(req).await
+            }
+        }
+    }
+    for own in [false, true] {
+        let app = routes(Table::new().route("/switch", crate::router::any(|| async { StatusCode::SWITCHING_PROTOCOLS })))
+            .connect(|_req| async { StatusCode::SWITCHING_PROTOCOLS })
+            .middleware(ShortCircuit);
+        let server = Server::start(app, own, None);
+        for (target, fields) in [("relay.example:443", ""), ("relay.example:443", "X-Short-Circuit: yes\r\n"), ("/switch", "")] {
+            let mut client = server.client();
+            client.write_all(format!("CONNECT {target} HTTP/1.1\r\nHost: localhost\r\n{fields}\r\n").as_bytes()).await.unwrap();
+            let answer = head(&mut client).await;
+            assert!(answer.starts_with("HTTP/1.1 501 ") && answer.contains("connection: close\r\n"), "own={own}: {answer}");
+            assert!(tail(&mut client).await.is_empty());
+        }
         server.stop().await;
     }
 }
@@ -1485,8 +1562,8 @@ async fn connect_target_forms_with_and_without_a_body() {
             }),
         ));
         let server = Server::start(app, own, None);
-        // A tunnel's target is the host check's 501, and `*` its 400 for any method but OPTIONS;
-        // each keeps the connection.
+        // A tunnel's target is the host check's 501, and `*` its 400 for any method but OPTIONS.
+        // All CONNECT refusals close, including a path route's attempted 2xx.
         for (target, routed, refused) in
             [("localhost:443", false, "501"), ("/tunnel", true, ""), ("http://localhost/tunnel", true, ""), ("*", false, "400")]
         {
@@ -1502,20 +1579,15 @@ async fn connect_target_forms_with_and_without_a_body() {
                 if routed {
                     let seen = bodies.try_recv().expect("the matched route read the body");
                     assert_eq!(seen, body.as_bytes());
-                    if own {
-                        assert!(answer.starts_with("HTTP/1.1 501 "), "{target}: {answer}");
-                        assert!(answer.contains("content-length: 0\r\n") && answer.contains("connection: close\r\n"));
-                    } else {
-                        assert!(answer.starts_with("HTTP/1.1 201 "), "{target}: {answer}");
-                        assert!(!answer.contains("content-length:") && !answer.contains("transfer-encoding:"));
-                    }
+                    assert!(answer.starts_with("HTTP/1.1 501 "), "{target}: {answer}");
+                    assert!(answer.contains("content-length: 0\r\n"));
                     assert!(rest.is_empty());
                 } else {
                     assert!(answer.starts_with(&format!("HTTP/1.1 {refused} ")), "own={own}, {target}: {answer}");
-                    assert!(rest.windows(13).any(|bytes| bytes == b"HTTP/1.1 200 "), "own={own}: {rest:?}");
-                    assert!(rest.ends_with(b"\r\n\r\nsentinel answer"));
+                    assert!(!rest.ends_with(b"sentinel answer"), "own={own}: {rest:?}");
                     assert!(bodies.try_recv().is_err());
                 }
+                assert!(answer.contains("connection: close\r\n"), "{answer}");
             }
         }
         server.stop().await;
@@ -1539,20 +1611,15 @@ async fn connect_after_http10_keep_alive_stays_on_the_selected_connection() {
         assert_eq!(&body, b"sentinel answer");
         client.write_all(b"CONNECT /tunnel HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
         let answer = head(&mut client).await;
-        if own {
-            assert!(answer.starts_with("HTTP/1.1 501 "), "{answer}");
-            assert!(answer.contains("content-length: 0\r\n") && answer.contains("connection: close\r\n"), "{answer}");
-        } else {
-            assert!(answer.starts_with("HTTP/1.1 201 "), "{answer}");
-            assert!(!answer.contains("content-length:") && !answer.contains("transfer-encoding:"), "{answer}");
-        }
+        assert!(answer.starts_with("HTTP/1.1 501 "), "{answer}");
+        assert!(answer.contains("content-length: 0\r\n") && answer.contains("connection: close\r\n"), "{answer}");
         assert!(tail(&mut client).await.is_empty());
         server.stop().await;
     }
 }
 
 #[tokio::test]
-async fn successful_connect_becomes_501_and_a_refusal_stays_http() {
+async fn unadmitted_connect_success_and_refusal_both_close() {
     #[cfg(feature = "log")]
     let lines = Lines(Arc::new(Mutex::new(Vec::new())));
     #[cfg(feature = "log")]
@@ -1579,12 +1646,9 @@ async fn successful_connect_becomes_501_and_a_refusal_stays_http() {
         assert!(tail(&mut client).await.is_empty());
         let mut client = server.client();
         client.write_all(format!("CONNECT /refuse HTTP/1.1\r\nHost: localhost\r\n\r\n{SENTINEL}").as_bytes()).await.unwrap();
-        assert!(head(&mut client).await.starts_with("HTTP/1.1 403 "));
-        let mut got = [0; 8];
-        client.read_exact(&mut got).await.unwrap();
-        assert_eq!(&got, b"declined");
-        assert!(head(&mut client).await.starts_with("HTTP/1.1 200 "));
-        assert_eq!(tail(&mut client).await, b"sentinel answer");
+        let answer = head(&mut client).await;
+        assert!(answer.starts_with("HTTP/1.1 403 ") && answer.contains("connection: close\r\n"), "{answer}");
+        assert_eq!(tail(&mut client).await, b"declined");
         server.stop().await;
     }
     #[cfg(feature = "log")]

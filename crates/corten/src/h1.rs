@@ -119,8 +119,8 @@
 //! [`LINES_KEPT`] lines is freed there too) and the header map of the last answer, emptied, with
 //! the room that answer's headers made it take.
 //!
-//! **What it does not do**: open a `CONNECT` tunnel, send an answer's trailers (they are
-//! dropped, and `Trailer` with them), or send a custom reason phrase (`hyper::ext::ReasonPhrase`).
+//! **What it does not do**: send an answer's trailers (they are dropped, and `Trailer` with
+//! them), or send a custom reason phrase (`hyper::ext::ReasonPhrase`).
 
 mod apart;
 pub(crate) mod body;
@@ -1632,6 +1632,12 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         let connect = matches!(self.switch, Some(SwitchRequest::Connect | SwitchRequest::Tunnel(_)));
         if !(switching || connect && status.is_success()) {
             self.switch = None;
+            if connect {
+                // RFC 9931 section 8: optimistic tunnel bytes after a refusal are not HTTP.
+                self.feed = None;
+                self.ends = true;
+                self.unkept = true;
+            }
             return Ok(());
         }
         let access = answer.extensions_mut().remove::<crate::access::Deferred>();

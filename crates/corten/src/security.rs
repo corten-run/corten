@@ -2000,8 +2000,8 @@ fn host_lines(headers: &HeaderMap) -> (Option<&HeaderValue>, bool) {
 /// target, two things are refused with a `400`, which the same section lets a server answer an
 /// invalid request-line with: a byte outside ASCII, which no URI holds (RFC 3986 2; a client
 /// sends it percent-encoded), and `*` with a method other than `OPTIONS`, the one it is for
-/// (3.2.4). A `CONNECT` to a host and port is answered `501` once both hosts are each one,
-/// whichever they name ([`Asked::Tunnel`]). What else the parse lets through that no URI holds (a `|`, a `%` before
+/// (3.2.4). A `CONNECT` to a host and port is answered `501` without an endpoint once both hosts
+/// are each one, whichever they name ([`Asked::Tunnel`]). What else the parse lets through that no URI holds (a `|`, a `%` before
 /// no hex) and a target that is a host alone with a method other than `CONNECT` (3.2.3) are
 /// answered as before. The `Host` is read once for these and for the names, so a request the
 /// app answers costs a look at whether any name has two lines, a look at whether its target is
@@ -2271,9 +2271,10 @@ fn unnamed(req: &Request) -> Asked {
 /// ([`unordinary`]). A `CONNECT` to a host and port asks for a tunnel: once its `Host` and
 /// its target's host and port are each one (a `400` where either is
 /// not, as 3.2 has it of every request), and its target has a port ([`tunnel_port`]; a `400`
-/// where it has none, as 9110 9.3.6 has it), it is answered so ([`Asked::Tunnel`]), whichever
-/// host it names. The staged host check admits that target under its host list only when
-/// the router selected an explicit tunnel endpoint.
+/// where it has none, as 9110 9.3.6 has it), it goes to the selected tunnel endpoint or gets
+/// a [`Asked::Tunnel`] refusal, whichever host it names. Neither authority is subject to the
+/// app's host list for CONNECT: the proxy handler authorizes the destination, and RFC 9110
+/// 15.5.20 forbids a proxy to generate a 421.
 #[cold]
 #[inline(never)]
 fn targeted(target: &str, host: Option<&HeaderValue>, req: &Request, hosts: Option<&[String]>) -> Asked {
@@ -2296,7 +2297,7 @@ fn targeted(target: &str, host: Option<&HeaderValue>, req: &Request, hosts: Opti
                     Some(crate::upgrade::TunnelRoute::Selected)
                 ) =>
             {
-                named(target.as_bytes(), hosts)
+                Asked::Here
             }
             Asked::Here => Asked::Tunnel,
             refused => refused,

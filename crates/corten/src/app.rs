@@ -716,9 +716,10 @@ impl App {
 }
 
 impl<M: Middleware> App<M> {
-    /// Receives authority-form HTTP/1.1 CONNECT requests after the host and same-origin
+    /// Receives authority-form HTTP/1.1 CONNECT requests after the syntax and same-origin
     /// checks and app middleware. Without a handler a valid tunnel request gets 501.
-    /// Authenticate the client and restrict the target and port before returning success;
+    /// The app's host list does not constrain CONNECT. Authenticate the client and restrict
+    /// the target and port before returning success;
     /// [`crate::upgrade::on`] takes the future for the socket on either connection.
     pub fn connect<H, F, R>(mut self, handler: H) -> Self
     where
@@ -2565,6 +2566,9 @@ impl Connection {
             (watch, head)
         });
         let connect = req.method() == http::Method::CONNECT;
+        if connect {
+            req.extensions_mut().insert(crate::access::WireConnect);
+        }
         if let Some(bound) = &self.bound {
             bound.arrived();
         }
@@ -2720,6 +2724,10 @@ impl Scopes {
     }
 
     fn prefixed_at(&self, path: &str) -> &Arc<Scope> {
+        // CONNECT authority-form has no path, not even one held by an API mounted at `/`.
+        if path.is_empty() {
+            return &self.app;
+        }
         self.prefixed.iter().find(|(prefix, _)| crate::api::under(prefix, path)).map_or(&self.app, |(_, scope)| scope)
     }
 

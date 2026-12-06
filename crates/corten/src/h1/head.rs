@@ -431,9 +431,10 @@ pub(crate) fn build(
 #[inline(never)]
 fn switch_request(switch: &mut Option<super::SwitchRequest>, parts: &mut http::request::Parts, expects: bool) {
     *switch = if parts.method == Method::CONNECT {
-        parts.extensions.insert(crate::access::NativeConnect);
+        parts.extensions.insert(crate::access::WireConnect);
         if parts.version == Version::HTTP_11 && parts.uri.authority().is_some() && parts.uri.scheme().is_none() {
-            Some(super::SwitchRequest::Tunnel(crate::upgrade::Offered::for_tunnel(&mut parts.extensions, expects)))
+            let refusal = crate::upgrade::tunnel_framing(&parts.headers);
+            Some(super::SwitchRequest::Tunnel(crate::upgrade::Offered::for_tunnel(&mut parts.extensions, refusal)))
         } else {
             Some(super::SwitchRequest::Connect)
         }

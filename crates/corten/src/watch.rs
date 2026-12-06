@@ -500,10 +500,13 @@ fn said_as_http11(version: http::Version) -> http::Version {
     http::Version::HTTP_11
 }
 
-/// What [`Answer`] does with a final 101 before it is handed on.
+/// What [`Answer`] does with a final 101 or CONNECT response before it is handed on.
 pub(crate) trait FinishSwitch {
     fn finish(&self, res: &mut crate::response::Response);
-    fn tunnel(&self) {}
+
+    fn finish_connect(&self, res: &mut crate::response::Response) -> bool {
+        res.status().is_success() || res.status() == http::StatusCode::SWITCHING_PROTOCOLS
+    }
 }
 
 impl FinishSwitch for () {
@@ -517,10 +520,8 @@ impl FinishSwitch for Option<crate::upgrade::HyperOffer> {
         crate::upgrade::finish_hyper(self.as_ref(), res, |body| *body = Body::empty());
     }
 
-    fn tunnel(&self) {
-        if let Some(offer) = self {
-            offer.start_tunnel();
-        }
+    fn finish_connect(&self, res: &mut crate::response::Response) -> bool {
+        crate::upgrade::finish_hyper_connect(self.as_ref(), res)
     }
 }
 
@@ -544,12 +545,11 @@ where
             *res.version_mut() = said_as_http11(version);
         }
         let status = res.status();
-        let switched = if status == http::StatusCode::SWITCHING_PROTOCOLS {
+        let switched = if this.connect {
+            this.hyper_offer.finish_connect(&mut res)
+        } else if status == http::StatusCode::SWITCHING_PROTOCOLS {
             this.hyper_offer.finish(&mut res);
             res.status() == status
-        } else if this.connect && status.is_success() {
-            this.hyper_offer.tunnel();
-            true
         } else {
             false
         };

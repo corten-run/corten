@@ -7457,9 +7457,9 @@ async fn handlers_run_ahead_of_a_client_that_reads_nothing_on_cortens_connection
     }
 }
 
-/// A CONNECT success changes the meaning of the very next byte; a refusal leaves it HTTP.
+/// A CONNECT success changes the meaning of the very next byte. A refusal closes instead.
 #[tokio::test(start_paused = true)]
-async fn both_connections_tunnel_at_the_same_byte_and_keep_a_refusal_http() {
+async fn both_connections_tunnel_at_the_same_byte_and_close_a_refusal() {
     use crate::http::IntoResponse;
     const EARLY: &[u8] = b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n\0";
     let mut runs = Vec::new();
@@ -7483,16 +7483,20 @@ async fn both_connections_tunnel_at_the_same_byte_and_keep_a_refusal_http() {
         let wire = tokio::time::timeout(Duration::from_secs(5), async {
             io.write_all(b"CONNECT localhost:443 HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
             let mut refused = Vec::new();
-            while !refused.ends_with(b"credentials needed") {
-                refused.push(io.read_u8().await.unwrap());
+            io.read_to_end(&mut refused).await.unwrap();
+            assert!(refused.starts_with(b"HTTP/1.1 407 ") && refused.ends_with(b"credentials needed"));
+            let (mut io, peer) = tokio::io::duplex(16384);
+            server.send(peer).unwrap();
+            io.write_all(&[
+                b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n".as_slice(),
+                b"CONNECT localhost:443 HTTP/1.1\r\nhost: localhost\r\nproxy-authorization: fixture\r\ncontent-length: 0\r\nconnection: upgrade\r\nupgrade: echo\r\n\r\n",
+                EARLY,
+            ].concat()).await.unwrap();
+            let mut earlier = Vec::new();
+            while !earlier.ends_with(b"\r\n\r\nhi") {
+                earlier.push(io.read_u8().await.unwrap());
             }
-            assert!(refused.starts_with(b"HTTP/1.1 407 "));
-            io.write_all(
-                &[b"CONNECT localhost:443 HTTP/1.1\r\nhost: localhost\r\nproxy-authorization: fixture\r\n\r\n".as_slice(), EARLY]
-                    .concat(),
-            )
-            .await
-            .unwrap();
+            assert!(earlier.starts_with(b"HTTP/1.1 200 "));
             let mut head = Vec::new();
             while !head.ends_with(b"\r\n\r\n") {
                 head.push(io.read_u8().await.unwrap());
