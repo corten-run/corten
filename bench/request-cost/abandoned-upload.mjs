@@ -30,41 +30,54 @@ export async function expectContinue(stream) {
  * @param {ReturnType<typeof discardPlan> & { connections: number }} plan */
 export async function checkDiscardReads(lines, { head, first, tail, connections }) {
   const firstEnd = head + first, end = firstEnd + tail;
-  let accepted = 0, received = 0, written = 0;
-  const fail = (/** @type {string} */ why) => new Error(`upload discard trace ${why} on connection ${accepted}`);
-  const finish = () => {
-    if (received !== end || written <= interim.length) throw fail("lacks a complete discard and later reply");
+  /** @type {Map<number, { number: number, received: number, written: number }>} */
+  const open = new Map();
+  let accepted = 0;
+  const fail = (/** @type {string} */ why, /** @type {number} */ number) => new Error(`upload discard trace ${why} on connection ${number}`);
+  const finish = (/** @type {NonNullable<ReturnType<typeof open.get>>} */ socket) => {
+    if (socket.received !== end || socket.written <= interim.length) throw fail("lacks a complete discard and later reply", socket.number);
   };
-  for await (const { event, size, limit } of socketEvents(lines)) {
+  for await (const { event, fd, size, limit } of socketEvents(lines, { overlapping: true })) {
     if (event === "accept") {
-      if (accepted) finish();
-      if (++accepted > connections) throw fail("has an extra accept");
-      received = written = 0;
-    } else if (event === "writeAttempt") {
+      if (++accepted > connections) throw fail("has an extra accept", accepted);
+      if (open.has(fd)) throw fail("reused an open socket", accepted);
+      open.set(fd, { number: accepted, received: 0, written: 0 });
+      continue;
+    }
+    const socket = open.get(fd);
+    if (!socket) throw new Error("upload discard trace used a socket it had not accepted");
+    const { number, received, written } = socket;
+    if (event === "writeAttempt") {
       const at = written < interim.length ? head : end;
-      if (received !== at) throw fail(written < interim.length ? "attempted the interim reply before the head" : "attempted the final reply before the cap");
+      if (received !== at) throw fail(written < interim.length ? "attempted the interim reply before the head" : "attempted the final reply before the cap", number);
     } else if (event === "write") {
-      written += size;
-      if (received === head && written > interim.length) throw fail("wrote more than the interim reply before reading the body");
+      socket.written += size;
+      if (received === head && socket.written > interim.length) throw fail("wrote more than the interim reply before reading the body", number);
     } else if (event === "receive" || event === "receiveError") {
-      if (event === "receiveError" && size !== 11) throw fail("read a fatal socket error during the discard");
+      if (event === "receiveError" && size !== 11) throw fail("read a fatal socket error during the discard", number);
       // Once discarding, even a would-block read must fit the remaining allowance.
-      if (received > head && Number(limit) > Math.min(4096, end - received)) throw fail("read outside the bounded discard");
+      if (received > head && Number(limit) > Math.min(4096, end - received)) throw fail("read outside the bounded discard", number);
       if (event === "receiveError") continue;
       if (size === 0) {
-        if (written <= interim.length) throw fail("saw EOF before the final reply");
+        if (written <= interim.length) throw fail("saw EOF before the final reply", number);
       } else if (received < head) {
-        if ((received += size) > head) throw fail("read across the head cut");
+        if ((socket.received += size) > head) throw fail("read across the head cut", number);
       } else if (received === head) {
-        if (written !== interim.length || size !== first) throw fail("lacks the separate app-byte read after the interim reply");
-        received += size;
+        if (written !== interim.length || size !== first) throw fail("lacks the separate app-byte read after the interim reply", number);
+        socket.received += size;
       } else {
-        if (size > Number(limit)) throw fail("read outside the bounded discard");
-        received += size;
+        if (size > Number(limit)) throw fail("read outside the bounded discard", number);
+        socket.received += size;
       }
+    } else if (event === "close") {
+      finish(socket);
+      open.delete(fd);
     }
   }
   if (accepted !== connections) throw new Error(`upload discard trace accepted ${accepted} of ${connections} connections`);
-  finish();
+  for (const socket of open.values()) {
+    finish(socket);
+    throw fail("lacks a completed socket close", socket.number);
+  }
   return { head, first, tail, connections };
 }

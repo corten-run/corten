@@ -165,6 +165,11 @@ test("the discard trace binds the interim, separate first byte, cap and final re
   assert.deepEqual(await checkDiscardReads(complete, plan), plan);
   assert.deepEqual(await checkDiscardReads([accept, data, continued, app, part, read("[sync] --> Failure(0xb)", 4, 1), last, write(), close], plan), plan);
   assert.deepEqual(await checkDiscardReads([...complete, ...complete], again), again);
+  const other = complete.map((line, i) => i === 0 ? line.replace("Success(0x4)", "Success(0x5)") : line.replace("( 4", "( 5"));
+  const overlap = [...complete.slice(0, -1), other[0]];
+  assert.deepEqual(await checkDiscardReads([...overlap, close, ...other.slice(1)], again), again);
+  await assert.rejects(checkDiscardReads([...overlap, read("[sync] --> Failure(0xb)", 4, 1), close, ...other.slice(1)], again), /outside the bounded discard on connection 1/);
+  await assert.rejects(checkDiscardReads([...overlap, ...other.slice(1)], again), /lacks a completed socket close on connection 1/);
   await assert.rejects(checkDiscardReads([...complete, ...complete], plan), /extra accept/);
   await assert.rejects(checkDiscardReads(complete, again), /accepted 1 of 2/);
   await assert.rejects(checkDiscardReads([...complete, ...complete.slice(0, -2)], again), /lacks a complete discard and later reply on connection 2/);
