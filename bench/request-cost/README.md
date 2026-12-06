@@ -481,6 +481,24 @@ added this kit
 read one binary's counts up to 3 apart within one condition (24 and 22 counts each of four
 cases) and up to 4 apart across the two.
 
+The four standalone refusals with Corten's connection on (leading empty lines, the short
+and long method heads, and too many request fields) hold the client's FIN. On each serial
+socket, the serving thread must shut its write side, try a one-byte receive and get
+would-block, then enter a reactor poll with a nonzero timeout. Only then does the driver
+send FIN. The finished trace must also account for every request byte and prove EOF and close
+on that same accepted socket, for both warm-up and counted connections. Instructions and
+allocations carry a separate `parked-fin/v1` receipt; an older receipt without this proof
+does not count for these four rows in the current reader. Use its own kit to read an old
+report.
+
+Holding FIN until the first would-block alone fixes which path arms the drain, but not
+whether FIN is already ready when the reactor enters its next poll. This fixture controls
+that boundary without adding a wait before writing the request. It counts the whole window
+and makes no subtraction or change to the instruction or allocation limits. It selects a
+specific close sequence rather than measuring the timing of arbitrary clients. Switch-off
+and post-body rows, answer capture, and the probe's code and deadlines are unchanged.
+See [#2816 Own-connection refusal cases in request-cost vary more between windows than the counted budget](https://github.com/corten-run/corten/issues/2816).
+
 **Allocations.** The same dump, written without name compression. As for instructions, kept
 connections count only the serving thread and turnover cases count all probe threads, reporting
 the serving and other threads separately. Calls to `malloc`, `calloc`, `realloc`, the aligned

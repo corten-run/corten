@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { RUNS, STOPPED, allocatorReport, compare, declared, figure, over, readings } from "./compare.mjs";
 import { WARM, median } from "./figures.mjs";
 import { cases, postReadBounds } from "./requests.mjs";
-import { POST_CLOSE_SEQUENCE } from "./split-reads.mjs";
+import { POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
 import { answer } from "./test-answer.mjs";
 
 const CASES = Object.keys(cases).length;
@@ -87,12 +87,15 @@ function printed(file, measured, page = 4_096) {
     case: of.case, port, head, end, starts: Array(connections).fill(0),
     ...(scenario.own && { close: POST_CLOSE_SEQUENCE, drained: connections }),
   } } : {};
+  const refusal = scenario?.parkedFin ? { refusalClose: {
+    case: of.case, port, end: scenario.request(port).length, close: REFUSAL_CLOSE_SEQUENCE, drained: connections,
+  } } : {};
   if (of.kind === "instructions") {
     const counts = /** @type {number[]} */ (measured);
     const others = turnover ? 100_243 : 243;
     const windows = counts.map((each) => {
       const instructions = each * of.requests;
-      return { instructions, seconds: turnover ? 2.2 : 0.9, others, threads: 1, ...(turnover && { serving: instructions - others, watchFrees, watchProfiles }), ...post };
+      return { instructions, seconds: turnover ? 2.2 : 0.9, others, threads: 1, ...(turnover && { serving: instructions - others, watchFrees, watchProfiles }), ...post, ...refusal };
     });
     return JSON.stringify({ ...of, counts, median: median(counts), windows }) + "\n";
   }
@@ -103,7 +106,7 @@ function printed(file, measured, page = 4_096) {
       serving: { allocations, frees: frees - otherFrees, calls: { malloc: allocations, free: frees - otherFrees } },
       others: { allocations: 0, frees: otherFrees }, watchFrees, watchProfiles, pace: { batch: 160, pauseMs: 1250 },
     };
-    return JSON.stringify({ ...of, allocations, frees, calls: { free: frees, malloc: allocations }, ...split, ...post }) + "\n";
+    return JSON.stringify({ ...of, allocations, frees, calls: { free: frees, malloc: allocations }, ...split, ...post, ...refusal }) + "\n";
   }
   const grown = /** @type {number} */ (measured) * page;
   // Resident memory is whole pages, so the reading before is one too, in either page size.
@@ -229,6 +232,35 @@ test("own post-body counts must all prove the current close sequence without cha
       }
     }
   }
+});
+
+test("standalone refusal figures need the parked FIN receipt in every window; the limits still apply", (t) => {
+  const names = ["empty-leading-lines-own", "long-method-head-own", "short-method-head-own", "many-request-fields-own"];
+  assert.deepEqual(Object.keys(cases).filter((name) => cases[name].parkedFin).sort(), names.toSorted());
+  for (const name of names) {
+    for (const [file, measured] of [[`count-${name}.json`, [20_000, 20_000, 20_002]], [`allocations-${name}.json`, [16_000, 16_000]]]) {
+      const run = JSON.parse(printed(file, measured));
+      const last = run.windows?.at(-1) ?? run;
+      const good = last.refusalClose;
+      assert.notEqual(figure(JSON.stringify(run), expect[file]), null, file);
+      for (const wrong of [
+        undefined, { ...good, case: "close-own" }, { ...good, port: "8080" }, { ...good, port: 65536 },
+        { ...good, close: POST_CLOSE_SEQUENCE }, { ...good, end: good.end - 1 }, { ...good, drained: WARM },
+      ]) {
+        last.refusalClose = wrong;
+        assert.equal(figure(JSON.stringify(run), expect[file]), null, file);
+      }
+    }
+  }
+  const { base, head } = builds(t, (before, after) => {
+    before.count[names[0]] = [14_070, 14_070, 14_070];
+    after.count[names[0]] = [14_141, 14_141, 14_141];
+    after.allocations[names[0]] = [17_000, 17_000];
+  });
+  const report = compare(base, head, { description: counting });
+  assert.equal(report.holds, false);
+  assert.match(report.markdown, /runs 71 more instructions a request than base's 14,070, over the budget of 70/);
+  assert.match(report.markdown, /makes 1,000 more allocations in 1,000 requests/);
 });
 
 test("post-body differences are reported per connection, not per one of its requests", (t) => {
