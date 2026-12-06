@@ -91,6 +91,23 @@ fn a_local_quoting_macro_named_html_does_not_require_a_root() {
 }
 
 #[component]
+fn ImportedQuotingMarkup() -> impl Render {
+    use std::stringify as html;
+    let text = html! { <button on:document:keydown={shared::run(scope)}></button> };
+    crate::html! {
+        <div>{text}</div>
+        <span></span>
+    }
+}
+
+#[test]
+fn a_quoting_macro_imported_as_html_does_not_require_a_root() {
+    let html = ImportedQuotingMarkup {}.to_html();
+    assert!(html.starts_with("<div>&lt;button"), "{html}");
+    assert!(html.ends_with("</div><span></span>"), "{html}");
+}
+
+#[component]
 fn DisabledHandlerMarkup() -> impl Render {
     #[cfg_attr(all(), cfg(any()))]
     let not_rendered = html! { <button on:document:keydown={shared::run(scope)}></button> };
@@ -113,9 +130,38 @@ fn EnabledHandlerMarkup() -> impl Render {
     html! { <div>{button}</div> }
 }
 
+#[component]
+fn DisabledHandlerArm() -> impl Render {
+    let button = match false {
+        #[cfg(any())]
+        true => html! { <button on:document:keydown={shared::run(scope)}></button> },
+        _ => "",
+    };
+    html! {
+        <div>{button}</div>
+        <span></span>
+    }
+}
+
+#[component]
+fn DisabledHandlerArgument() -> impl Render {
+    html! {
+        <div
+            on:document:keydown={{
+                #[cfg_attr(all(), cfg(any()))]
+                let _ = shared::run(scope);
+                None::<Handler<'static>>
+            }}
+        ></div>
+        <span></span>
+    }
+}
+
 #[test]
 fn conditional_markup_needs_a_scope_only_when_compiled() {
     assert_eq!(DisabledHandlerMarkup {}.to_html(), "<div></div><span></span>");
+    assert_eq!(DisabledHandlerArm {}.to_html(), "<div></div><span></span>");
+    assert_eq!(DisabledHandlerArgument {}.to_html(), "<div></div><span></span>");
     assert_eq!(
         EnabledHandlerMarkup {}.to_html(),
         r#"<div data-scope="enabled-handler-markup"><button data-on='document.keydown:shared.run($c)'></button></div>"#,
@@ -570,6 +616,26 @@ fn a_parent_passes_a_handler_and_its_refs_resolve_in_its_scope() {
             r#"<button type="button" data-on='click:dialog.submit(@form,$c)'>OK</button>"#,
             r#"<button type="button">No</button></form>"#,
         )
+    );
+}
+
+#[component(js = Dialog)]
+fn AliasedOwnerPart() -> impl Render {
+    use js::{self as owner, submit};
+    html! {
+        <form method="post" data-patch on:corten:error={submit(target, scope)}></form>
+        <form method="post" data-patch on:corten:error={owner::submit(target, scope)}></form>
+    }
+}
+
+#[test]
+fn reimported_handlers_take_the_owners_scope_not_the_parts() {
+    assert_eq!(
+        AliasedOwnerPart {}.to_html(),
+        concat!(
+            "<form method=\"post\" data-patch data-on='corten:error:dialog.submit($t,$c/dialog)'></form>",
+            "<form method=\"post\" data-patch data-on='corten:error:dialog.submit($t,$c/dialog)'></form>",
+        ),
     );
 }
 

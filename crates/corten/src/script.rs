@@ -287,6 +287,23 @@
 //! assert!(CartLine {}.to_html().contains(r#"data-scope="cart-line""#));
 //! ```
 //!
+//! Importing the handler rather than the module still requires the owner's root:
+//!
+//! ```compile_fail,E0080
+//! use corten::prelude::*;
+//!
+//! #[component(js)]
+//! pub fn CartLine() -> impl Render {
+//!     html! { <li><RemoveButton /></li> }
+//! }
+//!
+//! #[component(js = CartLine)]
+//! fn RemoveButton() -> impl Render {
+//!     use js::remove as remove_line;
+//!     html! { <button on:document:keydown={remove_line(scope)}>"Remove"</button> }
+//! }
+//! ```
+//!
 //! ```compile_fail,E0080
 //! use corten::prelude::*;
 //!
