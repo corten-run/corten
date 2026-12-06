@@ -508,6 +508,7 @@ test("real sampler timestamps stay continuous during a 1500ms asynchronous recor
   assert.equal(fs.readFileSync(samplesPath, "utf8"), prefix, "published samples stay unchanged until the record is synced");
   let completed = false; const finish = f.finish().then((value) => { completed = true; return value; });
   await delay(25); assert.equal(completed, false); assert.equal(fs.existsSync(join(f.directory, "terminal.json")), false);
+  assert.equal(fs.readFileSync(samplesPath, "utf8"), prefix, "terminal drain does not publish before record sync");
   pause.release(); const proof = await finish;
   assert.equal(proof.status, "verified"); assert.equal(proof.checks.accounting, true);
   assert.ok(f.samples().slice(published.length).some((sample) => sample.processes.includes(ref)),
