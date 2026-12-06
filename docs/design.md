@@ -15681,15 +15681,16 @@ rules something out.
     split of app state follows from that difference.
 
     On the HttpArena entry's `/delay/10` handler and its single listening socket, main, the
-    candidate without the option and the same binary with it served 714,185, 672,264 and
-    860,714 requests/s; ntex served 965,622. Server CPU was 17.77, 17.98, 18.41 and 15.39
-    microseconds per request respectively, and the p99s were 47.24, 51.43, 31.21 and 52.31 ms.
+    candidate without the option and the same binary with it served 808,582, 816,696 and
+    904,426 requests/s; ntex served 1,052,530. Server CPU was 17.09, 16.85, 17.69 and 14.64
+    microseconds per request respectively, and the p99s were 40.36, 39.91, 27.61 and 23.63 ms.
     These are measured, indicative medians of three interleaved runs on a shared host; main's
     throughput range overlapped the candidate's without the option. Of 384 serving-worker
-    stacks sampled with the option off, 65 waited cancelling a timer, 29 registering it and
-    14 on the run queue. None of 384 on the local workers did. Answer headers except `Date`
-    were identical in all nine Corten runs. On the staged fixture, which supplies 16 listeners
-    sharing one port, the same four rates were 719,578, 730,344, 829,299 and 971,356. Here the
+    stacks sampled with the option off, 82 waited cancelling a timer, 36 registering it and
+    seven on the shared run queue; five more stopped in the scheduler without identifying
+    the lock. None of 384 on the local workers showed those waits. The Corten answer headers
+    except `Date` were identical in every run. On the earlier staged fixture, which supplies
+    16 listeners sharing one port, the four rates were 719,578, 730,344, 829,299 and 971,356. Here the
     candidate's p99 went the other way: 50.37 ms without the setting, 53.64 ms with it. The
     separate-app control in the same binary served 850,752 at 18.40 CPU microseconds/request,
     against 18.41 for the shared app; their throughput ranges overlapped.
@@ -15699,16 +15700,19 @@ rules something out.
     accept per turn and a batch of up to 32 lost early connections to the unchanged header
     timeout. With a descriptor on each worker all 21,328 clients received a checked answer
     before timing began in every run. Time from starting the client through validating all
-    answers and a two-second warmup was 5.29 to 5.38 seconds with this setting and 15.44 to
-    19.58 seconds in the same binary without it. Opening sockets and serving already open
+    answers and a two-second warmup was 3.29 to 7.36 seconds with this setting and 19.53 to
+    22.63 seconds in the same binary without it. Opening sockets and serving already open
     ones are different measurements.
 
     Without the option, the [request-cost kit](../bench/request-cost/README.md) counted
-    16,650 then 16,672 instructions for `get-own` and 25,323 then 25,451 for `close-own`
-    (medians of three 1,000-request windows per build under callgrind). The counts were not
-    identical, although the default still calls the original accept loop. An alternating
-    repeat confirmed the direction. Allocations and frees stayed at 13 of each per kept
-    request and 22 of each per connection that closed.
+    16,650 then 16,654 instructions for `get-own`, 25,334 then 25,237 for `close-own` and
+    19,359 then 19,360 for `post-own` (`79cb210472` against `2836c2a678`, medians of three
+    1,000-request windows per build). Allocations/frees stayed at 13/13, 22/22 and 16/15
+    respectively. Both accept loops now spawn the same task type for the same stream. In
+    separate kept-request profiles the outer task poll itself used 148 instructions per request
+    on both builds; jemalloc accounted for 3.3 more instructions per GET and 2.4 per POST in those windows.
+    On turnover the TCP listener polls its single pending accept directly, with the same
+    retries and `TCP_NODELAY`, instead of constructing a readiness future per accept.
 
     Stands on: measured (the sleeping-handler comparison above is closed-loop loopback,
     not a database workload or an Internet latency result); platform (on a Tokio current-thread
@@ -15723,9 +15727,10 @@ rules something out.
     requests, limits throughput with this setting.
 
     Last checked: 2026-12-06, the shared and separate app modes on the same prototype
-    binary at `abfc550a31`, the staged and entry handlers on `79cb210472` and `4e3d0d8d00`
-    (three interleaved runs per mode including ntex, every response body checked), and 24
-    stack samples of its 16 serving workers per mode. The earlier samples are linked above.
+    binary at `abfc550a31`, the staged handlers on `79cb210472` and `4e3d0d8d00`, and the
+    real entry on `79cb210472` and `2836c2a678` (three interleaved runs per mode including
+    ntex, every response body checked). Each stack comparison sampled the 16 serving workers
+    24 times per mode. The earlier samples are linked above.
 
 ## Rules
 
