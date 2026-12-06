@@ -2100,7 +2100,6 @@ pub(crate) async fn serve_router<L, W, F, Io, E, D>(
                 let (wrap, http, router, held, watch) = (wrap.clone(), http.clone(), router.clone(), held.clone(), watch.clone());
                 loops.spawn_on(async move { serve_listener(listener, wrap, http, router, held, watch).await }, worker);
             }
-            drop(shared);
             let mut cut = 0;
             while let Some(ended) = loops.join_next().await {
                 match ended {
