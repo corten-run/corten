@@ -2077,10 +2077,6 @@ pub(crate) async fn serve_router<L, W, F, Io, E, D>(
     if connections.head > HYPER_BUFFER {
         http.max_buf_size(connections.head);
     }
-    let server = |source| {
-        let (wrap, http, router, held, watch) = (wrap.clone(), http.clone(), router.clone(), held.clone(), watch.clone());
-        async move { serve_listener(source, wrap, http, router, held, watch).await }
-    };
     let drain = connections.drain;
     let stopping = async {
         stop.await;
@@ -2096,10 +2092,9 @@ pub(crate) async fn serve_router<L, W, F, Io, E, D>(
             }));
             let shared = Arc::new(tokio::sync::Mutex::new(accepts));
             for worker in workers() {
-                loops.spawn_on(
-                    server(Source::Shared { shared: shared.clone(), turn: None, left: 0, batch: connections.max.is_none() }),
-                    worker,
-                );
+                let listener = WorkerListener { shared: shared.clone(), turn: None, left: 0, batch: connections.max.is_none() };
+                let (wrap, http, router, held, watch) = (wrap.clone(), http.clone(), router.clone(), held.clone(), watch.clone());
+                loops.spawn_on(async move { serve_listener(listener, wrap, http, router, held, watch).await }, worker);
             }
             drop(shared);
             let mut cut = 0;
@@ -2112,7 +2107,11 @@ pub(crate) async fn serve_router<L, W, F, Io, E, D>(
             }
             cut
         } else {
-            join_all(listeners.into_iter().map(|listener| server(Source::One(listener)))).await.into_iter().sum::<usize>()
+            let servers = listeners.into_iter().map(|listener| {
+                let (wrap, http, router, held) = (wrap.clone(), http.clone(), router.clone(), held.clone());
+                serve_listener(listener, wrap, http, router, held, watch.clone())
+            });
+            join_all(servers).await.into_iter().sum::<usize>()
         }
     };
     let ((), cut) = join(stopping, serving).await;
@@ -2154,39 +2153,42 @@ type Accepts<I, A> = stream::SelectAll<stream::BoxStream<'static, (I, A)>>;
 /// registers the accepted TCP stream on the accepting worker's reactor. No request takes this
 /// mutex; its FIFO order distributes connections among waiting workers. A reserved connection
 /// slot can take a connection from *any* address, not just one that might stay idle.
-enum Source<L: Listener> {
-    One(L),
-    Shared {
-        shared: Arc<tokio::sync::Mutex<Accepts<L::Io, L::Addr>>>,
-        turn: Option<tokio::sync::OwnedMutexGuard<Accepts<L::Io, L::Addr>>>,
-        left: usize,
-        batch: bool,
-    },
+struct WorkerListener<I, A> {
+    shared: Arc<tokio::sync::Mutex<Accepts<I, A>>>,
+    turn: Option<tokio::sync::OwnedMutexGuard<Accepts<I, A>>>,
+    left: usize,
+    batch: bool,
 }
 
-impl<L: Listener> Source<L> {
-    async fn accept(&mut self) -> (L::Io, L::Addr) {
-        match self {
-            Self::One(listener) => listener.accept().await,
-            Self::Shared { shared, turn, left, batch } => {
-                use futures_util::FutureExt;
-                // Drain a burst without a cross-thread wake for every new socket. A sparse
-                // connection is still dealt to the next waiting worker. Under a connection
-                // cap never keep the turn while this worker waits for another permit.
-                if let Some(io) = turn.as_mut().filter(|_| *left > 0).and_then(|held| held.next().now_or_never().flatten()) {
-                    *left -= 1;
-                    return io;
-                }
-                drop(turn.take());
-                let mut held = shared.clone().lock_owned().await;
-                let io = held.next().await.expect("a listener's accept stream never ends");
-                if *batch {
-                    *turn = Some(held);
-                    *left = 31;
-                }
-                io
-            }
+impl<I, A> Listener for WorkerListener<I, A>
+where
+    I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    A: Send + 'static,
+{
+    type Io = I;
+    type Addr = A;
+
+    async fn accept(&mut self) -> (I, A) {
+        use futures_util::FutureExt;
+        // Drain a burst without a cross-thread wake for every new socket. A sparse
+        // connection is still dealt to the next waiting worker. Under a connection
+        // cap never keep the turn while this worker waits for another permit.
+        if let Some(io) = self.turn.as_mut().filter(|_| self.left > 0).and_then(|held| held.next().now_or_never().flatten()) {
+            self.left -= 1;
+            return io;
         }
+        drop(self.turn.take());
+        let mut held = self.shared.clone().lock_owned().await;
+        let io = held.next().await.expect("a listener's accept stream never ends");
+        if self.batch {
+            self.turn = Some(held);
+            self.left = 31;
+        }
+        io
+    }
+
+    fn local_addr(&self) -> std::io::Result<A> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "this worker accepts from multiple addresses"))
     }
 }
 
@@ -2260,7 +2262,7 @@ impl std::task::Wake for Heard {
 /// request's head (the step included) only as long as it allows, and with `held.open`, a
 /// connection is accepted only once one of its permits is free.
 async fn serve_listener<L, W, F, Io, E, D>(
-    mut source: Source<L>,
+    mut listener: L,
     wrap: Arc<W>,
     http: hyper::server::conn::http1::Builder,
     router: Router,
@@ -2287,7 +2289,7 @@ where
             },
         };
         let (io, addr) = tokio::select! {
-            accepted = source.accept() => accepted,
+            accepted = listener.accept() => accepted,
             _ = stop.wait_for(Option::is_some) => break,
         };
         let addr: &dyn std::any::Any = &addr;
@@ -2386,7 +2388,7 @@ where
             }
         });
     }
-    drop(source);
+    drop(listener);
     drop(alive);
     let mut cut = 0;
     while closed.recv().await.is_some() {
