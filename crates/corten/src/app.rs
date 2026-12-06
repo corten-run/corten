@@ -2096,7 +2096,10 @@ pub(crate) async fn serve_router<L, W, F, Io, E, D>(
             }));
             let shared = Arc::new(tokio::sync::Mutex::new(accepts));
             for worker in workers() {
-                loops.spawn_on(server(Source::Shared(shared.clone())), worker);
+                loops.spawn_on(
+                    server(Source::Shared { shared: shared.clone(), turn: None, left: 0, batch: connections.max.is_none() }),
+                    worker,
+                );
             }
             drop(shared);
             let mut cut = 0;
@@ -2153,14 +2156,36 @@ type Accepts<I, A> = stream::SelectAll<stream::BoxStream<'static, (I, A)>>;
 /// slot can take a connection from *any* address, not just one that might stay idle.
 enum Source<L: Listener> {
     One(L),
-    Shared(Arc<tokio::sync::Mutex<Accepts<L::Io, L::Addr>>>),
+    Shared {
+        shared: Arc<tokio::sync::Mutex<Accepts<L::Io, L::Addr>>>,
+        turn: Option<tokio::sync::OwnedMutexGuard<Accepts<L::Io, L::Addr>>>,
+        left: usize,
+        batch: bool,
+    },
 }
 
 impl<L: Listener> Source<L> {
     async fn accept(&mut self) -> (L::Io, L::Addr) {
         match self {
             Self::One(listener) => listener.accept().await,
-            Self::Shared(shared) => shared.lock().await.next().await.expect("a listener's accept stream never ends"),
+            Self::Shared { shared, turn, left, batch } => {
+                use futures_util::FutureExt;
+                // Drain a burst without a cross-thread wake for every new socket. A sparse
+                // connection is still dealt to the next waiting worker. Under a connection
+                // cap never keep the turn while this worker waits for another permit.
+                if let Some(io) = turn.as_mut().filter(|_| *left > 0).and_then(|held| held.next().now_or_never().flatten()) {
+                    *left -= 1;
+                    return io;
+                }
+                drop(turn.take());
+                let mut held = shared.clone().lock_owned().await;
+                let io = held.next().await.expect("a listener's accept stream never ends");
+                if *batch {
+                    *turn = Some(held);
+                    *left = 31;
+                }
+                io
+            }
         }
     }
 }
