@@ -10970,7 +10970,16 @@ rules something out.
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
 
-    Last checked: 2026-11-29, the allocation receipts, tables and verdicts of hosted runs
+    Last checked: 2026-12-06, the preceding entry-only parked-FIN fixture at `ecff0ec522`:
+    one [hosted Request Cost job](https://github.com/corten-run/corten/actions/runs/47608763914/job/145953360332)
+    reused identical binaries and reported 10 to 22 instructions of spread in the four refusal
+    rows. All twelve instruction and four allocation windows recorded 1,240 serial sockets, and
+    every allocation window recorded 9,000 serving allocations and 9,000 serving frees per
+    1,000 counted sockets. The completed-poll fixture on Linux with Valgrind 3.24.0
+    and the probe from `2f4ea4e1b` recorded 8 to 34 instructions of spread in the same
+    four rows, the same socket totals, and 9,000 allocations and frees in each allocation
+    window. These check single-binary repeatability, not independent builds or cycles;
+    2026-11-29, the allocation receipts, tables and verdicts of hosted runs
     [46338915163](https://github.com/corten-run/corten/actions/runs/46338915163) on `c21cbd8d4`
     and [46344582159](https://github.com/corten-run/corten/actions/runs/46344582159) on `1d1feff61`,
     the final local run of the hosted subset and the paced and unpaced turnover allocation
