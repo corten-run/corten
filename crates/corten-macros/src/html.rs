@@ -3354,14 +3354,20 @@ fn scope_in_body(tokens: TokenStream, has_owner: bool, roots: &mut (bool, bool))
     let has_owner = has_owner && !shadows_js(&tokens);
     for (i, token) in tokens.iter().enumerate() {
         let TokenTree::Group(group) = token else { continue };
+        if i >= 3
+            && is_ident(tokens.get(i - 3), "macro_rules")
+            && is_punct(tokens.get(i - 2), '!')
+            && matches!(tokens.get(i - 1), Some(TokenTree::Ident(_)))
+        {
+            // The rule body is template tokens, not a call in the component's body.
+            scope_in_opaque_tokens(group.stream(), has_owner, roots);
+            continue;
+        }
         if i >= 2
             && is_punct(tokens.get(i - 1), '!')
             && matches!(tokens.get(i - 2), Some(TokenTree::Ident(name)) if !KEYWORDS.contains(&name.to_string().as_str()))
         {
             let name = tokens.get(i - 2);
-            if ["stringify", "quote", "quote_spanned"].iter().any(|quoted| is_ident(name, quoted)) {
-                continue;
-            }
             if !is_ident(name, "html") {
                 // An unknown macro may forward tokens to html!, but even its nested html! calls
                 // may be quoted. Keep the old single-name scan at that opaque boundary.
@@ -3443,35 +3449,50 @@ fn scope_in_handler(value: &TokenStream, has_owner: bool, roots: &mut (bool, boo
     }
 }
 
+fn is_js_name(token: Option<&TokenTree>) -> bool {
+    matches!(token, Some(TokenTree::Ident(name)) if matches!(name.to_string().as_str(), "js" | "r#js"))
+}
+
 // A block-local import or module can hide the generated `js` alias. Check imports at this
 // level only; a nested Rust block makes that decision when it is visited.
 fn shadows_js(tokens: &[TokenTree]) -> bool {
     fn imports_js(tree: &[TokenTree], parent_is_js: bool) -> bool {
         match tree {
-            [.., as_kw, name] if is_ident(Some(as_kw), "as") => is_ident(Some(name), "js"),
+            [.., as_kw, name] if is_ident(Some(as_kw), "as") => is_js_name(Some(name)),
             [prefix @ .., TokenTree::Group(list)] if list.delimiter() == Delimiter::Brace => {
-                let parent_is_js = prefix
-                    .iter()
-                    .rev()
-                    .find(|t| matches!(t, TokenTree::Ident(_)))
-                    .map_or(parent_is_js, |t| is_ident(Some(t), "js"));
+                let parent_is_js =
+                    prefix.iter().rev().find(|t| matches!(t, TokenTree::Ident(_))).map_or(parent_is_js, |t| is_js_name(Some(t)));
                 let tokens: Vec<_> = list.stream().into_iter().collect();
                 tokens.split(|t| is_punct(Some(t), ',')).any(|tree| imports_js(tree, parent_is_js))
             }
             [name] if is_ident(Some(name), "self") => parent_is_js,
-            _ => is_ident(tree.last(), "js"),
+            _ => is_js_name(tree.last()),
         }
     }
     tokens.iter().enumerate().any(|(i, token)| {
-        // A cfg may remove the local item. Do not use it to drop the owner's root proof.
-        if (is_ident(Some(token), "use") || is_ident(Some(token), "mod")) && conditional_attr_before(&tokens[..i]).is_some() {
+        let is_use = is_ident(Some(token), "use");
+        let is_mod = is_ident(Some(token), "mod");
+        if !is_use && !is_mod {
             return false;
         }
-        if is_ident(Some(token), "use") {
+        let before = match &tokens[..i] {
+            [rest @ .., vis, TokenTree::Group(path)]
+                if is_ident(Some(vis), "pub") && path.delimiter() == Delimiter::Parenthesis =>
+            {
+                rest
+            }
+            [rest @ .., vis] if is_ident(Some(vis), "pub") => rest,
+            before => before,
+        };
+        // A cfg may remove the local item. Do not use it to drop the owner's root proof.
+        if conditional_attr_before(before).is_some() {
+            return false;
+        }
+        if is_use {
             let end = tokens[i + 1..].iter().position(|t| is_punct(Some(t), ';'));
             end.is_some_and(|len| imports_js(&tokens[i + 1..i + 1 + len], false))
         } else {
-            is_ident(Some(token), "mod") && is_ident(tokens.get(i + 1), "js")
+            is_js_name(tokens.get(i + 1))
         }
     })
 }

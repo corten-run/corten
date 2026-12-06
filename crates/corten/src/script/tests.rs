@@ -44,6 +44,12 @@ fn OrdinaryEventNamedAttribute(scope: &'static str) -> impl Render {
 
 #[component]
 fn QuotedHandlerSpelling() -> impl Render {
+    #[allow(unused_macros)]
+    macro_rules! unexpanded {
+        () => {
+            html! { <button on:sl-change={shared::run(scope)}></button> }
+        };
+    }
     html! {
         <div>{stringify!(on:document:keydown={js::remove(scope)})}</div>
         <span>{stringify!(html! { <div on:sl-change={js::remove(scope)}></div> })}</span>
@@ -85,13 +91,13 @@ fn a_scope_handler_in_aliased_markup_marks_the_root() {
     );
 }
 
-macro_rules! forward_fragment {
+macro_rules! quote {
     (true; $($markup:tt)*) => { html! { $($markup)* } };
 }
 
 #[component]
 fn ForwardedHandlerMarkup() -> impl Render {
-    let button = forward_fragment!(true; <button on:click={shared::run(scope)}></button>);
+    let button = quote!(true; <button on:click={shared::run(scope)}></button>);
     html! { <div>{button}</div> }
 }
 
@@ -549,7 +555,7 @@ fn a_parent_can_take_its_scope_only_in_a_handler_prop() {
 
 #[component(js = Field)]
 fn ShadowedPart() -> impl Render {
-    html! { <button on:click={{use self::shared as js; js::run(scope)}}></button> }
+    html! { <button on:click={{use self::shared as r#js; js::run(scope)}}></button> }
 }
 
 mod alternate {
