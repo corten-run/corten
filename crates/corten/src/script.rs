@@ -204,13 +204,13 @@
 //! fn RemoveButton() -> impl Render {
 //!     html! {
 //!         <button type="button" on:document:keydown={(js::remove::<_>(scope))}>"Remove"</button>
-//!         <span on:focus={true.then_some(js::remove(scope))}></span>
+//!         <span on:document:focus={true.then_some(js::remove(scope))}></span>
 //!     }
 //! }
 //!
 //! let html = CartLine { name: "Lamp" }.to_html();
 //! assert!(html.starts_with(r#"<li data-scope="cart-line""#), "{html}");
-//! assert!(html.contains(r#"<button type="button" data-on='document.keydown:cart_line.remove($c)'>Remove</button><span data-on='focus:cart_line.remove($c)'></span>"#), "{html}");
+//! assert!(html.contains(r#"<button type="button" data-on='document.keydown:cart_line.remove($c)'>Remove</button><span data-on='document.focus:cart_line.remove($c)'></span>"#), "{html}");
 //! ```
 //!
 //! ```compile_fail,E0080
@@ -223,7 +223,7 @@
 //!
 //! #[component(js = CartLine)]
 //! fn RemoveButton() -> impl Render {
-//!     html! { <button type="button" on:document:keydown={true.then_some((js::remove(scope)))}>"Remove"</button> }
+//!     html! { <button type="button" on:document:keydown={true.then_some((r#js::remove(scope)))}>"Remove"</button> }
 //! }
 //! ```
 //!
@@ -240,7 +240,7 @@
 //! #[component(js = CartLine)]
 //! fn RemoveButton() -> impl Render {
 //!     html! {
-//!         <button on:click={{
+//!         <button on:document:keydown={{
 //!             #[cfg(any())]
 //!             use corten::script as js;
 //!             js::remove(scope)
@@ -263,7 +263,7 @@
 //! fn RemoveButton() -> impl Render {
 //!     #[cfg(any())]
 //!     pub(self) use corten::script as js;
-//!     html! { <button on:click={js::remove(scope)}>"Remove"</button> }
+//!     html! { <button on:document:keydown={js::remove(scope)}>"Remove"</button> }
 //! }
 //! ```
 //!
@@ -282,7 +282,7 @@
 //! #[component(js = CartLine)]
 //! fn RemoveButton() -> impl Render {
 //!     use js::{self};
-//!     html! { <button on:click={js::remove(scope)}>"Remove"</button><span></span> }
+//!     html! { <button on:document:keydown={js::remove(scope)}>"Remove"</button><span></span> }
 //! }
 //! assert!(CartLine {}.to_html().contains(r#"data-scope="cart-line""#));
 //! ```
@@ -298,7 +298,7 @@
 //! #[component(js = CartLine)]
 //! fn RemoveButton() -> impl Render {
 //!     use js::{self};
-//!     html! { <button on:click={js::remove(scope)}>"Remove"</button> }
+//!     html! { <button on:document:keydown={js::remove(scope)}>"Remove"</button> }
 //! }
 //! ```
 //!

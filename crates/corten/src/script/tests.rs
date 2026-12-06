@@ -572,7 +572,7 @@ fn a_parent_can_take_its_scope_only_in_a_handler_prop() {
 
 #[component(js = Field)]
 fn ShadowedPart() -> impl Render {
-    html! { <button on:click={{use self::shared as r#js; js::run(scope)}}></button> }
+    html! { <button on:click={{#[cfg(all())] use self::shared as r#js; js::run(scope)}}></button> }
 }
 
 mod alternate {
@@ -581,7 +581,7 @@ mod alternate {
 
 #[component(js = Field)]
 fn GroupedImportPart() -> impl Render {
-    html! { <button on:click={{use self::alternate::js::{self}; js::run(scope)}}></button> }
+    html! { <button on:sl-change={{use self::alternate::js::{self}; js::run(scope)}}></button> }
 }
 
 #[test]
@@ -589,7 +589,7 @@ fn a_locally_imported_handler_in_a_part_takes_the_parts_scope() {
     assert_eq!(ShadowedPart {}.to_html(), r#"<button data-scope="shadowed-part" data-on='click:shared.run($c)'></button>"#,);
     assert_eq!(
         GroupedImportPart {}.to_html(),
-        r#"<button data-scope="grouped-import-part" data-on='click:shared.run($c)'></button>"#,
+        r#"<button data-scope="grouped-import-part" data-on='sl-change:shared.run($c)'></button>"#,
     );
 }
 

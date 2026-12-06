@@ -13,16 +13,6 @@ use crate::tokens::{
     string_value, Error,
 };
 
-/// The separator before another segment of an attribute name, such as `on:document:keydown`.
-fn attr_name_separator(separator: Option<&TokenTree>, segment: Option<&TokenTree>) -> Option<char> {
-    match (separator, segment) {
-        (Some(TokenTree::Punct(p)), Some(TokenTree::Ident(_) | TokenTree::Literal(_))) if matches!(p.as_char(), '-' | ':') => {
-            Some(p.as_char())
-        }
-        _ => None,
-    }
-}
-
 /// Elements that never have children or a closing tag.
 const VOID: &[&str] = &["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"];
 /// Elements that use raw text in HTML. The parser pre-escapes their literals in known foreign content.
@@ -757,8 +747,8 @@ fn count_uses(nodes: &[Node], names: &[&str], uses: &mut [usize]) {
                 count_uses(children, names, uses);
             }
             Node::Component { props, children, .. } => {
-                for prop in props {
-                    count(&prop.value, names, uses);
+                for (_, value) in props {
+                    count(value, names, uses);
                 }
                 if let Some(children) = children {
                     count_uses(children, names, uses);
@@ -778,12 +768,6 @@ fn count_uses(nodes: &[Node], names: &[&str], uses: &mut [usize]) {
     }
 }
 
-struct ComponentProp {
-    field: TokenStream,
-    value: TokenStream,
-    handler: Option<TokenStream>,
-}
-
 enum Node {
     Element {
         name: String,
@@ -792,7 +776,7 @@ enum Node {
     },
     Component {
         path: TokenStream,
-        props: Vec<ComponentProp>,
+        props: Vec<(TokenStream, TokenStream)>,
         children: Option<Vec<Node>>,
     },
     Text(String),
@@ -1674,16 +1658,9 @@ impl Cursor {
                     self.next();
                     let (_, expr) = self.value(true)?;
                     let field = Ident::new(&format!("on_{event}"), event.span());
-                    let bound = keywords(
-                        expr.clone(),
-                        &q("::corten::script::ev::Event", &[]),
-                        &q("::corten::script::el::HTMLElement", &[]),
-                    );
-                    props.push(ComponentProp {
-                        field: stream([TokenTree::Ident(field)]),
-                        value: q("&(__A0)", &[bound]),
-                        handler: Some(expr),
-                    });
+                    let expr =
+                        keywords(expr, &q("::corten::script::ev::Event", &[]), &q("::corten::script::el::HTMLElement", &[]));
+                    props.push((stream([TokenTree::Ident(field)]), q("&(__A0)", &[expr])));
                 }
                 Some(TokenTree::Ident(_)) if component => {
                     let Some(TokenTree::Ident(prop)) = self.next() else { unreachable!() };
@@ -1698,7 +1675,7 @@ impl Cursor {
                     } else {
                         q("true", &[])
                     };
-                    props.push(ComponentProp { field: stream([TokenTree::Ident(field)]), value, handler: None });
+                    props.push((stream([TokenTree::Ident(field)]), value));
                 }
                 Some(TokenTree::Ident(_)) => {
                     let name = self.attr_name()?;
@@ -1946,8 +1923,11 @@ impl Cursor {
     /// `data-ref`, `aria-label`, `xlink:href`.
     fn attr_name(&mut self) -> Result<String, Error> {
         let mut name = self.next().map(|t| t.to_string()).unwrap_or_default();
-        while let Some(separator) = attr_name_separator(self.peek(), self.peek2()) {
-            name.push(separator);
+        while let (Some(TokenTree::Punct(p)), Some(TokenTree::Ident(_) | TokenTree::Literal(_))) = (self.peek(), self.peek2()) {
+            if p.as_char() != '-' && p.as_char() != ':' {
+                break;
+            }
+            name.push(p.as_char());
             self.next();
             name.push_str(&self.next().unwrap().to_string());
         }
@@ -2661,9 +2641,15 @@ impl Gen {
     }
 
     /// `Path { prop: value, .., children }`: a component built from its tag.
-    fn component(&self, path: &TokenStream, props: &[ComponentProp], children: &Option<Vec<Node>>, moving: bool) -> TokenStream {
+    fn component(
+        &self,
+        path: &TokenStream,
+        props: &[(TokenStream, TokenStream)],
+        children: &Option<Vec<Node>>,
+        moving: bool,
+    ) -> TokenStream {
         let mut fields = TokenStream::new();
-        for ComponentProp { field, value, .. } in props {
+        for (field, value) in props {
             // Only a view's own closure has something to borrow from: the props of the one
             // component a view is (`moving`) are evaluated where the view is written.
             let value = if moving { value.clone() } else { borrowing(value) };
@@ -3345,6 +3331,9 @@ fn passes_keyword(tokens: TokenStream, kw: &str) -> bool {
 /// Which roots the component's handler attributes use: its own, and its script owner's.
 pub(crate) fn handler_scopes(tokens: TokenStream, has_owner: bool) -> (bool, bool) {
     let mut roots = (false, false);
+    // Keep the existing classification of single-name handlers, including Handler props and
+    // handlers forwarded by Rust macros. Only the additional spellings need the markup pass.
+    scope_in_single_names(tokens.clone(), has_owner, &mut roots);
     scope_in_body(tokens, has_owner, &mut roots);
     roots
 }
@@ -3359,8 +3348,6 @@ fn scope_in_body(tokens: TokenStream, has_owner: bool, roots: &mut (bool, bool))
             && is_punct(tokens.get(i - 2), '!')
             && matches!(tokens.get(i - 1), Some(TokenTree::Ident(_)))
         {
-            // The rule body is template tokens, not a call in the component's body.
-            scope_in_opaque_tokens(group.stream(), has_owner, roots);
             continue;
         }
         if i >= 2
@@ -3369,9 +3356,7 @@ fn scope_in_body(tokens: TokenStream, has_owner: bool, roots: &mut (bool, bool))
         {
             let name = tokens.get(i - 2);
             if !is_ident(name, "html") {
-                // An unknown macro may forward tokens to html!, but even its nested html! calls
-                // may be quoted. Keep the old single-name scan at that opaque boundary.
-                scope_in_opaque_tokens(group.stream(), has_owner, roots);
+                // Even a nested html! inside another macro's arguments may be quoted.
                 continue;
             }
             if passes_keyword(group.stream(), "scope") {
@@ -3380,8 +3365,7 @@ fn scope_in_body(tokens: TokenStream, has_owner: bool, roots: &mut (bool, bool))
                 if let Ok(nodes) = Cursor::new(input).nodes(None, false) {
                     scope_in_markup(&nodes, has_owner, roots);
                 } else {
-                    // The name can also belong to a forwarding macro with its own syntax.
-                    scope_in_opaque_tokens(group.stream(), has_owner, roots);
+                    // This could be a different macro named html with its own syntax.
                     continue;
                 }
             }
@@ -3390,11 +3374,11 @@ fn scope_in_body(tokens: TokenStream, has_owner: bool, roots: &mut (bool, bool))
     }
 }
 
-fn scope_in_opaque_tokens(input: TokenStream, has_owner: bool, roots: &mut (bool, bool)) {
+fn scope_in_single_names(input: TokenStream, has_owner: bool, roots: &mut (bool, bool)) {
     let tokens: Vec<_> = input.into_iter().collect();
     for (i, token) in tokens.iter().enumerate() {
         if let TokenTree::Group(group) = token {
-            scope_in_opaque_tokens(group.stream(), has_owner, roots);
+            scope_in_single_names(group.stream(), has_owner, roots);
         } else if is_ident(Some(token), "on")
             && is_punct(tokens.get(i + 1), ':')
             && matches!(tokens.get(i + 2), Some(TokenTree::Ident(_)))
@@ -3421,16 +3405,15 @@ fn scope_in_markup(nodes: &[Node], has_owner: bool, roots: &mut (bool, bool)) {
         match node {
             Node::Element { attrs, children, .. } => {
                 for attr in attrs {
-                    if let Attr::On(_, _, value) = attr {
-                        scope_in_handler(value, has_owner, roots);
+                    if let Attr::On(event, _, value) = attr {
+                        if event.contains(['.', '-', ':']) {
+                            scope_in_handler(value, has_owner, roots);
+                        }
                     }
                 }
                 scope_in_markup(children, has_owner, roots);
             }
-            Node::Component { props, children, .. } => {
-                for value in props.iter().filter_map(|prop| prop.handler.as_ref()) {
-                    scope_in_handler(value, has_owner, roots);
-                }
+            Node::Component { children, .. } => {
                 if let Some(children) = children {
                     scope_in_markup(children, has_owner, roots);
                 }
@@ -3523,7 +3506,7 @@ fn shadows_js(tokens: &[TokenTree]) -> bool {
 
 fn owner_call_args(tokens: &[TokenTree]) -> Option<(usize, &Group)> {
     let [js, first, second, TokenTree::Ident(_), rest @ ..] = tokens else { return None };
-    if !is_ident(Some(js), "js") || !is_punct(Some(first), ':') || !is_punct(Some(second), ':') {
+    if !is_js_name(Some(js)) || !is_punct(Some(first), ':') || !is_punct(Some(second), ':') {
         return None;
     }
     let mut i = 4;
