@@ -407,7 +407,9 @@ export function validateState(s, round, options) {
       exact(s.retirement, ["kind", "evidenceSha256"]);
       assert.ok(["unused", "setup-failed", "native-failed"].includes(s.retirement.kind));
       full(s.retirement.evidenceSha256, /[a-f0-9]{64}/, "retirement evidence hash");
-      assert.ok(s.deletionIntentAt, "retirement requires deletion intent");
+      assert.ok(s.deletionIntentAt || s.retirement.kind === "setup-failed" && s.destroyedAt
+        && s.control?.monitor?.phase === "pending" && !s.control.monitor.registrationSha256 && !s.control.sealed.length,
+      "retirement requires deletion intent or confirmed pre-registration absence");
     } else {
       assert.equal(s.status, "collected");
       assert.ok(s.collectedAt && s.archiveSha256 && s.evidenceSha256 && s.evidence, "deletion requires preserved evidence");
