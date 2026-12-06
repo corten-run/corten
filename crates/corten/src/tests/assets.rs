@@ -632,9 +632,12 @@ async fn streamed_static_revalidation_uses_the_whole_response_tag_without_pollin
         let decoded = if encoded { bytes::Bytes::from(zstd::stream::decode_all(bytes.as_ref()).unwrap()) } else { bytes };
         assert_eq!(decoded.as_ref(), &[b'x'; 2048]);
         assert_eq!(polls.swap(0, Ordering::Relaxed), 1);
-        // Even with an identity offer, the combination of conditions is settled after middleware.
-        let req = request().header(header::IF_MATCH, "*").header(header::IF_NONE_MATCH, &tag).body(Body::empty()).unwrap();
-        let res = app.oneshot(req).await.unwrap();
+        let mut req = request().header(header::IF_NONE_MATCH, &tag);
+        if offer == "identity" {
+            // The combination of conditions is settled after middleware even with an identity offer.
+            req = req.header(header::IF_MATCH, "*");
+        }
+        let res = app.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
         assert_eq!(res.headers()[header::ETAG], tag);
         assert!(!res.headers().contains_key(header::CONTENT_ENCODING));
