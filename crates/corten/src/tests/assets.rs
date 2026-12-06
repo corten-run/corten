@@ -597,7 +597,7 @@ async fn wildcard_static_revalidation_does_not_need_an_etag_on_the_unchanged_fil
             let mut res = next.run(req).await;
             res.headers_mut().remove(header::ETAG);
             if self.copy {
-                let body = std::mem::replace(res.body_mut(), Body::empty());
+                let body = std::mem::take(res.body_mut());
                 let bytes = body.collect().await.unwrap().to_bytes();
                 let copy = bytes.to_vec();
                 assert_ne!(copy.as_ptr(), bytes.as_ptr());

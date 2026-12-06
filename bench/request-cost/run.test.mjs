@@ -144,6 +144,13 @@ async function running(script, args, asked = {}, { preload = true, capability, i
   }
 }
 
+test("count.mjs emits no reset figure if the first counted connection has no reset read", { skip }, async () => {
+  const run = await running("count.mjs", ["--cases", "reset-own", "--json", "--reps", "1"], { STAND_IN_MISSING_RESET: String(WARM + 1) });
+  assert.equal(run.status, 1, run.stderr);
+  assert.match(run.stderr, new RegExp(`trace does not prove a reset after the complete request on connection ${WARM + 1}\\b`));
+  assert.equal(run.stdout, "");
+});
+
 test("reusing an answers directory cannot keep selected captures after a failed screen document control", { skip }, async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "request-cost-answers-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -489,7 +496,7 @@ function seedReadings(at) {
     const drain = scenario?.closingDrain ? { drainReads: {
       case: expect.case, port, ...closingDrainPlan(port), connections: WARM + expect.requests,
     } } : {};
-    const reset = scenario?.bodyReset ? { resetReads: {
+    const reset = turnover === "reset" ? { resetReads: WARM + expect.requests } : scenario?.bodyReset ? { resetReads: {
       case: expect.case, port, ...resetPlan(port), connections: WARM + expect.requests,
     } } : {};
     const offer = scenario?.stalledOffer ? { offerReads: {

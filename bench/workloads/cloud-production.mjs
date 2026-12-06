@@ -495,6 +495,10 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
           }
         };
         for (const row of externalFailures) {
+          if (row.retiredDownload) {
+            checkCustody(() => recheckExternalFailedHost(root, row, manifest));
+            continue;
+          }
           if (!row.stoppedAuditWait) {
             recheckExternalFailedHost(root, row, manifest);
             continue;
