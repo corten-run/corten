@@ -21,6 +21,14 @@ test("pipelined counts omit split, turnover and HTTP/1.0 cases and refuse them w
 
 const answer = (/** @type {string} */ body, more = "", status = "200 OK") => Buffer.from(`HTTP/1.1 ${status}\r\ncontent-length: ${Buffer.byteLength(body, "latin1")}\r\n${more}\r\n${body}`, "latin1");
 
+for (const [field, why] of [["Connection: close", /unexpected Connection: close/], ["Transfer-Encoding: chunked", /Content-Length/]]) {
+  test(`reset-own refuses ${field} on its length-framed kept answer`, () => {
+    const bytes = answer("3", `${field}\r\n`);
+    assert.match(String(unexpected("reset-own", bytes)), why);
+    assert.match(String(recorded("reset-own", bytes).why), why);
+  });
+}
+
 test("prefill cases require HTML with the exact value and rendered bounds", () => {
   const html = "Content-Type: text/html; charset=utf-8\r\n";
   for (const [name, field, value, min, max, step, wrong] of [

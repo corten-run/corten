@@ -25,8 +25,11 @@ function socketReads(onAccept, closing) {
       call = operation.startsWith("accept") || (Number(start[3]) === socket && (receive || shutWrite || closeSocket)) ? start[1] : undefined;
     }
     if (!call || !line.startsWith(call)) return 0;
-    const result = /--> (Success|Failure)\((0x[\da-f]+|\d+)/i.exec(line);
-    if (!result) return 0; // An asynchronous syscall returns on a later line with the same ID.
+    const result = /--> (Success|Failure)\((0x[\da-f]+|\d+)\)/i.exec(line);
+    if (!result) {
+      if (/--> (?:Success|Failure)\(/i.test(line)) throw new Error("malformed syscall result on the accepted-socket trace");
+      return 0; // An asynchronous syscall returns on a later line with the same ID.
+    }
     call = undefined;
     const ok = result[1] === "Success";
     const value = Number(result[2]);
@@ -111,7 +114,7 @@ export function followReads(path, multiple = false, watchClose = false) {
   } : undefined, watchClose === "reset" ? {
     reading: (asked, ok, result) => {
       // Linux EAGAIN before the next head is normal. EOF or any other ending is not a reset.
-      if (reset || !asked || (ok ? result === 0 : result !== 11 && result !== 104)) close.invalid = true;
+      if (reset || !asked || (ok ? result === 0 || result > asked : result !== 11 && result !== 104)) close.invalid = true;
       if (!ok && result === 104) reset = true; // ECONNRESET
     },
     shutWrite: () => { if (!reset) close.invalid = true; },

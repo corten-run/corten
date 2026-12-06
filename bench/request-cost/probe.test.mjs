@@ -35,20 +35,32 @@ test("reset evidence requires ECONNRESET on the accepted socket after the reques
   t.after(() => rmSync(dir, { recursive: true }));
   const path = join(dir, "trace");
   const accept = "SYSCALL[7,1](288) sys_accept4 ( 3, 0x10, 0x20, 526336 ) [sync] --> Success(0x4)";
-  const recv = (result, fd = 4) => `SYSCALL[7,1](45) sys_recvfrom ( ${fd}, 0x123, 128, 0, 0x0, 0x0 ) [sync] --> ${result}`;
+  const recv = (result, fd = 4, size = 128) => `SYSCALL[7,1](45) sys_recvfrom ( ${fd}, 0x123, ${size}, 0, 0x0, 0x0 ) [sync] --> ${result}`;
+  const shut = "SYSCALL[7,1](48) sys_shutdown ( 4, 1 ) [sync] --> Success(0x0)";
   const close = "SYSCALL[7,1](3) sys_close ( 4 ) [sync] --> Success(0x0)";
-  for (const [ok, last] of [[true, recv("Failure(0x68)")], [false, recv("Success(0x0)")],
-    [false, recv("Failure(0x68)", 8)], [false, recv("Failure(0x6e)")], [false, ""]]) {
-    writeFileSync(path, [accept, recv("Success(0x4)"), recv("Failure(0xb)"), last, close, ""].join("\n"));
+  const reset = recv("Failure(0x68)");
+  const whole = recv("Success(0x4)");
+  for (const [label, ok, body] of [
+    ["reset", true, [whole, recv("Failure(0xb)"), reset]],
+    ["EOF", false, [whole, recv("Success(0x0)")]],
+    ["other descriptor", false, [whole, recv("Failure(0x68)", 8)]],
+    ["timeout", false, [whole, recv("Failure(0x6e)")]],
+    ["missing", false, [whole]],
+    ["malformed errno", false, [whole, recv("Failure(0x68not-an-errno)")]],
+    ["impossible length", false, [recv("Success(0x4)", 4, 1), reset]],
+    ["EOF before reset", false, [whole, recv("Success(0x0)"), reset]],
+    ["shut-write before reset", false, [whole, shut, reset]],
+  ]) await t.test(label, async () => {
+    writeFileSync(path, [accept, ...body, close, ""].join("\n"));
     const reads = followReads(path, true, "reset");
     try {
       const observed = reads.resetClosed(1, 4, AbortSignal.timeout(500));
       if (ok) {
         await observed;
         await assert.rejects(reads.resetClosed(1, 5, AbortSignal.timeout(500)), /does not prove a reset/);
-      } else await assert.rejects(observed, /does not prove a reset/);
+      } else await assert.rejects(observed, label === "malformed errno" ? /malformed syscall result/ : /does not prove a reset/);
     } finally { reads.close(); }
-  }
+  });
 });
 
 test("reads may divide a piece but never cross a cut or omit a request", async () => {
