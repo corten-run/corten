@@ -391,6 +391,11 @@ test("the isolated host durability test keeps its own checks without selecting C
 
   assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/apps/rails/app.rb"]),
     { apps: ["rails"], json: false });
+  const jsonInput = "bench/fullstack/apps/aspnet-aot/Dockerfile";
+  assert.ok(existsSync(new URL(jsonInput, root)));
+  for (const changes of [[...paths, jsonInput], [jsonInput, ...paths]]) {
+    assert.deepEqual(selectScope(allApps, changes), { apps: [], json: true });
+  }
   for (const shared of ["bench/workloads/isolated/host-lifetime.mjs", `${path}.bak`]) {
     assert.deepEqual(selectScope(allApps, [...paths, shared]), { apps: allApps, json: true }, shared);
   }
