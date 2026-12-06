@@ -4884,7 +4884,7 @@ pub mod __private {
         T: 'static,
         S: Clone + Send + Sync + 'static,
     {
-        let handler = handler.into_handler();
+        let handler = handler.into_unstaged_handler();
         // Known from the answer's type, folded in a release build.
         if <<H as crate::answer::Signature<T>>::Out as crate::response::IntoResponse>::may_share().0 {
             UnstagedMethods(crate::router::get(super::Watched(handler)))
@@ -5566,6 +5566,14 @@ pub mod __private {
     pub trait RouteHandler<T, S> {
         type Handler: Handler<T, S>;
         fn into_handler(self) -> Self::Handler;
+
+        #[doc(hidden)]
+        fn into_unstaged_handler(self) -> impl Handler<T, S>
+        where
+            Self: Sized,
+        {
+            self.into_handler()
+        }
     }
 
     // One impl per arity, with the bounds of Corten's `Handler` written out (and `S: Clone`, which
@@ -5583,6 +5591,14 @@ pub mod __private {
         #[inline(always)]
         fn into_handler(self) -> F {
             self
+        }
+
+        #[inline]
+        fn into_unstaged_handler(self) -> impl Handler<((),), S> {
+            move || {
+                let answer = self();
+                async move { crate::response::Compact(answer.await) }
+            }
         }
     }
 
@@ -5602,6 +5618,15 @@ pub mod __private {
                 #[inline(always)]
                 fn into_handler(self) -> F {
                     self
+                }
+
+                #[allow(non_snake_case)]
+                #[inline]
+                fn into_unstaged_handler(self) -> impl Handler<(M, $($ty,)* $last,), S> {
+                    move |$($ty: $ty,)* $last: $last| {
+                        let answer = self($($ty,)* $last);
+                        async move { crate::response::Compact(answer.await) }
+                    }
                 }
             }
         };

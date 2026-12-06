@@ -127,6 +127,32 @@ pub trait IntoResponse {
 
     /// The response.
     fn into_response(self) -> Response;
+
+    #[doc(hidden)]
+    #[inline]
+    fn into_compact_response(self, _: CompactHeaders) -> Response
+    where
+        Self: Sized,
+    {
+        self.into_response()
+    }
+}
+
+/// Only the built-in unstaged handler can select this conversion.
+pub struct CompactHeaders;
+
+pub(crate) struct Compact<R>(pub(crate) R);
+
+impl<R: IntoResponse> IntoResponse for Compact<R> {
+    #[inline]
+    fn may_share() -> MayShare {
+        R::may_share()
+    }
+
+    #[inline]
+    fn into_response(self) -> Response {
+        self.0.into_compact_response(CompactHeaders)
+    }
 }
 
 /// A part of a response set on one another value makes, in a tuple before it: headers
@@ -258,12 +284,14 @@ impl<T: IntoResponse, E: IntoResponse> IntoResponse for Result<T, E> {
 
 /// `body` as a response with `content_type`.
 #[inline]
-fn typed(body: Body, content_type: &'static str) -> Response {
+fn typed<const STAGED: bool>(body: Body, content_type: &'static str) -> Response {
     let mut res = Response::new(body);
     let headers = res.headers_mut();
     // Room for the headers `App` adds too, so the map is allocated once, as a page's and JSON's
     // are: a map made by its first header holds six, and grew when the security headers came.
-    *headers = HeaderMap::with_capacity(APP_HEADERS);
+    if STAGED {
+        *headers = HeaderMap::with_capacity(APP_HEADERS);
+    }
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     res
 }
@@ -289,7 +317,12 @@ macro_rules! bodies {
 
             #[inline]
             fn into_response(self) -> Response {
-                typed(Body::from(self), $content_type)
+                typed::<true>(Body::from(self), $content_type)
+            }
+
+            #[inline]
+            fn into_compact_response(self, _: CompactHeaders) -> Response {
+                typed::<false>(Body::from(self), $content_type)
             }
         }
     )*};
@@ -306,6 +339,11 @@ impl IntoResponse for BytesMut {
     fn into_response(self) -> Response {
         self.freeze().into_response()
     }
+
+    #[inline]
+    fn into_compact_response(self, kind: CompactHeaders) -> Response {
+        self.freeze().into_compact_response(kind)
+    }
 }
 
 impl<const N: usize> IntoResponse for [u8; N] {
@@ -317,6 +355,11 @@ impl<const N: usize> IntoResponse for [u8; N] {
     fn into_response(self) -> Response {
         self.to_vec().into_response()
     }
+
+    #[inline]
+    fn into_compact_response(self, kind: CompactHeaders) -> Response {
+        self.to_vec().into_compact_response(kind)
+    }
 }
 
 impl<const N: usize> IntoResponse for &'static [u8; N] {
@@ -327,6 +370,11 @@ impl<const N: usize> IntoResponse for &'static [u8; N] {
 
     fn into_response(self) -> Response {
         self.as_slice().into_response()
+    }
+
+    #[inline]
+    fn into_compact_response(self, kind: CompactHeaders) -> Response {
+        self.as_slice().into_compact_response(kind)
     }
 }
 

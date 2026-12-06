@@ -193,6 +193,19 @@ async fn unstaged_serves(req: Req) -> String {
     format!("{} {}", serves("/ping"), serves("/page"))
 }
 
+#[tokio::test]
+async fn unstaged_plain_bodies_start_with_only_the_small_header_map() {
+    let router = App::new(unstaged_url::router()).router();
+    let mut small = http::HeaderMap::new();
+    small.insert(http::header::CONTENT_TYPE, http::HeaderValue::from_static("text/plain; charset=utf-8"));
+    for (path, text) in [("/ping", "pong"), ("/where/7", "7 /where/7")] {
+        let (status, headers, body) = call_with(router.clone(), "GET", path, None, None).await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, text));
+        assert_eq!(headers.len(), 3);
+        assert_eq!(headers.capacity(), small.capacity(), "{path}: reserve only for the unstaged headers");
+    }
+}
+
 /// `unstaged` sends the handler's answer as it made it, with `nosniff` and
 /// `Content-Security-Policy: sandbox` always added, after the host check: no other security headers,
 /// `Cache-Control` (unless it sets a cookie), error page or tag. It answers reads only. The route

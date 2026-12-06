@@ -1,0 +1,1 @@
+- An unstaged handler that returns plain text or bytes directly uses a smaller response header map, so an idle connection holds less memory after the reply. Staged handlers still reserve room for their headers. [#2132 An idle connection holds 742 bytes (9.6%) more after one request on 0.3.0's candidate than on 0.2.0](https://github.com/corten-run/corten/issues/2132)

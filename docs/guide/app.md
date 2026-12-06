@@ -1428,9 +1428,11 @@ after commit, `89e1d0f16`):
 | unknown URL, HTML 404 page | 17,687 | 17,680 | 15,328 | 15,321 |
 | text from an [`unstaged`](#a-route-outside-the-stages) route (`ROUTER_TARGET=unstaged`) | 5,225 | 5,571 | 4,418 | 4,525 |
 
-The last row is the cost: an unstaged text answer gets the same room and holds three headers
-(its `Content-Type`, `nosniff` and `sandbox`), as an unstaged JSON answer already did, and the
-larger block is one glibc's thread cache does not hold.
+The last row measured the cost when an unstaged text answer got the same room as a staged
+answer but held only three headers (its `Content-Type`, `nosniff` and `sandbox`). The larger
+block is one glibc's thread cache does not hold. An unstaged handler that returns plain text
+or bytes directly now uses the smaller header map; staged handlers still reserve room for the
+headers their stages add.
 
 The last stage used to give every answer each security header and its `Cache-Control` by a
 lookup and an insert. Each scope (the app, an area, an API) now keeps the lines those give an
