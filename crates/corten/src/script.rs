@@ -204,13 +204,13 @@
 //! fn RemoveButton() -> impl Render {
 //!     html! {
 //!         <button type="button" on:document:keydown={(js::remove::<_>(scope))}>"Remove"</button>
-//!         <span on:document:focus={true.then_some(js::remove(scope))}></span>
+//!         <span on:document:focusin={true.then_some(js::remove(scope))}></span>
 //!     }
 //! }
 //!
 //! let html = CartLine { name: "Lamp" }.to_html();
 //! assert!(html.starts_with(r#"<li data-scope="cart-line""#), "{html}");
-//! assert!(html.contains(r#"<button type="button" data-on='document.keydown:cart_line.remove($c)'>Remove</button><span data-on='document.focus:cart_line.remove($c)'></span>"#), "{html}");
+//! assert!(html.contains(r#"<button type="button" data-on='document.keydown:cart_line.remove($c)'>Remove</button><span data-on='document.focusin:cart_line.remove($c)'></span>"#), "{html}");
 //! ```
 //!
 //! ```compile_fail,E0080
