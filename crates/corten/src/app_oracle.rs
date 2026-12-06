@@ -14,13 +14,19 @@ where
     }
     let service = hyper::service::service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
         let mut connection = connection.clone();
-        let mut req = req.map(|body| crate::body::Body::new(crate::extract::Arriving(body)));
-        let offer = crate::upgrade::HyperOffer::for_request(&mut req);
-        let answered = tower_service::Service::call(&mut connection, req);
         async move {
-            let mut res = answered.await?;
+            use http_body::Body as _;
+            let mut req = req.map(|body| {
+                if body.is_end_stream() {
+                    crate::body::Body::new(http_body_util::Empty::<bytes::Bytes>::new())
+                } else {
+                    crate::body::Body::new(crate::extract::Arriving(body))
+                }
+            });
+            let offer = crate::upgrade::oracle::HyperOffer::for_request(&mut req);
+            let mut res = tower_service::Service::call(&mut connection, req).await?;
             if res.status() == http::StatusCode::SWITCHING_PROTOCOLS {
-                crate::upgrade::finish_hyper(offer.as_ref(), &mut res, crate::watch::Answered::discard);
+                crate::upgrade::oracle::finish_hyper(offer.as_ref(), &mut res, crate::watch::Answered::discard);
             }
             Ok::<_, Infallible>(res)
         }

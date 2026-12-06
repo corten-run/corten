@@ -21,9 +21,14 @@ use http::Method;
 use http::StatusCode;
 use http::Version;
 #[cfg(test)]
-use hyper::upgrade::{OnUpgrade, Upgraded};
+#[path = "upgrade_oracle.rs"]
+pub(crate) mod oracle;
 #[cfg(test)]
-use hyper_util::rt::TokioIo;
+use oracle::{On, Registered};
+#[cfg(not(test))]
+type On = Native;
+#[cfg(not(test))]
+type Registered = Native;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::{Abort, Error, Signal};
@@ -165,12 +170,7 @@ impl Upgrade {
             return Err(Error::corten("a switch from another site's page is refused, as a cross-site write is")
                 .with_status(StatusCode::FORBIDDEN));
         }
-        let on = parts.extensions.remove::<Native>().map(On::Native);
-        #[cfg(test)]
-        let on = on.or_else(|| {
-            let request = parts.extensions.remove::<HyperRequest>()?;
-            Some(On::Hyper(request, parts.extensions.remove::<OnUpgrade>()?))
-        });
+        let on = On::take(parts);
         let Some(on) = on else {
             return Err(Error::corten(
                 "this connection cannot switch protocols: an HTTP/1.1 connection served by corten::serve can (not HTTP/2, not a test's app.test())",
@@ -280,24 +280,7 @@ impl Upgrade {
     {
         let mut res = StatusCode::SWITCHING_PROTOCOLS.into_response();
         *res.headers_mut() = headers;
-        let registered = match on {
-            #[cfg(test)]
-            On::Hyper(request, on) => {
-                let start: StartHyper = Box::new(|on| {
-                    tokio::spawn(async move {
-                        let Ok(upgraded) = on.await else { return };
-                        work(Stream(StreamIo::Hyper(TokioIo::new(upgraded))), run).await;
-                    });
-                });
-                request.0.register((on, start)).then_some(Registered::Hyper(request))
-            }
-            On::Native(native) => native
-                .0
-                .register(Box::new(|stream| {
-                    tokio::spawn(work(stream, run));
-                }))
-                .then_some(Registered::Native(native)),
-        };
+        let registered = on.register(run);
         Switch { res, registered, websocket }
     }
 }
@@ -316,36 +299,32 @@ where
     }
 }
 
-enum On {
-    #[cfg(test)]
-    Hyper(HyperRequest, OnUpgrade),
-    Native(Native),
-}
-
-impl On {
-    fn wire_key(&self) -> Option<&WebSocketKey> {
-        match self {
-            #[cfg(test)]
-            Self::Hyper(request, _) => request.0.websocket_key.as_ref(),
-            Self::Native(native) => native.0.websocket_key.as_ref(),
-        }
-    }
-}
-
 /// This request's offer on the own connection, which starts its work on the socket.
 #[derive(Clone)]
 pub(crate) struct Native(Arc<Offer<Start>>);
 
-/// This request's offer on hyper's connection, which starts its work with hyper's upgrade.
-#[derive(Clone)]
-#[cfg(test)]
-struct HyperRequest(Arc<Offer<HyperWork>>);
-
-/// The offer a [`Switch`] registered its work with.
-enum Registered {
-    Native(Native),
-    #[cfg(test)]
-    Hyper(HyperRequest),
+impl Native {
+    #[cfg(not(test))]
+    fn take(parts: &mut Parts) -> Option<Self> {
+        parts.extensions.remove()
+    }
+    fn wire_key(&self) -> Option<&WebSocketKey> {
+        self.0.websocket_key.as_ref()
+    }
+    fn register<F, Fut>(self, run: F) -> Option<Self>
+    where
+        F: FnOnce(Stream, Signal) -> Fut + Send + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.0
+            .register(Box::new(|stream| {
+                tokio::spawn(work(stream, run));
+            }))
+            .then_some(self)
+    }
+    fn mark(self, res: &mut Response, selected: Selection, subprotocol: Subprotocol) {
+        res.extensions_mut().insert(Commit(self, selected, subprotocol));
+    }
 }
 
 /// The marker a [`Switch`] adds when it is converted to a response: which request's helper
@@ -359,11 +338,6 @@ enum Registered {
 /// commits by its own; the foreign marker authorizes nothing and starts nothing.
 #[derive(Clone)]
 struct Commit(Native, Selection, Subprotocol);
-
-/// [`Commit`] on hyper's connection.
-#[derive(Clone)]
-#[cfg(test)]
-struct HyperCommit(HyperRequest, Selection, Subprotocol);
 
 /// The `Sec-WebSocket-Protocol` a [`Switch`] carried when it became a response: a WebSocket's
 /// final 101 must carry the same, as it must name the same `Upgrade` ([`Selection`]).
@@ -461,11 +435,6 @@ impl WebSocketKey {
 }
 
 type Start = Box<dyn FnOnce(Stream) + Send>;
-#[cfg(test)]
-type StartHyper = Box<dyn FnOnce(OnUpgrade) + Send>;
-#[cfg(test)]
-type HyperWork = (OnUpgrade, StartHyper);
-
 enum Pending<W> {
     Open,
     Work(W),
@@ -504,7 +473,7 @@ impl Offered {
         I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
         if let Pending::Work(start) = self.native.0.close() {
-            start(Stream(StreamIo::Native(Box::new(Switched { io, prefix }))));
+            start(Stream(Box::new(Switched { io, prefix })));
         }
     }
 }
@@ -515,105 +484,14 @@ impl Drop for Offered {
     }
 }
 
-/// The end of a request's offer on hyper's connection that the future handing hyper its answer
-/// holds, as [`Offered`] is the own connection's. Dropped with that future, it drops the work
-/// and hyper's upgrade handle the request registered unless the final 101 started them, even
-/// if middleware kept the response's marker. A raw `OnUpgrade` stays on the request for an app
-/// that takes it, and is not checked here.
-#[cfg(test)]
-pub(crate) struct HyperOffer(HyperRequest);
-
-#[cfg(test)]
-impl HyperOffer {
-    /// Only a request hyper keeps an upgrade for has one; for any other this is one look at
-    /// extensions, which are empty.
-    #[inline]
-    pub(crate) fn for_request<B>(req: &mut http::Request<B>) -> Option<Self> {
-        if req.extensions().get::<OnUpgrade>().is_some() && req.method() == Method::GET {
-            Self::capture(req)
-        } else {
-            None
-        }
-    }
-
-    /// hyper keeps an upgrade for an HTTP/1.1 request with an `Upgrade` line whatever its
-    /// `Connection` says; the request offers a switch, as on the own connection
-    /// ([`Offered::from_upgrade`]), only if the `Connection` it came with names `upgrade`.
-    #[cold]
-    fn capture<B>(req: &mut http::Request<B>) -> Option<Self> {
-        if !connection_upgrades(req.headers()) {
-            return None;
-        }
-        let request = HyperRequest(Arc::new(Offer::new(req.headers())));
-        req.extensions_mut().insert(request.clone());
-        Some(Self(request))
-    }
-}
-
-#[cfg(test)]
-impl Drop for HyperOffer {
-    fn drop(&mut self) {
-        drop(self.0 .0.close());
-    }
-}
-
 /// Whether a 101 carries a helper's marker of either connection: its access event waits for
 /// the connection, which sends it as this request's switch or replaces it ([`Commit`]).
 pub(crate) fn has_commit<B>(res: &http::Response<B>) -> bool {
     #[cfg(test)]
-    if res.extensions().get::<HyperCommit>().is_some() {
+    if oracle::has_commit(res) {
         return true;
     }
     res.extensions().get::<Commit>().is_some()
-}
-
-/// At the final 101 on hyper's connection, as Corten's service hands it to hyper: the one place
-/// the helper's work is started there. A 101 that carries this request's marker and still
-/// selects what the helper selected starts it, waiting on hyper's upgrade, which yields the
-/// socket once hyper has sent the 101, and goes without a body, `Content-Length` or
-/// `Transfer-Encoding`, as on the own connection. One with a marker of either connection that does not
-/// becomes an empty 500 that closes, as on the own connection. Only a 101 with no marker at all
-/// (a raw hyper upgrade) is hyper's.
-#[cold]
-#[cfg(test)]
-pub(crate) fn finish_hyper<B>(offer: Option<&HyperOffer>, res: &mut http::Response<B>, empty: impl FnOnce(&mut B))
-where
-    B: http_body::Body,
-{
-    let commit = res.extensions_mut().remove::<HyperCommit>();
-    if commit.is_none() && res.extensions().get::<Commit>().is_none() {
-        return;
-    }
-    let access = res.extensions_mut().remove::<crate::access::Deferred>();
-    let work = commit.and_then(|HyperCommit(request, selected, subprotocol)| {
-        offer.filter(|offer| Arc::ptr_eq(&offer.0 .0, &request.0) && request.0.accepts(res, &selected, &subprotocol))
-    });
-    if let Some(offer) = work {
-        // A 101 has no content (RFC 9110 15.2.2): a body and framing lines a layer gave it are not
-        // sent, as on the own connection, where hyper would write the length it was given.
-        let headers = res.headers_mut();
-        headers.remove(header::CONTENT_LENGTH);
-        headers.remove(header::TRANSFER_ENCODING);
-        empty(res.body_mut());
-        if let Pending::Work((on, start)) = offer.0 .0.close() {
-            start(on);
-        }
-    } else {
-        let headers =
-            [(header::CACHE_CONTROL, crate::cache::PRIVATE_NO_STORE), (header::CONNECTION, HeaderValue::from_static("close"))];
-        let (parts, _) = crate::cache::unshared((StatusCode::INTERNAL_SERVER_ERROR, headers).into_response()).into_parts();
-        *res.headers_mut() = parts.headers;
-        *res.extensions_mut() = parts.extensions;
-        *res.status_mut() = parts.status;
-        *res.version_mut() = parts.version;
-        empty(res.body_mut());
-        if access.is_none() {
-            tracing::warn!(target: "corten::h1", app_status = 101u16, wire_status = 500u16, "a 101 did not carry a valid switch for its current request");
-        }
-    }
-    if let Some(access) = access {
-        access.write(res);
-    }
 }
 
 impl<W> Offer<W> {
@@ -863,15 +741,7 @@ impl IntoResponse for Switch {
         if let Some(registered) = registered {
             let selected = if websocket { Selection::WebSocket } else { Selection::from_headers(res.headers()) };
             let subprotocol = Subprotocol::from_headers(res.headers());
-            match registered {
-                Registered::Native(native) => {
-                    res.extensions_mut().insert(Commit(native, selected, subprotocol));
-                }
-                #[cfg(test)]
-                Registered::Hyper(request) => {
-                    res.extensions_mut().insert(HyperCommit(request, selected, subprotocol));
-                }
-            }
+            registered.mark(&mut res, selected, subprotocol);
         }
         res
     }
@@ -942,24 +812,14 @@ impl<A: crate::Answer> crate::Answer for SwitchOr<A> {
 /// The work on it ends when the client closes it (a read gives 0) or the work returns, and its
 /// [`Signal`] aborts with [`Abort::Shutdown`] when the app begins to shut down; the work is
 /// not waited for then.
-pub struct Stream(StreamIo);
-
-enum StreamIo {
-    #[cfg(test)]
-    Hyper(TokioIo<Upgraded>),
-    Native(Box<dyn Transport>),
-}
+pub struct Stream(Box<dyn Transport>);
 
 trait Transport: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Transport for T {}
 
 impl Stream {
     fn io(&mut self) -> Pin<&mut dyn Transport> {
-        Pin::new(match &mut self.0 {
-            #[cfg(test)]
-            StreamIo::Hyper(io) => io,
-            StreamIo::Native(io) => io.as_mut(),
-        })
+        Pin::new(self.0.as_mut())
     }
 }
 
@@ -987,11 +847,7 @@ impl AsyncWrite for Stream {
     }
 
     fn is_write_vectored(&self) -> bool {
-        match &self.0 {
-            #[cfg(test)]
-            StreamIo::Hyper(io) => io.is_write_vectored(),
-            StreamIo::Native(io) => io.is_write_vectored(),
-        }
+        self.0.is_write_vectored()
     }
 }
 
