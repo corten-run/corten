@@ -54,7 +54,7 @@ fn QuotedHandlerSpelling() -> impl Render {
 fn RenamedQuotingMacro() -> impl Render {
     html! {
         <div>{show_markup!(<button on:sl-change={shared::run(scope)}></button>)}</div>
-        <span></span>
+        <span>{show_markup!(html! { <button on:sl-change={shared::run(scope)}></button> })}</span>
     }
 }
 
@@ -62,7 +62,7 @@ fn RenamedQuotingMacro() -> impl Render {
 fn a_dashed_handler_spelling_in_a_renamed_quoting_macro_does_not_add_a_root() {
     let html = RenamedQuotingMacro {}.to_html();
     assert!(html.starts_with("<div>&lt;button"), "{html}");
-    assert!(html.ends_with("</div><span></span>"), "{html}");
+    assert!(html.contains("</div><span>html!"), "{html}");
 }
 
 #[component]
@@ -82,6 +82,24 @@ fn a_scope_handler_in_aliased_markup_marks_the_root() {
     assert_eq!(
         AliasedHandlerMarkup {}.to_html(),
         r#"<div data-scope="aliased-handler-markup"><button data-on='click:shared.run($c)'></button></div>"#,
+    );
+}
+
+macro_rules! forward_fragment {
+    (true; $($markup:tt)*) => { html! { $($markup)* } };
+}
+
+#[component]
+fn ForwardedHandlerMarkup() -> impl Render {
+    let button = forward_fragment!(true; <button on:click={shared::run(scope)}></button>);
+    html! { <div>{button}</div> }
+}
+
+#[test]
+fn a_single_name_handler_forwarded_by_a_macro_keeps_its_root() {
+    assert_eq!(
+        ForwardedHandlerMarkup {}.to_html(),
+        r#"<div data-scope="forwarded-handler-markup"><button data-on='click:shared.run($c)'></button></div>"#,
     );
 }
 

@@ -227,6 +227,28 @@
 //! }
 //! ```
 //!
+//! A disabled local import cannot hide the owner's script or supply its missing root:
+//!
+//! ```compile_fail,E0080
+//! use corten::prelude::*;
+//!
+//! #[component(js)]
+//! pub fn CartLine<'a>(name: &'a str) -> impl Render {
+//!     html! { <li>{name}<RemoveButton /></li> }
+//! }
+//!
+//! #[component(js = CartLine)]
+//! fn RemoveButton() -> impl Render {
+//!     html! {
+//!         <button on:click={{
+//!             #[cfg(any())]
+//!             use corten::script as js;
+//!             js::remove(scope)
+//!         }}>"Remove"</button>
+//!     }
+//! }
+//! ```
+//!
 //! The owner has a script, or `js = Owner` does not compile:
 //!
 //! ```compile_fail,E0432

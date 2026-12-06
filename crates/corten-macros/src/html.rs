@@ -9,7 +9,8 @@ use proc_macro::{Delimiter, Group, Ident, Span, TokenStream, TokenTree};
 mod nesting;
 
 use crate::tokens::{
-    compile_error, err, escape, is_ident, is_punct, literal, literal_text, parens, q, stream, string_value, Error,
+    compile_error, conditional_attr_before, err, escape, is_ident, is_punct, literal, literal_text, parens, q, stream,
+    string_value, Error,
 };
 
 /// The separator before another segment of an attribute name, such as `on:document:keydown`.
@@ -3353,19 +3354,25 @@ fn scope_in_body(tokens: TokenStream, has_owner: bool, roots: &mut (bool, bool))
     let has_owner = has_owner && !shadows_js(&tokens);
     for (i, token) in tokens.iter().enumerate() {
         let TokenTree::Group(group) = token else { continue };
-        if i >= 2 && is_punct(tokens.get(i - 1), '!') {
+        if i >= 2
+            && is_punct(tokens.get(i - 1), '!')
+            && matches!(tokens.get(i - 2), Some(TokenTree::Ident(name)) if !KEYWORDS.contains(&name.to_string().as_str()))
+        {
             let name = tokens.get(i - 2);
             if ["stringify", "quote", "quote_spanned"].iter().any(|quoted| is_ident(name, quoted)) {
                 continue;
             }
-            if matches!(name, Some(TokenTree::Ident(_))) && passes_keyword(group.stream(), "scope") {
+            if !is_ident(name, "html") {
+                // An unknown macro may forward tokens to html!, but even its nested html! calls
+                // may be quoted. Keep the old single-name scan at that opaque boundary.
+                scope_in_opaque_tokens(group.stream(), has_owner, roots);
+                continue;
+            }
+            if passes_keyword(group.stream(), "scope") {
                 let (_, input) = inside_marker(group.stream());
                 let (_, input) = scope_marker(input);
                 if let Ok(nodes) = Cursor::new(input).nodes(None, false) {
-                    // An unknown macro can be an alias of `html!` or a consumer of raw tokens.
-                    // Preserve recognition of single-name handlers there, as before, without
-                    // extending that assumption to the new compound names.
-                    scope_in_markup(&nodes, is_ident(name, "html"), has_owner, roots);
+                    scope_in_markup(&nodes, has_owner, roots);
                 }
             }
         }
@@ -3373,30 +3380,54 @@ fn scope_in_body(tokens: TokenStream, has_owner: bool, roots: &mut (bool, bool))
     }
 }
 
-fn scope_in_markup(nodes: &[Node], compound_events: bool, has_owner: bool, roots: &mut (bool, bool)) {
+fn scope_in_opaque_tokens(input: TokenStream, has_owner: bool, roots: &mut (bool, bool)) {
+    let tokens: Vec<_> = input.into_iter().collect();
+    for (i, token) in tokens.iter().enumerate() {
+        if let TokenTree::Group(group) = token {
+            scope_in_opaque_tokens(group.stream(), has_owner, roots);
+        } else if is_ident(Some(token), "on")
+            && is_punct(tokens.get(i + 1), ':')
+            && matches!(tokens.get(i + 2), Some(TokenTree::Ident(_)))
+            && is_punct(tokens.get(i + 3), '=')
+        {
+            if let Some(TokenTree::Group(value)) = tokens.get(i + 4) {
+                if passes_keyword(value.stream(), "scope") {
+                    let start: Vec<_> = value.stream().into_iter().take(3).collect();
+                    let owner =
+                        has_owner && is_ident(start.first(), "js") && is_punct(start.get(1), ':') && is_punct(start.get(2), ':');
+                    if owner {
+                        roots.1 = true;
+                    } else {
+                        roots.0 = true;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn scope_in_markup(nodes: &[Node], has_owner: bool, roots: &mut (bool, bool)) {
     for node in nodes {
         match node {
             Node::Element { attrs, children, .. } => {
                 for attr in attrs {
-                    if let Attr::On(name, _, value) = attr {
-                        if compound_events || !name.contains(['-', ':', '.']) {
-                            scope_in_handler(value, has_owner, roots);
-                        }
+                    if let Attr::On(_, _, value) = attr {
+                        scope_in_handler(value, has_owner, roots);
                     }
                 }
-                scope_in_markup(children, compound_events, has_owner, roots);
+                scope_in_markup(children, has_owner, roots);
             }
             Node::Component { props, children, .. } => {
                 for value in props.iter().filter_map(|prop| prop.handler.as_ref()) {
                     scope_in_handler(value, has_owner, roots);
                 }
                 if let Some(children) = children {
-                    scope_in_markup(children, compound_events, has_owner, roots);
+                    scope_in_markup(children, has_owner, roots);
                 }
             }
             Node::Block { bodies, .. } => {
                 for body in bodies {
-                    scope_in_markup(body, compound_events, has_owner, roots);
+                    scope_in_markup(body, has_owner, roots);
                 }
             }
             _ => {}
@@ -3432,6 +3463,10 @@ fn shadows_js(tokens: &[TokenTree]) -> bool {
         }
     }
     tokens.iter().enumerate().any(|(i, token)| {
+        // A cfg may remove the local item. Do not use it to drop the owner's root proof.
+        if (is_ident(Some(token), "use") || is_ident(Some(token), "mod")) && conditional_attr_before(&tokens[..i]).is_some() {
+            return false;
+        }
         if is_ident(Some(token), "use") {
             let end = tokens[i + 1..].iter().position(|t| is_punct(Some(t), ';'));
             end.is_some_and(|len| imports_js(&tokens[i + 1..i + 1 + len], false))

@@ -10,7 +10,7 @@ use proc_macro::{Delimiter, Group, Ident, Punct, Spacing, Span, TokenStream, Tok
 
 use crate::{
     style::Css,
-    tokens::{err, is_ident, is_punct, literal, q, stream, Error},
+    tokens::{conditional_attr_before, err, is_ident, is_punct, literal, q, stream, Error},
 };
 
 /// `css` (the component's own `{name}.css`) or `css = path::Owner` (another component's, from
@@ -674,7 +674,7 @@ fn refs(
                 if !own_script {
                     return err(n.span(), "only the owner of a script (#[component(js)]) can export a ref");
                 }
-                if let Some(span) = conditional_ref_attr(&tokens[..i]) {
+                if let Some(span) = conditional_attr_before(&tokens[..i]) {
                     return err(span, "an exported ref cannot be conditional; put the condition on the component instead");
                 }
                 let name = record(n, true)?;
@@ -756,21 +756,6 @@ fn refs(
     let mut copy = Group::new(Delimiter::Brace, stream(out));
     copy.set_span(body.span());
     Ok((copy, found, items))
-}
-
-fn conditional_ref_attr(mut before: &[TokenTree]) -> Option<Span> {
-    while let [rest @ .., TokenTree::Punct(hash), TokenTree::Group(attr)] = before {
-        if hash.as_char() != '#' || attr.delimiter() != Delimiter::Bracket {
-            break;
-        }
-        // A raw identifier (`r#cfg`) names the same attribute.
-        let name = attr.stream().into_iter().next().map(|t| t.to_string());
-        if matches!(name.as_deref().map(|n| n.strip_prefix("r#").unwrap_or(n)), Some("cfg" | "cfg_attr")) {
-            return Some(hash.span());
-        }
-        before = rest;
-    }
-    None
 }
 
 fn ref_name(n: &Ident) -> Result<String, Error> {
