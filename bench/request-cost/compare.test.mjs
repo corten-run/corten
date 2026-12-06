@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
 import { RUNS, STOPPED, allocatorReport, compare, declared, figure, over, readings } from "./compare.mjs";
 import { WARM, median } from "./figures.mjs";
 import { REFUSAL } from "./own-http1.mjs";
@@ -1815,10 +1816,9 @@ test("a single verified observation reports only the head readings, and fails on
   assert.match(incomplete.markdown, /Its evidence is incomplete: .*allocations has no figure on head.*idle memory .* has no figure on head.*`get` has no answer on head/);
 });
 
-function hostedPair(t, single = false) {
+function hostedPair(t, single = false, id = { run: "123", attempt: "2", merge: "a".repeat(40), base: "b".repeat(40), head: "c".repeat(40) }) {
   const at = builds(t);
   const root = dirname(at.base);
-  const id = { run: "123", attempt: "2", merge: "a".repeat(40), base: "b".repeat(40), head: "c".repeat(40) };
   const hash = (text) => createHash("sha256").update(text).digest("hex");
   const probes = ["probe", single ? "probe" : "other probe"];
   mkdirSync(join(root, "bin"));
@@ -1857,6 +1857,56 @@ test("the two hosted artifacts reproduce the ordinary verdict without mixing pro
     assert.equal(existsSync(join(out, "base", "answers", "get.http")), !single);
     assert.deepEqual(JSON.parse(readFileSync(join(out, "runners.json"), "utf8")).map((r) => [r.part, r.cpu]), [["kept", 0], ["turnover", 1]]);
   }
+});
+
+test("the hosted commands agree on the exact merge, pair and attempt", { skip: process.platform !== "linux" }, (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "request-cost-hosted-checkout-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const tools = join(cwd, "tools");
+  mkdirSync(tools);
+  writeFileSync(join(tools, "valgrind"), "#!/bin/sh\nprintf '%s\\n' 'fixture-valgrind'\n", { mode: 0o755 });
+  const env = fixtureGitEnv({ PATH: tools + ":" + process.env.PATH, GITHUB_RUN_ID: "123", GITHUB_RUN_ATTEMPT: "2" });
+  const run = (program, args, vars = {}) => spawnSync(program, args, { cwd, env: { ...env, ...vars }, encoding: "utf8", timeout: 10_000 });
+  const git = (...args) => {
+    const result = run("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", ...args]);
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  const commit = (message) => {
+    git("commit", "--allow-empty", "-qm", message);
+    return git("rev-parse", "HEAD");
+  };
+  git("init", "-qb", "main");
+  const base = commit("fork point");
+  git("switch", "-qc", "change");
+  const head = commit("PR head");
+  git("switch", "-q", "main");
+  const firstParent = commit("main advanced");
+  git("merge", "--no-ff", "--no-edit", "change");
+  const merge = git("rev-parse", "HEAD");
+  assert.notEqual(base, firstParent);
+  const { root, out, artifacts, collection } = hostedPair(t, false, { run: "123", attempt: "2", merge, base, head });
+  const shard = (args, vars = {}) => run(process.execPath, [join(kit, "shards.mjs"), ...args], { GITHUB_SHA: merge, ...vars });
+  const wrong = shard(["restore", root], { GITHUB_SHA: head });
+  assert.equal(wrong.status, 1);
+  assert.match(wrong.stderr, /checkout differs from hosted merge commit/);
+  const restore = shard(["restore", root]);
+  assert.equal(restore.status, 0, restore.stderr);
+  for (const part of /** @type {const} */ (["kept", "turnover"])) {
+    const plan = readings({ part }).map(({ file, script, options }) => [file, script, ...options].join(" ")).join("\n");
+    writeFileSync(join(root, "readings"), plan + "\n");
+    const seal = shard(["seal", root, part, artifacts[part], "0"]);
+    assert.equal(seal.status, 0, seal.stderr);
+  }
+  const args = ["assemble", root, artifacts.kept, artifacts.turnover, out];
+  const stale = shard(args, { GITHUB_RUN_ATTEMPT: "3" });
+  assert.equal(stale.status, 1);
+  assert.match(stale.stderr, /shard receipt or evidence does not match/);
+  assert.equal(existsSync(out), false);
+  const assembled = shard(args);
+  assert.equal(assembled.status, 0, assembled.stderr);
+  const verdict = compare(join(out, "base"), join(out, "head"), { description: counting, collection });
+  assert.equal(verdict.status, 0, verdict.markdown);
 });
 
 test("hosted assembly refuses missing, swapped, stale, or changed shard evidence before producing a verdict", (t) => {
