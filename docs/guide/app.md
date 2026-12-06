@@ -235,8 +235,11 @@ not open `CONNECT` tunnels.
 On Corten's connection, a reply that sends a body of exact size can carry no `Content-Length`
 but that size: one that says another, or is not a number, is refused with none of the reply
 sent and the connection closed, where hyper writes it as given and the bytes after the body
-would be read as the next answer. A `204` is sent without a `Content-Length`, which hyper
-writes if the reply has one.
+would be read as the next answer. When Corten's encoder refuses a reply's head, it logs one
+warning before closing: `cannot send response head; closing connection`, followed by the reason.
+Use the `corten::h1` target to filter the warning in a subscriber; Corten's default subscriber
+omits the target from the line. The warning does not include header values or app-supplied header
+names. A `204` is sent without a `Content-Length`, which hyper writes if the reply has one.
 
 An HTTP/1.0 client receives HTTP/1.0 answers. Its connection closes by default; an exact
 `keep-alive` token in any `Connection` line opts in, unless any line says `close`. A reply
