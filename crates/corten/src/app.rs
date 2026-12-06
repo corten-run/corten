@@ -2485,6 +2485,7 @@ struct OwnConnection {
 impl OwnConnection {
     // The task belongs to the accepted stream, not the listener. Both accept loops use the
     // same task and poll function; the wrapping step is constructed inside the task.
+    #[inline(always)] // Move the step into the task without copying it across a call boundary.
     fn spawn<W, Raw, F, Io, E, D>(self, wrap: Arc<W>, io: Raw, connection: Connection)
     where
         Raw: Send + 'static,
