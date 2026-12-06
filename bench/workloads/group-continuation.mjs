@@ -525,12 +525,13 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
     }
     const blocked = history.some(unresolved);
     const last = history.at(-1), retained = history.find(({ outcome }) => outcome === "retained-download");
-    if ((!admittedGroup || admittedGroup === group) && !blocked && !result && !historical
+    const retiredOriginal = retained && retiredDownloads.has(retained.attemptRoot);
+    if (!retiredOriginal && (!admittedGroup || admittedGroup === group) && !blocked && !result && !historical
         && last?.outcome === "native-failed-retired" && retained?.replacementRound === last.round) {
       try { settlement(retained); }
       catch (error) { if (admittedGroup) throw error; }
     }
-    const canRetry = (!retained || !historical && settledReplacements.has(group))
+    const canRetry = !retiredOriginal && (!retained || !historical && settledReplacements.has(group))
       && !blocked && !result && slots.has(group) && (retryable(last) || retained && unlaunched.has(last.attemptRoot));
     if (!admittedGroup && rosterChanged) {
       catalogNeedsResult = true;
@@ -538,7 +539,8 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
     }
     rows.push({ group, outcome: blocked ? "blocked" : result ? result.outcome : slots.has(group) ? last.outcome : "missing",
       ...(blocked ? { unresolved: true } : {}), ...(result ? admittedGroup ? { knownResult: true } : { result } : {}),
-      ...(canRetry ? { retryable: true } : {}), ...(retained === last && last?.replacementRound ? { replacementRound: last.replacementRound } : {}), attempts: history });
+      ...(canRetry ? { retryable: true } : {}), ...(retiredOriginal && !result ? { retryBlocked: "retired-original" } : {}),
+      ...(!retiredOriginal && retained === last && last?.replacementRound ? { replacementRound: last.replacementRound } : {}), attempts: history });
   }
   const priorAttempts = (selected, replacement) => attempts.get(admittedGroup)
     .filter((row) => retryable(row) || replacement && unlaunched.has(row.attemptRoot)

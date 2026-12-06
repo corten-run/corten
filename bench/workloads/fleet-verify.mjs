@@ -433,6 +433,7 @@ const retainedDownloadFile = "retained-download.json";
 const retainedAbandonmentFile = "retained-download-abandonment.json";
 const retiredDownloadFile = "retained-download-retired.json";
 const archiveObservation = "results.tgz.expected.sha256";
+const retainedPin = ({ sha256, stamp }) => digest(JSON.stringify([sha256, stamp.map(String)]));
 
 function retainedDownloadConflict(name) {
   if (name === "operation.lock" || name === "results.tgz.download" || name === archiveObservation) return false;
@@ -487,10 +488,9 @@ export function retainedDownloadBinding(fleet) {
   "retained download records changed");
   const intentSha256 = readLaunchIntent(fleet).sha256;
   assert.equal(noConflicts(), hasObservation, "retained download archive hash observation changed");
-  const pin = ({ sha256, stamp }) => digest(JSON.stringify([sha256, stamp.map(String)]));
   return { group: single.group, round, manifestSha256, stateSha256, intentSha256,
-    id: state.id, ip: state.ip, registration: digest(JSON.stringify(registration)), operation: pin(first.operations),
-    files: Object.fromEntries(Object.entries(first.files).map(([name, value]) => [name, pin(value)])), journal: first.journal };
+    id: state.id, ip: state.ip, registration: digest(JSON.stringify(registration)), operation: retainedPin(first.operations),
+    files: Object.fromEntries(Object.entries(first.files).map(([name, value]) => [name, retainedPin(value)])), journal: first.journal };
 }
 
 export function retainedDownloadPeer(fleet) {
@@ -552,10 +552,17 @@ export function readRetiredDownload(fleet, retained) {
     && replacement.manifest.single?.indexSha256 === fleet.manifest.single.indexSha256,
   "retained download retirement requires the bound replacement");
   const replacementLaunch = retainedReplacementIntent(replacement, proof, fleet.manifest.provider);
+  const archiveSha256 = full(record?.archiveSha256, /[a-f0-9]{64}/, "retained download retirement archive hash");
+  if (Object.hasOwn(proof.files, archiveObservation)) {
+    const { local } = readGroup(fleet, proof.group);
+    const observation = lockEvidence(join(local, archiveObservation), 128);
+    assert.equal(retainedPin(observation), proof.files[archiveObservation], "retained download archive hash observation changed");
+    assert.equal(observation.bytes.toString("latin1"), `${archiveSha256}  results.tgz\n`, "retired download differs from its saved archive hash");
+  }
   assert.deepEqual(record, {
     schema: "benchmark-retained-download-retired/v1", retainedReceiptSha256: proof.receipt,
     abandonmentSha256: proof.replacement.receipt, replacementLaunchSha256: replacementLaunch.sha256,
-    archiveSha256: full(record?.archiveSha256, /[a-f0-9]{64}/, "retained download retirement archive hash"),
+    archiveSha256,
     operatorProofSha256: full(record?.operatorProofSha256, /[a-f0-9]{64}/, "retained download retirement operator proof"),
   }, "retained download retirement binding differs");
   assert.ok(stillSame(receipt, lockEvidence(path, 8192)), "retained download retirement receipt changed");

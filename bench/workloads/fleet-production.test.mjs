@@ -1592,7 +1592,7 @@ for (const scenario of ["different group", "named replacement", "named replaceme
   const slot = path.join(p.h.base, first), { local, savePath, state, download, lock } = interruptDownload(slot, first, "r21");
   await assert.rejects(prepare(second), /unresolved custody/);
   const observationName = "results.tgz.expected.sha256", observation = path.join(local, observationName);
-  const observed = scenario === "named replacement after guarded download";
+  const observed = scenario === "named replacement after guarded download" || scenario === "retired original";
   const hashLine = `${"a".repeat(64)}  results.tgz\n`;
   if (observed) {
     fs.writeFileSync(observation, `${hashLine}\n`, { flag: "wx" });
@@ -1610,7 +1610,8 @@ for (const scenario of ["different group", "named replacement", "named replaceme
   fs.writeFileSync(record, JSON.stringify({ schema: "benchmark-retained-download/v1", binding, operatorProofSha256: "e".repeat(64) }), { flag: "wx" });
   const original = p.events().filter((row) => row.group === first);
   const protectedFiles = [savePath, lock, download, record, ...(observed ? [observation] : [])], before = protectedFiles.map((file) => fs.readFileSync(file));
-  if (observed) assert.equal(await prepare(second), 3, "a valid original hash does not block a different monitored group");
+  if (scenario === "named replacement after guarded download")
+    assert.equal(await prepare(second), 3, "a valid original hash does not block a different monitored group");
   await assert.rejects(prepare(first, "r22"), /already reserved/);
   if (scenario !== "different group") {
     const abandonment = path.join(slot, "receipts", "retained-download-abandonment.json");
@@ -1685,7 +1686,7 @@ for (const scenario of ["different group", "named replacement", "named replaceme
       const retired = path.join(slot, "receipts", "retained-download-retired.json");
       const archived = { schema: "benchmark-retained-download-retired/v1", retainedReceiptSha256: fileHash(record),
         abandonmentSha256: fileHash(abandonment), replacementLaunchSha256: fileHash(path.join(successor, "launch-intent.json")),
-        archiveSha256: digest("independently reviewed original archive"), operatorProofSha256: digest("verified original removal") };
+        archiveSha256: "a".repeat(64), operatorProofSha256: digest("verified original removal") };
       fs.writeFileSync(retired, JSON.stringify(archived), { flag: "wx" });
       assert.throws(() => checkPeers("r22"), /retained download is retired/);
       const scan = await continuationAdmission(p.h.base, second, replayDeps);
@@ -1693,6 +1694,8 @@ for (const scenario of ["different group", "named replacement", "named replaceme
       assert.equal(scan.subject.unconfirmed[0].id, state.id);
       fs.writeFileSync(retired, JSON.stringify({ ...archived, replacementLaunchSha256: digest("wrong launch") }));
       await assert.rejects(continuationAdmission(p.h.base, second, replayDeps), /retained download retirement binding differs/);
+      fs.writeFileSync(retired, JSON.stringify({ ...archived, archiveSha256: digest("different archive") }));
+      await assert.rejects(continuationAdmission(p.h.base, second, replayDeps), /differs from its saved archive hash/);
       fs.writeFileSync(retired, JSON.stringify(archived));
       const hosts = JSON.parse(fs.readFileSync(p.hosts));
       fs.writeFileSync(p.hosts, JSON.stringify(hosts.filter(({ id }) => String(id) === state.id)));
