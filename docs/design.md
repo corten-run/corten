@@ -14313,17 +14313,17 @@ rules something out.
     changed the evidence for a stricter refusal, a refused `CONNECT` and requests answered
     behind hyper's close. These checks use each connection's accepted prefix, including that
     pipe's part of the gate's last request only if the connection sent bytes after it; a stricter
-    refusal of that request itself is read from Corten's whole capture
-    (`refused_behind_the_last_request`), still its own pipe's bytes. Two checks still take
-    evidence from the planned stream, not from either pipe's capture: the delayed 400
-    (`refused_late`) establishes malformed syntax there, and the sixth class's replay behind an
+    refusal of a body whose refused line that request finished is read from Corten's whole
+    capture (`refused_behind_the_last_request`), still its own pipe's bytes. Two other checks
+    still take evidence from the planned stream, not from either pipe's capture: the delayed 400
+    (`refused_late`) establishes malformed syntax there, and the ninth class's replay behind an
     unfinished body (`half_close_held_behind_an_unfinished_body`) walks it. A longer capture on hyper's side cannot complete the evidence
     needed for a refusal on Corten's side (`a_stricter_refusal_is_read_from_the_bytes_its_own_pipe_took`). The fifth class needs the
     whole `CONNECT` head in each pipe that answered, a replay's among them
     (`a_tunnel_refusal_needs_the_whole_connect_on_each_connection`;
     `the_gate_lists_only_the_exact_switch_differences` covers the half-close replay, and no test
     yet fails without the check on the replay of a `CONNECT` hyper left unanswered, a check a real
-    hyper cannot reach). These are the bytes a
+    hyper cannot fail for a missing head). These are the bytes a
     pipe took by the exchange's end, not the ones its connection had parsed when it answered: a
     closing drain can take the rest of the request behind an answer, and the gate cannot tell
     such bytes from ones the connection read. Where this connection answered the last request it
