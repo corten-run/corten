@@ -3355,10 +3355,13 @@ fn visit_inline_markup(tokens: TokenStream, has_owner: bool, markup: &mut impl F
         let TokenTree::Group(group) = token else { continue };
         if i >= 2 && is_punct(tokens.get(i - 1), '!') {
             let name = tokens.get(i - 2);
-            if is_ident(name, "stringify") {
+            if ["stringify", "quote", "quote_spanned"].iter().any(|quoted| is_ident(name, quoted)) {
                 continue;
             }
-            if is_ident(name, "html") && passes_keyword(group.stream(), "scope") {
+            // The invocation can be an import of `html!` under another name. The attribute
+            // macro sees the function, not its surrounding Rust imports; use the parsed
+            // handler attributes rather than the spelling of that import.
+            if matches!(name, Some(TokenTree::Ident(_))) && passes_keyword(group.stream(), "scope") {
                 let (_, input) = inside_marker(group.stream());
                 let (_, input) = scope_marker(input);
                 if let Ok(nodes) = Cursor::new(input).nodes(None, false) {

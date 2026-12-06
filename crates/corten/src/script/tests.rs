@@ -6,6 +6,8 @@ use crate::{
 
 script::script!(mod shared = "shared.js");
 
+use crate::html as scoped_markup;
+
 #[component]
 fn DocumentKeyScope() -> impl Render {
     html! { <div on:document:keydown={shared::run(scope)}>"Key"</div> }
@@ -51,6 +53,20 @@ fn QuotedHandlerSpelling() -> impl Render {
 fn BoundHandlerMarkup() -> impl Render {
     let button = html! { <button on:sl-change={shared::run(scope)}></button> };
     html! { <div>if true { {button} }</div> }
+}
+
+#[component]
+fn AliasedHandlerMarkup() -> impl Render {
+    let button = scoped_markup! { <button on:click={shared::run(scope)}></button> };
+    html! { <div>{button}</div> }
+}
+
+#[test]
+fn a_scope_handler_in_aliased_markup_marks_the_root() {
+    assert_eq!(
+        AliasedHandlerMarkup {}.to_html(),
+        r#"<div data-scope="aliased-handler-markup"><button data-on='click:shared.run($c)'></button></div>"#,
+    );
 }
 
 #[component]
