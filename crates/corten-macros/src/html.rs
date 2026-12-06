@@ -13,7 +13,7 @@ use crate::tokens::{
 };
 
 /// The separator before another segment of an attribute name, such as `on:document:keydown`.
-pub(crate) fn attr_name_separator(separator: Option<&TokenTree>, segment: Option<&TokenTree>) -> Option<char> {
+fn attr_name_separator(separator: Option<&TokenTree>, segment: Option<&TokenTree>) -> Option<char> {
     match (separator, segment) {
         (Some(TokenTree::Punct(p)), Some(TokenTree::Ident(_) | TokenTree::Literal(_))) if matches!(p.as_char(), '-' | ':') => {
             Some(p.as_char())
@@ -3325,15 +3325,95 @@ fn is_keyword_at(tokens: &[TokenTree], i: usize) -> bool {
     !(after_dot || used_otherwise)
 }
 
-/// True when a handler value (the `{..}` of an `on:`) passes the keyword `kw`, as `keywords`
-/// would replace it.
-pub(crate) fn passes_keyword(tokens: TokenStream, kw: &str) -> bool {
+fn passes_keyword(tokens: TokenStream, kw: &str) -> bool {
     let tokens: Vec<TokenTree> = tokens.into_iter().collect();
     tokens.iter().enumerate().any(|(i, token)| match token {
         TokenTree::Ident(id) => id.to_string() == kw && is_keyword_at(&tokens, i),
         TokenTree::Group(g) => passes_keyword(g.stream(), kw),
         _ => false,
     })
+}
+
+/// Which roots the component's handler attributes use: its own, and its script owner's.
+pub(crate) fn handler_scopes(tokens: TokenStream, has_owner: bool) -> (bool, bool) {
+    let mut roots = (false, false);
+    visit_inline_markup(tokens, &mut |nodes| scope_in_markup(nodes, has_owner, &mut roots));
+    roots
+}
+
+fn visit_inline_markup(tokens: TokenStream, markup: &mut impl FnMut(&[Node])) {
+    let tokens: Vec<_> = tokens.into_iter().collect();
+    for (i, token) in tokens.iter().enumerate() {
+        let TokenTree::Group(group) = token else { continue };
+        if i >= 2 && is_punct(tokens.get(i - 1), '!') {
+            let name = tokens.get(i - 2);
+            if is_ident(name, "stringify") {
+                continue;
+            }
+            if is_ident(name, "html") && passes_keyword(group.stream(), "scope") {
+                let (_, input) = inside_marker(group.stream());
+                let (_, input) = scope_marker(input);
+                if let Ok(nodes) = Cursor::new(input).nodes(None, false) {
+                    markup(&nodes);
+                }
+            }
+        }
+        visit_inline_markup(group.stream(), markup);
+    }
+}
+
+fn scope_in_markup(nodes: &[Node], has_owner: bool, roots: &mut (bool, bool)) {
+    for node in nodes {
+        match node {
+            Node::Element { attrs, children, .. } => {
+                for attr in attrs {
+                    if let Attr::On(_, _, value) = attr {
+                        if has_owner {
+                            scope_in_part_handler(value.clone(), roots);
+                        } else {
+                            roots.0 |= passes_keyword(value.clone(), "scope");
+                        }
+                    }
+                }
+                scope_in_markup(children, has_owner, roots);
+            }
+            Node::Component { children: Some(children), .. } => scope_in_markup(children, has_owner, roots),
+            Node::Block { bodies, .. } => {
+                for body in bodies {
+                    scope_in_markup(body, has_owner, roots);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Only the arguments of a call through the part's `js` alias use the owner's root. The call
+/// can be nested, as in `enabled.then_some(js::remove(scope))`.
+fn scope_in_part_handler(value: TokenStream, roots: &mut (bool, bool)) {
+    let tokens: Vec<_> = value.into_iter().collect();
+    let mut i = 0;
+    while i < tokens.len() {
+        if let [TokenTree::Ident(js), first, second, TokenTree::Ident(_), TokenTree::Group(args), ..] = &tokens[i..] {
+            let unqualified = i == 0 || (!is_punct(tokens.get(i - 1), ':') && !is_punct(tokens.get(i - 1), '.'));
+            if unqualified
+                && js.to_string() == "js"
+                && is_punct(Some(first), ':')
+                && is_punct(Some(second), ':')
+                && args.delimiter() == Delimiter::Parenthesis
+            {
+                roots.1 |= passes_keyword(args.stream(), "scope");
+                i += 5;
+                continue;
+            }
+        }
+        match &tokens[i] {
+            TokenTree::Ident(id) if id.to_string() == "scope" && is_keyword_at(&tokens, i) => roots.0 = true,
+            TokenTree::Group(group) => scope_in_part_handler(group.stream(), roots),
+            _ => {}
+        }
+        i += 1;
+    }
 }
 
 /// `event`, `target`, `signal` and `scope` in a handler call are the browser's: typed as the

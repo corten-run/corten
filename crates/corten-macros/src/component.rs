@@ -328,9 +328,8 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
     // A script that keeps state (`keep`) keeps it on the component's root, one per instance.
     // In a part (`js = Owner`), the `scope` its owner's handlers take is the owner's root, so they
     // do not make the part a root; any other handler's `scope` does, as in any component.
-    let takes_scope = handlers_take_scope(&body.stream(), js_owner.as_ref().map(|_| false));
+    let (takes_scope, owner_scope) = crate::html::handler_scopes(body.stream(), js_owner.is_some());
     let scoped = has_refs || takes_scope || script.as_ref().is_some_and(|s| s.keeps);
-    let owner_scope = js_owner.is_some() && handlers_take_scope(&body.stream(), Some(true));
     if returns_classes && (script.is_some() || js_owner.is_some() || view.is_some() || scoped) {
         return err(
             name.span(),
@@ -780,47 +779,6 @@ fn ref_name(n: &Ident) -> Result<String, Error> {
         return err(n.span(), format!("{name}: a ref is a snake_case variable, its name in the page"));
     }
     Ok(name)
-}
-
-/// True when a handler in the markup (`on:click={js::close(scope)}`) takes the keyword `scope`.
-/// A variable, field or call that happens to be named `scope` elsewhere does not count. `js`:
-/// only the calls through `js::` (`Some(true)`), only the others (`Some(false)`), or any.
-fn handlers_take_scope(tokens: &TokenStream, js: Option<bool>) -> bool {
-    let tokens: Vec<TokenTree> = tokens.clone().into_iter().collect();
-    tokens.iter().enumerate().any(|(i, token)| match token {
-        TokenTree::Ident(on) if on.to_string() == "on" => {
-            let mut end = i + 1;
-            if !is_punct(tokens.get(end), ':')
-                || (i > 0 && crate::html::attr_name_separator(tokens.get(i - 1), Some(token)).is_some())
-            {
-                return false;
-            }
-            while crate::html::attr_name_separator(tokens.get(end), tokens.get(end + 1)).is_some() {
-                end += 2;
-            }
-            end > i + 1
-                && is_punct(tokens.get(end), '=')
-                && matches!(tokens.get(end + 1), Some(TokenTree::Group(value))
-                    if value.delimiter() == Delimiter::Brace
-                        && crate::html::passes_keyword(value.stream(), "scope")
-                        && js.is_none_or(|js| js == through_js(&value.stream())))
-        }
-        TokenTree::Group(g) => handlers_take_scope(&g.stream(), js),
-        _ => false,
-    })
-}
-
-/// A handler written `js::name(..)`: the component's own script's, or its owner's in a part.
-fn through_js(value: &TokenStream) -> bool {
-    let mut tokens = value.clone().into_iter();
-    match tokens.next() {
-        Some(TokenTree::Group(group))
-            if matches!(group.delimiter(), Delimiter::Parenthesis | Delimiter::None) && tokens.next().is_none() =>
-        {
-            through_js(&group.stream())
-        }
-        first => is_ident(first.as_ref(), "js") && is_punct(tokens.next().as_ref(), ':') && is_punct(tokens.next().as_ref(), ':'),
-    }
 }
 
 /// Tells the body's final `html! { .. }` to mark its root element with the component's scope.

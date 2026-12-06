@@ -37,6 +37,20 @@ fn OrdinaryEventNamedAttribute(scope: &'static str) -> impl Render {
 }
 
 #[component]
+fn QuotedHandlerSpelling() -> impl Render {
+    html! {
+        <div>{stringify!(on:document:keydown={js::remove(scope)})}</div>
+        <span>{stringify!(html! { <div on:sl-change={js::remove(scope)}></div> })}</span>
+    }
+}
+
+#[component]
+fn BoundHandlerMarkup() -> impl Render {
+    let button = html! { <button on:sl-change={shared::run(scope)}></button> };
+    html! { <div>if true { {button} }</div> }
+}
+
+#[component]
 fn NestedEventScope() -> impl Render {
     let root = refs();
     html! { <section ref={root}><DocumentKeyScope /></section> }
@@ -64,6 +78,15 @@ fn every_event_name_that_passes_scope_marks_the_components_own_root() {
     assert_eq!(
         OrdinaryEventNamedAttribute { scope: "ordinary" }.to_html(),
         r#"<div data-on:sl-change="ordinary"></div><span></span>"#,
+    );
+    let quoted = QuotedHandlerSpelling {}.to_html().replace(char::is_whitespace, "");
+    assert_eq!(
+        quoted,
+        "<div>on:document:keydown={js::remove(scope)}</div><span>html!{&lt;divon:sl-change={js::remove(scope)}&gt;&lt;/div&gt;}</span>",
+    );
+    assert_eq!(
+        BoundHandlerMarkup {}.to_html(),
+        r#"<div data-scope="bound-handler-markup"><button data-on='sl-change:shared.run($c)'></button></div>"#,
     );
 }
 
