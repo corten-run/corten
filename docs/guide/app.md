@@ -1889,6 +1889,9 @@ A mismatch is a bare `412` with the
 selected ETag and `Cache-Control: private, no-store`, not the app's error page. The fixed icon
 and a whole file compressed as it is sent have weak tags, so only `*` can satisfy their
 `If-Match`. A range sent unencoded still compares against the unencoded file's strong tag.
+Corten can settle these conditions in the file handler when it already knows the coding,
+for example for a small identity file or stored gzip. If response middleware changes the
+validator on an already-settled answer, it is responsible for preserving those conditions.
 
 A file is sent with the type its extension names: scripts, styles, HTML, JSON and source maps,
 web manifests, images, fonts, `wasm`, video (`mp4`, `webm`), captions (`vtt`), text

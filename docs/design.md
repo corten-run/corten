@@ -3999,6 +3999,8 @@ rules something out.
     them without changing the URL. Automatic compression keeps the same weak validator on a
     static `304` as on the whole `200`. Middleware that changes a validator based on the status
     owns keeping its whole and revalidation answers consistent.
+    When the handler already knows the coding, it can settle a conditional before response
+    middleware. Middleware that changes the validator on that answer owns preserving the settlement.
     An old version's URL is answered
     from this version's file, `no-cache`, under that file's strong tag, so a page still holding an
     old version's URLs after a deploy (a tab left open, a page a cache kept) still plays and seeks

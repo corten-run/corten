@@ -633,8 +633,10 @@ async fn middleware_content_does_not_inherit_an_asset_precondition() {
     impl crate::Middleware for ReplaceBody {
         async fn call(&self, req: crate::http::Request, next: impl crate::Next) -> Response {
             let mut res = next.run(req).await;
-            *res.body_mut() = Body::from("middleware answer");
+            // Different bytes of the same length must not inherit a wildcard match.
+            *res.body_mut() = Body::from(vec![b'y'; 2048]);
             res.headers_mut().remove(header::ETAG);
+            res.headers_mut().insert(header::CACHE_CONTROL, "no-cache, no-transform".parse().unwrap());
             res
         }
     }
@@ -661,7 +663,7 @@ async fn middleware_content_does_not_inherit_an_asset_precondition() {
     for request in [req, revalidate, wildcard] {
         let res = app.clone().oneshot(request).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK);
-        assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), "middleware answer");
+        assert_eq!(res.into_body().collect().await.unwrap().to_bytes().as_ref(), &[b'y'; 2048]);
     }
 }
 
