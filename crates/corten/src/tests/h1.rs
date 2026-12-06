@@ -1461,6 +1461,8 @@ struct PipelineWrites {
     reset: bool,
     reset_on_progress: bool,
     read_error: Option<std::io::ErrorKind>,
+    read_payload: Option<Arc<std::io::Error>>,
+    dropped_before_offer: std::sync::Weak<std::io::Error>,
     shut: bool,
     /// A shutdown never completes: over TLS, a `close_notify` its transport does not take.
     shutdown_waits: bool,
@@ -1490,7 +1492,10 @@ impl AsyncRead for PipelineIo {
         buf: &mut tokio::io::ReadBuf<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
         {
-            let writes = self.writes.lock().unwrap();
+            let mut writes = self.writes.lock().unwrap();
+            if let Some(payload) = writes.read_payload.take() {
+                return std::task::Poll::Ready(Err(std::io::Error::other(payload)));
+            }
             if let Some(kind) = writes.read_error.or(writes.reset.then_some(std::io::ErrorKind::ConnectionReset)) {
                 return std::task::Poll::Ready(Err(kind.into()));
             }
@@ -1517,6 +1522,7 @@ impl AsyncWrite for PipelineIo {
     ) -> std::task::Poll<std::io::Result<usize>> {
         {
             let mut writes = self.writes.lock().unwrap();
+            assert!(writes.dropped_before_offer.upgrade().is_none(), "the failed head read's error still lives at the offer");
             writes.write_calls += 1;
             if std::mem::take(&mut writes.fails_once) {
                 return std::task::Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()));
@@ -1751,7 +1757,9 @@ async fn a_read_error_behind_part_of_a_head_offers_the_answers_once() {
         writes.block_write = false;
         writes.waits_once = true;
         writes.write_calls = 0;
-        writes.read_error = Some(std::io::ErrorKind::ConnectionReset);
+        let payload = Arc::new(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
+        writes.dropped_before_offer = Arc::downgrade(&payload);
+        writes.read_payload = Some(payload);
     }
     assert!(matches!(poll_once(serving.as_mut()).await, std::task::Poll::Ready(None)));
     let writes = writes.lock().unwrap();
