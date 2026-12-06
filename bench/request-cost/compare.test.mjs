@@ -601,6 +601,27 @@ test("the runs to take are every case's instructions, five at a depth of 16, eve
   assert.deepEqual(lines.stdout.trimEnd().split("\n"), all.map(({ file, script, options }) => [file, script, ...options].join(" ")));
 });
 
+test("the two hosted parts are disjoint and reconstruct the unchanged full plan", () => {
+  const all = readings();
+  const kept = readings({ part: "kept" });
+  const turnover = readings({ part: "turnover" });
+  assert.deepEqual([...kept, ...turnover], all);
+  assert.equal(new Set([...kept, ...turnover].map(({ file }) => file)).size, all.length);
+  assert.ok(kept.some(({ script }) => script === "idle.mjs"));
+  assert.ok(kept.every(({ expect: { case: name }, script }) => script === "idle.mjs" || !cases[name]?.turnover));
+  assert.ok(turnover.length > 0 && turnover.every(({ expect: { case: name }, script }) => script === "count.mjs" && cases[name]?.turnover));
+  for (const [part, plan] of [["kept", kept], ["turnover", turnover]]) {
+    const r = spawnSync(process.execPath, [join(kit, "compare.mjs"), "--readings", "--part", part], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(r.stdout.trimEnd().split("\n"), plan.map(({ file, script, options }) => [file, script, ...options].join(" ")));
+  }
+  for (const args of [["--readings", "--part", "other"], ["--readings", "--allocator", "--part", "kept"], ["base", "head", "--part", "turnover"]]) {
+    const r = spawnSync(process.execPath, [join(kit, "compare.mjs"), ...args], { encoding: "utf8" });
+    assert.equal(r.status, 2, args.join(" "));
+    assert.equal(r.stdout, "");
+  }
+});
+
 test("every retained post-body window proves the receive boundaries on all its own connections", () => {
   const name = "post-long-many-fields";
   const other = "post-long-many-fields-own";
