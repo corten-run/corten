@@ -705,6 +705,48 @@ async fn an_http_1_0_client_keeps_its_connection_only_if_it_asks() {
 
 const KEEP_10: &str = "GET / HTTP/1.0\r\nConnection: Keep-Alive\r\n\r\n";
 
+#[test]
+fn http_1_0_advertises_persistence_only_when_the_reply_can_keep_the_socket() {
+    use crate::h1::head::{self, Asked, Coding, Known};
+    use http::Version;
+    let write = |http11, head, keeps, status, known, length: Option<&'static str>, values: &[&'static str]| {
+        let mut headers = HeaderMap::new();
+        if let Some(length) = length {
+            headers.insert(header::CONTENT_LENGTH, HeaderValue::from_static(length));
+        }
+        for value in values {
+            headers.append(header::CONNECTION, HeaderValue::from_static(value));
+        }
+        let mut bytes = Vec::new();
+        let framing =
+            head::write(&mut bytes, status, Version::HTTP_11, &mut headers, known, Asked { head, http11, keep_alive: keeps })
+                .unwrap();
+        (dateless(std::str::from_utf8(&bytes).unwrap()), framing)
+    };
+    let ok = StatusCode::OK;
+    let (answer, result) = write(false, false, true, ok, Known::Unknown, None, &["X, KeEp-AlIvE", "x-keep-alive-y"]);
+    assert_eq!(result, (Coding::Close, true));
+    assert_eq!(answer, "HTTP/1.0 200 OK\r\nconnection: X, x-keep-alive-y\r\ndate: -\r\n\r\n");
+
+    let (answer, result) = write(false, false, true, ok, Known::Exactly(2), None, &["keep-alive", "close, X"]);
+    assert_eq!(result, (Coding::Length(2), true));
+    assert!(answer.contains("connection: close, X\r\n") && !answer.contains("keep-alive"), "{answer}");
+    let (answer, result) = write(false, false, false, ok, Known::Exactly(2), None, &["keep-alive"]);
+    assert_eq!(result, (Coding::Length(2), true));
+    assert!(!answer.contains("connection:"), "{answer}");
+
+    for (head, status, length, size) in [(false, ok, Some("2"), 2), (true, ok, None, 0), (false, StatusCode::NO_CONTENT, None, 0)]
+    {
+        let (answer, result) = write(false, head, true, status, Known::Unknown, length, &[]);
+        assert_eq!(result, (Coding::Length(size), false));
+        assert!(answer.contains("connection: keep-alive\r\n"), "{answer}");
+    }
+
+    let (answer, result) = write(true, false, false, ok, Known::Unknown, None, &["keep-alive"]);
+    assert_eq!(result, (Coding::Chunked, true));
+    assert!(answer.contains("connection: keep-alive, close\r\n"), "{answer}");
+}
+
 /// Neither a repeated token nor a look-alike hands the socket to hyper. Check each head whole
 /// and across every cut, and count handlers as well as replies to the pipelined request.
 #[tokio::test(start_paused = true)]

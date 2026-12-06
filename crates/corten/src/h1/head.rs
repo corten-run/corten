@@ -540,13 +540,24 @@ fn http10_headers(
 ) -> Result<bool, Unsendable> {
     // Reuse requires a `keep-alive` token on the wire. As hyper does, we can add it to a
     // reply authored as HTTP/1.1; unlike hyper, rewriting HTTP/2 alone cannot keep the socket.
-    let mut keep_alive = asked.keep_alive;
-    let says = headers.get_all(header::CONNECTION).iter().any(|value| has_token(value, "keep-alive"));
-    if !says {
-        if version == Version::HTTP_11 && keep_alive {
-            headers.append(header::CONNECTION, HeaderValue::from_static("keep-alive"));
-        } else {
-            keep_alive = false;
+    // A body of unknown length without an explicit length ends at EOF. HEAD and bodyless
+    // statuses have a boundary without either a length or a close.
+    let mut keep_alive = asked.keep_alive
+        && !(body == Known::Unknown && can_chunk(status, asked) && !headers.contains_key(header::CONTENT_LENGTH));
+    if keep_alive {
+        let mut says = false;
+        for value in headers.get_all(header::CONNECTION) {
+            if has_token(value, "close") {
+                keep_alive = false;
+                break;
+            }
+            says |= has_token(value, "keep-alive");
+        }
+        if keep_alive && !says {
+            keep_alive = version == Version::HTTP_11;
+            if keep_alive {
+                headers.append(header::CONNECTION, HeaderValue::from_static("keep-alive"));
+            }
         }
     }
     for value in headers.get_all(header::CONTENT_LENGTH) {
@@ -736,16 +747,18 @@ pub(crate) fn write(
                 continue;
             }
             header::CONNECTION => {
+                if !asked.http11 && !keep_alive && has_token(&value, "keep-alive") {
+                    for token in value.to_str().expect("a token was found").split(',').map(str::trim) {
+                        if !token.is_empty() && !token.eq_ignore_ascii_case("keep-alive") {
+                            write_connection(out, &mut joined, token.as_bytes());
+                        }
+                    }
+                    continue;
+                }
                 if !last && has_token(&value, "close") {
                     last = true;
                 }
-                if joined {
-                    out.extend_from_slice(b", ");
-                } else {
-                    joined = true;
-                    out.extend_from_slice(b"connection: ");
-                }
-                out.extend_from_slice(value.as_bytes());
+                write_connection(out, &mut joined, value.as_bytes());
                 continue;
             }
             header::DATE => wrote_date = true,
@@ -793,6 +806,13 @@ pub(crate) fn write(
         out.extend_from_slice(b"\r\n\r\n");
     }
     Ok((coding, last))
+}
+
+#[inline]
+fn write_connection(out: &mut Vec<u8>, joined: &mut bool, value: &[u8]) {
+    out.extend_from_slice(if *joined { b", " } else { b"connection: " });
+    *joined = true;
+    out.extend_from_slice(value);
 }
 
 /// Whether an answer may have a body (hyper's `can_chunked`). The connection replaces a
