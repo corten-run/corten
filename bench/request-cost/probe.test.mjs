@@ -14,7 +14,7 @@ import { checkBodyResets, resetUpload } from "./body-reset.mjs";
 import { checkFinReplies, quietCalls, witnessedQuiet } from "./fin-reply.mjs";
 import { checkOfferWrites, offerCalls } from "./stalled-offer.mjs";
 import { cases, postReadBounds } from "./requests.mjs";
-import { checkPostReads, checkSplitReads, followReads, POST_CLOSE_SEQUENCE } from "./split-reads.mjs";
+import { checkPostReads, checkRefusalClose, checkSplitReads, followReads, POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
 
 test("the abandoned-upload fixture never finishes its HTTP body and straddles the discard cap by one byte", () => {
   const atCap = abandonedUpload(8123, true);
@@ -302,6 +302,72 @@ test("a held FIN needs the first post-shutdown read to wait and the same socket 
     appendFileSync(path, closed + "\n");
     await live.drained(1, AbortSignal.timeout(100));
     await assert.rejects(live.waitingForFin(2, AbortSignal.timeout(12)), expired);
+  } finally {
+    live.close();
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("standalone refusal counts need a serving reactor turn before EOF, on every serial socket", async () => {
+  const accept = "SYSCALL[7,1](288) sys_accept4 ( 3, 0x1, 0x2, 526336 ) [sync] --> Success(0x4)";
+  const read = "SYSCALL[7,1](45) sys_recvfrom ( 4, 0x1, 128, 0, 0x0, 0x0 ) [sync] --> Success(0x12)";
+  const shut = "SYSCALL[7,1](48) sys_shutdown ( 4, 1 ) [sync] --> Success(0x0)";
+  const waiting = "SYSCALL[7,1](45) sys_recvfrom ( 4, 0x1, 1, 0, 0x0, 0x0 ) [sync] --> Failure(0xb)";
+  const park = "SYSCALL[7,1](232) sys_epoll_wait ( 3, 0xabc, 1024, 35 ) --> [async] ...";
+  const ready = "SYSCALL[7,1](232) ... [async] --> Success(0x1)";
+  const timeout = ready.replace("0x1", "0x0");
+  const eof = read.replace("0x12", "0x0");
+  const closed = "SYSCALL[7,1](3) sys_close ( 4 ) [sync] --> Success(0x0)";
+  const request = [accept, read, shut];
+  const good = [...request, waiting, park, ready, eof, closed];
+  const plan = { end: 18, connections: 2 };
+  const stillWaiting = waiting.replace("1, 0,", "4096, 0,");
+  const twoReadyPolls = [...request, waiting, stillWaiting, park, ready.replace("0x1", "0x2"), stillWaiting, park, ready, eof, closed];
+  assert.deepEqual(await checkRefusalClose([...good, ...twoReadyPolls], plan),
+    { end: 18, close: REFUSAL_CLOSE_SEQUENCE, drained: 2 });
+  // An observed timeout and a later completed poll do not identify what woke the reactor.
+  assert.deepEqual(await checkRefusalClose([...good, ...request, waiting, park, timeout, park, ready, eof, closed], plan),
+    { end: 18, close: REFUSAL_CLOSE_SEQUENCE, drained: 2 });
+  for (const bad of [
+    [accept, shut, waiting, park, ready, read, eof, closed],
+    [...request, waiting, park, timeout, park, eof, closed],
+    [...request, waiting, park, park, ready, eof, closed],
+    [...request, waiting, park, eof, ready, closed],
+    [...request, waiting, park, ready.replace("(232)", "(281)"), eof, closed],
+    [...request, waiting, park, ready.replace("Success(0x1)", "Failure(0x4)"), eof, closed],
+    [...request, waiting, park, eof, closed],
+    [park, ...request, waiting, eof, closed],
+    [...request, park, waiting, eof, closed],
+    [...request, waiting, eof, park, closed],
+    [...request, waiting, park.replace(",1]", ",2]"), eof, closed],
+    [...request, waiting, park.replace("35 )", "0x0 )"), eof, closed],
+    [...request, waiting.replace("( 4,", "( 9,"), park, eof, closed],
+    [...request, waiting, park, eof.replace("( 4,", "( 9,"), closed],
+    [...request, waiting, park, eof],
+    [accept, shut, waiting, park, eof, closed],
+    [...request, waiting, park, accept, eof, closed],
+  ]) {
+    await assert.rejects(checkRefusalClose([...good, ...bad], plan), /does not prove the request, reactor turn and FIN on connection 2/);
+  }
+  await assert.rejects(checkRefusalClose(good, plan), /accepted 1 of 2/);
+
+  const dir = mkdtempSync(join(tmpdir(), "refusal-close-"));
+  const trace = join(dir, "trace");
+  writeFileSync(trace, [...request, waiting, park.replace("35 )", "0 )")].join("\n") + "\n");
+  const live = followReads(trace, true, "parked");
+  try {
+    const expires = (/** @type {Error} */ error) => ["AbortError", "TimeoutError"].includes(error.name);
+    await assert.rejects(live.waitingForFin(1, AbortSignal.timeout(12)), expires);
+    appendFileSync(trace, park);
+    await assert.rejects(live.waitingForFin(1, AbortSignal.timeout(12)), expires);
+    appendFileSync(trace, "\n");
+    await live.waitingForFin(1, AbortSignal.timeout(100));
+    appendFileSync(trace, ready + "\n" + eof + "\n");
+    await assert.rejects(live.drained(1, AbortSignal.timeout(12)), expires);
+    appendFileSync(trace, closed + "\n");
+    await live.drained(1, AbortSignal.timeout(100));
+    appendFileSync(trace, [...request, eof, park, closed].join("\n") + "\n");
+    await assert.rejects(live.waitingForFin(2, AbortSignal.timeout(100)), /does not prove a reactor turn with held FIN/);
   } finally {
     live.close();
     rmSync(dir, { recursive: true });

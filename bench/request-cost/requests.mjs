@@ -91,7 +91,7 @@ const LISTING = /^<!DOCTYPE html><html\b[^>]*><head>.*<title>Listing<\/title>.*<
 const PREFILL_START = /^<!DOCTYPE html><html lang="[a-zA-Z0-9-]+"><head><meta charset="utf-8"><title>Number field prefill<\/title>/;
 const PREFILL_HEAD = /(?:(?:<meta|<link)(?: [a-z][a-z0-9-]*="[^"<>]*")+>|<script(?: [a-z][a-z0-9-]*="[^"<>]*")*>[^<]*<\/script>)*<\/head><body><main><label>Amount/;
 const PREFILL_END = /<\/label><\/main><\/body><\/html>$/;
-const prefill = (/** @type {RegExp} */ input) => new RegExp(PREFILL_START.source + PREFILL_HEAD.source + input.source + PREFILL_END.source);
+export const prefill = (/** @type {RegExp} */ input) => new RegExp(PREFILL_START.source + PREFILL_HEAD.source + input.source + PREFILL_END.source);
 
 /**
  * Each case: the probe's configuration that answers it, its request for a port, and the answer
@@ -110,9 +110,10 @@ const prefill = (/** @type {RegExp} */ input) => new RegExp(PREFILL_START.source
  * `bodyReset` resets an incomplete upload after reading 100 Continue.
  * `stalledOffer` sends a batch and FIN, then expects the ordered replies from the one offer.
  * `afterPost` requires the kept `post` answer before the closing answer, on each connection.
+ * `parkedFin` holds FIN after a standalone refusal until the server enters its reactor turn.
  * `keep10` sends one request at a time on a kept HTTP/1.0 connection and requires that mode in the answer.
  * `accessLog` enables `App::access_log` and the probe's access event sink (`PROBE_ACCESS_LOG=1`).
- * @typedef {{ configuration: "api" | "pages" | "public-page" | "screen" | "switch" | "answers" | "rebuilt" | "prefills" | "short-head" | "quiet" | "fin-reply" | "discard" | "stalled-offer", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string, status?: 204 | 400 | 431 | 501 | 503, allow?: string }} Case
+ * @typedef {{ configuration: "api" | "pages" | "public-page" | "screen" | "switch" | "answers" | "rebuilt" | "prefills" | "short-head" | "quiet" | "fin-reply" | "discard" | "stalled-offer", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string, status?: 204 | 400 | 431 | 501 | 503, allow?: string }} Case
  * @type {Record<string, Case>}
  */
 const off = {
@@ -244,10 +245,15 @@ const ownAnswer = {
   "post-long-method-byte": { status: 501, body: "" },
 };
 
+const parkedRefusals = new Set(["empty-leading-lines", "long-method-head", "short-method-head", "many-request-fields"]);
+
 /** Every case: switch-off first, then switch-on. @type {Record<string, Case>} */
 export const cases = {
   ...off,
-  ...Object.fromEntries(OWN.map((name) => [`${name}-own`, { .../** @type {Case} */ (off[name]), ...ownAnswer[name], own: /** @type {const} */ (true) }])),
+  ...Object.fromEntries(OWN.map((name) => [`${name}-own`, {
+    .../** @type {Case} */ (off[name]), ...ownAnswer[name], own: /** @type {const} */ (true),
+    ...(parkedRefusals.has(name) && { parkedFin: /** @type {const} */ (true) }),
+  }])),
   "get-handed-own": { .../** @type {Case} */ (off.get), own: true, before: "post" },
   "get-10-log-own": { .../** @type {Case} */ (off["get-10"]), own: true, accessLog: true },
   "quiet-timeout-own": { configuration: "quiet", own: true, turnover: "close", quiet: "1.1", request: get("/wait"), status: 503, body: "" },
@@ -322,7 +328,7 @@ const hasFraming = (head) => fieldValues(head, "content-length:").length > 0 || 
 /** @param {string} head */
 const hasValidFields = (head) => head.split("\r\n").slice(1).every((line) => /^[!#$%&'*+.^_`|~0-9A-Za-z-]+:/.test(line));
 
-/** @param {string} name @param {Pick<Case, "body" | "encoding" | "type" | "keep10" | "turnover" | "quiet" | "replyAfterFin" | "closingDrain" | "discardUpload" | "status" | "allow">} expected @param {Buffer} answer */
+/** @param {string} name @param {Pick<Case, "body" | "encoding" | "type" | "keep10" | "turnover" | "quiet" | "replyAfterFin" | "closingDrain" | "discardUpload" | "allow"> & { status?: number }} expected @param {Buffer} answer */
 function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, replyAfterFin, closingDrain, discardUpload, status = turnover === "switch" ? 101 : 200, allow }, answer, kept = false) {
   const end = answer.indexOf("\r\n\r\n");
   if (end === -1) return "not a whole answer head";
@@ -425,9 +431,9 @@ export class Answers {
 }
 
 /** Verify an entire capture before masking each HTTP head independently.
- * @param {string} name @param {Buffer} bytes */
-export function recorded(name, bytes) {
-  const expected = cases[name];
+ * @param {string} name @param {Buffer} bytes
+ * @param {Omit<Case, "status"> & { status?: number }} [expected] The release-only reader may name a historical expectation. */
+export function recorded(name, bytes, expected = cases[name]) {
   if (expected?.bodyReset) return { bytes, why: bytes.equals(Buffer.from(CONTINUE)) ? null : "not one exact 100 Continue before the reset" };
   if (expected?.turnover === "switch") {
     const why = unexpected(name, bytes);
@@ -453,7 +459,7 @@ export function recorded(name, bytes) {
     const wrong = checkAnswer("post", /** @type {Case} */ (cases.post), /** @type {Buffer} */ (frames[0]), true);
     if (wrong) return { bytes, why: `the first answer: ${wrong}` };
   }
-  const why = unexpected(name, /** @type {Buffer} */ (frames[count - 1]));
+  const why = checkAnswer(name, expected, /** @type {Buffer} */ (frames[count - 1]));
   return { why, bytes: why ? bytes : Buffer.concat([...(interim ? [interim] : []), ...frames.map(masked)]) };
 }
 

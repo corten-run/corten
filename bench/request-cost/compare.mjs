@@ -63,7 +63,7 @@ import { allocatorTotals, isAllocatorCalls, nonRequestCalls, watchSweep } from "
 import { COUNTED, FLOOR_WORD, TURNOVER_ALLOCATION_PACE, WARM, checkIdleSample, idleRise, median, sent } from "./figures.mjs";
 import { REFUSAL, builtWithoutOwnHttp1 } from "./own-http1.mjs";
 import { cases, postReadBounds, recorded } from "./requests.mjs";
-import { POST_CLOSE_SEQUENCE } from "./split-reads.mjs";
+import { POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
 import { discardPlan } from "./abandoned-upload.mjs";
 import { closingDrainPlan } from "./closing-drain.mjs";
 import { resetPlan } from "./body-reset.mjs";
@@ -169,12 +169,20 @@ export function figure(text, expect, refused) {
   const scenario = cases[String(expect.case)];
   const turnover = scenario?.turnover;
   const fin = scenario?.quiet || scenario?.replyAfterFin;
+  const validPort = (/** @type {number} */ port) => Number.isSafeInteger(port) && port >= 1 && port <= 65535;
   const witnessed = (/** @type {any} */ reading) => {
+    const refusal = reading.refusalClose;
+    const connections = WARM + found.requests;
+    if (scenario?.parkedFin) {
+      return refusal?.case === expect.case && validPort(refusal.port) &&
+        refusal.close === REFUSAL_CLOSE_SEQUENCE && refusal.end === scenario.request(refusal.port).length &&
+        refusal.drained === connections;
+    }
+    if (refusal !== undefined) return false;
     const receipt = scenario?.stalledOffer ? reading.offerReads : scenario?.bodyReset ? reading.resetReads : scenario?.closingDrain ? reading.drainReads : scenario?.discardUpload ? reading.discardReads
       : fin ? reading.finReply : scenario?.afterPost ? reading.postReads : null;
     if (!scenario?.afterPost && !fin && !scenario?.discardUpload && !scenario?.closingDrain && !scenario?.bodyReset && !scenario?.stalledOffer) return true;
-    if (receipt?.case !== expect.case || !Number.isSafeInteger(receipt.port) || receipt.port < 1 || receipt.port > 65535) return false;
-    const connections = WARM + found.requests;
+    if (receipt?.case !== expect.case || !validPort(receipt.port)) return false;
     if (scenario.discardUpload) {
       const { head, first, tail } = discardPlan(receipt.port);
       return receipt.head === head && receipt.first === first && receipt.tail === tail && receipt.connections === WARM + found.requests;

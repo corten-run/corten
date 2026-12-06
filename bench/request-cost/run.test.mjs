@@ -20,7 +20,7 @@ import * as compare from "./compare.mjs";
 import { WARM } from "./figures.mjs";
 import { counted } from "./probe.mjs";
 import { cases, postReadBounds, unexpected } from "./requests.mjs";
-import { POST_CLOSE_SEQUENCE } from "./split-reads.mjs";
+import { POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
 import { discardPlan } from "./abandoned-upload.mjs";
 import { closingDrainPlan } from "./closing-drain.mjs";
 import { resetPlan } from "./body-reset.mjs";
@@ -496,10 +496,14 @@ function seedReadings(at) {
       case: expect.case, port, requestBytes: scenario.request(port).length, replies: 16,
       connections: WARM + expect.requests, offers: { warm: WARM, counted: expect.requests },
     } } : {};
+    const refusal = scenario?.parkedFin ? { refusalClose: {
+      case: expect.case, port, end: scenario.request(port).length, close: REFUSAL_CLOSE_SEQUENCE, drained: WARM + expect.requests,
+    } } : {};
+    const witnesses = { ...post, ...refusal, ...fin, ...discard, ...drain, ...reset, ...offer };
     const receipt = expect.kind === "allocations" ? { allocations: 16_000, frees, calls: { malloc: 16_000, free: frees }, ...(turnover && {
       serving: { allocations: 16_000, frees: 0, calls: { malloc: 16_000 } }, others: { allocations: 0, frees }, ...sweep, pace: { batch: 160, pauseMs: 1250 },
-    }), ...post, ...fin, ...discard, ...drain, ...reset, ...offer } : expect.kind === "instructions" ? { counts: [1000, 1000, 1000], median: 1000, windows: Array(3).fill({
-      instructions, seconds: 1, others: turnover ? 100_243 : 243, threads: 1, ...(turnover && { serving: instructions - 100_243, ...sweep }), ...post, ...fin, ...discard, ...drain, ...reset, ...offer,
+    }), ...witnesses } : expect.kind === "instructions" ? { counts: [1000, 1000, 1000], median: 1000, windows: Array(3).fill({
+      instructions, seconds: 1, others: turnover ? 100_243 : 243, threads: 1, ...(turnover && { serving: instructions - 100_243, ...sweep }), ...witnesses,
     }) } : { page: 4096, before: 4096, after: 8192, grown: 4096, bytes: 1, allocator: { live: 4096, threadNet: 0, active: 4096 }, sweepNanos: [1, 2] };
     writeFileSync(join(at, file), JSON.stringify({ ...expect, ...receipt }));
   }
@@ -765,6 +769,21 @@ test("an unexpected refusal line, status, switch request or build record fails t
   assert.match(ready.stderr, /said READY.*build record says without/);
 });
 
+test("answer digest output is opt-in and covers both the captured bytes and the exact switch refusal", { skip }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "request-cost-answers-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const options = ["--answers", directory, "--cases", "get,get-own"];
+  const plain = await running("count.mjs", options, { STAND_IN_NO_OWN: "1" }, { capability: "without" });
+  assert.equal(plain.status, 0, plain.stderr);
+  assert.equal(plain.stdout, "");
+  const collectionId = "11111111-1111-4111-8111-111111111111";
+  const recorded = await running("count.mjs", [...options, "--answer-digests", collectionId], { STAND_IN_NO_OWN: "1" }, { capability: "without" });
+  assert.equal(recorded.status, 0, recorded.stderr);
+  const expected = ["get.http", "get-own.unsupported"].map((file) =>
+    `${collectionId} ${file} ${createHash("sha256").update(readFileSync(join(directory, file))).digest("hex")}\n`).join("");
+  assert.equal(recorded.stdout, expected);
+});
+
 test("a repeated answer capture clears both artifacts of selected cases before any probe starts", { skip }, async (t) => {
   const answers = mkdtempSync(join(tmpdir(), "request-cost-answers-"));
   t.after(() => rmSync(answers, { recursive: true, force: true }));
@@ -977,6 +996,7 @@ test("an option that would give a figure of something else is refused before any
   refused("count.mjs", ["--answers", "answers", "--reps", "2"], /--reps is for instruction counts/);
   refused("count.mjs", ["--answers", "answers", "--depth", "2"], /--answers sends its requests one at a time/);
   refused("count.mjs", ["--answers", "answers", "--json"], /--json is of a count/);
+  refused("count.mjs", ["--answer-digests", "11111111-1111-4111-8111-111111111111"], /--answer-digests requires --answers/);
   refused("count.mjs", ["--cases", "get,pages"], /no case "pages"/);
   for (const name of ["switch", "close"]) {
     refused("idle.mjs", ["--case", name], new RegExp(`${name} closes after one request; it cannot measure an idle connection`));

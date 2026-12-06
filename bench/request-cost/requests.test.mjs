@@ -173,6 +173,18 @@ test("masking replaces the date and the tag and nothing else", () => {
   assert.equal(String(masked(body)), String(body));
 });
 
+test("saved quiet-timeout captures keep the selected HTTP version and connection fields", () => {
+  const headers = "content-length: 0\r\ncache-control: private, no-store\r\n";
+  const old = Buffer.from(`HTTP/1.0 503 Service Unavailable\r\n${headers}\r\n`);
+  const current = Buffer.from(`HTTP/1.1 503 Service Unavailable\r\n${headers}connection: close\r\n\r\n`);
+  assert.deepEqual(recorded("quiet-timeout-10-own", old), { bytes: old, why: null });
+  assert.deepEqual(recorded("quiet-timeout-own", current), { bytes: current, why: null });
+  assert.match(String(recorded("quiet-timeout-10-own", current).why), /not a 503/);
+  assert.match(String(recorded("quiet-timeout-own", old).why), /not a 503/);
+  const wronglyClosed = Buffer.from(String(current).replace("HTTP/1.1", "HTTP/1.0"));
+  assert.match(String(recorded("quiet-timeout-10-own", wronglyClosed).why), /unexpected Connection field/);
+});
+
 test("a post-body capture keeps both complete answers in order and masks only their own heads", () => {
   const name = "post-long-many-fields";
   const first = answer("23", "Date: first\r\nETag: \"post\"\r\n");
@@ -311,7 +323,8 @@ test("each case is its request, byte for byte, to its configuration", () => {
     assert.equal(on, true, name);
     const changed = name === "empty-leading-lines" ? { status: 400, body: "" }
       : ["long-method-head", "post-long-many-fields", "post-long-method-byte"].includes(name) ? { status: 501, body: "" } : {};
-    assert.deepEqual(rest, { ...cases[name], ...changed }, name);
+    const parked = ["empty-leading-lines", "long-method-head", "short-method-head", "many-request-fields"].includes(name);
+    assert.deepEqual(rest, { ...cases[name], ...changed, ...(parked && { parkedFin: true }) }, name);
   }
   // The names other than `localhost`: 40 bytes, 4,096 whose last is the only one not a letter,
   // 4,096 whose last three are its only percent-encoded byte, 6, fewer than the 8 read in line,
