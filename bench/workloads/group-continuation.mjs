@@ -620,8 +620,8 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
     manifestSha256: fleet.manifestSha256, ...snapshot })),
   ...(peers.length ? { peers: peers.map(({ proof }) => proof) } : {}) };
   const eligibleToRun = rows.some((row) => row.unresolved) ? []
-    : rows.filter((row) => ["missing", "prepared"].includes(row.outcome) || row.retryable || row.replacementRound
-      || row.group === "catalog-page" && catalogCanRun).map((row) => row.group);
+    : rows.filter((row) => !row.retryBlocked && (["missing", "prepared"].includes(row.outcome) || row.retryable || row.replacementRound
+      || row.group === "catalog-page" && catalogCanRun)).map((row) => row.group);
   return { root, indexSha256, slots, unlaunched, needsCensus, recheck, recheckUnlaunched, subject,
     report: { status: !catalogNeedsResult && rows.every((row) => row.outcome === "verified") ? "complete" : "incomplete",
       evidenceMode: inspect ? "synthetic-inspection" : "native-replay", comparisonScope: "within-group-host-only",

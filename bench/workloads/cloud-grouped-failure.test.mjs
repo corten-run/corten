@@ -509,10 +509,12 @@ test("without a settled replacement only the named round or another group can pr
 });
 
 test("removing an abandoned download host does not advertise a same-group retry", async (t) => {
-  const { f, root, group, prepare, deps, sameOriginal } = retainedRetry(t);
+  const { f, root, group, prepare, preview, deps, sameOriginal } = retainedRetry(t);
   assert.equal(await f.task().collect(), 1);
   const read = () => inspectContinuation(root, { repo: f.h.repo, inspect: () => assert.fail("no successful result") });
   assert.ok((await read()).report.eligibleToRun.includes(group));
+  assert.equal(await fleetMain(prepare, deps), 3);
+  assert.ok((await read()).report.eligibleToRun.includes(group), "the higher prepared retry is initially eligible");
   const dir = join(root, group, "receipts");
   const sha = (path) => digest(readFileSync(path));
   writeFileSync(join(dir, "retained-download-retired.json"), JSON.stringify({
@@ -525,11 +527,12 @@ test("removing an abandoned download host does not advertise a same-group retry"
   }), { flag: "wx" });
   const { report } = await read();
   const row = report.groups.find((candidate) => candidate.group === group);
+  assert.equal(row.outcome, "prepared");
   assert.equal(row.retryable, undefined);
   assert.equal(row.retryBlocked, "retired-original");
   assert.equal(row.result, undefined);
   assert.ok(!report.eligibleToRun.includes(group));
-  await assert.rejects(fleetMain(prepare, deps), /retired retained download does not approve retrying its own group/);
+  await assert.rejects(fleetMain(preview, deps), /retired retained download does not approve retrying its own group/);
   assert.ok(sameOriginal());
 });
 
