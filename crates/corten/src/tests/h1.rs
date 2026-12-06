@@ -1412,7 +1412,7 @@ async fn a_pipeline_is_bounded_by_answers_and_bytes() {
                 }
                 Ok(Response::new(Body::from("h".repeat(long))))
             });
-            crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
+            crate::watch::Answer { inner, watch: None, connect: false }
         }
     }
     /// How many handlers ran and the size of each write, by the time nothing can wake the
@@ -1579,7 +1579,7 @@ async fn a_reset_is_seen_before_resuming_a_handler_or_body() {
                 };
                 Ok::<_, std::convert::Infallible>(Response::new(body))
             });
-            crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
+            crate::watch::Answer { inner, watch: None, connect: false }
         });
         let mut serving = std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, Some(Duration::from_secs(30)), true, &ending));
         assert!(poll_once(serving.as_mut()).await.is_pending());
@@ -1607,7 +1607,7 @@ async fn a_waiting_handler_checks_for_eof_after_dropping_its_buffered_body() {
                 drop(request);
                 writes.lock().unwrap().reset = reset;
                 let inner = std::future::pending::<Result<Response, std::convert::Infallible>>();
-                crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
+                crate::watch::Answer { inner, watch: None, connect: false }
             });
             let ending = AtomicBool::new(false);
             let quiet = Duration::from_millis(100);
@@ -1671,7 +1671,7 @@ async fn an_upload_reset_reaches_the_body_reader_but_its_answer_is_not_started()
                 std::task::Poll::<Option<Result<Bytes, std::io::Error>>>::Pending
             }))))
         });
-        crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
+        crate::watch::Answer { inner, watch: None, connect: false }
     });
     let ending = AtomicBool::new(false);
     let mut serving = std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, None, true, &ending));
@@ -1878,7 +1878,7 @@ async fn a_closing_connection_waits_only_when_input_has_arrived() {
                 released.await.unwrap();
                 Ok::<_, std::convert::Infallible>(Response::new(Body::from("closing")))
             });
-            crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
+            crate::watch::Answer { inner, watch: None, connect: false }
         });
         let ending = AtomicBool::new(false);
         let mut serving = std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, None, true, &ending));
@@ -1927,7 +1927,7 @@ async fn a_pipeline_resumes_only_after_the_blocked_flush_completes() {
             }
             Ok::<_, std::convert::Infallible>(Response::new(Body::empty()))
         });
-        crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
+        crate::watch::Answer { inner, watch: None, connect: false }
     });
     PARSED.set(0);
     let mut serving = std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, None, true, &ending));
@@ -1987,7 +1987,7 @@ async fn a_flush_while_the_sixteenth_requests_body_waits_controls_the_next_batch
                 }
                 Ok::<_, std::convert::Infallible>(Response::new(Body::empty()))
             });
-            crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
+            crate::watch::Answer { inner, watch: None, connect: false }
         });
         PARSED.set(0);
         let mut serving = std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, None, true, &ending));
@@ -2234,7 +2234,7 @@ impl tower_service::Service<Request<Body>> for Hi {
     fn call(&mut self, _: Request<Body>) -> Self::Future {
         self.0.fetch_add(1, SeqCst);
         let inner = std::future::ready(Ok(Response::new(Body::from("hi"))));
-        crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
+        crate::watch::Answer { inner, watch: None, connect: false }
     }
 }
 
@@ -3047,7 +3047,7 @@ impl<F: FnMut(Request<Body>) -> Response> tower_service::Service<Request<Body>> 
 
     fn call(&mut self, req: Request<Body>) -> Self::Future {
         let inner = std::future::ready(Ok((self.0)(req)));
-        crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
+        crate::watch::Answer { inner, watch: None, connect: false }
     }
 }
 
@@ -3784,7 +3784,7 @@ async fn a_half_close_keeps_a_quiet_bound_without_a_send_timeout() {
                 let body = Body::from_stream(futures_util::stream::pending::<Result<Bytes, std::io::Error>>());
                 Ok::<_, std::convert::Infallible>(Response::new(body))
             });
-            crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
+            crate::watch::Answer { inner, watch: None, connect: false }
         });
         let ending = AtomicBool::new(false);
         let mut serving = std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, None, true, &ending));
@@ -4032,7 +4032,7 @@ async fn a_handler_that_reads_its_upload_through_a_set_is_given_the_read_error()
             *seen.lock().unwrap() = reads.next().await;
             Ok::<_, std::convert::Infallible>(Response::new(Body::from("read")))
         });
-        crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
+        crate::watch::Answer { inner, watch: None, connect: false }
     });
     let ending = AtomicBool::new(false);
     let mut serving = std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, None, true, &ending));
@@ -4273,7 +4273,7 @@ async fn an_upload_read_past_the_header_timeout_closes_as_main_does(dropped: boo
         });
         let inner = std::future::ready(Ok::<_, std::convert::Infallible>(Response::new(Body::from("made"))));
         let head = watch.busy();
-        crate::watch::Answer { inner, watch: Some((watch.clone(), head)), connect: false, hyper_offer: () }
+        crate::watch::Answer { inner, watch: Some((watch.clone(), head)), connect: false }
     });
     let ending = AtomicBool::new(false);
     let serving = crate::h1::serve(io, service, 32 * 1024, send, true, &ending);
@@ -4355,7 +4355,7 @@ async fn a_live_upload_gets_a_visible_failure_at_the_discard_cap_but_can_wait_ju
                 waiting.await.unwrap();
                 Ok::<_, std::convert::Infallible>(Response::new(Body::from("slow")))
             });
-            crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
+            crate::watch::Answer { inner, watch: None, connect: false }
         });
         let server = tokio::spawn(async move {
             assert!(crate::h1::serve(io, service, 32 * 1024, Some(Duration::from_secs(1)), true, &AtomicBool::new(false))
@@ -4430,7 +4430,7 @@ async fn a_waiting_request_does_not_split_the_malformed_head_behind_it() {
             released.await.unwrap();
             Ok::<_, std::convert::Infallible>(Response::new(Body::from("first")))
         });
-        crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
+        crate::watch::Answer { inner, watch: None, connect: false }
     });
     let ending = AtomicBool::new(false);
     let mut serving = std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, None, true, &ending));
@@ -5093,7 +5093,7 @@ async fn the_most_read_behind_a_given_up_upload_is_its_first_reads_and_the_disca
     let service = tower::service_fn(|request: Request<Body>| {
         drop(request);
         let inner = Box::pin(std::future::pending::<Result<Response<Body>, std::convert::Infallible>>());
-        crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
+        crate::watch::Answer { inner, watch: None, connect: false }
     });
     let ending = AtomicBool::new(false);
     let serving =
