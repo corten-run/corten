@@ -173,7 +173,7 @@ of the three exact test drivers in `scripts/ci-workload-scope.mjs` and no other 
 optional changelog notes or the no-JavaScript Watchlist driver's own unit test with that driver.
 It still runs the ordinary Rust and example-browser gates and remaining host fixture checks.
 Conversely, the example groups omit their browser runs for a verified pull request merge that
-changes only the exact placement analysis paths in `scripts/ci-example-scope.mjs` and optional
+changes only the exact standalone placement paths in `scripts/ci-example-scope.mjs` and optional
 changelog notes. The ordinary repository check still runs placement tests, the Firefox group still
 runs the Listings Feed resource fixtures, and the benchmark apparatus keeps its own scope. Pushes,
 manual runs and unknown diffs run all the suites.
