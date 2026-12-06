@@ -1406,7 +1406,7 @@ async fn a_tunnel_runs_after_host_and_app_policy_and_holds_its_connection_permit
                 }
             })
             .middleware(Authorize)
-            .policy(crate::Policy::new().host("proxy.example"))
+            .policy(crate::security::Policy::new().host("proxy.example"))
             .max_connections(1);
         let server = Server::start(app, own, None);
         for (target, host, status) in [
