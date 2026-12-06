@@ -27,7 +27,7 @@ not remove that requirement.
 | Middleware of your own | none | `.middleware((RequestId, RateLimit))`: steps of the app's own, at one place in Corten's order; `Area::middleware`, `Api::middleware` for the requests at a prefix ([below](#your-own-middleware)) |
 | Health | `/health/live`, `/health/ready` (always ready; a check that has not answered in 800 ms is `unavailable`, [below](#health)) | `.ready(\|\| async { db_ok().await })`, `.ready_within(Duration::from_millis(500))` |
 | Work that lives as long as the app | none | `.task("refresh", refresh)`: started by `serve`, told when shutdown begins ([below](#tasks)); on a schedule, with tokio's intervals ([below](#on-a-schedule)) |
-| Connections | a request's head (its line and headers) must arrive within 30 seconds of the connection opening or its last answer, or the connection is closed; it may be 32 KiB, with up to 100 headers, or it is answered 431 and the connection closed; a write that waits 60 seconds for room in the send buffer closes its connection; no limit on how many are open | `.header_timeout(d)` (`None` behind a proxy that buffers heads), `.max_request_head(bytes)`, `.send_timeout(d)` (with `own_http1`, `None` still leaves 60 seconds as the bound on a quiet wait after a client's FIN, [item 8 below](#cortens-own-connection)), `.max_connections(n)`: past it, connections wait to be accepted, up to 511 in each listener's queue on Linux, and a WebSocket or tunnel counts until its route closes it; `.own_http1(true)`: requests and their bodies are read and answered by Corten's own connection code in the place of hyper's ([connection limits and differences](#cortens-own-connection)); connections are HTTP/1.1, so an app with live streams goes behind a proxy or CDN that serves HTTP/2 or HTTP/3 ([Deploying](deploy.md)) |
+| Connections | a request's head (its line and headers) must arrive within 30 seconds of the connection opening or its last answer, or the connection is closed; it may be 32 KiB, with up to 100 headers, or it is answered 431 and the connection closed; a write that waits 60 seconds for room in the send buffer closes its connection; no limit on how many are open | `.header_timeout(d)` (`None` behind a proxy that buffers heads), `.max_request_head(bytes)`, `.send_timeout(d)` (with `own_http1`, `None` still leaves 60 seconds as the bound on a quiet wait after a client's FIN, [item 8 below](#cortens-own-connection)), `.max_connections(n)`: past it, connections wait to be accepted, up to 511 in each listener's queue on Linux, and a WebSocket or tunnel counts until its route closes it; `.own_http1(false)`: use hyper instead of Corten's own connection ([connection limits and differences](#cortens-own-connection)); connections are HTTP/1.1, so an app with live streams goes behind a proxy or CDN that serves HTTP/2 or HTTP/3 ([Deploying](deploy.md)) |
 | Deadline | a handler that has not started its answer in 30 seconds is answered 503 (`Failure::TimedOut`), or, under `serve`, the client's 408 when it was waiting for the body (`Failure::Failed`) | `.deadline(d)` (`None` for none); `Area::deadline`, `Api::deadline` for slower routes at a prefix |
 | Request bodies | `Json`, `Form`, `String` and `Bytes` read at most 2 MiB, and an `Upload` keeps as much unless its handler sets `upload.limit(bytes)`; over it, a 413 | `.body_limit(bytes)`; `Area::body_limit`, `Api::body_limit` (the innermost prefix that sets one decides); a proxy in front sizes its own body limit from it (nginx's `client_max_body_size`, [Deploying](deploy.md)) |
 | Shutdown | Ctrl-C and `SIGTERM` (on Windows Ctrl-C, Ctrl-Break, the console closing and system shutdown), or the app's `corten::shutdown()`, tell the tasks, end live streams, close the listeners, let requests in progress finish and answers be written for the longer of the grace and the request's deadline (its area's or API's where that sets one; a connection still open then is closed), and wait for the tasks and for work handlers finish (`Signal::finish`) (5 seconds) | `.shutdown_grace(d)`; the platform's wait before it kills the process (`docker stop`: 10 seconds; Kubernetes: 30) above the longer of the grace and the deadline of every route whose requests should finish |
@@ -211,12 +211,19 @@ document, so the layout is never stale.
 
 ## Corten's own connection
 
-`corten::serve` reads and writes HTTP/1.1 with hyper by default. `.own_http1(true)` has Corten's
-own connection read and answer requests, including their bodies and protocol switches
-([design Choice 78](../design.md#choice-own-http1)). It is off unless the app sets it.
+`corten::serve` reads and answers requests on Corten's own connection by default, including
+request bodies, HTTP/1.0 keep-alive and HTTP/1.1 protocol switches. On the default candidate
+`3064be1fda`, the Request Cost probes measured fewer instructions on `get`, `post`, `pipeline`
+and `close`, fewer allocations on `get`, and fewer live bytes on idle connections than hyper.
+The dedicated-host reading on the earlier tree `4614847263` measured fewer cycles on `post`
+and `switch`, but did not read `get`. The maintainer waived the cycle reading on the new tree;
+there is no `get` cycle claim for this default. [Design Choice 78](../design.md#choice-own-http1)
+records the evidence, the waiver and the compatibility checks that still apply.
+
+To use hyper for every connection instead, turn the switch off:
 
 ```rust,ignore
-let app = App::new(url::router()).own_http1(true);
+let app = App::new(url::router()).own_http1(false);
 ```
 
 No request or connection passes to hyper with the switch on. A WebSocket or relay handler
@@ -326,8 +333,9 @@ answers any other ([below](#host-names)). What differs:
    reads nothing is read and handled while the answers ahead of it wait (as many `POST`s as
    `GET`s in the same measurement). A non-pipelining proxy limits that run-ahead, but even
    a single request can run after its client leaves with a clean FIN (item 8). HTTP promises
-   a client nothing about a request it got no answer to. An app with costly handlers or side
-   effects should bound its own work, by client or by how much runs at once.
+   a client nothing about a request it got no answer to. An app whose handlers are costly, or
+   change something, should turn the switch off or bound that work itself (for each client, or
+   by how much runs at once).
 2. An answer's trailers are not sent, nor a `Trailer` line with them, and a status's reason
    phrase is always its own.
 3. A head that reaches `max_request_head` unfinished and is malformed further on is refused by
@@ -3130,7 +3138,7 @@ and closes. The access log, when
 enabled, records the selected wire status for both CONNECT and switch replacements. Without
 an access event, unsupported tunnels and invalid HTTP/1.1 switches produce a `corten::h1` warning.
 Other responses, including a route's refusal, are
-ordinary HTTP. Apps using `hyper::upgrade::on` directly must leave `own_http1` off for
+ordinary HTTP. Apps using `hyper::upgrade::on` directly must set `App::own_http1(false)` for
 `CONNECT` tunnels or raw hyper upgrades; the raw hyper API is unchanged.
 
 `corten::Relay::new(status, headers, body)` is another server's answer passed on as it came, for a

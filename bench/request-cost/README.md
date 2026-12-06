@@ -108,8 +108,8 @@ in one does not cancel a saving in another. The kit requires each build's answer
 the expected input in the probe's only main content. It reports full-answer differences
 for review; it does not measure native submission or browser work.
 
-**The cases with the switch on.** Every case without `-own` runs with `App::own_http1` off, as
-an app has it unless it asks. All but `get-handed-own` repeat switch-off
+**The cases with the switch on.** The probe explicitly selects the connection, regardless of
+the app default: every case without `-own` runs on hyper. All but `get-handed-own` repeat switch-off
 requests, so that a change to Corten's own HTTP/1.1 connection
 ([design Choice 78](../../docs/design.md#choice-own-http1)) is counted. These include the bare
 `get`, `unstaged` and `pipeline` (also 16 at a time), `get-browser` and `page-browser` with a

@@ -101,11 +101,21 @@ async fn get(stream: &mut TcpStream, read: &mut Vec<u8>, path: &str) -> (bool, V
     (text.lines().any(|line| line.starts_with("age:")), read[head..head + length].to_vec())
 }
 
+/// On each HTTP/1.1 connection an app can choose, one after the other, each with an app of its
+/// own: the count is of what one app holds at a time.
 #[tokio::test]
 async fn a_page_made_in_a_larger_buffer_is_kept_at_its_length() {
+    for own in [false, true] {
+        kept_at_its_length(own).await;
+    }
+}
+
+/// The check for an app served with hyper's HTTP/1.1 connection or Corten's (`own`).
+async fn kept_at_its_length(own: bool) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(corten::serve_on(vec![listener], App::new(url::router()).dev(false).kept_answers(64 << 20)));
+    let app = App::new(url::router()).dev(false).kept_answers(64 << 20).own_http1(own);
+    let server = tokio::spawn(corten::serve_on(vec![listener], app));
     let mut stream = TcpStream::connect(addr).await.unwrap();
     let mut read = Vec::with_capacity(512 << 10);
     // What a request leaves behind that is no kept page (a connection's buffers, the store's
@@ -124,8 +134,14 @@ async fn a_page_made_in_a_larger_buffer_is_kept_at_its_length() {
         length = made.len();
     }
     let held = LIVE.load(Ordering::Relaxed).saturating_sub(before);
+    // The app and its connection go before the next check counts.
+    drop(stream);
     server.abort();
-    println!("{PAGES} pages of {length} bytes, each made after one of {} bytes, hold {held} bytes", large.len());
+    let _ = server.await;
+    println!(
+        "own_http1({own}): {PAGES} pages of {length} bytes, each made after one of {} bytes, hold {held} bytes",
+        large.len()
+    );
     // Each page's bytes and what holds them, and not the buffer of the large page before it.
-    assert!(held < PAGES * length * 2, "{PAGES} pages of {length} bytes hold {held} bytes");
+    assert!(held < PAGES * length * 2, "own_http1({own}): {PAGES} pages of {length} bytes hold {held} bytes");
 }

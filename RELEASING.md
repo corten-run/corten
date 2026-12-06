@@ -80,7 +80,10 @@ publication.
    yet on crates.io, plan the [bootstrap](#before-a-release-that-adds-a-crate) before proceeding.
    Open its temporary token window only after validating the candidate and before pushing the tag.
 2. Open one release-preparation pull request. Set `version` in `[workspace.package]` and the same
-   version on every `corten*` entry in `[workspace.dependencies]` in `Cargo.toml`. Update
+   exact requirement (for example `version = "=0.4.0"`) on every `corten*` entry in
+   `[workspace.dependencies]` in `Cargo.toml`. A published sibling needs the crate it was built
+   with, not a newer compatible release already on the registry. CI checks the requirements
+   before verifying the actual package tarballs. Update
    `Cargo.lock` and the benchmark app lockfiles that build from `crates/`: `bench/catalog/corten`
    and `bench/marketplace/corten` (built with `--locked`), `bench/live/apps/corten` and
    `bench/nodelay/app`. `cargo metadata --manifest-path <app>/Cargo.toml` rewrites an app's
