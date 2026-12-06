@@ -14323,8 +14323,7 @@ rules something out.
     the rest of the stream's writes; the tenth class then walks the rest of that body from the
     writes, never a head, an earlier body or the gate's last request, and the head must be in
     this connection's bytes (stream 33002 of seed 6100000013, listed before and after;
-    `an_early_close_after_an_app_answer_still_needs_the_request_head`). `Quiet` is held to the
-    size of a `Duration` at compile time, with no change to the connection. The limits test's
+    `an_early_close_after_an_app_answer_still_needs_the_request_head`). The limits test's
     controls are held to the tenth class and to the exact answer to `GET /` this connection
     sends behind the body, and a laxer stream whose refused body's answer is not the fixture's
     keeps its laxer verdict, so its failure still says `OWN IS LAXER`.
