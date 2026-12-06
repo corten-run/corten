@@ -2161,7 +2161,7 @@ struct OwnConnection {
 
 impl OwnConnection {
     /// One connection, from its step (`step`: the IO it gives, or `None` when it fails) to its
-    /// end: held to the same clock, cap and shutdown as hyper's in `serve_listener`.
+    /// end, under the listener's clock, cap and shutdown.
     async fn serve<S, Io, D>(mut self, step: S, connection: Connection)
     where
         S: Future<Output = Option<(Io, D)>> + Send + 'static,
@@ -2198,9 +2198,8 @@ impl OwnConnection {
         let OwnConnection { head, clock, watch, bound, permit, alive, mut stop, .. } = self;
         // The connection is told that shutdown began by `ending`, and polled again.
         let ending = std::sync::atomic::AtomicBool::new(false);
-        // The IO as a type of this connection's own (`Apart` says why), watched as hyper's is.
         let send_timeout = watch.as_deref().and_then(crate::watch::Watch::send_timeout);
-        let io = crate::watch::Watched { io: crate::h1::Apart(io), watch, _open: permit };
+        let io = crate::watch::Watched { io, watch, _open: permit };
         let switched = 'own: {
             let mut conn = std::pin::pin!(crate::h1::serve(io, connection, head, send_timeout, clock, &ending));
             let closing = match until_stopped(conn.as_mut(), &mut stop).await {
@@ -2293,10 +2292,8 @@ impl<T: Clone + Send + Sync + 'static> ConnectionData for crate::ConnectionInfo<
     }
 }
 
-/// What a connection's service gives a request of a server with Corten's HTTP/1.1 connection: the future
-/// it gives hyper's on a server without, as a type of its own ([`crate::h1::Apart`] says why).
-pub(crate) type OwnAnswer =
-    crate::watch::Answer<crate::client::WithPeer<crate::h1::Apart<<Router as tower_service::Service<Request>>::Future>>>;
+/// The response future of a request on this connection.
+pub(crate) type OwnAnswer = crate::watch::Answer<crate::client::WithPeer<<Router as tower_service::Service<Request>>::Future>>;
 
 impl<D: ConnectionData> tower_service::Service<Request> for Connection<D> {
     type Response = http::Response<crate::watch::Answered>;
@@ -2316,7 +2313,7 @@ impl<D: ConnectionData> tower_service::Service<Request> for Connection<D> {
         if let Some(bound) = &self.bound {
             bound.arrived();
         }
-        let call = crate::h1::Apart(tower_service::Service::<Request>::call(&mut self.router, req));
+        let call = tower_service::Service::<Request>::call(&mut self.router, req);
         let inner = crate::client::WithPeer::new(self.peer, self.bound.clone(), call);
         crate::watch::Answer { inner, watch, connect }
     }

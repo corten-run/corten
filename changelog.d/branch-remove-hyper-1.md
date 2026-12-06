@@ -1,1 +1,1 @@
-- This prototype serves HTTP/1 without hyper. Remove `App::own_http1` calls. WebSocket handlers still use `Upgrade`; raw hyper upgrades and `CONNECT` tunnels are unavailable ([the app guide](../docs/guide/app.md#cortens-own-connection)).
+- This prototype serves HTTP/1 without hyper. Remove `App::own_http1` calls. WebSocket handlers still use `Upgrade`; raw hyper upgrades and `CONNECT` tunnels are unavailable ([#2846 Decide whether to remove hyper as a runtime dependency now that Corten's own connection is the default](https://github.com/corten-run/corten/issues/2846)).

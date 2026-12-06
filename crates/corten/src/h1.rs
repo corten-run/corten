@@ -122,7 +122,6 @@
 //! **What it does not do**: open a `CONNECT` tunnel, send an answer's trailers (they are
 //! dropped, and `Trailer` with them), or send a custom reason phrase (`hyper::ext::ReasonPhrase`).
 
-mod apart;
 pub(crate) mod body;
 pub(crate) mod head;
 
@@ -140,7 +139,6 @@ use bytes::{Buf, Bytes, BytesMut};
 use http::{header, HeaderMap, Method, StatusCode, Version};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-pub(crate) use apart::Apart;
 use body::{Asks, Broken, Feed, Step};
 use head::{Asked, Coding, Head, Known, Refusal};
 
@@ -1977,8 +1975,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// nothing unread its error is returned as it is, as the close goes no further either way.
     fn try_close_read(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<usize>> {
         let io = &mut self.io as &mut dyn std::any::Any;
-        if let Some(tcp) = io.downcast_mut::<crate::watch::Watched<Apart<tokio::net::TcpStream>>>() {
-            return match socket2::SockRef::from(&tcp.io.0).recv(&mut [std::mem::MaybeUninit::uninit()]) {
+        if let Some(tcp) = io.downcast_mut::<crate::watch::Watched<tokio::net::TcpStream>>() {
+            return match socket2::SockRef::from(&tcp.io).recv(&mut [std::mem::MaybeUninit::uninit()]) {
                 Err(error) if !self.inbox.is_empty() && error.kind() == io::ErrorKind::WouldBlock => Poll::Pending,
                 read => Poll::Ready(read),
             };
@@ -2272,7 +2270,7 @@ mod tests {
         assert_eq!(client.try_write(b"next").unwrap(), 4);
         let mut peek = [MaybeUninit::uninit(); 1];
         assert_eq!(socket2::SockRef::from(&server).peek(&mut peek).unwrap(), 1, "the byte is queued in the kernel");
-        let io = crate::watch::Watched { io: Apart(server), watch: None, _open: None };
+        let io = crate::watch::Watched { io: server, watch: None, _open: None };
         let mut conn = Conn::new(io, 32 * 1024, None, true);
         let result = poll_fn(|cx| Poll::Ready(conn.try_close_read(cx))).await;
         assert!(matches!(result, Poll::Ready(Ok(1))), "{result:?}");
