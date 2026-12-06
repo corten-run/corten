@@ -2111,7 +2111,6 @@ where
         };
         let watch = held.clock.as_ref().map(crate::watch::Clock::watch);
         let bound = held.bounds.then(|| Arc::new(Bound::new()));
-        let connection = Connection { router: router.clone(), peer, watch: watch.clone(), bound: bound.clone(), data: () };
         let (alive, stop, wrap) = (alive.clone(), stop.clone(), wrap.clone());
         let task = OwnConnection {
             head: held.head,
@@ -2124,7 +2123,7 @@ where
             #[cfg(test)]
             reference: held.reference,
         };
-        tokio::spawn(crate::deadline::Keeps::new(task.serve(async move { wrap(io).await.ok() }, connection)));
+        tokio::spawn(crate::deadline::Keeps::new(task.serve(async move { wrap(io).await.ok() }, router.clone(), peer)));
     }
     drop(listener);
     drop(alive);
@@ -2159,73 +2158,82 @@ struct OwnConnection {
 impl OwnConnection {
     /// One connection, from its step (`step`: the IO it gives, or `None` when it fails) to its
     /// end, under the listener's clock, cap and shutdown.
-    async fn serve<S, Io, D>(mut self, step: S, connection: Connection)
+    fn serve<S, Io, D>(self, step: S, router: Router, peer: Peer) -> impl Future<Output = ()>
     where
         S: Future<Output = Option<(Io, D)>> + Send + 'static,
         Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
         D: ConnectionData,
     {
-        use std::task::Poll;
-        // The step, until it is done, the clock expires the connection or shutdown begins.
-        let (io, data) = {
-            let mut step = std::pin::pin!(step);
-            let mut stopping = std::pin::pin!(self.stop.wait_for(Option::is_some));
-            let stepped = std::future::poll_fn(|cx| {
-                if let Poll::Ready(done) = crate::watch::bounded(self.watch.as_deref(), step.as_mut(), cx) {
-                    return Poll::Ready(done.flatten());
+        // Capture the accepted connection's state once. A second copy across a wait makes even
+        // a task that has not received a byte occupy a larger allocator size class.
+        let OwnConnection {
+            head,
+            clock,
+            watch,
+            bound,
+            permit,
+            alive,
+            mut stop,
+            #[cfg(test)]
+            reference,
+        } = self;
+        async move {
+            use std::task::Poll;
+            // The step, until it is done, the clock expires the connection or shutdown begins.
+            let (io, data) = {
+                let mut step = std::pin::pin!(step);
+                let mut stopping = std::pin::pin!(stop.wait_for(Option::is_some));
+                let stepped = std::future::poll_fn(|cx| {
+                    if let Poll::Ready(done) = crate::watch::bounded(watch.as_deref(), step.as_mut(), cx) {
+                        return Poll::Ready(done.flatten());
+                    }
+                    stopping.as_mut().poll(cx).map(|_| None)
+                });
+                match stepped.await {
+                    Some(io) => io,
+                    None => return,
                 }
-                stopping.as_mut().poll(cx).map(|_| None)
-            });
-            match stepped.await {
-                Some(io) => io,
-                None => return,
+            };
+            let connection = Connection { router, peer, watch: watch.clone(), bound: bound.clone(), data };
+            #[cfg(test)]
+            if reference {
+                let task = OwnConnection { head, clock, watch, bound, permit, alive, stop, reference };
+                return oracle::serve(io, connection, task).await;
             }
-        };
-        let connection = Connection {
-            router: connection.router,
-            peer: connection.peer,
-            bound: connection.bound,
-            watch: connection.watch,
-            data,
-        };
-        #[cfg(test)]
-        if self.reference {
-            return oracle::serve(io, connection, self).await;
-        }
-        let OwnConnection { head, clock, watch, bound, permit, alive, mut stop, .. } = self;
-        // The connection is told that shutdown began by `ending`, and polled again.
-        let ending = std::sync::atomic::AtomicBool::new(false);
-        let send_timeout = watch.as_deref().and_then(crate::watch::Watch::send_timeout);
-        let io = crate::watch::Watched { io, watch, _open: permit };
-        let switched = 'own: {
-            let mut conn = std::pin::pin!(crate::h1::serve(io, connection, head, send_timeout, clock, &ending));
-            let closing = match until_stopped(conn.as_mut(), &mut stop).await {
-                Ok(handed) => break 'own handed,
-                Err(closing) => closing,
-            };
-            ending.store(true, std::sync::atomic::Ordering::Relaxed);
-            // The server gone without a shutdown: close now.
-            let Some(closing) = closing else {
-                break 'own tokio::time::timeout_at(tokio::time::Instant::now(), conn.as_mut()).await.ok().flatten();
-            };
-            let until = |settled| closing.until(bound.as_deref(), settled);
-            let mut by = until(false);
-            loop {
-                match tokio::time::timeout_at(by, conn.as_mut()).await {
+            // The connection is told that shutdown began by `ending`, and polled again.
+            let ending = std::sync::atomic::AtomicBool::new(false);
+            let send_timeout = watch.as_deref().and_then(crate::watch::Watch::send_timeout);
+            let io = crate::watch::Watched { io, watch, _open: permit };
+            let switched = 'own: {
+                let mut conn = std::pin::pin!(crate::h1::serve(io, connection, head, send_timeout, clock, &ending));
+                let closing = match until_stopped(conn.as_mut(), &mut stop).await {
                     Ok(handed) => break 'own handed,
-                    // As in `serve_listener`: a request may give its connection longer.
-                    Err(_) => match until(true) {
-                        later if later > by => by = later,
-                        _ => {
-                            let _ = alive.send(()).await;
-                            break 'own None;
-                        }
-                    },
+                    Err(closing) => closing,
+                };
+                ending.store(true, std::sync::atomic::Ordering::Relaxed);
+                // The server gone without a shutdown: close now.
+                let Some(closing) = closing else {
+                    break 'own tokio::time::timeout_at(tokio::time::Instant::now(), conn.as_mut()).await.ok().flatten();
+                };
+                let until = |settled| closing.until(bound.as_deref(), settled);
+                let mut by = until(false);
+                loop {
+                    match tokio::time::timeout_at(by, conn.as_mut()).await {
+                        Ok(handed) => break 'own handed,
+                        // As in `serve_listener`: a request may give its connection longer.
+                        Err(_) => match until(true) {
+                            later if later > by => by = later,
+                            _ => {
+                                let _ = alive.send(()).await;
+                                break 'own None;
+                            }
+                        },
+                    }
                 }
+            };
+            if let Some((io, read, offer)) = switched {
+                offer.start(io, read);
             }
-        };
-        if let Some((io, read, offer)) = switched {
-            offer.start(io, read);
         }
     }
 }
