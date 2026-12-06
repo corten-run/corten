@@ -143,6 +143,10 @@
 //!    its extensions and trailers too; the class does not hold its 400 to more than 32 bytes of
 //!    empty lines before a head short of the limit ([`bodies_in_the_grammar`],
 //!    [`refused_as_a_head`]).
+//! 8. A final HTTP/1.0 answer that must close omits a misleading `keep-alive` token where
+//!    hyper leaves it in. Both sides must have accepted all answered requests, sent the same
+//!    bytes apart from that token (and its separator or otherwise empty field), and closed
+//!    before the probe ([`closing_http10_difference`]).
 //!
 //! The servers of a run are on one thread, the run's own, over pipes in memory, with tokio's time
 //! paused: a client that waits for the server to go quiet waits until every task is idle, not for
@@ -3724,28 +3728,27 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
         const EXPECTED_GENERATED: usize = 250_000;
         assert_eq!(seed, EXPECTED_SEED, "the canonical long run's seed");
         assert_eq!(all.streams - fixed_streams, EXPECTED_GENERATED, "the canonical long run's generated stream count");
-        // Exact for each feature set, measured in a Linux container held to four CPUs and in CI's
-        // `rust-release` job on its hosted runner; no other CPU count was run. Behind an unused
-        // Upgrade, hyper drops the part of a parser refusal it has not flushed when its connection
-        // ends, and how much that is depends on the bytes of the answers before it, which
+        // Exact for each feature set. CI's `rust-release` job rechecks the measured class counts.
+        // Behind an unused Upgrade, hyper drops the part of a parser refusal it has not flushed
+        // when its connection ends, and how much that is depends on the bytes of the answers before it, which
         // `compress` changes (`vary: accept-encoding`): so the fourth class's cuts, and the
         // replays that hold some of them, differ with that feature and with the bytes written before a refusal. In particular,
         // keeping Allow on the router's own 405 changes where the refusal is cut. Alike, then
         // listed: head at the limit, bare LF among trailers, length with chunks, a refusal behind
         // an unused Upgrade, a refused CONNECT, a size line outside the grammar, empty lines past
         // the cap, a method at the limit, an answer behind a half-close and requests answered on
-        // behind hyper's close; then the refusals and the limit refusals held by a replay, and the
-        // half-closes whose replay differs by a refused CONNECT. Account:
-        // docs/design.md#choice-own-http1.
+        // behind hyper's close, and a closing HTTP/1.0 answer without keep-alive; then the refusals
+        // and limit refusals held by a replay, and the half-closes whose replay differs by a
+        // refused CONNECT. Account: docs/design.md#choice-own-http1.
         let (features, expected) = if cfg!(feature = "compress") {
             (
                 "with `compress` (as `--all-features` builds it, and CI)",
-                (256_094, 1_724, [233, 8, 59, 321, 112, 28, 0, 3, 960, 0], 30, 1, 0),
+                (255_846, 1_972, [233, 8, 59, 321, 112, 28, 0, 3, 960, 0, 248], 30, 1, 0),
             )
         } else {
             (
                 "without `compress` (as the default features build it)",
-                (256_132, 1_686, [233, 8, 59, 283, 112, 28, 0, 3, 960, 0], 36, 1, 0),
+                (255_884, 1_934, [233, 8, 59, 283, 112, 28, 0, 3, 960, 0, 248], 36, 1, 0),
             )
         };
         let limit_or_grammar = all.listed
@@ -3770,6 +3773,7 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
             all.long_methods,
             all.half_closes,
             all.answered_on,
+            all.closing_http10,
         ];
         assert_eq!(
             (all.same, all.listed, classes, all.replayed_refusals, all.replayed_limits, all.half_close_connects),
