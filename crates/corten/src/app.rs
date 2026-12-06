@@ -2141,10 +2141,7 @@ std::thread_local! {
     pub(crate) static HYPER_CONNECTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// What the task of a connection served by Corten's own HTTP/1.1 connection holds
-/// (Corten's HTTP/1.1 connection): what `serve_listener` gives the task hyper's connection is served in. A
-/// task of its own kind, so that one holds none of this one's state and is compiled as it is
-/// without it.
+/// Limits and shutdown state owned by one accepted connection.
 struct OwnConnection {
     #[cfg(test)]
     reference: bool,

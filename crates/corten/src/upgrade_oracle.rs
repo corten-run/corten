@@ -20,11 +20,10 @@ impl On {
     pub(super) fn take(parts: &mut Parts) -> Option<Self> {
         let on = parts.extensions.remove::<Native>().map(On::Native);
 
-        let on = on.or_else(|| {
+        on.or_else(|| {
             let request = parts.extensions.remove::<HyperRequest>()?;
             Some(On::Hyper(request, parts.extensions.remove::<OnUpgrade>()?))
-        });
-        on
+        })
     }
     pub(super) fn register<F, Fut>(self, run: F) -> Option<Registered>
     where
@@ -47,7 +46,6 @@ impl On {
 }
 /// This request's offer on hyper's connection, which starts its work with hyper's upgrade.
 #[derive(Clone)]
-
 pub(super) struct HyperRequest(Arc<Offer<HyperWork>>);
 
 /// The offer a [`Switch`] registered its work with.
@@ -72,7 +70,6 @@ impl Registered {
 }
 /// [`Commit`] on hyper's connection.
 #[derive(Clone)]
-
 struct HyperCommit(HyperRequest, Selection, Subprotocol);
 
 type StartHyper = Box<dyn FnOnce(OnUpgrade) + Send>;
@@ -84,7 +81,6 @@ type HyperWork = (OnUpgrade, StartHyper);
 /// and hyper's upgrade handle the request registered unless the final 101 started them, even
 /// if middleware kept the response's marker. A raw `OnUpgrade` stays on the request for an app
 /// that takes it, and is not checked here.
-
 pub(crate) struct HyperOffer(HyperRequest);
 
 impl HyperOffer {
@@ -130,7 +126,6 @@ pub(super) fn has_commit<B>(res: &http::Response<B>) -> bool {
 /// becomes an empty 500 that closes, as on the own connection. Only a 101 with no marker at all
 /// (a raw hyper upgrade) is hyper's.
 #[cold]
-
 pub(crate) fn finish_hyper<B>(offer: Option<&HyperOffer>, res: &mut http::Response<B>, empty: impl FnOnce(&mut B))
 where
     B: http_body::Body,
