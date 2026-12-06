@@ -1,0 +1,1 @@
+- `App::connect` opts into HTTP/1.1 tunnels. The handler can take the socket with `corten::upgrade::on` on either connection; apps without a handler still refuse tunnels. [#2857 Serve CONNECT tunnels on Corten's own HTTP/1.1 connection](https://github.com/corten-run/corten/issues/2857)

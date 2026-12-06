@@ -1760,7 +1760,8 @@ rules something out.
        client, as a handler's plain-text `501` is; and an empty body whose size is not known (a
        middleware that wraps or streams it) is sent as a bare `501` with no error page, as the
        router's `404` and `405` are then. `CONNECT` is a `501` only in origin form (`CONNECT /items/7`); the
-       authority form a client sends (`CONNECT host:443`) names no path, so it is a `404`.
+       authority form a client sends (`CONNECT host:443`) names no path. Its admission and opt-in
+       endpoint are described in [Choice 78](#choice-own-http1).
        The methods some route has are gathered when the router is built, with `GET`, `HEAD` and
        `OPTIONS` always among them (`OPTIONS` because its caller asks what a resource allows,
        which the `405`'s `Allow` tells it, where a `501` would tell it nothing), and every method
@@ -11967,7 +11968,7 @@ rules something out.
     `a_response_version_http1_cannot_say_is_written_as_http11` compares each case with the same
     answer marked HTTP/1.1 on that connection. Ordinary replies and a `101` from Corten's
     `Upgrade` helper run on both connections; a raw `101` runs only on hyper. A successful
-    `CONNECT` opens a tunnel on hyper and is replaced by a closing `501` on the own connection.
+    path-form `CONNECT` opens a tunnel on hyper and is replaced by a closing `501` on the own connection.
     Coercion costs every answer one comparison of its version, which on this connection replaces
     the same comparison in the head's writer.
 
@@ -13096,21 +13097,30 @@ rules something out.
     connections use the process-wide drain signal to tell switched work to stop without waiting
     for it ([Limit 13](#limit-protocol-switch)).
 
-    **CONNECT.** No tunnel helper is added. A `CONNECT` to a host and port (its target in
-    authority form, as a tunnel asks) never reaches a route on either connection: the host check
-    answers it `501 Not Implemented` (`security::targeted`), since no route can take a target with
-    no path, where the same request was a 404, a 421 or a 400 by whose host it named before.
+    **CONNECT.** An HTTP/1.1 authority-form request has no path. `App::connect(handler)` registers
+    one endpoint for it, not a path alias or a catch-all; without one the host check still sends
+    `501 Not Implemented` on either connection. The endpoint counts in `OPTIONS *`. It runs in the
+    app scope, after the host and cross-site checks and app middleware ([Choice 28](#choice-fixed-stages));
+    Tower layers wrap those stages as usual. An authentication step can refuse without opening a
+    socket. Neither a prefix's middleware nor its deadline applies. The app must authorize the
+    destination and port as well as the client: the app's host policy does not limit ports.
     What RFC 9112 3.2 requires of every request comes first: a `CONNECT` with no `Host` (in
     HTTP/1.1), two of them, or one that is no host and maybe a port is the `400`, and so is one
     whose target is no host and port. RFC 9110 9.3.6 has a recipient reject a `CONNECT` whose
     port is empty or invalid, so the target's port, optional in `Host`, is required here: a
     target with none (`localhost`), an empty one (`localhost:`) or one past 65535 is the `400`
     (`security::tunnel_port`, read only for a tunnel, after the same check of its host). The
-    app's names are not, as a probe for tunnels
-    (Http11Probe's `COMP-METHOD-CONNECT`, with `Host: example.com:443`) asks: a tunnel to
-    another host is the `501` and not the `421`. The connection is kept, as after the check's
-    other answers. What follows is of a `CONNECT` to a path that a
-    route takes. A route's non-switching refusal remains an ordinary
+    app's names are checked against the target for an opted-in endpoint: a different name gets
+    `421`. Without the endpoint, a valid target still gets the `501` whichever host it names.
+    A non-success refusal is ordinary HTTP. On success the final answer after middleware goes
+    without content or framing lines (RFC 9110 9.3.6, RFC 9112 6.3). `upgrade::on` gives the
+    handler a future for `Stream`: the own connection proves the request end and flushes as for
+    a 101, then hands over its buffered suffix and watched socket; the alternate connection
+    uses hyper's own upgrade. The permit stays until the socket drops; the HTTP timeouts no
+    longer apply, and tunnel work can select the same process drain as a switch (Limit 13).
+    With no taker a successful tunnel ends HTTP and the socket is dropped. The access event
+    records the wire status and zero content bytes, not the tunnel traffic. What follows is of
+    a `CONNECT` to a path that a route takes, not of the authority-form endpoint. A route's non-switching refusal remains an ordinary
     answer. A final `2xx` (or 101) becomes an empty `501 Not Implemented` and closes the connection.
     The method decides before anything the answer carries: a 101 with a helper's marker to a
     `CONNECT` is the 501 too, not the 500 of an invalid switch, since no tunnel is made here
@@ -14897,15 +14907,17 @@ rules something out.
     since they are the part of a connection where a mistake is a smuggled request: they came
     in a pull request of their own, behind it; reading a body ahead of the app as hyper does,
     which would make two of the differences above go away (a body held while the rest of it
-    arrives) and have every connection hold a piece of a body no handler asked for; a `CONNECT`
-    tunnel helper on the own connection, which would add a public entry point for an operation
-    whose authority form cannot reach a route; a `Host` check in the connection, which would be a
+    arrives) and have every connection hold a piece of a body no handler asked for; implicitly
+    forwarding a `CONNECT` to a path or catch-all handler, which could turn an ordinary app into
+    a proxy without its author choosing a tunnel policy; a `Host` check in the connection, which would be a
     second rule beside the one every request already meets; an environment variable or a Cargo
     feature for the switch (above); and hyper's `pipeline_flush`, which answers a pipeline in one
     write by looking at what the client sent and can hold an answer back from a client that is
     waiting for it.
 
-    Stands on: measured (on `3064be1fda`, one hosted Request Cost run, with the switch on
+    Stands on: platform (RFC 9110 9.3.6 and RFC 9112 6.3: an authority-form CONNECT with any
+    successful status ends HTTP at the empty line; neither framing field is permitted);
+    measured (on `3064be1fda`, one hosted Request Cost run, with the switch on
     against off: fewer instructions per request on `get`, `post`, `pipeline` and `close`,
     13 against 15 allocations on `get`, and fewer live bytes over 5,000 idle connections,
     above); measured (one earlier dedicated-host reading on `4614847263`, with the switch
@@ -15250,7 +15262,8 @@ rules something out.
     and deliberate dependencies, no new items or crates for bodies and protocol switches, and
     for the close read only `socket2`, already in Tokio's tree, above, Value 6).
 
-    Revisit when: the weekly trend run or a later HttpArena run shows a throughput or latency
+    Revisit when: an app needs CONNECT across HTTP versions rather than this HTTP/1.1 handoff,
+    or the differential gate finds a different tunnel boundary; the weekly trend run or a later HttpArena run shows a throughput or latency
     regression attributable to the connection, or a condition for keeping the default is found
     not to hold (turn the default back off before release if the long gate fails at the merge to
     `main`); a change to when this connection writes, or to how much it offers a

@@ -2540,7 +2540,7 @@ impl tower_service::Service<Request> for Connection {
         // it alike on both.
         crate::security::mark_unnamed(&mut req);
         let watch = self.watch.as_ref().map(|watch| (watch.clone(), watch.busy()));
-        // The own connection replaces a successful `CONNECT` before it writes the answer.
+        // A successful CONNECT ends HTTP; the connection checks the handoff before writing it.
         let connect = req.method() == http::Method::CONNECT;
         if let Some(bound) = &self.bound {
             bound.arrived();

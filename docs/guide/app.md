@@ -52,9 +52,9 @@ idle limits there are the route's
 ([design Limit 13](../design.md#limit-protocol-switch)). It counts against `App::max_connections`
 while it is open, so a route that accepts them ends idle ones (closing one that has sent no frame
 for a set time, and pinging one that only listens so its pongs count) and bounds how many it
-keeps, or idle sockets take the cap from every other request. A `CONNECT` to a host and port,
-as a client asks for a tunnel, reaches no route on either connection: it is answered `501 Not
-Implemented` before routing ([Host names](#host-names)). A `CONNECT` to a path is routed, and a
+keeps, or idle sockets take the cap from every other request. A `CONNECT` to a host and port is
+answered `501 Not Implemented` unless the app registers a [CONNECT handler](#connect-tunnels).
+A `CONNECT` to a path is routed, and a
 refused one is an answer like any other. Only hyper opens a tunnel for a `2xx` to it, without a body,
 `Content-Length` or `Transfer-Encoding` (RFC 9110 9.3.6). The own connection sends `501 Not
 Implemented` and closes instead. A clock of
@@ -228,8 +228,8 @@ let app = App::new(url::router()).own_http1(false);
 
 No request or connection passes to hyper with the switch on. A WebSocket or relay handler
 uses the same `Upgrade`, `Switch` and `Stream` on either connection. See [WebSockets and
-relays](#websockets-and-relays) for the HTTP/1.1 switch checks and why Corten's connection does
-not open `CONNECT` tunnels.
+relays](#websockets-and-relays) for the HTTP/1.1 switch checks and [CONNECT tunnels](#connect-tunnels)
+for the opt-in proxy handler.
 
 On Corten's connection, a reply that sends a body of exact size can carry no `Content-Length`
 but that size: one that says another, or is not a number, is refused with none of the reply
@@ -490,7 +490,8 @@ answers any other ([below](#host-names)). What differs:
     with length 0; only the body's `Debug` text differs for the handler.
 15. A [protocol switch](#websockets-and-relays) validates the final 101 and proves the
     request's end on the own connection. It does not echo a request's `close` option into a
-    committed 101, and it refuses `CONNECT` tunnels. See the switch rules below for the exact
+    committed 101. Only an [opted-in authority-form CONNECT](#connect-tunnels) can open a tunnel
+    on this connection. See the switch rules below for the exact
     differences and their HTTP requirements.
 16. A chunk's size line that is not HTTP's grammar for one (RFC 9112 7.1.1): spaces or tabs
     before the line's end with no extension behind them (`5 `), a `;` with no name behind it
@@ -662,8 +663,9 @@ is on that `204` alone: a refusal of the same request (the `421`, the `400`, a m
 to a host and port (`CONNECT shop.example:443`), which asks for a tunnel, is held to the rules
 above for `Host` and a target's host (a missing or invalid `Host`, or a target that is no host
 and port, is the `400`), must name a port from 0 to 65535 (`CONNECT shop.example` and
-`CONNECT shop.example:` are the `400`, as RFC 9110 9.3.6 asks), and is then answered `501 Not Implemented`, whatever host it names: Corten makes no tunnels, and no
-route can take such a target. A `CONNECT` to a path is routed as any request is. Of what else the parse
+`CONNECT shop.example:` are the `400`, as RFC 9110 9.3.6 asks). Without a [CONNECT handler](#connect-tunnels)
+it gets `501 Not Implemented`, whatever host it names. With one, the target's host must be one
+of the app's names or it gets `421`. A `CONNECT` to a path is routed as any request is. Of what else the parse
 lets through that no URI holds, a `|` or a `%` before no hex digits, and a host alone with a
 method other than `CONNECT`, nothing is refused.
 
@@ -3134,18 +3136,60 @@ These 400s are for a switch that is otherwise valid: a 101 that does not carry t
 `Switch` is the 500 whatever the request's body or `Expect`. Without content framing, or with `Content-Length: 0`, the switch proceeds without a 100 as
 on hyper's connection (RFC 9110, 10.1.1). Replacement responses are private and not cacheable.
 
-A `CONNECT` to a host and port (an authority-form target, as a client asks for a tunnel) is
-answered `501 Not Implemented` by the host check on either connection, before routing and
-whatever host it names, once its `Host` is valid and its target names a port (a `400` before
-that, [Host names](#host-names)), and the connection goes on. A `CONNECT` to a
-path reaches its route. On the own connection it never opens a tunnel: if the app would send a
-`2xx` (or 101, whatever it carries), Corten sends an empty, non-cacheable `501 Not Implemented`
-and closes. The access log, when
-enabled, records the selected wire status for both CONNECT and switch replacements. Without
-an access event, unsupported tunnels and invalid HTTP/1.1 switches produce a `corten::h1` warning.
-Other responses, including a route's refusal, are
-ordinary HTTP. Apps using `hyper::upgrade::on` directly must set `App::own_http1(false)` for
-`CONNECT` tunnels or raw hyper upgrades; the raw hyper API is unchanged.
+### CONNECT tunnels
+
+`App::connect(handler)` serves an HTTP/1.1 `CONNECT host:port` on either connection. Without
+it a well-formed authority-form request gets `501`; an invalid `Host` or target port still gets
+`400`. With it the target must pass the app's [host policy](#host-names). The handler runs after
+the usual app middleware, including authorization. It has no path, so an area's or API's steps
+do not apply. Put proxy authentication at app scope or in the handler; check the destination
+**and port** before dialing. The host policy alone is not a proxy allowlist.
+
+This proxy serves one configured peer. `authorized` is the app's credential verifier and
+`upstream` is a configured address, never an address supplied by the client.
+
+```rust
+use corten::{http::{header, HeaderMap, Request, StatusCode}, prelude::*};
+use std::net::SocketAddr;
+use tokio::{io::copy_bidirectional, net::TcpStream};
+
+fn proxy(upstream: SocketAddr, authorized: fn(&HeaderMap) -> bool) -> App {
+    App::new(Routes::new()).connect(move |mut req: Request| async move {
+        use corten::http::IntoResponse;
+        if !authorized(req.headers()) {
+            return (StatusCode::PROXY_AUTHENTICATION_REQUIRED,
+                    [(header::PROXY_AUTHENTICATE, "Basic realm=\"relay\"")]).into_response();
+        }
+        if req.uri().authority().map(|a| a.as_str()) != Some("localhost:443") {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        let Ok(mut peer) = TcpStream::connect(upstream).await else {
+            return StatusCode::BAD_GATEWAY.into_response();
+        };
+        let on = corten::upgrade::on(&mut req);
+        tokio::spawn(async move {
+            if let Ok(mut stream) = on.await {
+                tokio::select! {
+                    _ = copy_bidirectional(&mut stream, &mut peer) => {},
+                    _ = corten::draining() => {},
+                }
+            }
+        });
+        StatusCode::OK.into_response()
+    })
+}
+```
+
+Take the future in the handler and await it **after returning** the answer. Any `2xx` ends HTTP
+with no body, `Content-Length` or `Transfer-Encoding`; buffered bytes beyond the request arrive
+first on `Stream`, even if they look like another HTTP request. A refusal such as `407` is
+ordinary HTTP and can keep the connection. The permit, drain and timeouts work as for a protocol
+switch. The access event records the wire status and zero HTTP content bytes on success. Only
+authority-form requests go to this endpoint: a `CONNECT` to a path still reaches its path route,
+and on the own connection a `2xx` or `101` from that route becomes a closing `501`. A raw
+`hyper::upgrade::on` still requires `own_http1(false)`; the Corten helper works on both.
+
+### Relays
 
 `corten::Relay::new(status, headers, body)` is another server's answer passed on as it came, for a
 gateway or a backend for a frontend: its status, its headers less the hop-by-hop ones, and its body

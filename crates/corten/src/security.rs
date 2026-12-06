@@ -378,12 +378,7 @@ impl Policy {
     /// for another host, or one for the app, whose hosts are `localhost` or a name under it, an
     /// IP address, a name given to [`Policy::host`], or none at all (HTTP/1.0; a test's request).
     pub(crate) fn asked(&self, req: &Request, origin: &mut Origin<'_>) -> Asked {
-        match asked(req, || origin.host_lines(), self.hosts.as_deref()) {
-            Asked::Tunnel if req.extensions().get::<crate::upgrade::TunnelRoute>().is_some() => {
-                named(req.uri().authority().expect("a tunnel names its target").as_str().as_bytes(), self.hosts.as_deref())
-            }
-            other => other,
-        }
+        asked(req, || origin.host_lines(), self.hosts.as_deref())
     }
 
     /// The same check apart from the policy, for the routes that say `unstaged`.
@@ -1904,7 +1899,7 @@ pub(crate) enum Asked {
     Elsewhere,
     /// Not a request HTTP allows: `400`.
     Malformed,
-    /// A tunnel (`CONNECT` to a host and port), which Corten does not make: `501`.
+    /// A well-formed tunnel target: `501` unless the app has an authority-form endpoint.
     Tunnel,
 }
 
@@ -2273,11 +2268,12 @@ fn unnamed(req: &Request) -> Asked {
 /// RFC 9110 4.2.4 says a recipient should treat a user there as an error, and 9112 3.2 that a
 /// server should answer an invalid request-target with a `400` or a redirect, each less than
 /// 3.2 says of `Host`. The rest of the target is held to what an origin-form one is held to
-/// ([`unordinary`]). A `CONNECT` to a host and port asks for a tunnel, which Corten does not
-/// make: once its `Host` and its target's host and port are each one (a `400` where either is
+/// ([`unordinary`]). A `CONNECT` to a host and port asks for a tunnel: once its `Host` and
+/// its target's host and port are each one (a `400` where either is
 /// not, as 3.2 has it of every request), and its target has a port ([`tunnel_port`]; a `400`
 /// where it has none, as 9110 9.3.6 has it), it is answered so ([`Asked::Tunnel`]), whichever
-/// host it names, since no route can take it.
+/// host it names. The staged host check admits that target under its host list only when
+/// the router selected an explicit tunnel endpoint.
 #[cold]
 #[inline(never)]
 fn targeted(target: &str, host: Option<&HeaderValue>, req: &Request, hosts: Option<&[String]>) -> Asked {
@@ -2293,8 +2289,16 @@ fn targeted(target: &str, host: Option<&HeaderValue>, req: &Request, hosts: Opti
     };
     match line {
         Asked::Here if tunnel => match named(target.as_bytes(), None) {
-            Asked::Here if tunnel_port(target) => Asked::Tunnel,
-            Asked::Here => Asked::Malformed,
+            Asked::Here if !tunnel_port(target) => Asked::Malformed,
+            Asked::Here
+                if matches!(
+                    req.extensions().get::<crate::upgrade::TunnelRoute>(),
+                    Some(crate::upgrade::TunnelRoute::Selected)
+                ) =>
+            {
+                named(target.as_bytes(), hosts)
+            }
+            Asked::Here => Asked::Tunnel,
             refused => refused,
         },
         Asked::Here => named(target.as_bytes(), hosts),

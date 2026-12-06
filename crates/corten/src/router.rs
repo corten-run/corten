@@ -75,8 +75,8 @@ where
     F: Future<Output = R> + Send + 'static,
     R: IntoResponse,
 {
-    fn call(&self, req: Request) -> Answering {
-        crate::upgrade::admit_tunnel(&req);
+    fn call(&self, mut req: Request) -> Answering {
+        crate::upgrade::admit_tunnel(&mut req);
         let answer = (self.0)(req);
         Box::pin(async move { answer.await.into_response() })
     }
@@ -1122,14 +1122,16 @@ impl Dispatch {
     #[inline(never)]
     fn unrouted(&self, mut req: Request, fix: Fix) -> RouterFuture {
         let star;
-        let tunnel = self.connect.as_ref().filter(|_| {
-            *req.method() == Method::CONNECT
-                && req.version() == http::Version::HTTP_11
-                && req.uri().authority().is_some()
-                && req.uri().scheme().is_none()
-        });
+        let tunnel = match *req.method() {
+            Method::CONNECT
+                if req.version() == http::Version::HTTP_11 && req.uri().authority().is_some() && req.uri().scheme().is_none() =>
+            {
+                self.connect.as_ref()
+            }
+            _ => None,
+        };
         let route = if let Some(tunnel) = tunnel {
-            req.extensions_mut().insert(crate::upgrade::TunnelRoute);
+            req.extensions_mut().insert(crate::upgrade::TunnelRoute::Selected);
             tunnel
         } else if *req.method() == Method::OPTIONS && req.uri().path() == "*" {
             star = Arc::new(ServerWide(self.known.allow())) as Route;

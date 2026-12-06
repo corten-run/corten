@@ -327,14 +327,18 @@ impl On {
 
 /// Only the authority-form route gets this mark; a path route cannot open a tunnel.
 #[derive(Clone)]
-pub(crate) struct TunnelRoute;
+pub(crate) enum TunnelRoute {
+    Selected,
+    Admitted,
+}
 
 #[derive(Clone)]
 struct TunnelNative(Native);
 
 /// Called at the tunnel endpoint, after policy and middleware, even when the handler does
 /// not take the socket. A successful answer still ends HTTP in that case.
-pub(crate) fn admit_tunnel(req: &http::Request<impl Sized>) {
+pub(crate) fn admit_tunnel(req: &mut http::Request<impl Sized>) {
+    req.extensions_mut().insert(TunnelRoute::Admitted);
     if let Some(native) = req.extensions().get::<TunnelNative>() {
         let mut pending = native.0 .0.pending.lock().expect("never poisoned");
         if matches!(*pending, Pending::Open) {
@@ -351,7 +355,7 @@ pub(crate) fn admit_tunnel(req: &http::Request<impl Sized>) {
 pub fn on(req: &mut crate::http::Request) -> impl Future<Output = io::Result<Stream>> + use<> {
     let mut native = None;
     let mut hyper = None;
-    if req.extensions().get::<TunnelRoute>().is_some() {
+    if matches!(req.extensions().get::<TunnelRoute>(), Some(TunnelRoute::Admitted)) {
         if let Some(offer) = req.extensions_mut().remove::<TunnelNative>() {
             let mut pending = offer.0 .0.pending.lock().expect("never poisoned");
             if matches!(*pending, Pending::Admitted) {
