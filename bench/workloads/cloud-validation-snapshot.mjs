@@ -306,6 +306,7 @@ export function localCompiler(root = checkout) {
 // One process, bounded time/output, no fetch, filters, hooks or working-tree writes.
 // root/readGit are trusted local test seams, never options read from evidence.
 const historicalLiveSources = new Set(["bench/catalog/runtime-version.mjs", "bench/live/runtime-observations.mjs"]);
+const liveReplayClosure = "// replay-closure: live-runtime-observations/v1";
 // An older measured commit may predate these imports. Keep the absence bound to
 // the snapshot that actually read that commit; a missing row alone proves nothing.
 const historicalOmissions = new WeakMap();
@@ -324,13 +325,13 @@ export function captureValidation(commit, { root = checkout, readGit = spawnSync
     });
     assert.equal(result.status, 0); assert.ok(!result.error);
     let offset = 0;
-    const omitted = new Set();
+    const missing = new Set();
     const objects = paths.flatMap((path) => {
       const end = result.stdout.indexOf(10, offset);
       assert.ok(end >= offset);
       const header = result.stdout.subarray(offset, end).toString("ascii");
       if (historicalLiveSources.has(path) && header === `${commit}:${path} missing`) {
-        omitted.add(path);
+        missing.add(path);
         offset = end + 1;
         return [];
       }
@@ -349,7 +350,14 @@ export function captureValidation(commit, { root = checkout, readGit = spawnSync
     pinnedPackage(benchManifest, benchLock, "typescript", "6.0.3", typescriptIntegrity);
     // Metadata comes from the measured commit; executable dependencies come
     // from pinned same-read bytes, never a package resolver or mutable manifest.
-    const sources = objects.slice(0, -packageMetadata.length);
+    // The older worker has a tighter budget. Presence in Git is not enough:
+    // standalone runners already shipped these modules before sealed replay
+    // admitted them. Read the capability from the same hash-checked worker.
+    const worker = objects.find((row) => row.path === entryPath);
+    const supportsLiveReceipts = worker.source.split("\n").includes(liveReplayClosure);
+    if (supportsLiveReceipts) assert.equal(missing.size, 0);
+    const omitted = supportsLiveReceipts ? new Set() : historicalLiveSources;
+    const sources = objects.slice(0, -packageMetadata.length).filter((row) => !omitted.has(row.path));
     sources.push(dependency(root, typescriptPath, typescriptSha256, 16 * 1024 * 1024));
     for (const [path, sha256] of Object.entries(semverSources)) sources.push(dependency(root, path, sha256, 64 * 1024));
     const snapshot = { root: pathToFileURL(root + "/").href, sources };

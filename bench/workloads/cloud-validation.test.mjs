@@ -94,7 +94,7 @@ const benchMetadata = ["bench/package.json", "bench/package-lock.json"];
 const benchFiles = () => Object.fromEntries(benchMetadata.map((path) => [path, JSON.parse(readFileSync(join(checkout, path), "utf8"))]));
 
 // `omit` builds an older measured commit: those closure paths are neither committed nor in its copied snapshot list.
-async function fakeNative(t, source, { realGraph = false, unconfirmed = false, bench = () => {}, omit = [] } = {}) {
+async function fakeNative(t, source, { realGraph = false, unconfirmed = false, bench = () => {}, omit = [], earlierLiveWorker = false } = {}) {
   const h = harness(t), repo = join(h.temp, "validator"), root = join(repo, "bench/workloads");
   const paths = validationPaths.filter((path) => !omit.includes(path));
   for (const path of paths) {
@@ -104,6 +104,19 @@ async function fakeNative(t, source, { realGraph = false, unconfirmed = false, b
   }
   for (const name of ["cloud-validation.mjs", "cloud-validation-worker.mjs", "cloud-validation-snapshot.mjs"])
     copyFileSync(new URL(name, import.meta.url), join(root, name));
+  if (earlierLiveWorker) {
+    const path = join(root, "cloud-validation-worker.mjs"), oldSources = [
+      "// replay-closure: live-runtime-observations/v1\n",
+      '    "bench/catalog/runtime-version.mjs",\n',
+      '    "bench/live/runtime-observations.mjs",\n',
+    ];
+    let worker = readFileSync(path, "utf8").replaceAll("\r\n", "\n");
+    for (const line of oldSources) {
+      assert.ok(worker.includes(line));
+      worker = worker.replace(line, "");
+    }
+    writeFileSync(path, worker);
+  }
   for (const path of omit) {
     const snapshot = join(root, "cloud-validation-snapshot.mjs"), before = readFileSync(snapshot, "utf8"), entry = `\n  ${JSON.stringify(path)},`;
     assert.equal(before.split(entry).length, 2, "omitted path is listed once"); writeFileSync(snapshot, before.replace(entry, ""));
@@ -710,13 +723,16 @@ test("sealed replay loads the Live receipt verifier, not the probe entry", { tim
 for (const omit of [
   ["bench/catalog/runtime-version.mjs", "bench/live/runtime-observations.mjs"],
   ["bench/live/runtime-observations.mjs"],
+  [],
 ]) test(`successor recovery replays an older measured checkout without ${omit.length} Live receipt dependencies`, { timeout: 15000 }, async (t) => {
-  const h = await fakeNative(t, 'import "../../catalog/raw.mjs"; export function validateCampaign() { return { historical: true }; }', { omit });
+  const h = await fakeNative(t, 'import "../../catalog/raw.mjs"; export function validateCampaign() { return { historical: true }; }',
+    { omit, earlierLiveWorker: true });
   for (const path of omit) assert.throws(() => git(h.repo, "cat-file", "-e", `${h.input.commit}:${path}`));
   assert.deepEqual(await h.inspect(h.input), { historical: true });
   // This is the measured-root worker start used by sealed/absence-only reconciliation.
   const snapshot = captureFixture(h.input.commit, { root: h.repo });
-  for (const path of omit) assert.ok(!snapshot.sources.some((row) => row.path === path));
+  for (const path of ["bench/catalog/runtime-version.mjs", "bench/live/runtime-observations.mjs"])
+    assert.ok(!snapshot.sources.some((row) => row.path === path));
   const start = (input) => validationTask(input, { snapshot: captureFixture(input.commit, { root: h.repo }) });
   assert.deepEqual(await inspectCampaign(h.input, { start }), { historical: true });
   assert.throws(() => validationTask(h.input, { snapshot: structuredClone(snapshot) }), /validation unavailable/);
@@ -728,9 +744,14 @@ for (const omit of [
 
 test("successor recovery still refuses a measured worker import that is missing", { timeout: 15000 }, async (t) => {
   const h = await fakeNative(t, 'import "../../live/runtime-observations.mjs"; export function validateCampaign() { return {}; }',
-    { omit: ["bench/live/runtime-observations.mjs"] });
+    { omit: ["bench/live/runtime-observations.mjs"], earlierLiveWorker: true });
   const snapshot = captureFixture(h.input.commit, { root: h.repo });
   await assert.rejects(validationTask(h.input, { snapshot }).result, /validation unavailable/);
+});
+
+test("a measured worker that admits Live receipts requires both exact files", { timeout: 15000 }, async (t) => {
+  const h = await fakeNative(t, 'export function validateCampaign() { return {}; }', { omit: ["bench/live/runtime-observations.mjs"] });
+  assert.throws(() => captureFixture(h.input.commit, { root: h.repo }), /validation unavailable/);
 });
 
 test("unchanged native campaign API evaluates captured real sources and rejects an empty archive", { timeout: 15000 }, async (t) => {

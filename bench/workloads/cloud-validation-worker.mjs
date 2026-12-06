@@ -1,5 +1,6 @@
 // Built-ins only until every captured source is checked and the deny-unlisted
 // loader is installed. No filesystem entry or package loader is evaluated.
+// replay-closure: live-runtime-observations/v1
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { isBuiltin, registerHooks } from "node:module";
