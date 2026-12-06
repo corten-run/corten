@@ -15655,7 +15655,19 @@ rules something out.
     hyper 1.12.0's body dispatcher and decoder against Corten's shared `Watched` transport;
     2026-12-06, at `007aafaa24`, after the early close a final request asks for: 89 release tests
     passed with each feature set, the canonical totals were the same and the nine seeds' 270,000
-    streams had no failure. The stream-by-stream comparison was not repeated.
+    streams had no failure. The stream-by-stream comparison was not repeated;
+    2026-12-06, when the read for the next head finds a reset: the test of the offer behind a
+    partial head found the transport's error payload still alive at the write at `0c37dce5b9`.
+    It passed at `737e4ddfb6`, with all 110 release connection tests. All 89 release differential
+    tests passed with all features. The canonical seed 20261124 had 257,818 streams and no
+    failures with either feature set: 1,724 listed with all features, 1,686 with defaults. Nine
+    further seeds of 30,000 streams each passed with all features. The local `reset-own` case
+    counted three windows of 1,000 requests per build. Instructions per request were 27,362 /
+    27,352 / 27,341 on base `79cb210472` (a repeat gave 27,359 / 27,345 / 27,340), 27,163 /
+    27,152 / 27,144 with the offer moved into the head read at `27f9b14964`, and 27,159 /
+    27,149 / 27,152 with the drop order restored at `737e4ddfb6`. Allocations per request
+    were 24 on base and 23 on both heads. Each window verified a reset on every connection.
+    These are local counts; the hosted comparison for this change is pending.
 
 ## Rules
 
