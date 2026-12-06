@@ -415,18 +415,22 @@ The collector pins both build identities, probe checksums and switch records
 before collection. It launches the pinned probe after checking those bytes,
 without selecting it again from the side's build record. The collector
 records each successful reading's digest for its probe and plan slot before
-moving the reading into that slot. It records the answer and switch-refusal
-digests when each capture group completes, including the historical answers.
+moving the reading into that slot. The answer writer digests the bytes it
+captures, including historical answers and switch refusals. When each group
+finishes, the collector compares its files with those digests before adding
+them to the record. Both records carry the same fresh collection ID.
 The completion seal binds both records and the exact accepted bytes to the
 tag, both commits and kit checkout. Sealing and reporting reject replaced
 answers or readings and missing, duplicate or extra records. Keep both records
-from the same uninterrupted collection.
+from the same uninterrupted collection. A reading excluded by the plan for a
+known wire difference cannot be present. Unrelated files are not evidence.
 It includes every equivalent case's instructions, allocations and idle readings
 that the ordinary kit asks for; instruction rows more than 2% above the tag are
 marked for release review when the probe binaries differ. For identical probe
 binaries a difference greater than 2% of the lower median is marked
 `sameProbeInconsistent`: treat it as a disagreement between repeated counts,
-not a regression between releases. This is not a PR Request Cost verdict. Keep the raw
+not a regression between releases. Identical binaries cannot demonstrate a
+declared wire change. This is not a PR Request Cost verdict. Keep the raw
 readings out of Git and record the report's conclusions and evidence in the
 release-preparation pull request. If a probe does not build, keep its build log
 and apply the separate documented release procedure; do not report a comparison.

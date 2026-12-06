@@ -159,7 +159,7 @@ const legacy = (name) => {
 };
 
 function releaseBuilds(t, { baseOwn = false, headOwn = true, baseGet = null, headGet = null,
-  sameProbe = false, beforeAnswers = () => {} } = {}) {
+  sameProbe = false, identity = RELEASE, beforeAnswers = () => {}, afterDigests = () => {} } = {}) {
   const paths = builds(t);
   const root = dirname(paths.base);
   const bin = join(root, "bin");
@@ -167,13 +167,13 @@ function releaseBuilds(t, { baseOwn = false, headOwn = true, baseGet = null, hea
   for (const side of ["base", "head"]) {
     const built = Buffer.from(sameProbe ? "same probe" : side);
     const capability = (side === "base" ? baseOwn : headOwn) ? "with\n" : "without\n";
-    writeFileSync(join(bin, RELEASE[side]), built);
-    writeFileSync(join(bin, RELEASE[side] + ".own-http1"), capability);
-    writeFileSync(join(paths[side], "commit"), RELEASE[side] + "\n");
+    writeFileSync(join(bin, identity[side]), built);
+    writeFileSync(join(bin, identity[side] + ".own-http1"), capability);
+    writeFileSync(join(paths[side], "commit"), identity[side] + "\n");
     writeFileSync(join(paths[side], "own-http1"), capability);
     writeFileSync(join(paths[side], "sha256"), createHash("sha256").update(built).digest("hex") + "\n");
   }
-  for (const name of differences(RELEASE.base).keys()) {
+  for (const name of differences(identity.base).keys()) {
     writeFileSync(join(paths.base, "answers", name + ".http"), legacy(name));
     if (name.startsWith("connect-")) {
       const extra = name === "connect-tunnel" ? "content-type: text/plain; charset=utf-8\r\n" : "";
@@ -197,12 +197,25 @@ function releaseBuilds(t, { baseOwn = false, headOwn = true, baseGet = null, hea
   if (baseGet) writeFileSync(join(paths.base, "count-get.json"), printed("count-get.json", baseGet));
   if (headGet) writeFileSync(join(paths.head, "count-get.json"), printed("count-get.json", headGet));
   beforeAnswers(paths);
-  release.beginReleaseReadings(root, RELEASE);
-  for (const group of ["historical", "kept", "turnover"]) {
-    for (const side of ["base", "head"]) release.recordReleaseAnswers(root, RELEASE, side, group);
+  release.beginReleaseReadings(root, identity);
+  const historic = [...differences(identity.base).keys()];
+  const groups = [
+    ["historical", historic],
+    ["kept", names.filter((name) => !historic.includes(name) && !cases[name].turnover)],
+    ["turnover", names.filter((name) => !historic.includes(name) && cases[name].turnover)],
+  ];
+  for (const [group, names] of groups) {
+    for (const [side, own] of [["base", baseOwn], ["head", headOwn]]) {
+      const digests = names.map((name) => {
+        const file = name + (cases[name].own && !own ? ".unsupported" : ".http");
+        return `${file} ${createHash("sha256").update(readFileSync(join(paths[side], "answers", file))).digest("hex")}`;
+      });
+      afterDigests(paths, side, group, digests);
+      release.recordReleaseAnswers(root, identity, side, group, digests);
+    }
   }
   const record = join(root, "release-readings");
-  const rows = releaseReadings(RELEASE.base).flatMap(({ file }) => ["base", "head"].map((side) => {
+  const rows = releaseReadings(identity.base).flatMap(({ file }) => ["base", "head"].map((side) => {
     const sum = createHash("sha256").update(readFileSync(join(paths[side], file))).digest("hex");
     return `${side} ${file} ${sum}\n`;
   }));
@@ -356,15 +369,29 @@ test("an answer replaced before sealing cannot pass as the other build's equival
 });
 
 test("repeat instruction counts that disagree on the same binary are not regressions or silent equivalence", (t) => {
+  const identity = { ...RELEASE, base: "c".repeat(40) };
   for (const [base, head, inconsistent] of [
     [20_000, 21_000, true], [21_000, 20_000, true], [20_000, 20_400, undefined], [20_000, 20_000, undefined],
   ]) {
-    const at = releaseBuilds(t, { baseOwn: true, sameProbe: true, baseGet: [base, base, base], headGet: [head, head, head] });
-    const report = releaseReport(at.root, RELEASE);
+    const at = releaseBuilds(t, { baseOwn: true, sameProbe: true, identity, baseGet: [base, base, base], headGet: [head, head, head] });
+    const report = releaseReport(at.root, identity);
     const get = report.readings.find(({ file }) => file === "count-get.json");
     assert.equal(report.sameProbe, true);
     assert.equal(get.sameProbeInconsistent, inconsistent);
     assert.equal(get.overTwoPercent, undefined);
+  }
+});
+
+test("a file replaced between capture and recording cannot supply a fresh digest", (t) => {
+  for (const [group, file, pattern] of [
+    ["kept", "get.http", /head get\.http: does not match the capture digest/],
+    ["historical", "options-star.http", /head options-star\.http: does not match the capture digest/],
+  ]) {
+    assert.throws(() => releaseBuilds(t, { afterDigests(paths, side, phase) {
+      if (side !== "head" || phase !== group) return;
+      const target = join(paths.head, "answers", file);
+      writeFileSync(target, readFileSync(target, "latin1").replace("\r\ndate:", "\r\nx-example: replacement\r\ndate:"), "latin1");
+    } }), pattern);
   }
 });
 
@@ -426,6 +453,25 @@ test("release sealing refuses missing, duplicate, wrong-side, wrong-group or for
     writeFileSync(file, before);
   }
   seal();
+});
+
+test("a release cannot mix complete readings and captures from different runs of the same probes", (t) => {
+  const old = releaseBuilds(t);
+  const next = releaseBuilds(t, { headGet: [20_500, 20_500, 20_500] });
+  copyFileSync(join(old.root, "release-answers"), join(next.root, "release-answers"));
+  assert.throws(() => release.sealRelease(next.root, RELEASE), /answer record is for a different collection/);
+});
+
+test("identical binaries cannot supply the two incompatible historical answers", (t) => {
+  const at = releaseBuilds(t, { baseOwn: true, sameProbe: true });
+  assert.throws(() => release.sealRelease(at.root, RELEASE), /identical probes cannot prove declared wire differences/);
+});
+
+test("a reading omitted for a historical wire difference cannot appear in a release", (t) => {
+  const at = releaseBuilds(t);
+  const file = "count-options-star.json";
+  writeFileSync(join(at.head, file), printed(file, [20_000, 20_000, 20_000]));
+  assert.throws(() => release.sealRelease(at.root, RELEASE), /head count-options-star\.json: outside the release plan/);
 });
 
 test("intentional release wire differences cannot hide unrelated headers or body content", (t) => {

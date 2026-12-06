@@ -67,7 +67,9 @@ const standIns = {
     '  writeFileSync(join(at, "prefill-f32.http"), side);',
     '  appendFileSync(join(root, "release-answers"), `${side} historical\\n`);',
     '} else if (mode === "record-answers") {',
-    '  readFileSync(join(root, side, "answers", `${group === "kept" ? "get" : process.env.STAND_IN_TURNOVER}.http`));',
+    '  const file = `${group === "kept" ? "get" : process.env.STAND_IN_TURNOVER}.http`;',
+    '  readFileSync(join(root, side, "answers", file));',
+    '  if (!readFileSync(0, "utf8").split("\\n").includes(`${file} an-answer-digest`)) process.exit(2);',
     '  appendFileSync(join(root, "release-answers"), `${side} ${group}\\n`);',
     '  appendFileSync(process.env.STAND_IN_CALLS, `record ${side} ${group}\\n`);',
     '} else if (mode === "seal") writeFileSync(join(root, "release-complete"), "finished");',
@@ -88,7 +90,10 @@ const standIns = {
     'const does = JSON.parse(process.env.STAND_IN_DOES ?? "{}")[call]?.[before];',
     'if (options[0] === "--answers") {',
     "  mkdirSync(options[1], { recursive: true });",
-    '  for (const name of (options[3] ?? "get").split(",")) writeFileSync(join(options[1], `${name}.http`), "an answer");',
+    '  for (const name of (options[3] ?? "get").split(",")) {',
+    '    writeFileSync(join(options[1], `${name}.http`), "an answer");',
+    '    if (options.includes("--answer-digests")) console.log(`${name}.http an-answer-digest`);',
+    '  }',
     '  if (does === "fails after answers") process.exit(1);',
     '  if (process.env.STAND_IN_CUTOFF && (!options[3] || options[3].includes("switch"))) writeFileSync(process.env.STAND_IN_CUTOFF, "spent");',
     '} else if (process.env.STAND_IN_HEAD_SELECTOR) {',
@@ -221,13 +226,13 @@ test("release answer receipts follow completed capture groups and precede their 
   for (const [phase, group, row] of [["kept", kept.split(",").filter((name) => name !== "prefill-f32").join(","), "get"],
     ["turnover", turnover, turn]]) {
     for (const [side, commit] of [["base", base], ["head", head]]) {
-      const capture = calls.indexOf(`${commit} --answers ${join(builds, side, "answers")} --cases ${group}`);
+      const capture = calls.indexOf(`${commit} --answers ${join(builds, side, "answers")} --cases ${group} --answer-digests`);
       assert.ok(capture >= 0);
       assert.equal(calls[capture + 1], `record ${side} ${phase}`);
       assert.ok(calls.indexOf(`${commit} --json --cases ${row}`) > capture + 1);
     }
   }
-  const failedCapture = calls.find((call) => call.startsWith(head + " --answers ") && call.endsWith(" --cases " + turnover));
+  const failedCapture = calls.find((call) => call.startsWith(head + " --answers ") && call.endsWith(` --cases ${turnover} --answer-digests`));
   assert.ok(failedCapture);
   const failed = job({
     STOP_AT: later(), STAND_IN_TURNOVER: turn,
