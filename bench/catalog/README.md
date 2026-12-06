@@ -776,7 +776,12 @@ Laravel `composer.lock`, `Dockerfile`, `README.md` and `test/inputs.mjs` under
 They do not select the Catalog harness, parity or JSON jobs; the scope job still runs.
 The corresponding locks under `bench/fullstack/apps` still select their adapters.
 Benchmark Evidence and the kernel checks still see these files. Other files under
-`bench/live` use the shared-input rule except the Corten lock listed above.
+`bench/live` use the shared-input rule except the Corten lock listed above and
+`bench/live/review.test.mjs`. That review test, the isolated `live-delivery.test.mjs`
+and the campaign tests' `test-fixtures/live-campaign.mjs` keep
+the Catalog harness, Corten parity and both JSON jobs, not other adapter builds.
+The review test still runs in `npm run check:groups:host`, the isolated tests run
+in Benchmark Evidence, and all three paths still select the kernel checks.
 
 The workload-only `bench/workloads/deployments.test.mjs`,
 `bench/workloads/cloud-account-settlement.test.mjs` and the settlement test's

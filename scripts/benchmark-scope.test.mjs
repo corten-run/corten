@@ -356,6 +356,32 @@ test("the Live Rails lock and guide do not select Catalog builds", () => {
   assert.deepEqual(selectScope(allApps, refresh), { apps: ["corten", "rails"], json: true });
 });
 
+test("Live-only review and campaign tests keep Corten and JSON parity without rebuilding other Catalog adapters", () => {
+  const review = "bench/live/review.test.mjs";
+  const adapterTest = "bench/workloads/isolated/adapters/live-delivery.test.mjs";
+  const fixture = "bench/workloads/isolated/test-fixtures/live-campaign.mjs";
+  const paths = [review, adapterTest, fixture];
+  const expected = { apps: ["corten"], json: true };
+  for (const path of paths) {
+    assert.equal(globSync(path, { cwd: fileURLToPath(root) }).length, 1, path);
+    assert.deepEqual(selectScope(allApps, [path]), expected, path);
+    assert.equal(selectEvidence([path]), true, path);
+    assert.equal(selectKernel([path]), true, path);
+    assert.deepEqual(selectScope(allApps, [path + ".bak"]), { apps: allApps, json: true }, path);
+  }
+  assert.ok(packageScripts["check:groups:host"].split(" ").includes(review));
+  const core = packageScripts["check:groups:evidence:core"].split(" ");
+  assert.ok(core.includes("bench/workloads/isolated/adapters/*.test.mjs"));
+  assert.ok(core.includes("bench/workloads/isolated/campaign.test.mjs"));
+  assert.deepEqual(selectScope(allApps, paths), expected);
+  assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/apps/rails/Gemfile.lock"]),
+    { apps: ["corten", "rails"], json: true });
+  for (const shared of ["bench/live/parity.mjs", "bench/workloads/isolated/adapters/live-delivery.mjs",
+    "bench/workloads/registry.mjs"]) {
+    assert.deepEqual(selectScope(allApps, [...paths, shared]), { apps: allApps, json: true }, shared);
+  }
+});
+
 test("cloud-account settlement tests keep workload coverage without selecting Catalog builds", () => {
   const paths = ["bench/workloads/cloud-account-settlement.test.mjs", "bench/workloads/cloud-account-settlement-fixture.mjs"];
   for (const path of paths) {
