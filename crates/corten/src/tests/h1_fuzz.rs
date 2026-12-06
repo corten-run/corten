@@ -1823,7 +1823,7 @@ async fn answered_on_observed(
         && own.after.0.is_empty()
         && !stream.closes
         && mine[ours - 1].apps
-        && left_a_body(sent, ours)
+        && request_with_body(sent, ours).is_some()
         && unanswered_from(sent, ours).is_none();
     let walk = if cut_in_body { &body } else { sent };
     let mut closing = Vec::new();
@@ -1856,9 +1856,6 @@ async fn answered_on_observed(
     // answer, as hyper's does behind an answer to a body not read to its end. hyper's is given the
     // same requests in the stream's own writes, over its pipe.
     let unfinished = read.is_some() && own.after.0.is_empty() && own.closed && !stream.closes && !last_closes;
-    if cut_in_body && !unfinished {
-        return false;
-    }
     let original = &walk[..walk.len().min(body.len())];
     let Some(from) = unanswered_from(original, answered) else { return false };
     let to = if refused {
@@ -1948,22 +1945,23 @@ fn refused_as_a_head(head: &[u8], limit: usize) -> bool {
     }
 }
 
-/// Whether request `answered` in `sent` (counting from one) has content its head frames as the
-/// request parser takes framing ([`framed`]: chunks, or a length above zero), and is not one the
-/// gate app's `/close` route answers (a `GET` or `HEAD` whose target's path, as the router finds it
-/// with [`::http::Uri::path`] whatever the target's form, is that route's), whose answer asks to
-/// close itself. A target that is no URI is not taken.
-fn left_a_body(sent: &[u8], answered: usize) -> bool {
-    let Some(at) = answered.checked_sub(1).and_then(|before| unanswered_from(sent, before)) else { return false };
+/// Method and URI of request `answered` (counting from one), only if its head is complete in
+/// `sent` and frames content as the request parser takes it: chunks, or a positive length.
+fn request_with_body(sent: &[u8], answered: usize) -> Option<(&str, ::http::Uri)> {
+    let at = unanswered_from(sent, answered.checked_sub(1)?)?;
     let mut fields = [httparse::EMPTY_HEADER; 100];
     let mut request = httparse::Request::new(&mut fields);
-    if !matches!(request.parse(&sent[at..]), Ok(httparse::Status::Complete(_))) {
-        return false;
+    if request.parse(&sent[at..]).ok()?.is_partial() || !matches!(framed(&request)?, Some(Framed::Chunks | Framed::Length(1..))) {
+        return None;
     }
-    let Some(target) = request.path.and_then(|target| target.parse::<::http::Uri>().ok()) else { return false };
-    let content = matches!(framed(&request), Some(Some(Framed::Chunks | Framed::Length(1..))));
-    let to_close = matches!(request.method, Some("GET" | "HEAD")) && target.path() == "/close";
-    content && !to_close
+    Some((request.method?, request.path?.parse().ok()?))
+}
+
+/// Only hyper's own close behind an unread body may be removed for the reply comparison,
+/// never the close the app's `/close` route puts in its answer.
+fn left_a_body(sent: &[u8], answered: usize) -> bool {
+    request_with_body(sent, answered)
+        .is_some_and(|(method, target)| !(matches!(method, "GET" | "HEAD") && target.path() == "/close"))
 }
 
 /// Whether each of the first `requests` requests in `sent`, walked as [`after_requests`] walks

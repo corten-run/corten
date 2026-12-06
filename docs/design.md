@@ -14309,10 +14309,12 @@ rules something out.
     The follow-ups of those reviews
     ([#2760 Judge the gate's refusals by the bytes the judged connection took](https://github.com/corten-run/corten/issues/2760),
     [#2771 Differential gate follow-ups from the default flip's seventh reviews: a last request's body limits, control assertions and wording](https://github.com/corten-run/corten/issues/2771))
-    changed the evidence the judge requires. It now uses each connection's accepted prefix;
-    it includes that pipe's part of the gate's last request only if the connection sent bytes
-    after it. A longer capture on hyper's side cannot complete the evidence needed for a
-    refusal on Corten's side (`a_stricter_refusal_is_read_from_the_bytes_its_own_pipe_took`). The fifth class needs the
+    changed the evidence for a stricter refusal, a refused `CONNECT` and requests answered
+    behind hyper's close. These checks use each connection's accepted prefix, including that
+    pipe's part of the gate's last request only if the connection sent bytes after it. The
+    separate check for a delayed 400 still establishes malformed syntax from the planned stream,
+    not from either pipe's capture. A longer capture on hyper's side cannot complete the evidence
+    needed for a refusal on Corten's side (`a_stricter_refusal_is_read_from_the_bytes_its_own_pipe_took`). The fifth class needs the
     whole `CONNECT` head in each pipe that answered, a replay's among them
     (`a_tunnel_refusal_needs_the_whole_connect_on_each_connection`, and
     `the_gate_lists_only_the_exact_switch_differences` for the replay). These are the bytes a
@@ -14323,9 +14325,10 @@ rules something out.
     the rest of the stream's writes; the tenth class then walks the rest of that body from the
     writes, never a head, an earlier body or the gate's last request, and the head must be in
     this connection's bytes (stream 33002 of seed 6100000013, listed before and after;
-    `an_early_close_after_an_app_answer_still_needs_the_request_head`). The limits test's
-    controls are held to the tenth class and to the exact answer to `GET /` this connection
-    sends behind the body, and a laxer stream whose refused body's answer is not the fixture's
+    `an_early_close_after_an_app_answer_still_needs_the_request_head`). The final request or
+    the app may itself ask to close: the replay must still give the same answer and close.
+    The limits test's controls are held to the tenth class and to the exact answer to `GET /`
+    this connection sends behind the body, and a laxer stream whose refused body's answer is not the fixture's
     keeps its laxer verdict, so its failure still says `OWN IS LAXER`.
 
     Hosted coverage starts at the merge that adds the long run to required CI. The required
