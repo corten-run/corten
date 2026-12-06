@@ -62,7 +62,7 @@ import { checkCountCollection, countFinish, COUNT_OUTPUT, COUNT_RECEIPT, syncDir
 import { ARCHIVE, pack } from "./pack.mjs";
 import { live } from "../live/apps.mjs";
 import { passesOf } from "./passes.mjs";
-import { browserSuite, clearAfterCustody, fixtureError, hostOnlyFile, hoursFor, launchLock, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, roundNameError, roundOutputTarArgs, parseSnapshot, snapshotsEnded, startSettled, startUnit, steps, takeLaunch, unit, unitSnapshot, uploadedSourceDirty } from "./round.mjs";
+import { browserSuite, clearAfterCustody, currentRoundLog, fixtureError, hostOnlyFile, hoursFor, launchLock, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, roundNameError, roundOutputTarArgs, parseSnapshot, snapshotsEnded, startSettled, startUnit, steps, takeLaunch, unit, unitSnapshot, uploadedSourceDirty } from "./round.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../..");
@@ -596,7 +596,7 @@ const launch = async () => {
     // as a started round is, and collected from or destroyed only once the watch has seen it end. A
     // lost lock (exit 4) started nothing, and is refused (custodyRefused).
     mayDestroy = false;
-    const begun = remote(startUnit(lock, token, unitName), 2, { quiet: true, allowFail: true });
+    const begun = remote(startUnit(lock, token, unitName, from ? log : undefined), 2, { quiet: true, allowFail: true });
     const out = String(begun.stdout ?? "");
     if (begun.status !== 0 && !lockLost(begun) && startSettled(out)) {
       process.stdout.write(out);
@@ -645,10 +645,8 @@ const find = () => {
 // that agree, each one query (round.mjs, snapshotsEnded), one taken before the log is read and one
 // after: until then nothing is collected or destroyed, whatever the log says. A state and a job
 // queue read in two queries could tear: a start that completed between them read as inactive with
-// nothing queued while the unit was active. The log's last line ("all done") only says how a round
-// that has ended ended: a line printed before the unit's process exits, or one a round resumed
-// with --from kept from an earlier run, is read while the unit is still active, and is not taken
-// as the round's end.
+// nothing queued while the unit was active. The log only says how a round ended, not whether its
+// unit is still active. A resumed full-stack round uses only the log after its latest start boundary.
 // A droplet that does not answer for `stall`
 // (and is not cut off from here: DigitalOcean answers) is power-cycled, at most twice; a full-stack
 // round goes on by itself after that. --collect waits that long too, and gives up (leaving the
@@ -678,7 +676,8 @@ const watch = async (/** @type {boolean} */ once) => {
       const failed = /^\S+ failed$/.test(last);
       const before = beforeLine.startsWith("before ") ? beforeLine.slice(7) : "unreadable";
       const after = afterLine.startsWith("after ") ? afterLine.slice(6) : "unreadable";
-      const text = rest.join("\n");
+      const logText = rest.join("\n");
+      const text = suite === "fullstack" ? currentRoundLog(logText) : logText;
       const lines = text.split("\n").filter((l) => /^\d{4}-|step failed|step \S+ skipped|all done|round failed|browser suite|^\|/.test(l));
       for (const l of lines.slice(once ? Math.max(shown, lines.length - 8) : shown)) console.log(l);
       shown = lines.length;

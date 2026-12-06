@@ -1469,10 +1469,11 @@ three runs:
    be read is watched on (`--collect` leaves it, exit 3). A launch or `--attach` whose watch gives
    up (the droplet stopped answering) downloads and destroys under the same rule: when the unit
    cannot then be confirmed ended, nothing is downloaded and the droplet is left, with how to delete
-   it. The log's `all done` only says whether a round
-   that has ended finished or stopped short: it is printed before the unit's process exits, and a
-   round going on with `--from` keeps the earlier run's log, so one read while the unit is active
-   is not the round's end, whichever run printed it. Fullstack publication also requires a
+   it. The log's `all done` only says whether a round that has ended finished or stopped short.
+   A `--from` start keeps the earlier log and appends and syncs a boundary under the launch lock
+   before starting the unit. The watcher, including a later `--collect`, reads only the log after the
+   latest boundary. Logs from older launchers without a boundary are still read in full.
+   Fullstack publication also requires a
    complete progress finish naming the downloaded count receipt and a summary whose instruction
    values match the admitted rows. A plain finish is not proof of an older count. The collector
    keeps the original download under `bench/fullstack/diagnostics/`, including on refusal or

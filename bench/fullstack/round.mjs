@@ -549,6 +549,14 @@ export const takeLaunch = (lock, token) => [
   "fi",
 ].join("\n");
 
+const resumeLogBoundary = "\n--- corten-bench standalone resume ---\n";
+
+/** @param {string} log */
+export const currentRoundLog = (log) => {
+  const from = log.lastIndexOf(resumeLogBoundary);
+  return from < 0 ? log : log.slice(from + resumeLogBoundary.length);
+};
+
 /**
  * Starts the round's unit once the launch still holds its lock (ownsLaunch, exit 4 and nothing
  * started otherwise), and fails (exit 1) unless `systemctl start` succeeded and the unit is then
@@ -560,9 +568,11 @@ export const takeLaunch = (lock, token) => [
  * @param {string} lock
  * @param {string} token
  * @param {string} unitName
+ * @param {string} [resumeLog] - Keep the earlier log, but fence it off before starting.
  */
-export const startUnit = (lock, token, unitName) => [
+export const startUnit = (lock, token, unitName, resumeLog) => [
   ownsLaunch(lock, token),
+  ...(resumeLog ? [`(printf %s ${quote(resumeLogBoundary)} >> ${quote(resumeLog)} && sync -d -- ${quote(resumeLog)}) || exit 1`] : []),
   `systemctl start ${quote(unitName)}; started=$?`,
   `[ "$started" = 0 ] && echo "start settled 0"`,
   `[ "$started" = 0 ] && systemctl is-active --quiet ${quote(unitName)} || exit 1`,

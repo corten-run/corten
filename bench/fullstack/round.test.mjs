@@ -626,11 +626,27 @@ test("startUnit says its start settled only when systemctl start succeeded, and 
     const lock = join(root, "launch-r1.lock");
     symlinkSync("launch-a", lock);
     const log = join(root, "systemctl.log");
-    const run = (/** @type {Record<string, string>} */ fake, token = "launch-a") => {
+    const run = (/** @type {Record<string, string>} */ fake, token = "launch-a", /** @type {string | undefined} */ resumeLog = undefined) => {
       rmSync(log, { force: true });
-      const r = spawnSync("bash", ["-c", startUnit(lock, token, "corten-bench-r1")], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_SYSTEMCTL_LOG: log, ...fake } });
+      const r = spawnSync("bash", ["-c", startUnit(lock, token, "corten-bench-r1", resumeLog)], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_SYSTEMCTL_LOG: log, ...fake } });
       return { ...r, settled: startSettled(r.stdout), calls: existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [] };
     };
+    const resume = join(root, "old log with spaces");
+    writeFileSync(resume, "all done\n");
+    const unowned = run({}, "different-launch", resume);
+    assert.equal(unowned.status, 4);
+    assert.deepEqual(unowned.calls, []);
+    assert.equal(readFileSync(resume, "utf8"), "all done\n");
+    const unwritable = run({}, "launch-a", root);
+    assert.equal(unwritable.status, 1);
+    assert.equal(unwritable.settled, false);
+    assert.deepEqual(unwritable.calls, []);
+    writeFileSync(join(bin, "sync"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    const unsynced = run({}, "launch-a", resume);
+    assert.equal(unsynced.status, 1);
+    assert.equal(unsynced.settled, false);
+    assert.deepEqual(unsynced.calls, []);
+    assert.equal(readFileSync(resume, "utf8"), "all done\n\n--- corten-bench standalone resume ---\n");
     // A start that succeeded has settled; the manager is asked only whether the unit is active.
     const ok = run({});
     assert.equal(ok.status, 0, ok.stderr);
@@ -929,7 +945,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
         const upload = readFileSync(join(remote, "bench", "src.tgz"));
         assert.equal(stamp, createHash("sha256").update(upload).digest("hex") + "\n");
       }
-      assert.equal(readFileSync(remoteLog, "utf8"), extra.length ? "the droplet's own log\n" : "", label(extra));
+      assert.equal(readFileSync(remoteLog, "utf8"), extra.length ? "the droplet's own log\n\n--- corten-bench standalone resume ---\n" : "", label(extra));
       assert.equal(target(), null, label(extra));
       assert.ok(!existsSync(`${lock}.cleared`), label(extra));
       // Every step after the custody check that changes the droplet checks the lock first.
@@ -1335,6 +1351,23 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
     assert.match(keptMarker.stdout, /succeeded, but whether the unit was then active could not be confirmed/);
     assert.ok(!keptMarker.downloaded, "a watch that read the unit active downloaded results");
     assert.ok(!keptMarker.deleted, "a watch that read the unit active deleted the droplet");
+    // The unit exited without printing a new completion. Retain the old log,
+    // but a marker from that log is not a finish for this start.
+    const oldLog = `${done}\n--- corten-bench standalone resume ---\n${done}`;
+    const stoppedResume = launch({ progress: unfinished(other), extra: ["--from", "count"], log: oldLog, fake: { FAKE_STARTED: startedFile, FAKE_STARTED_STATE: "inactive" }, create: true, detach: false, fast: true });
+    assert.ok(stoppedResume.started && stoppedResume.downloaded, stoppedResume.stdout + stoppedResume.stderr);
+    assert.match(stoppedResume.stdout, /the round stopped before it finished; downloading what it has/);
+    assert.doesNotMatch(stoppedResume.stdout, /downloading the results/);
+    const resumedLog = readFileSync(remoteLog, "utf8");
+    assert.ok(resumedLog.startsWith(oldLog));
+    const collectedResume = launch({ collect: true, progress: null, log: resumedLog, fast: true });
+    assert.ok(collectedResume.downloaded, collectedResume.stdout + collectedResume.stderr);
+    assert.match(collectedResume.stdout, /the round stopped before it finished; downloading what it has/);
+    assert.doesNotMatch(collectedResume.stdout, /downloading the results/);
+    const finishedResume = launch({ progress: unfinished(other), extra: ["--from", "count"], log: done, fake: { FAKE_STARTED: startedFile, FAKE_STARTED_STATE: "inactive", FAKE_START_DONE: remoteLog }, create: true, detach: false, fast: true });
+    assert.ok(finishedResume.started && finishedResume.downloaded, finishedResume.stdout + finishedResume.stderr);
+    assert.match(finishedResume.stdout, /downloading the results/);
+    assert.doesNotMatch(finishedResume.stdout, /the round stopped before it finished/);
     // An ordinary launch, waited on, whose round finishes (its unit then inactive with no job
     // queued and its log all done) is still downloaded and its droplet destroyed.
     const ordinary = launch({ progress: unfinished(other), fake: { FAKE_STARTED: startedFile, FAKE_STARTED_STATE: "inactive", FAKE_START_DONE: remoteLog }, create: true, detach: false, fast: true });
