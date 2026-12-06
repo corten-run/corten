@@ -2076,7 +2076,10 @@ pub(crate) async fn serve_router<L, W, F, Io, E, D>(
     if connections.head > HYPER_BUFFER {
         http.max_buf_size(connections.head);
     }
-    let server = |source| serve_listener(source, wrap.clone(), http.clone(), router.clone(), held.clone(), watch.clone());
+    let server = |source| {
+        let (wrap, http, router, held, watch) = (wrap.clone(), http.clone(), router.clone(), held.clone(), watch.clone());
+        async move { serve_listener(source, wrap, http, router, held, watch).await }
+    };
     let drain = connections.drain;
     let stopping = async {
         stop.await;
