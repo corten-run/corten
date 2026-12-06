@@ -708,7 +708,7 @@ const KEEP_10: &str = "GET / HTTP/1.0\r\nConnection: Keep-Alive\r\n\r\n";
 #[test]
 fn http_1_0_advertises_persistence_only_when_the_reply_can_keep_the_socket() {
     use crate::h1::head::{self, Asked, Coding, Known};
-    use http::Version;
+    use ::http::Version;
     let write = |http11, head, keeps, status, known, length: Option<&'static str>, values: &[&'static str]| {
         let mut headers = HeaderMap::new();
         if let Some(length) = length {
