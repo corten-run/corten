@@ -3328,26 +3328,117 @@ fn passes_keyword(tokens: TokenStream, kw: &str) -> bool {
     })
 }
 
+#[derive(Default)]
+pub(crate) struct HandlerScope {
+    always: bool,
+    when: Vec<TokenStream>,
+}
+
+impl HandlerScope {
+    // One alternative for an unconditional answer; two disjoint cfg alternatives otherwise.
+    pub(crate) fn variants(&self) -> Vec<(bool, TokenStream)> {
+        match (self.always, self.when.is_empty()) {
+            (true, _) => vec![(true, TokenStream::new())],
+            (false, true) => vec![(false, TokenStream::new())],
+            (false, false) => {
+                let present = q("any(__A0)", &[comma_separated(self.when.iter().cloned())]);
+                vec![(true, present.clone()), (false, q("not(__A0)", &[present]))]
+            }
+        }
+    }
+
+    fn found(&mut self, gates: &[TokenStream]) {
+        if gates.is_empty() {
+            self.always = true;
+        } else if !self.always {
+            self.when.push(q("all(__A0)", &[comma_separated(gates.iter().cloned())]));
+        }
+    }
+}
+
+fn comma_separated(parts: impl IntoIterator<Item = TokenStream>) -> TokenStream {
+    parts.into_iter().flat_map(|part| part.into_iter().chain(q(",", &[]))).collect()
+}
+
 /// Which roots the component's handler attributes use: its own, and its script owner's.
-pub(crate) fn handler_scopes(tokens: TokenStream, has_owner: bool) -> (bool, bool) {
+pub(crate) fn handler_scopes(tokens: TokenStream, has_owner: bool) -> [HandlerScope; 2] {
     let mut roots = (false, false);
     // Keep the existing classification of single-name handlers, including Handler props and
     // handlers forwarded by Rust macros. Only the additional spellings need the markup pass.
     scope_in_single_names(tokens.clone(), has_owner, &mut roots);
-    scope_in_body(tokens, has_owner, &mut roots);
-    roots
+    let mut needs = [roots.0, roots.1].map(|always| HandlerScope { always, when: Vec::new() });
+    scope_in_body(tokens, has_owner, Some(&[]), &[], &mut needs);
+    needs
 }
 
-fn scope_in_body(tokens: TokenStream, has_owner: bool, roots: &mut (bool, bool)) {
+// Keep the predicate unevaluated: the macro's host and the app's Rust target can differ.
+fn cfg_predicate(attr: &[TokenTree]) -> Option<TokenStream> {
+    let [TokenTree::Ident(name), TokenTree::Group(args)] = attr else { return None };
+    if args.delimiter() != Delimiter::Parenthesis {
+        return None;
+    }
+    let name = name.to_string();
+    match name.strip_prefix("r#").unwrap_or(&name) {
+        "cfg" => Some(args.stream()),
+        "cfg_attr" => {
+            let pieces = crate::component::split(args.stream(), ',');
+            let (when, attrs) = pieces.split_first()?;
+            let requirements: Vec<_> = attrs.iter().filter_map(|attr| cfg_predicate(attr)).collect();
+            (!requirements.is_empty())
+                .then(|| q("any(not(__A0), all(__A1))", &[stream(when.iter().cloned()), comma_separated(requirements)]))
+        }
+        _ => None,
+    }
+}
+
+fn preceding_cfg(mut before: &[TokenTree]) -> Vec<TokenStream> {
+    let mut cfg = Vec::new();
+    while let [rest @ .., hash, TokenTree::Group(attr)] = before {
+        if !is_punct(Some(hash), '#') || attr.delimiter() != Delimiter::Bracket {
+            break;
+        }
+        let tokens: Vec<_> = attr.stream().into_iter().collect();
+        cfg.extend(cfg_predicate(&tokens));
+        before = rest;
+    }
+    cfg
+}
+
+fn scope_in_body(
+    tokens: TokenStream,
+    has_owner: bool,
+    outer_html: Option<&[TokenStream]>,
+    gates: &[TokenStream],
+    needs: &mut [HandlerScope; 2],
+) {
     let tokens: Vec<_> = tokens.into_iter().collect();
     let has_owner = has_owner && !shadows_js(&tokens);
+    let mut unshadowed = outer_html.map(<[TokenStream]>::to_vec);
+    let mut let_gates = Vec::new();
     for (i, token) in tokens.iter().enumerate() {
+        if is_punct(Some(token), ';') {
+            let_gates.clear();
+        }
+        if let_gates.is_empty() && is_ident(Some(token), "let") {
+            let_gates = preceding_cfg(&tokens[..i]);
+        }
         let TokenTree::Group(group) = token else { continue };
+        let mut here = gates.to_vec();
+        here.extend(let_gates.iter().cloned());
         if i >= 3
             && is_ident(tokens.get(i - 3), "macro_rules")
             && is_punct(tokens.get(i - 2), '!')
             && matches!(tokens.get(i - 1), Some(TokenTree::Ident(_)))
         {
+            // A textual macro_rules binding shadows the unqualified name after this definition.
+            if is_ident(tokens.get(i - 1), "html") {
+                let cfg = preceding_cfg(&tokens[..i - 3]);
+                if cfg.is_empty() {
+                    unshadowed = None;
+                } else if let Some(unshadowed) = &mut unshadowed {
+                    unshadowed.push(q("not(all(__A0))", &[comma_separated(cfg)]));
+                }
+            }
             continue;
         }
         if i >= 2
@@ -3355,7 +3446,8 @@ fn scope_in_body(tokens: TokenStream, has_owner: bool, roots: &mut (bool, bool))
             && matches!(tokens.get(i - 2), Some(TokenTree::Ident(name)) if !KEYWORDS.contains(&name.to_string().as_str()))
         {
             let name = tokens.get(i - 2);
-            if !is_ident(name, "html") {
+            let qualified = i >= 4 && is_punct(tokens.get(i - 3), ':') && is_punct(tokens.get(i - 4), ':');
+            if !is_ident(name, "html") || (!qualified && unshadowed.is_none()) {
                 // Even a nested html! inside another macro's arguments may be quoted.
                 continue;
             }
@@ -3363,14 +3455,30 @@ fn scope_in_body(tokens: TokenStream, has_owner: bool, roots: &mut (bool, bool))
                 let (_, input) = inside_marker(group.stream());
                 let (_, input) = scope_marker(input);
                 if let Ok(nodes) = Cursor::new(input).nodes(None, false) {
-                    scope_in_markup(&nodes, has_owner, roots);
+                    let mut roots = (false, false);
+                    scope_in_markup(&nodes, has_owner, &mut roots);
+                    // A cfg can also sit on a direct Rust macro statement, not just its binding.
+                    let mut start = i - 2;
+                    while start >= 2 && is_punct(tokens.get(start - 1), ':') && is_punct(tokens.get(start - 2), ':') {
+                        start -= if start >= 3 && matches!(tokens.get(start - 3), Some(TokenTree::Ident(_))) { 3 } else { 2 };
+                    }
+                    here.extend(preceding_cfg(&tokens[..start]));
+                    if !qualified {
+                        here.extend(unshadowed.iter().flatten().cloned());
+                    }
+                    if roots.0 {
+                        needs[0].found(&here);
+                    }
+                    if roots.1 {
+                        needs[1].found(&here);
+                    }
                 } else {
                     // This could be a different macro named html with its own syntax.
                     continue;
                 }
             }
         }
-        scope_in_body(group.stream(), has_owner, roots);
+        scope_in_body(group.stream(), has_owner, unshadowed.as_deref(), &here, needs);
     }
 }
 
@@ -3504,7 +3612,14 @@ fn shadows_js(tokens: &[TokenTree]) -> bool {
     })
 }
 
-fn owner_call_args(tokens: &[TokenTree]) -> Option<(usize, &Group)> {
+fn owner_callee_len(tokens: &[TokenTree]) -> Option<usize> {
+    if let Some(TokenTree::Group(group)) = tokens.first() {
+        if group.delimiter() != Delimiter::Parenthesis {
+            return None;
+        }
+        let inner: Vec<_> = group.stream().into_iter().collect();
+        return (owner_callee_len(&inner)? == inner.len()).then_some(1);
+    }
     let [js, first, second, TokenTree::Ident(_), rest @ ..] = tokens else { return None };
     if !is_js_name(Some(js)) || !is_punct(Some(first), ':') || !is_punct(Some(second), ':') {
         return None;
@@ -3522,6 +3637,11 @@ fn owner_call_args(tokens: &[TokenTree]) -> Option<(usize, &Group)> {
             i += 1;
         }
     }
+    Some(i)
+}
+
+fn owner_call_args(tokens: &[TokenTree]) -> Option<(usize, &Group)> {
+    let i = owner_callee_len(tokens)?;
     match tokens.get(i) {
         Some(TokenTree::Group(args)) if args.delimiter() == Delimiter::Parenthesis => Some((i + 1, args)),
         _ => None,

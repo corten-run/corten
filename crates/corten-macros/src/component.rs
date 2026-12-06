@@ -10,11 +10,12 @@ use proc_macro::{Delimiter, Group, Ident, Punct, Spacing, Span, TokenStream, Tok
 
 use crate::{
     style::Css,
-    tokens::{conditional_attr_before, err, is_ident, is_punct, literal, q, stream, Error},
+    tokens::{compile_error, conditional_attr_before, err, is_ident, is_punct, literal, q, stream, Error},
 };
 
 /// `css` (the component's own `{name}.css`) or `css = path::Owner` (another component's, from
 /// any module that can see it).
+#[derive(Clone)]
 pub enum CssArg {
     Own(Span),
     /// `css = path::Owner`: the tokens before the owner (`super::screen::`, or none), the owner,
@@ -27,6 +28,7 @@ pub enum CssArg {
 }
 
 /// `js` (the component's own `{name}.js`) or `js = path::Owner` (another component's handlers).
+#[derive(Clone)]
 pub enum JsArg {
     Own(Span),
     /// `js = path::Owner`: the tokens before the owner, and the owner.
@@ -37,7 +39,7 @@ pub enum JsArg {
 }
 
 /// What `#[component(..)]` takes: `css` or `css = Owner`, and `js` or `js = Owner`.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Args {
     pub css: Option<CssArg>,
     /// `js`: the handlers are the script next to the component, `{name}.js`; `js = Owner`:
@@ -121,6 +123,35 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
 /// The struct, its `Render` impl and, for a component with a script or stylesheet, the constant
 /// the app lists.
 pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
+    let body = match item.clone().into_iter().last() {
+        Some(TokenTree::Group(body)) if body.delimiter() == Delimiter::Brace => body.stream(),
+        _ => TokenStream::new(),
+    };
+    let [own, owner] = crate::html::handler_scopes(body, matches!(args.js, Some(JsArg::Of { .. })));
+    let (own, owner) = (own.variants(), owner.variants());
+    if own.len() == 1 && owner.len() == 1 {
+        return build_variant(item, args, own[0].0, owner[0].0);
+    }
+    // This only expands for a Rust configuration that actually sees the markup. Keep the
+    // ordinary root proof (including structural errors) in the selected items, not in Rust
+    // code that would have to type-check and expand both sides of an `if cfg!(...)`.
+    let mut out = q("macro_rules! __corten_component_items { ($($item:tt)*) => { $($item)* }; }", &[]);
+    for (takes_scope, a) in &own {
+        for (owner_scope, b) in &owner {
+            let cfg = match (a.is_empty(), b.is_empty()) {
+                (true, _) => b.clone(),
+                (_, true) => a.clone(),
+                _ => q("all(__A0, __A1)", &[a.clone(), b.clone()]),
+            };
+            let items = build_variant(item.clone(), args.clone(), *takes_scope, *owner_scope)
+                .unwrap_or_else(|(span, message)| compile_error(span, &message));
+            out.extend(q("#[cfg(__A0)] __corten_component_items! { __A1 }", &[cfg, items]));
+        }
+    }
+    Ok(out)
+}
+
+fn build_variant(item: TokenStream, args: Args, takes_scope: bool, owner_scope: bool) -> Result<TokenStream, Error> {
     let what = "#[component]";
     let tokens: Vec<TokenTree> = item.into_iter().collect();
     let mut i = 0;
@@ -328,12 +359,13 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
     // A script that keeps state (`keep`) keeps it on the component's root, one per instance.
     // In a part (`js = Owner`), the `scope` its owner's handlers take is the owner's root, so they
     // do not make the part a root; any other handler's `scope` does, as in any component.
-    let (takes_scope, owner_scope) = crate::html::handler_scopes(body.stream(), js_owner.is_some());
     let scoped = has_refs || takes_scope || script.as_ref().is_some_and(|s| s.keeps);
     if returns_classes && (script.is_some() || js_owner.is_some() || view.is_some() || scoped) {
         return err(
             name.span(),
-            format!("{name} returns classes, which a caller puts on its own element, so it has no markup to give a script, refs, a scope or a view"),
+            format!(
+                "{name} returns classes, which a caller puts on its own element, so it has no markup to give a script, refs, a scope or a view"
+            ),
         );
     }
     let body = if scoped { mark_root(&body, &scope_name)? } else { body };
@@ -525,7 +557,9 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
     let render_fn = if returns_patch { "::corten::view::__private::render_patch" } else { "::corten::view::Render::render" };
     let draw = if scoped {
         q(
-            &format!("::corten::script::__private::scoped_into(__A1, __corten_component_out, |__corten_component_out| {render_fn}(&__A0, __corten_component_out));"),
+            &format!(
+                "::corten::script::__private::scoped_into(__A1, __corten_component_out, |__corten_component_out| {render_fn}(&__A0, __corten_component_out));"
+            ),
             &[TokenTree::Group(body).into(), literal(&scope_name)],
         )
     } else {

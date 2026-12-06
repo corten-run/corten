@@ -72,6 +72,51 @@ fn a_dashed_handler_spelling_in_a_renamed_quoting_macro_does_not_add_a_root() {
 }
 
 #[component]
+fn LocallyQuotedMarkup() -> impl Render {
+    macro_rules! html {
+        ($($markup:tt)*) => { stringify!($($markup)*) };
+    }
+    let text = html! { <button on:document:keydown={shared::run(scope)}></button> };
+    crate::html! { <div>{text}</div><span></span> }
+}
+
+#[test]
+fn a_local_quoting_macro_named_html_does_not_require_a_root() {
+    let html = LocallyQuotedMarkup {}.to_html();
+    assert!(html.starts_with("<div>&lt;button"), "{html}");
+    assert!(html.ends_with("</div><span></span>"), "{html}");
+}
+
+#[component]
+fn DisabledHandlerMarkup() -> impl Render {
+    #[cfg_attr(all(), cfg(any()))]
+    let not_rendered = html! { <button on:document:keydown={shared::run(scope)}></button> };
+    #[cfg(any())]
+    crate::html! { <button on:corten:error={shared::run(scope)}></button> };
+    html! { <div></div><span></span> }
+}
+
+#[component]
+fn EnabledHandlerMarkup() -> impl Render {
+    #[cfg(any())]
+    macro_rules! html {
+        ($($markup:tt)*) => { stringify!($($markup)*) };
+    }
+    #[cfg(all())]
+    let button = html! { <button on:document:keydown={shared::run(scope)}></button> };
+    html! { <div>{button}</div> }
+}
+
+#[test]
+fn conditional_markup_needs_a_scope_only_when_compiled() {
+    assert_eq!(DisabledHandlerMarkup {}.to_html(), "<div></div><span></span>");
+    assert_eq!(
+        EnabledHandlerMarkup {}.to_html(),
+        r#"<div data-scope="enabled-handler-markup"><button data-on='document.keydown:shared.run($c)'></button></div>"#,
+    );
+}
+
+#[component]
 fn BoundHandlerMarkup() -> impl Render {
     let button = html! { <button on:sl-change={shared::run(scope)}></button> };
     html! { <div>if true { {button} }</div> }

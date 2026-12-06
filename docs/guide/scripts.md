@@ -385,6 +385,8 @@ names, write `html!` directly in the component's Rust body. If another macro wra
 `vec![html! { ... }]`), bind the markup to a local variable first: the component macro cannot see
 through another Rust macro or resolve a renamed one. In a part with `js = Owner`, use a separate
 name for a conditionally imported script rather than shadowing `js` in a handler for these events.
+A `#[cfg]` or `#[cfg_attr]` on a markup binding or direct `html!` statement only contributes to
+the root requirement in the Rust build that includes it.
 The root is where its refs and state end: `data-scope="offer-list"` marks it, and a ref
 resolves to the elements with that name inside the root and outside any nested component's root.
 Two `OfferList`s on one page never see each other's rows (a handler a component passes to a
