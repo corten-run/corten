@@ -6,6 +6,17 @@ const note = /^changelog\.d\/(?:pr-[1-9]\d*|branch-[a-z0-9]+(?:-[a-z0-9]+)*)-[1-
 const modified = /^:100644 100644 [0-9a-f]+ [0-9a-f]+ M$/;
 const added = /^:000000 100644 0+ [0-9a-f]+ A$/;
 const changedTree = /^:(?:040000 040000 [0-9a-f]+ [0-9a-f]+ M|000000 040000 0+ [0-9a-f]+ A)$/;
+const requestCostLane = "request-cost-only";
+// These collectors and fixtures run in Node, not in either Rust release test invocation.
+const requestCostFiles = new Set([
+  "allocations.mjs", "allocations.test.mjs", "compare.mjs", "compare.test.mjs", "count.mjs",
+  "probe.mjs", "probe.test.mjs", "requests.mjs", "requests.test.mjs", "run.test.mjs", "test-answer.mjs",
+].map(name => `bench/request-cost/${name}`));
+const releaseSteps = [
+  "Run cargo test --locked --release --workspace --all-features",
+  "Run the full HTTP/1.1 differential gate",
+  "Run the HTTP/1.1 differential gate at more seeds",
+];
 // These package inputs are consumed by the standalone adapter builds, not the Rust jobs.
 const serverRefresh = "bench/fullstack/server-refresh.md";
 const fullstackGuide = "bench/fullstack/README.md";
@@ -23,7 +34,7 @@ function allowedDiff(diff, lane) {
   if (fields.pop() !== "" || fields.length === 0 || fields.length % 2 !== 0) return false;
   const trees = new Set();
   const parents = new Set();
-  let hasGuide = false;
+  let hasInput = false;
   let group;
   let companion;
   for (let i = 0; i < fields.length; i += 2) {
@@ -40,10 +51,15 @@ function allowedDiff(diff, lane) {
     if (note.test(path)) continue;
     if (lane === "prose-only") {
       if (path !== guide) return false;
-      hasGuide = true;
+      hasInput = true;
       continue;
     }
     if (!modified.test(mode)) return false;
+    if (lane === requestCostLane) {
+      if (!requestCostFiles.has(path)) return false;
+      hasInput = true;
+      continue;
+    }
     const input = adapters.get(path);
     if (input) {
       if (group && group !== input) return false;
@@ -54,13 +70,36 @@ function allowedDiff(diff, lane) {
   }
   // Every changed directory must contain an audited change. A file-only diff hides empty trees.
   if (trees.size !== parents.size || [...trees].some(path => !parents.has(path))) return false;
-  return lane === "prose-only" ? hasGuide : !!group && (!companion || group.companion === companion);
+  return lane === "bench-inputs-only" ? !!group && (!companion || group.companion === companion) : hasInput;
 }
 
 function laneOf(branch) {
   if (typeof branch !== "string") return null;
   if (branch.startsWith("codex/prose-")) return "prose-only";
+  if (branch.startsWith("codex/request-cost-")) return requestCostLane;
   return branch.startsWith("codex/bench-input-") ? "bench-inputs-only" : null;
+}
+
+const passed = record => record?.status === "completed" && record.conclusion === "success";
+const positiveInteger = x => Number.isSafeInteger(x) && x > 0;
+
+async function ranRelease(api, base, run, read) {
+  if (!positiveInteger(run.id) || !positiveInteger(run.run_attempt)) return false;
+  const url = new URL(`${api}/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs`);
+  url.searchParams.set("per_page", "100");
+  const response = await read(url);
+  if (!response.ok) return false;
+  const { jobs, total_count } = await response.json();
+  if (!Array.isArray(jobs) || jobs.length !== total_count) return false;
+  const release = jobs.filter(job => job?.name === "rust-release");
+  if (release.length !== 1) return false;
+  const [job] = release;
+  if (!passed(job) || job.run_id !== run.id || job.run_attempt !== run.run_attempt || job.head_sha !== base ||
+      !Array.isArray(job.steps)) return false;
+  return releaseSteps.every(name => {
+    const steps = job.steps.filter(step => step?.name === name);
+    return steps.length === 1 && passed(steps[0]);
+  });
 }
 
 export async function canReuseRust(env, cwd, fetchRun = fetch) {
@@ -78,16 +117,19 @@ export async function canReuseRust(env, cwd, fetchRun = fetch) {
     if (git(["rev-list", "--parents", "-n", "1", "HEAD"]).trim() !== `${GITHUB_SHA} ${PR_BASE} ${PR_HEAD}`) return false;
     if (!allowedDiff(git(["diff-tree", "--no-commit-id", "-r", "-t", "--raw", "--no-renames", "--ignore-submodules=none", "-z", PR_BASE, GITHUB_SHA, "--"]), lane)) return false;
 
-    const url = new URL(`${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs`);
+    const api = `${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}`;
+    const url = new URL(`${api}/actions/workflows/ci.yml/runs`);
     url.search = new URLSearchParams({ branch: "main", event: "push", head_sha: PR_BASE, status: "success" });
-    const response = await fetchRun(url, {
+    const read = url => fetchRun(url, {
       headers: { Accept: "application/vnd.github+json", Authorization: `Bearer ${GITHUB_TOKEN}` },
       redirect: "error", signal: AbortSignal.timeout(10_000),
     });
+    const response = await read(url);
     if (!response.ok) return false;
     const { workflow_runs: runs } = await response.json();
-    return Array.isArray(runs) && runs.some(run => run?.event === "push" && run.head_branch === "main" &&
-      run.head_sha === PR_BASE && run.status === "completed" && run.conclusion === "success");
+    const run = Array.isArray(runs) && runs.find(run => run?.event === "push" && run.head_branch === "main" &&
+      run.head_sha === PR_BASE && passed(run));
+    return !!run && (lane !== requestCostLane || await ranRelease(api, PR_BASE, run, read));
   } catch {
     return false;
   }

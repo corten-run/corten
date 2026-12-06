@@ -625,7 +625,7 @@ function rustWorkflow() {
   return parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8")).jobs;
 }
 
-test("required rust includes the long release gate unless verified scope omits both lanes", () => {
+test("required rust includes the long release gate unless verified scope accounts for it", () => {
   const { rust, "rust-release": release } = rustWorkflow();
   assert.ok(rust.needs.includes("rust-release"));
   assert.ok(rust.needs.includes("rust-pr-scope"));
@@ -634,7 +634,8 @@ test("required rust includes the long release gate unless verified scope omits b
   assert.equal(rust.steps[0].env.DECISION, "${{ needs.rust-pr-scope.outputs.rust }}");
   const jobs = rustWorkflow();
   assert.equal(jobs["rust-pr-scope"].if, "github.event_name == 'pull_request' && " +
-    "(startsWith(github.head_ref, 'codex/prose-') || startsWith(github.head_ref, 'codex/bench-input-')) && " +
+    "(startsWith(github.head_ref, 'codex/prose-') || startsWith(github.head_ref, 'codex/bench-input-') " +
+    "|| startsWith(github.head_ref, 'codex/request-cost-')) && " +
     "github.workflow_ref == format('{0}/.github/workflows/ci.yml@{1}', github.repository, github.ref)");
   const scope = jobs["rust-pr-scope"].steps;
   assert.equal(scope[2].if, "steps.base.outputs.ready == 'true'");
@@ -643,8 +644,11 @@ test("required rust includes the long release gate unless verified scope omits b
   assert.match(scope[3].run, /node "\$RUNNER_TEMP\/corten-rust-scope\.mjs"/);
   for (const lane of [jobs["rust-checks"], release]) {
     assert.ok(lane.needs.includes("rust-pr-scope"));
-    assert.match(lane.if, /!\(github.event_name == 'pull_request' && needs.rust-pr-scope.result == 'success' && \(needs.rust-pr-scope.outputs.rust == 'prose-only' \|\| needs.rust-pr-scope.outputs.rust == 'bench-inputs-only'\)\)/);
+    assert.match(lane.if, /!\(github.event_name == 'pull_request' && needs.rust-pr-scope.result == 'success' && \(needs.rust-pr-scope.outputs.rust == 'prose-only' \|\| needs.rust-pr-scope.outputs.rust == 'bench-inputs-only'/);
   }
+  assert.match(scope[3].run, /request-cost-only\)\s+echo "rust=\$decision" >> "\$GITHUB_OUTPUT"/);
+  assert.match(release.if, /\|\| needs\.rust-pr-scope\.outputs\.rust == 'request-cost-only'\)\)$/);
+  assert.doesNotMatch(jobs["rust-checks"].if, /request-cost-only/);
   assert.equal(release["continue-on-error"], undefined);
   const index = release.steps.findIndex(step => step.name === longGateName);
   assert.ok(index > 0);
@@ -658,7 +662,7 @@ test("required rust includes the long release gate unless verified scope omits b
   }
 });
 
-test("the required Rust check accepts two skipped lanes only with verified PR reuse", {
+test("the required Rust check accepts only the skipped lanes accounted for by verified PR reuse", {
   skip: process.platform === "win32" && "requires Linux Bash",
 }, () => {
   const { rust } = rustWorkflow();
@@ -671,6 +675,13 @@ test("the required Rust check accepts two skipped lanes only with verified PR re
     ["pull_request", "success", "run", "skipped", "skipped", 1],
     ["pull_request", "success", "run", "success", "success", 0],
     ["push", "success", "bench-inputs-only", "skipped", "skipped", 1],
+    ["pull_request", "success", "request-cost-only", "success", "skipped", 0],
+    ["pull_request", "success", "request-cost-only", "skipped", "skipped", 1],
+    ["pull_request", "success", "request-cost-only", "success", "failure", 1],
+    ["pull_request", "success", "request-cost-only", "success", "cancelled", 1],
+    ["pull_request", "failure", "request-cost-only", "success", "skipped", 1],
+    ["push", "success", "request-cost-only", "success", "skipped", 1],
+    ["workflow_dispatch", "success", "request-cost-only", "success", "skipped", 1],
   ]) {
     const run = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", rust.steps[0].run], {
       env: { ...process.env, EVENT, SCOPE, DECISION, CHECKS, RELEASE }, encoding: "utf8", timeout: 10_000,
@@ -1502,6 +1513,61 @@ test("React Router and TanStack package edits retain their own Catalog parity an
       { apps: allApps.filter(app => app === "corten" || expected.includes(app)), json: true });
     assert.equal(selectEvidence(inputs), true);
     assert.equal(selectKernel(inputs), true);
+  }
+});
+
+test("Request Cost reuse needs an audited collector diff and the exact base's completed release steps", async t => {
+  const { cwd, git, write, commit } = fixture(t);
+  const files = ["allocations.mjs", "allocations.test.mjs", "compare.mjs", "compare.test.mjs",
+    "count.mjs", "probe.mjs", "probe.test.mjs", "requests.mjs", "requests.test.mjs", "run.test.mjs",
+    "test-answer.mjs"].map(name => `bench/request-cost/${name}`);
+  for (const p of files) write(p);
+  const base = commit();
+  const plan = (paths, edit = () => {}) => {
+    git("switch", "--quiet", "--detach", base);
+    for (const p of paths) write(p, "changed\n");
+    edit();
+    const head = commit();
+    const merged = git("commit-tree", `${head}^{tree}`, "-p", base, "-p", head, "-m", "fixture merge");
+    git("switch", "--quiet", "--detach", merged);
+    return fixtureGitEnv({ ...prEvent(merged), GITHUB_HEAD_REF: "codex/request-cost-fixture",
+      PR_BASE: base, PR_HEAD: head, PR_BASE_REF: "main", GITHUB_API_URL: "https://api.example.invalid",
+      GITHUB_REPOSITORY: "example/project", GITHUB_TOKEN: "fixture-token" });
+  };
+  const passed = { status: "completed", conclusion: "success" };
+  const run = { ...passed, id: 123, run_attempt: 2, head_sha: base, head_branch: "main", event: "push" };
+  const steps = ["Run cargo test --locked --release --workspace --all-features", longGateName, seedsGateName]
+    .map(name => ({ ...passed, name }));
+  const job = { ...passed, name: "rust-release", head_sha: base, run_id: 123, run_attempt: 2, steps };
+  const note = "changelog.d/pr-123-1.md";
+  const candidate = plan([...files, note]);
+  const jobs = (entries = [job], total_count = entries.length, recorded = run) => async (/** @type {URL} */ url) => {
+    if (url.pathname.endsWith("/workflows/ci.yml/runs")) {
+      assert.equal(url.searchParams.get("head_sha"), base);
+      return Response.json({ workflow_runs: [recorded] });
+    }
+    assert.equal(url.pathname, "/repos/example/project/actions/runs/123/attempts/2/jobs");
+    assert.equal(url.searchParams.get("per_page"), "100");
+    return Response.json({ total_count, jobs: entries });
+  };
+  assert.ok(files.every(path => selectRequestCost([path])));
+  assert.equal(await canReuseRust(candidate, cwd, jobs()), true);
+  for (const unproved of [jobs([]), jobs([job], 101), jobs([job, job]), jobs([job], 1, { ...run, id: "123" }),
+    jobs([{ ...job, run_attempt: 1 }]), jobs([{ ...job, conclusion: "skipped" }]),
+    jobs([{ ...job, head_sha: candidate.PR_HEAD }]), jobs([{ ...job, steps: steps.slice(1) }]),
+    jobs([{ ...job, steps: [steps[0], { ...steps[1], conclusion: "skipped" }, steps[2]] }])]) {
+    assert.equal(await canReuseRust(candidate, cwd, unproved), false);
+  }
+  for (const env of [{ ...candidate, GITHUB_EVENT_NAME: "push" },
+    { ...candidate, GITHUB_EVENT_NAME: "workflow_dispatch" }, { ...candidate, GITHUB_HEAD_REF: "codex/ordinary" },
+    plan([note]), ...["docs/design.md", "bench/request-cost/README.md", "bench/request-cost/unknown.mjs",
+      "bench/request-cost/probe/src/main.rs", "bench/request-cost/job.sh", "Cargo.lock", ".github/workflows/ci.yml",
+      "crates/corten/src/lib.rs"].map(path => plan([files[0], path])),
+    plan([files[0]], () => renameSync(join(cwd, files[1]), join(cwd, "bench/request-cost/moved.mjs")))]) {
+    git("switch", "--quiet", "--detach", env.GITHUB_SHA);
+    let called = false;
+    assert.equal(await canReuseRust(env, cwd, async () => { called = true; return Response.json({}); }), false);
+    assert.equal(called, false);
   }
 });
 
