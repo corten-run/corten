@@ -15664,9 +15664,20 @@ rules something out.
     its own reactor; the reactor that accepts a TCP stream owns it. This needs neither a port shared with other
     processes nor a listener per worker from an app that serves HTTPS. The connection permit
     is acquired before accept and can be used on any address. There is one router, kept-answer
-    store, set of app tasks and shutdown, not an app per loop. If the listener is not Tokio TCP
-    or its descriptor cannot be duplicated, workers serialize accepts rather than reject an
-    otherwise working listener. No request hands its connection to another worker.
+    store, set of app tasks and shutdown, not an app per loop. If a worker runtime or thread
+    cannot start, the partial pool is stopped and joined; that server warns and uses the caller's
+    runtime. If the listener is not Tokio TCP or its descriptor cannot be duplicated or registered,
+    workers serialize accepts rather than reject an otherwise working listener. A blocked worker
+    can hold or be next for the pending accept in this mode, stopping accepts on that server.
+    No request hands its connection to another worker.
+
+    Workers are shared by servers and last for the process, so a blocked handler can delay
+    other servers' accepts and cleanup on its worker. On shutdown the caller stops the duplicated
+    TCP sockets listening and waits for the accept loops no longer than its own outer drain limit
+    (the longer of the grace and longest deadline). A blocked worker may still hold descriptors
+    and connections, including shared custom listeners, until it yields. Detached handler tasks
+    can outlive `serve` and the caller's runtime; `Signal` and `App::task` are the same lifecycle
+    hooks as on the default runtime.
 
     The case for separate timers is strongest when many handlers wait concurrently. Keeping a
     timer for the framework deadline ([Choice 77](#choice-deadline-timer)) does not move a

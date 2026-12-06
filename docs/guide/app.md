@@ -1321,21 +1321,37 @@ rather than setting `PORT` from the program, which is `unsafe` once threads may 
 
 On Linux, try `corten::serve(App::new(url::router()).per_core()).await` when many connections
 wait concurrently on timers or asynchronous I/O. Each available CPU gets a single-threaded
-Tokio runtime with its own timers and I/O driver. Workers accept from the same TCP listening
-sockets: even one HTTPS listener can use all of them. This needs one file descriptor per
-worker per listening address. With a custom non-TCP listener, or too few descriptors, workers
-take turns accepting instead. A connection's handshake, requests
-and the tasks its handlers spawn stay on its worker. The OS schedules the threads; the option
+Tokio runtime with its own timers and I/O driver. Budget about four runtime file descriptors
+per worker, plus one per worker per listening address for TCP. If a worker runtime or thread
+cannot start, Corten logs a warning and serves on the calling runtime. Workers normally accept
+from the same TCP listening sockets: even one HTTPS listener can use all of them. With a Unix
+socket, a custom listener or a TCP descriptor that cannot be duplicated or registered, workers
+take turns accepting instead. If workers run out of descriptors while accepting, each can log
+one error a second per listening address. A connection's handshake, requests and the tasks its
+handlers spawn stay on its worker. The OS schedules the threads; the option
 does not pin them to CPUs. Off Linux the setting does nothing. Without it, `serve` uses the
 runtime you called it on.
 
 It is still one app. The workers share its router, cached answers, connection limit, timeouts
 and shutdown. App tasks run once on the calling runtime. Workers are shared by servers in the
-same process and last until the process exits. The option changes no HTTP or security headers.
+same process and last until the process exits. A detached task spawned by a handler, and any app
+resources it owns, can outlive both `serve` and the runtime that called it. Use a request's
+[`Signal`](cancellation.md) to cancel request work, [`Signal::finish`](cancellation.md#work-that-must-finish)
+for work Corten should track through shutdown, or [`App::task`](#tasks) for work that belongs to the app.
+The option changes no HTTP or security headers.
 
 Use nonblocking handlers. A long computation or a blocking call stops the worker's other
-connections and can stall new accepts. `tokio::task::block_in_place` panics on these runtimes;
-move blocking work to `spawn_blocking`, and bound it across workers: each has its own blocking
+connections and accepts, including those of other servers. When workers take turns accepting,
+one blocked worker can stop all new accepts for a server: it can hold the pending accept or be
+next in line for it. On shutdown, the caller stops the duplicated TCP sockets listening even
+if a worker cannot yet drop its descriptor. For other listeners, release may wait for the
+blocked worker to yield. `serve` waits for its workers no longer than the greater of its own
+shutdown grace and longest request deadline. Connections and tasks on a blocked worker can
+outlive that limit; an async timer cannot interrupt synchronous code.
+
+`tokio::task::block_in_place` panics on these runtimes, including when a dependency calls it.
+Corten turns an unwinding handler panic into a 500; a build with `panic = "abort"` exits instead.
+Move blocking work to `spawn_blocking`, and bound it across workers: each has its own blocking
 pool. A few busy proxy connections can leave other workers idle; there is no work stealing.
 
 A database pool opened in `main` still uses that runtime for its sockets. Measure throughput,
