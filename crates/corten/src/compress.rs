@@ -168,6 +168,15 @@ fn each_listed(header: &[u8], mut f: impl FnMut(u16, Coding)) {
     }
 }
 
+/// Read the type once. A text answer's own line needs neither an ASCII scan nor a search for its parameters.
+fn response_type(value: &HeaderValue) -> &str {
+    if value.as_bytes() == crate::response::TEXT.as_bytes() {
+        "text/plain"
+    } else {
+        value.to_str().map_or("", crate::api::media_type)
+    }
+}
+
 /// Whether a media type (`essence`, without its parameters) is worth compressing.
 fn compressible(essence: &str) -> bool {
     (essence.starts_with("text/") && essence != "text/event-stream")
@@ -296,9 +305,7 @@ pub(crate) async fn finish(mut res: Response, accepts: Accepts, pending: Option<
         return res;
     }
     let headers = res.headers();
-    let content_type = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("");
-    // Read once: every answer passes here, and the checks below ask about the same type.
-    let essence = crate::api::media_type(content_type);
+    let essence = headers.get(header::CONTENT_TYPE).map_or("", response_type);
     if essence == "text/event-stream" {
         return stream(res, accepts.streamed());
     }
@@ -824,6 +831,8 @@ mod tests {
     /// what the search finds in them, so comparing them changes no answer.
     #[test]
     fn the_lines_compared_whole_say_what_a_search_of_them_finds() {
+        let text = HeaderValue::from_static(crate::response::TEXT);
+        assert_eq!(response_type(&text), crate::api::media_type(text.to_str().unwrap()));
         let default = crate::cache::PRIVATE;
         assert!(!default.to_str().unwrap().contains("no-transform"));
         assert!(!no_transform(&default));
