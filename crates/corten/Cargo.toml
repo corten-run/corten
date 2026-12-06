@@ -2,12 +2,12 @@
 name = "corten-run"
 version.workspace = true
 edition = "2021"
-description = "A full-stack Rust web framework: pages in html!, fragment patches, typed handlers and live feeds, on hyper."
+description = "A full-stack Rust web framework with its own HTTP/1.1 server: pages in html!, fragment patches, typed handlers and live feeds."
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 rust-version.workspace = true
-keywords = ["web", "framework", "html", "server-rendering", "hyper"]
+keywords = ["web", "framework", "html", "server-rendering", "http"]
 categories = ["web-programming::http-server", "template-engine"]
 readme = "../../README.md"
 

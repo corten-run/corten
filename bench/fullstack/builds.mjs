@@ -222,7 +222,7 @@ export const recipes = {
     edit: "Pages/Item.cshtml",
   },
   spring: {
-    tools: "maven:3.10-eclipse-temurin-27@sha256:a83dca2f65c72ace081f55a63231adbd6d88741caa4fdc68f7d5c9e450d1070c",
+    tools: "maven:3.10-eclipse-temurin-27@sha256:6cf6dbf7adbc1b36134edad7a1f0f0b3c1b2426f0ad9d1816e8aced6cee814c8",
     context: "",
     workdir: "/src",
     add: htmx("src/main/resources/static/htmx.min.js"),
@@ -231,7 +231,7 @@ export const recipes = {
     edit: "src/main/resources/templates/item.html",
   },
   django: {
-    tools: "python:3.15.2-slim@sha256:65a65fc7b30b06cb6df4930fd4650697cb23f4c2698ab81fc87e4b031bc36928",
+    tools: "python:3.15.2-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e",
     context: "",
     workdir: "/app",
     env: { PYTHONDONTWRITEBYTECODE: "1", PYTHONUNBUFFERED: "1", DJANGO_SETTINGS_MODULE: "itempage.settings" },
@@ -250,7 +250,7 @@ export const recipes = {
     edit: "views/item.ejs",
   },
   fastapi: {
-    tools: "python:3.15.2-slim@sha256:65a65fc7b30b06cb6df4930fd4650697cb23f4c2698ab81fc87e4b031bc36928",
+    tools: "python:3.15.2-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e",
     context: "",
     workdir: "/app",
     env: { PYTHONDONTWRITEBYTECODE: "1", PYTHONUNBUFFERED: "1" },

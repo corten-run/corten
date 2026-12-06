@@ -11,19 +11,44 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
 import { RUNS, STOPPED, allocatorReport, compare, declared, figure, over, readings } from "./compare.mjs";
 import { WARM, median } from "./figures.mjs";
 import { REFUSAL } from "./own-http1.mjs";
 import * as release from "./release.mjs";
 import { differences, releaseAnswer } from "./release-differences.mjs";
 import { cases, postReadBounds } from "./requests.mjs";
+import { assembleShards, buildSeconds, compilerVersion, restoreProbes, sealShard } from "./shards.mjs";
 import { POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
+import { discardPlan } from "./abandoned-upload.mjs";
+import { closingDrainPlan } from "./closing-drain.mjs";
+import { resetPlan } from "./body-reset.mjs";
 import { answer } from "./test-answer.mjs";
 
 const CASES = Object.keys(cases).length;
 /** The cases counted 16 at a time, and the idle readings, each taken RUNS times on a build. */
 const DEEPS = 5;
 const READINGS = 6;
+
+test("hosted Request Cost requires a complete stable compiler line and both build timings", (t) => {
+  const version = "rustc 1.100.1 (20ddd0171 2026-11-25)";
+  assert.equal(compilerVersion(version), version);
+  for (const bad of ["", "rustc ", "rustc mocked", "rustc 1.100.1", version + "\r", version + "\n", version + "\nextra"]) {
+    assert.throws(() => compilerVersion(bad), /expected a stable compiler version/);
+  }
+
+  const builds = mkdtempSync(join(tmpdir(), "request-cost-build-timing-"));
+  t.after(() => rmSync(builds, { recursive: true, force: true }));
+  const path = join(builds, "seconds");
+  assert.throws(() => buildSeconds(builds), /not a regular evidence path: seconds/);
+  const timing = "build base 12\nbuild head 0\n";
+  writeFileSync(path, timing);
+  assert.equal(buildSeconds(builds), "build base 12, build head 0");
+  for (const bad of ["", "build base 12\n", "build head 0\nbuild base 12\n", timing + "\n", timing + "answers 5\n"]) {
+    writeFileSync(path, bad);
+    assert.throws(() => buildSeconds(builds), /invalid build timing/);
+  }
+});
 
 const kit = dirname(fileURLToPath(import.meta.url));
 const names = Object.keys(cases);
@@ -90,6 +115,14 @@ function printed(file, measured, page = 4_096) {
     case: of.case, port, head, end, starts: Array(connections).fill(0),
     ...(scenario.own && { close: POST_CLOSE_SEQUENCE, drained: connections }),
   } } : {};
+  const bound = (/** @type {number} */ n) => ({ armed: n, fired: scenario?.quiet ? n : 0 });
+  const fin = scenario?.quiet || scenario?.replyAfterFin ? { finReply: { case: of.case, port, requestBytes: scenario.request(port).length,
+    connections: WARM + of.requests, bound: { warm: bound(WARM), counted: bound(of.requests) } } } : {};
+  const discard = scenario?.discardUpload ? { discardReads: { case: of.case, port, ...discardPlan(port), connections: WARM + of.requests } } : {};
+  const drain = scenario?.closingDrain ? { drainReads: { case: of.case, port, ...closingDrainPlan(port), connections: WARM + of.requests } } : {};
+  const reset = scenario?.bodyReset ? { resetReads: { case: of.case, port, ...resetPlan(port), connections: WARM + of.requests } } : {};
+  const offer = scenario?.stalledOffer ? { offerReads: { case: of.case, port, requestBytes: scenario.request(port).length,
+    replies: 16, connections: WARM + of.requests, offers: { warm: WARM, counted: of.requests } } } : {};
   const refusal = scenario?.parkedFin ? { refusalClose: {
     case: of.case, port, end: scenario.request(port).length, close: REFUSAL_CLOSE_SEQUENCE, drained: connections,
   } } : {};
@@ -98,7 +131,7 @@ function printed(file, measured, page = 4_096) {
     const others = turnover ? 100_243 : 243;
     const windows = counts.map((each) => {
       const instructions = each * of.requests;
-      return { instructions, seconds: turnover ? 2.2 : 0.9, others, threads: 1, ...(turnover && { serving: instructions - others, watchFrees, watchProfiles }), ...post, ...refusal };
+      return { instructions, seconds: turnover ? 2.2 : 0.9, others, threads: 1, ...(turnover && { serving: instructions - others, watchFrees, watchProfiles }), ...post, ...refusal, ...fin, ...discard, ...drain, ...reset, ...offer };
     });
     return JSON.stringify({ ...of, counts, median: median(counts), windows }) + "\n";
   }
@@ -109,7 +142,7 @@ function printed(file, measured, page = 4_096) {
       serving: { allocations, frees: frees - otherFrees, calls: { malloc: allocations, free: frees - otherFrees } },
       others: { allocations: 0, frees: otherFrees }, watchFrees, watchProfiles, pace: { batch: 160, pauseMs: 1250 },
     };
-    return JSON.stringify({ ...of, allocations, frees, calls: { free: frees, malloc: allocations }, ...split, ...post, ...refusal }) + "\n";
+    return JSON.stringify({ ...of, allocations, frees, calls: { free: frees, malloc: allocations }, ...split, ...post, ...refusal, ...fin, ...discard, ...drain, ...reset, ...offer }) + "\n";
   }
   const grown = /** @type {number} */ (measured) * page;
   // Resident memory is whole pages, so the reading before is one too, in either page size.
@@ -601,6 +634,27 @@ test("the runs to take are every case's instructions, five at a depth of 16, eve
   assert.deepEqual(lines.stdout.trimEnd().split("\n"), all.map(({ file, script, options }) => [file, script, ...options].join(" ")));
 });
 
+test("the two hosted parts are disjoint and reconstruct the unchanged full plan", () => {
+  const all = readings();
+  const kept = readings({ part: "kept" });
+  const turnover = readings({ part: "turnover" });
+  assert.deepEqual([...kept, ...turnover], all);
+  assert.equal(new Set([...kept, ...turnover].map(({ file }) => file)).size, all.length);
+  assert.ok(kept.some(({ script }) => script === "idle.mjs"));
+  assert.ok(kept.every(({ expect: { case: name }, script }) => script === "idle.mjs" || !cases[name]?.turnover));
+  assert.ok(turnover.length > 0 && turnover.every(({ expect: { case: name }, script }) => script === "count.mjs" && cases[name]?.turnover));
+  for (const [part, plan] of [["kept", kept], ["turnover", turnover]]) {
+    const r = spawnSync(process.execPath, [join(kit, "compare.mjs"), "--readings", "--part", part], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(r.stdout.trimEnd().split("\n"), plan.map(({ file, script, options }) => [file, script, ...options].join(" ")));
+  }
+  for (const args of [["--readings", "--part", "other"], ["--readings", "--allocator", "--part", "kept"], ["base", "head", "--part", "turnover"]]) {
+    const r = spawnSync(process.execPath, [join(kit, "compare.mjs"), ...args], { encoding: "utf8" });
+    assert.equal(r.status, 2, args.join(" "));
+    assert.equal(r.stdout, "");
+  }
+});
+
 test("every retained post-body window proves the receive boundaries on all its own connections", () => {
   const name = "post-long-many-fields";
   const other = "post-long-many-fields-own";
@@ -647,6 +701,92 @@ test("own post-body counts must all prove the current close sequence without cha
         run.allocations++;
         assert.equal(figure(JSON.stringify(run), expect[file]), null, "a single extra malloc still refuses");
       }
+    }
+  }
+});
+
+for (const name of ["quiet-timeout-own", "quiet-timeout-10-own", "half-close-reply-own"]) test(`every retained ${name} count proves EOF and the expected timer branch`, () => {
+  for (const [file, measured] of [[`count-${name}.json`, [20_000, 20_000, 20_002]], [`allocations-${name}.json`, [16_000, 16_000]]]) {
+    const run = JSON.parse(printed(file, measured));
+    assert.ok(figure(JSON.stringify(run), expect[file]), file + ": complete");
+    const last = (run.windows ?? [run]).at(-1);
+    const receipt = last.finReply;
+    const { warm, counted } = receipt.bound;
+    for (const wrong of [undefined, { ...receipt, case: "close-own" }, { ...receipt, port: 80 },
+      { ...receipt, port: "8080" }, { ...receipt, requestBytes: receipt.requestBytes - 1 }, { ...receipt, connections: receipt.connections - 1 },
+      { ...receipt, bound: undefined }, { ...receipt, bound: { warm: counted, counted: warm } },
+      { ...receipt, bound: { warm: { ...warm, fired: warm.fired === 0 ? warm.armed : 0 }, counted } },
+      { ...receipt, bound: { warm, counted: { ...counted, armed: counted.armed - 1 } } },
+      { ...receipt, bound: { warm, counted: { ...counted, fired: counted.fired === 0 ? counted.armed : 0 } } }]) {
+      last.finReply = wrong;
+      assert.equal(figure(JSON.stringify(run), expect[file]), null, file + ": incomplete or unbound");
+    }
+  }
+});
+
+test("every retained abandoned-upload count binds the cap and staged reads for the entire window", () => {
+  const name = "abandoned-upload-cap-own";
+  for (const [file, measured] of [[`count-${name}.json`, [20_000, 20_000, 20_002]], [`allocations-${name}.json`, [16_000, 16_000]]]) {
+    const run = JSON.parse(printed(file, measured));
+    assert.ok(figure(JSON.stringify(run), expect[file]), file + ": complete");
+    const last = (run.windows ?? [run]).at(-1);
+    const receipt = last.discardReads;
+    for (const wrong of [undefined, { ...receipt, case: "half-close-reply-own" }, { ...receipt, port: 80 },
+      { ...receipt, port: "8080" }, { ...receipt, head: receipt.head - 1 }, { ...receipt, first: 2 },
+      { ...receipt, tail: receipt.tail - 1 }, { ...receipt, connections: receipt.connections - 1 }]) {
+      last.discardReads = wrong;
+      assert.equal(figure(JSON.stringify(run), expect[file]), null, file + ": incomplete or unbound");
+    }
+  }
+});
+
+test("every retained closing-drain reading witnesses its exact queued pipeline on the entire window", () => {
+  const name = "closing-drain-own";
+  for (const [file, measured] of [[`count-${name}.json`, [20_000, 20_000, 20_002]], [`allocations-${name}.json`, [16_000, 16_000]]]) {
+    const run = JSON.parse(printed(file, measured));
+    assert.ok(figure(JSON.stringify(run), expect[file]), file + ": complete");
+    const last = (run.windows ?? [run]).at(-1);
+    const receipt = last.drainReads;
+    for (const wrong of [undefined, { ...receipt, case: "close-own" }, { ...receipt, port: 80 }, { ...receipt, port: "8080" },
+      { ...receipt, head: receipt.head - 1 }, { ...receipt, tail: receipt.tail - 1 }, { ...receipt, connections: receipt.connections - 1 }]) {
+      last.drainReads = wrong;
+      assert.equal(figure(JSON.stringify(run), expect[file]), null, file + ": incomplete or unbound");
+    }
+  }
+});
+
+test("every body reset reading binds its warm and counted connections to the request prefix", () => {
+  const name = "body-reset-own";
+  for (const [file, measured] of [[`count-${name}.json`, [20_000, 20_000, 20_002]], [`allocations-${name}.json`, [16_000, 16_000]]]) {
+    const run = JSON.parse(printed(file, measured));
+    assert.ok(figure(JSON.stringify(run), expect[file]));
+    for (const reading of run.windows ?? [run]) {
+      const receipt = reading.resetReads;
+      for (const wrong of [undefined, { ...receipt, case: "close-own" }, { ...receipt, port: 80 },
+        { ...receipt, head: receipt.head - 1 }, { ...receipt, first: 0 }, { ...receipt, connections: receipt.connections - 1 }]) {
+        reading.resetReads = wrong;
+        assert.equal(figure(JSON.stringify(run), expect[file]), null);
+      }
+      reading.resetReads = receipt;
+    }
+  }
+});
+
+test("the stalled-offer figure needs a bound wire receipt and one offer per warm and counted connection", () => {
+  const name = "stalled-offer-own";
+  for (const [file, measured] of [[`count-${name}.json`, [20_000, 20_000, 20_002]], [`allocations-${name}.json`, [16_000, 16_000]]]) {
+    const run = JSON.parse(printed(file, measured));
+    assert.ok(figure(JSON.stringify(run), expect[file]));
+    for (const reading of run.windows ?? [run]) {
+      const receipt = reading.offerReads;
+      for (const wrong of [undefined, { ...receipt, case: "body-reset-own" }, { ...receipt, port: 80 },
+        { ...receipt, requestBytes: receipt.requestBytes - 1 }, { ...receipt, replies: 15 },
+        { ...receipt, connections: receipt.connections - 1 }, { ...receipt, offers: { warm: 239, counted: 1000 } },
+        { ...receipt, offers: { warm: 240, counted: 1001 } }]) {
+        reading.offerReads = wrong;
+        assert.equal(figure(JSON.stringify(run), expect[file]), null);
+      }
+      reading.offerReads = receipt;
     }
   }
 });
@@ -1422,6 +1562,21 @@ test("builds that answer differently are said to and fail nothing; a case either
   }
 });
 
+test("silent refusal needs a present, empty capture on both builds", (t) => {
+  const { base, head } = builds(t);
+  assert.equal(compare(base, head, { description: counting }).status, 0);
+  const missing = join(base, "answers", "unsendable-head-own.http");
+  rmSync(missing);
+  const absent = compare(base, head, { description: counting });
+  assert.equal(absent.status, 1);
+  assert.match(verdict(absent.markdown), /`unsendable-head-own` has no answer on base \(`no capture`\)/);
+  writeFileSync(missing, "");
+  writeFileSync(join(head, "answers", "unsendable-head-own.http"), answer("close-own"));
+  const nonempty = compare(base, head, { description: counting });
+  assert.equal(nonempty.status, 1);
+  assert.match(verdict(nonempty.markdown), /`unsendable-head-own` has no answer on head \(`expected no answer bytes`\)/);
+});
+
 test("the comparison requires one OPTIONS answer and the declared CONNECT status", (t) => {
   const { base, head } = builds(t);
   assert.equal(compare(base, head, { description: counting }).status, 0);
@@ -1660,7 +1815,7 @@ test("every switch-on row validates head's evidence the same way with or without
     for (const name of OWNED) {
       const at = join(head, "answers", `${name}.http`);
       if (state === "missing" || state === "refused") rmSync(at);
-      if (state === "malformed") writeFileSync(at, answer(name).subarray(0, -1));
+      if (state === "malformed") writeFileSync(at, cases[name]?.turnover === "no-answer" ? "H" : answer(name).subarray(0, -1));
       if (state === "wrong case") writeFileSync(at, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
       if (state === "refused") writeFileSync(join(head, "answers", `${name}.unsupported`), `${WITHOUT}\n`);
     }
@@ -1776,6 +1931,164 @@ test("a single verified observation reports only the head readings, and fails on
   const incomplete = compare(at.base, at.head, options);
   assert.deepEqual([incomplete.status, incomplete.holds], [1, false]);
   assert.match(incomplete.markdown, /Its evidence is incomplete: .*allocations has no figure on head.*idle memory .* has no figure on head.*`get` has no answer on head/);
+});
+
+function hostedPair(t, single = false, id = { run: "123", attempt: "2", merge: "a".repeat(40), base: "b".repeat(40), head: "c".repeat(40) }) {
+  const at = builds(t);
+  const root = dirname(at.base);
+  const hash = (text) => createHash("sha256").update(text).digest("hex");
+  const probes = ["probe", single ? "probe" : "other probe"];
+  mkdirSync(join(root, "bin"));
+  for (const [i, side] of ["base", "head"].entries()) {
+    writeFileSync(join(at[side], "commit"), id[side] + "\n");
+    writeFileSync(join(at[side], "sha256"), hash(probes[i]) + "\n");
+    writeFileSync(join(at[side], "own-http1"), "with\n");
+    writeFileSync(join(root, "bin", id[side]), probes[i]);
+    writeFileSync(join(root, "bin", id[side] + ".own-http1"), "with\n");
+  }
+  const collection = single ? `single ${hash(probes[0])} with\n` : `pair ${probes.map(hash).join(" ")}\n`;
+  writeFileSync(join(root, "collection"), collection);
+  writeFileSync(join(root, "seconds"), "build base 6\nbuild head 5\nanswers 2\nreadings 1\n");
+  const artifacts = { kept: join(root, "kept-artifact"), turnover: join(root, "turnover-artifact") };
+  const seal = () => {
+    for (const [i, part] of ["kept", "turnover"].entries()) {
+      const plan = readings({ part }).map(({ file, script, options }) => [file, script, ...options].join(" "));
+      writeFileSync(join(root, "readings"), plan.join("\n") + "\n");
+      sealShard(root, part, artifacts[part], id, { cpu: i, model: `test CPU ${i}`, valgrind: "valgrind-test", node: process.version });
+    }
+  };
+  const out = join(root, "assembled");
+  return { at, root, id, out, artifacts, collection, seal };
+}
+
+test("the two hosted artifacts reproduce the ordinary verdict without mixing probes or CPUs", (t) => {
+  for (const single of [false, true]) {
+    const { at, root, id, out, artifacts, collection, seal } = hostedPair(t, single);
+    restoreProbes(root, id);
+    seal();
+    assembleShards(root, artifacts, out, id);
+    const options = { description: counting, collection };
+    const expected = compare(at.base, at.head, options);
+    assert.equal(expected.status, 0);
+    assert.deepEqual(compare(join(out, "base"), join(out, "head"), options), expected);
+    assert.equal(existsSync(join(out, "base", "answers", "get.http")), !single);
+    assert.deepEqual(JSON.parse(readFileSync(join(out, "runners.json"), "utf8")).map((r) => [r.part, r.cpu]), [["kept", 0], ["turnover", 1]]);
+  }
+});
+
+test("the hosted commands agree on the exact merge, pair and attempt", { skip: process.platform !== "linux" }, (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "request-cost-hosted-checkout-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const tools = join(cwd, "tools");
+  mkdirSync(tools);
+  writeFileSync(join(tools, "valgrind"), "#!/bin/sh\nprintf '%s\\n' 'fixture-valgrind'\n", { mode: 0o755 });
+  const env = fixtureGitEnv({ PATH: tools + ":" + process.env.PATH, GITHUB_RUN_ID: "123", GITHUB_RUN_ATTEMPT: "2" });
+  const run = (program, args, vars = {}) => spawnSync(program, args, { cwd, env: { ...env, ...vars }, encoding: "utf8", timeout: 10_000 });
+  const git = (...args) => {
+    const result = run("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", ...args]);
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  const commit = (message) => {
+    git("commit", "--allow-empty", "-qm", message);
+    return git("rev-parse", "HEAD");
+  };
+  git("init", "-qb", "main");
+  const base = commit("fork point");
+  git("switch", "-qc", "change");
+  const head = commit("PR head");
+  git("switch", "-q", "main");
+  const firstParent = commit("main advanced");
+  git("merge", "--no-ff", "--no-edit", "change");
+  const merge = git("rev-parse", "HEAD");
+  assert.notEqual(base, firstParent);
+  const { root, out, artifacts, collection } = hostedPair(t, false, { run: "123", attempt: "2", merge, base, head });
+  const shard = (args, vars = {}) => run(process.execPath, [join(kit, "shards.mjs"), ...args], { GITHUB_SHA: merge, ...vars });
+  const wrong = shard(["restore", root], { GITHUB_SHA: head });
+  assert.equal(wrong.status, 1);
+  assert.match(wrong.stderr, /checkout differs from hosted merge commit/);
+  const restore = shard(["restore", root]);
+  assert.equal(restore.status, 0, restore.stderr);
+  for (const part of /** @type {const} */ (["kept", "turnover"])) {
+    const plan = readings({ part }).map(({ file, script, options }) => [file, script, ...options].join(" ")).join("\n");
+    writeFileSync(join(root, "readings"), plan + "\n");
+    const seal = shard(["seal", root, part, artifacts[part], "0"]);
+    assert.equal(seal.status, 0, seal.stderr);
+  }
+  const args = ["assemble", root, artifacts.kept, artifacts.turnover, out];
+  const stale = shard(args, { GITHUB_RUN_ATTEMPT: "3" });
+  assert.equal(stale.status, 1);
+  assert.match(stale.stderr, /shard receipt or evidence does not match/);
+  assert.equal(existsSync(out), false);
+  const assembled = shard(args);
+  assert.equal(assembled.status, 0, assembled.stderr);
+  const verdict = compare(join(out, "base"), join(out, "head"), { description: counting, collection });
+  assert.equal(verdict.status, 0, verdict.markdown);
+});
+
+test("hosted assembly refuses missing, swapped, stale, or changed shard evidence before producing a verdict", (t) => {
+  const { root, id, out, artifacts, seal } = hostedPair(t);
+  seal();
+  assert.throws(() => assembleShards(root, { ...artifacts, turnover: join(root, "missing") }, out, id), /cannot read a shard receipt/);
+  assert.throws(() => assembleShards(root, { ...artifacts, turnover: artifacts.kept }, out, id), /does not match/);
+  assert.throws(() => assembleShards(root, artifacts, out, { ...id, attempt: "3" }), /does not match/);
+  assert.throws(() => assembleShards(root, artifacts, out, { ...id, merge: "d".repeat(40) }), /does not match/);
+  const foreign = join(artifacts.turnover, "head", "count-get.json");
+  writeFileSync(foreign, "unlisted");
+  assert.throws(() => assembleShards(root, artifacts, out, id), /unexpected shard artifact entry/);
+  unlinkSync(foreign);
+  const expected = join(artifacts.kept, "head", "count-get.json");
+  writeFileSync(expected, "substitute a figure");
+  assert.throws(() => assembleShards(root, artifacts, out, id), /does not match/);
+  unlinkSync(expected);
+  assert.throws(() => assembleShards(root, artifacts, out, id), /does not match/);
+  assert.equal(existsSync(out), false);
+});
+
+test("a different verified probe pair cannot reuse already sealed hosted artifacts", (t) => {
+  const { at, root, id, out, artifacts, seal } = hostedPair(t);
+  seal();
+  const replacement = "different verified probe";
+  writeFileSync(join(root, "bin", id.head), replacement);
+  writeFileSync(join(at.head, "sha256"), createHash("sha256").update(replacement).digest("hex") + "\n");
+  restoreProbes(root, id);
+  assert.throws(() => assembleShards(root, artifacts, out, id), /does not match/);
+  assert.equal(existsSync(out), false);
+});
+
+test("an unbuilt head cannot contribute readings but still receives the ordinary failure report", (t) => {
+  const { at, root, id, out, artifacts, seal } = hostedPair(t);
+  const collection = `pair ${readFileSync(join(at.base, "sha256"), "utf8").trim()} unbuilt\n`;
+  unlinkSync(join(at.head, "sha256"));
+  writeFileSync(join(at.head, "unbuilt"), "fixture failed to build\n");
+  writeFileSync(join(root, "collection"), collection);
+  seal();
+  assembleShards(root, artifacts, out, id);
+  assert.equal(existsSync(join(out, "head", "count-get.json")), false);
+  const result = compare(join(out, "base"), join(out, "head"), { description: counting, collection });
+  assert.equal(result.status, 1);
+  assert.match(result.markdown, /fixture failed to build/);
+});
+
+test("hosted assembly cannot turn a reading absent at collection time into a counted pass", (t) => {
+  const { at, root, id, out, artifacts, collection, seal } = hostedPair(t);
+  unlinkSync(join(at.head, "allocations-quiet-timeout-own.json"));
+  seal();
+  assembleShards(root, artifacts, out, id);
+  const result = compare(join(out, "base"), join(out, "head"), { description: counting, collection });
+  assert.equal(result.status, 1);
+  assert.match(verdict(result.markdown), /quiet-timeout-own.*allocations has no figure on head/);
+});
+
+test("hosted restoration and sealing require the exact probe bytes and the requested plan", (t) => {
+  const { root, id, artifacts } = hostedPair(t);
+  const binary = join(root, "bin", id.head);
+  writeFileSync(binary, "different bytes");
+  assert.throws(() => restoreProbes(root, id), /probe checksum differs/);
+  writeFileSync(binary, "other probe");
+  writeFileSync(join(root, "readings"), "wrong plan\n");
+  assert.throws(() => sealShard(root, "kept", artifacts.kept, id, { cpu: 0, model: "test", valgrind: "valgrind-test", node: process.version }), /wrong plan/);
+  assert.equal(existsSync(artifacts.kept), false);
 });
 
 test("a single-observation receipt cannot change the verdict for different, failed, or unverified builds", (t) => {

@@ -1019,6 +1019,15 @@ post-terminal failure in
 [#2051 Marketplace r65 completes timing but the post-terminal drain probe refuses](https://github.com/corten-run/corten/issues/2051).
 r62 remains an invalid attempt.
 
+The offline readback verifier also accepts the exact explicit OR form of the
+same TCP flag mask emitted by nftables 1.1.3 (Debian 13) and 1.1.6 (Ubuntu
+26.04). The recorded 1.0.9 readback and its replay are unchanged. This does
+not match arbitrary expressions or normalize differences between the start
+and end of a phase. The rule order, flags, actions, handles, metadata and
+counter checks remain in force. The hosted socket-stdin negative stays
+specific to 1.0.9; the real installation and policy checks are not skipped
+on the newer versions. This does not move any benchmark host to a newer OS.
+
 A fence refusal names only a fixed step and class, never host text: an `nft`
 call failure names its operation (`install`, `install readback`,
 `close readback` or `remove`) and outcome (`error=`, `signal=` or `exit=`),
