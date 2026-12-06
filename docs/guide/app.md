@@ -329,7 +329,7 @@ answers any other ([below](#host-names)). What differs:
    `GET`s in the same measurement). A non-pipelining proxy limits that run-ahead, but even
    a single request can run after its client leaves with a clean FIN (item 8). HTTP promises
    a client nothing about a request it got no answer to. An app whose handlers are costly, or
-   change something, should turn the switch off or bound that work itself (for each client, or
+   change something, should bound that work itself (for each client, or
    by how much runs at once).
 2. An answer's trailers are not sent, nor a `Trailer` line with them, and a status's reason
    phrase is always its own.
@@ -3136,8 +3136,8 @@ and closes. The access log, when
 enabled, records the selected wire status for both CONNECT and switch replacements. Without
 an access event, unsupported tunnels and invalid HTTP/1.1 switches produce a `corten::h1` warning.
 Other responses, including a route's refusal, are
-ordinary HTTP. Apps using `hyper::upgrade::on` directly must set `App::own_http1(false)` for
-`CONNECT` tunnels or raw hyper upgrades; the raw hyper API is unchanged.
+ordinary HTTP. Apps using `hyper::upgrade::on` must migrate protocol switches to Corten's
+`Upgrade`. Opening a `CONNECT` tunnel requires a different server.
 
 `corten::Relay::new(status, headers, body)` is another server's answer passed on as it came, for a
 gateway or a backend for a frontend: its status, its headers less the hop-by-hop ones, and its body

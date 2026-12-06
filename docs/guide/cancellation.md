@@ -38,8 +38,7 @@ long as they need. It includes reading the request body, so an app that takes la
 raises it. A deadline that finds the handler waiting for more of the body is the client's 408
 instead (the request had not arrived whole in time; a 413 while a body over its limit is read
 past), and is warned of as the 503 is ([design.md, Choice 30](../design.md#choice-deadline-body)).
-On hyper's HTTP/1.1 connection, reading the client's clean close can abort a handler with
-`Disconnected`. With `own_http1` on, a clean FIN can be a half-close from a client still reading
+On Corten's HTTP/1.1 connection, a clean FIN can be a half-close from a client still reading
 its answer. It does not itself abort the handler or its stream. A read error still drops
 waiting work promptly. Once the connection has read the FIN, a wait with nothing written is
 bounded by `send_timeout`, or 60 seconds when it is `None`, including with `deadline(None)`;
@@ -162,8 +161,8 @@ the work is the handler's while the handler awaits it, and is logged once it is 
 serves its router another way (its own hyper loop around `App::router`) runs the work to its end,
 but it is not told of shutdown or waited for. The work takes what it uses by value (it is `Send +
 'static`). Keep only what must finish in it: the rest of the handler is still dropped when the
-connection finds that its client left (at once on hyper's connection; with `own_http1`, on a read
-or write error, or at the quiet bound after a clean FIN, above), which is what stops it.
+connection finds that its client left: on a read or write error, or at the quiet bound after a
+clean FIN described above.
 
 A step that stopping midway would lose (a paid call whose answer is not recorded yet) is not stopped
 on the signal: the work checks the signal before it starts one, and bounds each with a timeout so
