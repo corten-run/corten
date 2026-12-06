@@ -241,20 +241,20 @@ pub async fn bytes_up_to(body: Body, max: usize) -> Result<Option<Bytes>, Error>
 
 /// [`bytes_up_to`], reading at most `past` bytes past `max` before giving up on the client;
 /// `over` marks a wait there for the deadline, as [`read_past`] says.
-async fn up_to(body: Body, max: usize, past: usize, over: Option<Over>) -> Result<Option<Bytes>, Error> {
+async fn up_to(mut body: Body, max: usize, past: usize, over: Option<Over>) -> Result<Option<Bytes>, Error> {
     let declared = body.size_hint().lower();
-    if declared == 0 && body.is_end_stream() {
-        return Ok(Some(Bytes::new()));
-    }
     if declared > max.saturating_add(past) as u64 {
         return Ok(None);
     }
-    let mut stream = body.into_data_stream();
     // A body that says it is over the limit is read past, not kept, so none of it is copied.
     if declared > max as u64 {
-        read_past(&mut stream, 0, max.saturating_add(past), &mut Idle::new(None), over).await;
+        read_past(&mut body.into_data_stream(), 0, max.saturating_add(past), &mut Idle::new(None), over).await;
         return Ok(None);
     }
+    if let Some(bytes) = body.take_request_bytes() {
+        return Ok(Some(one_piece(bytes)));
+    }
+    let mut stream = body.into_data_stream();
     // As an upload's file is read: a piece of 1 KiB or more is kept as it came, a run of smaller
     // ones is copied into one buffer as they arrive (so a body sent a few bytes at a time holds
     // about its size, not a handle for each), and the pieces are joined once, at the end.
@@ -269,11 +269,6 @@ async fn up_to(body: Body, max: usize, past: usize, over: Option<Over>) -> Resul
             // Read past, so the client reads the answer; a read that breaks here leaves the same.
             read_past(&mut stream, len, max.saturating_add(past), &mut Idle::new(None), over).await;
             return Ok(None);
-        }
-        // A complete first piece needs no growing buffer or final poll. Its length alone
-        // cannot prove it was the last frame: a body can still send trailers or fail.
-        if len == piece.len() && stream.ended() {
-            return Ok(Some(one_piece(piece)));
         }
         if piece.len() >= SMALL_PIECE {
             if !small.is_empty() {
@@ -1098,6 +1093,9 @@ mod tests {
     /// is kept as it came.
     #[tokio::test]
     async fn a_small_body_is_copied_and_a_large_one_kept() {
+        let before = crate::body::FRAME_POLLS.get();
+        assert!(bytes_up_to(Body::empty(), 0).await.unwrap().unwrap().is_empty());
+        assert_eq!(crate::body::FRAME_POLLS.get(), before);
         let buffer = Bytes::from(vec![b'x'; 256 << 10]);
         for n in [2, super::KEPT_AS_IT_CAME - 1, super::KEPT_AS_IT_CAME] {
             for (body, polls) in [

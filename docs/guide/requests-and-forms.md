@@ -25,8 +25,11 @@ Corten depends on no web framework ([design Choice 21](../design.md#choice-own-e
 A body read whole (`Bytes`, `String`, `Json`, `Form`) is refused over its limit with a 413 (the
 rest read past until twice the limit has arrived, at most 64 MiB past it, so a browser still
 sending reads it, and refused unread when its length says it is longer than that), or with a 400
-when it cannot be read. When one piece is the whole body, a small body is copied so keeping it
-never keeps the socket's larger read buffer; a piece of 64 KiB or more is kept without that copy.
+when it cannot be read. An empty `Body` or one Corten already holds in memory, including a
+fixed-length body received whole with its request head, needs no frame polls when it fits the limit.
+Streamed bodies are read to the end even if the first piece matches the declared length. A body
+of one piece under 64 KiB is copied so keeping it never keeps the socket's larger read buffer;
+a piece of 64 KiB or more is kept without that copy.
 The limit is 2 MiB unless the app, an area or an API sets its own, as it
 sets a deadline: `App::body_limit`, `Area::body_limit`, `Api::body_limit` (in bytes; the
 innermost area or API that sets one decides), so `.api(|api| api.body_limit(16 << 20))` takes

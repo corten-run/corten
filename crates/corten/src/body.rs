@@ -25,8 +25,8 @@ pub struct Body(Option<Pin<Box<dyn Piece>>>);
 
 /// A boxed body, which can hand over the bytes it holds whole without reading them.
 trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send + 'static {
-    /// The rest of the body in its box, when it is held whole.
-    fn whole_mut(self: Pin<&mut Self>) -> Option<&mut Bytes> {
+    /// The rest of the body in its box. Only request reads include complete incoming frames.
+    fn whole_mut(self: Pin<&mut Self>, _include_received: bool) -> Option<&mut Bytes> {
         None
     }
 
@@ -37,9 +37,9 @@ trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send + 'static {
 }
 
 /// The whole body, sent as one piece.
-struct Whole(Bytes);
+struct Whole<const RECEIVED: bool>(Bytes);
 
-impl http_body::Body for Whole {
+impl<const RECEIVED: bool> http_body::Body for Whole<RECEIVED> {
     type Data = Bytes;
     type Error = BoxError;
 
@@ -60,13 +60,13 @@ impl http_body::Body for Whole {
     }
 }
 
-impl Piece for Whole {
-    fn whole_mut(self: Pin<&mut Self>) -> Option<&mut Bytes> {
-        Some(&mut self.get_mut().0)
+impl<const RECEIVED: bool> Piece for Whole<RECEIVED> {
+    fn whole_mut(self: Pin<&mut Self>, include_received: bool) -> Option<&mut Bytes> {
+        (!RECEIVED || include_received).then_some(&mut self.get_mut().0)
     }
 
     fn held(&self) -> Option<&Bytes> {
-        Some(&self.0)
+        (!RECEIVED).then_some(&self.0)
     }
 }
 
@@ -88,7 +88,15 @@ impl Body {
     /// A complete incoming frame. If the app returns it as its answer, it is still a received
     /// stream, not an app-created whole answer for `held` or `held_mut`.
     pub(crate) fn received(bytes: Bytes) -> Self {
-        Body::new(Whole(bytes))
+        Body(Some(Box::pin(Whole::<true>(bytes))))
+    }
+
+    /// Take bytes already in memory, including a complete incoming frame. A streamed body is left untouched.
+    pub(crate) fn take_request_bytes(&mut self) -> Option<Bytes> {
+        match &mut self.0 {
+            None => Some(Bytes::new()),
+            Some(body) => body.as_mut().whole_mut(true).map(std::mem::take),
+        }
     }
 
     /// A body with nothing in it.
@@ -108,7 +116,7 @@ impl Body {
     /// The bytes in an existing whole-body box, without polling.
     #[cfg(feature = "compress")]
     pub(crate) fn held_mut(&mut self) -> Option<&mut Bytes> {
-        self.0.as_mut()?.as_mut().whole_mut()
+        self.0.as_mut()?.as_mut().whole_mut(false)
     }
 
     /// The size in bytes of what its box holds, none for an empty body. A box of a value with no
@@ -160,7 +168,7 @@ macro_rules! whole {
         impl From<$ty> for Body {
             fn from(bytes: $ty) -> Self {
                 let bytes = Bytes::from(bytes);
-                if bytes.is_empty() { Body::empty() } else { Body(Some(Box::pin(Whole(bytes)))) }
+                if bytes.is_empty() { Body::empty() } else { Body(Some(Box::pin(Whole::<false>(bytes)))) }
             }
         }
     )*};
@@ -292,12 +300,6 @@ where
 /// A [`Body`]'s pieces as a stream: [`Body::into_data_stream`].
 pub struct BodyDataStream(Body);
 
-impl BodyDataStream {
-    pub(crate) fn ended(&self) -> bool {
-        http_body::Body::is_end_stream(&self.0)
-    }
-}
-
 impl fmt::Debug for BodyDataStream {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("BodyDataStream").field(&self.0).finish()
@@ -328,7 +330,7 @@ impl Stream for BodyDataStream {
 pub(crate) async fn to_bytes(body: Body, max: usize) -> Result<Bytes, BoxError> {
     use futures_util::StreamExt;
     let Some(mut inner) = body.0 else { return Ok(Bytes::new()) };
-    if let Some(bytes) = inner.as_mut().whole_mut() {
+    if let Some(bytes) = inner.as_mut().whole_mut(false) {
         let bytes = std::mem::take(bytes);
         return if bytes.len() > max { Err("length limit exceeded".into()) } else { Ok(bytes) };
     }
