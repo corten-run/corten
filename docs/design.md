@@ -15680,14 +15680,28 @@ rules something out.
     current connection polls that wait again only when notified, not on each socket wake. No
     split of app state follows from that difference.
 
-    On the staged route on the current HTTP connection, main, an initial single-accept
-    candidate without the option, and that candidate with it gave 729,060, 678,883 and 886,637 requests/s;
-    ntex gave 999,021. The respective CPU costs were 17.46, 17.65, 18.05 and 15.17 microseconds
-    per request, the p99s 48.08, 51.65, 27.19 and 50.96 ms. These are indicative, not isolated
-    machine results: main's throughput range overlapped the candidate's without the option.
-    Admission itself is not a free win: after all connects completed it took 2.52 to 3.64 seconds
-    for every connection to receive its first checked answer on the per-core server, against
-    about 0.06 seconds on main. The timed windows started only after all had answered.
+    On the HttpArena entry's `/delay/10` handler and its single listening socket, main, the
+    candidate without the option and the same binary with it served 714,185, 672,264 and
+    860,714 requests/s; ntex served 965,622. Server CPU was 17.77, 17.98, 18.41 and 15.39
+    microseconds per request respectively, and the p99s were 47.24, 51.43, 31.21 and 52.31 ms.
+    These are measured, indicative medians of three interleaved runs on a shared host; main's
+    throughput range overlapped the candidate's without the option. Of 384 serving-worker
+    stacks sampled with the option off, 65 waited cancelling a timer, 29 registering it and
+    14 on the run queue. None of 384 on the local workers did. Answer headers except `Date`
+    were identical in all nine Corten runs. On the staged fixture, which supplies 16 listeners
+    sharing one port, the same four rates were 719,578, 730,344, 829,299 and 971,356. Here the
+    candidate's p99 went the other way: 50.37 ms without the setting, 53.64 ms with it. The
+    separate-app control in the same binary served 850,752 at 18.40 CPU microseconds/request,
+    against 18.41 for the shared app; their throughput ranges overlapped.
+
+    Why register the sockets on each worker rather than share one accept lock? With 21,328
+    clients connecting in a burst that waits for all opens before sending requests, both one
+    accept per turn and a batch of up to 32 lost early connections to the unchanged header
+    timeout. With a descriptor on each worker all 21,328 clients received a checked answer
+    before timing began in every run. Time from starting the client through validating all
+    answers and a two-second warmup was 5.29 to 5.38 seconds with this setting and 15.44 to
+    19.58 seconds in the same binary without it. Opening sockets and serving already open
+    ones are different measurements.
 
     Stands on: measured (the sleeping-handler comparison above is closed-loop loopback,
     not a database workload or an Internet latency result); platform (on a Tokio current-thread
@@ -15702,8 +15716,9 @@ rules something out.
     requests, limits throughput with this setting.
 
     Last checked: 2026-12-06, the shared and separate app modes on the same prototype
-    binary at `abfc550a31`, the staged route on `79cb210472` and `87331b07c3` (three
-    interleaved runs per mode including ntex), and the earlier sampled stacks linked above.
+    binary at `abfc550a31`, the staged and entry handlers on `79cb210472` and `4e3d0d8d00`
+    (three interleaved runs per mode including ntex, every response body checked), and 24
+    stack samples of its 16 serving workers per mode. The earlier samples are linked above.
 
 ## Rules
 
