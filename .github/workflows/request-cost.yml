@@ -129,18 +129,13 @@ jobs:
     steps:
       - name: Check prerequisites
         id: prerequisites
-        if: ${{ always() }}
+        if: ${{ !cancelled() }}
         shell: bash
         env:
           PREPARE_RESULT: ${{ needs.prepare.result }}
           PLAN_RUN: ${{ needs.prepare.outputs.run }}
           READ_RESULT: ${{ needs.read.result }}
-          WORKFLOW_CANCELLED: ${{ cancelled() }}
         run: |
-          if [ "$WORKFLOW_CANCELLED" != false ]; then
-            echo "::error::Request Cost verdict refused because the run was cancelled or its status is unavailable"
-            exit 1
-          fi
           case "$PREPARE_RESULT:$PLAN_RUN:$READ_RESULT" in
             success:false:skipped)
               echo "Not counted, this pull request changes nothing the probe is built from or counted with (bench/request-cost/README.md, The hosted job)." >> "$GITHUB_STEP_SUMMARY"
@@ -206,12 +201,17 @@ jobs:
         if: ${{ always() }}
         shell: bash
         env:
-          WORKFLOW_CANCELLED: ${{ cancelled() }}
           PREREQUISITES_RESULT: ${{ steps.prerequisites.outcome }}
           PLAN_RUN: ${{ needs.prepare.outputs.run }}
           COMPARE_RESULT: ${{ steps.compare.outcome }}
         run: |
-          case "$WORKFLOW_CANCELLED:$PREREQUISITES_RESULT:$PLAN_RUN:$COMPARE_RESULT" in
-            false:success:false:skipped|false:success:true:success) ;;
+          case "$PREREQUISITES_RESULT:$PLAN_RUN:$COMPARE_RESULT" in
+            success:false:skipped|success:true:success) ;;
             *) echo "::error::Request Cost did not complete its required verdict"; exit 1 ;;
           esac
+      - name: Refuse a cancelled verdict
+        if: ${{ cancelled() }}
+        shell: bash
+        run: |
+          echo "::error::Request Cost verdict refused because the run was cancelled"
+          exit 1
