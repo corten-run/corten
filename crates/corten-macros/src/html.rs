@@ -3379,6 +3379,10 @@ fn scope_in_body(tokens: TokenStream, has_owner: bool, roots: &mut (bool, bool))
                 let (_, input) = scope_marker(input);
                 if let Ok(nodes) = Cursor::new(input).nodes(None, false) {
                     scope_in_markup(&nodes, has_owner, roots);
+                } else {
+                    // The name can also belong to a forwarding macro with its own syntax.
+                    scope_in_opaque_tokens(group.stream(), has_owner, roots);
+                    continue;
                 }
             }
         }
@@ -3456,17 +3460,37 @@ fn is_js_name(token: Option<&TokenTree>) -> bool {
 // A block-local import or module can hide the generated `js` alias. Check imports at this
 // level only; a nested Rust block makes that decision when it is visited.
 fn shadows_js(tokens: &[TokenTree]) -> bool {
-    fn imports_js(tree: &[TokenTree], parent_is_js: bool) -> bool {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Source {
+        Owner,
+        OtherJs,
+        Other,
+    }
+
+    fn source(path: &[TokenTree], parent: Option<Source>) -> Source {
+        match path {
+            [name] if is_ident(Some(name), "self") => parent.unwrap_or(Source::Other),
+            [name] if parent.is_none() && is_js_name(Some(name)) => Source::Owner,
+            _ if is_js_name(path.last()) => Source::OtherJs,
+            _ => Source::Other,
+        }
+    }
+
+    fn imports_other_js(tree: &[TokenTree], parent: Option<Source>) -> bool {
         match tree {
-            [.., as_kw, name] if is_ident(Some(as_kw), "as") => is_js_name(Some(name)),
-            [prefix @ .., TokenTree::Group(list)] if list.delimiter() == Delimiter::Brace => {
-                let parent_is_js =
-                    prefix.iter().rev().find(|t| matches!(t, TokenTree::Ident(_))).map_or(parent_is_js, |t| is_js_name(Some(t)));
-                let tokens: Vec<_> = list.stream().into_iter().collect();
-                tokens.split(|t| is_punct(Some(t), ',')).any(|tree| imports_js(tree, parent_is_js))
+            [path @ .., as_kw, name] if is_ident(Some(as_kw), "as") => {
+                is_js_name(Some(name)) && source(path, parent) != Source::Owner
             }
-            [name] if is_ident(Some(name), "self") => parent_is_js,
-            _ => is_js_name(tree.last()),
+            [prefix @ .., TokenTree::Group(list)] if list.delimiter() == Delimiter::Brace => {
+                let parent = match prefix {
+                    [] => parent,
+                    [path @ .., a, b] if is_punct(Some(a), ':') && is_punct(Some(b), ':') => Some(source(path, parent)),
+                    _ => Some(Source::Other),
+                };
+                let tokens: Vec<_> = list.stream().into_iter().collect();
+                tokens.split(|t| is_punct(Some(t), ',')).any(|tree| imports_other_js(tree, parent))
+            }
+            _ => source(tree, parent) == Source::OtherJs,
         }
     }
     tokens.iter().enumerate().any(|(i, token)| {
@@ -3490,7 +3514,7 @@ fn shadows_js(tokens: &[TokenTree]) -> bool {
         }
         if is_use {
             let end = tokens[i + 1..].iter().position(|t| is_punct(Some(t), ';'));
-            end.is_some_and(|len| imports_js(&tokens[i + 1..i + 1 + len], false))
+            end.is_some_and(|len| imports_other_js(&tokens[i + 1..i + 1 + len], None))
         } else {
             is_js_name(tokens.get(i + 1))
         }

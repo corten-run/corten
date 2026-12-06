@@ -110,6 +110,23 @@ fn a_single_name_handler_forwarded_by_a_macro_keeps_its_root() {
 }
 
 #[component]
+fn LocallyForwardedMarkup() -> impl Render {
+    macro_rules! html {
+        (pass; $($markup:tt)*) => { crate::html! { $($markup)* } };
+    }
+    let button = html!(pass; <button on:click={shared::run(scope)}></button>);
+    crate::html! { <div>{button}</div> }
+}
+
+#[test]
+fn a_forwarding_macro_named_html_keeps_the_existing_scope_root() {
+    assert_eq!(
+        LocallyForwardedMarkup {}.to_html(),
+        r#"<div data-scope="locally-forwarded-markup"><button data-on='click:shared.run($c)'></button></div>"#,
+    );
+}
+
+#[component]
 fn NestedEventScope() -> impl Render {
     let root = refs();
     html! { <section ref={root}><DocumentKeyScope /></section> }

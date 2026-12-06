@@ -267,6 +267,41 @@
 //! }
 //! ```
 //!
+//! Re-importing the owner's module does not change whose root the handler takes. Only the
+//! owner needs a single root for this handler, not the part:
+//!
+//! ```
+//! use corten::prelude::*;
+//!
+//! #[component(js)]
+//! pub fn CartLine() -> impl Render {
+//!     let root = refs();
+//!     html! { <li ref={root}><RemoveButton /></li> }
+//! }
+//!
+//! #[component(js = CartLine)]
+//! fn RemoveButton() -> impl Render {
+//!     use js::{self};
+//!     html! { <button on:click={js::remove(scope)}>"Remove"</button><span></span> }
+//! }
+//! assert!(CartLine {}.to_html().contains(r#"data-scope="cart-line""#));
+//! ```
+//!
+//! ```compile_fail,E0080
+//! use corten::prelude::*;
+//!
+//! #[component(js)]
+//! pub fn CartLine() -> impl Render {
+//!     html! { <li><RemoveButton /></li> }
+//! }
+//!
+//! #[component(js = CartLine)]
+//! fn RemoveButton() -> impl Render {
+//!     use js::{self};
+//!     html! { <button on:click={js::remove(scope)}>"Remove"</button> }
+//! }
+//! ```
+//!
 //! The owner has a script, or `js = Owner` does not compile:
 //!
 //! ```compile_fail,E0432
