@@ -170,6 +170,7 @@ export function figure(text, expect, refused) {
       receipt.close === REFUSAL_CLOSE_SEQUENCE && receipt.end === scenario.request(receipt.port).length &&
       receipt.drained === WARM + found.requests;
   };
+  const witnessedReset = (/** @type {any} */ reading) => turnover === "reset" ? reading.resetReads === WARM + found.requests : reading.resetReads === undefined;
   const witnessedPost = (/** @type {any} */ receipt) => {
     if (!scenario?.afterPost) return true;
     if (receipt?.case !== expect.case || !validPort(receipt.port)) return false;
@@ -188,7 +189,7 @@ export function figure(text, expect, refused) {
     const sound = ["allocations", "frees"].every((kind) => whole(found[kind]) && (!turnover || (
       whole(found.serving?.[kind]) && whole(found.others?.[kind]) && found[kind] === found.serving[kind] + found.others[kind]
     )));
-    if (!sound || found.allocations < found.requests || !witnessedPost(found.postReads) || !witnessedRefusal(found.refusalClose)) return null;
+    if (!sound || found.allocations < found.requests || !witnessedReset(found) || !witnessedPost(found.postReads) || !witnessedRefusal(found.refusalClose)) return null;
     if (turnover) {
       if (found.pace?.batch !== TURNOVER_ALLOCATION_PACE.batch || found.pace?.pauseMs !== TURNOVER_ALLOCATION_PACE.pauseMs) return null;
       const sweep = swept(found);
@@ -229,7 +230,7 @@ export function figure(text, expect, refused) {
   if (!Array.isArray(counts) || !Array.isArray(windows) || counts.length !== RUNS || windows.length !== RUNS || found.median !== median(counts)) return null;
   const sound = windows.every((window, at) => {
     if (!window || !whole(window.instructions) || window.instructions < found.requests || counts[at] !== Math.round(window.instructions / found.requests) || !Number.isFinite(window.seconds) || window.seconds < 0 || !whole(window.others) || !whole(window.threads)) return false;
-    if (!witnessedPost(window.postReads) || !witnessedRefusal(window.refusalClose)) return false;
+    if (!witnessedReset(window) || !witnessedPost(window.postReads) || !witnessedRefusal(window.refusalClose)) return false;
     if (!turnover) return true;
     const sweep = swept(window);
     return whole(window.serving) && window.serving >= found.requests && window.instructions === window.serving + window.others &&

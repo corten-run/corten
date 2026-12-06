@@ -270,6 +270,13 @@ export class Connection {
     await gone;
   }
 
+  /** Abort a kept connection only after the expected answer has been read whole. */
+  reset() {
+    if (this.#failed) throw this.#failed;
+    if (this.closed || this.#whole.length || this.#answers.pending) throw new Error("expected one answer on a kept connection before reset");
+    this.socket.resetAndDestroy();
+  }
+
   /** For an untimed capture, require the replies already taken to account for every byte. */
   async finishCapture() {
     await this.close();
@@ -330,10 +337,10 @@ export async function send(connection, name, count, depth = 1, reads) {
   return /** @type {Buffer} */ (first);
 }
 
-/** Each request opens a socket and must receive its complete answer through server EOF.
+/** Each request opens a socket. Read through server EOF, or reset after the whole kept answer.
  * @param {string} name @param {number} port @param {number} count @param {number} [patience]
- * @param {{ deadline?: AbortSignal, pace?: typeof TURNOVER_ALLOCATION_PACE, headRead?: (socket: net.Socket) => Promise<void>, heldFin?: {waiting(signal: AbortSignal): Promise<void>, drained(signal: AbortSignal): Promise<void>} }} [how] */
-export async function sendEach(name, port, count, patience = 30_000, { deadline, pace, headRead, heldFin } = {}) {
+ * @param {{ deadline?: AbortSignal, pace?: typeof TURNOVER_ALLOCATION_PACE, resetRead?: (signal: AbortSignal) => Promise<void>, headRead?: (socket: net.Socket) => Promise<void>, heldFin?: {waiting(signal: AbortSignal): Promise<void>, drained(signal: AbortSignal): Promise<void>} }} [how] */
+export async function sendEach(name, port, count, patience = 30_000, { deadline, pace, headRead, heldFin, resetRead } = {}) {
   const { request: wire, afterPost, quiet } = /** @type {typeof cases[string]} */ (cases[name]);
   const request = wire(port);
   const bounds = afterPost && postReadBounds(request);
@@ -345,6 +352,17 @@ export async function sendEach(name, port, count, patience = 30_000, { deadline,
     const socket = net.connect({ host: "127.0.0.1", port, noDelay: true, signal, allowHalfOpen: Boolean(heldFin) });
     const gone = new Promise((resolve) => socket.once("close", resolve));
     try {
+      if (cases[name]?.turnover === "reset") {
+        const connection = new Connection(socket, port, signal);
+        connection.patience = patience;
+        const same = await send(connection, name, 1);
+        connection.reset();
+        await gone;
+        await resetRead?.(signal);
+        first ??= same;
+        if (!same.equals(first)) throw new Error(`${name}: an answer different from the first`);
+        continue;
+      }
       if (bounds || heldFin) socket.on("error", () => {});
       if (bounds) {
         // The read witness checks the head was consumed before the rest is sent, not just written first.
@@ -413,7 +431,9 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   const pace = turnover && allocations ? TURNOVER_ALLOCATION_PACE : undefined;
   const split = cases[name]?.split;
   const trace = join(directory, "syscalls");
-  const traced = split || afterPost || parkedFin;
+  const reset = turnover === "reset";
+  const traced = split || afterPost || parkedFin || reset;
+  let resetReads = 0;
   if (traced) options.push("--trace-syscalls=yes", `--log-file=${trace}`);
   const probe = await start(binary, configuration, { cpu, port, hosts, own, accessLog, callgrind: { out, options } });
   /** The files of a dump, one a thread: `callgrind.<part>-<thread>`. */
@@ -428,7 +448,8 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   let seconds = 0;
   let reads;
   try {
-    const observed = traced ? followReads(trace, Boolean(afterPost || parkedFin), watchClose) : undefined;
+    const observed = traced ? followReads(trace, Boolean(afterPost || parkedFin || reset), reset ? "reset" : watchClose) : undefined;
+    const resetRead = reset && observed ? (/** @type {AbortSignal} */ signal) => observed.resetClosed(++resetReads, request(port).length, signal) : undefined;
     reads = observed;
     const connection = turnover ? undefined : await connect(name, port);
     const bounds = afterPost && postReadBounds(request(port));
@@ -443,7 +464,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
       drained: (/** @type {AbortSignal} */ signal) => observed.drained(closeAt, signal),
     } : undefined;
     const requests = (/** @type {number} */ count, /** @type {typeof TURNOVER_ALLOCATION_PACE | undefined} */ pace = undefined) =>
-      connection ? send(connection, name, count, depth, reads) : sendEach(name, port, count, undefined, { pace, headRead, heldFin });
+      connection ? send(connection, name, count, depth, reads) : sendEach(name, port, count, undefined, { pace, headRead, heldFin, resetRead });
     await requests(WARM);
     if (turnover) await sleep(TURNOVER_SETTLE_MS);
     const began = performance.now();
@@ -458,7 +479,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
     await probe.stop();
   }
   let postReads, refusalClose;
-  if (traced) {
+  if (traced && !reset) {
     const bytes = request(port);
     const lines = createInterface({ input: createReadStream(trace), crlfDelay: Infinity });
     if (afterPost) postReads = { case: name, port, ...await checkPostReads(lines, { ...postReadBounds(bytes), connections: WARM + COUNTED, heldFin: Boolean(watchClose) }) };
@@ -473,7 +494,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   alone(window, depth, Boolean(turnover));
   const watchProfiles = turnover ? { warm: otherProfiles(1).map(watchProfile), counted: rest.map(watchProfile) } : undefined;
   const watchFrees = watchProfiles && verifyWatchFrees(watchProfiles);
-  return { profile, otherProfiles: turnover ? rest : [], ...window, watchFrees, watchProfiles, pace, postReads, refusalClose };
+  return { profile, otherProfiles: turnover ? rest : [], ...window, watchFrees, watchProfiles, pace, postReads, refusalClose, resetReads };
 }
 
 /** @param {{ warm: ReturnType<typeof watchProfile>[], counted: ReturnType<typeof watchProfile>[] }} profiles */

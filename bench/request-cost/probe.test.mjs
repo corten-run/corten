@@ -30,6 +30,27 @@ test("the live trace waits for a complete successful receive on the accepted des
   }
 });
 
+test("reset evidence requires ECONNRESET on the accepted socket after the request", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "reset-reads-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const path = join(dir, "trace");
+  const accept = "SYSCALL[7,1](288) sys_accept4 ( 3, 0x10, 0x20, 526336 ) [sync] --> Success(0x4)";
+  const recv = (result, fd = 4) => `SYSCALL[7,1](45) sys_recvfrom ( ${fd}, 0x123, 128, 0, 0x0, 0x0 ) [sync] --> ${result}`;
+  const close = "SYSCALL[7,1](3) sys_close ( 4 ) [sync] --> Success(0x0)";
+  for (const [ok, last] of [[true, recv("Failure(0x68)")], [false, recv("Success(0x0)")],
+    [false, recv("Failure(0x68)", 8)], [false, recv("Failure(0x6e)")], [false, ""]]) {
+    writeFileSync(path, [accept, recv("Success(0x4)"), recv("Failure(0xb)"), last, close, ""].join("\n"));
+    const reads = followReads(path, true, "reset");
+    try {
+      const observed = reads.resetClosed(1, 4, AbortSignal.timeout(500));
+      if (ok) {
+        await observed;
+        await assert.rejects(reads.resetClosed(1, 5, AbortSignal.timeout(500)), /does not prove a reset/);
+      } else await assert.rejects(observed, /does not prove a reset/);
+    } finally { reads.close(); }
+  }
+});
+
 test("reads may divide a piece but never cross a cut or omit a request", async () => {
   const reads = (/** @type {number[]} */ sizes) => ["SYSCALL[7,1](288) sys_accept4 ( 3, 0x123, 0x234, 526336 ) [sync] --> Success(0x4)", ...sizes.flatMap((n) => [
     "SYSCALL[7,1](45) sys_recvfrom ( 4, 0x123, 128, 0, 0x0, 0x0 ) --> [async] ...",
@@ -327,6 +348,32 @@ test("turnover sends one request per socket and receives the bytes through serve
   await assert.rejects(sendEach("switch", port, 1, 1500), /not the body/);
   mode = "held";
   await assert.rejects(sendEach("switch", port, 1, 150), /did not close/);
+});
+
+test("a reset turnover reads each kept answer before sending RST", async (t) => {
+  let replies = 0;
+  const resets = [];
+  let body = "3";
+  const server = net.createServer((socket) => {
+    resets.push(once(socket, "close").catch((error) => error.code));
+    let request = "";
+    socket.on("data", (chunk) => {
+      request += chunk.latin1Slice();
+      if (!request.endsWith("\r\n\r\n")) return;
+      assert.equal(request, cases["reset-own"]?.request(/** @type {number} */ (socket.localPort)).latin1Slice());
+      replies++;
+      socket.write(ok(body));
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const { port } = /** @type {net.AddressInfo} */ (server.address());
+  await sendEach("reset-own", port, 3, 1500);
+  assert.equal(replies, 3);
+  assert.deepEqual(await Promise.all(resets), Array(3).fill("ECONNRESET"));
+  body = "4";
+  await assert.rejects(sendEach("reset-own", port, 1, 1500), /not the body/);
 });
 
 test("a silent turnover requires clean server EOF and rejects any reply byte", async (t) => {

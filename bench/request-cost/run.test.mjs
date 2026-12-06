@@ -471,6 +471,7 @@ function seedReadings(at) {
     const instructions = 1000 * expect.requests;
     const port = 8080;
     const { head, end } = scenario?.afterPost ? postReadBounds(scenario.request(port)) : { head: 0, end: 0 };
+    const reset = turnover === "reset" ? { resetReads: WARM + expect.requests } : {};
     const post = scenario?.afterPost ? { postReads: {
       case: expect.case, port, head, end, starts: Array(WARM + expect.requests).fill(0),
       ...(scenario.own && { close: POST_CLOSE_SEQUENCE, drained: WARM + expect.requests }),
@@ -480,8 +481,8 @@ function seedReadings(at) {
     } } : {};
     const receipt = expect.kind === "allocations" ? { allocations: 16_000, frees, calls: { malloc: 16_000, free: frees }, ...(turnover && {
       serving: { allocations: 16_000, frees: 0, calls: { malloc: 16_000 } }, others: { allocations: 0, frees }, ...sweep, pace: { batch: 160, pauseMs: 1250 },
-    }), ...post, ...refusal } : expect.kind === "instructions" ? { counts: [1000, 1000, 1000], median: 1000, windows: Array(3).fill({
-      instructions, seconds: 1, others: turnover ? 100_243 : 243, threads: 1, ...(turnover && { serving: instructions - 100_243, ...sweep }), ...post, ...refusal,
+    }), ...post, ...refusal, ...reset } : expect.kind === "instructions" ? { counts: [1000, 1000, 1000], median: 1000, windows: Array(3).fill({
+      instructions, seconds: 1, others: turnover ? 100_243 : 243, threads: 1, ...(turnover && { serving: instructions - 100_243, ...sweep }), ...post, ...refusal, ...reset,
     }) } : { page: 4096, before: 4096, after: 8192, grown: 4096, bytes: 1, allocator: { live: 4096, threadNet: 0, active: 4096 }, sweepNanos: [1, 2] };
     writeFileSync(join(at, file), JSON.stringify({ ...expect, ...receipt }));
   }

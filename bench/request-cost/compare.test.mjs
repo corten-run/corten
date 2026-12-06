@@ -86,6 +86,7 @@ function printed(file, measured, page = 4_096) {
   const port = 8080;
   const { head, end } = scenario?.afterPost ? postReadBounds(scenario.request(port)) : { head: 0, end: 0 };
   const connections = WARM + of.requests;
+  const reset = turnover === "reset" ? { resetReads: connections } : {};
   const post = scenario?.afterPost ? { postReads: {
     case: of.case, port, head, end, starts: Array(connections).fill(0),
     ...(scenario.own && { close: POST_CLOSE_SEQUENCE, drained: connections }),
@@ -98,7 +99,7 @@ function printed(file, measured, page = 4_096) {
     const others = turnover ? 100_243 : 243;
     const windows = counts.map((each) => {
       const instructions = each * of.requests;
-      return { instructions, seconds: turnover ? 2.2 : 0.9, others, threads: 1, ...(turnover && { serving: instructions - others, watchFrees, watchProfiles }), ...post, ...refusal };
+      return { instructions, seconds: turnover ? 2.2 : 0.9, others, threads: 1, ...(turnover && { serving: instructions - others, watchFrees, watchProfiles }), ...post, ...refusal, ...reset };
     });
     return JSON.stringify({ ...of, counts, median: median(counts), windows }) + "\n";
   }
@@ -109,7 +110,7 @@ function printed(file, measured, page = 4_096) {
       serving: { allocations, frees: frees - otherFrees, calls: { malloc: allocations, free: frees - otherFrees } },
       others: { allocations: 0, frees: otherFrees }, watchFrees, watchProfiles, pace: { batch: 160, pauseMs: 1250 },
     };
-    return JSON.stringify({ ...of, allocations, frees, calls: { free: frees, malloc: allocations }, ...split, ...post, ...refusal }) + "\n";
+    return JSON.stringify({ ...of, allocations, frees, calls: { free: frees, malloc: allocations }, ...split, ...post, ...refusal, ...reset }) + "\n";
   }
   const grown = /** @type {number} */ (measured) * page;
   // Resident memory is whole pages, so the reading before is one too, in either page size.
@@ -648,6 +649,18 @@ test("own post-body counts must all prove the current close sequence without cha
         assert.equal(figure(JSON.stringify(run), expect[file]), null, "a single extra malloc still refuses");
       }
     }
+  }
+});
+
+test("a reset figure needs a failed read on every warm and counted socket", () => {
+  for (const [file, measured] of [["count-reset-own.json", [20_000, 20_000, 20_002]], ["allocations-reset-own.json", [16_000, 16_000]]]) {
+    const run = JSON.parse(printed(file, measured));
+    assert.notEqual(figure(JSON.stringify(run), expect[file]), null);
+    const last = run.windows?.at(-1) ?? run;
+    last.resetReads--;
+    assert.equal(figure(JSON.stringify(run), expect[file]), null);
+    delete last.resetReads;
+    assert.equal(figure(JSON.stringify(run), expect[file]), null);
   }
 });
 

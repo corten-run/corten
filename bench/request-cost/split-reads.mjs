@@ -7,7 +7,7 @@ export const REFUSAL_CLOSE_SEQUENCE = "parked-fin/v2";
 
 /** Decode reads of the accepted socket by the serving thread. A nonblocking miss or EOF adds no bytes.
  * @param {(() => void) | undefined} [onAccept] When absent, only one connection is expected.
- * @param {{ shutWrite?(): void, receive(asked: number, ok: boolean, result: number): void, closed(): void }} [closing] */
+ * @param {{ shutWrite?(): void, receive?(asked: number, ok: boolean, result: number): void, reading?(asked: number, ok: boolean, result: number): void, closed(): void }} [closing] */
 function socketReads(onAccept, closing) {
   let call;
   let operation = "";
@@ -46,7 +46,8 @@ function socketReads(onAccept, closing) {
       return 0;
     }
     if (operation === "recvfrom") {
-      if (writeClosed) closing?.receive(asked, ok, value);
+      closing?.reading?.(asked, ok, value);
+      if (writeClosed) closing?.receive?.(asked, ok, value);
       return ok ? value : 0;
     }
     if (!ok) return 0;
@@ -95,18 +96,27 @@ function waiting(close, parked) {
 
 /** Follow the live log between writes. A timer only retries a read of the log; it never releases a piece.
  * @param {string} path @param {boolean} [multiple] Follow serial accepts, keeping the cumulative byte count.
- * @param {boolean | "parked"} [watchClose] Observe the first direct read after shut-write and, for a refusal, its reactor turn. */
+ * @param {boolean | "parked" | "reset"} [watchClose] Observe the first direct read after shut-write and, for a refusal, its reactor turn. */
 export function followReads(path, multiple = false, watchClose = false) {
   const fd = openSync(path, "r");
   const buffer = Buffer.alloc(32768);
   let accepted = 0;
   let close = /** @type {CloseRead} */ ({});
+  let reset = false;
   const read = socketReads(multiple ? () => {
-    if (watchClose === "parked" && accepted && !close.closed) throw new Error("refusal trace overlaps accepted sockets");
+    if ((watchClose === "parked" || watchClose === "reset") && accepted && !close.closed) throw new Error(`${watchClose === "reset" ? "reset" : "refusal"} trace overlaps accepted sockets`);
     accepted++;
     close = {};
-  } : undefined,
-    watchClose ? { receive: (asked, ok, result) => closeRead(close, asked, ok, result, watchClose === "parked"), closed: () => { close.closed = true; } } : undefined);
+    reset = false;
+  } : undefined, watchClose === "reset" ? {
+    reading: (asked, ok, result) => {
+      // Linux EAGAIN before the next head is normal. EOF or any other ending is not a reset.
+      if (reset || !asked || (ok ? result === 0 : result !== 11 && result !== 104)) close.invalid = true;
+      if (!ok && result === 104) reset = true; // ECONNRESET
+    },
+    shutWrite: () => { if (!reset) close.invalid = true; },
+    closed: () => { close.closed = true; },
+  } : watchClose ? { receive: (asked, ok, result) => closeRead(close, asked, ok, result, watchClose === "parked"), closed: () => { close.closed = true; } } : undefined);
   let partial = "";
   let received = 0;
   function advance() {
@@ -143,6 +153,15 @@ export function followReads(path, multiple = false, watchClose = false) {
         if (!advance()) await sleep(1);
       }
       if (received !== wanted) throw new Error(`probe read across the split at ${wanted}`);
+    },
+    async resetClosed(/** @type {number} */ connection, /** @type {number} */ bytes, /** @type {AbortSignal} */ signal) {
+      while (accepted < connection || !close.closed) {
+        signal.throwIfAborted();
+        if (!advance()) await sleep(1, undefined, { signal });
+      }
+      if (accepted !== connection || close.invalid || !reset || received !== connection * bytes) {
+        throw new Error(`trace does not prove a reset after the complete request on connection ${connection}`);
+      }
     },
     waitingForFin(/** @type {number} */ connection, /** @type {AbortSignal} */ signal) {
       return awaitClose(connection, signal, false);

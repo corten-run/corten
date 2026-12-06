@@ -72,6 +72,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `post-long-many-fields`, `post-long-many-fields-own` | Same as `long-method-head` | A staged POST with a 400-byte body, followed on the same socket by an over-limit method and too many fields | The kept POST's 200 and `23`, then Hyper's empty 431 or Corten's empty 501, then clean EOF |
 | `post-long-method-byte`, `post-long-method-byte-own` | Same as `long-method-head` | The same POST, then the over-limit method with a control byte beyond the head limit | The same 200, then Hyper's empty 400 or Corten's empty 501, then clean EOF |
 | `many-request-fields`, `many-request-fields-own` | Same as `options-star` | A GET with 101 fields, including `Host` | An empty 431 followed by close |
+| `reset-own` | `api`, with `App::own_http1(true)` | One `get` per connection, then a client TCP reset after reading the answer | Length-framed `3`, without `Connection: close` |
 | `unsendable-head-own` | `unsendable-head`, with `App::own_http1(true)` | `GET /unsendable-head`: an unstaged route returns `Content-Length: 3` with a two-byte body | No bytes, then clean EOF |
 | `switch`, `switch-own` | `switch`, with `App::own_http1` off and on | `GET /socket` with a WebSocket handshake, once per connection | 101, `Connection: upgrade`, `Upgrade: websocket`, the expected `Sec-WebSocket-Accept`, `88 00` (an empty WebSocket close frame, hexadecimal), then EOF |
 | `close`, `close-own` | `switch`, with `App::own_http1` off and on | `GET /socket` with `Connection: close`, once per connection | 200, `Connection: close`, length-framed `ok`, then EOF |
@@ -112,7 +113,7 @@ for review; it does not measure native submission or browser work.
 
 **The cases with the switch on.** The probe explicitly selects the connection, regardless of
 the app default: every case without `-own` runs on hyper. All but `get-handed-own`,
-`unsendable-head-own`, `quiet-timeout-own` and `quiet-timeout-10-own` repeat requests on hyper,
+`reset-own`, `unsendable-head-own`, `quiet-timeout-own` and `quiet-timeout-10-own` repeat requests on hyper,
 so that a change to Corten's own HTTP/1.1 connection
 ([design Choice 78](../../docs/design.md#choice-own-http1)) is counted. These include the bare
 `get`, `unstaged` and `pipeline` (also 16 at a time), `get-browser` and `page-browser` with a
@@ -224,6 +225,13 @@ reads through server EOF, with both 300-byte writes stopping at the size limit s
 bytes are left for the server to discard. Each case adds one answer capture, three
 depth-one instruction windows and one allocation window per build, and no depth-16 or idle
 runs.
+
+`reset-own` counts a client reset between requests. It sends the same GET as `get-own`,
+checks the whole answer, then calls `socket.resetAndDestroy()` (TCP `SO_LINGER` zero).
+In a counted run the driver waits for the serving thread's syscall trace to show that the
+accepted socket read the complete request, received `ECONNRESET` instead of EOF, and closed
+before opening the next socket. The reset is inside the window, not a way to clean up after
+it. Like `close-own`, the case counts one request per connection, with no pipeline or idle run.
 
 `unsendable-head-own` counts an answer head that Corten's own connection refuses to send,
 not a refused request head. It uses a separate route tree and sends an ordinary GET without
@@ -483,8 +491,8 @@ counts (`callgrind_control -d`), the client sends 1,000 more requests, and the p
 The count is what the second dump holds for the threads the case counts, divided by the
 requests and rounded to the nearest instruction. Kept-connection cases open before the first
 dump and close after the second. At a depth of 16 they send whole batches, so the window holds
-992 requests. For turnover cases each request opens a fresh connection and reads through its
-close. The kit waits 1.25 seconds after the last close of both warm-up and counted requests,
+992 requests. For turnover cases each request opens a fresh connection and reads through server
+close, except `reset-own`, where the client resets it after the answer. The kit waits 1.25 seconds after the last close of both warm-up and counted requests,
 before each dump. The default header and send timeouts make `Clock::start` use its one-second
 maximum tick interval; the extra 250 ms gives the connection task and clock time to finish.
 The quiet-timeout cases instead use a 4 ms send timeout and the clock's 10 ms minimum tick.
