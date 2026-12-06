@@ -553,6 +553,13 @@ export function readRetiredDownload(fleet, retained) {
   "retained download retirement requires the bound replacement");
   const replacementLaunch = retainedReplacementIntent(replacement, proof, fleet.manifest.provider);
   const archiveSha256 = full(record?.archiveSha256, /[a-f0-9]{64}/, "retained download retirement archive hash");
+  const operatorProofSha256 = full(record?.operatorProofSha256, /[a-f0-9]{64}/, "retained download retirement operator proof");
+  for (const [name, sha256] of [[retainedDownloadFile, proof.receipt], [retainedAbandonmentFile, proof.replacement.receipt]]) {
+    const earlier = lockEvidence(join(dir, name), 8192);
+    assert.equal(earlier.sha256, sha256, "retained download retirement source receipt changed");
+    assert.notEqual(operatorProofSha256, JSON.parse(earlier.bytes).operatorProofSha256,
+      "retained download retirement requires a new operator proof");
+  }
   if (Object.hasOwn(proof.files, archiveObservation)) {
     const { local } = readGroup(fleet, proof.group);
     const observation = lockEvidence(join(local, archiveObservation), 128);
@@ -562,8 +569,7 @@ export function readRetiredDownload(fleet, retained) {
   assert.deepEqual(record, {
     schema: "benchmark-retained-download-retired/v1", retainedReceiptSha256: proof.receipt,
     abandonmentSha256: proof.replacement.receipt, replacementLaunchSha256: replacementLaunch.sha256,
-    archiveSha256,
-    operatorProofSha256: full(record?.operatorProofSha256, /[a-f0-9]{64}/, "retained download retirement operator proof"),
+    archiveSha256, operatorProofSha256,
   }, "retained download retirement binding differs");
   assert.ok(stillSame(receipt, lockEvidence(path, 8192)), "retained download retirement receipt changed");
   const { round, group, id, manifestSha256, stateSha256, intentSha256: launch } = proof;

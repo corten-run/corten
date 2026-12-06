@@ -781,7 +781,8 @@ outside Git and the attempt. While dispatch is stopped, publish an exclusive
 `receipts/retained-download-retired.json` in the original slot:
 `{ schema: "benchmark-retained-download-retired/v1", retainedReceiptSha256,
 abandonmentSha256, replacementLaunchSha256, archiveSha256, operatorProofSha256 }`.
-If the original collector saved an archive hash, the new record must match it.
+Use the new review's proof hash, not either earlier review's. If the original
+collector saved an archive hash, the new record must match it.
 This is only an allocation-custody record. It grants no collect, DELETE,
 same-group retry, publication or qualification. The original stays in the
 history, but does not count as a live peer. Before a later allocation the
