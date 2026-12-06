@@ -14364,8 +14364,10 @@ rules something out.
 
     Hosted coverage starts at the merge that adds the long run to required CI. The required
     run normally tests the pull request's candidate merge as it stood when checked, and runs again
-    on tested `main` tips. A [verified prose-only PR](../CONTRIBUTING.md#checks) can reuse the full
-    Rust verdict from its exact base: it does not run the gate on its own merge. An older `rust`
+    on tested `main` tips. A [verified scope](../CONTRIBUTING.md#checks) can reuse the verdict from
+    its exact base instead of running the gate on its own merge. For the audited Request Cost
+    tooling scope, the exact main push must record the passing release suite and both long gate
+    steps, and the candidate still runs `rust-checks` and `request-cost`. An older `rust`
     result from before the long gate does not cover it. If the base advances
     after a pull request's check without another run, CI can catch a difference on the tested
     `main` tip after landing; it does not prevent that merge.
