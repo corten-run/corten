@@ -212,13 +212,9 @@ document, so the layout is never stale.
 ## Corten's own connection
 
 `corten::serve` reads and answers requests on Corten's own connection by default, including
-request bodies, HTTP/1.0 keep-alive and HTTP/1.1 protocol switches. On the default candidate
-`3064be1fda`, the Request Cost probes measured fewer instructions on `get`, `post`, `pipeline`
-and `close`, fewer allocations on `get`, and fewer live bytes on idle connections than hyper.
-The dedicated-host reading on the earlier tree `4614847263` measured fewer cycles on `post`
-and `switch`, but did not read `get`. The maintainer waived the cycle reading on the new tree;
-there is no `get` cycle claim for this default. [Design Choice 78](../design.md#choice-own-http1)
-records the evidence, the waiver and the compatibility checks that still apply.
+request bodies, HTTP/1.0 keep-alive and HTTP/1.1 protocol switches.
+[Design Choice 78](../design.md#choice-own-http1) records the evidence for the default, its
+compatibility checks and what would take it out. There is no `get` cycle claim for the default.
 
 To use hyper for every connection instead, turn the switch off:
 
@@ -525,7 +521,7 @@ for a two-byte `POST`, against hyper's 22,839 and 19. The same body sent as one 
 26,427 to 22,973 instructions, and a body of 2,000 one-byte chunks from 5,361,141 to 2,897,164.
 A waiting connection held 7,423 bytes against hyper's 8,471, after a request with a body as
 well as one without. [Choice 78](../design.md#choice-own-http1) gives the readings for the
-merged code. The first placement runs predate the revised handoff and the reading of bodies
+default decision. The first placement runs predate the revised handoff and the reading of bodies
 here. Later plans measured cycles for a small fixed-length body, a body in small chunks and
 bodyless requests, and separately for the 16-answer flush limit. None measures latency.
 
@@ -535,8 +531,9 @@ which names it accepts or how an app reads them. With the switch on in both buil
 `a68bf1b5c`: `get-browser-own` went from 23,497 to 22,172 instructions per request (5.64%
 fewer) and 16 to 13 allocations; the compressed `page-browser-own` went from 211,055 to
 209,734 instructions (0.63% fewer) and 23 to 20 allocations. The switch-off server does not
-use this path. The two earlier idle-memory misses stand as published in
-[Choice 78](../design.md#choice-own-http1); the current allocator live-byte medians were unchanged.
+use this path. The two earlier idle-memory misses stand as published in the
+[archived header-name comparison](https://github.com/corten-run/corten/blob/58d5a53290183c0ae31d467e77f671fc899f8b36/docs/design.md#L14329-L14470);
+the later allocator live-byte medians were unchanged.
 The [maintainer's ruling on 2026-11-29](https://github.com/corten-run/corten/pull/2233#issuecomment-7253336178)
 decides the counted lane for the header-name change without reclassifying either reading.
 
