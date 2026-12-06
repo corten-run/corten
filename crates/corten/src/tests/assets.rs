@@ -588,6 +588,62 @@ async fn weak_static_revalidation_accepts_the_same_tag_after_middleware() {
 
 #[cfg(feature = "compress")]
 #[tokio::test]
+async fn streamed_static_revalidation_uses_the_whole_response_tag_without_polling() {
+    use crate::http::IntoResponse;
+    use futures_util::StreamExt;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    struct Wrap {
+        polls: Arc<AtomicUsize>,
+        no_transform: bool,
+    }
+    impl crate::Middleware for Wrap {
+        async fn call(&self, req: crate::http::Request, next: impl crate::Next) -> Response {
+            let mut res = next.run(req).await;
+            if res.status() == StatusCode::OK {
+                let polls = Arc::clone(&self.polls);
+                let data = std::mem::take(res.body_mut()).into_data_stream().inspect(move |_| {
+                    polls.fetch_add(1, Ordering::Relaxed);
+                });
+                let (parts, body) = crate::Media::stream("text/vtt", data).into_response().into_parts();
+                res.extensions_mut().extend(parts.extensions);
+                *res.body_mut() = body;
+                if self.no_transform {
+                    res.headers_mut().insert(header::CACHE_CONTROL, "no-cache, no-transform".parse().unwrap());
+                }
+            }
+            res
+        }
+    }
+
+    for (offer, no_transform, encoded) in [("zstd", true, false), ("zstd", false, true), ("br", false, false)] {
+        let polls = Arc::new(AtomicUsize::new(0));
+        let app = App::new(Routes::new()).assets(Captions).middleware(Wrap { polls: Arc::clone(&polls), no_transform }).router();
+        let request = || Request::get(CAPTIONS_URL).header(header::ACCEPT_ENCODING, offer);
+        let whole = app.clone().oneshot(request().body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(whole.status(), StatusCode::OK);
+        let tag = whole.headers()[header::ETAG].clone();
+        assert_eq!(whole.headers().get(header::CONTENT_ENCODING).map(|line| line.to_str().unwrap()), encoded.then_some("zstd"));
+        assert_eq!(tag.as_bytes().starts_with(b"W/"), encoded);
+        let bytes = whole.into_body().collect().await.unwrap().to_bytes();
+        let decoded = if encoded { bytes::Bytes::from(zstd::stream::decode_all(bytes.as_ref()).unwrap()) } else { bytes };
+        assert_eq!(decoded.as_ref(), &[b'x'; 2048]);
+        assert_eq!(polls.swap(0, Ordering::Relaxed), 1);
+        let req = request().header(header::IF_NONE_MATCH, &tag).body(Body::empty()).unwrap();
+        let res = app.oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(res.headers()[header::ETAG], tag);
+        assert!(!res.headers().contains_key(header::CONTENT_ENCODING));
+        assert!(res.into_body().collect().await.unwrap().to_bytes().is_empty());
+        assert_eq!(polls.load(Ordering::Relaxed), 0);
+    }
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
 async fn wildcard_static_revalidation_does_not_need_an_etag_on_the_unchanged_file() {
     struct StripTag {
         copy: bool,
