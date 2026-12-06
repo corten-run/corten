@@ -1573,9 +1573,12 @@ test("continuation child refuses a historical staged lock acquired after parent 
   assert.equal(p.saved(path.join(group, group)).createIntentAt, undefined);
 });
 
-for (const scenario of ["different group", "named replacement", "named replacement after guarded download", "retired original", "changed replacement", "duplicate abandonment"]) test(`a retained terminal download checks a ${scenario}`, { timeout: 90000 }, async (t) => {
+for (const scenario of ["different group", "named replacement", "named replacement after guarded download", "retired original", "retired original changed at dispatch", "changed replacement", "duplicate abandonment"]) test(`a retained terminal download checks a ${scenario}`, { timeout: 120000 }, async (t) => {
   const first = "json-api", second = "localized-marketplace", denied = "hardening", changed = "live-delivery", revoked = "recoverable-live";
-  const p = fixture(t, "success", undefined, scenario === "changed replacement" ? {
+  const retiredAtDispatch = scenario === "retired original changed at dispatch";
+  const p = fixture(t, "success", undefined, retiredAtDispatch ? {
+    path: [first, "receipts", "retained-download-retired.json"], retainedReceipt: true, group: second, round: "r24",
+  } : scenario === "changed replacement" ? {
     path: [first, "receipts", "retained-download-abandonment.json"], retainedReceipt: true, group: first, round: "r22",
   } : { path: [first, "receipts", "retained-download.json"], retainedReceipt: true, group: changed, invalidateGroup: revoked });
   fs.writeFileSync(path.join(p.h.base, "index.json"), "[]");
@@ -1592,7 +1595,8 @@ for (const scenario of ["different group", "named replacement", "named replaceme
   const slot = path.join(p.h.base, first), { local, savePath, state, download, lock } = interruptDownload(slot, first, "r21");
   await assert.rejects(prepare(second), /unresolved custody/);
   const observationName = "results.tgz.expected.sha256", observation = path.join(local, observationName);
-  const observed = scenario === "named replacement after guarded download" || scenario === "retired original";
+  const retiredOriginal = scenario === "retired original" || retiredAtDispatch;
+  const observed = scenario === "named replacement after guarded download" || retiredOriginal;
   const hashLine = `${"a".repeat(64)}  results.tgz\n`;
   if (observed) {
     fs.writeFileSync(observation, `${hashLine}\n`, { flag: "wx" });
@@ -1682,7 +1686,7 @@ for (const scenario of ["different group", "named replacement", "named replaceme
     const verified = replayed.report.groups.find(({ group }) => group === first);
     assert.deepEqual(verified.attempts.map(({ round, outcome }) => [round, outcome]), [["r21", "retained-download"], ["r22", "verified"]]);
     assert.equal(verified.result.archiveSha256, fileHash(saved.file));
-    if (scenario === "retired original") {
+    if (retiredOriginal) {
       const retired = path.join(slot, "receipts", "retained-download-retired.json");
       const archived = { schema: "benchmark-retained-download-retired/v1", retainedReceiptSha256: fileHash(record),
         abandonmentSha256: fileHash(abandonment), replacementLaunchSha256: fileHash(path.join(successor, "launch-intent.json")),
@@ -1692,6 +1696,27 @@ for (const scenario of ["different group", "named replacement", "named replaceme
       const scan = await continuationAdmission(p.h.base, second, replayDeps);
       assert.equal(scan.subject.peers, undefined);
       assert.equal(scan.subject.unconfirmed[0].id, state.id);
+      if (retiredAtDispatch) {
+        fs.writeFileSync(p.hosts, "[]");
+        assert.equal(await prepare(second, "r24"), 3);
+        const next = await approve(second, "r24");
+        const nextSlot = fs.readdirSync(p.h.base).find((name) => name === second || name === `${second}--r24`);
+        assert.ok(nextSlot);
+        const savedPath = path.join(p.h.base, nextSlot, second, "groups-r24", "state.json");
+        assert.equal(await fleetMain(next, p.deps), 2, JSON.stringify(p.refusals()));
+        assert.equal(JSON.parse(fs.readFileSync(retired)).operatorProofSha256, "0".repeat(64), "proof changed after create intent");
+        assert.ok(p.refusals().flat().includes("local custody or cancellation refused create before dispatch"));
+        const refused = JSON.parse(fs.readFileSync(savedPath));
+        assert.equal(refused.status, "reserved");
+        assert.equal(refused.createIntentAt, undefined);
+        assert.deepEqual(p.events().filter((row) => row.method === "POST").map(({ group }) => group), [first, first]);
+        assert.ok(protectedFiles.every((file, i) => fs.readFileSync(file).equals(before[i])));
+        return;
+      }
+      for (const earlierProof of ["e".repeat(64), named.operatorProofSha256]) {
+        fs.writeFileSync(retired, JSON.stringify({ ...archived, operatorProofSha256: earlierProof }));
+        await assert.rejects(continuationAdmission(p.h.base, second, replayDeps), /retained download retirement requires a new operator proof/);
+      }
       fs.writeFileSync(retired, JSON.stringify({ ...archived, replacementLaunchSha256: digest("wrong launch") }));
       await assert.rejects(continuationAdmission(p.h.base, second, replayDeps), /retained download retirement binding differs/);
       fs.writeFileSync(retired, JSON.stringify({ ...archived, archiveSha256: digest("different archive") }));
