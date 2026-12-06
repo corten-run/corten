@@ -228,7 +228,9 @@ not a refused request head. It uses a separate route tree and sends an ordinary 
 asking to close. There is no hyper twin: hyper does not take this refusal path. The client
 requires clean server EOF without any bytes on every connection, including the three used for
 capture. A successful capture is a present, zero-byte `.http` file; a missing file is not a
-capture. The hosted job adds one capture, three instruction windows and one paced allocation
+capture. An empty close shows the wire behavior, not its cause: a build that closed cleanly
+before reaching the handler would pass the capture too. The framework's own tests check that
+the handler ran and the head was refused; the kit does not. The hosted job adds one capture, three instruction windows and one paced allocation
 window per build, all per connection, with no depth-16 or idle runs. The probe uses `serve_on`'s
 default subscriber, so a warning there would be formatted and written to stdout, which the kit
 discards for these runs. Callgrind counts the formatting, not the kernel's work on the write.
