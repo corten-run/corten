@@ -241,7 +241,8 @@ test("each case is its request, byte for byte, to its configuration", () => {
     assert.equal(on, true, name);
     const changed = name === "empty-leading-lines" ? { status: 400, body: "" }
       : ["long-method-head", "post-long-many-fields", "post-long-method-byte"].includes(name) ? { status: 501, body: "" } : {};
-    assert.deepEqual(rest, { ...cases[name], ...changed }, name);
+    const parked = ["empty-leading-lines", "long-method-head", "short-method-head", "many-request-fields"].includes(name);
+    assert.deepEqual(rest, { ...cases[name], ...changed, ...(parked && { parkedFin: true }) }, name);
   }
   // The names other than `localhost`: 40 bytes, 4,096 whose last is the only one not a letter,
   // 4,096 whose last three are its only percent-encoded byte, 6, fewer than the 8 read in line,

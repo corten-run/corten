@@ -481,6 +481,29 @@ added this kit
 read one binary's counts up to 3 apart within one condition (24 and 22 counts each of four
 cases) and up to 4 apart across the two.
 
+The four standalone refusals with Corten's connection on (leading empty lines, the short
+and long method heads, and too many request fields) hold the client's FIN. On each serial
+socket, the serving thread must shut its write side and get would-block on a one-byte
+receive. The driver sends FIN only after it sees the first logged poll entry with a nonzero
+timeout after that receive. That entry does not show whether the kernel has begun waiting,
+and the poll may already have returned when the driver sees it. The finished trace must
+account for all request bytes before shut-write, pair each nonzero-timeout poll during
+drain with its return, and prove EOF and close on the same accepted socket. A poll can
+return zero (timeout) or the number of ready events. The receipt
+does not say whether FIN woke a poll, or subtract the instructions of intervening reactor
+turns. This applies to both warm-up and counted connections. Instructions and
+allocations carry a separate `parked-fin/v2` receipt; an older receipt without this proof
+does not count for these four rows in the current reader. Use its own kit to read an old
+report.
+
+Holding FIN until the first would-block alone fixes which path arms the drain, but does not
+require that the trace reach a poll before the driver sends FIN. Waiting for the logged entry
+adds that observation without delaying the request write. The fixture counts the whole window
+and makes no subtraction or change to the instruction or allocation limits. It selects a
+specific close sequence rather than measuring the timing of arbitrary clients. Switch-off
+and post-body rows, answer capture, and the probe's code and deadlines are unchanged.
+See [#2816 Own-connection refusal cases in request-cost vary more between windows than the counted budget](https://github.com/corten-run/corten/issues/2816).
+
 **Allocations.** The same dump, written without name compression. As for instructions, kept
 connections count only the serving thread and turnover cases count all probe threads, reporting
 the serving and other threads separately. Calls to `malloc`, `calloc`, `realloc`, the aligned
