@@ -146,11 +146,17 @@ export function verifyOfflineFence(sample) {
   });
   const tcpMatch = { match: { op: "==", left: { payload: { protocol: "tcp", field: "dport" } }, right: 22 } };
   const zeroCounter = { counter: { packets: 0, bytes: 0 } };
+  const flags = ["fin", "syn", "rst", "ack"];
+  const version = meta.metainfo.version;
+  const observedMask = rules[2]?.rule?.expr?.[1]?.match?.left?.["&"]?.[1];
+  // Preserve the legacy array form. Admit the explicit OR only for versions
+  // with captured readbacks, and keep it in the before/after policy comparison.
+  const mask = (version === "1.1.3" || version === "1.1.6") && !Array.isArray(observedMask) ? { "|": flags } : flags;
   assert.deepEqual(policy, [
     { table: { family: "inet", name: fenceTable } },
     { chain: { family: "inet", table: fenceTable, name: "input", type: "filter", hook: "input", prio: 10, policy: "accept" } },
     { rule: { family: "inet", table: fenceTable, chain: "input",
-      expr: [tcpMatch, { match: { op: "==", left: { "&": [{ payload: { protocol: "tcp", field: "flags" } }, ["fin", "syn", "rst", "ack"]] },
+      expr: [tcpMatch, { match: { op: "==", left: { "&": [{ payload: { protocol: "tcp", field: "flags" } }, mask] },
         right: "syn" } }, { limit: { rate: 8, burst: 8, per: "minute" } }, zeroCounter, { drop: null }] } },
     { rule: { family: "inet", table: fenceTable, chain: "input", expr: [tcpMatch, zeroCounter, { drop: null }] } },
   ]);
