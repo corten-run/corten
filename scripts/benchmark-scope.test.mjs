@@ -1044,6 +1044,8 @@ test("every local module used by the Catalog harness starts the harness", async 
   const patterns = workflow.jobs.harness.steps.flatMap(({ name, run }) => {
     // Playwright's image takes its tag from package.json, which is shared tooling.
     if (!run || name === "Playwright's image" || run.startsWith("npm ci ") || run.startsWith("npm --prefix bench ci ")) return [];
+    // The mirror shell entry and its sudo environment are checked below; trace its Node module.
+    if (run.includes("scripts/ci-docker-hub-mirror.sh")) return ["scripts/ci-docker-hub-mirror.mjs"];
     // A browser check runs the same command in that image.
     const local = run.replace(/^\$\{PLAYWRIGHT(?:_WITH_DOCKER)?:\?\} /, "");
     const command = local === "npm run check:marketplace" ? packageScripts["check:marketplace"] : local;
@@ -1055,6 +1057,26 @@ test("every local module used by the Catalog harness starts the harness", async 
     assert.ok(apps.length > 0 || json, "harness input not selected: " + input);
   }
   assert.ok(selectScope(allApps, ["package.json"]).apps.length > 0, "Playwright's image tag input not selected");
+});
+
+test("Catalog configures its hosted Docker Hub mirror before the browser container uses the runner daemon", () => {
+  const { harness } = workflow.jobs;
+  const shell = "scripts/ci-docker-hub-mirror.sh";
+  const setups = harness.steps.filter(({ run }) => run?.includes(shell));
+  assert.equal(setups.length, 1, "the harness needs one mirror setup");
+  const [setup] = setups;
+  assert.equal(setup.run, `sudo env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" CI="$CI" /bin/bash ${shell} "$(command -v node)"`);
+  assert.equal(setup["continue-on-error"], undefined);
+  assert.equal(setup.if, undefined);
+  const steps = harness.steps;
+  const node = steps.findIndex(({ uses }) => uses?.startsWith("actions/setup-node@"));
+  const image = steps.findIndex(({ name }) => name === "Playwright's image");
+  assert.ok(node >= 0 && node < steps.indexOf(setup) && steps.indexOf(setup) < image);
+  assert.match(steps[image].run, /(?:^|\s)-v \/var\/run\/docker\.sock:\/var\/run\/docker\.sock(?:\s|$)/);
+  for (const path of [shell, "scripts/ci-docker-hub-mirror.mjs"]) {
+    assert.deepEqual(selectScope(allApps, [path]), { apps: ["corten"], json: false }, path);
+    assert.equal(selectKernel([path]), true, path);
+  }
 });
 
 test("Catalog jobs whose replay parses bindings install the bench package's classic compiler", () => {

@@ -390,6 +390,11 @@ and the guarded check commands in bash; only the probe test also needs GNU `time
 host without bash skips the shell tests, and one without GNU `timeout` skips only the probe test,
 each with its reason; hosted CI always runs them.
 
+The harness adds Google's Docker Hub cache to its hosted runner's Docker daemon before starting
+the browser container. Docker-backed checks in that container use the runner's socket, so their
+pinned pulls try the cache before Docker Hub. The shared mirror helper checks the reload within
+its deadline; a failed setup still fails the harness. The image pins and benchmark hosts are unchanged.
+
 On pull requests and pushes to `main`, the hosted Leptos cell reuses only the Dockerfile's
 `tools` stage, from a completed, successful Catalog run on this repository's `main`.
 Manual dispatches use the ordinary builder. Reuse checks the downloaded archive's digest
