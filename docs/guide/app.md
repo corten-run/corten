@@ -3143,7 +3143,9 @@ it a well-formed authority-form request gets `501`; an invalid `Host` or target 
 `400`. With it the target must pass the app's [host policy](#host-names). The handler runs after
 the usual app middleware, including authorization. It has no path, so an area's or API's steps
 do not apply. Put proxy authentication at app scope or in the handler; check the destination
-**and port** before dialing. The host policy alone is not a proxy allowlist.
+**and port** before dialing. The host policy alone is not a proxy allowlist. An existing Tower
+layer can still authenticate and forward; move the code that accepts the tunnel into the
+registered handler, where `corten::upgrade::on` can take the socket.
 
 This proxy serves one configured peer. `authorized` is the app's credential verifier and
 `upstream` is a configured address, never an address supplied by the client.

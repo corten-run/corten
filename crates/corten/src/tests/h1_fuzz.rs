@@ -7461,7 +7461,7 @@ async fn handlers_run_ahead_of_a_client_that_reads_nothing_on_cortens_connection
 #[tokio::test(start_paused = true)]
 async fn both_connections_tunnel_at_the_same_byte_and_keep_a_refusal_http() {
     use crate::http::IntoResponse;
-    const EARLY: &[u8] = b"\0GET / HTTP/1.1\r\nhost: localhost\r\n\r\n";
+    const EARLY: &[u8] = b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n\0";
     let mut runs = Vec::new();
     for own in [false, true] {
         let app = app().connect(|mut req| async move {
