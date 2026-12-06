@@ -15613,7 +15613,11 @@ rules something out.
     the dedicated-host cycle results at `4614847263` and the decision to leave `get` unread,
     the hosted Request Cost report's instruction, allocation and allocator live-byte figures at
     `3064be1fda`, and the canonical gate totals for both feature sets. None of those runs was
-    repeated for the waiver.
+    repeated for the waiver;
+    2026-12-05, the follow-ups to the gate: 88 release tests passed with each feature set,
+    including the nine additional seeds. At the canonical seed, all 1,724 listed streams with
+    all features and all 1,686 with default features matched the [hosted baseline](https://github.com/corten-run/corten/actions/runs/47563128950/job/145813306228)
+    at `a76c0f3d65` by stream number, class and replay flag. Neither build had a failure or a changed pin.
 
 ## Rules
 
