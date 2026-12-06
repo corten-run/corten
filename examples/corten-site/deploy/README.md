@@ -20,8 +20,10 @@ what is in use of that limit instead, and each gauge says which it is.
 | `infra/` | the machine, its address and its DNS as OpenTofu configuration, with what a new machine runs as it starts (`boot.sh`, `corten-site-boot.service`) and what gives the repository its keys (`bootstrap.sh`) |
 | [`site-machine.yml`](../../../.github/workflows/site-machine.yml) | the workflow that checks `infra/` and applies it on `main` |
 
-No container runs on the machine. The workflow builds on Ubuntu 24.04, the same release the
-machine runs, so the binary finds the C library it was linked against.
+The Site machine workflow checks the configuration on Ubuntu 26.04, but runs the machine's
+shell fixtures in Ubuntu 24.04 containers to match the guest. The apply job still uses a 24.04
+runner. No container runs on the machine: the Site workflow builds its binary on Ubuntu 24.04,
+the same release the machine runs, so it finds the C library it was linked against.
 
 ## Once
 
