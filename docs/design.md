@@ -12204,8 +12204,8 @@ rules something out.
     (`a_shutdown_that_waits_after_a_read_error_does_not_hold_the_connection`). Each failed
     before its fix. The client's input is gone by then, by a reset or a TLS stream cut short,
     so a wait on its writer buys nothing the server can count on, and a ready writer still
-    takes what is offered. The offer is made where the delivery's look finds the error and in
-    the first poll of a close after it, not in a step of its own: a first placement, a check
+    takes what is offered. The offer is made in the poll that finds a failed read for a head
+    or a delivery's failed look, and otherwise in the first poll of the close, not in a step of its own: a first placement, a check
     after each delivery's poll and a wait of its own at the start of the close, cost
     `close-own` about 35 instructions a request more in nine counts (a delivery's poll was no
     longer inlined), and this one costs nothing those counts see. Reversal: wait for the answers and the

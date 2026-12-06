@@ -139,7 +139,7 @@ is on). With `App::own_http1` that clean close looks the same as a client that c
 sending side and still reads, so the request is not cancelled by it: a handler or stream that has
 written nothing since is dropped after `App::send_timeout` (60 seconds, also when it is `None`),
 and a live stream or feed finds the departed viewer by its next keep-alive writes, 15 to 30
-seconds later. Keep `App::deadline` set so handlers end sooner
+seconds later. A TCP reset is different: the server offers already-complete answers once and does not wait for the peer. Keep `App::deadline` set so handlers end sooner
 ([Corten's own connection](app.md#cortens-own-connection), item 8).
 
 ## nginx
