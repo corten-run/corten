@@ -32,6 +32,11 @@ fn WithoutEventScope() -> impl Render {
 }
 
 #[component]
+fn OrdinaryEventNamedAttribute(scope: &'static str) -> impl Render {
+    html! { <div data-on:sl-change={scope}></div><span></span> }
+}
+
+#[component]
 fn NestedEventScope() -> impl Render {
     let root = refs();
     html! { <section ref={root}><DocumentKeyScope /></section> }
@@ -56,6 +61,10 @@ fn every_event_name_that_passes_scope_marks_the_components_own_root() {
         )
     );
     assert_eq!(WithoutEventScope {}.to_html(), "<div data-on='sl-change:shared.run($t)'>Change</div>");
+    assert_eq!(
+        OrdinaryEventNamedAttribute { scope: "ordinary" }.to_html(),
+        r#"<div data-on:sl-change="ordinary"></div><span></span>"#,
+    );
 }
 
 #[test]

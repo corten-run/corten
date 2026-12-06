@@ -202,11 +202,12 @@
 //!
 //! #[component(js = CartLine)]
 //! fn RemoveButton() -> impl Render {
-//!     html! { <button type="button" on:click={js::remove(scope)}>"Remove"</button> }
+//!     html! { <button type="button" on:document:keydown={(js::remove(scope))}>"Remove"</button><span></span> }
 //! }
 //!
 //! let html = CartLine { name: "Lamp" }.to_html();
 //! assert!(html.starts_with(r#"<li data-scope="cart-line""#), "{html}");
+//! assert!(html.contains(r#"<button type="button" data-on='document.keydown:cart_line.remove($c)'>Remove</button><span></span>"#), "{html}");
 //! ```
 //!
 //! ```compile_fail,E0080
@@ -219,7 +220,7 @@
 //!
 //! #[component(js = CartLine)]
 //! fn RemoveButton() -> impl Render {
-//!     html! { <button type="button" on:document:keydown={js::remove(scope)}>"Remove"</button> }
+//!     html! { <button type="button" on:document:keydown={(js::remove(scope))}>"Remove"</button> }
 //! }
 //! ```
 //!

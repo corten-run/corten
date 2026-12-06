@@ -790,7 +790,9 @@ fn handlers_take_scope(tokens: &TokenStream, js: Option<bool>) -> bool {
     tokens.iter().enumerate().any(|(i, token)| match token {
         TokenTree::Ident(on) if on.to_string() == "on" => {
             let mut end = i + 1;
-            if !is_punct(tokens.get(end), ':') {
+            if !is_punct(tokens.get(end), ':')
+                || (i > 0 && crate::html::attr_name_separator(tokens.get(i - 1), Some(token)).is_some())
+            {
                 return false;
             }
             while crate::html::attr_name_separator(tokens.get(end), tokens.get(end + 1)).is_some() {
@@ -810,8 +812,15 @@ fn handlers_take_scope(tokens: &TokenStream, js: Option<bool>) -> bool {
 
 /// A handler written `js::name(..)`: the component's own script's, or its owner's in a part.
 fn through_js(value: &TokenStream) -> bool {
-    let tokens: Vec<TokenTree> = value.clone().into_iter().take(3).collect();
-    is_ident(tokens.first(), "js") && is_punct(tokens.get(1), ':') && is_punct(tokens.get(2), ':')
+    let mut tokens = value.clone().into_iter();
+    match tokens.next() {
+        Some(TokenTree::Group(group))
+            if matches!(group.delimiter(), Delimiter::Parenthesis | Delimiter::None) && tokens.next().is_none() =>
+        {
+            through_js(&group.stream())
+        }
+        first => is_ident(first.as_ref(), "js") && is_punct(tokens.next().as_ref(), ':') && is_punct(tokens.next().as_ref(), ':'),
+    }
 }
 
 /// Tells the body's final `html! { .. }` to mark its root element with the component's scope.
