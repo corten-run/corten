@@ -1389,14 +1389,23 @@ fn response_body_size(response: &httparse::Response<'_, '_>, body: &[u8], closed
 const CLOSING_HTTP10: &str = "a closing HTTP/1.0 answer omits a misleading keep-alive token";
 
 /// Find the final answer by framing, not by searching for status lines in a body.
-/// Both clients saw EOF before the probe. Require the same accepted requests, complete
-/// framing where a length was sent, and independent grounds for the final close.
+/// Both clients saw EOF before the probe. The common accepted prefix must contain every
+/// answered request in full; a pipe may also have accepted bytes behind the closing answer's
+/// request. Require complete response framing where a length was sent and grounds for the close
+/// independent of the token being removed.
 fn closing_http10_difference(sent: &[u8], own_sent: &[u8], hyper: &Outcome, own: &Outcome) -> bool {
-    if sent != own_sent || ![hyper, own].iter().all(|side| side.closed && side.closed_after && side.after.0.is_empty()) {
+    if ![hyper, own].iter().all(|side| side.closed && side.closed_after && side.after.0.is_empty()) {
         return false;
     }
+    let common = if sent.starts_with(own_sent) {
+        own_sent
+    } else if own_sent.starts_with(sent) {
+        sent
+    } else {
+        return false;
+    };
     let wire = hyper.before.0.as_slice();
-    let Some((from, line, value)) = closing_http10_line(sent, wire) else { return false };
+    let Some((from, line, value)) = closing_http10_line(common, wire) else { return false };
     let tokens: Vec<_> = value.split(|byte| *byte == b',').map(<[u8]>::trim_ascii).collect();
     if tokens.iter().any(|token| token.is_empty()) || !tokens.iter().any(|token| token.eq_ignore_ascii_case(b"keep-alive")) {
         return false;
@@ -1483,6 +1492,9 @@ fn closing_http10_lists_only_the_final_keep_alive_token_difference() {
     let own = outcome("HTTP/1.0 200 OK\r\n\r\ndata");
     assert!(closing_http10_difference(keep, keep, &hyper, &own));
     assert!(!closing_http10_difference(keep, close, &hyper, &own));
+    let ahead = [keep.as_slice(), b"GET / HTTP/1.1\r\nhost: local\r\n\r\n"].concat();
+    assert!(closing_http10_difference(keep, &ahead, &hyper, &own));
+    assert!(!closing_http10_difference(&keep[..keep.len() - 1], &ahead, &hyper, &own));
     assert!(!closing_http10_difference(keep, keep, &hyper, &Outcome { closed: false, ..own }));
     for different in ["HTTP/1.0 200 OK\r\nx-extra: yes\r\n\r\ndata", "HTTP/1.0 200 OK\r\n\r\nchanged"] {
         assert!(!closing_http10_difference(keep, keep, &hyper, &outcome(different)));
