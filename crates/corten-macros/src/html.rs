@@ -756,8 +756,8 @@ fn count_uses(nodes: &[Node], names: &[&str], uses: &mut [usize]) {
                 count_uses(children, names, uses);
             }
             Node::Component { props, children, .. } => {
-                for (_, value) in props {
-                    count(value, names, uses);
+                for prop in props {
+                    count(&prop.value, names, uses);
                 }
                 if let Some(children) = children {
                     count_uses(children, names, uses);
@@ -777,6 +777,12 @@ fn count_uses(nodes: &[Node], names: &[&str], uses: &mut [usize]) {
     }
 }
 
+struct ComponentProp {
+    field: TokenStream,
+    value: TokenStream,
+    handler: Option<TokenStream>,
+}
+
 enum Node {
     Element {
         name: String,
@@ -785,7 +791,7 @@ enum Node {
     },
     Component {
         path: TokenStream,
-        props: Vec<(TokenStream, TokenStream)>,
+        props: Vec<ComponentProp>,
         children: Option<Vec<Node>>,
     },
     Text(String),
@@ -1667,9 +1673,16 @@ impl Cursor {
                     self.next();
                     let (_, expr) = self.value(true)?;
                     let field = Ident::new(&format!("on_{event}"), event.span());
-                    let expr =
-                        keywords(expr, &q("::corten::script::ev::Event", &[]), &q("::corten::script::el::HTMLElement", &[]));
-                    props.push((stream([TokenTree::Ident(field)]), q("&(__A0)", &[expr])));
+                    let bound = keywords(
+                        expr.clone(),
+                        &q("::corten::script::ev::Event", &[]),
+                        &q("::corten::script::el::HTMLElement", &[]),
+                    );
+                    props.push(ComponentProp {
+                        field: stream([TokenTree::Ident(field)]),
+                        value: q("&(__A0)", &[bound]),
+                        handler: Some(expr),
+                    });
                 }
                 Some(TokenTree::Ident(_)) if component => {
                     let Some(TokenTree::Ident(prop)) = self.next() else { unreachable!() };
@@ -1684,7 +1697,7 @@ impl Cursor {
                     } else {
                         q("true", &[])
                     };
-                    props.push((stream([TokenTree::Ident(field)]), value));
+                    props.push(ComponentProp { field: stream([TokenTree::Ident(field)]), value, handler: None });
                 }
                 Some(TokenTree::Ident(_)) => {
                     let name = self.attr_name()?;
@@ -2647,15 +2660,9 @@ impl Gen {
     }
 
     /// `Path { prop: value, .., children }`: a component built from its tag.
-    fn component(
-        &self,
-        path: &TokenStream,
-        props: &[(TokenStream, TokenStream)],
-        children: &Option<Vec<Node>>,
-        moving: bool,
-    ) -> TokenStream {
+    fn component(&self, path: &TokenStream, props: &[ComponentProp], children: &Option<Vec<Node>>, moving: bool) -> TokenStream {
         let mut fields = TokenStream::new();
-        for (field, value) in props {
+        for ComponentProp { field, value, .. } in props {
             // Only a view's own closure has something to borrow from: the props of the one
             // component a view is (`moving`) are evaluated where the view is written.
             let value = if moving { value.clone() } else { borrowing(value) };
@@ -3337,12 +3344,13 @@ fn passes_keyword(tokens: TokenStream, kw: &str) -> bool {
 /// Which roots the component's handler attributes use: its own, and its script owner's.
 pub(crate) fn handler_scopes(tokens: TokenStream, has_owner: bool) -> (bool, bool) {
     let mut roots = (false, false);
-    visit_inline_markup(tokens, &mut |nodes| scope_in_markup(nodes, has_owner, &mut roots));
+    visit_inline_markup(tokens, has_owner, &mut |nodes, has_owner| scope_in_markup(nodes, has_owner, &mut roots));
     roots
 }
 
-fn visit_inline_markup(tokens: TokenStream, markup: &mut impl FnMut(&[Node])) {
+fn visit_inline_markup(tokens: TokenStream, has_owner: bool, markup: &mut impl FnMut(&[Node], bool)) {
     let tokens: Vec<_> = tokens.into_iter().collect();
+    let has_owner = has_owner && !shadows_js(&tokens);
     for (i, token) in tokens.iter().enumerate() {
         let TokenTree::Group(group) = token else { continue };
         if i >= 2 && is_punct(tokens.get(i - 1), '!') {
@@ -3354,11 +3362,11 @@ fn visit_inline_markup(tokens: TokenStream, markup: &mut impl FnMut(&[Node])) {
                 let (_, input) = inside_marker(group.stream());
                 let (_, input) = scope_marker(input);
                 if let Ok(nodes) = Cursor::new(input).nodes(None, false) {
-                    markup(&nodes);
+                    markup(&nodes, has_owner);
                 }
             }
         }
-        visit_inline_markup(group.stream(), markup);
+        visit_inline_markup(group.stream(), has_owner, markup);
     }
 }
 
@@ -3368,16 +3376,19 @@ fn scope_in_markup(nodes: &[Node], has_owner: bool, roots: &mut (bool, bool)) {
             Node::Element { attrs, children, .. } => {
                 for attr in attrs {
                     if let Attr::On(_, _, value) = attr {
-                        if has_owner {
-                            scope_in_part_handler(value.clone(), roots);
-                        } else {
-                            roots.0 |= passes_keyword(value.clone(), "scope");
-                        }
+                        scope_in_handler(value, has_owner, roots);
                     }
                 }
                 scope_in_markup(children, has_owner, roots);
             }
-            Node::Component { children: Some(children), .. } => scope_in_markup(children, has_owner, roots),
+            Node::Component { props, children, .. } => {
+                for value in props.iter().filter_map(|prop| prop.handler.as_ref()) {
+                    scope_in_handler(value, has_owner, roots);
+                }
+                if let Some(children) = children {
+                    scope_in_markup(children, has_owner, roots);
+                }
+            }
             Node::Block { bodies, .. } => {
                 for body in bodies {
                     scope_in_markup(body, has_owner, roots);
@@ -3388,22 +3399,76 @@ fn scope_in_markup(nodes: &[Node], has_owner: bool, roots: &mut (bool, bool)) {
     }
 }
 
+fn scope_in_handler(value: &TokenStream, has_owner: bool, roots: &mut (bool, bool)) {
+    if has_owner {
+        scope_in_part_handler(value.clone(), roots);
+    } else {
+        roots.0 |= passes_keyword(value.clone(), "scope");
+    }
+}
+
+// A block-local import or module can hide the generated `js` alias. Check imports at this
+// level only; a nested Rust block makes that decision when it is visited.
+fn shadows_js(tokens: &[TokenTree]) -> bool {
+    fn imports_js(tree: &[TokenTree]) -> bool {
+        match tree {
+            [.., as_kw, name] if is_ident(Some(as_kw), "as") => is_ident(Some(name), "js"),
+            [.., TokenTree::Group(list)] if list.delimiter() == Delimiter::Brace => {
+                let tokens: Vec<_> = list.stream().into_iter().collect();
+                tokens.split(|t| is_punct(Some(t), ',')).any(imports_js)
+            }
+            _ => is_ident(tree.last(), "js"),
+        }
+    }
+    tokens.iter().enumerate().any(|(i, token)| {
+        if is_ident(Some(token), "use") {
+            let end = tokens[i + 1..].iter().position(|t| is_punct(Some(t), ';'));
+            end.is_some_and(|len| imports_js(&tokens[i + 1..i + 1 + len]))
+        } else {
+            is_ident(Some(token), "mod") && is_ident(tokens.get(i + 1), "js")
+        }
+    })
+}
+
+fn owner_call_args(tokens: &[TokenTree]) -> Option<(usize, &Group)> {
+    let [js, first, second, TokenTree::Ident(_), rest @ ..] = tokens else { return None };
+    if !is_ident(Some(js), "js") || !is_punct(Some(first), ':') || !is_punct(Some(second), ':') {
+        return None;
+    }
+    let mut i = 4;
+    if is_punct(rest.first(), ':') && is_punct(rest.get(1), ':') && is_punct(rest.get(2), '<') {
+        i += 3;
+        let mut depth = 1;
+        while depth > 0 {
+            match tokens.get(i)? {
+                TokenTree::Punct(p) if p.as_char() == '<' => depth += 1,
+                TokenTree::Punct(p) if p.as_char() == '>' && !is_punct(tokens.get(i - 1), '-') => depth -= 1,
+                _ => {}
+            }
+            i += 1;
+        }
+    }
+    match tokens.get(i) {
+        Some(TokenTree::Group(args)) if args.delimiter() == Delimiter::Parenthesis => Some((i + 1, args)),
+        _ => None,
+    }
+}
+
 /// Only the arguments of a call through the part's `js` alias use the owner's root. The call
 /// can be nested, as in `enabled.then_some(js::remove(scope))`.
 fn scope_in_part_handler(value: TokenStream, roots: &mut (bool, bool)) {
     let tokens: Vec<_> = value.into_iter().collect();
+    if shadows_js(&tokens) {
+        roots.0 |= passes_keyword(stream(tokens), "scope");
+        return;
+    }
     let mut i = 0;
     while i < tokens.len() {
-        if let [TokenTree::Ident(js), first, second, TokenTree::Ident(_), TokenTree::Group(args), ..] = &tokens[i..] {
-            let unqualified = i == 0 || (!is_punct(tokens.get(i - 1), ':') && !is_punct(tokens.get(i - 1), '.'));
-            if unqualified
-                && js.to_string() == "js"
-                && is_punct(Some(first), ':')
-                && is_punct(Some(second), ':')
-                && args.delimiter() == Delimiter::Parenthesis
-            {
+        let unqualified = i == 0 || (!is_punct(tokens.get(i - 1), ':') && !is_punct(tokens.get(i - 1), '.'));
+        if unqualified {
+            if let Some((len, args)) = owner_call_args(&tokens[i..]) {
                 roots.1 |= passes_keyword(args.stream(), "scope");
-                i += 5;
+                i += len;
                 continue;
             }
         }

@@ -478,6 +478,32 @@ fn a_handler_made_by_a_parent_keeps_the_parents_scope_inside_a_child() {
     );
 }
 
+#[component]
+fn HandlerPropScope() -> impl Render {
+    html! { <div><Field on:change={shared::run(scope)} /></div> }
+}
+
+#[test]
+fn a_parent_can_take_its_scope_only_in_a_handler_prop() {
+    assert_eq!(
+        HandlerPropScope {}.to_html(),
+        concat!(
+            r#"<div data-scope="handler-prop-scope"><label data-scope="field"><input data-ref="input" "#,
+            r#"data-on='input:field.trim($t) change:shared.run($c/handler-prop-scope)'></label></div>"#,
+        ),
+    );
+}
+
+#[component(js = Field)]
+fn ShadowedPart() -> impl Render {
+    html! { <button on:click={{use self::shared as js; js::run(scope)}}></button> }
+}
+
+#[test]
+fn a_locally_imported_handler_in_a_part_takes_the_parts_scope() {
+    assert_eq!(ShadowedPart {}.to_html(), r#"<button data-scope="shadowed-part" data-on='click:shared.run($c)'></button>"#,);
+}
+
 type ParentOutput = Ref<el::HTMLOutputElement, script::NoRows, script::ts::Number, script::Keyed>;
 
 #[component(js)]

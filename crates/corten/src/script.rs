@@ -203,7 +203,7 @@
 //! #[component(js = CartLine)]
 //! fn RemoveButton() -> impl Render {
 //!     html! {
-//!         <button type="button" on:document:keydown={(js::remove(scope))}>"Remove"</button>
+//!         <button type="button" on:document:keydown={(js::remove::<_>(scope))}>"Remove"</button>
 //!         <span on:focus={true.then_some(js::remove(scope))}></span>
 //!     }
 //! }
