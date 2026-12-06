@@ -5,12 +5,13 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { figure, readings, unsupported } from "./compare.mjs";
 import { checkIdleSample } from "./figures.mjs";
 import { REFUSAL } from "./own-http1.mjs";
 import { connect, start } from "./probe.mjs";
 import { cases, masked } from "./requests.mjs";
-import { differences, normalizedReleaseAnswer, releaseAnswer, releaseMarkers } from "./release-differences.mjs";
+import { differences, normalizedReleaseAnswer, releaseAnswer, releaseMarkers, verifyDeclaredDifference } from "./release-differences.mjs";
 
 const SHA = /^[0-9a-f]{40}$/;
 const SIDES = ["base", "head"];
@@ -81,11 +82,18 @@ export async function captureChanges(base, side, binary, cpu, directory) {
   }
 }
 
-/** Refuse incomplete evidence even for a changed or unsupported case. */
-export function releaseReport(root, identity) {
+/** Validate and hash the very same bytes. A page used as a marker source is read only once. */
+function checkedRelease(root, identity) {
   const builds = Object.fromEntries(SIDES.map((side) => [side, buildBinding(root, side, identity[side])]));
   const sameProbe = builds.base.sum === builds.head.sum;
   if (sameProbe) assert.equal(builds.base.own, builds.head.own, "identical probes have different switch records");
+  assert.ok(!builds.base.own || builds.head.own, "candidate lost App::own_http1");
+  const accepted = { base: new Map(), head: new Map() };
+  const read = (side, file) => {
+    const files = accepted[side];
+    if (!files.has(file)) files.set(file, readFileSync(join(root, side, file)));
+    return files.get(file);
+  };
   const changed = differences(identity.base);
   const casesCompared = [];
   const buildMarkerDifferences = [];
@@ -93,22 +101,29 @@ export function releaseReport(root, identity) {
   const count = [];
   const idle = new Map();
   let markers;
+  const getMarkers = () => markers ??= SIDES.map((side) => {
+    const page = read(side, "answers/page.http");
+    assert.equal(releaseAnswer(identity.base, side, "page", page).why, null);
+    return releaseMarkers(page);
+  });
   for (const name of Object.keys(cases)) {
     const rows = SIDES.map((side) => {
-      const at = join(root, side, "answers", name);
+      const file = `answers/${name}`;
+      const at = join(root, side, file);
       if (cases[name].own && !builds[side].own) {
         assert.ok(!existsSync(`${at}.http`), `${side} ${name}: both an answer and a switch refusal`);
-        assert.equal(readFileSync(`${at}.unsupported`, "utf8"), `${REFUSAL}\n`, `${side} ${name}: no exact switch refusal`);
+        assert.equal(read(side, `${file}.unsupported`).toString("utf8"), `${REFUSAL}\n`, `${side} ${name}: no exact switch refusal`);
         return null;
       }
       assert.ok(!existsSync(`${at}.unsupported`), `${side} ${name}: unexpected switch refusal`);
-      const bytes = readFileSync(`${at}.http`);
+      const bytes = read(side, `${file}.http`);
       const checked = releaseAnswer(identity.base, side, name, bytes);
       assert.equal(checked.why, null, `${side} ${name}: ${checked.why}`);
       return checked.bytes;
     });
     if (changed.has(name)) {
-      assert.ok(rows.every(Boolean) && !rows[0].equals(rows[1]), `${name}: the declared change was not observed`);
+      assert.ok(rows.every(Boolean), `${name}: missing declared change`);
+      verifyDeclaredDifference(name, rows[0], rows[1], getMarkers);
       const { base, candidate, reason, source } = changed.get(name);
       notCompared.push({ case: name, base, candidate, reason, source, answers: rows.map(sha256) });
     } else if (!rows.every(Boolean)) {
@@ -116,12 +131,8 @@ export function releaseReport(root, identity) {
     } else {
       if (!rows[0].equals(rows[1])) {
         try {
-          markers ??= SIDES.map((side) => {
-            const page = readFileSync(join(root, side, "answers", "page.http"));
-            assert.equal(releaseAnswer(identity.base, side, "page", page).why, null);
-            return releaseMarkers(page);
-          });
-          assert.ok(normalizedReleaseAnswer(name, rows[0], markers[0]).equals(normalizedReleaseAnswer(name, rows[1], markers[1])));
+          const [a, b] = getMarkers();
+          assert.ok(normalizedReleaseAnswer(name, rows[0], a).equals(normalizedReleaseAnswer(name, rows[1], b)));
         } catch {
           throw new Error(`${name}: unexplained wire difference`);
         }
@@ -132,7 +143,7 @@ export function releaseReport(root, identity) {
   }
   for (const { file, expect } of releaseReadings(identity.base)) {
     const row = Object.fromEntries(SIDES.map((side) => {
-      const text = readFileSync(join(root, side, file), "utf8");
+      const text = read(side, file).toString("utf8");
       if (cases[expect.case].own && !builds[side].own) {
         assert.equal(unsupported(text, expect), REFUSAL, `${side} ${file}: missing switch refusal`);
         return [side, null];
@@ -160,13 +171,31 @@ export function releaseReport(root, identity) {
     }
     assert.ok(pages.size <= 1, `${key}: different page sizes`);
   }
-  return {
+  const probes = Object.fromEntries(SIDES.map((side) => [side, { sha256: builds[side].sum, ownHttp1: builds[side].own }]));
+  const report = {
     format: "release-request-cost/v1",
     ...identity,
-    probes: Object.fromEntries(SIDES.map((side) => [side, { sha256: builds[side].sum, ownHttp1: builds[side].own }])),
+    probes,
     sameProbe,
     casesCompared, buildMarkerDifferences, notCompared, readings: count,
   };
+  const files = Object.fromEntries(SIDES.map((side) => [side,
+    Object.fromEntries([...accepted[side]].map(([file, bytes]) => [file, sha256(bytes)]))]));
+  return { report, seal: { format: "release-request-cost-seal/v1", identity, probes, files } };
+}
+
+export const releaseReport = (root, identity) => checkedRelease(root, identity).report;
+
+export function sealRelease(root, identity) {
+  const { seal } = checkedRelease(root, identity);
+  writeFileSync(join(root, "release-complete"), JSON.stringify(seal) + "\n", { flag: "wx" });
+}
+
+export function sealedReleaseReport(root, identity) {
+  const saved = JSON.parse(readFileSync(join(root, "release-complete"), "utf8"));
+  const { report, seal } = checkedRelease(root, identity);
+  assert.ok(isDeepStrictEqual(saved, seal), "release seal does not match the accepted bytes");
+  return report;
 }
 
 async function main([mode, first, ...rest]) {
@@ -186,10 +215,9 @@ async function main([mode, first, ...rest]) {
     const { binary } = buildBinding(root, side, identity[side]);
     await captureChanges(identity.base, side, binary, cpu, join(root, side, "answers"));
   } else if (mode === "seal" && rest.length === 0) {
-    writeFileSync(join(root, "release-complete"), `${identity.base} ${identity.head} ${identity.kit}\n`, { flag: "wx" });
+    sealRelease(root, identity);
   } else if (mode === "report" && rest.length === 0) {
-    assert.equal(readFileSync(join(root, "release-complete"), "utf8"), `${identity.base} ${identity.head} ${identity.kit}\n`);
-    console.log(JSON.stringify(releaseReport(root, identity), null, 2));
+    console.log(JSON.stringify(sealedReleaseReport(root, identity), null, 2));
   } else {
     throw new Error("usage: node release.mjs report <release-directory>");
   }

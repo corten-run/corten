@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { RUNS, STOPPED, allocatorReport, compare, declared, figure, over, readings } from "./compare.mjs";
 import { WARM, median } from "./figures.mjs";
 import { REFUSAL } from "./own-http1.mjs";
-import { releaseReadings, releaseReport } from "./release.mjs";
+import * as release from "./release.mjs";
 import { differences, releaseAnswer } from "./release-differences.mjs";
 import { cases, postReadBounds } from "./requests.mjs";
 import { POST_CLOSE_SEQUENCE } from "./split-reads.mjs";
@@ -147,24 +147,25 @@ const readMeasured = "Read from the description: `Request path: measured`, at li
 const verdict = (markdown) => /** @type {string} */ (markdown.split("\n").find((line) => line.startsWith("**")));
 
 const RELEASE = { tag: "v0.3.1", base: "907da923b9088fde5f433be20d61613e41d91777", head: "a".repeat(40), kit: "b".repeat(40) };
+const { releaseReadings, releaseReport } = release;
 const legacy = (name) => {
   if (!name.startsWith("prefill-")) {
     const body = '{"title":"Not Found","status":404}';
-    return Buffer.from(`HTTP/1.1 404 Not Found\r\ncontent-type: application/problem+json\r\ncontent-length: ${body.length}\r\n\r\n${body}`);
+    return Buffer.from(`HTTP/1.1 404 Not Found\r\ncontent-type: application/problem+json\r\ncontent-length: ${body.length}\r\nvary: accept-encoding\r\ndate: -\r\n\r\n${body}`);
   }
   const [head, doc] = answer(name).toString("latin1").split("\r\n\r\n");
   const body = name === "prefill-f32" ? doc.replace('value="335545.10"', 'value="335545.09"') : doc.replace('value="0.35"', 'value="0"');
   return Buffer.from(`${head.replace(/content-length: \d+/, `content-length: ${body.length}`)}\r\n\r\n${body}`, "latin1");
 };
 
-function releaseBuilds(t) {
+function releaseBuilds(t, { baseOwn = false, headOwn = true } = {}) {
   const paths = builds(t);
   const root = dirname(paths.base);
   const bin = join(root, "bin");
   mkdirSync(bin);
   for (const side of ["base", "head"]) {
     const built = Buffer.from(side);
-    const capability = side === "base" ? "without\n" : "with\n";
+    const capability = (side === "base" ? baseOwn : headOwn) ? "with\n" : "without\n";
     writeFileSync(join(bin, RELEASE[side]), built);
     writeFileSync(join(bin, RELEASE[side] + ".own-http1"), capability);
     writeFileSync(join(paths[side], "commit"), RELEASE[side] + "\n");
@@ -173,15 +174,23 @@ function releaseBuilds(t) {
   }
   for (const name of differences(RELEASE.base).keys()) {
     writeFileSync(join(paths.base, "answers", name + ".http"), legacy(name));
+    if (name.startsWith("connect-")) {
+      const extra = name === "connect-tunnel" ? "content-type: text/plain; charset=utf-8\r\n" : "";
+      const captured = answer(name).toString("latin1").replace("\r\ndate:", `\r\n${extra}vary: accept-encoding\r\ndate:`);
+      writeFileSync(join(paths.head, "answers", name + ".http"), captured, "latin1");
+    }
     for (const { file } of readings().filter(({ expect }) => expect.case === name)) {
       for (const side of ["base", "head"]) unlinkSync(join(paths[side], file));
     }
   }
-  for (const name of Object.keys(cases).filter((name) => cases[name].own)) {
-    unlinkSync(join(paths.base, "answers", name + ".http"));
-    writeFileSync(join(paths.base, "answers", name + ".unsupported"), REFUSAL + "\n");
-    for (const { file, expect: shape } of readings().filter(({ expect }) => expect.case === name)) {
-      writeFileSync(join(paths.base, file), JSON.stringify({ ...shape, unsupported: REFUSAL }));
+  for (const [side, own] of [["base", baseOwn], ["head", headOwn]]) {
+    if (own) continue;
+    for (const name of Object.keys(cases).filter((name) => cases[name].own)) {
+      unlinkSync(join(paths[side], "answers", name + ".http"));
+      writeFileSync(join(paths[side], "answers", name + ".unsupported"), REFUSAL + "\n");
+      for (const { file, expect: shape } of readings().filter(({ expect }) => expect.case === name)) {
+        writeFileSync(join(paths[side], file), JSON.stringify({ ...shape, unsupported: REFUSAL }));
+      }
     }
   }
   return { root, ...paths };
@@ -275,6 +284,41 @@ test("release comparisons refuse missing counts, changed probe identity and unex
   assert.throws(() => releaseReport(at.root, RELEASE), /base options-star: not a 404/);
 });
 
+test("the release candidate cannot lose the tag's own HTTP/1 capability", (t) => {
+  const at = releaseBuilds(t, { baseOwn: true, headOwn: false });
+  assert.throws(() => releaseReport(at.root, RELEASE), /candidate lost App::own_http1/);
+});
+
+test("a sealed release binds figures and answers to their exact probe", (t) => {
+  const at = releaseBuilds(t);
+  const slot = join(at.head, "count-get.json");
+  const get = join(at.head, "answers", "get.http");
+  writeFileSync(slot, printed("count-get.json", [21_000, 21_000, 21_001]));
+  release.sealRelease(at.root, RELEASE);
+  const check = () => release.sealedReleaseReport(at.root, RELEASE);
+  assert.equal(check().readings.find(({ file }) => file === "count-get.json").overTwoPercent, true);
+  const counted = readFileSync(slot);
+  copyFileSync(join(at.base, "count-get.json"), slot);
+  assert.throws(check, /release seal does not match the accepted bytes/);
+  writeFileSync(slot, counted);
+  writeFileSync(get, readFileSync(get, "latin1").replace("date: -", "date: after sealing"), "latin1");
+  assert.throws(check, /release seal does not match the accepted bytes/);
+});
+
+test("intentional release wire differences cannot hide unrelated headers or body content", (t) => {
+  const at = releaseBuilds(t);
+  for (const name of differences(RELEASE.base).keys()) {
+    const file = join(at.head, "answers", `${name}.http`);
+    const actual = readFileSync(file, "latin1");
+    writeFileSync(file, actual.replace("\r\ndate:", "\r\nx-example: unexpected\r\ndate:"), "latin1");
+    assert.throws(() => releaseReport(at.root, RELEASE), /outside the declared wire change/);
+    writeFileSync(file, actual, "latin1");
+  }
+  const file = join(at.head, "answers", "prefill-f32.http");
+  writeFileSync(file, readFileSync(file, "latin1").replace('lang="en"', 'lang="de"'), "latin1");
+  assert.throws(() => releaseReport(at.root, RELEASE), /outside the declared wire change/);
+});
+
 test("release comparisons normalize only build markers proved by each side's page", (t) => {
   const at = releaseBuilds(t);
   for (const [side, digit] of [["base", "a"], ["head", "b"]]) {
@@ -283,9 +327,14 @@ test("release comparisons normalize only build markers proved by each side's pag
     const shell = digit.repeat(16);
     const map = JSON.stringify({ imports: { corten: asset } });
     const hash = createHash("sha256").update(map).digest("base64");
-    const [head, page] = answer("page").toString("latin1").split("\r\n\r\n");
-    const body = page.replace("<!DOCTYPE html>", `<!DOCTYPE html><meta name="corten-shell" content="${shell}"><script type="importmap">${map}</script><script type="module" src="${asset}"></script>`);
-    writeFileSync(path, `${head.replace(/content-length: \d+/, `content-length: ${body.length}`)}\r\ncorten-shell: ${shell}\r\ncontent-security-policy: default-src 'none'; script-src 'self' 'sha256-${hash}';\r\n\r\n${body}`);
+    const buildMarkers = `<meta name="corten-shell" content="${shell}"><script type="importmap">${map}</script><script type="module" src="${asset}"></script>`;
+    for (const name of ["page", "prefill-f32", "prefill-f64"]) {
+      const file = join(at[side], "answers", `${name}.http`);
+      const [head, page] = readFileSync(file, "latin1").split("\r\n\r\n");
+      const body = name === "page" ? page.replace("<!DOCTYPE html>", `<!DOCTYPE html>${buildMarkers}`)
+        : page.replace("</head>", `${buildMarkers}</head>`);
+      writeFileSync(file, `${head.replace(/content-length: \d+/, `content-length: ${body.length}`)}\r\ncorten-shell: ${shell}\r\ncontent-security-policy: default-src 'none'; script-src 'self' 'sha256-${hash}';\r\n\r\n${body}`);
+    }
   }
   const page = join(at.head, "answers", "page.http");
   const matched = readFileSync(page, "latin1");

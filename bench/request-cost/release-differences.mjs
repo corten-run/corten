@@ -38,6 +38,15 @@ const prior = new Map([
   }],
 ]);
 const none = new Map();
+const prefillChanges = {
+  "prefill-f32": ["gauge", "335545.09", "335545.10"],
+  "prefill-f64": ["amount", "0", "0.35"],
+};
+const targetStatus = {
+  "options-star": "HTTP/1.1 204 No Content",
+  "connect-tunnel": "HTTP/1.1 501 Not Implemented",
+  "connect-portless": "HTTP/1.1 400 Bad Request",
+};
 
 export function differences(base) {
   if (base === V031) {
@@ -55,7 +64,7 @@ export function releaseAnswer(base, side, name, bytes) {
   return recorded(name, bytes, historical ? { ...cases[name], ...historical.expected } : cases[name]);
 }
 
-const DOCUMENTS = new Set(["page", "page-public", "page-browser", "page-browser-own", "prefill-f32-exact"]);
+const DOCUMENTS = new Set(["page", "page-public", "page-browser", "page-browser-own", "prefill-f32-exact", ...Object.keys(prefillChanges)]);
 const POLICY = new Set(["text", "text-browser", "media", "media-stream", "json", "rebuilt-json", "screen-json",
   "close", "close-own", "switch", "switch-own", ...DOCUMENTS]);
 
@@ -63,6 +72,49 @@ function parts(bytes) {
   const end = bytes.indexOf("\r\n\r\n");
   assert.ok(end !== -1, "missing response head");
   return [bytes.latin1Slice(0, end), bytes.subarray(end + 4)];
+}
+
+function once(text, exact, replacement) {
+  const at = text.indexOf(exact);
+  assert.ok(at !== -1 && text.indexOf(exact, at + exact.length) === -1, "missing or duplicate response field");
+  return text.slice(0, at) + replacement + text.slice(at + exact.length);
+}
+
+/** Compare the unaffected bytes after both side-specific response oracles have passed. */
+export function verifyDeclaredDifference(name, base, head, markers) {
+  try {
+    assert.ok(!base.equals(head), "declared change was not observed");
+    const prefill = prefillChanges[name];
+    if (prefill) {
+      const [field, before, after] = prefill;
+      const normalize = (bytes, value, length = parts(bytes)[1].length) => {
+        const [headers, body] = parts(bytes);
+        return once(headers + "\r\n", `\r\ncontent-length: ${length}\r\n`, "\r\n") + "\r\n" +
+          once(body.latin1Slice(), `name="${field}" value="${value}"`, `name="${field}" value="prefill"`);
+      };
+      if (normalize(base, before) === normalize(head, after)) return;
+      const [a, b] = markers();
+      assert.equal(normalize(normalizedReleaseAnswer(name, base, a), before, parts(base)[1].length),
+        normalize(normalizedReleaseAnswer(name, head, b), after, parts(head)[1].length));
+    } else {
+      const unaffected = (bytes, old) => {
+        const [header, body] = parts(bytes);
+        const [status, ...fields] = header.split("\r\n");
+        assert.equal(status, old ? "HTTP/1.1 404 Not Found" : targetStatus[name]);
+        let kept = "\r\n" + fields.join("\r\n") + "\r\n";
+        const options = name === "options-star";
+        const changing = !old && options
+          ? [`allow: ${cases[name].allow}`]
+          : [`content-length: ${body.length}`, `content-type: ${old ? OLD_404.type : "text/plain; charset=utf-8"}`];
+        if (old && options) changing.push("vary: accept-encoding");
+        for (const field of changing) kept = once(kept, `\r\n${field}\r\n`, "\r\n");
+        return kept;
+      };
+      assert.equal(unaffected(base, true), unaffected(head, false));
+    }
+  } catch {
+    throw new Error(`${name}: response differs outside the declared wire change`);
+  }
 }
 
 /** Read the three values that identify this build, not arbitrary values to ignore. */
@@ -81,11 +133,6 @@ export function releaseMarkers(bytes) {
 export function normalizedReleaseAnswer(name, bytes, { asset, shell, hash }) {
   if (!POLICY.has(name)) return bytes;
   let [head, body] = parts(bytes);
-  function once(text, exact, replacement) {
-    const at = text.indexOf(exact);
-    assert.ok(at !== -1 && text.indexOf(exact, at + exact.length) === -1, "missing or duplicate build marker");
-    return text.slice(0, at) + replacement + text.slice(at + exact.length);
-  }
   const fields = head.match(/^content-security-policy: [^\r\n]*$/gim);
   assert.ok(fields?.length === 1, "expected one Content-Security-Policy");
   const policy = fields[0];

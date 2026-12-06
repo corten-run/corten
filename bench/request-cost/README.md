@@ -411,7 +411,10 @@ STOP_AT=$(( $(date +%s) + 2700 )) bash bench/request-cost/job.sh read-release "$
 node bench/request-cost/release.mjs report "$out" > "$out/report.json"
 ```
 
-The report binds the tag, both commits, the kit checkout and each probe checksum.
+The completed collection binds the tag, both commits, the kit checkout, and each
+probe checksum to the exact bytes of its accepted answers, refusals and readings.
+Reporting rechecks those bindings; a reading moved from the other build or
+changed after collection cannot be substituted.
 It includes every equivalent case's instructions, allocations and idle readings
 that the ordinary kit asks for; instruction rows more than 2% above the tag are
 marked for release review when the probe binaries differ. It is not a PR Request
@@ -423,10 +426,13 @@ and apply the separate documented release procedure; do not report a comparison.
 For a case known to answer differently at a specific tag commit, the release
 oracle checks the exact historical expectation on the tag and the ordinary
 expectation on the candidate. It lists the reason and both normalized answer
-digests instead of comparing counts. This does not accept a different answer on
+digests instead of comparing counts. The rest of the two answers must still
+agree after removing only the declared change and any verified build markers.
+This does not accept a different answer on
 another tag, or exclude a case merely because the tool failed. The exact
 `App::own_http1` capability record and the ordinary refusal still account for
-cases a probe cannot run. Other cases must give the same complete answer with
+cases an older tag cannot run. A candidate that loses the tag's switch support
+refuses the comparison. Other cases must give the same complete answer with
 `Date` and `ETag` masked. The release reader also checks each probe's shell key
 and versioned runtime URLs against its own page, and checks the import-map
 hash in its CSP against that page's actual map. It compares through those
