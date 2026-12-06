@@ -841,8 +841,8 @@ mod tests {
         }
     }
 
-    /// The lines the stages compare whole before they search one ([`no_transform`], [`vary`]) say
-    /// what the search finds in them, so comparing them changes no answer.
+    /// The lines the stages compare whole say what the search finds in them, so comparing them
+    /// changes no answer.
     #[test]
     fn the_lines_compared_whole_say_what_a_search_of_them_finds() {
         let text = HeaderValue::from_static(crate::response::TEXT);
@@ -851,31 +851,48 @@ mod tests {
         assert!(!default.to_str().unwrap().contains("no-transform"));
         assert!(!no_transform(&default));
         assert!(no_transform(&HeaderValue::from_static("private, no-cache, no-transform")));
-        for line in [crate::page::VARY, crate::page::VARY_LANGUAGE] {
-            // The same line in another case is not compared whole: it is split.
-            for line in [line.to_string(), line.to_uppercase()] {
-                let mut headers = HeaderMap::new();
-                headers.insert(header::VARY, HeaderValue::from_str(&line).unwrap());
-                vary(&mut headers);
-                let lines: Vec<_> = headers.get_all(header::VARY).iter().map(|v| v.to_str().unwrap()).collect();
-                assert_eq!(lines, [line.as_str(), "accept-encoding"]);
-            }
-        }
     }
 
     #[test]
-    fn a_full_map_with_a_later_vary_line_covering_encoding_needs_no_room() {
-        let mut headers = HeaderMap::new();
-        headers.append(header::VARY, HeaderValue::from_static("accept"));
-        headers.append(header::VARY, HeaderValue::from_static("origin, ACCEPT-ENCODING"));
-        let capacity = headers.capacity();
-        for n in 1..capacity {
-            headers.insert(header::HeaderName::try_from(format!("x-{n}")).unwrap(), HeaderValue::from_static(""));
+    fn vary_preserves_order_and_reads_all_lines_on_both_paths() {
+        use crate::page::{VARY, VARY_LANGUAGE};
+        let upper_page = VARY.to_uppercase();
+        let upper_language = VARY_LANGUAGE.to_uppercase();
+        // The uppercase page lines bypass the whole-line comparison but still do not cover encoding.
+        let cases: &[(&[&str], &[&str])] = &[
+            (&[], &["accept-encoding"]),
+            (&["accept"], &["accept", "accept-encoding"]),
+            (&["accept", "origin, ACCEPT-ENCODING"], &["accept", "origin, ACCEPT-ENCODING"]),
+            (&["accept", "*"], &["accept", "*"]),
+            (&[VARY], &[VARY, "accept-encoding"]),
+            (&[VARY_LANGUAGE], &[VARY_LANGUAGE, "accept-encoding"]),
+            (&[&upper_page], &[&upper_page, "accept-encoding"]),
+            (&[&upper_language], &[&upper_language, "accept-encoding"]),
+        ];
+        for full in [true, false] {
+            for &(before, expected) in cases {
+                let mut headers = HeaderMap::with_capacity(4);
+                for line in before {
+                    headers.append(header::VARY, HeaderValue::from_str(line).unwrap());
+                }
+                let capacity = headers.capacity();
+                if full {
+                    for n in headers.keys_len()..capacity {
+                        headers.insert(header::HeaderName::try_from(format!("x-{n}")).unwrap(), HeaderValue::from_static(""));
+                    }
+                    assert_eq!(headers.keys_len(), capacity);
+                } else {
+                    assert!(headers.keys_len() < capacity && headers.keys_len() <= crate::response::APP_HEADERS);
+                }
+                vary(&mut headers);
+                let lines: Vec<_> = headers.get_all(header::VARY).iter().map(|v| v.to_str().unwrap()).collect();
+                assert_eq!(lines, expected, "full={full}, before={before:?}");
+                // A map-level append reserves room even when the key already exists.
+                if !full || before == expected {
+                    assert_eq!(headers.capacity(), capacity, "full={full}, before={before:?}");
+                }
+            }
         }
-        assert_eq!(headers.keys_len(), capacity);
-        vary(&mut headers);
-        assert_eq!(headers.capacity(), capacity);
-        assert_eq!(headers.get_all(header::VARY).iter().count(), 2);
     }
 
     #[test]
