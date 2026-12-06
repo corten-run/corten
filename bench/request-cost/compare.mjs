@@ -3,7 +3,7 @@
 // The hosted job runs it (.github/workflows/request-cost.yml); nothing here is that job's, so it
 // reads two builds counted on a host of one's own as well (README.md, The hosted job).
 //
-// Usage: node compare.mjs --readings [--allocator]
+// Usage: node compare.mjs --readings [--allocator | --part kept|turnover]
 //          the runs to take on each build, a line each: the file a run's output goes to, then
 //          the kit's script and its options (all but the probe's binary, --cpu and --port)
 //        node compare.mjs <base's directory> <head's directory> [--description <file>] [--base <name>] [--head <name>]
@@ -121,10 +121,14 @@ function checksum(directory) {
  * allocations. Each is one run of a kit's script for one case, so a run the kit
  * refuses costs that case's figure alone. `expect` is what the run's JSON must say it is of.
  * With `allocator`, only the separate observer-on idle runs, with no request-count work.
- * @param {{ allocator?: boolean }} [options]
+ * With `part`, only the corresponding hosted collection; the comparison still uses all readings.
+ * @param {{ allocator?: boolean, part?: "kept" | "turnover" }} [options]
  * @returns {{ file: string, script: "count.mjs" | "idle.mjs", options: string[], expect: Record<string, string | number> }[]}
  */
-export function readings({ allocator = false } = {}) {
+export function readings({ allocator = false, part } = {}) {
+  if (part !== undefined && (allocator || (part !== "kept" && part !== "turnover"))) {
+    throw new Error("use kept or turnover for an ordinary reading plan");
+  }
   const idle = idleReadings(allocator).map(({ file, script, options, expect }) => ({ file, script, options, expect }));
   if (allocator) return idle;
   const names = Object.keys(cases);
@@ -138,14 +142,17 @@ export function readings({ allocator = false } = {}) {
     options: ["--json", ...(kind === "allocations" ? ["--allocations"] : depth === 1 ? [] : ["--depth", String(depth)]), "--cases", name],
     expect: { kind, case: name, depth, requests: sent(COUNTED, depth) },
   });
-  return [
+  const keptRuns = [
     ...kept.map((name) => count(name, "instructions")),
     ...DEEP.map((name) => count(name, "instructions", 16)),
     ...kept.map((name) => count(name, "allocations")),
     ...idle,
+  ];
+  const turnoverRuns = [
     ...turnover.map((name) => count(name, "instructions")),
     ...turnover.map((name) => count(name, "allocations")),
   ];
+  return part === "kept" ? keptRuns : part === "turnover" ? turnoverRuns : [...keptRuns, ...turnoverRuns];
 }
 
 /**
@@ -740,21 +747,23 @@ export function compare(base, head, { description = "", names = { base: "base", 
 function main() {
   let parsed;
   try {
-    parsed = parseArgs({ allowPositionals: true, options: { readings: { type: "boolean", default: false }, allocator: { type: "boolean", default: false }, description: { type: "string" }, base: { type: "string" }, head: { type: "string" }, collection: { type: "string" } } });
+    parsed = parseArgs({ allowPositionals: true, options: { readings: { type: "boolean", default: false }, allocator: { type: "boolean", default: false }, part: { type: "string" }, description: { type: "string" }, base: { type: "string" }, head: { type: "string" }, collection: { type: "string" } } });
   } catch (error) {
     parsed = null;
     console.error(/** @type {Error} */ (error).message);
   }
-  const usage = "usage: node compare.mjs --readings [--allocator] | node compare.mjs <base's directory> <head's directory> [--description <file>] [--base <name>] [--head <name>] [--collection <receipt>] | node compare.mjs <diagnostic directory> --allocator";
-  if (parsed?.values.readings && parsed.positionals.length === 0 && parsed.values.collection === undefined) {
-    for (const { file, script, options } of readings({ allocator: parsed.values.allocator })) console.log([file, script, ...options].join(" "));
+  const usage = "usage: node compare.mjs --readings [--allocator] | node compare.mjs <base's directory> <head's directory> [--description <file>] [--base <name>] [--head <name>] [--collection <receipt>] | node compare.mjs <diagnostic directory> --allocator; --readings may instead use --part kept|turnover";
+  const part = parsed?.values.part;
+  if (parsed?.values.readings && parsed.positionals.length === 0 && parsed.values.collection === undefined &&
+      (part === undefined || (!parsed.values.allocator && (part === "kept" || part === "turnover")))) {
+    for (const { file, script, options } of readings({ allocator: parsed.values.allocator, part })) console.log([file, script, ...options].join(" "));
     return;
   }
   const [base, head] = parsed?.positionals ?? [];
   const valid = parsed?.values.allocator
     ? parsed.positionals.length === 1 && [parsed.values.description, parsed.values.base, parsed.values.head, parsed.values.collection].every((value) => value === undefined)
     : head && parsed?.positionals.length === 2;
-  if (!parsed || !base || !valid || parsed.values.readings) {
+  if (!parsed || !base || !valid || parsed.values.readings || part !== undefined) {
     console.error(usage);
     process.exitCode = 2;
     return;

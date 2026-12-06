@@ -792,7 +792,7 @@ above, may be where the code was placed and not the change.
 
 The `Request Cost` workflow ([`.github/workflows/request-cost.yml`](../../.github/workflows/request-cost.yml))
 counts a pull request against its base when it changes what the probe is built from or counted
-with, so its author prepares no host. Its one job counts when the pull request changes `crates/corten`,
+with, so its author prepares no host. It counts when the pull request changes `crates/corten`,
 `crates/corten-macros`, `crates/corten-feed`, `crates/corten-protocol`, the root `Cargo.toml`
 or `Cargo.lock`, this kit, the workflow, the script that scopes it, `.node-version` or a
 `.gitattributes` in any directory (which says what the archive `build.sh` builds from holds),
@@ -808,58 +808,54 @@ selects the job and is not what either probe is built with: such a change is mea
 fourth kind of item 2.1's list. The root's `.cargo` configuration is in neither build and
 selects nothing.
 
-On one runner it does what [Running it](#running-it) says, the first three by
-[`job.sh`](job.sh):
+It builds once, reads two disjoint parts in parallel, and leaves the comparison to the required
+`request-cost` verdict. Base and head still share a CPU for each row. All kept and idle readings
+stay together on one runner; all turnover readings use the other.
 
-1. Builds the probe against the merge base and then against the head, in one directory, with
+1. Preparation uses [`job.sh`](job.sh) to build the probe against the merge base and then against the head, in one directory, with
    the kit of the pull request's merge, so the probe's source is the same for both. The head
    is counted against the commit where it left the base's branch, not as merged: what the
    base gained since is in neither build. The build limit is 420 seconds. An unsuccessful
    build leaves its error or `timeout`'s status and timing, as below. That build is not run at
    all, whatever it left, and the table is written without its figures. A successful build
    leaves its probe's SHA-256, which the log prints (`the probe built against base: sha256 ...`).
-2. Clears prior answers, figures, refusals and capability records in both readings directories
-   before either build can be skipped, verifies both executable checksums on the hosted path,
-   then takes kept-case answers on the retained probe or on base and head
-   (`count.mjs --answers`). A failed capture fails the batch but leaves later cases eligible for
-   capture. A kept answer is saved only after the socket closes with no bytes left over.
-3. Takes each run [`compare.mjs`](compare.mjs) names (`node compare.mjs --readings`) with
-   `--json`, a case a run, base then head for each case with distinct probes: kept instructions (three windows each),
-   five kept rows at depth 16, kept allocations, and the six idle readings (three with the
-   switch off and three with it on, each repeated three times a build). Only after these
-   does it take turnover answers, then turnover instructions and allocations.
-   The cases with the switch
-   on took the readings from 297 seconds to 452 on an 8-CPU host (`job.sh read`, one run
-   each, with the kit at `2f8984ddc` and at `8c4957bea`), about half as long again; the hosted
-   job's readings took 155 to 288 seconds before them, in its last four runs of the pull
-   request that adds the switch (on `17aa12549`, `69bfdbebf`, `554e0c57f` and `2f8984ddc`),
-   so the estimate is 236 to 438 seconds of readings, not total job time. Just before starting
-   `timeout`, the job samples the clock. It skips starting a reading if the sample is at or
-   past `STOP_AT`, 36 minutes from the first step. A prior hosted run reached the old 24-minute
-   cutoff while collecting turnover allocations; on that runner a standalone turnover
-   instruction row took about 13 seconds per build and a paced allocation row about 12.
-   A later identical-binary run still ran out of time at the 36-minute cutoff with three
-   allocation rows incomplete ([hosted Request Cost job](https://github.com/corten-run/corten/actions/runs/47187298928/job/144542733187)).
+   Preparation uploads the same build outputs for both readers.
+2. Each reader verifies the executable checksums before running either probe. It uses
+   `job.sh read --reuse-identical --part` to take its answers and the readings
+   [`compare.mjs`](compare.mjs) names, pairing base then head for distinct probes, or reading
+   just one set for matching binaries and capabilities. Kept takes kept instructions (three windows
+   each), five depth-16 rows, kept allocations and the six idle readings. Turnover takes turnover
+   instructions and allocations. A failed answer capture leaves later cases eligible for capture.
+   A kept answer is saved only after the socket closes with no bytes left over.
+3. Each reader samples the clock just before starting `timeout` and starts no reading at or
+   past `STOP_AT`, 36 minutes from its own first step. This keeps each reader's checkout,
+   tool setup and download within its budget. The split addresses the earlier serial run that spent
+   its budget before completing allocation rows ([#2848 Request Cost can spend its 36-minute budget before counting every allocation row](https://github.com/corten-run/corten/issues/2848)).
    Otherwise the job gives the reading the
    remaining time at that sample, at most 120 seconds. A launch can cross the cutoff after
-   the sample, and a stopped run can take 10 more seconds to end. The six minutes left for
-   the table are a reserve, not a guarantee. The checkout, the toolchain and the builds are
-   not held to those 36 minutes: the workflow's 42-minute job limit bounds everything, and
-   if setup or builds spend it there is no table. Turnover runs last inside those limits.
+   the sample, and a stopped run can take 10 more seconds to end. The 42-minute job limit
+   leaves time to seal and upload the part, not a guarantee.
    A failed reading, including a turnover allocation window with a non-multiple, gets one
    retry (at most two attempts) in the same job if time remains. The job keeps the status
    and timing for statuses 124 and 137, and otherwise the kit's error, its last line or its
    exit status. If neither attempt gives a count, the summary says `no figure` for the row
    and lists each reason under **Runs that gave no figure**. A reading is never taken again
    for its figure.
-4. Runs `compare.mjs` on the two builds' directories with the pull request's description, and
+4. The verdict verifies the two parts against the checkout, run and attempt, build records,
+   and exact disjoint file inventories before assembling the original comparison input. A
+   missing, wrong or failed part cannot pass as a scope skip. Cancellation or a skipped
+   comparison on a counted run cannot count as a completed verdict. To retry an infrastructure
+   failure, rerun all jobs: the verdict does not combine artifacts across attempts. It runs
+   `compare.mjs` on the joined directories with the pull request's description, and
    writes what it prints to the job's summary: for each case base, head, the difference and
    the percent, every count of every run with its longest window and the most that other
    threads ran in one, the allocator's calls, every idle run's live growth in bytes with its
    resident growth and what base's runs allow, each idle run's line with its resident
    before, after, growth and page size, each attempt that gave
    no figure, and one
-   line of verdict. Its exit status is the job's.
+   line of verdict. The summary names the compiler that built the probes, and the CPU model,
+   tools and elapsed readings for each part. The required job passes only when the scope proves
+   there is nothing to count or the comparison completes and passes.
 
 The hosted job starts with a fresh directory. When reusing one locally, `job.sh read` clears
 known readings and case captures from both sides before looking for a probe or checking the
