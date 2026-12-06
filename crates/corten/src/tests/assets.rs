@@ -519,6 +519,51 @@ async fn static_conditions_respect_the_assets_actual_coding_after_middleware() {
 
 #[cfg(feature = "compress")]
 #[tokio::test]
+async fn weak_static_revalidation_accepts_the_same_tag_after_middleware() {
+    struct Weaken {
+        same: bool,
+        no_transform: bool,
+    }
+    impl crate::Middleware for Weaken {
+        async fn call(&self, req: crate::http::Request, next: impl crate::Next) -> Response {
+            let mut res = next.run(req).await;
+            let tag = res.headers_mut().get_mut(header::ETAG).unwrap();
+            *tag = if self.same {
+                format!("W/{}", tag.to_str().unwrap()).parse().unwrap()
+            } else {
+                "W/\"other-file\"".parse().unwrap()
+            };
+            if self.no_transform {
+                res.headers_mut().insert(header::CACHE_CONTROL, "no-cache, no-transform".parse().unwrap());
+            }
+            res
+        }
+    }
+
+    let plain = App::new(Routes::new()).assets(Captions).router();
+    let whole = plain.oneshot(Request::get(CAPTIONS_URL).body(Body::empty()).unwrap()).await.unwrap();
+    let weak = format!("W/{}", whole.headers()[header::ETAG].to_str().unwrap());
+    for (same, no_transform) in [(true, false), (true, true), (false, false)] {
+        let app = App::new(Routes::new()).assets(Captions).middleware(Weaken { same, no_transform }).router();
+        let request = || Request::get(CAPTIONS_URL).header(header::ACCEPT_ENCODING, "zstd");
+        let whole = app.clone().oneshot(request().body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(whole.status(), StatusCode::OK);
+        assert_eq!(whole.headers().contains_key(header::CONTENT_ENCODING), !no_transform);
+        for wildcard in [false, true] {
+            let mut req = request().header(header::IF_NONE_MATCH, weak.as_str());
+            if wildcard {
+                req = req.header(header::IF_MATCH, "*");
+            }
+            let res = app.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(res.status(), if same { StatusCode::NOT_MODIFIED } else { StatusCode::OK });
+            assert_eq!(res.headers()[header::ETAG], whole.headers()[header::ETAG]);
+            assert_eq!(res.into_body().collect().await.unwrap().to_bytes().is_empty(), same);
+        }
+    }
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
 async fn middleware_content_does_not_inherit_an_asset_precondition() {
     struct ReplaceBody;
     impl crate::Middleware for ReplaceBody {

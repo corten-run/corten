@@ -1098,9 +1098,19 @@ pub(crate) fn finish_match(condition: &PendingMatch, res: &mut Response, encoded
                 res.headers().get(header::ETAG) == Some(&condition.etag) && finish_range(res, value.as_bytes())
             });
     }
-    let Some(tag) = res.headers_mut().get_mut(header::ETAG).filter(|tag| **tag == condition.etag) else { return false };
+    let Some(tag) = res.headers_mut().get_mut(header::ETAG) else { return false };
+    let unchanged = *tag == condition.etag;
+    // A weak copy of the same tag still satisfies If-None-Match, but not a strong precondition.
+    if !unchanged
+        && (refused
+            || condition.strong == Some(FileMatch::Strong)
+            || !condition.etag.as_bytes().starts_with(b"\"")
+            || tag.as_bytes().strip_prefix(b"W/") != Some(condition.etag.as_bytes()))
+    {
+        return false;
+    }
     #[cfg(feature = "compress")]
-    if encoded {
+    if encoded && unchanged {
         // The checked tag is ours. Only the strong identity tag is a quoted 16-digit hash
         // without a coding suffix or a weak prefix.
         if condition.etag.as_bytes().len() == IDENTITY_TAG_LEN {
@@ -1109,8 +1119,6 @@ pub(crate) fn finish_match(condition: &PendingMatch, res: &mut Response, encoded
             crate::compress::weaken_etag(res.headers_mut());
         }
     }
-    #[cfg(not(feature = "compress"))]
-    let _ = tag;
     *res.status_mut() = if refused { StatusCode::PRECONDITION_FAILED } else { StatusCode::NOT_MODIFIED };
     *res.body_mut() = crate::http::Body::empty();
     let headers = res.headers_mut();
