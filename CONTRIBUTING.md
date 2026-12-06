@@ -338,6 +338,15 @@ A `codex/bench-input-` branch can do the same for regular-file edits to `package
 React Router and TanStack Start separately or together. Those are the only apps that can be
 combined. Optional changelog fragments and the existing dependency note are allowed
 (`bench/fullstack/README.md` for SvelteKit, `bench/fullstack/server-refresh.md` for the others).
+
+A `codex/request-cost-` branch can reuse only `rust-release`, and keeps `rust-checks` and
+`request-cost`. This is for regular-file modifications to the exact collector and test paths
+listed in [`ci-rust-scope.mjs`](scripts/ci-rust-scope.mjs), with optional changelog fragments.
+New paths, removals, moves, the probe, shell scripts, guides, and changes outside that list
+do not qualify. The exact main base must have a successful CI push with a completed, passing
+`rust-release` job and passing release suite, long gate and more-seeds steps in that attempt.
+A successful workflow with a skipped release job is not evidence.
+
 Other branches do not start
 the scope job. The branch name is not proof: the exact base's
 selector must verify the candidate merge's diff, and that base's full main CI push must
@@ -348,8 +357,8 @@ benchmark checks do not inherit this decision. `msrv` checks the supported Rust 
 (`.github/workflows/request-cost.yml`), is required too (Pull requests, item 2.1, Counted).
 A new smoke step names
 its part in its condition and in exactly one group's `parts`, or `browser` fails.
-The `rust-release` job runs [the HTTP/1.1 differential gate's long test](docs/design.md#choice-own-http1)
-after the release suite, with no path filter. It requires one passing test and its report of
+When it runs, `rust-release` runs [the HTTP/1.1 differential gate's long test](docs/design.md#choice-own-http1)
+after the release suite, with no separate path filter. It requires one passing test and its report of
 fixed and 250,000 seeded streams for each of two builds: the release suite's `--all-features`
 build and the framework library with default features. A pull request that changes either
 connection reports the seed, stream counts and listed-difference totals from its candidate's CI log.
