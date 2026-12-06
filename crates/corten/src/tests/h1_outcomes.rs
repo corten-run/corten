@@ -234,21 +234,37 @@ async fn an_unsendable_response_head_leaves_the_previous_reply_whole() {
 async fn only_unsendable_response_heads_warn_once_and_close_without_bytes() {
     let lines = Lines(Arc::default());
     let _logging = log_to(&lines);
-    for (headers, streaming, reason) in [
-        (&[("content-length", "4")][..], false, Some("Content-Length does not match the response body size")),
-        (&[("content-length", "not-a-length")][..], false, Some("invalid Content-Length")),
-        (&[("content-length", "not-a-length")][..], true, Some("invalid Content-Length")),
-        (&[("content-length", "5"), ("content-length", "4")][..], true, Some("conflicting Content-Length values")),
-        (&[("content-length", "5"), ("transfer-encoding", "chunked")][..], false, Some("conflicting response framing fields")),
-        (&[("transfer-encoding", "chunked"), ("content-length", "5")][..], false, Some("conflicting response framing fields")),
-        (&[("content-length", "5")][..], false, None),
+    for (method, headers, streaming, reason) in [
+        ("GET", &[("content-length", "4")][..], false, Some("Content-Length does not match the response body size")),
+        ("GET", &[("content-length", "not-a-length")][..], false, Some("invalid Content-Length")),
+        ("GET", &[("content-length", "not-a-length")][..], true, Some("invalid Content-Length")),
+        ("GET", &[("content-length", "5"), ("content-length", "4")][..], true, Some("conflicting Content-Length values")),
+        ("HEAD", &[("content-length", "5"), ("content-length", "5")][..], false, Some("more than one Content-Length")),
+        (
+            "GET",
+            &[("content-length", "5"), ("transfer-encoding", "chunked")][..],
+            false,
+            Some("conflicting response framing fields"),
+        ),
+        (
+            "GET",
+            &[("transfer-encoding", "chunked"), ("content-length", "5")][..],
+            false,
+            Some("conflicting response framing fields"),
+        ),
+        ("GET", &[("content-length", "5")][..], false, None),
     ] {
         for minor in [0, 1] {
-            let scenario = format!("HTTP/1.{minor} {headers:?}, streaming: {streaming}");
+            let scenario = format!("{method} HTTP/1.{minor} {headers:?}, streaming: {streaming}");
             let ran = Ledger::default();
             let case = move || {
-                let body =
-                    if streaming { unknown(stream::iter([Ok(Bytes::from_static(b"five!"))])) } else { Body::from("five!") };
+                let body = if method == "HEAD" {
+                    Body::empty()
+                } else if streaming {
+                    unknown(stream::iter([Ok(Bytes::from_static(b"five!"))]))
+                } else {
+                    Body::from("five!")
+                };
                 let mut response = reply("case", body);
                 for (name, value) in headers {
                     response.headers_mut().append(*name, http::HeaderValue::from_static(value));
@@ -257,7 +273,7 @@ async fn only_unsendable_response_heads_warn_once_and_close_without_bytes() {
             };
             let mut client = connect(app(&ran, case), true, PIPE);
             let requests = format!(
-                "GET /case HTTP/1.{minor}\r\nhost: localhost\r\nconnection: keep-alive\r\n\r\n\
+                "{method} /case HTTP/1.{minor}\r\nhost: localhost\r\nconnection: keep-alive\r\n\r\n\
                  GET /after HTTP/1.{minor}\r\nhost: localhost\r\nconnection: close\r\n\r\n"
             );
             client.write_all(requests.as_bytes()).await.unwrap();

@@ -671,7 +671,11 @@ pub(crate) fn write(
             header::CONTENT_LENGTH => {
                 if wrote_len && !joined {
                     out.truncate(start);
-                    return Err(Unsendable::warn("conflicting response framing fields"));
+                    return Err(Unsendable::warn(if matches!(coding, Coding::Chunked) {
+                        "conflicting response framing fields"
+                    } else {
+                        "more than one Content-Length"
+                    }));
                 }
                 match body {
                     Known::Exactly(known) => {
