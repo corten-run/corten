@@ -553,6 +553,7 @@ struct Conn<I> {
 /// survives that check; an ordinary request leaves this absent.
 pub(crate) enum SwitchRequest {
     Connect,
+    Tunnel(Offered),
     Upgrade(Offered),
 }
 
@@ -1259,7 +1260,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 if std::mem::take(&mut feed.reading().expects) && tells {
                     self.lend();
                     self.out.extend_from_slice(GO_ON);
-                    if let Some(SwitchRequest::Upgrade(offer)) = &mut self.switch {
+                    if let Some(SwitchRequest::Upgrade(offer) | SwitchRequest::Tunnel(offer)) = &mut self.switch {
                         offer.expects = false;
                     }
                 }
@@ -1516,6 +1517,10 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 }
                 if self.switch.is_some() || answer.status() == StatusCode::SWITCHING_PROTOCOLS && asked.http11 {
                     self.final_switch(cx, &mut answer, &mut asked)?;
+                    if matches!(self.switch, Some(SwitchRequest::Tunnel(_))) {
+                        answering.set(None);
+                        return Poll::Ready(Ok(self.write_head::<true>(answer, asked, closing, turn)));
+                    }
                 } else if answer.status() == StatusCode::SWITCHING_PROTOCOLS {
                     // HTTP/1.0 has no switch: the encoder replaces this `101` with an empty `500`
                     // that ends the connection. As a refused switch does on HTTP/1.1, the request's
@@ -1525,7 +1530,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                     self.ends = true;
                 }
                 answering.set(None);
-                return Poll::Ready(Ok(self.write_head(answer, asked, closing, turn)));
+                return Poll::Ready(Ok(self.write_head::<false>(answer, asked, closing, turn)));
             }
             match self.poll_feed(cx, true) {
                 Fed::Again => {
@@ -1585,7 +1590,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
 
     /// Write the completed answer where it was polled. Only its body and framing travel back
     /// to the loop; no whole response moves through the switch check's return path.
-    fn write_head(
+    fn write_head<const TUNNEL: bool>(
         &mut self,
         answer: http::Response<Answered>,
         mut asked: Asked,
@@ -1606,7 +1611,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         }
         self.lend();
         self.begun = self.mark();
-        let written = head::write(&mut self.out, parts.status, parts.version, &mut parts.headers, known, asked);
+        let written = head::write::<TUNNEL>(&mut self.out, parts.status, parts.version, &mut parts.headers, known, asked);
         if written.is_ok() {
             self.cached = Some(parts.headers);
         }
@@ -1619,7 +1624,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     fn final_switch(&mut self, cx: &mut Context<'_>, answer: &mut http::Response<Answered>, asked: &mut Asked) -> io::Result<()> {
         let status = answer.status();
         let switching = status == StatusCode::SWITCHING_PROTOCOLS;
-        let connect = matches!(self.switch, Some(SwitchRequest::Connect));
+        let connect = matches!(self.switch, Some(SwitchRequest::Connect | SwitchRequest::Tunnel(_)));
         if !(switching || connect && status.is_success()) {
             self.switch = None;
             return Ok(());
@@ -1632,13 +1637,10 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 crate::cache::unshared((status, [(header::CACHE_CONTROL, crate::cache::PRIVATE_NO_STORE)]).into_response());
             (response, warning)
         };
-        // The order the checks are made in decides which refusal an answer that fails more than
-        // one gets. A `CONNECT` is refused by its method first, whatever its 101 or 2xx carries:
-        // no tunnel is made here. Then a 101 that does not carry this request's switch is the
-        // empty 500, whatever the request's body; only a valid switch whose request's end cannot
-        // be proved (a body unread, or a client still waiting for `100 Continue`) is the 400.
-        let (failure, warning) = if connect {
-            refuse(StatusCode::NOT_IMPLEMENTED, Some("CONNECT tunnels are not supported by Corten's own connection"))
+        // Only the admitted authority-form endpoint can open a tunnel, and only with 2xx.
+        let tunnel = status.is_success() && matches!(&self.switch, Some(SwitchRequest::Tunnel(offer)) if offer.admitted());
+        let (failure, warning) = if connect && !tunnel {
+            refuse(StatusCode::NOT_IMPLEMENTED, Some("CONNECT has no admitted tunnel on this connection"))
         } else {
             let headers = answer.headers_mut();
             headers.remove(header::CONTENT_LENGTH);
@@ -1648,8 +1650,10 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 Some(SwitchRequest::Upgrade(offer)) if !offer.selects(answer) => {
                     refuse(StatusCode::INTERNAL_SERVER_ERROR, INVALID)
                 }
-                Some(SwitchRequest::Upgrade(offer)) if offer.expects => refuse(StatusCode::BAD_REQUEST, None),
-                Some(SwitchRequest::Upgrade(_)) => {
+                Some(SwitchRequest::Upgrade(offer) | SwitchRequest::Tunnel(offer)) if offer.expects => {
+                    refuse(StatusCode::BAD_REQUEST, None)
+                }
+                Some(SwitchRequest::Upgrade(_) | SwitchRequest::Tunnel(_)) => {
                     if let Some(feed) = &self.feed {
                         if let Asks::Dropped { ready, took } = feed.looks(cx) {
                             self.pass(cx, ready, took)?;
@@ -2166,8 +2170,7 @@ where
                 // It is not counted in `ahead`: no head is parsed behind it, and the wait at the
                 // count came before its own head was parsed.
                 conn.send().await.ok()?;
-                // Only a committed upgrade is left here: a CONNECT is answered 501 or as HTTP.
-                let Some(SwitchRequest::Upgrade(offer)) = conn.switch.take() else { return None };
+                let Some(SwitchRequest::Upgrade(offer) | SwitchRequest::Tunnel(offer)) = conn.switch.take() else { return None };
                 break offer;
             }
             if coding != Coding::Length(0) {

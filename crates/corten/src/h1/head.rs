@@ -432,7 +432,11 @@ pub(crate) fn build(
 fn switch_request(switch: &mut Option<super::SwitchRequest>, parts: &mut http::request::Parts, expects: bool) {
     *switch = if parts.method == Method::CONNECT {
         parts.extensions.insert(crate::access::NativeConnect);
-        Some(super::SwitchRequest::Connect)
+        if parts.version == Version::HTTP_11 && parts.uri.authority().is_some() && parts.uri.scheme().is_none() {
+            Some(super::SwitchRequest::Tunnel(crate::upgrade::Offered::for_tunnel(&mut parts.extensions, expects)))
+        } else {
+            Some(super::SwitchRequest::Connect)
+        }
     } else if parts.method == Method::GET && parts.version == Version::HTTP_11 {
         crate::upgrade::Offered::from_upgrade(&parts.headers, &mut parts.extensions, expects).map(super::SwitchRequest::Upgrade)
     } else {
@@ -595,7 +599,7 @@ fn significant(value: &[u8]) -> &[u8] {
 /// Every byte written is the status's own text, a constant here, or the bytes of a `HeaderName`
 /// or a `HeaderValue`, neither of which can hold a CR or an LF: what a handler puts in an answer
 /// cannot end a line of its head, or the head.
-pub(crate) fn write(
+pub(crate) fn write<const TUNNEL: bool>(
     out: &mut Vec<u8>,
     status: StatusCode,
     version: Version,
@@ -627,8 +631,8 @@ pub(crate) fn write(
             version = Version::HTTP_11;
         }
         last = true;
-    } else if status == StatusCode::SWITCHING_PROTOCOLS {
-        // A final 101 ends HTTP, with or without a committed switch.
+    } else if TUNNEL || status == StatusCode::SWITCHING_PROTOCOLS {
+        // A tunnel or a final 101 ends HTTP.
         last = true;
     }
     let status = sent;
@@ -787,7 +791,7 @@ pub(crate) fn write(
             }
             Known::Unknown => Coding::Close,
             Known::Nothing | Known::Exactly(0) => {
-                if has_length(status) && !asked.head {
+                if !TUNNEL && has_length(status) && !asked.head {
                     out.extend_from_slice(b"content-length: 0\r\n");
                 }
                 Coding::Length(0)
@@ -856,7 +860,7 @@ fn number(out: &mut Vec<u8>, mut number: u64) {
 /// bound. HTTP/1.1 adds `connection: close`; HTTP/1.0 needs no connection line.
 pub(crate) fn refuse(out: &mut Vec<u8>, status: StatusCode, http11: bool, headers: &mut HeaderMap) {
     let asked = Asked { head: false, http11, keep_alive: false };
-    let _ = write(out, status, Version::HTTP_11, headers, Known::Nothing, asked);
+    let _ = write::<false>(out, status, Version::HTTP_11, headers, Known::Nothing, asked);
 }
 
 /// A body piece's size line when the body is chunked: its length in hexadecimal, as hyper
@@ -1024,7 +1028,11 @@ mod tests {
                     build(&sent, scanned, &indices, &mut None, &mut None, &mut switch).unwrap();
                     let offers = method == "GET" && version == "HTTP/1.1" && name != "x-upgrade";
                     assert_eq!(matches!(switch, Some(super::super::SwitchRequest::Upgrade(_))), offers, "{sent:?}");
-                    assert_eq!(matches!(switch, Some(super::super::SwitchRequest::Connect)), method == "CONNECT", "{sent:?}");
+                    assert_eq!(
+                        matches!(switch, Some(super::super::SwitchRequest::Connect | super::super::SwitchRequest::Tunnel(_))),
+                        method == "CONNECT",
+                        "{sent:?}"
+                    );
                 }
             }
         }

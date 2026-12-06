@@ -7457,6 +7457,64 @@ async fn handlers_run_ahead_of_a_client_that_reads_nothing_on_cortens_connection
     }
 }
 
+/// A CONNECT success changes the meaning of the very next byte; a refusal leaves it HTTP.
+#[tokio::test(start_paused = true)]
+async fn both_connections_tunnel_at_the_same_byte_and_keep_a_refusal_http() {
+    use crate::http::IntoResponse;
+    const EARLY: &[u8] = b"\0GET / HTTP/1.1\r\nhost: localhost\r\n\r\n";
+    let mut runs = Vec::new();
+    for own in [false, true] {
+        let app = app().connect(|mut req| async move {
+            if !req.headers().contains_key("proxy-authorization") {
+                return (StatusCode::PROXY_AUTHENTICATION_REQUIRED, "credentials needed").into_response();
+            }
+            let on = crate::upgrade::on(&mut req);
+            tokio::spawn(async move {
+                let mut io = on.await.unwrap();
+                let mut buf = vec![0; EARLY.len() + 1];
+                io.read_exact(&mut buf).await.unwrap();
+                io.write_all(&buf).await.unwrap();
+            });
+            (StatusCode::OK, [(header::CONTENT_LENGTH, "7"), (header::TRANSFER_ENCODING, "chunked")], "ignored").into_response()
+        });
+        let server = serve_app(app, own, 32768);
+        let (mut io, peer) = tokio::io::duplex(16384);
+        server.send(peer).unwrap();
+        let wire = tokio::time::timeout(Duration::from_secs(5), async {
+            io.write_all(b"CONNECT localhost:443 HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
+            let mut refused = Vec::new();
+            while !refused.ends_with(b"credentials needed") {
+                refused.push(io.read_u8().await.unwrap());
+            }
+            assert!(refused.starts_with(b"HTTP/1.1 407 "));
+            io.write_all(
+                &[b"CONNECT localhost:443 HTTP/1.1\r\nhost: localhost\r\nproxy-authorization: fixture\r\n\r\n".as_slice(), EARLY]
+                    .concat(),
+            )
+            .await
+            .unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(io.read_u8().await.unwrap());
+            }
+            let text = String::from_utf8_lossy(&head).to_ascii_lowercase();
+            assert!(
+                text.starts_with("http/1.1 200 ") && !text.contains("content-length:") && !text.contains("transfer-encoding:"),
+                "{text}"
+            );
+            io.write_all(b"!").await.unwrap();
+            let mut echo = Vec::new();
+            io.read_to_end(&mut echo).await.unwrap();
+            assert_eq!(echo, [EARLY, b"!"].concat());
+            (undated(&refused), undated(&head), echo)
+        })
+        .await
+        .expect("both handshakes and the echo complete");
+        runs.push(wire);
+    }
+    assert_eq!(runs[0], runs[1]);
+}
+
 /// Compare a real upgrade in both modes, including an interactive continue and every split
 /// around the request's ending. Only filter Date in the two HTTP heads. The bytes that follow
 /// deliberately include a look-alike head and date; they and the callback's observations are

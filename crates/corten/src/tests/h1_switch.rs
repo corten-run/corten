@@ -1380,6 +1380,64 @@ async fn a_switch_needs_upgrade_among_the_wire_connection_options_on_both_connec
 }
 
 #[tokio::test]
+async fn a_tunnel_runs_after_host_and_app_policy_and_holds_its_connection_permit() {
+    struct Authorize;
+    impl crate::Middleware for Authorize {
+        async fn call(&self, req: Request<Body>, next: impl crate::Next) -> Response {
+            if req.method() == http::Method::CONNECT && !req.headers().contains_key(header::PROXY_AUTHORIZATION) {
+                (StatusCode::PROXY_AUTHENTICATION_REQUIRED, "credentials needed").into_response()
+            } else {
+                next.run(req).await
+            }
+        }
+    }
+    for own in [false, true] {
+        let (opened, mut streams) = mpsc::unbounded_channel();
+        let app = routes(Table::new())
+            .connect(move |mut req| {
+                let opened = opened.clone();
+                async move {
+                    assert_eq!(req.uri().authority().unwrap().as_str(), "localhost:443");
+                    let on = crate::upgrade::on(&mut req);
+                    tokio::spawn(async move {
+                        opened.send(on.await.unwrap()).unwrap();
+                    });
+                    StatusCode::CREATED
+                }
+            })
+            .middleware(Authorize)
+            .max_connections(1);
+        let server = Server::start(app, own, None);
+        for (target, host, status) in [
+            ("localhost:443", "", 400),
+            ("localhost:443", "Host: localhost\r\nHost: localhost\r\n", 400),
+            ("localhost:65536", "Host: localhost\r\n", 400),
+            ("other.example:443", "Host: localhost\r\n", 421),
+            ("localhost:443", "Host: localhost\r\n", 407),
+        ] {
+            let mut client = server.client();
+            client.write_all(format!("CONNECT {target} HTTP/1.1\r\n{host}\r\n").as_bytes()).await.unwrap();
+            let answer = head(&mut client).await;
+            assert!(answer.starts_with(&format!("HTTP/1.1 {status} ")), "own={own}: {answer}");
+        }
+        let mut first = server.client();
+        first
+            .write_all(b"CONNECT localhost:443 HTTP/1.1\r\nHost: localhost\r\nProxy-Authorization: fixture\r\n\r\n")
+            .await
+            .unwrap();
+        assert!(head(&mut first).await.starts_with("HTTP/1.1 201 "));
+        let stream = tokio::time::timeout(WAIT, streams.recv()).await.unwrap().unwrap();
+        let mut second = server.client();
+        second.write_all(SENTINEL.as_bytes()).await.unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(50), second.read_u8()).await.is_err());
+        drop(stream);
+        assert!(head(&mut second).await.starts_with("HTTP/1.1 200 "));
+        assert_eq!(tail(&mut second).await, b"sentinel answer");
+        server.stop().await;
+    }
+}
+
+#[tokio::test]
 async fn connect_target_forms_with_and_without_a_body() {
     for own in [false, true] {
         let (read, mut bodies) = mpsc::unbounded_channel();
@@ -1519,8 +1577,9 @@ async fn access_logging_counts_the_final_status_once() {
         .route("/committed", good())
         .route("/invalid", bad)
         .route("/tunnel", crate::router::any(|| async { StatusCode::CREATED }));
-    let server = Server::start(routes(table).access_log(true), true, None);
+    let server = Server::start(routes(table).connect(|_| async { StatusCode::CREATED }).access_log(true), true, None);
     let requests = [
+        ("", "CONNECT localhost:443 HTTP/1.1\r\nHost: localhost\r\n\r\n".to_owned(), 201),
         ("/unfinished", ask("/unfinished", "echo", "Content-Length: 4\r\n"), 400),
         ("/continued", ask("/continued", "echo", "Content-Length: 4\r\nExpect: 100-continue\r\n"), 400),
         ("/invalid", ask("/invalid", "echo", ""), 500),

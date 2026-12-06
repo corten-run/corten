@@ -325,6 +325,57 @@ impl On {
     }
 }
 
+/// Only the authority-form route gets this mark; a path route cannot open a tunnel.
+#[derive(Clone)]
+pub(crate) struct TunnelRoute;
+
+#[derive(Clone)]
+struct TunnelNative(Native);
+
+/// Called at the tunnel endpoint, after policy and middleware, even when the handler does
+/// not take the socket. A successful answer still ends HTTP in that case.
+pub(crate) fn admit_tunnel(req: &http::Request<impl Sized>) {
+    if let Some(native) = req.extensions().get::<TunnelNative>() {
+        let mut pending = native.0 .0.pending.lock().expect("never poisoned");
+        if matches!(*pending, Pending::Open) {
+            *pending = Pending::Admitted;
+        }
+    }
+}
+
+/// Takes the socket of an [`App::connect`](crate::App::connect) request. Take the future
+/// before returning the response, then await it in the tunnel task, not in the handler.
+/// A non-success response or a closed connection fails the future. On either HTTP/1.1
+/// connection the stream retains the connection permit and includes any bytes read ahead.
+/// Use [`crate::draining`] to end long-running work at shutdown.
+pub fn on(req: &mut crate::http::Request) -> impl Future<Output = io::Result<Stream>> + use<> {
+    let mut native = None;
+    let mut hyper = None;
+    if req.extensions().get::<TunnelRoute>().is_some() {
+        if let Some(offer) = req.extensions_mut().remove::<TunnelNative>() {
+            let mut pending = offer.0 .0.pending.lock().expect("never poisoned");
+            if matches!(*pending, Pending::Admitted) {
+                let (send, take) = tokio::sync::oneshot::channel();
+                *pending = Pending::Work(Box::new(move |stream| {
+                    let _ = send.send(stream);
+                }));
+                native = Some(take);
+            }
+        } else {
+            hyper = req.extensions_mut().remove::<OnUpgrade>();
+        }
+    }
+    async move {
+        if let Some(take) = native {
+            return take.await.map_err(io::Error::other);
+        }
+        if let Some(on) = hyper {
+            return on.await.map(|io| Stream(StreamIo::Hyper(TokioIo::new(io)))).map_err(io::Error::other);
+        }
+        Err(io::Error::other("no CONNECT tunnel on this request"))
+    }
+}
+
 /// This request's offer on the own connection, which starts its work on the socket.
 #[derive(Clone)]
 pub(crate) struct Native(Arc<Offer<Start>>);
@@ -456,6 +507,7 @@ type HyperWork = (OnUpgrade, StartHyper);
 
 enum Pending<W> {
     Open,
+    Admitted,
     Work(W),
     Closed,
 }
@@ -469,6 +521,20 @@ pub(crate) struct Offered {
 }
 
 impl Offered {
+    pub(crate) fn for_tunnel(extensions: &mut http::Extensions, expects: bool) -> Self {
+        let native = Native(Arc::new(Offer {
+            protocols: Selection::Lines(Vec::new()),
+            websocket_key: None,
+            pending: Mutex::new(Pending::Open),
+        }));
+        extensions.insert(TunnelNative(native.clone()));
+        Self { native, expects }
+    }
+
+    pub(crate) fn admitted(&self) -> bool {
+        matches!(*self.native.0.pending.lock().expect("never poisoned"), Pending::Admitted | Pending::Work(_))
+    }
+
     #[cold]
     pub(crate) fn from_upgrade(headers: &HeaderMap, extensions: &mut http::Extensions, expects: bool) -> Option<Self> {
         if !connection_upgrades(headers) {

@@ -477,6 +477,7 @@ struct Placed {
 /// ```
 pub struct App<M = ()> {
     routes: Table,
+    connect: Option<Route>,
     /// The app's route patterns and whether each has a `GET` handler ([`crate::Req::serves`]);
     /// the areas' are added in `router`.
     pages: Vec<(&'static str, bool)>,
@@ -638,6 +639,7 @@ impl App {
     pub fn new(routes: Routes) -> Self {
         App {
             routes: routes.0,
+            connect: None,
             pages: routes.1,
             unstaged: routes.2,
             error_page: None,
@@ -680,6 +682,7 @@ impl App {
     pub fn middleware<M: Middleware>(self, middleware: M) -> App<M> {
         App {
             routes: self.routes,
+            connect: self.connect,
             pages: self.pages,
             unstaged: self.unstaged,
             error_page: self.error_page,
@@ -713,6 +716,20 @@ impl App {
 }
 
 impl<M: Middleware> App<M> {
+    /// Receives authority-form HTTP/1.1 CONNECT requests after the host and same-origin
+    /// checks and app middleware. Without a handler a valid tunnel request gets 501.
+    /// Authenticate the client and restrict the target and port before returning success;
+    /// [`crate::upgrade::on`] takes the future for the socket on either connection.
+    pub fn connect<H, F, R>(mut self, handler: H) -> Self
+    where
+        H: Fn(Request) -> F + Send + Sync + 'static,
+        F: Future<Output = R> + Send + 'static,
+        R: crate::http::IntoResponse,
+    {
+        self.connect = Some(Arc::new(crate::router::TunnelHandler(handler)));
+        self
+    }
+
     /// Writes one `INFO` event with target `corten::access` for each response, outside every
     /// stage and app layer. Off unless set, in the app `corten new` writes too.
     ///
@@ -1299,8 +1316,8 @@ impl<M: Middleware> App<M> {
     /// Whether [`serve`] reads and answers HTTP/1.1 requests with Corten's own connection code
     /// in the place of hyper's: on unless set to `false`. With it on, a connection's requests are read
     /// and answered by Corten, including request bodies, HTTP/1.0 keep-alive, WebSocket
-    /// handshakes and relayed protocol switches. Corten does not open `CONNECT` tunnels on
-    /// its own connection: it answers an app's `2xx` with `501 Not Implemented` and closes.
+    /// handshakes, relayed protocol switches and the authority-form tunnels an app explicitly
+    /// serves with [`App::connect`].
     /// With this off, hyper serves the whole connection.
     ///
     /// The app is given the same requests, with bodies that say the same of their length and
@@ -1745,9 +1762,9 @@ impl<M: Middleware> App<M> {
         let shared = Arc::new(shared);
         let access = self.access_log.then(|| scopes.clone());
         let mut router = if plain {
-            staged(table, Layer { shared, bounds, policy, scopes, steps: Plain(self.middleware) })
+            staged(table, self.connect, Layer { shared, bounds, policy, scopes, steps: Plain(self.middleware) })
         } else {
-            staged(table, Layer { shared, bounds, policy, scopes, steps: Scoped(self.middleware) })
+            staged(table, self.connect, Layer { shared, bounds, policy, scopes, steps: Scoped(self.middleware) })
         };
         // A lane makes no API's check; a route whose scope its path finds may be another API's.
         let names = access.map(|scopes| {
@@ -2823,7 +2840,7 @@ impl<S: Steps> crate::router::Stages for At<S> {
 
 /// `table`'s routes, each through `layer` with the scope its route is in; an unknown URL and a
 /// route whose requests may be in another scope, with the one the request's path is in.
-fn staged<S: Steps>(table: Table, layer: Layer<S>) -> Router {
+fn staged<S: Steps>(table: Table, connect: Option<Route>, layer: Layer<S>) -> Router {
     let layer = Arc::new(layer);
     let at = |scope: Option<&Arc<Scope>>| -> Arc<dyn crate::router::Stages> {
         Arc::new(At { layer: layer.clone(), scope: scope.cloned() })
@@ -2835,7 +2852,7 @@ fn staged<S: Steps>(table: Table, layer: Layer<S>) -> Router {
         .chain(scopes.prefixed.iter().map(|(_, scope)| scope))
         .map(|scope| (scope, at(Some(scope))))
         .collect();
-    Router::new(table, Some(at(None)), |path| {
+    Router::new(table, connect, Some(at(None)), |path| {
         let scope = scopes.of_route(path)?;
         let (_, stages) = each.iter().find(|(each, _)| Arc::ptr_eq(each, scope)).expect("every scope has its stages");
         Some(stages.clone())

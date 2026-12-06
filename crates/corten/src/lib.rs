@@ -1136,8 +1136,9 @@ impl<S: Send + Sync> crate::extract::FromRequestParts<S> for LiveSince {
 /// Set when the process starts shutting down; open live streams end on it.
 static DRAINING: LazyLock<tokio::sync::watch::Sender<bool>> = LazyLock::new(|| tokio::sync::watch::channel(false).0);
 
-/// Resolves once [`shutdown_signal`] has fired.
-async fn draining() {
+/// Resolves when the process begins draining. A task holding a raw CONNECT stream can
+/// select this alongside its copy loop, as Corten does for a protocol switch.
+pub async fn draining() {
     let _ = DRAINING.subscribe().wait_for(|draining| *draining).await;
 }
 

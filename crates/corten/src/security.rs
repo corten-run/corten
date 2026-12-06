@@ -378,7 +378,12 @@ impl Policy {
     /// for another host, or one for the app, whose hosts are `localhost` or a name under it, an
     /// IP address, a name given to [`Policy::host`], or none at all (HTTP/1.0; a test's request).
     pub(crate) fn asked(&self, req: &Request, origin: &mut Origin<'_>) -> Asked {
-        asked(req, || origin.host_lines(), self.hosts.as_deref())
+        match asked(req, || origin.host_lines(), self.hosts.as_deref()) {
+            Asked::Tunnel if req.extensions().get::<crate::upgrade::TunnelRoute>().is_some() => {
+                named(req.uri().authority().expect("a tunnel names its target").as_str().as_bytes(), self.hosts.as_deref())
+            }
+            other => other,
+        }
     }
 
     /// The same check apart from the policy, for the routes that say `unstaged`.
