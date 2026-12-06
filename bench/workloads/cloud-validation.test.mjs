@@ -707,13 +707,12 @@ test("sealed replay loads the Live receipt verifier, not the probe entry", { tim
   assert.deepEqual(await h.inspect(h.input), { release: "26.13.1", producerUnavailable: true });
 });
 
-test("successor capture and worker can replay a measured commit without the Catalog probe", { timeout: 15000 }, async (t) => {
-  const probe = "bench/catalog/runtime-version.mjs";
-  const h = await fakeNative(t, 'import "../../catalog/raw.mjs"; export function validateCampaign() { return { historical: true }; }');
-  assert.throws(() => git(h.repo, "cat-file", "-e", `${h.input.commit}:${probe}`));
-  const snapshot = captureFixture(h.input.commit, { root: h.repo });
-  assert.equal(snapshot.sources.some(({ path }) => path === probe), false);
-  assert.deepEqual(await validationTask(h.input, { snapshot }).result, { historical: true });
+test("historical replay uses its own measured closure without the Live receipt dependencies", { timeout: 15000 }, async (t) => {
+  const omit = ["bench/catalog/runtime-version.mjs", "bench/live/runtime-observations.mjs"];
+  const h = await fakeNative(t, 'import "../../catalog/raw.mjs"; export function validateCampaign() { return { historical: true }; }', { omit });
+  for (const path of omit) assert.throws(() => git(h.repo, "cat-file", "-e", `${h.input.commit}:${path}`));
+  assert.throws(() => captureFixture(h.input.commit, { root: h.repo }), /validation unavailable/);
+  assert.deepEqual(await h.inspect(h.input), { historical: true });
 });
 
 test("unchanged native campaign API evaluates captured real sources and rejects an empty archive", { timeout: 15000 }, async (t) => {
