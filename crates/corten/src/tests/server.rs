@@ -117,7 +117,7 @@ async fn per_core_expires_partial_heads_on_both_workers_and_a_request_deadline()
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let (accept, mut accepted) = tokio::sync::mpsc::unbounded_channel();
     let server = tokio::spawn(async move {
-        let routes = Table::new().route("/wait", get(|| std::future::pending::<&'static str>()));
+        let routes = Table::new().route("/wait", get(std::future::pending::<&'static str>));
         let router = App::new(Routes::from(routes)).deadline(Duration::from_millis(100)).router();
         serve_workers(
             vec![listener],
