@@ -48,6 +48,17 @@ export function buildBinding(root, side, commit) {
   return { binary, sum, own: own === "with\n" };
 }
 
+const bindings = (root, identity) => Object.fromEntries(SIDES.map((side) => [side, buildBinding(root, side, identity[side])]));
+const probeReceipts = (builds) => Object.fromEntries(SIDES.map((side) => [side, {
+  sha256: builds[side].sum, ownHttp1: builds[side].own,
+}]));
+const collectionHeader = (identity, probes) => ({ format: "release-request-cost-readings/v1", identity, probes });
+
+export function beginReleaseReadings(root, identity) {
+  const header = collectionHeader(identity, probeReceipts(bindings(root, identity)));
+  writeFileSync(join(root, "release-readings"), JSON.stringify(header) + "\n", { flag: "wx" });
+}
+
 /** Only these historical differences are captured separately; ordinary captures still use count.mjs. */
 export async function captureChanges(base, side, binary, cpu, directory) {
   assert.ok(SIDES.includes(side));
@@ -84,10 +95,16 @@ export async function captureChanges(base, side, binary, cpu, directory) {
 
 /** Validate and hash the very same bytes. A page used as a marker source is read only once. */
 function checkedRelease(root, identity) {
-  const builds = Object.fromEntries(SIDES.map((side) => [side, buildBinding(root, side, identity[side])]));
+  const builds = bindings(root, identity);
   const sameProbe = builds.base.sum === builds.head.sum;
   if (sameProbe) assert.equal(builds.base.own, builds.head.own, "identical probes have different switch records");
   assert.ok(!builds.base.own || builds.head.own, "candidate lost App::own_http1");
+  const probes = probeReceipts(builds);
+  const collection = readFileSync(join(root, "release-readings"));
+  const [header, ...collected] = collection.toString("utf8").split("\n");
+  assert.ok(isDeepStrictEqual(JSON.parse(header), collectionHeader(identity, probes)), "release collection is for different builds");
+  const plan = releaseReadings(identity.base);
+  assert.ok(collected.pop() === "" && collected.length === plan.length * SIDES.length, "release collection does not cover the exact plan");
   const accepted = { base: new Map(), head: new Map() };
   const read = (side, file) => {
     const files = accepted[side];
@@ -141,15 +158,19 @@ function checkedRelease(root, identity) {
       casesCompared.push(name);
     }
   }
-  for (const { file, expect } of releaseReadings(identity.base)) {
+  let next = 0;
+  for (const { file, expect } of plan) {
     const row = Object.fromEntries(SIDES.map((side) => {
-      const text = read(side, file).toString("utf8");
+      const bytes = read(side, file);
+      const text = bytes.toString("utf8");
+      let value = null;
       if (cases[expect.case].own && !builds[side].own) {
         assert.equal(unsupported(text, expect), REFUSAL, `${side} ${file}: missing switch refusal`);
-        return [side, null];
+      } else {
+        value = figure(text, expect);
+        assert.ok(value, `${side} ${file}: no whole figure`);
       }
-      const value = figure(text, expect);
-      assert.ok(value, `${side} ${file}: no whole figure`);
+      assert.ok(collected[next++] === `${side} ${file} ${sha256(bytes)}`, `${side} ${file}: does not match the collection record`);
       return [side, value];
     }));
     if (expect.kind === "idle-allocator") {
@@ -171,7 +192,6 @@ function checkedRelease(root, identity) {
     }
     assert.ok(pages.size <= 1, `${key}: different page sizes`);
   }
-  const probes = Object.fromEntries(SIDES.map((side) => [side, { sha256: builds[side].sum, ownHttp1: builds[side].own }]));
   const report = {
     format: "release-request-cost/v1",
     ...identity,
@@ -181,7 +201,7 @@ function checkedRelease(root, identity) {
   };
   const files = Object.fromEntries(SIDES.map((side) => [side,
     Object.fromEntries([...accepted[side]].map(([file, bytes]) => [file, sha256(bytes)]))]));
-  return { report, seal: { format: "release-request-cost-seal/v1", identity, probes, files } };
+  return { report, seal: { format: "release-request-cost-seal/v1", identity, probes, collection: sha256(collection), files } };
 }
 
 export const releaseReport = (root, identity) => checkedRelease(root, identity).report;
@@ -214,6 +234,8 @@ async function main([mode, first, ...rest]) {
     const [side, cpu] = rest;
     const { binary } = buildBinding(root, side, identity[side]);
     await captureChanges(identity.base, side, binary, cpu, join(root, side, "answers"));
+  } else if (mode === "begin" && rest.length === 0) {
+    beginReleaseReadings(root, identity);
   } else if (mode === "seal" && rest.length === 0) {
     sealRelease(root, identity);
   } else if (mode === "report" && rest.length === 0) {

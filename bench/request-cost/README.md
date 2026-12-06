@@ -411,10 +411,12 @@ STOP_AT=$(( $(date +%s) + 2700 )) bash bench/request-cost/job.sh read-release "$
 node bench/request-cost/release.mjs report "$out" > "$out/report.json"
 ```
 
-The completed collection binds the tag, both commits, the kit checkout, and each
-probe checksum to the exact bytes of its accepted answers, refusals and readings.
-Reporting rechecks those bindings; a reading moved from the other build or
-changed after collection cannot be substituted.
+The collector records both verified probe checksums before taking readings. It
+records each successful reading's digest for its probe and plan slot before
+moving the reading into that slot. The completion seal binds this record and
+the exact accepted answers, refusals and readings to the tag, both commits and
+kit checkout. Sealing and reporting reject a replaced reading or incomplete
+record. Keep the record from the same uninterrupted collection.
 It includes every equivalent case's instructions, allocations and idle readings
 that the ordinary kit asks for; instruction rows more than 2% above the tag are
 marked for release review when the probe binaries differ. It is not a PR Request
@@ -433,11 +435,11 @@ another tag, or exclude a case merely because the tool failed. The exact
 `App::own_http1` capability record and the ordinary refusal still account for
 cases an older tag cannot run. A candidate that loses the tag's switch support
 refuses the comparison. Other cases must give the same complete answer with
-`Date` and `ETag` masked. The release reader also checks each probe's shell key
-and versioned runtime URLs against its own page, and checks the import-map
-hash in its CSP against that page's actual map. It compares through those
-reported build-identity differences only when every other header and body byte
-matches, with the same original encoded length for a compressed page. Every
+`Date` and `ETag` masked. To normalize a build-identity difference, the reader
+checks each probe's shell key and versioned runtime URLs against its own page,
+and the import-map hash in its CSP against that page's actual map. It reports
+those differences only when every other header and body byte matches, with the
+same original encoded length for a compressed page. Every
 planned reading must be valid. A deadline, missing reading or unexplained
 difference does not establish readiness. As with
 ordinary readings, retry a refused reading, not a figure you did not like.

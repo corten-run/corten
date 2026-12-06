@@ -142,7 +142,7 @@ read|read-release|diagnose)
     plan=readings
     if [ "$releasing" = yes ]; then
       changed=$(node "$kit/release.mjs" changed "$builds")
-      rm -f -- "$output/release-complete"
+      rm -f -- "$output/release-complete" "$output/release-readings" "$output/release-reading.tmp"
       node "$kit/release.mjs" plan "$builds" > "$output/$plan"
     else
       node "$kit/compare.mjs" --readings > "$output/$plan"
@@ -170,6 +170,7 @@ read|read-release|diagnose)
       if [ -n "$binary" ] && [ -f "$binary.own-http1" ]; then cp "$binary.own-http1" "$builds/$side/own-http1"; fi
     done
     if [ "$releasing" = yes ]; then
+      node "$kit/release.mjs" begin "$builds"
       kept=$(node -p 'process.argv[1].split(",").filter(name => !process.argv[2].split(",").includes(name)).join(",")' "$kept" "$changed")
       for side in base head; do
         within node "$kit/release.mjs" capture "$builds" "$side" "$cpu"
@@ -277,12 +278,19 @@ read|read-release|diagnose)
         [ -n "$binary" ] || continue
       fi
       out=$output/$side/$file
+      stdout=$out
+      if [ "$releasing" = yes ]; then stdout=$output/release-reading.tmp; fi
       for attempt in 1 2; do
         echo "$(date +%T) $side $file, attempt $attempt"
         status=0
         # shellcheck disable=SC2086 # the options are words
-        within node "$kit/$script" "$binary" --cpu "$cpu" $options > "$out" 2> "$out.said" < /dev/null || status=$?
+        within node "$kit/$script" "$binary" --cpu "$cpu" $options > "$stdout" 2> "$out.said" < /dev/null || status=$?
         if [ "$status" = 0 ]; then
+          if [ "$releasing" = yes ]; then
+            digest=$(sha256sum < "$stdout")
+            printf '%s %s %s\n' "$side" "$file" "${digest%% *}" >> "$output/release-readings"
+            mv -- "$stdout" "$out"
+          fi
           cat "$out"
           rm "$out.said"
           break
@@ -292,7 +300,7 @@ read|read-release|diagnose)
         why=${reading_end:-$(grep -m 1 '^Error: ' "$out.said" || tail -n 1 "$out.said")}
         case "$why" in *[![:space:]]*) ;; *) why="exit status $status, with nothing said" ;; esac
         echo "$why" >> "$out.refused"
-        rm -f "$out" "$out.said"
+        rm -f -- "$stdout" "$out.said"
         [ "$(date +%s)" -lt "$STOP_AT" ] || break
       done
       if [ "$mode" = diagnose ]; then

@@ -158,7 +158,7 @@ const legacy = (name) => {
   return Buffer.from(`${head.replace(/content-length: \d+/, `content-length: ${body.length}`)}\r\n\r\n${body}`, "latin1");
 };
 
-function releaseBuilds(t, { baseOwn = false, headOwn = true } = {}) {
+function releaseBuilds(t, { baseOwn = false, headOwn = true, headGet = null } = {}) {
   const paths = builds(t);
   const root = dirname(paths.base);
   const bin = join(root, "bin");
@@ -193,6 +193,14 @@ function releaseBuilds(t, { baseOwn = false, headOwn = true } = {}) {
       }
     }
   }
+  if (headGet) writeFileSync(join(paths.head, "count-get.json"), printed("count-get.json", headGet));
+  release.beginReleaseReadings(root, RELEASE);
+  const record = join(root, "release-readings");
+  const rows = releaseReadings(RELEASE.base).flatMap(({ file }) => ["base", "head"].map((side) => {
+    const sum = createHash("sha256").update(readFileSync(join(paths[side], file))).digest("hex");
+    return `${side} ${file} ${sum}\n`;
+  }));
+  writeFileSync(record, rows.join(""), { flag: "a" });
   return { root, ...paths };
 }
 
@@ -290,19 +298,38 @@ test("the release candidate cannot lose the tag's own HTTP/1 capability", (t) =>
 });
 
 test("a sealed release binds figures and answers to their exact probe", (t) => {
-  const at = releaseBuilds(t);
+  const at = releaseBuilds(t, { headGet: [21_000, 21_000, 21_001] });
   const slot = join(at.head, "count-get.json");
   const get = join(at.head, "answers", "get.http");
-  writeFileSync(slot, printed("count-get.json", [21_000, 21_000, 21_001]));
+  const counted = readFileSync(slot);
+  copyFileSync(join(at.base, "count-get.json"), slot);
+  assert.throws(() => release.sealRelease(at.root, RELEASE), /head count-get\.json: does not match the collection record/);
+  writeFileSync(slot, counted);
   release.sealRelease(at.root, RELEASE);
   const check = () => release.sealedReleaseReport(at.root, RELEASE);
   assert.equal(check().readings.find(({ file }) => file === "count-get.json").overTwoPercent, true);
-  const counted = readFileSync(slot);
   copyFileSync(join(at.base, "count-get.json"), slot);
-  assert.throws(check, /release seal does not match the accepted bytes/);
+  assert.throws(check, /head count-get\.json: does not match the collection record/);
   writeFileSync(slot, counted);
   writeFileSync(get, readFileSync(get, "latin1").replace("date: -", "date: after sealing"), "latin1");
   assert.throws(check, /release seal does not match the accepted bytes/);
+});
+
+test("release sealing refuses an incomplete, duplicated or foreign collection record", (t) => {
+  const at = releaseBuilds(t);
+  const path = join(at.root, "release-readings");
+  const [header, first, second, ...rest] = readFileSync(path, "utf8").split("\n");
+  const seal = () => release.sealRelease(at.root, RELEASE);
+  writeFileSync(path, [header, first, ...rest].join("\n"));
+  assert.throws(seal, /release collection does not cover the exact plan/);
+  writeFileSync(path, [header, first, first, ...rest].join("\n"));
+  assert.throws(seal, /does not match the collection record/);
+  const foreign = JSON.parse(header);
+  foreign.probes.head.sha256 = foreign.probes.base.sha256;
+  writeFileSync(path, [JSON.stringify(foreign), first, second, ...rest].join("\n"));
+  assert.throws(seal, /release collection is for different builds/);
+  writeFileSync(path, [header, first, second, ...rest].join("\n"));
+  seal();
 });
 
 test("intentional release wire differences cannot hide unrelated headers or body content", (t) => {

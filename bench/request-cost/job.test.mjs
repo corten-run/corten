@@ -52,6 +52,7 @@ const standIns = {
     'if (mode === "pair") console.log(JSON.stringify({ tag: root, base: process.env.STAND_IN_TAG, head: side }));',
     'else if (mode === "changed") console.log("prefill-f32");',
     'else if (mode === "plan") console.log("count-get.json count.mjs --json --cases get");',
+    'else if (mode === "begin") writeFileSync(join(root, "release-readings"), "started\\n", { flag: "wx" });',
     'else if (mode === "capture") {',
     '  const at = join(root, side, "answers");',
     '  mkdirSync(at, { recursive: true });',
@@ -169,6 +170,9 @@ test("a release excludes changed captures from ordinary collection and seals onl
   assert.equal(left("release-complete"), "finished");
   assert.equal(left("base/answers/prefill-f32.http"), "base");
   assert.equal(left("head/answers/prefill-f32.http"), "head");
+  const row = (side) => `${side} count-get.json ${createHash("sha256").update(left(`${side}/count-get.json`) ?? "").digest("hex")}\n`;
+  assert.equal(left("release-readings"), `started\n${row("base")}${row("head")}`);
+  assert.equal(left("release-reading.tmp"), null);
   assert.ok(called().filter((call) => call.includes(" --answers ")).every((call) => !call.split(/[ ,]/).includes("prefill-f32")));
   const count = head + " --json --cases get";
   const failure = job({
@@ -179,6 +183,8 @@ test("a release excludes changed captures from ordinary collection and seals onl
   assert.equal(left("head/count-get.json"), null);
   assert.equal(left("head/count-get.json.refused"), "Error: failure after output\n".repeat(2));
   assert.equal(left("release-complete"), null);
+  assert.equal(left("release-readings"), `started\n${row("base")}`);
+  assert.equal(left("release-reading.tmp"), null);
 });
 
 test("hosted identical probes capture one set of observations without copying it", { skip }, (t) => {
