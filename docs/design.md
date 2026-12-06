@@ -15658,12 +15658,13 @@ rules something out.
 
 79. <a id="choice-per-core"></a>**An app may serve connections on single-threaded event loops;
     the caller's runtime stays the default.** On Linux `App::per_core()` starts one loop per
-    available CPU. Workers take turns accepting from the original listening sockets; the
-    reactor that accepts a TCP stream owns it. This needs neither a port shared with other
+    available CPU. Each worker registers descriptors for the original listening sockets with
+    its own reactor; the reactor that accepts a TCP stream owns it. This needs neither a port shared with other
     processes nor a listener per worker from an app that serves HTTPS. The connection permit
     is acquired before accept and can be used on any address. There is one router, kept-answer
-    store, set of app tasks and shutdown, not an app per loop. Only admission is serialized;
-    no request hands its connection to another worker.
+    store, set of app tasks and shutdown, not an app per loop. If the listener is not Tokio TCP
+    or its descriptor cannot be duplicated, workers serialize accepts rather than reject an
+    otherwise working listener. No request hands its connection to another worker.
 
     The case for separate timers is strongest when many handlers wait concurrently. Keeping a
     timer for the framework deadline ([Choice 77](#choice-deadline-timer)) does not move a

@@ -1318,8 +1318,10 @@ rather than setting `PORT` from the program, which is `unsafe` once threads may 
 
 On Linux, try `corten::serve(App::new(url::router()).per_core()).await` when many connections
 wait concurrently on timers or asynchronous I/O. Each available CPU gets a single-threaded
-Tokio runtime with its own timers and I/O driver. Workers take turns accepting from the same
-listeners: even one HTTPS listener can use all of them. A connection's handshake, requests
+Tokio runtime with its own timers and I/O driver. Workers accept from the same TCP listening
+sockets: even one HTTPS listener can use all of them. This needs one file descriptor per
+worker per listening address. With a custom non-TCP listener, or too few descriptors, workers
+take turns accepting instead. A connection's handshake, requests
 and the tasks its handlers spawn stay on its worker. The OS schedules the threads; the option
 does not pin them to CPUs. Off Linux the setting does nothing. Without it, `serve` uses the
 runtime you called it on.

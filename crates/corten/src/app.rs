@@ -1304,8 +1304,8 @@ impl<M: Middleware> App<M> {
     /// Intended for many concurrent requests waiting on timers or asynchronous I/O. Without
     /// this setting, and off Linux, connections run on the runtime that called [`serve`].
     ///
-    /// This applies to [`serve_on`] and [`serve_wrapped`] too: workers take turns accepting
-    /// from each listener. The router, kept answers, connection cap, timeouts and shutdown are
+    /// This applies to [`serve_on`] and [`serve_wrapped`] too: workers accept from the same
+    /// sockets, including a single HTTPS listener. The router, kept answers, connection cap, timeouts and shutdown are
     /// still one server's. App tasks stay on the caller's runtime. `tokio::spawn` in a handler
     /// stays on its worker; `block_in_place` panics. Move blocking work to `spawn_blocking`.
     /// A pool opened in `main` can wake another runtime for every operation; measure with
@@ -2087,12 +2087,16 @@ pub(crate) async fn serve_router<L, W, F, Io, E, D>(
             let mut loops = tokio::task::JoinSet::new();
             // One pending accept per address. None reserves a place while another address is
             // ready, and an accept of a custom listener is not cancelled when another wins.
-            let accepts = stream::select_all(listeners.into_iter().map(|listener| {
-                stream::unfold(listener, |mut listener| async move { Some((listener.accept().await, listener)) }).boxed()
-            }));
-            let shared = Arc::new(tokio::sync::Mutex::new(accepts));
-            for worker in workers() {
-                let listener = WorkerListener { shared: shared.clone(), turn: None, left: 0, batch: connections.max.is_none() };
+            let workers = workers();
+            let local = worker_sockets(&listeners, workers);
+            let ready: Vec<_> = if let Some(local) = local {
+                drop(listeners);
+                local.into_iter().map(|sockets| WorkerListener::Local(accepts(sockets))).collect()
+            } else {
+                let shared = Arc::new(tokio::sync::Mutex::new(accepts(listeners)));
+                workers.iter().map(|_| WorkerListener::Shared(shared.clone())).collect()
+            };
+            for (listener, worker) in ready.into_iter().zip(workers) {
                 let (wrap, http, router, held, watch) = (wrap.clone(), http.clone(), router.clone(), held.clone(), watch.clone());
                 loops.spawn_on(async move { serve_listener(listener, wrap, http, router, held, watch).await }, worker);
             }
@@ -2149,15 +2153,50 @@ fn workers() -> &'static [tokio::runtime::Handle] {
 
 type Accepts<I, A> = stream::SelectAll<stream::BoxStream<'static, (I, A)>>;
 
-/// Each listening address keeps the original socket and backlog, including for HTTPS. Tokio
-/// registers the accepted TCP stream on the accepting worker's reactor. No request takes this
-/// mutex; its FIFO order distributes connections among waiting workers. A reserved connection
-/// slot can take a connection from *any* address, not just one that might stay idle.
-struct WorkerListener<I, A> {
-    shared: Arc<tokio::sync::Mutex<Accepts<I, A>>>,
-    turn: Option<tokio::sync::OwnedMutexGuard<Accepts<I, A>>>,
-    left: usize,
-    batch: bool,
+fn accepts<L: Listener>(listeners: Vec<L>) -> Accepts<L::Io, L::Addr> {
+    stream::select_all(listeners.into_iter().map(|listener| {
+        stream::unfold(listener, |mut listener| async move { Some((listener.accept().await, listener)) }).boxed()
+    }))
+}
+
+/// Duplicate the *descriptor*, not the listening socket: every worker can accept from the
+/// same backlog on each address, using its own reactor. An idle address cannot hold the
+/// server's last permit. A listener supplied by an app need not be duplicable.
+#[cfg(target_os = "linux")]
+fn worker_sockets<L: Listener>(listeners: &[L], workers: &[tokio::runtime::Handle]) -> Option<Vec<Vec<L>>> {
+    use std::{any::Any, os::fd::AsFd};
+    use tokio::net::TcpListener;
+    let sockets = listeners.iter().map(|l| (l as &dyn Any).downcast_ref::<TcpListener>()).collect::<Option<Vec<_>>>()?;
+    let local = workers
+        .iter()
+        .map(|worker| {
+            let _runtime = worker.enter();
+            sockets
+                .iter()
+                .map(|socket| {
+                    let fd = socket.as_fd().try_clone_to_owned()?;
+                    let listener = TcpListener::from_std(fd.into())?;
+                    let boxed: Box<dyn Any> = Box::new(listener);
+                    Ok(*boxed.downcast::<L>().expect("the original listener is a TCP listener"))
+                })
+                .collect::<std::io::Result<Vec<_>>>()
+        })
+        .collect::<std::io::Result<Vec<_>>>();
+    local
+        .map_err(
+            |error| tracing::warn!(%error, "corten: could not register TCP listeners on every worker; sharing accepts instead"),
+        )
+        .ok()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn worker_sockets<L: Listener>(_: &[L], _: &[tokio::runtime::Handle]) -> Option<Vec<Vec<L>>> {
+    None
+}
+
+enum WorkerListener<I, A> {
+    Local(Accepts<I, A>),
+    Shared(Arc<tokio::sync::Mutex<Accepts<I, A>>>),
 }
 
 impl<I, A> Listener for WorkerListener<I, A>
@@ -2169,22 +2208,11 @@ where
     type Addr = A;
 
     async fn accept(&mut self) -> (I, A) {
-        use futures_util::FutureExt;
-        // Drain a burst without a cross-thread wake for every new socket. A sparse
-        // connection is still dealt to the next waiting worker. Under a connection
-        // cap never keep the turn while this worker waits for another permit.
-        if let Some(io) = self.turn.as_mut().filter(|_| self.left > 0).and_then(|held| held.next().now_or_never().flatten()) {
-            self.left -= 1;
-            return io;
+        match self {
+            Self::Local(accepts) => accepts.next().await,
+            Self::Shared(accepts) => accepts.lock().await.next().await,
         }
-        drop(self.turn.take());
-        let mut held = self.shared.clone().lock_owned().await;
-        let io = held.next().await.expect("a listener's accept stream never ends");
-        if self.batch {
-            self.turn = Some(held);
-            self.left = 31;
-        }
-        io
+        .expect("a listener's accept stream never ends")
     }
 
     fn local_addr(&self) -> std::io::Result<A> {
