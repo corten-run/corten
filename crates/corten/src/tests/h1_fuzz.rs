@@ -1386,6 +1386,122 @@ fn response_body_size(response: &httparse::Response<'_, '_>, body: &[u8], closed
     }
 }
 
+const CLOSING_HTTP10: &str = "a closing HTTP/1.0 answer omits a misleading keep-alive token";
+
+/// Find the final answer by framing, not by searching for status lines in a body.
+/// Both clients saw EOF before the probe. Require the same accepted requests, complete
+/// framing where a length was sent, and independent grounds for the final close.
+fn closing_http10_difference(sent: &[u8], own_sent: &[u8], hyper: &Outcome, own: &Outcome) -> bool {
+    if sent != own_sent || ![hyper, own].iter().all(|side| side.closed && side.closed_after && side.after.0.is_empty()) {
+        return false;
+    }
+    let wire = hyper.before.0.as_slice();
+    let Some((from, line, value)) = closing_http10_line(sent, wire) else { return false };
+    let tokens: Vec<_> = value.split(|byte| *byte == b',').map(<[u8]>::trim_ascii).collect();
+    if tokens.iter().any(|token| token.is_empty()) || !tokens.iter().any(|token| token.eq_ignore_ascii_case(b"keep-alive")) {
+        return false;
+    }
+    let tokens: Vec<_> = tokens.into_iter().filter(|token| !token.eq_ignore_ascii_case(b"keep-alive")).collect();
+    let mut expected = wire[..from].to_vec();
+    if !tokens.is_empty() {
+        expected.extend_from_slice(b"connection: ");
+        expected.extend_from_slice(&tokens.join(&b", "[..]));
+        expected.extend_from_slice(b"\r\n");
+    }
+    expected.extend_from_slice(&wire[from + line..]);
+    expected == own.before.0
+}
+
+fn closing_http10_line<'a>(mut sent: &[u8], wire: &'a [u8]) -> Option<(usize, usize, &'a [u8])> {
+    let mut pos = 0;
+    loop {
+        let reply = wire.get(pos..)?;
+        let mut fields = [httparse::EMPTY_HEADER; 100];
+        let mut response = httparse::Response::new(&mut fields);
+        let head = response_head(reply, &mut response)?;
+        let code = response.code?;
+        let body = &reply[head..];
+        let named = |name: &str| response.headers.iter().any(|field| field.name.eq_ignore_ascii_case(name));
+        if code == 100 && !named("content-length") && !named("transfer-encoding") {
+            pos += head;
+            continue;
+        }
+        let mut fields = [httparse::EMPTY_HEADER; 100];
+        let mut request = httparse::Request::new(&mut fields);
+        if code < 200 || !request.parse(sent).ok()?.is_complete() || request.method == Some("CONNECT") && code < 300 {
+            return None;
+        }
+        let has_body = request.method != Some("HEAD") && !matches!(code, 204 | 304);
+        let end = if has_body { response_body_size(&response, body, true)? } else { 0 };
+        let rest = body.get(end..)?;
+        let next = unanswered_from(sent, 1)?;
+        if !rest.is_empty() {
+            pos += head + end;
+            sent = &sent[next..];
+            continue;
+        }
+        if response.version != Some(0) || request.version != Some(0) || named("transfer-encoding") {
+            return None;
+        }
+        if response.headers.iter().filter(|field| field.name.eq_ignore_ascii_case("connection")).count() != 1 {
+            return None;
+        }
+        let says = |fields: &[httparse::Header<'_>], token: &[u8]| {
+            fields
+                .iter()
+                .filter(|field| field.name.eq_ignore_ascii_case("connection"))
+                .any(|field| field.value.split(|byte| *byte == b',').any(|value| value.trim_ascii().eq_ignore_ascii_case(token)))
+        };
+        if !says(request.headers, b"close")
+            && says(request.headers, b"keep-alive")
+            && !says(response.headers, b"close")
+            && (!has_body || named("content-length"))
+        {
+            return None;
+        }
+        let mut offset = pos;
+        let mut found = None;
+        for line in reply[..head].split_inclusive(|byte| *byte == b'\n') {
+            if let Some(value) = line.strip_prefix(b"connection: ").and_then(|line| line.strip_suffix(b"\r\n")) {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some((offset, line.len(), value));
+            }
+            offset += line.len();
+        }
+        return found;
+    }
+}
+
+#[test]
+fn closing_http10_lists_only_the_final_keep_alive_token_difference() {
+    let keep = b"GET / HTTP/1.0\r\nconnection: keep-alive\r\n\r\n";
+    let close = b"GET / HTTP/1.0\r\n\r\n";
+    let outcome = |wire: &str| Outcome { before: wire.into(), closed: true, after: Sent::default(), closed_after: true };
+    let hyper = outcome("HTTP/1.0 200 OK\r\nconnection: keep-alive\r\n\r\ndata");
+    let own = outcome("HTTP/1.0 200 OK\r\n\r\ndata");
+    assert!(closing_http10_difference(keep, keep, &hyper, &own));
+    assert!(!closing_http10_difference(keep, close, &hyper, &own));
+    assert!(!closing_http10_difference(keep, keep, &hyper, &Outcome { closed: false, ..own }));
+    for different in ["HTTP/1.0 200 OK\r\nx-extra: yes\r\n\r\ndata", "HTTP/1.0 200 OK\r\n\r\nchanged"] {
+        assert!(!closing_http10_difference(keep, keep, &hyper, &outcome(different)));
+    }
+    for length in [4, 5] {
+        let hyper =
+            outcome(&format!("HTTP/1.0 200 OK\r\nconnection: Keep-Alive, x-test\r\ncontent-length: {length}\r\n\r\ndata"));
+        let own = outcome(&format!("HTTP/1.0 200 OK\r\nconnection: x-test\r\ncontent-length: {length}\r\n\r\ndata"));
+        assert!(!closing_http10_difference(keep, keep, &hyper, &own));
+        assert_eq!(closing_http10_difference(close, close, &hyper, &own), length == 4);
+    }
+    let hyper = outcome("HTTP/1.1 200 OK\r\nconnection: keep-alive\r\n\r\ndata");
+    let own = outcome("HTTP/1.1 200 OK\r\n\r\ndata");
+    assert!(!closing_http10_difference(close, close, &hyper, &own));
+    let hyper = outcome("HTTP/1.0 200 OK\r\n\r\nHTTP/1.0 200 OK\r\nconnection: keep-alive\r\n\r\n");
+    let own = outcome("HTTP/1.0 200 OK\r\n\r\nHTTP/1.0 200 OK\r\n\r\n");
+    assert!(!closing_http10_difference(keep, keep, &hyper, &own));
+}
+
 /// The probe uses a query that no generated request carries. `seen` includes that query, the
 /// exact request head and the empty body in its hash. Require its one complete length-framed
 /// response: a snapshot in the middle of an original head or body is not a message boundary.
@@ -3002,6 +3118,7 @@ struct Found {
     /// Of those, the ones whose replay differs from own by a refused `CONNECT` alone.
     half_close_connects: usize,
     answered_on: usize,
+    closing_http10: usize,
     first_listed: Option<String>,
     first_bare_lf: Option<String>,
     first_both: Option<String>,
@@ -3071,6 +3188,9 @@ async fn judged(
         verdict => verdict,
     };
     let verdict = match verdict {
+        Verdict::Unlisted(_) if not_the_fixtures.is_none() && closing_http10_difference(hyper_sent, own_sent, theirs, ours) => {
+            Verdict::Listed(CLOSING_HTTP10)
+        }
         Verdict::Unlisted(_) | Verdict::Laxer(_) => {
             if let Some(candidate) = switch_difference_observed(&sent, (hyper_sent, limit), theirs, ours) {
                 let replays = matches!(
@@ -3285,6 +3405,7 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
                 LONG_METHOD,
                 HALF_CLOSE,
                 ANSWERED_ON,
+                CLOSING_HTTP10,
             ];
             let class = classes.iter().position(|listed| listed == class).map_or(0, |at| at + 1);
             found.trace.push(format!("H1 TRACE stream={index} class={class} replayed={replayed}{cut}"));
@@ -3350,6 +3471,10 @@ async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item =
                 found.listed += 1;
                 found.answered_on += 1;
                 found.first_answered_on.get_or_insert_with(|| describe(class));
+            }
+            Verdict::Listed(CLOSING_HTTP10) => {
+                found.listed += 1;
+                found.closing_http10 += 1;
             }
             Verdict::Listed(class) => {
                 found.listed += 1;
@@ -3417,6 +3542,7 @@ where
         all.half_closes += found.half_closes;
         all.half_close_connects += found.half_close_connects;
         all.answered_on += found.answered_on;
+        all.closing_http10 += found.closing_http10;
         all.first_listed = all.first_listed.or(found.first_listed);
         all.first_bare_lf = all.first_bare_lf.or(found.first_bare_lf);
         all.first_both = all.first_both.or(found.first_both);
@@ -3453,6 +3579,7 @@ fn report(seed: u64, found: &Found) {
         half_closes,
         half_close_connects,
         answered_on,
+        closing_http10,
         first_listed,
         first_bare_lf,
         first_both,
@@ -3478,9 +3605,10 @@ fn report(seed: u64, found: &Found) {
         - unused_upgrades
         - connects
         - half_closes
-        - answered_on;
+        - answered_on
+        - closing_http10;
     eprintln!(
-        "H1 FUZZ seed={seed} streams={streams} same={same} (the app answered in {answered}) listed={listed} (head at the limit in {limit_or_grammar}, of which held by a replay in {replayed_limits}, a bare LF among trailers in {bare_lfs}, a length and chunks in {both_framings}, a size line outside the grammar in {chunk_lines}, empty lines past the cap in {empty_lines}, a method at the limit in {long_methods}, a refusal behind an unused Upgrade in {unused_upgrades}, a CONNECT refused in {connects}, answered behind a half-close in {half_closes}, of which a CONNECT refused in the replay in {half_close_connects}, answered on behind hyper's close in {answered_on}) failed={} last_request_replied={last_replied} committed_switches_alike={switched} replayed_refusals={replayed_refusals}",
+        "H1 FUZZ seed={seed} streams={streams} same={same} (the app answered in {answered}) listed={listed} (head at the limit in {limit_or_grammar}, of which held by a replay in {replayed_limits}, a bare LF among trailers in {bare_lfs}, a length and chunks in {both_framings}, a size line outside the grammar in {chunk_lines}, empty lines past the cap in {empty_lines}, a method at the limit in {long_methods}, a refusal behind an unused Upgrade in {unused_upgrades}, a CONNECT refused in {connects}, answered behind a half-close in {half_closes}, of which a CONNECT refused in the replay in {half_close_connects}, answered on behind hyper's close in {answered_on}, closing HTTP/1.0 in {closing_http10}) failed={} last_request_replied={last_replied} committed_switches_alike={switched} replayed_refusals={replayed_refusals}",
         failures.len()
     );
     let firsts = [
@@ -3617,7 +3745,8 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
             - all.empty_lines
             - all.long_methods
             - all.half_closes
-            - all.answered_on;
+            - all.answered_on
+            - all.closing_http10;
         let classes = [
             limit_or_grammar,
             all.bare_lfs,
@@ -3680,7 +3809,8 @@ fn own_and_hyper_answer_every_stream_alike_at_more_seeds() {
             - found.empty_lines
             - found.long_methods
             - found.half_closes
-            - found.answered_on;
+            - found.answered_on
+            - found.closing_http10;
         assert!(
             limits_and_switches * 200 < found.streams,
             "seed {seed}: {limits_and_switches} of {} streams differ by a head at the limit, a cut refusal or a CONNECT refusal",
@@ -3695,6 +3825,7 @@ fn own_and_hyper_answer_every_stream_alike_at_more_seeds() {
         all.long_methods += found.long_methods;
         all.half_closes += found.half_closes;
         all.answered_on += found.answered_on;
+        all.closing_http10 += found.closing_http10;
     }
     // The stricter classes and the tenth, each held to fewer than one stream in 2,000, are a few
     // streams at a seed of this size, as many as the bound allows give or take a few: their bound
@@ -3903,6 +4034,7 @@ fn the_streams_other_seeds_failed_on_are_listed_by_their_class() {
                     - found.connects
                     - found.half_closes
                     - found.answered_on
+                    - found.closing_http10
             }
         };
         assert_eq!((found.listed, counted), (1, 1), "seed {seed}, stream {index} is listed as {class:?}");
@@ -5358,7 +5490,8 @@ fn bounded(found: &Found) {
         - found.empty_lines
         - found.long_methods
         - found.half_closes
-        - found.answered_on;
+        - found.answered_on
+        - found.closing_http10;
     let classes = [
         ("head at the limit, cut refusal or CONNECT refusal", limits_and_switches, 200),
         (BARE_LF, found.bare_lfs, 2_000),
