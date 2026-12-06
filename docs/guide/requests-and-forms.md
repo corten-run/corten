@@ -25,8 +25,8 @@ Corten depends on no web framework ([design Choice 21](../design.md#choice-own-e
 A body read whole (`Bytes`, `String`, `Json`, `Form`) is refused over its limit with a 413 (the
 rest read past until more than twice the limit has arrived, or the limit and 64 MiB if that is
 less, the piece that crosses it read whole, so a browser still sending reads it; refused unread
-when its length says it is longer than that), or with a 400 when it cannot be read. An empty
-`Body` or one Corten already holds in memory needs no frame polls when it fits the limit. Corten's
+when its length says it is longer than that), or with a 400 when it cannot be read. A
+`Body::empty()` or a body Corten already holds in memory needs no frame polls when it fits the limit. Corten's
 own connection hands over a fixed-length body received whole with its request head that way,
 unless the request expects `100 Continue` or may switch protocols (`CONNECT` or an `Upgrade`
 header), whether or not it does.

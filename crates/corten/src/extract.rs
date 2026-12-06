@@ -252,6 +252,8 @@ async fn up_to(mut body: Body, max: usize, past: usize, over: Option<Over>) -> R
         return Ok(None);
     }
     if let Some(bytes) = body.take_request_bytes() {
+        // The limit was checked against the size hint, which a held body gives exactly.
+        debug_assert!(bytes.len() <= max, "a held body's size hint understated its length");
         return Ok(Some(one_piece(bytes)));
     }
     let mut stream = body.into_data_stream();
