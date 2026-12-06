@@ -280,10 +280,16 @@ export async function openWatchlist(browser) {
     };
     await readPart(first, "Original 1");
     await readPart(second, "Original 2");
+    const probe = second.locator("#document-scope-probe");
+    const boundary = second.locator('[data-scope="part-boundary"]');
+    await shared.keyboard.press("k");
+    await probe.or(boundary).and(shared.locator('[title="Shared handler ran"]')).waitFor({ timeout: 5000 });
+    check("a document key handler receives its own root inside another scoped component",
+      (await probe.getAttribute("title")) === "Shared handler ran" && (await boundary.getAttribute("title")) === null);
     await second.getByRole("textbox", { name: "Check shared handler scope" }).dispatchEvent("change");
     await second.and(shared.locator('[title="Shared handler ran"]')).waitFor();
     check("a shared handler passed through a scoped child receives the exporting parent's root",
-      (await first.getAttribute("title")) === null && (await second.locator('[data-scope="part-boundary"]').getAttribute("title")) === null);
+      (await first.getAttribute("title")) === null && (await boundary.getAttribute("title")) === null);
     const replace = () => Promise.all([
       shared.waitForResponse((r) => new URL(r.url()).pathname === "/smoke/shared-refs/2/replace"),
       second.getByRole("button", { name: "Replace part" }).click(),

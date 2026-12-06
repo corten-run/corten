@@ -219,7 +219,7 @@
 //!
 //! #[component(js = CartLine)]
 //! fn RemoveButton() -> impl Render {
-//!     html! { <button type="button" on:click={js::remove(scope)}>"Remove"</button> }
+//!     html! { <button type="button" on:document:keydown={js::remove(scope)}>"Remove"</button> }
 //! }
 //! ```
 //!

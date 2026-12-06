@@ -6,6 +6,58 @@ use crate::{
 
 script::script!(mod shared = "shared.js");
 
+#[component]
+fn DocumentKeyScope() -> impl Render {
+    html! { <div on:document:keydown={shared::run(scope)}>"Key"</div> }
+}
+
+#[component]
+fn FormErrorScope() -> impl Render {
+    html! { <form method="post" data-patch on:corten:error={shared::run(scope)}></form> }
+}
+
+#[component]
+fn DocumentNoticeScope() -> impl Render {
+    html! { <div on:document:corten:notice={shared::run(scope)}>"Notice"</div> }
+}
+
+#[component]
+fn DashedEventScope() -> impl Render {
+    html! { <div on:sl-change={shared::run(scope)}>"Change"</div> }
+}
+
+#[component]
+fn WithoutEventScope() -> impl Render {
+    html! { <div on:sl-change={shared::run(target)}>"Change"</div> }
+}
+
+#[component]
+fn NestedEventScope() -> impl Render {
+    let root = refs();
+    html! { <section ref={root}><DocumentKeyScope /></section> }
+}
+
+#[test]
+fn every_event_name_that_passes_scope_marks_the_components_own_root() {
+    for (html, root, event) in [
+        (DocumentKeyScope {}.to_html(), "document-key-scope", "document.keydown"),
+        (FormErrorScope {}.to_html(), "form-error-scope", "corten:error"),
+        (DocumentNoticeScope {}.to_html(), "document-notice-scope", "document.corten:notice"),
+        (DashedEventScope {}.to_html(), "dashed-event-scope", "sl-change"),
+    ] {
+        assert!(html.contains(&format!(r#"data-scope="{root}""#)), "{html}");
+        assert!(html.contains(&format!("data-on='{event}:shared.run($c)'")), "{html}");
+    }
+    assert_eq!(
+        NestedEventScope {}.to_html(),
+        concat!(
+            r#"<section data-scope="nested-event-scope" data-ref="root">"#,
+            r#"<div data-scope="document-key-scope" data-on='document.keydown:shared.run($c)'>Key</div></section>"#,
+        )
+    );
+    assert_eq!(WithoutEventScope {}.to_html(), "<div data-on='sl-change:shared.run($t)'>Change</div>");
+}
+
 #[test]
 fn a_href_ref_value_uses_the_same_wire_as_text() {
     for url in ["/?order=up", "/?order=up&page=2"] {

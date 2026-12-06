@@ -12,6 +12,16 @@ use crate::tokens::{
     compile_error, err, escape, is_ident, is_punct, literal, literal_text, parens, q, stream, string_value, Error,
 };
 
+/// The separator before another segment of an attribute name, such as `on:document:keydown`.
+pub(crate) fn attr_name_separator(separator: Option<&TokenTree>, segment: Option<&TokenTree>) -> Option<char> {
+    match (separator, segment) {
+        (Some(TokenTree::Punct(p)), Some(TokenTree::Ident(_) | TokenTree::Literal(_))) if matches!(p.as_char(), '-' | ':') => {
+            Some(p.as_char())
+        }
+        _ => None,
+    }
+}
+
 /// Elements that never have children or a closing tag.
 const VOID: &[&str] = &["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"];
 /// Elements that use raw text in HTML. The parser pre-escapes their literals in known foreign content.
@@ -1922,11 +1932,8 @@ impl Cursor {
     /// `data-ref`, `aria-label`, `xlink:href`.
     fn attr_name(&mut self) -> Result<String, Error> {
         let mut name = self.next().map(|t| t.to_string()).unwrap_or_default();
-        while let (Some(TokenTree::Punct(p)), Some(TokenTree::Ident(_) | TokenTree::Literal(_))) = (self.peek(), self.peek2()) {
-            if p.as_char() != '-' && p.as_char() != ':' {
-                break;
-            }
-            name.push(p.as_char());
+        while let Some(separator) = attr_name_separator(self.peek(), self.peek2()) {
+            name.push(separator);
             self.next();
             name.push_str(&self.next().unwrap().to_string());
         }

@@ -378,7 +378,9 @@ separately from `cargo test` and `corten check`; keep them in the app's CI too.
 ## Components and their roots
 
 A component with refs, whose handlers take `scope`, or whose script imports `keep` has one root
-element. The root is where its refs and state end: `data-scope="offer-list"` marks it, and a ref
+element. A handler taking `scope` counts whether it listens on its element, on the document, or
+for a browser event with a dashed name or a Corten event such as `on:corten:error`.
+The root is where its refs and state end: `data-scope="offer-list"` marks it, and a ref
 resolves to the elements with that name inside the root and outside any nested component's root.
 Two `OfferList`s on one page never see each other's rows (a handler a component passes to a
 nested copy of itself resolves to the nearest copy). The root can be any element, so a component

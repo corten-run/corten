@@ -741,6 +741,7 @@ fn SharedRefsPage(instance: u32, replaced: bool) -> impl Render {
             <form method="get" action={url::ReplaceSharedRefPart { instance }} data-patch><button>"Replace part"</button></form>
             if instance == 2 {
                 <PartBoundary on:change={shared_ref_scope::run(scope)}>
+                    <DocumentScopeProbe />
                     <SharedRefPart bundle={SharedRefsPageRefs} instance={instance} replaced={replaced} />
                 </PartBoundary>
             } else {
@@ -759,6 +760,14 @@ fn PartBoundary<'a>(on_change: Handler<'a>, children: impl Render) -> impl Rende
             {children}
         </div>
     }
+}
+
+#[derive(Id)]
+struct DocumentScopeProbeId;
+
+#[component]
+fn DocumentScopeProbe() -> impl Render {
+    html! { <p id={DocumentScopeProbeId} on:document:keydown={shared_ref_scope::run(scope)}>"Document key scope"</p> }
 }
 
 #[component]

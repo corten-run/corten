@@ -789,11 +789,18 @@ fn handlers_take_scope(tokens: &TokenStream, js: Option<bool>) -> bool {
     let tokens: Vec<TokenTree> = tokens.clone().into_iter().collect();
     tokens.iter().enumerate().any(|(i, token)| match token {
         TokenTree::Ident(on) if on.to_string() == "on" => {
-            is_punct(tokens.get(i + 1), ':')
-                && matches!(tokens.get(i + 2), Some(TokenTree::Ident(_)))
-                && is_punct(tokens.get(i + 3), '=')
-                && matches!(tokens.get(i + 4), Some(TokenTree::Group(value))
-                    if crate::html::passes_keyword(value.stream(), "scope")
+            let mut end = i + 1;
+            if !is_punct(tokens.get(end), ':') {
+                return false;
+            }
+            while crate::html::attr_name_separator(tokens.get(end), tokens.get(end + 1)).is_some() {
+                end += 2;
+            }
+            end > i + 1
+                && is_punct(tokens.get(end), '=')
+                && matches!(tokens.get(end + 1), Some(TokenTree::Group(value))
+                    if value.delimiter() == Delimiter::Brace
+                        && crate::html::passes_keyword(value.stream(), "scope")
                         && js.is_none_or(|js| js == through_js(&value.stream())))
         }
         TokenTree::Group(g) => handlers_take_scope(&g.stream(), js),
