@@ -1854,6 +1854,12 @@ again. After the intent the deadline goes with the DELETE itself rather than wit
 this check, so the absence read that follows a DELETE sent in time is not refused
 for it.
 
+On an ordinary or pinned unused absence-only retirement retry, the new collect
+verifies the saved receipt and takes custody of the exact saved reservation bytes
+under its own lock before the absence read. It checks both after that read and
+again after syncing the `destroyedAt` stage, before publishing it. A concurrent
+edit or replaced lock is retained, and the retry never sends another DELETE.
+
 After the intent, every retirement kind
 (unused, pinned unused and failed-setup v1, v2 and v3) checks through that same
 custody check, as this process left them, the

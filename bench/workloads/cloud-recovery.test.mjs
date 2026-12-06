@@ -130,6 +130,75 @@ test("unused recovery never takes over an operation lock or ignores monitor evid
   }
 });
 
+for (const pinned of [false, true]) for (const replaceLock of [false, true]) {
+  test(`${pinned ? "pinned unused" : "ordinary"} retirement retry preserves a reservation edited during the absence read${replaceLock ? " with a replaced lock" : ""}`, async (t) => {
+    const h = harness(t, { missingUnit: true, deleteLost: true, createRejected: pinned });
+    if (pinned) await assert.rejects(h.launch().launch(), /create completion/);
+    else { h.seed(); h.change((s) => { s.status = "preparing"; }); }
+    const collect = () => (pinned ? h.pinnedUnused() : h.task()).collect();
+    await assert.rejects(collect(), /deletion acknowledgement lost/);
+    assert.equal(h.deletes, 1);
+    assert.equal(h.saved().destroyedAt, undefined);
+    const lock = join(h.local, "operation.lock"), replacement = "synthetic competing lock\n";
+    let edited;
+    const receipt = join(h.local, "unused-host.json"), receiptBytes = readFileSync(receipt);
+    const retry = h.calls.length;
+    h.flags.hook = (binary, args) => {
+      if (edited || binary !== "doctl" || args[2] !== "get") return;
+      // Whitespace alone changes the reserved bytes even when the saved JSON still means the same thing.
+      edited = Buffer.from(`${readFileSync(h.statePath, "utf8")}\n`);
+      writeFileSync(h.statePath, edited);
+      if (replaceLock) { unlinkSync(lock); writeFileSync(lock, replacement); }
+    };
+    try {
+      await assert.rejects(collect(), replaceLock
+        ? (error) => /operation\.lock was replaced/.test(error.message) && /operation\.lock changed/.test(error.cause?.message)
+        : /saved retirement reservation changed; preserve host/);
+      assert.ok(edited);
+      assert.deepEqual(readFileSync(h.statePath), edited);
+      assert.deepEqual(readFileSync(receipt), receiptBytes);
+      assert.equal(h.saved().destroyedAt, undefined);
+      assert.equal(h.deletes, 1);
+      assert.equal(h.calls.slice(retry).some(([binary]) => binary === "ssh" || binary === "scp"), false);
+      if (replaceLock) assert.equal(readFileSync(lock, "utf8"), replacement);
+    } finally {
+      delete h.flags.hook;
+      if (replaceLock && existsSync(lock) && readFileSync(lock, "utf8") === replacement) unlinkSync(lock);
+    }
+    assert.equal(await collect(), 1);
+    assert.ok(h.saved().destroyedAt);
+    assert.equal(h.deletes, 1, "a fresh retry still only confirms absence");
+  });
+}
+
+test("an absence-only retirement retry checks the reservation again after syncing destroyedAt", async (t) => {
+  const h = harness(t, { missingUnit: true, deleteLost: true });
+  h.seed(); h.change((s) => { s.status = "preparing"; });
+  await assert.rejects(h.task().collect(), /deletion acknowledgement lost/);
+  const edited = Buffer.from(`${readFileSync(h.statePath, "utf8")}\n`);
+  let fd, injected = false;
+  const open = fs.openSync, sync = fs.fsyncSync;
+  t.mock.method(fs, "openSync", (path, ...args) => {
+    const opened = open(path, ...args);
+    if (/^state\.json\.destroyed-[a-f0-9]{32}\.tmp$/.test(basename(String(path)))) fd = opened;
+    return opened;
+  });
+  t.mock.method(fs, "fsyncSync", (file) => {
+    sync(file);
+    if (file !== fd || injected) return;
+    writeFileSync(h.statePath, edited); injected = true;
+  });
+  syncBuiltinESMExports();
+  try { await assert.rejects(h.task().collect(), /saved retirement reservation changed; preserve host/); }
+  finally { fs.openSync.mock.restore(); fs.fsyncSync.mock.restore(); syncBuiltinESMExports(); }
+  assert.ok(injected);
+  assert.deepEqual(readFileSync(h.statePath), edited);
+  assert.equal(h.saved().destroyedAt, undefined);
+  assert.equal(readdirSync(h.local).some((name) => name.startsWith("state.json.destroyed-")), false);
+  assert.equal(await h.task().collect(), 1);
+  assert.equal(h.deletes, 1);
+});
+
 async function stoppedUpload(t, flags) {
   const h = harness(t, { missingUnit: true, ...flags });
   h.flags.hook = (binary, args) => {

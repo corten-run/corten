@@ -1147,6 +1147,43 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     assert.equal(digest(bytes), state.retirement.evidenceSha256, "retirement evidence changed");
     verifyRetirementRecord(bytes, state.retirement.kind, false, pins);
   };
+  const retirementLock = () => {
+    const held = heldLock;
+    assert.ok(held && ["operation.lock", recoveryLock].includes(held.name), "retirement requires this process's operation lock");
+    held.own();
+    return held;
+  };
+  const changedRetirement = "saved retirement reservation changed; preserve host";
+  const retirementReservation = (message) => {
+    requireMarkerState();
+    const saved = regular(statePath, 1024 * 1024);
+    try { assert.equal(stateBytes(JSON.parse(saved)), stateBytes(state)); }
+    catch { throw new assert.AssertionError({ message }); }
+    return saved;
+  };
+  const requireRetirementState = (held, saved, message) => {
+    requireMarkerState();
+    held.own();
+    assert.ok(regular(statePath, 1024 * 1024).equals(saved), message);
+  };
+  const saveRetirementState = (kind, fence) => {
+    check();
+    writeState(state, (stage, target) => {
+      try { fence(); } catch (error) { unlinkSync(stage); throw error; }
+      renameSync(stage, target);
+    }, kind);
+  };
+  const finishRetirementAbsence = async () => {
+    const held = retirementLock(), saved = retirementReservation(changedRetirement);
+    const fence = () => requireRetirementState(held, saved, changedRetirement);
+    verifyRetirement(); fence();
+    await confirmDeleted(); fence();
+    if (!state.destroyedAt) {
+      state.destroyedAt = new Date().toISOString();
+      saveRetirementState("destroyed", fence);
+    }
+    return 1;
+  };
   const publishWithdrawal = (proof, restore, fence) => {
     const restoredBytes = Buffer.from(stateBytes(restore));
     // The proof itself cannot be renamed over state.json. Save the canonical
@@ -1230,9 +1267,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
   const retire = async (kind, evidence, finishedAtMs) => {
     // A retirement runs only under the exclusive lock this operation took, and refuses
     // before it writes a receipt, a digest or an intent if that lock is gone or replaced.
-    const held = heldLock;
-    assert.ok(held && ["operation.lock", recoveryLock].includes(held.name), "retirement requires this process's operation lock");
-    held.own();
+    const held = retirementLock();
     const pinned = options.unusedBootstrapKnownHosts !== undefined;
     // A drain proof shows a host state that can change, so like the pinned unused proof
     // its 60-second deadline from the query's start goes with the DELETE itself.
@@ -1249,10 +1284,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     // verification or a provider read refuses and is kept as made, never overwritten. Each
     // save below replaces them with the bytes it wrote.
     const changedReservation = "saved reservation changed before the deletion intent; preserve host";
-    requireMarkerState();
-    let trusted = regular(statePath, 1024 * 1024), intentSaved = false;
-    try { assert.equal(stateBytes(JSON.parse(trusted)), stateBytes(state)); }
-    catch { throw new assert.AssertionError({ message: changedReservation }); }
+    let trusted = retirementReservation(changedReservation), intentSaved = false;
     const path = join(local, retirementFile(kind));
     // A v2 or v3 setup receipt left without its intent is recovered against the ledger
     // prefix it names, using its own timestamps, so its bytes must also be the ones whose
@@ -1297,22 +1329,13 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     const requireCustody = () => {
       if (verified && !dispatched) requireEvidence();
       if (published && !dispatched) requirePublished();
-      requireMarkerState();
-      held.own();
-      assert.ok(regular(statePath, 1024 * 1024).equals(trusted), intentSaved
-        ? "saved retirement reservation changed; preserve host" : changedReservation);
+      requireRetirementState(held, trusted, intentSaved ? changedRetirement : changedReservation);
       if (bounded && !intentSaved) requireFreshProof();
     };
     // A state save writes and syncs its stage before the rename that replaces state.json, so
     // custody is checked again between the two: a change made while the stage was written
     // refuses before the rename, and the stage this call created is removed unread.
-    const saveState = (kind) => {
-      check();
-      writeState(state, (stage, target) => {
-        try { requireCustody(); } catch (error) { unlinkSync(stage); throw error; }
-        renameSync(stage, target);
-      }, kind);
-    };
+    const saveState = (kind) => saveRetirementState(kind, requireCustody);
     // The provider read awaits, so custody is checked again after it and before each
     // publication below: a lock or reservation changed during the read refuses with
     // nothing saved.
@@ -1988,8 +2011,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
         if (requireUnusedBootstrapCustody())
           assert.equal((await execute("git", ["rev-parse", "HEAD"])).stdout.trim(), state.commit, "bootstrap uploads require the measured checkout");
         if (state.status === "preparing") return retireUnused();
-        verifyRetirement(); await confirmDeleted();
-        state.destroyedAt ??= new Date().toISOString(); save("destroyed"); return 1;
+        return finishRetirementAbsence();
       });
       const observed = read();
       if (observed.createPending && observed.status === "creating" && !observed.id && !observed.createErrored) return settlePendingCreate(observed);
@@ -2181,11 +2203,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
             fence(); publishWithdrawal(proof, restore, fence);
           }
         }
-        if (state.status === "retired") {
-          verifyRetirement();
-          await confirmDeleted();
-          state.destroyedAt ??= new Date().toISOString(); save("destroyed"); return 1;
-        }
+        if (state.status === "retired") return finishRetirementAbsence();
         if (state.deletionIntentAt) {
           // A prior verified, monitored collection may have timed out after DELETE.
           // No longer replay budget until this exact host is proved absent.
