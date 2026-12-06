@@ -36,7 +36,9 @@ impl Listener for tokio::net::TcpListener {
     /// as it is.
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
         loop {
-            match tokio::net::TcpListener::accept(self).await {
+            // This listener has one pending accept. Register its task's waker directly rather
+            // than constructing a readiness future for each connection.
+            match std::future::poll_fn(|cx| self.poll_accept(cx)).await {
                 Ok((stream, addr)) => {
                     let _ = stream.set_nodelay(true);
                     return (stream, addr);
