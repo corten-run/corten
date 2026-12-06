@@ -30,9 +30,12 @@
 //! After a stream, if the server has not closed, one more request is sent that every server
 //! answers: where a server took the stream's last message to end shows in whether, and how, that
 //! request is answered. What a server sends behind it, and its close, are compared even where the
-//! server closed before that request had gone out whole ([`exchange_capturing`]). The judge
-//! uses each pipe's own accepted prefix rather than the longer of the two. That prefix can
-//! include bytes taken by a closing drain after the response, not only bytes the server parsed.
+//! server closed before that request had gone out whole ([`exchange_capturing`]). Each
+//! connection is judged by its own bytes: what its pipe accepted of the stream, and of that
+//! request only where the connection sent something behind it ([`Exchange::answered_input`]),
+//! never the part only the other's pipe took. Those are the bytes the pipe took, not the ones the
+//! connection had parsed when it answered: a closing drain can take the rest of that request
+//! behind an answer.
 //!
 //! **What fails the gate**, for any stream:
 //! 1. Corten's own connection is laxer than hyper's: it answers more requests than hyper does
@@ -101,13 +104,13 @@
 //! 5. Own replaces a successful `CONNECT`, whose head frames no body or frames the bytes behind
 //!    it as the request parser takes framing (a check of how both read those bytes: RFC 9110
 //!    section 9.3.6 gives a `CONNECT` no content), with an empty, unshared 501 and closes. Each
-//!    answering connection must have accepted that head whole, including a replay that tunnels.
-//!    Hyper sends its successful tunnel head, complete and with CRLF line ends; the earlier answers are
-//!    unchanged, as is one `100 Continue`, unframed, both sent a `CONNECT` that asked for it
-//!    with content and `Expect: 100-continue` when the app asked for its body, and the close is
-//!    taken as in the fourth. Where the client closed its side
-//!    behind the `CONNECT` and hyper sent nothing for it, hyper's replay of the same writes from a
-//!    client that stays must send that tunnel head.
+//!    answering connection, a replay that tunnels among them, must have accepted that head whole.
+//!    Hyper sends its successful tunnel head, complete and with CRLF line ends; the earlier
+//!    answers are unchanged, as is one `100 Continue`, unframed, both sent a `CONNECT` that asked
+//!    for it with content and `Expect: 100-continue` when the app asked for its body, and the
+//!    close is taken as in the fourth. Where the client closed its side behind the `CONNECT` and
+//!    hyper sent nothing for it, hyper's replay of the same writes from a client that stays must
+//!    send that tunnel head.
 //! 6. Behind a client's half-close, Corten's connection answers every request that client sent
 //!    whole and then closes; hyper answers nothing more once it finds the client's end (its
 //!    `half_close` setting is off), so it is silent where own answers, or stops partway through
@@ -132,7 +135,11 @@
 //! 7. Own answers requests behind the point where hyper's connection closed, each read whole
 //!    and hyper's gives the same requests sent alone the same answers ([`answered_on`]); where own
 //!    answered the last before its body had all come and closed behind, hyper's is given them in
-//!    the stream's own writes, and closes behind them too. hyper's answers walk by their framing
+//!    the stream's own writes, and closes behind them too (the rest of that body, where own's pipe
+//!    did not take it, is walked from those writes; its head must be in own's bytes). The walk
+//!    holds the limits on a body for the last request own answered too, so a last body past one
+//!    that own refused and closed behind is not listed: a known way the class fails closed
+//!    (`docs/design.md`). hyper's answers walk by their framing
 //!    to where it closed, and its last is the app's, never a refusal of its connection's own; a
 //!    `connection: close` on it is passed over only where hyper added it behind a body the app
 //!    left unread, never one the app's answer asks for; each request walked is framed as the
@@ -737,8 +744,8 @@ async fn limit_and_grammar(
         (431, 400) => ((own, own_sent), (hyper, hyper_sent)),
         _ => return false,
     };
-    // And a 431 is the class's only where the head it refused had reached the limit in what
-    // that connection itself had accepted when it answered.
+    // A 431 needs a head that reaches the limit in that pipe's capture. The capture ends
+    // with the exchange; it does not say how many bytes were parsed when the reply began.
     if refused_head_reaches(long_sent, long, limit).is_none() {
         return false;
     }
@@ -1431,9 +1438,8 @@ pub(super) fn stops_behind_a_half_close(hyper: &Outcome, own: &Outcome) -> bool 
 /// The half-close class where the replay differs from own by a refused tunnel alone (the
 /// module's fifth difference, [`CONNECT_REFUSED`]): the last request own
 /// answers behind the half-close is a `CONNECT` it refuses and hyper, without the half-close,
-/// tunnels. `sent`: the stream's bytes, and the request sent behind it where either outcome has
-/// an answer to that. Everything before the refusal is held exact, as [`switch_difference`]
-/// requires of the fifth class.
+/// tunnels. Each answering connection must have accepted the whole head. Everything before
+/// the refusal is held exact, as [`switch_difference_observed`] requires of the fifth class.
 fn half_close_held_behind_a_refused_connect(
     (own_sent, replay_sent): (&[u8], &[u8]),
     hyper: &Outcome,
@@ -1713,7 +1719,7 @@ fn field_byte(byte: u8) -> bool {
 /// its own 400 and closes behind, as RFC 9112 section 2.2 says a server should.
 pub(super) const ANSWERED_ON: &str = "own answers requests it read whole behind which hyper closes, as hyper answers them alone";
 
-/// [`answered_on_observed`] for controls with the same request bytes on both connections.
+/// [`answered_on_observed`] for controls with one shared set of request bytes.
 async fn answered_on(
     sent: &[u8],
     stream: &Stream,
@@ -1734,8 +1740,9 @@ async fn answered_on(
 /// app's `/close`, so the close is hyper's own behind a body the app left unread, and Corten's is
 /// the same answer without that line; hyper's last answer saying it closes for any other request
 /// is not listed. No request it answered asks to close.
-/// Corten's answers more requests, each read whole in `sent` by its framing, none but the last
-/// asking to close, each of the requests walked framed as the request parser takes framing and
+/// Corten's answers more requests. Their heads must be in its captured bytes; only the rest of
+/// the final body may come from the planned writes when it closes early, as described below.
+/// None but the last asks to close, each request is framed as the request parser takes framing and
 /// each chunked body among them whole in the grammar of RFC 9112 section 7.1, inside the
 /// connection's limits on a body, to where the walk ends ([`bodies_in_the_grammar`]), and those
 /// answers are the bytes hyper's connection sends for the same requests sent alone, in one write
@@ -1807,8 +1814,20 @@ async fn answered_on_observed(
         });
         close || (request.version == Some(0) && !keep_alive)
     };
+    let body = stream.bytes();
+    // A close after an app answer can stop the planned writes inside the final body. Only
+    // complete that body from the plan, never a head, an earlier body or the probe. The full
+    // body still must pass the strict walk, and the replay must reproduce the answer and close.
+    let cut_in_body = sent.len() < body.len()
+        && own.closed
+        && own.after.0.is_empty()
+        && !stream.closes
+        && mine[ours - 1].apps
+        && left_a_body(sent, ours)
+        && unanswered_from(sent, ours).is_none();
+    let walk = if cut_in_body { &body } else { sent };
     let mut closing = Vec::new();
-    let read = after_requests(sent, ours, |request| closing.push(asks_close(request)));
+    let read = after_requests(walk, ours, |request| closing.push(asks_close(request)));
     // A head the common parser refuses, for a reason other than its count of lines.
     let malformed = |head: &[u8]| {
         let mut fields = [httparse::EMPTY_HEADER; 100];
@@ -1826,7 +1845,7 @@ async fn answered_on_observed(
     // limits on a body, Corten's closes and answers nothing on: each request walked is framed as
     // that parser takes it, each chunked body in the grammar and those limits to where the walk
     // ends.
-    if !bodies_in_the_grammar(sent, if refused { ours - 1 } else { ours }, limit(stream.index)) {
+    if !bodies_in_the_grammar(walk, if refused { ours - 1 } else { ours }, limit(stream.index)) {
         return false;
     }
     // Where Corten's answered no more than the stream, the last request it answered may ask to
@@ -1837,8 +1856,10 @@ async fn answered_on_observed(
     // answer, as hyper's does behind an answer to a body not read to its end. hyper's is given the
     // same requests in the stream's own writes, over its pipe.
     let unfinished = read.is_some() && own.after.0.is_empty() && own.closed && !stream.closes && !last_closes;
-    let body = stream.bytes();
-    let original = &sent[..sent.len().min(body.len())];
+    if cut_in_body && !unfinished {
+        return false;
+    }
+    let original = &walk[..walk.len().min(body.len())];
     let Some(from) = unanswered_from(original, answered) else { return false };
     let to = if refused {
         // Corten's refused the head behind the requests it answered and closed behind that
@@ -1956,10 +1977,9 @@ fn left_a_body(sent: &[u8], answered: usize) -> bool {
 /// generator reaches two of the limits, each through the one edit a stream may have ([`mutate`])
 /// moving lines in among a body's trailers: more than 100 trailers where a body that stops before
 /// its empty line ([`CHUNKED`]) takes the lines of a request with more than a head may have
-/// ([`request`]) for trailers, its request line removed or moved; and trailers past the lower limit
-/// on a head where the edit swaps in a request's long line (a value of up to 1,499 bytes, the line
-/// 1,507), or a body's bytes with no line end, which join the next trailer into one line. No route
-/// it has comes near 16 KiB of extensions in a body.
+/// ([`request`]) for trailers, its request line removed or moved. Those fields can exceed the
+/// lower byte limit even without exceeding the line count. A long field or joined lines can
+/// also exceed the byte limit. No route comes near 16 KiB of extensions in a body.
 fn bodies_in_the_grammar(sent: &[u8], requests: usize, limit: usize) -> bool {
     (0..requests).all(|before| {
         let (Some(at), Some(next)) = (unanswered_from(sent, before), unanswered_from(sent, before + 1)) else { return false };
@@ -2121,10 +2141,10 @@ fn switch_difference(sent: &[u8], hyper: &Outcome, own: &Outcome) -> Option<Swit
     switch_difference_observed(sent, (sent, usize::MAX), hyper, own)
 }
 
-/// [`switch_difference`], with `submitted`, the bytes hyper's connection accepted, and `limit`,
-/// its limit on a head: a cut that reaches the status code is taken without a replay only where
-/// the head behind the answered requests in those bytes can reach no app, refused by the parser
-/// both use or not ending within the limit. Any other cut is held by a replay, or not listed.
+/// [`switch_difference`], with `sent` from Corten and `submitted` from hyper. A cut that reaches
+/// the status code is taken without a replay only where the head behind the answered requests
+/// in hyper's capture can reach no app, refused by the parser both use or not ending within
+/// `limit`. Any other cut is held by a replay, or not listed.
 fn switch_difference_observed(
     sent: &[u8],
     (submitted, limit): (&[u8], usize),
@@ -3116,6 +3136,9 @@ async fn judged(
                 } else {
                     None
                 };
+                // The replay of a `CONNECT` behind which the client closed its side stands for
+                // hyper's answer to it: it is held to own by the fifth class's whole rule, with
+                // the bytes its own pipe took, so it too must have taken the head whole.
                 let replay_outcome = replay
                     .as_ref()
                     .filter(|replay| {
@@ -3188,7 +3211,8 @@ async fn judged(
         _ => verdict,
     };
     judged.verdict = match (verdict, not_the_fixtures) {
-        (Verdict::Unlisted(_) | Verdict::Laxer(_), Some(reason)) => Verdict::Unlisted(reason),
+        (Verdict::Unlisted(_), Some(reason)) => Verdict::Unlisted(reason),
+        (Verdict::Laxer(_), Some(reason)) => Verdict::Laxer(reason),
         (verdict, _) => verdict,
     };
     judged
@@ -3991,6 +4015,26 @@ async fn requests_answered_on_behind_hyper_close_are_listed_only_as_hyper_answer
     assert!(!answered_on(&sent, &stream, &hyper, &open, &hyper_server).await);
 }
 
+/// An app can answer its last request before the body arrives whole. The gate needs the head
+/// in Corten's capture, even though it checks the rest of the body and replays the original writes.
+#[tokio::test(start_paused = true)]
+async fn an_early_close_after_an_app_answer_still_needs_the_request_head() {
+    let stream = stream(6_100_000_013, 33_002, &bases());
+    let (hyper, own, wide) = (serve(false, limit(stream.index)), serve(true, limit(stream.index)), serve(false, WIDE));
+    let theirs = observed_exchange(&hyper, &stream).await;
+    let mut ours = observed_exchange(&own, &stream).await;
+    let answers = all(&ours.outcome);
+    assert_eq!(answers.last(), Some(&Answer { status: 405, apps: true }));
+    assert!(ours.outcome.closed && ours.submitted.len() < stream.bytes().len() && ours.probe == 0);
+    assert_eq!(judged(&stream, [&hyper, &wide], &theirs, &ours, None).await.verdict, Verdict::Listed(ANSWERED_ON));
+
+    ours.submitted.truncate(unanswered_from(&ours.submitted, answers.len() - 1).unwrap());
+    assert_eq!(
+        judged(&stream, [&hyper, &wide], &theirs, &ours, None).await.verdict,
+        Verdict::Laxer("own answers more requests than hyper")
+    );
+}
+
 /// A chunked body the client's end cut behind two answers (seed 8802584074): hyper's finds that
 /// end while it sends the first, long answer and stops behind the second, where Corten's answers
 /// the third request too, with the head of the answer the app began from its body, and closes
@@ -4244,7 +4288,7 @@ async fn one_answer_more_to_the_refused_body_must_match_the_fixture() {
             let result = verdict_of(&stream, &hyper, &candidate, Some(class)).await;
             assert_eq!(result == Verdict::Listed(class), listed, "{class}: {label}: {result:?}");
             if !listed {
-                assert_eq!(result, Verdict::Unlisted("the reply to the refused body differs from the fixture's"), "{label}");
+                assert_eq!(result, Verdict::Laxer("the reply to the refused body differs from the fixture's"), "{label}");
             }
         }
     }
@@ -5041,12 +5085,12 @@ async fn an_answer_more_behind_a_body_outside_the_grammar_is_not_listed() {
 /// with such a body and a `GET /` behind it, hyper's closing behind the first answer and an outcome
 /// answering on behind it as hyper's answers the `GET /` alone, is not listed by [`judged`]: the
 /// code review's stream, a long line moved from the next request in among the trailers under the
-/// lower limit; the security review's two routes, a body that stops before its empty line taking
-/// the next request's 110 lines as trailers (under each limit), and a body's bytes with no line
-/// end swapped in among the trailers, joining the next into one line past the lower limit; and a
-/// body that reaches each limit. A body a byte short of each is listed: the controls. Each is
-/// checked and named on its own, and Corten's connection, given the body to read and the `GET /`
-/// behind it under the stream's limit, is shown to read on behind each control and no other.
+/// lower limit; a body that stops before its empty line taking the next request's headers as
+/// trailers, passing the line count under either limit or only the byte limit at 700; a body's
+/// bytes with no line end joining the next trailer into one line past the lower limit; and a body
+/// that reaches each limit. A body immediately below each limit is listed in the tenth class.
+/// Corten's connection, given the body to read and the `GET /` behind it, sends the exact answer
+/// to `GET /` behind each control and sends no second answer in the other cases.
 #[tokio::test(start_paused = true)]
 async fn an_answer_more_behind_a_body_past_the_connections_limits_is_not_listed() {
     assert_eq!(CHUNKED[27], "5\r\nhello\r\n0\r\n", "a body that stops before its empty line");
@@ -5056,7 +5100,8 @@ async fn an_answer_more_behind_a_body_past_the_connections_limits_is_not_listed(
     // Trailers `bytes` long with the empty line: `x-t: `, a value, and two CRLFs.
     let long = |bytes: usize| trailed(&format!("x-t: {}\r\n", "v".repeat(bytes - 9)));
     let lined = |lines: usize| trailed(&"x-t: 1\r\n".repeat(lines));
-    let numbered = trailed(&format!("host: localhost\r\n{}", (0..109).map(|at| format!("x-{at}: 1\r\n")).collect::<String>()));
+    let numbered =
+        |count| trailed(&format!("host: localhost\r\n{}", (0..count).map(|at| format!("x-{at}: 1\r\n")).collect::<String>()));
     let joined = trailed(&format!("x-t0: 1\r\n{}x-t1: 2\r\n", payload(900)));
     let moved = trailed(&format!("x-long: {}\r\n", "v".repeat(1_000)));
     // Extensions of `bytes` bytes as the connection counts them: behind a `;`, the first `;` not
@@ -5069,8 +5114,10 @@ async fn an_answer_more_behind_a_body_past_the_connections_limits_is_not_listed(
     let spread = |bytes: usize| format!("1;{}\r\na\r\n0;{}\r\n\r\n", "e".repeat(8_000), "e".repeat(bytes - 8_000));
     let cases = [
         ("the code review's long line moved among the trailers", 1, moved, false),
-        ("the security review's 110 lines read as trailers", 0, numbered.clone(), false),
-        ("the security review's 110 lines under the lower limit", 1, numbered, false),
+        ("110 lines read as trailers under the higher limit", 0, numbered(109), false),
+        ("110 lines read as trailers under the lower limit", 1, numbered(109), false),
+        ("91 lines read as trailers under the higher limit", 0, numbered(90), true),
+        ("91 lines read as trailers pass only the lower byte limit", 1, numbered(90), false),
         ("the security review's bytes with no line end joining a trailer", 1, joined, false),
         ("101 trailers", 0, lined(101), false),
         ("100 trailers", 0, lined(100), true),
@@ -5090,24 +5137,61 @@ async fn an_answer_more_behind_a_body_past_the_connections_limits_is_not_listed(
         ("a byte less over two lines", 1, spread(most - 1), true),
     ];
     let hyper_servers = [serve(false, limit(0)), serve(false, limit(1))];
-    let mut wrong = Vec::new();
+    let own_servers = [serve(true, limit(0)), serve(true, limit(1))];
+    let get = "GET / HTTP/1.1\r\nhost: localhost\r\n\r\n";
+    let alone = Stream { index: 0, writes: vec![get.as_bytes().to_vec()], closes: false, pipe: WIDE };
+    let reply = exchange(&hyper_servers[0], &alone).await.before.0;
+    assert_eq!(answers(&reply), [Answer { status: 200, apps: true }]);
+    assert!(reply.ends_with(b"\r\n\r\nhi"));
     for (name, index, body, listed) in cases {
         let verdict = answered_on_behind(&hyper_servers[index], index, chunked, &body).await;
-        let read =
-            format!("POST /read HTTP/1.1\r\nhost: localhost\r\n{chunked}\r\n{body}GET / HTTP/1.1\r\nhost: localhost\r\n\r\n");
+        let read = format!("POST /read HTTP/1.1\r\nhost: localhost\r\n{chunked}\r\n{body}{get}");
         let stream = Stream { index, writes: vec![read.into_bytes()], closes: false, pipe: WIDE };
-        let own = exchange(&serve(true, limit(index)), &stream).await;
-        let reads_on = answers(&own.before.0).len() == 2;
-        if matches!(verdict, Verdict::Listed(_)) != listed || reads_on != listed {
-            wrong.push((name, verdict, reads_on));
+        let own = exchange(&own_servers[index], &stream).await;
+        let first = before_answer(&own.before.0, 1).unwrap();
+        let second = &own.before.0[first.len()..];
+        if listed {
+            assert_eq!(verdict, Verdict::Listed(ANSWERED_ON), "{name}");
+            assert_eq!(second, reply, "{name}: the complete GET / reply");
+        } else {
+            assert!(matches!(verdict, Verdict::Unlisted(_) | Verdict::Laxer(_)), "{name}: {verdict:?}");
+            assert!(second.is_empty() && own.closed, "{name}: {own:?}");
         }
     }
-    assert!(wrong.is_empty(), "(verdict, Corten's connection read on): {wrong:?}");
+}
+
+/// The tenth class checks the last body's limits even when the app did not read it. The
+/// connection gave the same app answer as hyper in isolation and then closed, but the gate
+/// still fails closed when it cannot walk the body. See `docs/design.md#choice-own-http1`.
+#[tokio::test(start_paused = true)]
+async fn a_last_unread_body_past_a_limit_fails_the_tenth_class_closed() {
+    let base = stream(4_242, 24_673, &bases());
+    let unread = |trailers: usize| {
+        let lines = "x-t: 1\r\n".repeat(trailers);
+        format!("POST /unread HTTP/1.1\r\nhost: localhost\r\ntransfer-encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n{lines}\r\n")
+    };
+    let (hyper, own, wide) = (serve(false, limit(base.index)), serve(true, limit(base.index)), serve(false, WIDE));
+    let alone = Stream { index: base.index, writes: vec![unread(101).into_bytes()], closes: false, pipe: WIDE };
+    let theirs_alone = exchange(&hyper, &alone).await;
+    assert!(theirs_alone.closed && answers(&theirs_alone.before.0) == [Answer { status: 200, apps: true }], "{theirs_alone:?}");
+    let mut verdicts = Vec::new();
+    for trailers in [100, 101] {
+        let mut stream = base.clone();
+        stream.writes.last_mut().unwrap().extend_from_slice(unread(trailers).as_bytes());
+        let (theirs, ours) = (observed_exchange(&hyper, &stream).await, observed_exchange(&own, &stream).await);
+        if trailers == 101 {
+            let (_, last) = final_head(&ours.outcome.before.0).unwrap();
+            assert!(ours.outcome.closed && ours.outcome.after.0.is_empty(), "{:?}", ours.outcome);
+            assert_eq!(last, without_its_close(&theirs_alone.before.0), "Corten's answer is hyper's to the request alone");
+        }
+        verdicts.push(judged(&stream, [&hyper, &wide], &theirs, &ours, None).await.verdict);
+    }
+    assert_eq!(verdicts, [Verdict::Listed(ANSWERED_ON), Verdict::Laxer("own answers more requests than hyper")]);
 }
 
 /// The strict walk ([`chunked_in_the_grammar`]) ends a chunked body where Corten's connection's
-/// reader (`crate::h1::body`) ends it, and refuses one where it refuses it, at each limit that
-/// reader holds a body to and a byte either side (code should-fix 1, sixth round): the trailers'
+/// reader (`crate::h1::body`) ends it, and refuses one where it refuses it, at and immediately
+/// below each limit (code should-fix 1, sixth round): the trailers'
 /// bytes with the empty line behind them against the limit it is given, an empty line alone not
 /// counted; 100 trailers and 101; 16 KiB of extensions in a body and a byte less, behind a `;`,
 /// spaces before one, zeros before a size, zeros of the last size and over two lines.
@@ -5509,8 +5593,9 @@ async fn an_unsent_header_cannot_justify_a_400() {
 /// A server that refuses the head the last request takes past the limit, and closes before the
 /// rest of that request has gone, is compared by what it sent and by its close, not by the
 /// snapshot taken before the request: hyper sends 431 and closes with the request part unsent
-/// over a pipe that holds 64 bytes, and Corten's connection sends the same. Only the part of the
-/// request that went out to a connection that answered behind it is read as sent.
+/// over a pipe that holds 64 bytes, and Corten's connection sends the same. Each connection's
+/// bytes are read with the part of that request its own pipe took, and only where it answered
+/// behind it ([`Exchange::answered_input`]).
 #[tokio::test(start_paused = true)]
 async fn an_answer_to_a_last_request_cut_short_by_its_close_is_compared() {
     const LIMIT: usize = 700;
@@ -5561,6 +5646,39 @@ async fn a_tunnel_refusal_needs_the_whole_connect_on_each_connection() {
     for (theirs, ours) in [(64, full), (full, 64)] {
         assert_eq!(verdict(theirs, ours).await, Verdict::Unlisted("an answer's status differs"), "probes {theirs}, {ours}");
     }
+}
+
+/// Synthetic captures with identical answers but different accepted prefixes. Only Corten's
+/// capture can establish whether the stricter class applies to its refusal.
+#[tokio::test(start_paused = true)]
+async fn a_stricter_refusal_is_read_from_the_bytes_its_own_pipe_took() {
+    let stream = Stream {
+        index: 20_625,
+        writes: vec![
+            b"POST /read HTTP/1.1\r\nhost: localhost\r\ncontent-length: 3\r\ntransfer-encoding: chunked\r\nx-tail: ".to_vec()
+        ],
+        closes: false,
+        pipe: 64,
+    };
+    let probe = last_request(stream.index);
+    let (full, part) = (probe.len(), 64);
+    assert_eq!(full, 69);
+    let observed = |answer: &str, n| Exchange {
+        outcome: Outcome { before: Sent::default(), closed: false, after: answer.into(), closed_after: true },
+        submitted: [&stream.writes[0][..], &probe.as_bytes()[..n]].concat(),
+        probe: n,
+    };
+    let app = "HTTP/1.1 200 OK\r\nx-content-type-options: nosniff\r\ncontent-length: 6\r\ndate: -\r\n\r\nread 3";
+    let refusal = "HTTP/1.1 400 Bad Request\r\nconnection: close\r\ncontent-length: 0\r\ndate: -\r\n\r\n";
+    let (hyper, wide) = (serve(false, limit(stream.index)), serve(false, WIDE));
+    let verdict = async |theirs, ours| {
+        let (theirs, ours) = (observed(app, theirs), observed(refusal, ours));
+        judged(&stream, [&hyper, &wide], &theirs, &ours, Some(BOTH_FRAMINGS)).await.verdict
+    };
+    for (theirs, ours) in [(full, full), (part, full)] {
+        assert_eq!(verdict(theirs, ours).await, Verdict::Listed(BOTH_FRAMINGS), "probes {theirs}, {ours}");
+    }
+    assert_eq!(verdict(full, part).await, Verdict::Unlisted("own refuses a request the app answers on hyper"));
 }
 
 #[tokio::test(start_paused = true)]
@@ -5839,6 +5957,10 @@ fn the_gate_lists_only_the_exact_switch_differences() {
     assert!(half_close_held_behind_a_refused_connect((stream.as_bytes(), stream.as_bytes()), &silent, &tunnel_sent, &refused));
     assert!(!half_close_held_behind_a_refused_connect((stream.as_bytes(), stream.as_bytes()), &silent, &changed, &refused));
     assert!(!half_close_held_behind_a_refused_connect((stream.as_bytes(), stream.as_bytes()), &refused, &tunnel_sent, &refused));
+    // Neither capture can supply the other connection's missing bytes.
+    let cut_connect = &stream.as_bytes()[..stream.len() - 1];
+    assert!(!half_close_held_behind_a_refused_connect((cut_connect, stream.as_bytes()), &silent, &tunnel_sent, &refused));
+    assert!(!half_close_held_behind_a_refused_connect((stream.as_bytes(), cut_connect), &silent, &tunnel_sent, &refused));
     // The answers before the `CONNECT`'s are walked by their framing first, the same three ways:
     // not one whose length promises five bytes and carries two, nor a status line inside a body
     // taken for the answer to the request behind it.

@@ -13140,7 +13140,12 @@ rules something out.
     below: 400 begun by hyper, 431 whole from Corten), is of the first class only where the
     same replay sent whole what the cut began and differs from Corten's outcome by that class
     alone; no class was added or widened for it, and the first class's rule of complete
-    refusals applies to the replay, not to the cut it holds exact.
+    refusals applies to the replay, not to the cut it holds exact. A malformed head can also
+    reach the size limit behind an unused `Upgrade`. Both a 400 and a 431 are valid refusals
+    (RFC 9112 section 2.2; RFC 6585 section 5), but hyper can refuse earlier on the wide pipe
+    than it did on the narrow one. That replay does not establish which response was cut, so
+    the gate still fails with `an answer's status differs` rather than listing the difference
+    ([#2771 Differential gate follow-ups from the default flip's seventh reviews: a last request's body limits, control assertions and wording](https://github.com/corten-run/corten/issues/2771)).
 
     **No HTTP handoff.** The listener chooses Corten or hyper before reading a request. On
     Corten's path, only a committed HTTP/1.1 switch can take the socket out of the HTTP loop;
@@ -13350,9 +13355,12 @@ rules something out.
     (seed 6101301244 stream 11684, below). Two answers more, an answer more to another
     request, hyper's own refusal of that request, hyper's closed in either snapshot, or this
     connection's kept open, stays laxer, and
-    a laxer stream this judgment does not list stays laxer
+    a laxer stream this judgment does not list stays laxer. If the refusal's answer does not
+    match the fixture, the diagnostic replaces the reason, not the verdict: the report still
+    says `OWN IS LAXER` for a laxer stream
     (`one_answer_more_to_the_refused_body_is_listed_only_while_hyper_reads_it`,
-    `one_answer_more_to_the_refused_body_is_listed_only_framed_as_a_server_frames_one`). Where
+    `one_answer_more_to_the_refused_body_is_listed_only_framed_as_a_server_frames_one`,
+    `one_answer_more_to_the_refused_body_must_match_the_fixture`). Where
     the gate's last request finished the refused line, so that this connection closed only behind
     it, the close is taken where the answer ended, but only where it closed behind that request
     and not before, sent nothing behind it, the class is read from the bytes it accepted with
@@ -13424,7 +13432,8 @@ rules something out.
     its bytes and a CRLF, each trailer a field line and a CRLF, and an empty line, a CRLF alone,
     and inside this connection's limits on a body, as its reader counts them: less than 16 KiB of
     extensions in the body, with the zeros before a size's first other digit and the spaces and
-    tabs before a `;`, no more than 100 trailers, and trailers shorter than the stream's limit on a
+    tabs before a `;` (a size of only zeros keeps one zero uncounted), no more than 100 trailers,
+    and trailers shorter than the stream's limit on a
     head with the empty line behind them (framing that parser refuses, and such a body that breaks
     the grammar or passes a limit, this connection refuses and closes behind;
     `an_answer_more_behind_a_body_outside_the_grammar_is_not_listed`,
@@ -13465,14 +13474,25 @@ rules something out.
     would answer as hyper's does, which no class can see. Its reading of a head as refused is
     stricter than this connection where no parse of this connection's sees bytes the common
     parser refuses before the client's end, behind which it closes unanswered; that can only
-    leave a stream unlisted. The gate's generator reaches two of the body limits the walk holds,
-    each through the one edit a stream may have moving lines in among a body's trailers: more than
-    100 trailers, where a body that stops before its empty line takes the lines of a request with
-    more than a head may have (90 to 109 numbered lines) for trailers, that request's line removed
-    or moved; and trailers past 700 bytes, the lower limit on a head, where the edit swaps in a
-    request's long line (a value of up to 1,499 bytes, the line 1,507) or a body's bytes with no
-    line end, which join the next trailer into one line. No route it has comes near 16 KiB of
-    extensions in a body.
+    leave a stream unlisted. The gate's generator reaches two of the body limits the walk holds.
+    A body that stops before its empty line can take a following request's header lines as
+    trailers if an edit removes or moves the request line: that can exceed 100 trailers, or pass
+    700 trailer bytes with 100 or fewer lines and no long line, as `Host` and 90 numbered lines
+    do. An edit can also pass 700 bytes by swapping in a request's long line (a value of up to
+    1,499 bytes, the line 1,507) or a body's bytes with no line end, which join the next trailer
+    into one line. No route the generator has comes near 16 KiB of extensions in a body.
+
+    The tenth class checks the last body even if the app answered the request without reading
+    the body and the connection then closed. The walk cannot establish that the connection
+    consumed that body. Rather than waive a framing or size check, it leaves the stream
+    unlisted. This can fail a correct outcome: a last unread body over the trailer count,
+    trailer byte or extension limit gives `own answers more requests than hyper`, as can chunk
+    framing that only hyper accepts. `a_last_unread_body_past_a_limit_fails_the_tenth_class_closed`
+    covers the exclusion. Outside the tenth class, a body over the padding limit can give
+    `own answers fewer requests than hyper` when unread, or `an answer's status differs` when
+    read. Neither difference is listed
+    ([#2771 Differential gate follow-ups from the default flip's seventh reviews: a last request's body limits, control assertions and wording](https://github.com/corten-run/corten/issues/2771)).
+
     The fifth class also takes a whole `CONNECT` behind which the client closed its side, which
     Corten's refuses with its exact 501 and hyper's answers nothing to, but only where hyper's
     opens the tunnel, behind the same answers, when a replay sends the same writes from a client
@@ -13856,22 +13876,12 @@ rules something out.
     same complete 431 with `connection: close` (RFC 9110 section 5.4 requires a 4xx; RFC 6585
     section 5 defines 431) and close; hyper's pipe had taken 64 of the request's 69 bytes. The
     capture now takes the snapshot behind the last request whatever part of it went out and
-    records how many of its bytes each pipe took
+    records how many of its bytes each pipe took, and the judge then read as sent only the part
+    that went out to a connection that sent something behind it, so bytes neither such
+    connection was sent could not describe a request one of them answered or refused
     (`an_answer_to_a_last_request_cut_short_by_its_close_is_compared`, which fails with the old
-    capture). The judge walks each connection's accepted bytes separately, including its probe
-    prefix when it sent something behind the probe. A rule about a probe causing a close without
-    another answer also uses bytes that pipe took from the probe, as does the fourth class when
-    checking a cut refusal. No connection can borrow the other pipe's longer probe
-    prefix: the fifth class requires the whole CONNECT head on each connection, and a synthetic
-    unequal-probe control rejects the exact tunnel and refusal if either capture lacks its end
-    (`a_tunnel_refusal_needs_the_whole_connect_on_each_connection`). These captures record what
-    the pipe accepted by the exchange's end, not what the parser saw before answering: on the
-    four streams the closing drain let Corten's pipe take the last five bytes after its answer.
-    The gate does not infer that those bytes were parsed
-    ([#2760 Judge the gate's refusals by the bytes the judged connection took](https://github.com/corten-run/corten/issues/2760)).
-    The same follow-up pins `Quiet` to the size of `Duration` at compile time; neither the
-    stored timer layout nor the connection's work changes.
-    The four are alike in both builds, and so is stream 16977 of seed 6101454330,
+    capture; since the follow-ups below, each connection is judged by its own bytes). The four
+    are alike in both builds, and so is stream 16977 of seed 6101454330,
     which the old capture fails in the same way. The canonical long release gate moved no
     stream: built with all features and with the default ones, each with the stream trace,
     every listed stream has the class and trace it had before the fix (the runs of the change
@@ -14212,7 +14222,7 @@ rules something out.
     before a size and as the last size, and over two lines); a body a byte short of each is listed
     before and after, the controls, and this connection reads on behind each control and no other.
     The walk now holds each chunked body to those limits as this connection's reader counts them,
-    shown against that reader at each limit and a byte either side. Wording, checked by reading:
+    shown against that reader at and immediately below each limit. Wording, checked by reading:
     the generator reaches the limits on trailer lines and bytes, not the one on extensions (the
     security review measured generated bodies with up to 7 trailers, none over 100 in 234,240,000
     more streams, and, of 142 bodies past 700 trailer bytes, 4 with no long line; the code review
@@ -14295,6 +14305,29 @@ rules something out.
     connection accepted show no head the parser refuses, so the status code alone did not show
     the cut was hyper's own refusal. No answer to a refused body the class lists differs from
     the fixture's. The nine more seeds at 30,000 streams pass with each feature set.
+
+    The follow-ups of those reviews
+    ([#2760 Judge the gate's refusals by the bytes the judged connection took](https://github.com/corten-run/corten/issues/2760),
+    [#2771 Differential gate follow-ups from the default flip's seventh reviews: a last request's body limits, control assertions and wording](https://github.com/corten-run/corten/issues/2771))
+    changed the evidence the judge requires. It now uses each connection's accepted prefix;
+    it includes that pipe's part of the gate's last request only if the connection sent bytes
+    after it. A longer capture on hyper's side cannot complete the evidence needed for a
+    refusal on Corten's side (`a_stricter_refusal_is_read_from_the_bytes_its_own_pipe_took`). The fifth class needs the
+    whole `CONNECT` head in each pipe that answered, a replay's among them
+    (`a_tunnel_refusal_needs_the_whole_connect_on_each_connection`, and
+    `the_gate_lists_only_the_exact_switch_differences` for the replay). These are the bytes a
+    pipe took by the exchange's end, not the ones its connection had parsed when it answered: a
+    closing drain can take the rest of the request behind an answer, and the gate does not take
+    such bytes to have been read. Where this connection answered the stream's last request with
+    the app's answer before its body had all come and closed behind, its pipe can have refused
+    the rest of the stream's writes; the tenth class then walks the rest of that body from the
+    writes, never a head, an earlier body or the gate's last request, and the head must be in
+    this connection's bytes (stream 33002 of seed 6100000013, listed before and after;
+    `an_early_close_after_an_app_answer_still_needs_the_request_head`). `Quiet` is held to the
+    size of a `Duration` at compile time, with no change to the connection. The limits test's
+    controls are held to the tenth class and to the exact answer to `GET /` this connection
+    sends behind the body, and a laxer stream whose refused body's answer is not the fixture's
+    keeps its laxer verdict, so its failure still says `OWN IS LAXER`.
 
     Hosted coverage starts at the merge that adds the long run to required CI. The required
     run normally tests the pull request's candidate merge as it stood when checked, and runs again
