@@ -10970,7 +10970,16 @@ rules something out.
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
 
-    Last checked: 2026-11-29, the allocation receipts, tables and verdicts of hosted runs
+    Last checked: 2026-12-06, the preceding entry-only parked-FIN fixture at `ecff0ec522`:
+    one [hosted Request Cost job](https://github.com/corten-run/corten/actions/runs/47608763914/job/145953360332)
+    reused identical binaries and reported 10 to 22 instructions of spread in the four refusal
+    rows. All twelve instruction and four allocation windows recorded 1,240 serial sockets, and
+    every allocation window recorded 9,000 serving allocations and 9,000 serving frees per
+    1,000 counted sockets. The completed-poll fixture on Linux with Valgrind 3.24.0
+    and the probe from `2f4ea4e1b` recorded 8 to 34 instructions of spread in the same
+    four rows, the same socket totals, and 9,000 allocations and frees in each allocation
+    window. These check single-binary repeatability, not independent builds or cycles;
+    2026-11-29, the allocation receipts, tables and verdicts of hosted runs
     [46338915163](https://github.com/corten-run/corten/actions/runs/46338915163) on `c21cbd8d4`
     and [46344582159](https://github.com/corten-run/corten/actions/runs/46344582159) on `1d1feff61`,
     the final local run of the hosted subset and the paced and unpaced turnover allocation
@@ -12165,10 +12174,13 @@ rules something out.
     failed is such an error, wherever the read is. The header timeout, which the connection's
     watch reports as a read's `TimedOut`, ends the reading as the client's clean end does: in the
     read for a head, in a read of an upload a task still holds behind its whole answer (the
-    connection is idle from that answer's flush), in the read past a body its app dropped, and
-    in the look past an upload given up. The look for the client's end is made only while a
-    request is answered or behind answers not yet flushed, never while the connection is idle,
-    the only time its watch expires it, so it never meets the header timeout. A send that fails while the connection reads a head ends it as the client's end
+    connection is idle from that answer's flush), and in the read past a body its app dropped.
+    The watch expires only while idle: from accept to the first head or from the last answer's
+    flush to the next head. A look for the client's end runs only while a request is answered
+    or behind unflushed answers, so it never meets the header timeout. The ordinary look
+    asserts this in debug builds; its release fallback is still the reset-style close. The
+    look past an upload given up keeps its defensive timeout arm, with no change to release
+    code. A send that fails while the connection reads a head ends it as the client's end
     does, below; the delivery behind it finds that failure again only because the transport
     repeats it, as on `main`, and a transport whose write fails once and then waits is waited
     for under the send timeout. Before this round a look
@@ -12222,18 +12234,27 @@ rules something out.
     the connection is idle from that answer's flush, and so can the read past a body the task
     then drops; both took it for a failed read, so the close tried its shutdown once, where
     `main` ended the body's read and waited for the shutdown. They now end the reading as a
-    clean end does, and the task's read still fails (`Broken::Reading`)
-    (`an_upload_read_past_the_header_timeout_waits_for_the_shutdown`, its `dropped` twin, and a
-    third under a send timeout that bounds that wait), as does the look past an upload given up
-    (`a_look_past_an_upload_that_meets_the_header_timeout_ends_the_reading_as_a_clean_end_does`).
-    The look before a request is left as it was: it never meets the header timeout (above), and
-    telling the two apart there, in its own arm or in the look's read, cost `close-own` about 20
-    instructions a request in nine counts each, past this change's bound. The same
-    review found no test held the send's failure while a head is read:
+    clean end does. The upload test asserts `Broken::Reading`, not `Broken::Closed`
+    (`an_upload_read_past_the_header_timeout_waits_for_the_shutdown` and a variant under a send
+    timeout that bounds the shutdown; the `dropped` twin checks the close with no reader).
+    The test of the defensive arm in the look past an upload given up
+    (`a_look_past_an_upload_that_meets_the_header_timeout_ends_the_reading_as_a_clean_end_does`)
+    builds an already expired connection; a serving connection cannot reach that arm. Telling
+    the two errors apart in release in the ordinary look, in its own arm or in the look's read,
+    cost `close-own` about 20 instructions a request in nine counts each, past this change's bound.
+    The same review found no test held the send's failure while a head is read:
     `a_send_that_fails_while_a_head_is_read_ends_the_connection_by_its_delivery_and_close` takes
     a writer that fails once, before the read and behind it, since one that keeps failing ends
     the connection the same way on both paths. Each test failed before its fix, or with that
     arm returning the error.
+
+    hyper 1.12.0's HTTP/1 dispatcher checks the incoming body's channel for room before it reads.
+    Its decoder reaches the same `Watched` transport when buffered input is exhausted, and sends
+    that read's error to the body as a hyper body error. On both connections the header timeout
+    is observed on a transport read. Hyper can read ahead while its body channel has room, so
+    an upload's read there may fail at expiry even while the task holds the body unread; a
+    task that holds the body without reading can also defer that read and keep the connection
+    open past the timeout.
 
     A known EOF arms a quiet `send_timeout` (60 seconds by default) after output has flushed;
     output progress restarts the interval and a blocked write or flush has its own timeout.
@@ -12313,7 +12334,10 @@ rules something out.
 
     *Decision: a minimum quiet bound under `send_timeout(None)`.* After a known FIN, or at
     the discard cap, a quiet wait is bounded at 60 seconds (`QUIET`, the default send
-    timeout) even when the send timeout is `None`. Behind a proxy, the proxy's clean close of
+    timeout) even when the send timeout is `None`. That floor bounds only the quiet wait,
+    not transport shutdown. With `send_timeout(None)`, an orderly close can wait without a
+    timeout for TLS to send `close_notify`, holding the connection's place under
+    `max_connections`; plain TCP shutdown does not wait. Behind a proxy, the proxy's clean close of
     its upstream connection is how its client's abort arrives, and the server cannot tell it
     from a half-close, so without the floor that abort would hold work without end. Before
     this round `None` removed the bound too. Reversal: no bound under `None`. With both
@@ -12367,15 +12391,15 @@ rules something out.
     timer inside a catch as a deadline does ([Choice 77](#choice-deadline-timer), item 8), and
     gives each connection the answer; while the server serves, the panic's report is written
     once, as it starts, and no client can make it be written again. Graceful shutdown is not
-    covered: a connection of either kind that is past its `serve_wrapped` step (with no step of
-    the app's own, every one) and still open when shutdown begins waits for the grace period on
-    a timer, and so does `app::run` itself; making that timer panics on such a runtime and ends
-    that task with its report, once for each such connection and once for the server. A
-    connection whose step is still pending when its task sees that shutdown has begun ends
-    there, without a timer, and does not panic; a step that has finished by then, even one that
-    finished after shutdown began, is past its step, since the task polls the step first. That
-    was so before this change, which leaves it as it was. Without a clock the connection makes no timer. There
-    is no quiet bound: after a known FIN or at the discard cap, a handler or stream that waits
+    covered: a connection of either kind whose HTTP future is still pending when its task
+    sees the shutdown makes the grace timer, and so does `app::run` itself. Making that timer
+    panics on such a runtime, once for each such connection task and once for the server.
+    The task polls its `serve_wrapped` step before checking for shutdown, so a successful step
+    can start HTTP even after shutdown begins. A pending step ends without a timer, and a
+    completed HTTP future skips the timer because it too is polled before checking for shutdown.
+    That was so before this change, which leaves it as it was. Without a clock Corten's own
+    connection makes neither its quiet-wait nor its closing-drain timer. There is no quiet
+    bound: after a known FIN or at the discard cap, a handler or stream that waits
     holds the connection until it answers or ends (a handler with a deadline is answered 500
     there, as that item says, and one with `deadline(None)` is held without bound), and only a
     write that stalls past the send timeout, which keeps its own clock, ends it. There is no
@@ -15626,6 +15650,8 @@ rules something out.
     feature set, including the nine additional seeds. At the canonical seed, all 1,724 listed
     streams with all features and all 1,686 with default features matched the [hosted baseline](https://github.com/corten-run/corten/actions/runs/47563128950/job/145813306228)
     at `a76c0f3d65` by stream number, class and replay flag. Neither build had a failure or a changed pin;
+    2026-12-05, the header timeout and graceful-shutdown poll order at `a76c0f3d65`, including
+    hyper 1.12.0's body dispatcher and decoder against Corten's shared `Watched` transport;
     2026-12-06, at `007aafaa24`, after the early close a final request asks for: 89 release tests
     passed with each feature set, the canonical totals were the same and the nine seeds' 270,000
     streams had no failure. The stream-by-stream comparison was not repeated.

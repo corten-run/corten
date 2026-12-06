@@ -781,7 +781,7 @@ jobs:
               firefox-feeds) test "$(cat "$RUNNER_TEMP/ran")" = listings-resources ;;
               *) exit 1 ;;
             esac
-            echo "Skipped $SMOKE_GROUP browser tests: only listed placement analysis files and optional changelog notes changed."
+            echo "Skipped $SMOKE_GROUP browser tests: only listed standalone placement files and optional changelog notes changed."
             exit 0
           fi
           if [ "$APPARATUS_DECISION" = skip ]; then
