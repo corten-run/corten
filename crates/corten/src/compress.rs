@@ -36,13 +36,13 @@ use std::{
     cell::RefCell,
     io::Write,
     sync::{
-        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
         Arc, OnceLock,
+        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
     },
 };
 
 use bytes::Bytes;
-use http::{header, HeaderMap, HeaderValue, StatusCode};
+use http::{HeaderMap, HeaderValue, StatusCode, header};
 use http_body::Body as HttpBody;
 
 use crate::{body::Body, response::Response};
@@ -577,18 +577,28 @@ fn no_transform(line: &HeaderValue) -> bool {
 /// (`page::VARY`, `page::VARY_LANGUAGE`) does not name it, and every page has one: a line is
 /// compared with those before it is split, and a test holds the two to what splitting them finds.
 pub(crate) fn vary(headers: &mut HeaderMap) {
-    let page = |line: &&HeaderValue| {
-        let line = line.as_bytes();
-        line == crate::page::VARY.as_bytes() || line == crate::page::VARY_LANGUAGE.as_bytes()
-    };
-    let already = headers
-        .get_all(header::VARY)
-        .iter()
-        .filter(|line| !page(line))
-        .filter_map(|v| v.to_str().ok())
-        .any(|v| v.split(',').map(str::trim_ascii).any(|f| f.eq_ignore_ascii_case("accept-encoding") || f == "*"));
-    if !already {
-        headers.append(header::VARY, HeaderValue::from_static("accept-encoding"));
+    fn covers(line: &HeaderValue) -> bool {
+        let bytes = line.as_bytes();
+        bytes != crate::page::VARY.as_bytes()
+            && bytes != crate::page::VARY_LANGUAGE.as_bytes()
+            && line
+                .to_str()
+                .is_ok_and(|v| v.split(',').map(str::trim_ascii).any(|f| f.eq_ignore_ascii_case("accept-encoding") || f == "*"))
+    }
+    const ENCODING: HeaderValue = HeaderValue::from_static("accept-encoding");
+    // `entry` reserves a slot even for an occupied key. Don't grow a full map just to read its lines.
+    if headers.keys_len() == headers.capacity() && headers.get_all(header::VARY).iter().any(covers) {
+        return;
+    }
+    match headers.entry(header::VARY) {
+        header::Entry::Vacant(entry) => {
+            entry.insert(ENCODING);
+        }
+        header::Entry::Occupied(mut entry) => {
+            if !entry.iter().any(covers) {
+                entry.append(ENCODING);
+            }
+        }
     }
 }
 
@@ -759,7 +769,7 @@ mod tests {
     use super::*;
     use crate::{
         http::Request,
-        router::{get, Table},
+        router::{Table, get},
     };
     use http_body_util::BodyExt;
 
@@ -847,6 +857,21 @@ mod tests {
                 assert_eq!(lines, [line.as_str(), "accept-encoding"]);
             }
         }
+    }
+
+    #[test]
+    fn a_full_map_with_a_later_vary_line_covering_encoding_needs_no_room() {
+        let mut headers = HeaderMap::new();
+        headers.append(header::VARY, HeaderValue::from_static("accept"));
+        headers.append(header::VARY, HeaderValue::from_static("origin, ACCEPT-ENCODING"));
+        let capacity = headers.capacity();
+        for n in 1..capacity {
+            headers.insert(header::HeaderName::try_from(format!("x-{n}")).unwrap(), HeaderValue::from_static(""));
+        }
+        assert_eq!(headers.keys_len(), capacity);
+        vary(&mut headers);
+        assert_eq!(headers.capacity(), capacity);
+        assert_eq!(headers.get_all(header::VARY).iter().count(), 2);
     }
 
     #[test]
