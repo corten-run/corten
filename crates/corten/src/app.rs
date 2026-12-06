@@ -526,6 +526,8 @@ pub(crate) struct Connections {
     pub head: usize,
     pub send_timeout: Option<Duration>,
     pub max: Option<usize>,
+    /// [`App::per_core`].
+    pub per_core: bool,
     /// How long a connection may go on once shutdown begins, set by `run` (`App::drain`).
     pub drain: Drain,
     /// [`App::own_http1`].
@@ -612,6 +614,7 @@ impl Default for Connections {
             head: REQUEST_HEAD,
             send_timeout: Some(Duration::from_secs(60)),
             max: None,
+            per_core: false,
             drain: Drain { grace: GRACE, most: GRACE.max(DEADLINE), each: false },
             own: default_own_http1(),
         }
@@ -1293,6 +1296,22 @@ impl<M: Middleware> App<M> {
     pub fn max_connections(mut self, max: usize) -> Self {
         assert!(max > 0, "corten: max_connections is at least 1");
         self.connections.max = Some(max);
+        self
+    }
+
+    /// On Linux, serves a connection on the single-threaded Tokio runtime that accepted it.
+    /// There is one worker per available CPU (not pinned), shared by serves in the process.
+    /// Intended for many concurrent requests waiting on timers or asynchronous I/O. Without
+    /// this setting, and off Linux, connections run on the runtime that called [`serve`].
+    ///
+    /// This applies to [`serve_on`] and [`serve_wrapped`] too: workers take turns accepting
+    /// from each listener. The router, kept answers, connection cap, timeouts and shutdown are
+    /// still one server's. App tasks stay on the caller's runtime. `tokio::spawn` in a handler
+    /// stays on its worker; `block_in_place` panics. Move blocking work to `spawn_blocking`.
+    /// A pool opened in `main` can wake another runtime for every operation; measure with
+    /// production traffic before dividing a pool among workers, opening each on its worker.
+    pub fn per_core(mut self) -> Self {
+        self.connections.per_core = true;
         self
     }
 
@@ -2057,23 +2076,104 @@ pub(crate) async fn serve_router<L, W, F, Io, E, D>(
     if connections.head > HYPER_BUFFER {
         http.max_buf_size(connections.head);
     }
-    let servers = listeners.into_iter().map(|listener| {
-        let (wrap, http, router, held) = (wrap.clone(), http.clone(), router.clone(), held.clone());
-        serve_listener(listener, wrap, http, router, held, watch.clone())
-    });
+    let server = |source| serve_listener(source, wrap.clone(), http.clone(), router.clone(), held.clone(), watch.clone());
     let drain = connections.drain;
     let stopping = async {
         stop.await;
         let _ = stopped.send(Some(Closing { began: tokio::time::Instant::now(), drain }));
     };
-    let ((), counts) = join(stopping, join_all(servers)).await;
-    let cut: usize = counts.into_iter().sum();
+    let serving = async {
+        if connections.per_core && cfg!(target_os = "linux") {
+            let mut loops = tokio::task::JoinSet::new();
+            // One pending accept per address. None reserves a place while another address is
+            // ready, and an accept of a custom listener is not cancelled when another wins.
+            let accepts = stream::select_all(listeners.into_iter().map(|listener| {
+                stream::unfold(listener, |mut listener| async move { Some((listener.accept().await, listener)) }).boxed()
+            }));
+            let shared = Arc::new(tokio::sync::Mutex::new(accepts));
+            for worker in workers() {
+                loops.spawn_on(server(Source::Shared(shared.clone())), worker);
+            }
+            drop(shared);
+            let mut cut = 0;
+            while let Some(ended) = loops.join_next().await {
+                match ended {
+                    Ok(n) => cut += n,
+                    Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+                    Err(error) => panic!("corten: connection worker ended: {error}"),
+                }
+            }
+            cut
+        } else {
+            join_all(listeners.into_iter().map(|listener| server(Source::One(listener)))).await.into_iter().sum::<usize>()
+        }
+    };
+    let ((), cut) = join(stopping, serving).await;
     if cut > 0 && drain.each {
         let (grace, most) = (drain.grace, drain.most);
         tracing::warn!("corten: closed {cut} connection(s) still answering after shutdown began, each once the longer of the grace ({grace:?}) and its request's deadline had passed (at most {most:?})");
     } else if cut > 0 {
         let most = drain.most;
         tracing::warn!("corten: closed {cut} connection(s) still answering {most:?} after shutdown began");
+    }
+}
+
+/// Process-wide so work a handler spawns can outlive its server. A worker has its own timer
+/// wheel and I/O driver. The app's tasks and shutdown stay on the caller's runtime.
+fn workers() -> &'static [tokio::runtime::Handle] {
+    static WORKERS: std::sync::OnceLock<Vec<tokio::runtime::Handle>> = std::sync::OnceLock::new();
+    WORKERS.get_or_init(|| {
+        let count = std::thread::available_parallelism().map_or(1, |count| count.get());
+        (0..count)
+            .map(|n| {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("corten: could not start a worker runtime");
+                let handle = runtime.handle().clone();
+                std::thread::Builder::new()
+                    .name(format!("corten-core-{n}"))
+                    .spawn(move || runtime.block_on(std::future::pending::<()>()))
+                    .expect("corten: could not start a worker thread");
+                handle
+            })
+            .collect()
+    })
+}
+
+/// A worker waits its turn *before* reserving a connection slot. Each listening address keeps
+/// exactly the original socket, backlog and one outstanding accept, including for HTTPS. Tokio
+/// registers the accepted TCP stream on the accepting worker's reactor. No request takes this
+/// mutex; its FIFO order distributes connections among waiting workers.
+type Accepts<I, A> = stream::SelectAll<stream::BoxStream<'static, (I, A)>>;
+
+enum Source<L: Listener> {
+    One(L),
+    Shared(Arc<tokio::sync::Mutex<Accepts<L::Io, L::Addr>>>),
+}
+
+impl<L: Listener> Source<L> {
+    async fn next(
+        &mut self,
+        open: &Option<Arc<tokio::sync::Semaphore>>,
+    ) -> Option<((L::Io, L::Addr), Option<tokio::sync::OwnedSemaphorePermit>)> {
+        let place = async {
+            match open {
+                Some(open) => Some(open.clone().acquire_owned().await.expect("the semaphore is never closed")),
+                None => None,
+            }
+        };
+        match self {
+            Self::One(listener) => {
+                let permit = place.await;
+                Some((listener.accept().await, permit))
+            }
+            Self::Shared(shared) => {
+                let mut turn = shared.lock().await;
+                let permit = place.await;
+                turn.next().await.map(|io| (io, permit))
+            }
+        }
     }
 }
 
@@ -2147,7 +2247,7 @@ impl std::task::Wake for Heard {
 /// request's head (the step included) only as long as it allows, and with `held.open`, a
 /// connection is accepted only once one of its permits is free.
 async fn serve_listener<L, W, F, Io, E, D>(
-    mut listener: L,
+    mut source: Source<L>,
     wrap: Arc<W>,
     http: hyper::server::conn::http1::Builder,
     router: Router,
@@ -2166,15 +2266,8 @@ where
     // closed because shutdown's drain ran out sends first, to be counted.
     let (alive, mut closed) = tokio::sync::mpsc::channel::<()>(1);
     loop {
-        let permit = match &held.open {
-            None => None,
-            Some(open) => tokio::select! {
-                permit = open.clone().acquire_owned() => Some(permit.expect("the semaphore is never closed")),
-                _ = stop.wait_for(Option::is_some) => break,
-            },
-        };
-        let (io, addr) = tokio::select! {
-            accepted = listener.accept() => accepted,
+        let ((io, addr), permit) = tokio::select! {
+            accepted = source.next(&held.open) => match accepted { Some(io) => io, None => break },
             _ = stop.wait_for(Option::is_some) => break,
         };
         let addr: &dyn std::any::Any = &addr;
@@ -2273,7 +2366,7 @@ where
             }
         });
     }
-    drop(listener);
+    drop(source);
     drop(alive);
     let mut cut = 0;
     while closed.recv().await.is_some() {

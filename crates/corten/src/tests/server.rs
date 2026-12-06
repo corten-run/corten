@@ -15,6 +15,95 @@ fn only_one_forces_the_own_http1_test_default() {
     assert_eq!(crate::app::Connections::default().own, forced);
 }
 
+/// A single listener supplied by an app (also the HTTPS case) uses the available workers;
+/// a connection never moves, the limit is taken before its handshake, and stopping the app
+/// drains all workers, including the one waiting for a place.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_serves_one_listener_with_one_limit_and_one_shutdown() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let calls = Arc::new(AtomicUsize::new(0));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let routes = Table::new().route("/", get(|| async { std::thread::current().name().unwrap().to_owned() }));
+    let app = App::new(Routes::from(routes)).per_core().max_connections(2);
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let handshakes = calls.clone();
+    let idle = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let other = idle.local_addr().unwrap();
+    let server = tokio::spawn(crate::app::run(
+        vec![idle, listener],
+        move |io| {
+            handshakes.fetch_add(1, Ordering::SeqCst);
+            crate::app::plain(io)
+        },
+        app,
+        async {
+            let _ = stopped.await;
+        },
+    ));
+    let ask = b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n";
+    let mut workers = std::collections::BTreeSet::new();
+    for _ in 0..8 {
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream.write_all(ask).await.unwrap();
+        let worker = read_answer(&mut stream).await.1;
+        assert!(worker.starts_with("corten-core-"));
+        stream.write_all(ask).await.unwrap();
+        assert_eq!(read_answer(&mut stream).await.1, worker);
+        workers.insert(worker);
+    }
+    if std::thread::available_parallelism().unwrap().get() > 1 {
+        assert!(workers.len() > 1, "one listener used only {workers:?}");
+    }
+    let mut held = Vec::new();
+    for _ in 0..2 {
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream.write_all(ask).await.unwrap();
+        read_answer(&mut stream).await;
+        held.push(stream);
+    }
+    let mut next = tokio::net::TcpStream::connect(other).await.unwrap();
+    next.write_all(ask).await.unwrap();
+    let wait = tokio::time::timeout(Duration::from_millis(100), next.read_u8()).await;
+    assert!(wait.is_err());
+    assert_eq!(calls.load(Ordering::SeqCst), 10, "no handshake past the cap");
+    drop(held.pop());
+    assert!(tokio::time::timeout(Duration::from_secs(5), read_answer(&mut next)).await.is_ok());
+    held.push(next);
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap().unwrap();
+    for mut stream in held {
+        assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
+    }
+    assert!(tokio::net::TcpStream::connect(addr).await.is_err());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_expires_partial_heads_on_all_workers() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = App::new(Routes::new()).per_core().header_timeout(Duration::from_millis(200));
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(crate::app::run(vec![listener], crate::app::plain, app, async {
+        let _ = stopped.await;
+    }));
+    let mut held = Vec::new();
+    for _ in 0..8 {
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n").await.unwrap();
+        held.push(stream);
+    }
+    for mut stream in held {
+        assert_eq!(tokio::time::timeout(Duration::from_secs(3), stream.read(&mut [0])).await.unwrap().unwrap(), 0);
+    }
+    stop.send(()).unwrap();
+    server.await.unwrap().unwrap();
+}
+
 /// Whether this system has an IPv6 loopback address to listen on.
 fn has_ipv6_loopback() -> bool {
     std::net::TcpListener::bind("[::1]:0").is_ok()
