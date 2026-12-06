@@ -2319,36 +2319,122 @@ test("Request Cost does not load the Catalog policy module", t => {
   assert.match(catalog.stderr, /Catalog module must not load here/);
 });
 
-test("Request Cost runs for pull requests alone, in one job that always scopes, counts only what the scope selects and asks nothing of the token", () => {
+test("Request Cost pairs two disjoint reads and requires one verdict, even when a prerequisite fails", (t) => {
   const source = readFileSync(new URL(".github/workflows/request-cost.yml", root), "utf8");
   const requestCost = parse(source);
   assert.deepEqual(requestCost.on, { pull_request: null });
   assert.deepEqual(requestCost.permissions, { contents: "read" });
-  assert.deepEqual(Object.keys(requestCost.jobs), ["request-cost"]);
-  const { if: when, permissions, steps } = requestCost.jobs["request-cost"];
-  assert.deepEqual([when, permissions], [undefined, undefined]);
-  // The readings' end is set in the job's first step, so what comes before them is in its time.
-  assert.match(steps[0].run, /^echo "STOP_AT=\$\(\(\$\(date \+%s\) \+ \d+\)\)" >> "\$GITHUB_ENV"$/);
-  // The merge base is found in the history, and the token is not left in the checkout.
-  assert.deepEqual(steps[1].with, { "fetch-depth": 0, "persist-credentials": false });
-  // The scope's step runs for every pull request, and every step after it by what it said: a
-  // scope that said neither true nor false fails the job, and is not a skip.
-  const scope = steps.findIndex(step => step.run === "node scripts/benchmark-scope.mjs request-cost");
-  assert.deepEqual(steps.slice(1, scope + 1).map(step => [step.uses?.split("@")[0] ?? step.id, step.if]), [["actions/checkout", undefined], ["actions/setup-node", undefined], ["scope", undefined]]);
-  assert.deepEqual(steps.slice(scope + 1).map(step => step.if), ["steps.scope.outputs.run == 'false'",
-    "steps.scope.outputs.run != 'true' && steps.scope.outputs.run != 'false'", ...Array(4).fill("steps.scope.outputs.run == 'true'")]);
-  assert.match(steps[scope + 1].run, /^echo "Not counted, .*" >> "\$GITHUB_STEP_SUMMARY"$/);
-  assert.match(steps[scope + 2].run, /\nexit 1\n$/);
-  // The builds and the readings are the kit's controller's, which job.test.mjs runs.
-  assert.deepEqual(steps.slice(scope + 4, scope + 6).map(step => step.run.match(/^bash bench\/request-cost\/job\.sh .*$/m)?.[0]),
-    ['bash bench/request-cost/job.sh build "$RUNNER_TEMP/request-cost"', 'bash bench/request-cost/job.sh read "$RUNNER_TEMP/request-cost" "$cpu" --reuse-identical']);
-  const report = steps.at(-1).run;
-  assert.match(report, /^node bench\/request-cost\/compare\.mjs .* --collection "\$builds\/collection" >/m);
-  // A fork's run has a token that reads and no secrets, and a description is whatever its author
-  // typed: it is read from the event's file, never written into a script.
+  assert.deepEqual(Object.keys(requestCost.jobs), ["prepare", "read", "request-cost"]);
+  const { prepare, read, "request-cost": verdict } = requestCost.jobs;
+  for (const job of [prepare, read, verdict]) {
+    assert.equal(job.permissions, undefined);
+    const checkout = job.steps.find(step => step.uses?.startsWith("actions/checkout@"));
+    assert.deepEqual(checkout.with, { "fetch-depth": 0, "persist-credentials": false });
+    for (const step of job.steps) for (const value of Object.values(step.env ?? {})) {
+      // GitHub admits status functions in `if`, not in `env`.
+      assert.doesNotMatch(value, /\b(?:always|cancelled|failure|success)\s*\(/);
+    }
+  }
+  assert.deepEqual(prepare.outputs, { run: "${{ steps.scope.outputs.run }}", rustc: "${{ steps.build.outputs.rustc }}" });
+  const scope = prepare.steps.findIndex(step => step.run === "node scripts/benchmark-scope.mjs request-cost");
+  assert.deepEqual(prepare.steps.slice(0, scope + 1).map(step => [step.uses?.split("@")[0] ?? step.id, step.if]),
+    [["actions/checkout", undefined], ["actions/setup-node", undefined], ["scope", undefined]]);
+  assert.deepEqual(prepare.steps.slice(scope + 1).map(step => step.if), [
+    "steps.scope.outputs.run != 'true' && steps.scope.outputs.run != 'false'", ...Array(3).fill("steps.scope.outputs.run == 'true'"),
+  ]);
+  assert.match(prepare.steps[scope + 1].run, /\nexit 1\n$/);
+  const buildStep = prepare.steps.at(-2);
+  assert.equal(buildStep.id, "build");
+  assert.match(buildStep.run, /^version=\$\(rustc \+stable --version\)$/m);
+  assert.match(buildStep.run, /^node bench\/request-cost\/shards\.mjs compiler "\$version" > \/dev\/null$/m);
+  assert.match(buildStep.run, /^printf 'rustc=%s\\n' "\$version" >> "\$GITHUB_OUTPUT"$/m);
+  assert.match(buildStep.run, /^bash bench\/request-cost\/job\.sh build "\$RUNNER_TEMP\/request-cost"$/m);
+  assert.deepEqual([read.needs, read.if, read.strategy],
+    ["prepare", "needs.prepare.outputs.run == 'true'", { "fail-fast": false, matrix: { part: ["kept", "turnover"] } }]);
+  assert.match(read.steps[0].run, /^echo "STOP_AT=\$\(\(\$\(date \+%s\) \+ 2160\)\)" >> "\$GITHUB_ENV"$/);
+  assert.deepEqual(read.steps.at(-2).env, { PART: "${{ matrix.part }}" });
+  const collect = read.steps.at(-2).run;
+  assert.match(collect, /^node bench\/request-cost\/shards\.mjs restore "\$builds"$/m);
+  assert.match(collect, /^bash bench\/request-cost\/job\.sh read "\$builds" "\$cpu" --reuse-identical --part "\$PART"$/m);
+  assert.match(collect, /^node bench\/request-cost\/shards\.mjs seal "\$builds" "\$PART" /m);
+  assert.deepEqual([verdict.needs, verdict.if, verdict.steps[0].if], [["prepare", "read"], "${{ always() }}", "${{ !cancelled() }}"]);
+  assert.deepEqual(verdict.steps[0].env, {
+    PREPARE_RESULT: "${{ needs.prepare.result }}", PLAN_RUN: "${{ needs.prepare.outputs.run }}", READ_RESULT: "${{ needs.read.result }}",
+  });
+  assert.equal(verdict.steps[0].id, "prerequisites");
+  assert.ok(verdict.steps.slice(1, -2).every(step => step.if === "${{ success() && !cancelled() && needs.prepare.outputs.run == 'true' }}"));
+  const attempt = "${{ github.run_id }}-${{ github.run_attempt }}";
+  const upload = job => job.steps.find(step => step.uses?.startsWith("actions/upload-artifact@"));
+  const download = job => job.steps.filter(step => step.uses?.startsWith("actions/download-artifact@"));
+  const build = `request-cost-build-${attempt}`;
+  assert.equal(upload(prepare).with.name, build);
+  assert.equal(download(read)[0].with.name, build);
+  assert.equal(upload(read).with.name, `request-cost-evidence-${attempt}-` + "${{ matrix.part }}");
+  assert.deepEqual(download(verdict).map(step => step.with.name),
+    [build, `request-cost-evidence-${attempt}-kept`, `request-cost-evidence-${attempt}-turnover`]);
+  assert.ok([...download(read), ...download(verdict)].every(step =>
+    step.uses === "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333"
+    && !("run-id" in step.with) && !("merge-multiple" in step.with)));
+  const compare = verdict.steps.at(-3);
+  const report = compare.run;
+  assert.equal(compare.id, "compare");
+  assert.deepEqual(compare.env, { BUILD_RUSTC: "${{ needs.prepare.outputs.rustc }}" });
+  assert.match(report, /^node bench\/request-cost\/shards\.mjs compiler "\$BUILD_RUSTC" > \/dev\/null$/m);
+  assert.match(report, /^build_seconds=\$\(node bench\/request-cost\/shards\.mjs build-seconds "\$builds"\)$/m);
+  assert.ok(report.indexOf("shards.mjs build-seconds") < report.indexOf("shards.mjs assemble"));
+  assert.ok(report.indexOf("shards.mjs assemble") < report.indexOf("compare.mjs"));
+  assert.match(report, /^node bench\/request-cost\/compare\.mjs .* --collection "\$joined\/collection" >/m);
+  assert.match(report, /^ +echo "Run \$GITHUB_RUN_ID, attempt \$GITHUB_RUN_ATTEMPT, on /m);
+  assert.match(report, /Build seconds: \$build_seconds\./);
+  assert.match(report, /^ +printf 'Compiler: %s\.\\n' "\$BUILD_RUSTC"$/m);
+  assert.match(report, /^echo "Request Cost SHA-256: /m);
   assert.doesNotMatch(source, /secrets\.|github\.token|GITHUB_TOKEN/);
-  assert.deepEqual(source.match(/\$\{\{[^}]*\}\}/g).filter(expression => !/^\$\{\{ (github\.workflow|github\.ref) \}\}$/.test(expression)), []);
   assert.ok(report.includes(`jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH"`));
+  const complete = verdict.steps.at(-2);
+  assert.equal(complete.if, "${{ always() }}");
+  assert.deepEqual(complete.env, {
+    PREREQUISITES_RESULT: "${{ steps.prerequisites.outcome }}",
+    PLAN_RUN: "${{ needs.prepare.outputs.run }}", COMPARE_RESULT: "${{ steps.compare.outcome }}",
+  });
+  const cancelled = verdict.steps.at(-1);
+  assert.equal(cancelled.if, "${{ cancelled() }}");
+  assert.match(cancelled.run, /\nexit 1\n$/);
+
+  // Run the actual prerequisite script, including the two passing outcomes and false
+  // scope combined with failed preparation. No GitHub, runner toolchain or artifacts needed.
+  if (process.platform === "linux") {
+    const dir = mkdtempSync(join(tmpdir(), "corten-request-cost-verdict-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const summary = join(dir, "summary");
+    for (const [prep, plan, result, status] of [
+      ["success", "true", "success", 0], ["success", "false", "skipped", 0],
+      ["failure", "false", "skipped", 1], ["success", "true", "failure", 1],
+      ["success", "true", "skipped", 1], ["success", "true", "cancelled", 1],
+      ["success", "false", "success", 1], ["success", "", "skipped", 1],
+    ]) {
+      writeFileSync(summary, "");
+      const run = spawnSync("bash", ["-eu", "-c", verdict.steps[0].run], {
+        encoding: "utf8", timeout: 5_000,
+        env: { ...process.env, PREPARE_RESULT: prep, PLAN_RUN: plan, READ_RESULT: result, GITHUB_STEP_SUMMARY: summary },
+      });
+      assert.equal(run.status, status, `${prep}:${plan}:${result}`);
+      assert.equal(readFileSync(summary, "utf8").startsWith("Not counted"), status === 0 && plan === "false");
+    }
+    for (const [prep, plan, compare, status] of [
+      ["success", "false", "skipped", 0], ["success", "true", "success", 0],
+      ["success", "true", "skipped", 1], ["success", "true", "cancelled", 1],
+      ["success", "true", "failure", 1], ["failure", "false", "skipped", 1],
+      ["skipped", "false", "skipped", 1], ["skipped", "true", "skipped", 1],
+      ["cancelled", "true", "skipped", 1], ["", "true", "success", 1],
+    ]) {
+      const run = spawnSync("bash", ["-eu", "-c", complete.run], {
+        encoding: "utf8", timeout: 5_000,
+        env: { ...process.env, PREREQUISITES_RESULT: prep, PLAN_RUN: plan, COMPARE_RESULT: compare },
+      });
+      assert.equal(run.status, status, `${prep}:${plan}:${compare}`);
+    }
+    assert.equal(spawnSync("bash", ["-eu", "-c", cancelled.run], { encoding: "utf8", timeout: 5_000 }).status, 1);
+  }
 });
 
 function pushEvent(GITHUB_SHA, file, PUSH_BEFORE) {
@@ -2691,7 +2777,7 @@ test("PR and multi-commit push diffs see inputs beyond the hosted path-filter li
 const toolchainJobs = {
   "catalog.yml": { node: ["scope", "harness", "parity", "json-harness", "json-aot"], upload: ["parity", "json-aot"] },
   "benchmark-evidence.yml": { node: ["scope", "evidence-tools", "evidence", "kernel"], upload: ["evidence-tools"] },
-  "request-cost.yml": { node: ["request-cost"], upload: [] },
+  "request-cost.yml": { node: ["prepare", "read", "request-cost"], upload: ["prepare", "read"] },
 };
 
 test("Benchmark Evidence names its Git artifact by build inputs and attempt, and reuses it by immutable ID", () => {
