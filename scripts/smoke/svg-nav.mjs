@@ -54,14 +54,21 @@ export async function svgNavigation(browser, report = check, bundle) {
       if (mode) modes.push(mode);
       if (path === "/patch") return route.fulfill({ contentType: "text/html", headers: { "corten-patch": "1" }, body: patchPanel(true) });
       const home = path === "/home";
-      const written = path === "/write";
+      const written = path === "/write" || path === "/write-unmark";
       // The retained region's only server changes are runtime-owned marks. The separate
       // region's SVG mark belongs to the server and must cause it to be drawn again.
-      const retained = part("retained", section.replace(">Section", `${mark(home)}>Section`) +
+      const markedSection = section.replace(">Section", `${mark(true)}>Section`);
+      const retained = part("retained", `<!--${markedSection}-->` + (home ? markedSection : section) +
         `<svg>${managed(!home)}${foreign(home && mode === "nav")}${owned("stable-owned", true)}</svg>` + peer(!home));
-      const parts = retained + part("owned-region", `<svg>${owned("owned", home || written)}</svg>`);
+      const ownedMark = mark(home || path === "/write");
+      const parts = retained + part("owned-region", `<svg>${owned("owned", home || written)}</svg>`) +
+        part("label-region", `<a id="owned-label" href="/items/current" title="Read about data-nav"${ownedMark}>Label</a>`) +
+        part("lookalike-region", `<a id="owned-lookalike" href="/items/current" data-nav-extra="manual"${ownedMark}>Lookalike</a>`) +
+        part("xlink-region", `<svg><a id="owned-xlink" xlink:href="/items/current" data-nav${ownedMark}><text>Legacy</text></a></svg>`) +
+        part("math-region", `<math><a id="owned-math" href="/items/current" data-nav${ownedMark}>Math</a></math>`);
       const body = `<h1>${written ? "Written" : path}</h1><a id="go" href="/items/current" data-no-prefetch>Item</a><a id="alias" href="/older/current" data-no-prefetch>Alias</a>
         <form method="post" action="/write" data-patch><button>Save</button></form>
+        <form method="post" action="/write-unmark" data-patch><button>Save without marks</button></form>
         <form method="post" action="/patch" data-patch><button>Patch</button></form>${patchPanel(false)}`;
       return route.fulfill({
         contentType: "text/html",
@@ -74,13 +81,18 @@ export async function svgNavigation(browser, report = check, bundle) {
       const kept = /** @type {any} */ (window).__retained === document.getElementById("retained");
       const ownedKept = /** @type {any} */ (window).__owned === document.getElementById("owned-region");
       const marks = ["section", "svg", "peer", "foreign", "stable-owned", "owned"].map((id) => document.getElementById(id)?.getAttribute("aria-current") ?? "-").join(" ");
-      const drafts = Array.from(document.querySelectorAll("nav input"), (el) => /** @type {HTMLInputElement} */ (el).value).join(" ");
-      return { kept, ownedKept, marks, drafts, foreignHTML: document.getElementById("foreign") instanceof HTMLAnchorElement };
+      const ownedMarks = ["owned-label", "owned-lookalike", "owned-xlink", "owned-math"]
+        .map((id) => document.getElementById(id)?.getAttribute("aria-current") ?? "-").join(" ");
+      const comment = document.getElementById("retained")?.firstChild;
+      const keptComment = comment instanceof Comment && comment.data.includes(' aria-current="page"');
+      const drafts = Array.from(document.querySelectorAll("#retained input, #owned-region input"), (el) => /** @type {HTMLInputElement} */ (el).value).join(" ");
+      return { kept, ownedKept, marks, ownedMarks, keptComment, drafts, foreignHTML: document.getElementById("foreign") instanceof HTMLAnchorElement };
     });
     const drawn = (/** @type {string} */ label) => page.waitForFunction((label) => document.querySelector("main h1")?.textContent === label, label);
     // The full-load fixture leaves foreignObject's link unmarked so only the runtime can mark it.
     const loaded = await state();
-    report("full load ranks HTML and foreignObject HTML without touching unmarked SVG", loaded.marks === "page - - page page page" && loaded.foreignHTML && !errors.length, JSON.stringify({ loaded, errors }));
+    report("full load ranks HTML and foreignObject HTML without touching app marks", loaded.marks === "page - - page page page" &&
+      loaded.ownedMarks === "page page page page" && loaded.foreignHTML && !errors.length, JSON.stringify({ loaded, errors }));
 
     const swapNames = ["navigation", "whole write", "patch", "other nav address"];
     if (!(await page.evaluate(() => "navigation" in window))) {
@@ -96,14 +108,16 @@ export async function svgNavigation(browser, report = check, bundle) {
       const after = async (name, expected, marks) => {
         const seen = await state();
         report(`SVG nav after ${name}`, modes.join() === expected && seen.kept && !seen.ownedKept &&
-          seen.marks === marks && seen.drafts === "retained-edit owned-edit" && !errors.length, JSON.stringify({ seen, modes, errors }));
+          seen.marks === marks && seen.keptComment && seen.drafts === "retained-edit owned-edit" && !errors.length, JSON.stringify({ seen, modes, errors }));
+        report(`app-owned nav marks after ${name}`, seen.ownedMarks === (name === "whole write" ? "page page page page" : "- - - -"),
+          JSON.stringify(seen));
       };
       await remember();
       await page.locator("#go").click();
       await drawn("/items/current");
       await after("navigation", "nav", "- page page - page -");
       await remember();
-      await page.getByRole("button", { name: "Save" }).click();
+      await page.getByRole("button", { name: "Save", exact: true }).click();
       await drawn("Written");
       await after("whole write", "nav,action", "- page page - page page");
       await page.locator("#patch-panel input").fill("patch-edit");
@@ -119,6 +133,17 @@ export async function svgNavigation(browser, report = check, bundle) {
       await page.locator("#alias").click();
       await drawn("/older/current");
       await after("other nav address", "nav,action,action,nav", "- page page - page -");
+
+      // Start at a fresh marked page so this control fails independently of the fragment swap.
+      await page.goto(`${origin}/home`);
+      await page.locator("#retained input").fill("retained-edit");
+      await page.locator("#owned-region input").fill("owned-edit");
+      await remember();
+      await page.getByRole("button", { name: "Save without marks", exact: true }).click();
+      await drawn("Written");
+      const unmarked = await state();
+      report("a whole-page write removes app-owned nav marks", unmarked.ownedMarks === "- - - -" &&
+        unmarked.kept && unmarked.drafts === "retained-edit owned-edit" && !errors.length, JSON.stringify({ unmarked, modes, errors }));
 
       for (const kind of ["HTML", "SVG"]) {
         errors.length = 0;

@@ -1680,14 +1680,66 @@ async function swapPage(html, signal, stay, notice = null, layout = null, conten
   return true;
 }
 
+const NAV = "a[href][data-nav]";
+const CURRENT_NAV = `${NAV}[aria-current="page"]`;
+const PAGE_MARK = ' aria-current="page"';
+const HTML_NS = "http://www.w3.org/1999/xhtml";
+// The serializer can omit descendants of these elements, even when a patch inserted them.
+const OMITTED_CHILDREN = "template,area,base,basefont,bgsound,br,col,embed,frame,hr,img,input,keygen,link,meta,param,source,track,wbr";
+
+/** @param {string | null} ns */
+const navNamespace = (ns) => ns === HTML_NS || ns === "http://www.w3.org/2000/svg";
+
 /**
  * An element's markup as the server drew it, comparable between this document and a page parsed
  * with DOMParser: a `<noscript>`'s content and a nonce are dropped, as one or the other hides them,
- * and `aria-current="page"`, which the runtime moves to the page's link after each navigation
+ * and an enrolled link's `aria-current="page"`, which the runtime moves after each navigation
  * (`markCurrent`).
  * @param {Element} el
  */
-const markupOf = (el) => comparable(outerOf(el));
+const markupOf = (el) => comparable(withoutNavMark(el));
+/** @type {Document | undefined} */
+let comparisonDocument;
+/**
+ * Ignore a page mark only on a link the runtime ranks. Bind the decision to actual attributes and
+ * the anchor's namespace, not to what its serialized label or another attribute happens to say.
+ * Usually the serialized anchor identifies the mark. When it cannot, use an inert copy rather
+ * than removing and restoring attributes on the page.
+ * @param {Element} el
+ */
+function withoutNavMark(el) {
+  const html = outerOf(el);
+  if (!html.includes(PAGE_MARK) || !html.includes(' data-nav="')) return html;
+  let from = 0, clean = "";
+  if (matchesOf(el, CURRENT_NAV) && navNamespace(el.namespaceURI)) {
+    const at = html.indexOf(PAGE_MARK);
+    if (at < 0) return withoutAmbiguousNavMark(el);
+    clean = html.slice(0, at);
+    from = at + PAGE_MARK.length;
+  }
+  for (const link of queryAll(el, CURRENT_NAV)) {
+    if (!navNamespace(link.namespaceURI)) continue;
+    if (closestOf(link, OMITTED_CHILDREN)) return withoutAmbiguousNavMark(el);
+    const anchor = outerOf(link);
+    const start = html.indexOf(anchor);
+    // The real anchor occurs in the element's serialization. Only splice a unique match:
+    // identical siblings or a copy in a comment can make its position ambiguous.
+    const offset = anchor.indexOf(PAGE_MARK);
+    if (start < from || offset < 0 || html.indexOf(anchor, start + 1) !== -1) return withoutAmbiguousNavMark(el);
+    const at = start + offset;
+    clean += html.slice(from, at);
+    from = at + PAGE_MARK.length;
+  }
+  return from ? clean + html.slice(from) : html;
+}
+
+/** @param {Element} el */
+function withoutAmbiguousNavMark(el) {
+  const copy = (comparisonDocument ??= document.implementation.createHTMLDocument()).importNode(el, true);
+  if (matchesOf(copy, CURRENT_NAV) && navNamespace(copy.namespaceURI)) elementOwn.removeAttribute.call(copy, "aria-current");
+  for (const link of queryAll(copy, CURRENT_NAV)) if (navNamespace(link.namespaceURI)) elementOwn.removeAttribute.call(link, "aria-current");
+  return outerOf(copy);
+}
 /**
  * Each pattern runs only on markup that holds its start: a load compares the head's tags, which
  * hold none, and a pattern's first use costs more than the rest of the load's comparison.
@@ -1696,7 +1748,6 @@ const markupOf = (el) => comparable(outerOf(el));
 const comparable = (html) => {
   if (/<noscript/i.test(html)) html = html.replace(/<noscript\b([^>]*)>[\s\S]*?<\/noscript>/gi, "<noscript$1></noscript>");
   if (html.includes(' nonce="')) html = html.replace(/ nonce="[^"]*"/g, "");
-  if (html.includes("<a")) html = html.replace(/<a\b[^>]*>/g, (tag) => (tag.includes(" data-nav") ? tag.replace(' aria-current="page"', "") : tag));
   return html;
 };
 
@@ -1786,9 +1837,9 @@ function drawnAs(was) {
   return was.startsWith("\0") ? null : was;
 }
 for (let el = document.querySelector("main"); el && el !== document.body; el = parentElementOf(el)) {
-  // As sent, made comparable only if a write's page is compared with it, so a load pays for the copy alone.
+  // Take the server's markup before ranking changes it; the other comparisons are deferred to a write.
   const parent = parentElementOf(el);
-  for (const beside of parent ? Array.from(childrenOf(parent)) : []) if (beside !== el) drawn.set(beside, outerOf(beside));
+  for (const beside of parent ? Array.from(childrenOf(parent)) : []) if (beside !== el) drawn.set(beside, withoutNavMark(beside));
 }
 for (const part of Array.from(document.querySelectorAll("[data-corten-page]"))) partSent.set(part, markupOf(part)), notePart(part);
 
@@ -1857,8 +1908,8 @@ function layoutChanges(doc, notice, covers) {
       if (el === here) continue;
       if (!their || localNameOf(el) !== localNameOf(their)) return null;
       const was = drawn.get(el);
-      const as = was === undefined ? "" : drawnAs(was);
-      if (as === null || comparable(as) !== markupOf(their) || shows(their, said)) changed.push([el, their, was]);
+      const before = was === undefined ? "" : typeof was !== "string" ? markupOf(was.copy) : was.startsWith("\0") ? null : comparable(was);
+      if (before === null || before !== markupOf(their) || shows(their, said)) changed.push([el, their, was]);
     }
     here = up;
     there = upThere;
@@ -1962,7 +2013,7 @@ function drawLayout(old, fresh, before, said, inside = false) {
       return;
     }
     const fresh = /** @type {Element} */ (there);
-    const same = was instanceof Element && localNameOf(was) === localNameOf(n) && comparable(outerOf(was)) === markupOf(fresh);
+    const same = was instanceof Element && localNameOf(was) === localNameOf(n) && markupOf(was) === markupOf(fresh);
     if (!same || shows(fresh, said)) drawLayout(n, fresh, was instanceof Element ? was : null, said, true);
   });
 }
@@ -2184,8 +2235,6 @@ function preload(content) {
 }
 
 /** A nav link the runtime keeps `aria-current` on (`Req::nav`). */
-const NAV = "a[href][data-nav]";
-
 /**
  * True when `el` is or holds a nav link. Called through the prototype: a form's field named
  * `matches` would hide the form's own.
@@ -2222,8 +2271,8 @@ function markCurrent(kept = []) {
   for (const link of Array.from(document.querySelectorAll(NAV))) {
     // An anchor adopted from another document can keep its original realm's prototype.
     const ns = link.namespaceURI;
-    const html = ns === "http://www.w3.org/1999/xhtml";
-    if (!html && ns !== "http://www.w3.org/2000/svg") continue;
+    if (!navNamespace(ns)) continue;
+    const html = ns === HTML_NS;
     const named = link.getAttribute("data-nav-group");
     const group = named ?? link;
     let depth = -1;
