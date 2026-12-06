@@ -229,9 +229,6 @@ jobs:
       - run: cargo run -q -p corten-cli -- fmt --check crates examples bench
       - run: cargo clippy --workspace --all-features --all-targets -- -D warnings
       - run: cargo test --workspace --all-features
-      # Unit tests without an explicit connection use hyper above; run them again on Corten's
-      # own connection. Integration tests above use the app default, Corten's connection.
-      - run: CORTEN_TEST_OWN_HTTP1=1 cargo test -p corten-run --all-features --lib
       - run: cargo test -p corten-run --no-default-features
       # The JSON features alone, as an app takes them: the workspace turns on serde's `rc`, which an
       # app need not, and `json` builds without `types` (the schemas and `RawValue`).

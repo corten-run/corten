@@ -1517,6 +1517,8 @@ rules something out.
     own.** Keep the layer available by default for work that must surround the final response,
     including an error page. Matched-route middleware cannot surround that work. Keeping the
     router a service separately lets an app drive it from its own server or test.
+    The removal prototype reopens step 2: hyper is a test oracle, not a runtime dependency.
+    The shipping decision and evidence below remain those of the default on main.
     Each part of the request path is built on the one before it:
 
     1. Transport: tokio's TCP listeners, and the app's own (`corten::Listener`, a TLS step in
@@ -11701,6 +11703,10 @@ rules something out.
     requests and their bodies, including on a kept HTTP/1.0 connection, and commits HTTP/1.1
     protocol switches without opening `CONNECT` tunnels. No request hands off to hyper. An app
     that calls `App::own_http1(false)` uses hyper for every connection.**
+    The removal prototype reopens this Choice without changing its release criteria: it tests
+    a single transport, with hyper retained only as the differential oracle. Revisit after a
+    release, weekly or HttpArena measurements, a dedicated-host `get` cycle reading, and a
+    decision on strict pipelining for costly handlers. Evidence last checked: 2026-12-06.
     On 2026-12-05 the maintainer [waived the dedicated-host cycle reading for the default](https://github.com/corten-run/corten/pull/2636#issuecomment-7438782630)
     at `3064be1fda`. The default rests on four pieces of evidence, comparing Corten's own
     connection against hyper on the same tree in each comparison:

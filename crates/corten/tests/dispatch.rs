@@ -173,16 +173,14 @@ async fn draft(at: Params<url::Draft>) -> String {
     format!("draft {}", at.id)
 }
 
-/// The app, served once for every test in this file: on hyper's connection
-/// (`App::own_http1(false)`) and on Corten's own, in that order, each selected explicitly, since
-/// the app default is Corten's.
-async fn servers() -> [SocketAddr; 2] {
-    static SERVERS: OnceCell<[SocketAddr; 2]> = OnceCell::const_new();
+/// The app, shared by the tests in this file.
+async fn server() -> SocketAddr {
+    static SERVERS: OnceCell<SocketAddr> = OnceCell::const_new();
     // `HOSTS` adds to the hosts the app answers to, which the 421 cases fix.
     assert!(std::env::var_os("HOSTS").is_none(), "unset HOSTS to run the dispatch suite");
     *SERVERS
         .get_or_init(|| async {
-            [false, true].map(|own| {
+            {
                 // Bound here, served on a runtime of its own, which outlives each test's.
                 let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
                 listener.set_nonblocking(true).unwrap();
@@ -190,12 +188,12 @@ async fn servers() -> [SocketAddr; 2] {
                 std::thread::spawn(move || {
                     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
                     runtime.block_on(async {
-                        let app = App::new(url::router()).area(shop::area).api(v1::api).api(pay::api).own_http1(own);
+                        let app = App::new(url::router()).area(shop::area).api(v1::api).api(pay::api);
                         corten::serve_on(vec![TcpListener::from_std(listener).unwrap()], app).await.unwrap();
                     });
                 });
                 addr
-            })
+            }
         })
         .await
 }
@@ -219,21 +217,14 @@ async fn send(method: &str, target: &str, headers: &[(&str, &str)]) -> Answer {
     send_to("localhost", method, target, headers).await
 }
 
-/// [`send`] naming `host`: sent to both connections, which must answer alike but for `Date`.
+/// [`send`] naming `host`: sent over the app connection.
 async fn send_to(host: &str, method: &str, target: &str, headers: &[(&str, &str)]) -> Answer {
     let mut request = format!("{method} {target} HTTP/1.1\r\nhost: {host}\r\nconnection: close\r\n");
     for (name, value) in headers {
         request.push_str(&format!("{name}: {value}\r\n"));
     }
     request.push_str("\r\n");
-    let [hyper, own] = servers().await;
-    let undated = |mut answer: Answer| {
-        answer.headers.retain(|(name, _)| name != "date");
-        answer
-    };
-    let (hyper, own) = (read_answer(hyper, method, &request).await, read_answer(own, method, &request).await);
-    assert_eq!(undated(own), undated(hyper.clone()), "{method} {target} to {host}: Corten's connection against hyper's");
-    hyper
+    read_answer(server().await, method, &request).await
 }
 
 /// Sends `request` on a connection of its own to `addr` and reads the whole answer.

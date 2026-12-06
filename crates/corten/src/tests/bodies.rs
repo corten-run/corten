@@ -381,7 +381,7 @@ async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunke
         answer(format!("{method} {path} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n{lines}\r\n{body}"))
     };
 
-    let own = std::env::var_os("CORTEN_TEST_OWN_HTTP1").as_deref() == Some(std::ffi::OsStr::new("1"));
+    let own = true;
     let ended = |stays_on_own| if own && stays_on_own { OWN_ENDED } else { HYPER_ENDED };
     // A length of zero, with `Expect` or without, frames no body, and stays on Corten's own.
     for (method, lines, stays_on_own) in [

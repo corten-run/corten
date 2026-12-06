@@ -1,0 +1,1 @@
+- This prototype serves HTTP/1 without hyper. Remove `App::own_http1` calls. WebSocket handlers still use `Upgrade`; raw hyper upgrades and `CONNECT` tunnels are unavailable ([the app guide](../docs/guide/app.md#cortens-own-connection)).

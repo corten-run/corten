@@ -1,20 +1,5 @@
 use super::*;
 
-#[test]
-fn only_one_forces_the_own_http1_test_default() {
-    use crate::app::own_http1_test_override;
-    use std::ffi::OsStr;
-
-    assert!(!own_http1_test_override(None));
-    for value in ["", "0", "true", "01", "1 "] {
-        assert!(!own_http1_test_override(Some(OsStr::new(value))), "{value:?}");
-    }
-    assert!(own_http1_test_override(Some(OsStr::new("1"))));
-
-    let forced = std::env::var_os("CORTEN_TEST_OWN_HTTP1").as_deref() == Some(OsStr::new("1"));
-    assert_eq!(crate::app::Connections::default().own, forced);
-}
-
 /// Whether this system has an IPv6 loopback address to listen on.
 fn has_ipv6_loopback() -> bool {
     std::net::TcpListener::bind("[::1]:0").is_ok()
@@ -1281,7 +1266,7 @@ async fn a_connect_tunnel_outlives_the_header_timeout_and_a_refused_connect_does
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let timeout = Duration::from_millis(600);
     let app = App::new(Routes::from(Table::new().route("/", tunnel)))
-        .own_http1(false)
+        .test_connection(false)
         .header_timeout(timeout)
         .send_timeout(Duration::from_millis(300))
         .max_connections(1);
@@ -1399,7 +1384,7 @@ async fn a_tunnel_answered_with(name: http::HeaderName, value: &'static str) {
     let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
     let addr = listeners[0].local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let app = App::new(Routes::from(Table::new().route("/", tunnel))).own_http1(false);
+    let app = App::new(Routes::from(Table::new().route("/", tunnel))).test_connection(false);
     let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
         let _ = stopped.await;
     }));

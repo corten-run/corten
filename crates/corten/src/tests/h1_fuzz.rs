@@ -1,4 +1,4 @@
-//! The differential gate for Corten's own HTTP/1.1 connection ([`App::own_http1`]): the same
+//! The differential gate for Corten's own HTTP/1.1 connection ([`crate::serve`]): the same
 //! bytes are sent to one app served by hyper's connection and by Corten's own, and what each
 //! sends back is compared (`docs/design.md#choice-own-http1`).
 //!
@@ -356,7 +356,7 @@ fn serve(own: bool, head: usize) -> tokio::sync::mpsc::UnboundedSender<DuplexStr
 /// [`serve`], for an app of a test's own.
 pub(super) fn serve_app(app: App, own: bool, head: usize) -> tokio::sync::mpsc::UnboundedSender<DuplexStream> {
     let (connect, accepted) = tokio::sync::mpsc::unbounded_channel();
-    let app = app.own_http1(own).max_request_head(head);
+    let app = app.test_connection(own).max_request_head(head);
     tokio::spawn(crate::app::run(vec![Piped(accepted)], crate::app::plain, app, std::future::pending()));
     connect
 }
@@ -7265,7 +7265,7 @@ async fn an_answer_that_waits_when_shutdown_begins_is_finished_by_corten_for_a_c
             for own in [false, true] {
                 let (connect, accepted) = tokio::sync::mpsc::unbounded_channel();
                 let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-                let served = app().own_http1(own).max_request_head(32 * 1024);
+                let served = app().test_connection(own).max_request_head(32 * 1024);
                 let server = tokio::spawn(crate::app::run(vec![Piped(accepted)], crate::app::plain, served, async {
                     let _ = stopped.await;
                 }));

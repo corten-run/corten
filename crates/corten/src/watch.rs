@@ -477,17 +477,12 @@ impl<I: AsyncWrite + Unpin> AsyncWrite for Watched<I> {
 /// A request's answer, whose body marks its connection as sending its last bytes when hyper has
 /// taken it ([`Watch::idle`]), idle once they are flushed ([`Watch::flushed`]). A switched
 /// connection (a 101, or a 2xx to `CONNECT`: a tunnel) stays busy: it is the route's from then on.
-pub(crate) struct Answer<F, H = ()> {
+pub(crate) struct Answer<F> {
     pub inner: F,
     /// The connection's watch and the head's number.
     pub watch: Option<(Arc<Watch>, u64)>,
     /// The request is a `CONNECT`, which a 2xx switches (RFC 9110 9.3.6).
     pub connect: bool,
-    /// On hyper's connection, the request's offer, if hyper keeps an upgrade for it: this is
-    /// where hyper is handed the final response, so the only place a helper's switch can start
-    /// ([`crate::upgrade::finish_hyper`]). Dropped with this future, it drops a switch that did
-    /// not start. `()` on the own connection, which starts its switches itself.
-    pub hyper_offer: H,
 }
 
 /// Returns HTTP/1.1 for an answer of a version HTTP/1.1 cannot say (HTTP/0.9, HTTP/3), as hyper writes
@@ -500,27 +495,9 @@ fn said_as_http11(version: http::Version) -> http::Version {
     http::Version::HTTP_11
 }
 
-/// What [`Answer`] does with a final 101 before it is handed on.
-pub(crate) trait FinishSwitch {
-    fn finish(&self, res: &mut crate::response::Response);
-}
-
-impl FinishSwitch for () {
-    #[inline]
-    fn finish(&self, _: &mut crate::response::Response) {}
-}
-
-impl FinishSwitch for Option<crate::upgrade::HyperOffer> {
-    #[inline]
-    fn finish(&self, res: &mut crate::response::Response) {
-        crate::upgrade::finish_hyper(self.as_ref(), res, |body| *body = Body::empty());
-    }
-}
-
-impl<F, H> Future for Answer<F, H>
+impl<F> Future for Answer<F>
 where
     F: Future<Output = Result<crate::response::Response, std::convert::Infallible>> + Unpin,
-    H: FinishSwitch + Unpin,
 {
     type Output = Result<http::Response<Answered>, std::convert::Infallible>;
 
@@ -537,12 +514,7 @@ where
             *res.version_mut() = said_as_http11(version);
         }
         let status = res.status();
-        let switched = if status == http::StatusCode::SWITCHING_PROTOCOLS {
-            this.hyper_offer.finish(&mut res);
-            res.status() == status
-        } else {
-            this.connect && status.is_success()
-        };
+        let switched = if status == http::StatusCode::SWITCHING_PROTOCOLS { true } else { this.connect && status.is_success() };
         let watch = this.watch.take().filter(|_| !switched);
         Poll::Ready(Ok(res.map(|body| Answered { body, watch })))
     }

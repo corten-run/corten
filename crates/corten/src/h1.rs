@@ -1,5 +1,5 @@
 //! Corten's default HTTP/1.1 server connection. An app can select hyper's instead
-//! ([`crate::App::own_http1`]). Why it is the default and what would take it out again:
+//! ([`crate::serve`]). Why it is the default and what would take it out again:
 //! `docs/design.md#choice-own-http1`.
 //!
 //! [`serve`] is one connection: a loop that reads a request's head ([`head`]), calls the

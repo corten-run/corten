@@ -1,4 +1,4 @@
-//! Request bodies on Corten's own HTTP/1.1 connection ([`crate::h1::body`], [`App::own_http1`]):
+//! Request bodies on Corten's own HTTP/1.1 connection ([`crate::h1::body`]):
 //! every test here sends the same bytes to one app served by hyper's connection and by Corten's
 //! own, over pipes in memory with tokio's time paused, says what each must answer, and, but for
 //! the one rule on which the two are meant to differ, holds them to the same bytes. `h1_fuzz`
@@ -1307,7 +1307,7 @@ async fn a_handler_that_panics_with_its_body_half_read_is_answered_as_hyper_answ
 fn stoppable(own: bool, log: &Log) -> (Connect, tokio::sync::oneshot::Sender<()>, tokio::task::JoinHandle<std::io::Result<()>>) {
     let (connect, accepted) = tokio::sync::mpsc::unbounded_channel();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let served = app(log).own_http1(own).shutdown_grace(Duration::from_secs(1));
+    let served = app(log).test_connection(own).shutdown_grace(Duration::from_secs(1));
     let server = tokio::spawn(crate::app::run(vec![Piped(accepted)], crate::app::plain, served, async {
         let _ = stopped.await;
     }));

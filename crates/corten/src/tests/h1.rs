@@ -1,4 +1,4 @@
-//! Corten's own HTTP/1.1 connection ([`crate::h1`], [`App::own_http1`]) over a socket: what it
+//! Corten's own HTTP/1.1 connection ([`crate::h1`]) over a socket: what it
 //! refuses, when it keeps a connection, how it pipelines requests and switches protocols,
 //! that every limit an app sets holds on it, and where what it answers is
 //! what hyper's connection answers, byte for byte but `Date`, and where it is not (trailers, a
@@ -30,7 +30,7 @@ impl Served {
         let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
         let addr = listeners[0].local_addr().unwrap();
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-        let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app.own_http1(own), async {
+        let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app.test_connection(own), async {
             let _ = stopped.await;
         }));
         Served { addr, stop, server }
@@ -3818,7 +3818,7 @@ fn served_without_a_clock(app: App) -> (std::net::SocketAddr, tokio::sync::onesh
             let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
             listening.send(listeners[0].local_addr().unwrap()).unwrap();
             let _server =
-                tokio::spawn(crate::app::run(listeners, crate::app::plain, app.own_http1(true), std::future::pending()));
+                tokio::spawn(crate::app::run(listeners, crate::app::plain, app.test_connection(true), std::future::pending()));
             let _ = stopped.await;
         });
         crate::h1::CLOCKLESS.get()
@@ -5014,7 +5014,7 @@ async fn a_connection_over_a_wrapped_io_answers_as_a_plain_one_does() {
         let addr = listeners[0].local_addr().unwrap();
         let step = |tcp: TcpStream| std::future::ready(Ok::<_, std::convert::Infallible>((super::server::Held::unseen(tcp), ())));
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-        let server = tokio::spawn(crate::app::run(listeners, step, App::new(routes()).own_http1(own), async {
+        let server = tokio::spawn(crate::app::run(listeners, step, App::new(routes()).test_connection(own), async {
             let _ = stopped.await;
         }));
         let mut got = Vec::new();

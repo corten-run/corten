@@ -116,16 +116,13 @@ async fn get(stream: &mut TcpStream, read: &mut Vec<u8>, path: &str, coding: &st
 /// own: the count is of what one app's store holds at a time.
 #[tokio::test]
 async fn what_the_kept_pages_hold_stays_within_the_bound() {
-    for own in [false, true] {
-        within_the_bound(own).await;
-    }
+    within_the_bound().await;
 }
 
-/// The check for an app served with hyper's HTTP/1.1 connection or Corten's (`own`).
-async fn within_the_bound(own: bool) {
+async fn within_the_bound() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let app = App::new(url::router()).dev(false).kept_answers(BOUND).own_http1(own);
+    let app = App::new(url::router()).dev(false).kept_answers(BOUND);
     let server = tokio::spawn(corten::serve_on(vec![listener], app));
     let mut stream = TcpStream::connect(addr).await.unwrap();
     let mut read = Vec::with_capacity(64 << 10);
@@ -163,7 +160,7 @@ async fn within_the_bound(own: bool) {
             }
         }
     }
-    assert!(twice > PAGES / 2, "own_http1({own}): {twice} of {PAGES} pages were asked for in a full store");
+    assert!(twice > PAGES / 2, "{twice} of {PAGES} pages were asked for in a full store");
     let held = LIVE.load(Ordering::Relaxed).saturating_sub(before + COUNTS + MARKS);
     assert!(get(&mut stream, &mut read, &format!("/kept?n={}", PAGES - 1), "identity").await, "the newest is kept");
     assert!(!get(&mut stream, &mut read, "/kept?n=0", "identity").await, "and the oldest went to make room");
@@ -173,8 +170,8 @@ async fn within_the_bound(own: bool) {
     let _ = server.await;
     // The figure `docs/design.md#choice-kept-pages` cites:
     // `cargo test -p corten-run --all-features --test kept_memory -- --nocapture`.
-    println!("own_http1({own}): the kept pages hold {held} bytes under a bound of {BOUND}");
-    assert!(held <= BOUND, "own_http1({own}): the kept pages hold {held} bytes, more than the {BOUND} they are bound to");
+    println!("the kept pages hold {held} bytes under a bound of {BOUND}");
+    assert!(held <= BOUND, "the kept pages hold {held} bytes, more than the {BOUND} they are bound to");
     // And the count is not far above what is held, or the app keeps fewer pages than it has room for.
-    assert!(held > BOUND * 3 / 4, "own_http1({own}): the kept pages hold {held} bytes, well under the {BOUND} they may");
+    assert!(held > BOUND * 3 / 4, "the kept pages hold {held} bytes, well under the {BOUND} they may");
 }

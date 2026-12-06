@@ -20,7 +20,9 @@ use http::HeaderValue;
 use http::Method;
 use http::StatusCode;
 use http::Version;
+#[cfg(test)]
 use hyper::upgrade::{OnUpgrade, Upgraded};
+#[cfg(test)]
 use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
@@ -163,7 +165,9 @@ impl Upgrade {
             return Err(Error::corten("a switch from another site's page is refused, as a cross-site write is")
                 .with_status(StatusCode::FORBIDDEN));
         }
-        let on = parts.extensions.remove::<Native>().map(On::Native).or_else(|| {
+        let on = parts.extensions.remove::<Native>().map(On::Native);
+        #[cfg(test)]
+        let on = on.or_else(|| {
             let request = parts.extensions.remove::<HyperRequest>()?;
             Some(On::Hyper(request, parts.extensions.remove::<OnUpgrade>()?))
         });
@@ -277,6 +281,7 @@ impl Upgrade {
         let mut res = StatusCode::SWITCHING_PROTOCOLS.into_response();
         *res.headers_mut() = headers;
         let registered = match on {
+            #[cfg(test)]
             On::Hyper(request, on) => {
                 let start: StartHyper = Box::new(|on| {
                     tokio::spawn(async move {
@@ -312,6 +317,7 @@ where
 }
 
 enum On {
+    #[cfg(test)]
     Hyper(HyperRequest, OnUpgrade),
     Native(Native),
 }
@@ -319,6 +325,7 @@ enum On {
 impl On {
     fn wire_key(&self) -> Option<&WebSocketKey> {
         match self {
+            #[cfg(test)]
             Self::Hyper(request, _) => request.0.websocket_key.as_ref(),
             Self::Native(native) => native.0.websocket_key.as_ref(),
         }
@@ -331,11 +338,13 @@ pub(crate) struct Native(Arc<Offer<Start>>);
 
 /// This request's offer on hyper's connection, which starts its work with hyper's upgrade.
 #[derive(Clone)]
+#[cfg(test)]
 struct HyperRequest(Arc<Offer<HyperWork>>);
 
 /// The offer a [`Switch`] registered its work with.
 enum Registered {
     Native(Native),
+    #[cfg(test)]
     Hyper(HyperRequest),
 }
 
@@ -353,6 +362,7 @@ struct Commit(Native, Selection, Subprotocol);
 
 /// [`Commit`] on hyper's connection.
 #[derive(Clone)]
+#[cfg(test)]
 struct HyperCommit(HyperRequest, Selection, Subprotocol);
 
 /// The `Sec-WebSocket-Protocol` a [`Switch`] carried when it became a response: a WebSocket's
@@ -451,7 +461,9 @@ impl WebSocketKey {
 }
 
 type Start = Box<dyn FnOnce(Stream) + Send>;
+#[cfg(test)]
 type StartHyper = Box<dyn FnOnce(OnUpgrade) + Send>;
+#[cfg(test)]
 type HyperWork = (OnUpgrade, StartHyper);
 
 enum Pending<W> {
@@ -508,8 +520,10 @@ impl Drop for Offered {
 /// and hyper's upgrade handle the request registered unless the final 101 started them, even
 /// if middleware kept the response's marker. A raw `OnUpgrade` stays on the request for an app
 /// that takes it, and is not checked here.
+#[cfg(test)]
 pub(crate) struct HyperOffer(HyperRequest);
 
+#[cfg(test)]
 impl HyperOffer {
     /// Only a request hyper keeps an upgrade for has one; for any other this is one look at
     /// extensions, which are empty.
@@ -536,6 +550,7 @@ impl HyperOffer {
     }
 }
 
+#[cfg(test)]
 impl Drop for HyperOffer {
     fn drop(&mut self) {
         drop(self.0 .0.close());
@@ -545,7 +560,11 @@ impl Drop for HyperOffer {
 /// Whether a 101 carries a helper's marker of either connection: its access event waits for
 /// the connection, which sends it as this request's switch or replaces it ([`Commit`]).
 pub(crate) fn has_commit<B>(res: &http::Response<B>) -> bool {
-    res.extensions().get::<HyperCommit>().is_some() || res.extensions().get::<Commit>().is_some()
+    #[cfg(test)]
+    if res.extensions().get::<HyperCommit>().is_some() {
+        return true;
+    }
+    res.extensions().get::<Commit>().is_some()
 }
 
 /// At the final 101 on hyper's connection, as Corten's service hands it to hyper: the one place
@@ -556,6 +575,7 @@ pub(crate) fn has_commit<B>(res: &http::Response<B>) -> bool {
 /// becomes an empty 500 that closes, as on the own connection. Only a 101 with no marker at all
 /// (a raw hyper upgrade) is hyper's.
 #[cold]
+#[cfg(test)]
 pub(crate) fn finish_hyper<B>(offer: Option<&HyperOffer>, res: &mut http::Response<B>, empty: impl FnOnce(&mut B))
 where
     B: http_body::Body,
@@ -803,7 +823,7 @@ fn rounds(state: &mut [u32; 5], words: &[u32; 20], k: u32, mix: impl Fn(u32, u32
 }
 
 /// The answer that switches the connection: a 101, from [`Upgrade::websocket`] or
-/// [`Upgrade::switch`]. On either connection its work starts only once the request's final
+/// [`Upgrade::switch`]. Its work starts only once the request's final
 /// response, after middleware, is this 101 and still selects what the helper selected:
 /// `websocket` alone for [`Upgrade::websocket`], and for [`Upgrade::switch`] the `Upgrade` the
 /// answer has when it is converted to a response (one set with [`Switch::header`] included). A
@@ -814,11 +834,7 @@ fn rounds(state: &mut [u32; 5], words: &[u32; 20], k: u32, mix: impl Fn(u32, u32
 /// replacing it with another response, starts nothing either. A rebuilt 101 that keeps every
 /// line and the extensions of this one is still this switch.
 ///
-/// The own connection ([`crate::App::own_http1`]) starts the work only once the 101 has gone
-/// through the transport. hyper's connection does too, except after a request body the handler
-/// dropped that hyper could not drain in its one attempt (a chunked one, or one of a length
-/// whose bytes had not all come): then it can start the work while the 101 waits, and lose the
-/// 101 if the transport's writes wait (`docs/design.md#limit-protocol-switch`).
+/// Work starts only once the 101 has gone through the transport.
 pub struct Switch {
     res: Response,
     registered: Option<Registered>,
@@ -851,6 +867,7 @@ impl IntoResponse for Switch {
                 Registered::Native(native) => {
                     res.extensions_mut().insert(Commit(native, selected, subprotocol));
                 }
+                #[cfg(test)]
                 Registered::Hyper(request) => {
                     res.extensions_mut().insert(HyperCommit(request, selected, subprotocol));
                 }
@@ -928,6 +945,7 @@ impl<A: crate::Answer> crate::Answer for SwitchOr<A> {
 pub struct Stream(StreamIo);
 
 enum StreamIo {
+    #[cfg(test)]
     Hyper(TokioIo<Upgraded>),
     Native(Box<dyn Transport>),
 }
@@ -938,6 +956,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Transport for T {}
 impl Stream {
     fn io(&mut self) -> Pin<&mut dyn Transport> {
         Pin::new(match &mut self.0 {
+            #[cfg(test)]
             StreamIo::Hyper(io) => io,
             StreamIo::Native(io) => io.as_mut(),
         })
@@ -969,6 +988,7 @@ impl AsyncWrite for Stream {
 
     fn is_write_vectored(&self) -> bool {
         match &self.0 {
+            #[cfg(test)]
             StreamIo::Hyper(io) => io.is_write_vectored(),
             StreamIo::Native(io) => io.is_write_vectored(),
         }

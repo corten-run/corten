@@ -2,7 +2,7 @@
 //! bounds only what comes before a request (#1746). hyper takes a whole body at once, long before
 //! its bytes are sent, so the idle time starts once they have gone to the socket, not then. After
 //! the download the connection still answers the next request, and once idle it is closed by the
-//! header timeout. Both connections are tested, hyper's (`App::own_http1(false)`) and Corten's own.
+//! header timeout.
 
 use std::time::{Duration, Instant};
 
@@ -153,24 +153,20 @@ async fn then_another(addr: std::net::SocketAddr, what: &str) {
 }
 
 /// Each `send_timeout`, with a download on one connection left idle and one followed by another
-/// request, all at once, on hyper's connection and then on Corten's own, each selected
-/// explicitly: the app default is Corten's, and the case this was written for is hyper's. The
-/// send timeout is long enough that a busy machine's pauses between the reader's reads do not
+/// request, all at once. The send timeout is long enough that a busy machine's pauses between the reader's reads do not
 /// trip it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_slow_steady_download_outlasts_the_header_timeout_and_the_connection_then_goes_idle() {
-    let case = |own: bool, send: Option<Duration>| async move {
+    let case = |send: Option<Duration>| async move {
         let listener = listener();
         let addr = listener.local_addr().unwrap();
-        let app = App::new(url::router()).header_timeout(HEADER).send_timeout(send).own_http1(own);
+        let app = App::new(url::router()).header_timeout(HEADER).send_timeout(send);
         let server = tokio::spawn(corten::serve_on(vec![listener], app));
-        let idle = format!("own_http1({own}), send timeout {send:?}, then idle");
-        let another = format!("own_http1({own}), send timeout {send:?}, then another request");
+        let idle = format!("send timeout {send:?}, then idle");
+        let another = format!("send timeout {send:?}, then another request");
         tokio::join!(then_idle(addr, &idle), then_another(addr, &another));
         server.abort();
         assert!(server.await.unwrap_err().is_cancelled());
     };
-    for own in [false, true] {
-        tokio::join!(case(own, Some(Duration::from_secs(2))), case(own, None));
-    }
+    tokio::join!(case(Some(Duration::from_secs(2))), case(None));
 }

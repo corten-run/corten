@@ -134,7 +134,7 @@ impl Server {
         let stopped = async {
             let _ = stopped.await;
         };
-        let app = app.own_http1(own);
+        let app = app.test_connection(own);
         let task = if let Some(flush) = flush {
             let wrap = move |io| {
                 std::future::ready(Ok::<_, std::convert::Infallible>((
@@ -2088,7 +2088,7 @@ async fn access_logging_counts_a_switch_once_on_each_connection() {
     let (mut expected, mut switches) = (0, 0);
     for (own, data) in [(false, false), (false, true), (true, false), (true, true)] {
         let route = get(|upgrade: Upgrade| async move { upgrade.switch(HeaderMap::new(), |_, _| async {}) });
-        let app = routes(Table::new().route("/switch", route)).access_log(true).own_http1(own);
+        let app = routes(Table::new().route("/switch", route)).access_log(true).test_connection(own);
         let (connect, accepted) = mpsc::unbounded_channel();
         let (stop, stopped) = oneshot::channel::<()>();
         let stopped = async {
