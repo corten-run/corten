@@ -8,6 +8,7 @@ import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import { readNativeRecord } from "./lib/native-record.mjs";
@@ -430,13 +431,14 @@ for (const profile of ["defaults", "matched"]) for (const payload of ["catalog",
       reads.push({ method: req.method, path: req.url, socket: req.socket, traceparent: req.headers.traceparent });
       if (mode === 421 && req.socket !== primed) return res.end(body); // A hidden retry would succeed.
       if (mode === "drop") return req.socket.destroy();
-      if (["partial", "partial-404", "stall-body", "stall-404", "stall-503"].includes(mode)) {
-        const status = mode === "partial-404" || mode === "stall-404" ? 404 : mode === "stall-503" ? 503 : 200;
+      if (["partial", "partial-404", "split-404", "stall-body", "stall-404", "stall-503"].includes(mode)) {
+        const status = mode.endsWith("-404") ? 404 : mode === "stall-503" ? 503 : 200;
         res.writeHead(status, { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) + 1 });
         const socket = req.socket;
         if (mode === "stall-503") stalled(socket);
         res.write(body, () => {
           if (mode === "partial" || mode === "partial-404") socket.end();
+          else if (mode === "split-404") stalled(socket, () => res.end(" "));
           else if (mode !== "stall-503") stalled(socket);
         });
         return;
@@ -472,6 +474,22 @@ for (const profile of ["defaults", "matched"]) for (const payload of ["catalog",
           assert.equal(result.status, expected, String(reply));
           assert.equal(result.headers.get("cache-control"), "no-store");
           oneRead(start, reply === 421 ? primed : null);
+        }
+        {
+          mode = "split-404";
+          const start = reads.length;
+          const { promise: sent, resolve } = Promise.withResolvers();
+          stalled = (socket, finish) => resolve({ socket, finish });
+          const reading = get();
+          const earlyResponse = reading.then(() => { throw new Error("404 returned before its final byte"); });
+          const { socket, finish } = await Promise.race([sent, earlyResponse]);
+          await Promise.race([delay(50), earlyResponse]);
+          assert.equal(socket.destroyed, false, "404 upstream closed before its final byte");
+          finish();
+          const result = await reading;
+          assert.equal(result.status, 404);
+          await result.json();
+          oneRead(start);
         }
         {
           mode = "stall-503";
