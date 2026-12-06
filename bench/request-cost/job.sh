@@ -154,7 +154,7 @@ read|read-release|diagnose)
     plan=readings
     if [ "$releasing" = yes ]; then
       changed=$(node "$kit/release.mjs" changed "$builds")
-      rm -f -- "$output/release-complete" "$output/release-readings" "$output/release-reading.tmp"
+      rm -f -- "$output/release-complete" "$output/release-readings" "$output/release-answers" "$output/release-reading.tmp"
       node "$kit/release.mjs" plan "$builds" > "$output/$plan"
     else
       node "$kit/compare.mjs" --readings > "$output/$plan"
@@ -229,7 +229,7 @@ read|read-release|diagnose)
       fi
     fi
     capture_answers() {
-      local group=$1 side binary started=$SECONDS
+      local group=$1 phase=$2 side binary started=$SECONDS
       [ -n "$group" ] || return 0
       for side in "${sides[@]}"; do
         if [ "$releasing" = yes ]; then
@@ -241,12 +241,14 @@ read|read-release|diagnose)
         if ! within node "$kit/count.mjs" "$binary" --cpu "$cpu" --answers "$builds/$side/answers" --cases "$group" < /dev/null; then
           echo "::warning::not every answer from $side"
           [ "$releasing" = no ] || return 1
+        elif [ "$releasing" = yes ]; then
+          within node "$kit/release.mjs" record-answers "$builds" "$side" "$phase" || return 1
         fi
       done
       answers_seconds=$((answers_seconds + SECONDS - started))
     }
     answers_seconds=0
-    capture_answers "$kept"
+    capture_answers "$kept" kept
   else
     output=$4
     if ! mkdir -- "$output"; then
@@ -286,7 +288,7 @@ read|read-release|diagnose)
       case ",$turnover," in
         *,"${name%.json}",*)
           before=$SECONDS
-          capture_answers "$turnover"
+          capture_answers "$turnover" turnover
           began=$((began + SECONDS - before))
           turnover_started=yes
           ;;

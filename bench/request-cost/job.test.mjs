@@ -46,20 +46,30 @@ const standIns = {
     'else console.log("count-get.json count.mjs --json --cases get\\nidle-silent-1.json idle.mjs --json --silent");',
   ],
   "release.mjs": [
-    'import { mkdirSync, readFileSync, writeFileSync } from "node:fs";',
+    'import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";',
     'import { join } from "node:path";',
-    'const [mode, root, side] = process.argv.slice(2);',
+    'const [mode, root, side, group] = process.argv.slice(2);',
     'if (mode === "pair") console.log(JSON.stringify({ tag: root, base: process.env.STAND_IN_TAG, head: side }));',
     'else if (mode === "changed") console.log("prefill-f32");',
-    'else if (mode === "plan") console.log("count-get.json count.mjs --json --cases get");',
+    'else if (mode === "plan") {',
+    '  console.log("count-get.json count.mjs --json --cases get");',
+    '  const turn = process.env.STAND_IN_TURNOVER;',
+    '  if (turn) console.log(`count-${turn}.json count.mjs --json --cases ${turn}`);',
+    '}',
     'else if (mode === "begin") {',
     '  writeFileSync(join(root, "release-readings"), "started\\n", { flag: "wx" });',
+    '  writeFileSync(join(root, "release-answers"), "started\\n", { flag: "wx" });',
     '  for (const bind of ["base", "head"]) console.log(bind, ...["commit", "sha256", "own-http1"].map(file => readFileSync(join(root, bind, file), "utf8").trim()));',
     '}',
     'else if (mode === "capture") {',
     '  const at = join(root, side, "answers");',
     '  mkdirSync(at, { recursive: true });',
     '  writeFileSync(join(at, "prefill-f32.http"), side);',
+    '  appendFileSync(join(root, "release-answers"), `${side} historical\\n`);',
+    '} else if (mode === "record-answers") {',
+    '  readFileSync(join(root, side, "answers", `${group === "kept" ? "get" : process.env.STAND_IN_TURNOVER}.http`));',
+    '  appendFileSync(join(root, "release-answers"), `${side} ${group}\\n`);',
+    '  appendFileSync(process.env.STAND_IN_CALLS, `record ${side} ${group}\\n`);',
     '} else if (mode === "seal") writeFileSync(join(root, "release-complete"), "finished");',
     'else process.exit(2);',
   ],
@@ -79,6 +89,7 @@ const standIns = {
     'if (options[0] === "--answers") {',
     "  mkdirSync(options[1], { recursive: true });",
     '  for (const name of (options[3] ?? "get").split(",")) writeFileSync(join(options[1], `${name}.http`), "an answer");',
+    '  if (does === "fails after answers") process.exit(1);',
     '  if (process.env.STAND_IN_CUTOFF && (!options[3] || options[3].includes("switch"))) writeFileSync(process.env.STAND_IN_CUTOFF, "spent");',
     '} else if (process.env.STAND_IN_HEAD_SELECTOR) {',
     '  const selector = process.env.STAND_IN_HEAD_SELECTOR;',
@@ -183,6 +194,7 @@ test("a release excludes changed captures from ordinary collection and seals onl
   assert.equal(left("head/answers/prefill-f32.http"), "head");
   const row = (side) => `${side} count-get.json ${createHash("sha256").update(left(`${side}/count-get.json`) ?? "").digest("hex")}\n`;
   assert.equal(left("release-readings"), `started\n${row("base")}${row("head")}`);
+  assert.equal(left("release-answers"), "started\nbase historical\nhead historical\nbase kept\nhead kept\n");
   assert.equal(left("release-reading.tmp"), null);
   assert.ok(called().filter((call) => call.includes(" --answers ")).every((call) => !call.split(/[ ,]/).includes("prefill-f32")));
   const count = head + " --json --cases get";
@@ -196,6 +208,35 @@ test("a release excludes changed captures from ordinary collection and seals onl
   assert.equal(left("release-complete"), null);
   assert.equal(left("release-readings"), `started\n${row("base")}`);
   assert.equal(left("release-reading.tmp"), null);
+});
+
+test("release answer receipts follow completed capture groups and precede their figures", { skip }, (t) => {
+  const { builds, base, head, job, called, left } = fixture(t);
+  assert.equal(job({ STAND_IN_TAG: base }, "build-release", builds, "v0.3.1", head).status, 0);
+  const turn = turnover.split(",")[0];
+  const read = job({ STOP_AT: later(), STAND_IN_TURNOVER: turn }, "read-release", builds, "3");
+  assert.equal(read.status, 0, read.stderr);
+  assert.equal(left("release-answers"), "started\nbase historical\nhead historical\nbase kept\nhead kept\nbase turnover\nhead turnover\n");
+  const calls = called();
+  for (const [phase, group, row] of [["kept", kept.split(",").filter((name) => name !== "prefill-f32").join(","), "get"],
+    ["turnover", turnover, turn]]) {
+    for (const [side, commit] of [["base", base], ["head", head]]) {
+      const capture = calls.indexOf(`${commit} --answers ${join(builds, side, "answers")} --cases ${group}`);
+      assert.ok(capture >= 0);
+      assert.equal(calls[capture + 1], `record ${side} ${phase}`);
+      assert.ok(calls.indexOf(`${commit} --json --cases ${row}`) > capture + 1);
+    }
+  }
+  const failedCapture = calls.find((call) => call.startsWith(head + " --answers ") && call.endsWith(" --cases " + turnover));
+  assert.ok(failedCapture);
+  const failed = job({
+    STOP_AT: later(), STAND_IN_TURNOVER: turn,
+    STAND_IN_DOES: JSON.stringify({ [failedCapture]: [null, "fails after answers"] }),
+  }, "read-release", builds, "3");
+  assert.equal(failed.status, 1, failed.stderr);
+  assert.equal(left(`head/answers/${turn}.http`), "an answer");
+  assert.equal(left("release-answers"), "started\nbase historical\nhead historical\nbase kept\nhead kept\nbase turnover\n");
+  assert.equal(left("release-complete"), null);
 });
 
 test("release readings keep the originally bound probe across a temporary selector change", { skip }, (t) => {

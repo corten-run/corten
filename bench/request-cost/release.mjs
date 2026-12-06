@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
@@ -53,11 +53,49 @@ const probeReceipts = (builds) => Object.fromEntries(SIDES.map((side) => [side, 
   sha256: builds[side].sum, ownHttp1: builds[side].own,
 }]));
 const collectionHeader = (identity, probes) => ({ format: "release-request-cost-readings/v1", identity, probes });
+const answerHeader = (identity, probes) => ({ format: "release-request-cost-answers/v1", identity, probes });
+const ANSWER_GROUPS = ["historical", "kept", "turnover"];
+
+function answerNames(base, group) {
+  const changed = differences(base);
+  if (group === "historical") return [...changed.keys()];
+  assert.ok(group === "kept" || group === "turnover", "unknown release answer group");
+  return Object.keys(cases).filter((name) => !changed.has(name) && Boolean(cases[name].turnover) === (group === "turnover"));
+}
+
+const answerFile = (name, own) => `${name}.${cases[name].own && !own ? "unsupported" : "http"}`;
+const answerRecord = (side, group, file, bytes) => `${side} ${group} ${file} ${sha256(bytes)}`;
 
 export function beginReleaseReadings(root, identity) {
   const header = collectionHeader(identity, probeReceipts(bindings(root, identity)));
   writeFileSync(join(root, "release-readings"), JSON.stringify(header) + "\n", { flag: "wx" });
+  writeFileSync(join(root, "release-answers"), JSON.stringify(answerHeader(identity, header.probes)) + "\n", { flag: "wx" });
   return header.probes;
+}
+
+/** Admit the bytes while finishing the capture, never from the later seal. */
+export function recordReleaseAnswers(root, identity, side, group) {
+  assert.ok(SIDES.includes(side), "unknown release answer side");
+  const { sum, own } = buildBinding(root, side, identity[side]);
+  const journal = join(root, "release-answers");
+  const header = JSON.parse(readFileSync(journal, "utf8").split("\n", 1)[0]);
+  assert.ok(header.format === "release-request-cost-answers/v1" && isDeepStrictEqual(header.identity, identity) &&
+    isDeepStrictEqual(header.probes?.[side], { sha256: sum, ownHttp1: own }), "answer record is for different builds");
+  const directory = join(root, side, "answers");
+  const records = answerNames(identity.base, group).map((name) => {
+    const file = answerFile(name, own);
+    const refusal = file.endsWith(".unsupported");
+    assert.ok(!existsSync(join(directory, `${name}.${refusal ? "http" : "unsupported"}`)), `${side} ${name}: both an answer and a switch refusal`);
+    const bytes = readFileSync(join(directory, file));
+    if (refusal) {
+      assert.ok(bytes.equals(Buffer.from(`${REFUSAL}\n`)), `${side} ${name}: no exact switch refusal`);
+    } else {
+      const checked = releaseAnswer(identity.base, side, name, bytes);
+      assert.equal(checked.why, null, `${side} ${name}: ${checked.why}`);
+    }
+    return answerRecord(side, group, file, bytes) + "\n";
+  });
+  if (records.length) appendFileSync(journal, records.join(""));
 }
 
 /** Only these historical differences are captured separately; ordinary captures still use count.mjs. */
@@ -112,6 +150,26 @@ function checkedRelease(root, identity) {
     if (!files.has(file)) files.set(file, readFileSync(join(root, side, file)));
     return files.get(file);
   };
+  const answers = readFileSync(join(root, "release-answers"));
+  const [answerStart, ...captured] = answers.toString("utf8").split("\n");
+  assert.ok(isDeepStrictEqual(JSON.parse(answerStart), answerHeader(identity, probes)), "answer record is for different builds");
+  const names = Object.keys(cases);
+  assert.ok(captured.pop() === "" && captured.length === names.length * SIDES.length, "answer record does not cover the exact plan");
+  for (const side of SIDES) {
+    const expected = new Set(names.map((name) => answerFile(name, builds[side].own)));
+    const present = readdirSync(join(root, side, "answers"));
+    assert.ok(present.length === expected.size && present.every((file) => expected.has(file)), `${side}: answer files do not match the exact plan`);
+  }
+  let answerIndex = 0;
+  for (const group of ANSWER_GROUPS) {
+    for (const side of SIDES) {
+      for (const name of answerNames(identity.base, group)) {
+        const file = answerFile(name, builds[side].own);
+        assert.ok(captured[answerIndex++] === answerRecord(side, group, file, read(side, `answers/${file}`)),
+          `${side} ${file}: does not match the answer record`);
+      }
+    }
+  }
   const changed = differences(identity.base);
   const casesCompared = [];
   const buildMarkerDifferences = [];
@@ -124,17 +182,13 @@ function checkedRelease(root, identity) {
     assert.equal(releaseAnswer(identity.base, side, "page", page).why, null);
     return releaseMarkers(page);
   });
-  for (const name of Object.keys(cases)) {
+  for (const name of names) {
     const rows = SIDES.map((side) => {
-      const file = `answers/${name}`;
-      const at = join(root, side, file);
+      const bytes = read(side, `answers/${answerFile(name, builds[side].own)}`);
       if (cases[name].own && !builds[side].own) {
-        assert.ok(!existsSync(`${at}.http`), `${side} ${name}: both an answer and a switch refusal`);
-        assert.equal(read(side, `${file}.unsupported`).toString("utf8"), `${REFUSAL}\n`, `${side} ${name}: no exact switch refusal`);
+        assert.ok(bytes.equals(Buffer.from(`${REFUSAL}\n`)), `${side} ${name}: no exact switch refusal`);
         return null;
       }
-      assert.ok(!existsSync(`${at}.unsupported`), `${side} ${name}: unexpected switch refusal`);
-      const bytes = read(side, `${file}.http`);
       const checked = releaseAnswer(identity.base, side, name, bytes);
       assert.equal(checked.why, null, `${side} ${name}: ${checked.why}`);
       return checked.bytes;
@@ -179,9 +233,12 @@ function checkedRelease(root, identity) {
       if (!idle.has(key)) idle.set(key, []);
       idle.get(key).push(row);
     }
-    const overTwoPercent = !sameProbe && expect.kind === "instructions" && row.base && row.head &&
-      BigInt(row.head.median - row.base.median) * 50n > BigInt(row.base.median);
-    count.push({ file, ...row, ...(overTwoPercent && { overTwoPercent: true }) });
+    const instructions = expect.kind === "instructions" && row.base && row.head;
+    const delta = instructions ? BigInt(row.head.median) - BigInt(row.base.median) : 0n;
+    const overTwoPercent = !sameProbe && instructions && delta * 50n > BigInt(row.base.median);
+    const sameProbeInconsistent = sameProbe && instructions &&
+      (delta < 0n ? -delta : delta) * 50n > BigInt(Math.min(row.base.median, row.head.median));
+    count.push({ file, ...row, ...(overTwoPercent && { overTwoPercent: true }), ...(sameProbeInconsistent && { sameProbeInconsistent: true }) });
   }
   for (const [key, rows] of idle) {
     const pages = new Set();
@@ -202,7 +259,7 @@ function checkedRelease(root, identity) {
   };
   const files = Object.fromEntries(SIDES.map((side) => [side,
     Object.fromEntries([...accepted[side]].map(([file, bytes]) => [file, sha256(bytes)]))]));
-  return { report, seal: { format: "release-request-cost-seal/v1", identity, probes, collection: sha256(collection), files } };
+  return { report, seal: { format: "release-request-cost-seal/v2", identity, probes, collection: sha256(collection), answers: sha256(answers), files } };
 }
 
 export const releaseReport = (root, identity) => checkedRelease(root, identity).report;
@@ -236,6 +293,9 @@ async function main([mode, first, ...rest]) {
     const { binary, sum, own } = buildBinding(root, side, identity[side]);
     assert.ok(sum === expectedSum && (own ? "with" : "without") === expectedSwitch, `${side} probe no longer matches release collection`);
     await captureChanges(identity.base, side, binary, cpu, join(root, side, "answers"));
+    recordReleaseAnswers(root, identity, side, "historical");
+  } else if (mode === "record-answers" && rest.length === 2 && ["kept", "turnover"].includes(rest[1])) {
+    recordReleaseAnswers(root, identity, ...rest);
   } else if (mode === "begin" && rest.length === 0) {
     const probes = beginReleaseReadings(root, identity);
     for (const side of SIDES) console.log(side, identity[side], probes[side].sha256, probes[side].ownHttp1 ? "with" : "without");

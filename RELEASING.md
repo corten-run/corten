@@ -42,7 +42,9 @@ keeping or changing the cadence. No schedule is in effect until approved.
    above, take the candidate and tag counts. Compare only equivalent rows. For an intentional
    wire change, give both checked expectations and the reason the row was not compared.
    An unexplained missing or different answer, missing figure, or failed tool is incomplete
-   evidence, not a release comparison. A row past its threshold is no gate. The first
+   evidence, not a release comparison. Report a `sameProbeInconsistent` row as
+   a disagreement between counts of identical probes, not a release regression.
+   A row past its threshold is no gate. The first
    release to record the counts is the baseline: the changes before it were not counted.
    From the release after it, a case that counts over 2% more is no gate: it reopens
    [design Choice 76](docs/design.md#choice-counted-or-measured).

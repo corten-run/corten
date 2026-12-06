@@ -158,13 +158,14 @@ const legacy = (name) => {
   return Buffer.from(`${head.replace(/content-length: \d+/, `content-length: ${body.length}`)}\r\n\r\n${body}`, "latin1");
 };
 
-function releaseBuilds(t, { baseOwn = false, headOwn = true, headGet = null } = {}) {
+function releaseBuilds(t, { baseOwn = false, headOwn = true, baseGet = null, headGet = null,
+  sameProbe = false, beforeAnswers = () => {} } = {}) {
   const paths = builds(t);
   const root = dirname(paths.base);
   const bin = join(root, "bin");
   mkdirSync(bin);
   for (const side of ["base", "head"]) {
-    const built = Buffer.from(side);
+    const built = Buffer.from(sameProbe ? "same probe" : side);
     const capability = (side === "base" ? baseOwn : headOwn) ? "with\n" : "without\n";
     writeFileSync(join(bin, RELEASE[side]), built);
     writeFileSync(join(bin, RELEASE[side] + ".own-http1"), capability);
@@ -193,8 +194,13 @@ function releaseBuilds(t, { baseOwn = false, headOwn = true, headGet = null } = 
       }
     }
   }
+  if (baseGet) writeFileSync(join(paths.base, "count-get.json"), printed("count-get.json", baseGet));
   if (headGet) writeFileSync(join(paths.head, "count-get.json"), printed("count-get.json", headGet));
+  beforeAnswers(paths);
   release.beginReleaseReadings(root, RELEASE);
+  for (const group of ["historical", "kept", "turnover"]) {
+    for (const side of ["base", "head"]) release.recordReleaseAnswers(root, RELEASE, side, group);
+  }
   const record = join(root, "release-readings");
   const rows = releaseReadings(RELEASE.base).flatMap(({ file }) => ["base", "head"].map((side) => {
     const sum = createHash("sha256").update(readFileSync(join(paths[side], file))).digest("hex");
@@ -303,12 +309,13 @@ test("release comparisons refuse missing counts, changed probe identity and unex
   writeFileSync(binary, "replacement");
   assert.throws(() => releaseReport(at.root, RELEASE), /head probe checksum changed/);
   writeFileSync(binary, "head");
-  const capture = join(at.base, "answers", "get.http");
-  writeFileSync(capture, answer("get").toString().replace("\r\ndate", "\r\nx-example: changed\r\ndate"));
-  assert.throws(() => releaseReport(at.root, RELEASE), /get: unexplained wire difference/);
-  writeFileSync(capture, answer("get"));
-  writeFileSync(join(at.base, "answers", "options-star.http"), answer("options-star"));
-  assert.throws(() => releaseReport(at.root, RELEASE), /base options-star: not a 404/);
+  const different = releaseBuilds(t, { beforeAnswers({ base }) {
+    writeFileSync(join(base, "answers", "get.http"), answer("get").toString().replace("\r\ndate", "\r\nx-example: changed\r\ndate"));
+  } });
+  assert.throws(() => releaseReport(different.root, RELEASE), /get: unexplained wire difference/);
+  assert.throws(() => releaseBuilds(t, { beforeAnswers({ base }) {
+    writeFileSync(join(base, "answers", "options-star.http"), answer("options-star"));
+  } }), /base options-star: not a 404/);
 });
 
 test("the release candidate cannot lose the tag's own HTTP/1 capability", (t) => {
@@ -331,7 +338,34 @@ test("a sealed release binds figures and answers to their exact probe", (t) => {
   assert.throws(check, /head count-get\.json: does not match the collection record/);
   writeFileSync(slot, counted);
   writeFileSync(get, readFileSync(get, "latin1").replace("date: -", "date: after sealing"), "latin1");
+  assert.throws(check, /head get\.http: does not match the answer record/);
+  const journal = join(at.root, "release-answers");
+  const sum = createHash("sha256").update(readFileSync(get)).digest("hex");
+  writeFileSync(journal, readFileSync(journal, "utf8").replace(/^(head kept get\.http )[0-9a-f]{64}$/m, `$1${sum}`));
   assert.throws(check, /release seal does not match the accepted bytes/);
+});
+
+test("an answer replaced before sealing cannot pass as the other build's equivalent answer", (t) => {
+  const at = releaseBuilds(t, { beforeAnswers({ head }) {
+    const file = join(head, "answers", "get.http");
+    writeFileSync(file, readFileSync(file, "latin1").replace("\r\ndate:", "\r\nx-example: changed\r\ndate:"), "latin1");
+  } });
+  copyFileSync(join(at.base, "answers", "get.http"), join(at.head, "answers", "get.http"));
+  assert.throws(() => release.sealRelease(at.root, RELEASE), /head get\.http: does not match the answer record/);
+  assert.ok(!existsSync(join(at.root, "release-complete")));
+});
+
+test("repeat instruction counts that disagree on the same binary are not regressions or silent equivalence", (t) => {
+  for (const [base, head, inconsistent] of [
+    [20_000, 21_000, true], [21_000, 20_000, true], [20_000, 20_400, undefined], [20_000, 20_000, undefined],
+  ]) {
+    const at = releaseBuilds(t, { baseOwn: true, sameProbe: true, baseGet: [base, base, base], headGet: [head, head, head] });
+    const report = releaseReport(at.root, RELEASE);
+    const get = report.readings.find(({ file }) => file === "count-get.json");
+    assert.equal(report.sameProbe, true);
+    assert.equal(get.sameProbeInconsistent, inconsistent);
+    assert.equal(get.overTwoPercent, undefined);
+  }
 });
 
 test("release sealing refuses an incomplete, duplicated or foreign collection record", (t) => {
@@ -351,50 +385,99 @@ test("release sealing refuses an incomplete, duplicated or foreign collection re
   seal();
 });
 
-test("intentional release wire differences cannot hide unrelated headers or body content", (t) => {
+test("release sealing refuses missing, duplicate, wrong-side, wrong-group or foreign-probe answer records", (t) => {
   const at = releaseBuilds(t);
-  for (const name of differences(RELEASE.base).keys()) {
-    const file = join(at.head, "answers", `${name}.http`);
-    const actual = readFileSync(file, "latin1");
-    writeFileSync(file, actual.replace("\r\ndate:", "\r\nx-example: unexpected\r\ndate:"), "latin1");
-    assert.throws(() => releaseReport(at.root, RELEASE), /outside the declared wire change/);
-    writeFileSync(file, actual, "latin1");
+  const path = join(at.root, "release-answers");
+  const journal = readFileSync(path, "utf8");
+  const [header, first, second, ...rest] = journal.split("\n");
+  const seal = () => release.sealRelease(at.root, RELEASE);
+  unlinkSync(path);
+  assert.throws(seal, /release-answers/);
+  for (const [lines, reason] of [
+    [[header, first, ...rest], /answer record does not cover the exact plan/],
+    [[header, first, first, ...rest], /does not match the answer record/],
+    [[header, first.replace(/^base /, "head "), second, ...rest], /does not match the answer record/],
+    [[header, first.replace(/ historical /, " kept "), second, ...rest], /does not match the answer record/],
+    [[header, first, second, first, ...rest], /answer record does not cover the exact plan/],
+  ]) {
+    writeFileSync(path, lines.join("\n"));
+    assert.throws(seal, reason);
   }
-  const file = join(at.head, "answers", "prefill-f32.http");
-  writeFileSync(file, readFileSync(file, "latin1").replace('lang="en"', 'lang="de"'), "latin1");
-  assert.throws(() => releaseReport(at.root, RELEASE), /outside the declared wire change/);
+  const foreign = JSON.parse(header);
+  foreign.probes.head.sha256 = foreign.probes.base.sha256;
+  writeFileSync(path, [JSON.stringify(foreign), first, second, ...rest].join("\n"));
+  assert.throws(seal, /answer record is for different builds/);
+  assert.throws(() => release.recordReleaseAnswers(at.root, RELEASE, "head", "kept"), /answer record is for different builds/);
+  writeFileSync(path, journal);
+  for (const extra of ["unknown.http", "get.unsupported"]) {
+    const file = join(at.head, "answers", extra);
+    writeFileSync(file, "unexpected");
+    assert.throws(seal, /head: answer files do not match the exact plan/);
+    unlinkSync(file);
+  }
+  for (const [name, pattern] of [
+    ["options-star.http", /base options-star\.http: does not match the answer record/],
+    ["get-own.unsupported", /base get-own\.unsupported: does not match the answer record/],
+  ]) {
+    const file = join(at.base, "answers", name);
+    const before = readFileSync(file);
+    writeFileSync(file, Buffer.concat([before, Buffer.from("\n")]));
+    assert.throws(seal, pattern);
+    writeFileSync(file, before);
+  }
+  seal();
+});
+
+test("intentional release wire differences cannot hide unrelated headers or body content", (t) => {
+  const header = (text) => text.replace("\r\ndate:", "\r\nx-example: unexpected\r\ndate:");
+  for (const [name, change] of [
+    ...[...differences(RELEASE.base).keys()].map((name) => [name, header]),
+    ["prefill-f32", (text) => text.replace('lang="en"', 'lang="de"')],
+  ]) {
+    const at = releaseBuilds(t, { beforeAnswers({ head }) {
+      const file = join(head, "answers", `${name}.http`);
+      const actual = readFileSync(file, "latin1");
+      const changed = change(actual);
+      assert.notEqual(changed, actual);
+      writeFileSync(file, changed, "latin1");
+    } });
+    assert.throws(() => releaseReport(at.root, RELEASE), /outside the declared wire change/);
+  }
 });
 
 test("release comparisons normalize only build markers proved by each side's page", (t) => {
-  const at = releaseBuilds(t);
-  for (const [side, digit] of [["base", "a"], ["head", "b"]]) {
-    const path = join(at[side], "answers", "page.http");
-    const asset = `/corten/${digit.repeat(12)}/corten.js`;
-    const shell = digit.repeat(16);
-    const map = JSON.stringify({ imports: { corten: asset } });
-    const hash = createHash("sha256").update(map).digest("base64");
-    const buildMarkers = `<meta name="corten-shell" content="${shell}"><script type="importmap">${map}</script><script type="module" src="${asset}"></script>`;
-    for (const name of ["page", "prefill-f32", "prefill-f64"]) {
-      const file = join(at[side], "answers", `${name}.http`);
-      const [head, page] = readFileSync(file, "latin1").split("\r\n\r\n");
-      const body = name === "page" ? page.replace("<!DOCTYPE html>", `<!DOCTYPE html>${buildMarkers}`)
-        : page.replace("</head>", `${buildMarkers}</head>`);
-      writeFileSync(file, `${head.replace(/content-length: \d+/, `content-length: ${body.length}`)}\r\ncorten-shell: ${shell}\r\ncontent-security-policy: default-src 'none'; script-src 'self' 'sha256-${hash}';\r\n\r\n${body}`);
+  function markPages(paths, alter = (text) => text) {
+    for (const [side, digit] of [["base", "a"], ["head", "b"]]) {
+      const asset = `/corten/${digit.repeat(12)}/corten.js`;
+      const shell = digit.repeat(16);
+      const map = JSON.stringify({ imports: { corten: asset } });
+      const hash = createHash("sha256").update(map).digest("base64");
+      const buildMarkers = `<meta name="corten-shell" content="${shell}"><script type="importmap">${map}</script><script type="module" src="${asset}"></script>`;
+      for (const name of ["page", "prefill-f32", "prefill-f64"]) {
+        const file = join(paths[side], "answers", `${name}.http`);
+        const [head, page] = readFileSync(file, "latin1").split("\r\n\r\n");
+        const body = name === "page" ? page.replace("<!DOCTYPE html>", `<!DOCTYPE html>${buildMarkers}`)
+          : page.replace("</head>", `${buildMarkers}</head>`);
+        const captured = `${head.replace(/content-length: \d+/, `content-length: ${body.length}`)}\r\ncorten-shell: ${shell}\r\ncontent-security-policy: default-src 'none'; script-src 'self' 'sha256-${hash}';\r\n\r\n${body}`;
+        writeFileSync(file, side === "head" && name === "page" ? alter(captured) : captured);
+      }
     }
   }
-  const page = join(at.head, "answers", "page.http");
-  const matched = readFileSync(page, "latin1");
+  const at = releaseBuilds(t, { beforeAnswers: markPages });
   assert.deepEqual(releaseReport(at.root, RELEASE).buildMarkerDifferences.map((row) => row.case), ["page"]);
-  for (const altered of [
-    matched.replace("default-src 'none'", "default-src 'self'"),
-    matched.replace(/'sha256-[^']+'/, "'sha256-wrong'"),
-    matched.replace('content="bbbbbbbbbbbbbbbb"', 'content="cccccccccccccccc"'),
-    matched.replace(/src="\/corten\/b{12}/, 'src="/corten/cccccccccccc'),
-    matched.replace("<!DOCTYPE html>", "<!DOCTYPE html> ").replace(/content-length: (\d+)/, (_, length) => `content-length: ${Number(length) + 1}`),
+  for (const alter of [
+    (text) => text.replace("default-src 'none'", "default-src 'self'"),
+    (text) => text.replace(/'sha256-[^']+'/, "'sha256-wrong'"),
+    (text) => text.replace('content="bbbbbbbbbbbbbbbb"', 'content="cccccccccccccccc"'),
+    (text) => text.replace(/src="\/corten\/b{12}/, 'src="/corten/cccccccccccc'),
+    (text) => text.replace("<!DOCTYPE html>", "<!DOCTYPE html> ").replace(/content-length: (\d+)/, (_, length) => `content-length: ${Number(length) + 1}`),
   ]) {
-    assert.notEqual(altered, matched);
-    writeFileSync(page, altered, "latin1");
-    assert.throws(() => releaseReport(at.root, RELEASE), /page: unexplained wire difference/);
+    const altered = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, (text) => {
+      const changed = alter(text);
+      assert.notEqual(changed, text);
+      return changed;
+    }) });
+    assert.throws(() => releaseReport(altered.root, RELEASE), /page: unexplained wire difference/);
   }
 });
 
