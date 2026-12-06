@@ -953,7 +953,7 @@ fn http_1_0_does_not_advertise_a_length_it_cannot_send() {
         let mut wire = Vec::new();
         let mut headers = ::http::HeaderMap::new();
         headers.insert(header::CONTENT_LENGTH, ::http::HeaderValue::from_static("1"));
-        let coded = write::<false>(&mut wire, status, ::http::Version::HTTP_11, &mut headers, Known::Exactly(2), asked);
+        let coded = write(&mut wire, status, ::http::Version::HTTP_11, &mut headers, Known::Exactly(2), asked);
         (coded, String::from_utf8(wire).unwrap())
     };
     let (coded, wire) = encode(StatusCode::OK);
@@ -975,7 +975,7 @@ fn http_1_0_length_metadata_is_decimal_without_counting_absent_content() {
                 let mut headers = ::http::HeaderMap::new();
                 headers.insert(header::CONTENT_LENGTH, ::http::HeaderValue::from_static(value));
                 let mut wire = Vec::new();
-                let result = write::<false>(&mut wire, status, ::http::Version::HTTP_11, &mut headers, Known::Exactly(2), asked);
+                let result = write(&mut wire, status, ::http::Version::HTTP_11, &mut headers, Known::Exactly(2), asked);
                 if http11 || decimal {
                     assert_eq!(result.unwrap(), (Coding::Length(0), false));
                     let wire = String::from_utf8(wire).unwrap();

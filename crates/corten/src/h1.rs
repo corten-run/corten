@@ -1611,7 +1611,12 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         }
         self.lend();
         self.begun = self.mark();
-        let written = head::write::<TUNNEL>(&mut self.out, parts.status, parts.version, &mut parts.headers, known, asked);
+        // final_switch removed both framing fields from a tunnel. Use the same head-only
+        // encoding as HEAD so the encoder does not synthesize Content-Length: 0; unlike
+        // HEAD this is the last HTTP answer. Keep one copy of the ordinary header writer.
+        let framing = Asked { head: TUNNEL || asked.head, ..asked };
+        let written = head::write(&mut self.out, parts.status, parts.version, &mut parts.headers, known, framing)
+            .map(|(coding, last)| (coding, TUNNEL || last));
         if written.is_ok() {
             self.cached = Some(parts.headers);
         }

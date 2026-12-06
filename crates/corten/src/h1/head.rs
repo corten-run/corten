@@ -599,7 +599,7 @@ fn significant(value: &[u8]) -> &[u8] {
 /// Every byte written is the status's own text, a constant here, or the bytes of a `HeaderName`
 /// or a `HeaderValue`, neither of which can hold a CR or an LF: what a handler puts in an answer
 /// cannot end a line of its head, or the head.
-pub(crate) fn write<const TUNNEL: bool>(
+pub(crate) fn write(
     out: &mut Vec<u8>,
     status: StatusCode,
     version: Version,
@@ -631,8 +631,8 @@ pub(crate) fn write<const TUNNEL: bool>(
             version = Version::HTTP_11;
         }
         last = true;
-    } else if TUNNEL || status == StatusCode::SWITCHING_PROTOCOLS {
-        // A tunnel or a final 101 ends HTTP.
+    } else if status == StatusCode::SWITCHING_PROTOCOLS {
+        // A final 101 ends HTTP, with or without a committed switch.
         last = true;
     }
     let status = sent;
@@ -791,7 +791,7 @@ pub(crate) fn write<const TUNNEL: bool>(
             }
             Known::Unknown => Coding::Close,
             Known::Nothing | Known::Exactly(0) => {
-                if !TUNNEL && has_length(status) && !asked.head {
+                if has_length(status) && !asked.head {
                     out.extend_from_slice(b"content-length: 0\r\n");
                 }
                 Coding::Length(0)
@@ -860,7 +860,7 @@ fn number(out: &mut Vec<u8>, mut number: u64) {
 /// bound. HTTP/1.1 adds `connection: close`; HTTP/1.0 needs no connection line.
 pub(crate) fn refuse(out: &mut Vec<u8>, status: StatusCode, http11: bool, headers: &mut HeaderMap) {
     let asked = Asked { head: false, http11, keep_alive: false };
-    let _ = write::<false>(out, status, Version::HTTP_11, headers, Known::Nothing, asked);
+    let _ = write(out, status, Version::HTTP_11, headers, Known::Nothing, asked);
 }
 
 /// A body piece's size line when the body is chunked: its length in hexadecimal, as hyper
