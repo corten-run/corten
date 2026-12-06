@@ -229,8 +229,8 @@ jobs:
       - run: cargo run -q -p corten-cli -- fmt --check crates examples bench
       - run: cargo clippy --workspace --all-features --all-targets -- -D warnings
       - run: cargo test --workspace --all-features
-      # The same unit tests with the servers they start with the default connection on Corten's
-      # own HTTP/1.1 connection (App::own_http1, docs/design.md#choice-own-http1).
+      # Unit tests without an explicit connection use hyper above; run them again on Corten's
+      # own connection. Integration tests above use the app default, Corten's connection.
       - run: CORTEN_TEST_OWN_HTTP1=1 cargo test -p corten-run --all-features --lib
       - run: cargo test -p corten-run --no-default-features
       # The JSON features alone, as an app takes them: the workspace turns on serde's `rc`, which an
@@ -269,7 +269,11 @@ jobs:
       # Every published crate still packages and builds on its own from the .crate files, in a
       # target of its own: cargo treats a registry crate as unchanged while its version is, so the
       # cached target could hand it an earlier build of corten-run 0.1.0.
-      - run: CARGO_TARGET_DIR="$RUNNER_TEMP/publish" cargo publish --workspace --dry-run --locked
+      - name: Verify the matching workspace crates from their package tarballs
+        shell: bash
+        run: |
+          cargo metadata --locked --no-deps --format-version 1 | node scripts/package-versions.mjs
+          CARGO_TARGET_DIR="$RUNNER_TEMP/publish" cargo publish --workspace --dry-run --locked
 
   # The tests again in release, with debug assertions off: what a deployed app runs, and the tests
   # of what only a release build does. Not in the watchlist image's build, where they held up the
@@ -289,20 +293,47 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt,llvm-tools && rustup default stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked --release --workspace --all-features
-      # Keep the workspace feature selection so Cargo reuses the release suite's library harness.
+      # The gate's totals are pinned for each feature set. The first run keeps the workspace
+      # feature selection so Cargo reuses the release suite's library harness; the second builds
+      # only corten-run's library tests, with its default features.
       - name: Run the full HTTP/1.1 differential gate
         shell: bash
         env:
           H1_FUZZ_TRACE: '1'
         run: |
+          canonical_gate() {
+            local features=$1 log="$RUNNER_TEMP/h1-long-$1.log"
+            shift
+            env -u H1_FUZZ_ONLY -u H1_FUZZ_SEED -u H1_FUZZ_STREAMS \
+              cargo test --locked --release "$@" --lib -- \
+              tests::h1_fuzz::own_and_hyper_answer_every_stream_of_a_long_run_alike \
+              --exact --ignored --nocapture --color never 2>&1 | tee "$log"
+            # libtest returns success even if the exact name matched no test. Require its report too.
+            if [ "$(grep -cE '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$log")" != 1 ] ||
+               [ "$(grep -c '^H1 FUZZ seed=' "$log")" != 1 ] ||
+               ! grep -q '^H1 FUZZ seed=20261124 streams=' "$log"; then
+              echo "::error::Expected exactly one passing HTTP/1.1 differential gate test and its stream report ($features features)."
+              return 1
+            fi
+          }
+          canonical_gate all --workspace --all-features
+          canonical_gate default -p corten-run
+      # The same gate at nine more fixed seeds, so its result is not one seed's: no failure at any,
+      # the class bounds, no totals pinned.
+      - name: Run the HTTP/1.1 differential gate at more seeds
+        shell: bash
+        run: |
           env -u H1_FUZZ_ONLY -u H1_FUZZ_SEED -u H1_FUZZ_STREAMS \
             cargo test --locked --release --workspace --all-features --lib -- \
-            tests::h1_fuzz::own_and_hyper_answer_every_stream_of_a_long_run_alike \
-            --exact --ignored --nocapture --color never 2>&1 | tee "$RUNNER_TEMP/h1-long.log"
-          # libtest returns success even if the exact name matched no test. Require the gate's report too.
-          if [ "$(grep -cE '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/h1-long.log")" != 1 ] ||
-             ! grep -qF 'H1 FUZZ seed=' "$RUNNER_TEMP/h1-long.log"; then
-            echo '::error::Expected exactly one passing HTTP/1.1 differential gate test and its stream report.'
+            tests::h1_fuzz::own_and_hyper_answer_every_stream_alike_at_more_seeds \
+            --exact --ignored --nocapture --color never 2>&1 | tee "$RUNNER_TEMP/h1-seeds.log"
+          # One report for each seed (MORE_SEEDS in h1_fuzz.rs), each of AT_MORE_SEEDS streams.
+          expected="$(printf '%s 30000\n' 1 2 3 424242 77777777 918273645 555000111 1234567890123 20261202 | sort)"
+          reported="$(sed -nE 's/^H1 FUZZ seed=([0-9]+) streams=([0-9]+) .*/\1 \2/p' "$RUNNER_TEMP/h1-seeds.log" | sort)"
+          if [ "$(grep -cE '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/h1-seeds.log")" != 1 ] ||
+             [ "$(grep -c '^H1 FUZZ seed=' "$RUNNER_TEMP/h1-seeds.log")" != 9 ] ||
+             [ "$reported" != "$expected" ]; then
+            echo '::error::Expected one passing HTTP/1.1 differential gate test at more seeds and one report of 30,000 streams for each of its nine seeds.'
             exit 1
           fi
       # Reuse the optimized library harness above. Only this test's output is uncaptured.
@@ -662,8 +693,8 @@ jobs:
           timeout 120 sh -c 'until curl -so /dev/null http://localhost:18481/; do sleep 1; done'
           $PLAYWRIGHT node examples/card-market/smoke.mjs http://localhost:18481
           docker rm -f corten-card-market
-          # The same checks with requests that have no body on Corten's own HTTP/1.1 connection.
-          docker run -d --name corten-card-market -p 18481:8080 -e OWN_HTTP1=1 -e ITEM_SOURCE=fixture -e FIXTURE_PATH=/fixtures/smoke.json -e AGENT_ORIGINS=http://127.0.0.1:18481 -e EMBED_ORIGINS=http://127.0.0.1:18481 -e PROXIES=172.16.0.0/12,192.168.0.0/16 -e API_KEYS=dev=dev-key -e AGENT_TOKENS=dev-token -v "$PWD/examples/card-market/fixtures:/fixtures:ro" corten-card-market
+          # The same checks with the app explicitly opting out to hyper.
+          docker run -d --name corten-card-market -p 18481:8080 -e OWN_HTTP1=0 -e ITEM_SOURCE=fixture -e FIXTURE_PATH=/fixtures/smoke.json -e AGENT_ORIGINS=http://127.0.0.1:18481 -e EMBED_ORIGINS=http://127.0.0.1:18481 -e PROXIES=172.16.0.0/12,192.168.0.0/16 -e API_KEYS=dev=dev-key -e AGENT_TOKENS=dev-token -v "$PWD/examples/card-market/fixtures:/fixtures:ro" corten-card-market
           timeout 120 sh -c 'until curl -so /dev/null http://localhost:18481/; do sleep 1; done'
           $PLAYWRIGHT node examples/card-market/smoke.mjs http://localhost:18481
           docker rm -f corten-card-market
@@ -750,7 +781,7 @@ jobs:
               firefox-feeds) test "$(cat "$RUNNER_TEMP/ran")" = listings-resources ;;
               *) exit 1 ;;
             esac
-            echo "Skipped $SMOKE_GROUP browser tests: only listed placement analysis files and optional changelog notes changed."
+            echo "Skipped $SMOKE_GROUP browser tests: only listed standalone placement files and optional changelog notes changed."
             exit 0
           fi
           if [ "$APPARATUS_DECISION" = skip ]; then

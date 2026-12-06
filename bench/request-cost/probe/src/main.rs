@@ -147,7 +147,7 @@ fn check_allocator() -> Result<(), Box<dyn std::error::Error>> {
 // is in the source, and moving it changes `page-browser`'s count (README.md, What a count is not).
 
 /// Whether PROBE_OWN_HTTP1 asks for Corten's own HTTP/1.1 connection: `1`, or not set. Without it
-/// the app keeps every default, the switch off. A probe built without the `own-http1` feature, as
+/// the probe explicitly selects hyper. A probe built without the `own-http1` feature, as
 /// build.sh builds it against a Corten that has no `App::own_http1`, refuses PROBE_OWN_HTTP1=1 with
 /// a line that begins `NO own_http1:`, which the kit reads as a case this build cannot run.
 fn own_http1() -> Result<bool, Box<dyn std::error::Error>> {
@@ -165,7 +165,10 @@ fn switched(app: App, own: bool) -> Result<(App, bool), Box<dyn std::error::Erro
 }
 
 #[cfg(not(feature = "own-http1"))]
-fn switched(_: App, _: bool) -> Result<(App, bool), Box<dyn std::error::Error>> {
+fn switched(app: App, own: bool) -> Result<(App, bool), Box<dyn std::error::Error>> {
+    if !own {
+        return Ok((app, false));
+    }
     let word = "NO own_http1: this probe was built without the own-http1 feature, as against a Corten that has no App::own_http1";
     eprintln!("{word}");
     Err(word.into())
@@ -230,19 +233,21 @@ async fn check_mode(address: std::net::SocketAddr, own: bool) -> std::io::Result
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: <port> <api|short-head|pages|public-page|answers|rebuilt|screen|check-mode|switch|prefills>";
+    let usage = "usage: <port> <api|short-head|pages|public-page|answers|rebuilt|screen|check-mode|switch|prefills|quiet>";
     let port: u16 = args.get(1).ok_or(usage)?.parse()?;
     if args.get(2).is_some_and(|name| name == "rebuilt") {
         if own_http1()? {
-            return Err("rebuilt uses the default connection".into());
+            return Err("rebuilt is counted on hyper's connection alone".into());
         }
-        let listener = listen(port, "rebuilt", false)?;
-        let app = App::new(rebuilt::router()).middleware(Rebuild);
-        return Ok(corten::serve_on(vec![listener], app).await?);
+        // Select hyper before the middleware changes the app's type, as every other row does.
+        let (app, own) = switched(App::new(rebuilt::router()), false)?;
+        let listener = listen(port, "rebuilt", own)?;
+        return Ok(corten::serve_on(vec![listener], app.middleware(Rebuild)).await?);
     }
     let app = match args.get(2).map(String::as_str) {
         Some("api") => App::new(Routes::new()).api(url::api),
         Some("short-head") => App::new(Routes::new()).api(url::api).max_request_head(300),
+        Some("quiet") => App::new(quiet_routes::router()).send_timeout(std::time::Duration::from_millis(4)),
         Some("pages") => App::new(pages::router()),
         Some("public-page") => App::new(public_pages::router()).kept_answers(0),
         Some("answers") => App::new(answers::router()),
@@ -253,7 +258,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => return Err(usage.into()),
     };
     let requested = own_http1()?;
-    let (app, own) = if requested { switched(app, requested)? } else { (app, false) };
+    let (app, own) = switched(app, requested)?;
     let app = access_log(app)?;
     let listener = listen(port, &args[2], own)?;
     let address = listener.local_addr()?;
@@ -370,3 +375,13 @@ mod prefills_routes {
 }
 
 mod prefills;
+
+#[corten::routes]
+mod quiet_routes {
+    #[route("/wait", get = crate::wait_for_quiet_timeout)]
+    pub struct Wait;
+}
+
+async fn wait_for_quiet_timeout() -> &'static str {
+    std::future::pending().await
+}

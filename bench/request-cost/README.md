@@ -74,6 +74,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `many-request-fields`, `many-request-fields-own` | Same as `options-star` | A GET with 101 fields, including `Host` | An empty 431 followed by close |
 | `switch`, `switch-own` | `switch`, with `App::own_http1` off and on | `GET /socket` with a WebSocket handshake, once per connection | 101, `Connection: upgrade`, `Upgrade: websocket`, the expected `Sec-WebSocket-Accept`, `88 00` (an empty WebSocket close frame, hexadecimal), then EOF |
 | `close`, `close-own` | `switch`, with `App::own_http1` off and on | `GET /socket` with `Connection: close`, once per connection | 200, `Connection: close`, length-framed `ok`, then EOF |
+| `quiet-timeout-own`, `quiet-timeout-10-own` | `quiet`, with `App::own_http1(true)` and a 4 ms send timeout | `GET /wait` over HTTP/1.1 or HTTP/1.0, then close only the client's writing side while the handler stays pending | Bodyless 503 at the request's HTTP version, `Cache-Control: private, no-store`, `Connection: close` only for HTTP/1.1, then clean EOF |
 | `unstaged` | `api` | `GET /unstaged11?a=1&b=2`: the same answer from a route that says `unstaged` | `3` |
 | `pipeline` | `api` | `GET /pipeline`: an `unstaged` route | `ok` |
 | `text` | `pages` | `GET /text` | `ok` |
@@ -108,9 +109,10 @@ in one does not cancel a saving in another. The kit requires each build's answer
 the expected input in the probe's only main content. It reports full-answer differences
 for review; it does not measure native submission or browser work.
 
-**The cases with the switch on.** Every case without `-own` runs with `App::own_http1` off, as
-an app has it unless it asks. All but `get-handed-own` repeat switch-off
-requests, so that a change to Corten's own HTTP/1.1 connection
+**The cases with the switch on.** The probe explicitly selects the connection, regardless of
+the app default: every case without `-own` runs on hyper. All but `get-handed-own`,
+`quiet-timeout-own` and `quiet-timeout-10-own` repeat requests on hyper, so that a change to
+Corten's own HTTP/1.1 connection
 ([design Choice 78](../../docs/design.md#choice-own-http1)) is counted. These include the bare
 `get`, `unstaged` and `pipeline` (also 16 at a time), `get-browser` and `page-browser` with a
 browser's lines, and `unstaged-any-long`, whose head is longer than the connection's first read
@@ -154,6 +156,15 @@ The reader refuses missing or out-of-range proof. In these figures the JSON fiel
 counts the pairs, one pair per socket. The answer capture requires exactly two strictly framed
 responses in order and clean EOF;
 an absent, partial, or extra reply is not an answer for the case. The row does not measure latency.
+
+For the two switch-on post-body counts, the client keeps its sending side open until the
+accepted socket's first one-byte read after shutting its write side reports would-block.
+The client then sends FIN and does not open the next connection until that same socket
+reads EOF and closes. The syscall log must prove the full sequence for every warm-up and
+counted connection. The comparison reader requires the `held-fin/v1` receipt and keeps the
+whole-multiple allocation check. The Hyper control and untimed answer captures are unchanged.
+Read pre-change figures with their original kit; do not compare those figures with this
+close sequence. A missed drain deadline still gives no figure.
 
 [`build.sh`](build.sh) first builds the probe with the `own-http1` feature that calls
 `App::own_http1`. Unrelated stdout, including JSON with a non-Cargo `reason`, does not invalidate
@@ -384,6 +395,72 @@ and after). The scripts use distinct receipt names: the original `idle-{request,
 for the gate, and `idle-allocator-*.json` for diagnostics. Both require complete observer-on
 readings. There is no fallback to observer-off receipts or to RSS if live bytes are missing.
 
+## Compare a release with its candidate
+
+For [release readiness](../../RELEASING.md#readiness-checkpoints), use one clean kit
+checkout with the published tag and the exact candidate commit available. A tag
+from a maintenance branch need not be an ancestor of the candidate. Use the
+same Linux tools as above, an unused loopback port 8080 and a CPU available to the
+probe. Give the build a new directory outside any checkout:
+
+```sh
+tag=vX.Y.Z
+candidate=FULL_CANDIDATE_SHA
+out=/path/to/new-release-cost-directory
+cpu=CPU_FOR_THE_PROBE
+bash bench/request-cost/job.sh build-release "$out" "$tag" "$candidate"
+STOP_AT=$(( $(date +%s) + 2700 )) bash bench/request-cost/job.sh read-release "$out" "$cpu"
+node bench/request-cost/release.mjs report "$out" > "$out/report.json"
+```
+
+The collector pins both build identities, probe checksums and switch records
+before collection. It launches the pinned probe after checking those bytes,
+without selecting it again from the side's build record. The collector
+records each successful reading's digest for its probe and plan slot before
+moving the reading into that slot. The answer writer digests the bytes it
+captures, including historical answers and switch refusals. When each group
+finishes, the collector compares its files with those digests before adding
+them to the record. Each capture, reading and seal uses the ID issued when
+that collection began. Build and read commands use `flock` on the directory
+itself before writing anything. Ordinary and release writers cannot overlap,
+and a refused command leaves no lock file. A release build also refuses if
+another writer used the new directory before the release build locked it.
+The completion seal binds both records and the exact accepted bytes to the
+tag, both commits and kit checkout. Sealing and reporting reject replaced
+answers or readings and missing, duplicate or extra records. Keep both records
+from the same uninterrupted collection. A reading excluded by the plan for a
+known wire difference cannot be present. Unrelated files are not evidence.
+It includes every equivalent case's instructions, allocations and idle readings
+that the ordinary kit asks for; instruction rows more than 2% above the tag are
+marked for release review when the probe binaries differ. For identical probe
+binaries a difference greater than 2% of the lower median is marked
+`sameProbeInconsistent`: treat it as a disagreement between repeated counts,
+not a regression between releases. Identical binaries must also produce
+identical masked answers; build-marker normalization is only for different
+binaries. This is not a PR Request Cost verdict. Keep the raw
+readings out of Git and record the report's conclusions and evidence in the
+release-preparation pull request. If a probe does not build, keep its build log
+and apply the separate documented release procedure; do not report a comparison.
+
+For a case known to answer differently at a specific tag commit, the release
+oracle checks the exact historical expectation on the tag and the ordinary
+expectation on the candidate. It lists the reason and both normalized answer
+digests instead of comparing counts. The rest of the two answers must still
+agree after removing only the declared change and any verified build markers.
+This does not accept a different answer on
+another tag, or exclude a case merely because the tool failed. The exact
+`App::own_http1` capability record and the ordinary refusal still account for
+cases an older tag cannot run. A candidate that loses the tag's switch support
+refuses the comparison. Other cases must give the same complete answer with
+`Date` and `ETag` masked. To normalize a build-identity difference, the reader
+checks each probe's shell key and versioned runtime URLs against its own page,
+and the import-map hash in its CSP against that page's actual map. It reports
+those differences only when every other header and body byte matches, with the
+same original encoded length for a compressed page. Every
+planned reading must be valid. A deadline, missing reading or unexplained
+difference does not establish readiness. As with
+ordinary readings, retry a refused reading, not a figure you did not like.
+
 ## How a number is read
 
 **Instructions.** A count is one run of the probe under callgrind. The client checks the case's
@@ -394,11 +471,11 @@ requests and rounded to the nearest instruction. Kept-connection cases open befo
 dump and close after the second. At a depth of 16 they send whole batches, so the window holds
 992 requests. For turnover cases each request opens a fresh connection and reads through its
 close. The kit waits 1.25 seconds after the last close of both warm-up and counted requests,
-before each dump. The probe's default header and send timeouts make `Clock::start` use its
-one-second maximum tick interval; the extra 250 ms gives the connection task and clock time
-to finish. The probe uses those fixed timeouts; the kit does not calibrate for another tick
-interval. A different tick interval can fit both windows; the reading includes any extra idle
-work without subtracting it.
+before each dump. The default header and send timeouts make `Clock::start` use its one-second
+maximum tick interval; the extra 250 ms gives the connection task and clock time to finish.
+The quiet-timeout cases instead use a 4 ms send timeout and the clock's 10 ms minimum tick.
+They use the same settle time and count the whole connection, including the clock's work.
+They do not isolate the quiet timer's cost or subtract the idle work of a faster tick.
 
 The wait is not the proof. Both kinds of run count direct external calls to `free` whose
 Callgrind caller name contains `corten::watch::Clock`'s `start` or `tick` on a thread other
@@ -471,6 +548,29 @@ added this kit
 ([#2097 Add bench/request-cost: what a request costs the server over a socket, and what an idle connection holds](https://github.com/corten-run/corten/pull/2097))
 read one binary's counts up to 3 apart within one condition (24 and 22 counts each of four
 cases) and up to 4 apart across the two.
+
+The four standalone refusals with Corten's connection on (leading empty lines, the short
+and long method heads, and too many request fields) hold the client's FIN. On each serial
+socket, the serving thread must shut its write side and get would-block on a one-byte
+receive. The driver sends FIN only after it sees the first logged poll entry with a nonzero
+timeout after that receive. That entry does not show whether the kernel has begun waiting,
+and the poll may already have returned when the driver sees it. The finished trace must
+account for all request bytes before shut-write, pair each nonzero-timeout poll during
+drain with its return, and prove EOF and close on the same accepted socket. A poll can
+return zero (timeout) or the number of ready events. The receipt
+does not say whether FIN woke a poll, or subtract the instructions of intervening reactor
+turns. This applies to both warm-up and counted connections. Instructions and
+allocations carry a separate `parked-fin/v2` receipt; an older receipt without this proof
+does not count for these four rows in the current reader. Use its own kit to read an old
+report.
+
+Holding FIN until the first would-block alone fixes which path arms the drain, but does not
+require that the trace reach a poll before the driver sends FIN. Waiting for the logged entry
+adds that observation without delaying the request write. The fixture counts the whole window
+and makes no subtraction or change to the instruction or allocation limits. It selects a
+specific close sequence rather than measuring the timing of arbitrary clients. Switch-off
+and post-body rows, answer capture, and the probe's code and deadlines are unchanged.
+See [#2816 Own-connection refusal cases in request-cost vary more between windows than the counted budget](https://github.com/corten-run/corten/issues/2816).
 
 **Allocations.** The same dump, written without name compression. As for instructions, kept
 connections count only the serving thread and turnover cases count all probe threads, reporting
@@ -627,7 +727,9 @@ or `Cargo.lock`, this kit, the workflow, the script that scopes it, `.node-versi
 `.gitattributes` in any directory (which says what the archive `build.sh` builds from holds),
 and otherwise says in its summary that it counted nothing, and passes
 (`scripts/benchmark-scope.mjs`, by the diff of the pull request's merge against the base). A
-scope step that says neither fails the job. The probe is built from the first two crates
+scope step that says neither fails the job. The Catalog-only policy is in
+`scripts/catalog-scope.mjs`; this job neither loads it nor counts for a change confined to it.
+The probe is built from the first two crates
 alone; the feed's are there because a request for a feed runs them, though no case here does,
 so a change to them alone reads the same on both builds. The probe is a workspace of its own
 with its own release profile, so a profile or a `[patch]` changed in the root's `Cargo.toml`

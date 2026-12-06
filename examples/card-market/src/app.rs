@@ -54,9 +54,11 @@ pub fn app(source: Source) -> App {
         }
         Err(_) => app,
     };
-    // Requests without a body on Corten's own HTTP/1.1 connection (`OWN_HTTP1`, any value), which
-    // the browser test runs against as well; hyper's unless set.
-    app.own_http1(std::env::var_os("OWN_HTTP1").is_some())
+    // The smoke checks both the app default and the explicit opt-out to hyper.
+    match std::env::var_os("OWN_HTTP1") {
+        Some(value) => app.own_http1(value != "0"),
+        None => app,
+    }
 }
 
 /// Who may call the JSON routes: partners by API key, agents by token (`AGENT_TOKENS`, comma

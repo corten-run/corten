@@ -747,8 +747,10 @@ paired counter (`count-pairs.mjs`, `count-perf.mjs`), and its
 `count-pairs.test.mjs` and `round.test.mjs` suites have the same selection. Both suites still
 run in `npm run check`. The Catalog harness and Benchmark Evidence checks still run. A change to the benchmark's
 other shared inputs, to an app directory the matrix does not list yet, or to the workflow
-selects them all. Editing the scope selector selects every app; editing only its tests runs
-them in `npm run check` without selecting an app. A manual run or a push without a usable base and diff also selects them all;
+selects them all. Editing the Catalog policy (`scripts/catalog-scope.mjs`) or shared scope
+script selects every app. Request Cost does not load the Catalog policy; an edit confined
+to it does not count requests. Editing only the tests runs them in `npm run check` without
+selecting an app. A manual run or a push without a usable base and diff also selects them all;
 a change to none of these builds none
 ([Checks](../../CONTRIBUTING.md#checks)).
 
@@ -756,6 +758,12 @@ Editing only the Catalog Docker cleanup test, `bench/catalog/cleanup.test.mjs`, 
 the Catalog harness, Corten parity, both JSON jobs and Benchmark Evidence without
 rebuilding other adapters. The harness runs that test against real Docker on Linux.
 Shared Catalog source and other Catalog test files still select every adapter.
+
+The workload guide, its generator, the read-only `bench/workloads/plan.mjs` and
+its test keep the Catalog harness, Corten parity and both JSON jobs. The planner
+tests also run in `npm run check:workloads`; Benchmark Evidence and the kernel
+checks still run. Changes to the workload registry, dispatcher or shared
+contracts still select all Catalog adapters.
 
 The Fullstack Browser guide and `native-responses.test.mjs` keep the Catalog harness,
 Corten parity and both JSON jobs. `native-browser-dom.mjs` additionally selects Next.js

@@ -2,16 +2,16 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { lstatSync, opendirSync, readdirSync } from "node:fs";
-import { dirname, join, posix } from "node:path";
+import { dirname, join, posix, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { digest, evidenceEnvelope, evidenceFileIdentity, fileHash, physical, pinEvidenceTree, regular, scanEvidenceLines, treeHash, verifiedEvidenceTree } from "./cloud-local.mjs";
 import { bootstrapMarker, remoteFiles } from "./cloud-remote.mjs";
-import { bootstrapWorkspaceScript, portableEvidenceSegment, savedLoadLayout, savedPlacement, stagedFleet } from "./cloud-contract.mjs";
-import { preloginUserDataFor } from "./cloud-options.mjs";
+import { bootstrapWorkspaceScript, portableEvidenceSegment, savedLoadLayout, savedPlacement, stagedFleet, terminalUnit } from "./cloud-contract.mjs";
+import { absentLaunchRow, beforeAbsentLaunch, preloginUserDataFor, unitQuery } from "./cloud-options.mjs";
 import { sealedMonitor, settledMonitor } from "./cloud-control-stream.mjs";
 import { quote } from "./cloud-transport.mjs";
 import { acknowledgedBootstrapSeal, guardianSha256, guardianSource, knownGuardianSource, savedGuardianSource } from "./cloud-control-runtime.mjs";
-import { verifyControlSetupQuery } from "./cloud-control-session.mjs";
+import { verifyControlSession, verifyControlSetupQuery } from "./cloud-control-session.mjs";
 import { verifyControlWatcher } from "./isolated/control-admission.mjs";
 import setupDrainSource from "./cloud-setup-drain-source.mjs";
 import { verifyStreamDrain, verifyStreamSeal } from "./isolated/control-stream.mjs";
@@ -238,8 +238,8 @@ function originalFailedWrapper(local, state, verifyTree = verifyEvidenceTree, ex
   return { extracted, folder, subtrees };
 }
 
-function verifyNativeEntryLog(extracted, state, exit) {
-  const job = remoteFiles(state)["job.sh"].split("\n");
+function verifyNativeEntryLog(extracted, state, exit, source = remoteFiles(state)["job.sh"]) {
+  const job = source.split("\n");
   const stage = job.lastIndexOf("bootstrap_stage=native-entry");
   assert.ok(stage >= 0 && job[stage + 1]?.startsWith("node 'bench/workloads/isolated/campaign-entry.mjs' "), "native-entry source differs");
   const line = Buffer.from(`benchmark job failed: stage=native-entry line=${stage + 2} exit=${exit}\n`);
@@ -248,11 +248,11 @@ function verifyNativeEntryLog(extracted, state, exit) {
   assert.ok(start >= 0 && (start === 0 || log[start - 1] === 10) && log.subarray(start).equals(line), "source-bound final native-entry failure required");
 }
 
-function verifyPreplanArchive({ extracted, folder }, state) {
+function verifyPreplanArchive({ extracted, folder }, state, source) {
   const dir = opendirSync(folder);
   try { assert.ok(dir.readSync() === null, "preplan failure requires an empty archived campaign"); }
   finally { dir.closeSync(); }
-  verifyNativeEntryLog(extracted, state, 2);
+  verifyNativeEntryLog(extracted, state, 2, source);
 }
 
 export function groupedPreplanFailure(local, state) {
@@ -1673,6 +1673,56 @@ export const watcherDeadlineFailure = `{"helperLine":${deadlineLines[0]}}\n`;
 export class SetupWatcherProofMissing extends Error {}
 const proofMissing = (ok, message) => { if (!ok) throw new SetupWatcherProofMissing(message); };
 
+// This SSH read creates no guardian request. Only the already-issued marker's
+// original receipt can settle it; the normal retirement query still proves custody.
+export function bootstrapMarkerRecoveryScript(state, row) {
+  const { id, token } = row.request.invocation;
+  return `/usr/bin/timeout 25 /usr/bin/python3 - ${quote(token)} ${quote(id)} ${quote(state.unit)} <<'CORTEN_MARKER_RECOVERY'
+import json, os, pathlib, stat, subprocess, sys
+token, identifier, unit = sys.argv[1:]
+root = pathlib.Path('/run/corten-bench-control-' + token)
+assert root.is_dir() and not root.is_symlink()
+def read(path, limit):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as f:
+        info = os.fstat(f.fileno())
+        assert stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= limit
+        data = f.read(limit + 1)
+        assert len(data) == info.st_size
+    return data
+assert not any(p.name.startswith(('seal-', 'admission-', 'stream-', 'intrusion-')) or
+               p.name in ('campaign-active.json', 'window.json', 'watch-failure-' + identifier + '.json')
+               for p in root.iterdir())
+campaign = pathlib.Path('/bench/campaign')
+if os.path.lexists(campaign):
+    assert campaign.is_dir() and not campaign.is_symlink() and next(campaign.iterdir(), None) is None
+def record(kind, limit=8192):
+    return json.loads(read(root / (kind + '-' + identifier + '.json'), limit))
+marker = pathlib.Path('/bench/bootstrap-ready.json')
+stdout = subprocess.check_output(${JSON.stringify(unitQuery(state).split(" "))}, timeout=5).decode()
+assert [line for line in stdout.splitlines() if line.startswith('ActiveState=')] in (['ActiveState=inactive'], ['ActiveState=failed'])
+assert subprocess.check_output(['systemctl', 'show', unit, '--all', '--property=Job'], timeout=5) == b'Job=\\n'
+print(json.dumps(dict(request=record('request'), receipt=record('receipt', 8 * 1024 * 1024), result=record('result'),
+    marker=read(marker, 1024).decode() if os.path.lexists(marker) else None,
+    host=dict(hostname=os.uname().nodename, bootId=pathlib.Path('/proc/sys/kernel/random/boot_id').read_text().strip()),
+    stdout=stdout)))
+CORTEN_MARKER_RECOVERY`;
+}
+
+export function bootstrapMarkerRecoveryEvidence(state, row, raw) {
+  assert.ok(typeof raw === "string" && Buffer.byteLength(raw) <= 8 * 1024 * 1024, "bounded marker recovery proof required");
+  const { request, receipt, result, marker, host, stdout } = JSON.parse(raw);
+  assert.deepEqual(request, row.request, "marker recovery request differs");
+  assert.equal(receipt.schema, "benchmark-control-session/v2", "original marker drain receipt required");
+  verifyControlSession(row.request.invocation, receipt);
+  assert.deepEqual(receipt.host, host, "marker recovery boot differs");
+  assert.deepEqual(receipt.result, result, "marker recovery result differs");
+  assert.ok([0, 3].includes(result.code), "marker command did not positively settle");
+  assert.ok(marker === `${JSON.stringify(bootstrapMarker(state))}\n` || result.code === 3 && marker === null, "marker recovery identity differs");
+  assert.ok(typeof stdout === "string" && Buffer.byteLength(stdout) <= 4096 && terminalUnit(stdout, state), "marker recovery unit is not terminal");
+  return { code: result.code, terminal: { hostId: state.id, ip: state.ip, monitorId: state.control.monitor.id,
+    invocation: row.request.invocation.id, markerReceiptSha256: digest(JSON.stringify(receipt)), stdout } };
+}
+
 // An archived watch-failure names an earlier bootstrap control whose watcher stopped
 // before its receipt. Each must be exactly one settled bootstrap ledger row without an
 // archived receipt, and must be the deadline expiry above. The record is diagnostic:
@@ -1858,6 +1908,11 @@ export function setupEvidence(raw, state, script, exitCode, startedAtMs, finishe
     assert.deepEqual(row.request, proof.requests.at(-1));
     assert.equal(row.request.invocation.requestSha256, digest(`set -euo pipefail\n${script}\n`), "setup query payload source differs");
     const drained = new Map((failures.length ? proof.drained : []).map((entry) => [entry.id, entry]));
+    if (state.preBootstrapTerminal?.markerReceiptSha256) {
+      const index = proof.requests.findIndex((row) => row.invocation.id === state.preBootstrapTerminal.invocation);
+      assert.ok(proof.receipts[index] && digest(JSON.stringify(proof.receipts[index])) === state.preBootstrapTerminal.markerReceiptSha256,
+        "recovered marker receipt differs from the fresh setup proof");
+    }
     for (let i = 0; i < sequence; i++) {
       const entry = drained.get(proof.requests[i].invocation.id);
       if (entry) { assert.equal(entry.result.code, state.control.ledger[i].code); continue; }
@@ -1882,12 +1937,98 @@ export function setupEvidence(raw, state, script, exitCode, startedAtMs, finishe
 }
 
 export const failedSetupRetirementFile = "failed-setup-host.json";
+export const absentLaunchArchiveBounds = { compressed: 2 * 1024 * 1024, content: 8 * 1024 * 1024, tar: 16 * 1024 * 1024,
+  nodes: 512, nameBytes: 64 * 1024, memberBytes: 64 * 1024 };
+export function absentLaunchLocks(local, holdingOperationLock, continuation) {
+  handoffLocks(local, holdingOperationLock, continuation);
+  assert.ok(!readdirSync(local).some((name) => name.startsWith("monitor-")), "monitor custody exists; preserve reservation");
+}
+
+export function readAbsentLaunchArchive(options) {
+  const bytes = regular(resolve(options.absentLaunchArchive), absentLaunchArchiveBounds.compressed);
+  assert.ok(digest(bytes) === options.absentLaunchSha256, "guest archive digest differs");
+  return bytes;
+}
+
+export function verifyAbsentLaunchTree(local, extracted, state) {
+  const row = absentLaunchRow(state);
+  assert.ok(row, "unregistered failed Browser launch required");
+  const job = regular(join(local, "job.sh"), 1024 * 1024);
+  // Use the acknowledged upload hash, not the recovery checkout's generator.
+  const jobCheck = digest(`set -euo pipefail\nprintf '%s  %s\\n' '${digest(job)}' '/bench/job.sh' | sha256sum --check --status\n`);
+  assert.ok(state.control.ledger.some(({ request, localTerminal, code }) => localTerminal && code === 0
+    && request.invocation.channel === "ssh" && request.invocation.requestSha256 === jobCheck), "saved job differs from acknowledged upload");
+  assert.ok(regular(join(extracted, "exit-code"), 16).equals(Buffer.from("2\n")), "preplan exit 2 required");
+  const folder = join(extracted, "campaign"); physical(folder);
+  verifyPreplanArchive({ extracted, folder }, state, job.toString("utf8"));
+  const source = regular(join(extracted, "host.txt"), 64 * 1024).toString("utf8").split("\n")
+    .filter((line) => line.startsWith("source-commit="));
+  assert.ok(source.length === 1 && source[0] === `source-commit=${state.commit}`, "archived source commit differs");
+  const control = join(extracted, "control"); physical(control);
+  const binding = { round: state.round, commit: state.commit, token: state.token, helperSha256: state.control.helperSha256 };
+  const read = (name, limit = 16 * 1024) => JSON.parse(regular(join(control, name), limit));
+  assert.ok(isDeepStrictEqual(read("binding.json"), binding), "guest archive binding differs");
+  assert.ok(fileHash(join(control, "helper.py"), 1024 * 1024) === binding.helperSha256, "archived helper digest differs");
+  const ledger = new Map(state.control.ledger.map((entry) => [entry.request.invocation.id, entry]));
+  const names = new Set(readdirSync(control)), results = new Map();
+  for (const [id, entry] of ledger) {
+    if (!entry.localTerminal) continue;
+    assert.ok(names.has(`request-${id}.json`), "archived acknowledged request missing");
+    assert.ok(names.has(`registration-${id}.json`), "archived acknowledged registration missing");
+    assert.ok(names.has(`result-${id}.json`), "archived acknowledged result missing");
+    const result = read(`result-${id}.json`);
+    assert.ok(result?.transport === "exited" && result.code === entry.code, "archived control result differs");
+    results.set(id, result);
+  }
+  let bootId;
+  for (const name of names) {
+    if (["binding.json", "helper.py", "mutex"].includes(name)) continue;
+    const match = /^(request|start|launcher|registration|receipt|result|watch-failure)-([a-f0-9]{32})\.json$/.exec(name);
+    const entry = match && ledger.get(match[2]);
+    assert.ok(entry, "unexpected archived control evidence");
+    const kind = match[1];
+    if (kind === "request") assert.ok(isDeepStrictEqual(read(name), entry.request), "archived request differs");
+    if (kind !== "receipt" && kind !== "registration") continue;
+    const record = read(name, kind === "receipt" ? absentLaunchArchiveBounds.content : undefined);
+    assert.ok(isDeepStrictEqual(record?.invocation, entry.request.invocation), "archived control invocation differs");
+    const boot = record.host?.bootId;
+    assert.ok(typeof boot === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(boot)
+      && isDeepStrictEqual(record.host, { hostname: state.name, bootId: boot }), "archived control host differs");
+    bootId ??= boot;
+    assert.ok(boot === bootId, "archived control boot differs");
+    // These earlier receipts corroborate saved acknowledgements; they never stand in for the missing marker.
+    if (kind === "receipt") assert.ok(record.schema === "benchmark-control-session/v2" && entry.localTerminal
+      && isDeepStrictEqual(record.result, results.get(match[2])), "archived control result differs");
+  }
+  const id = row.request.invocation.id;
+  assert.ok(names.has(`request-${id}.json`), "archived marker request missing");
+  const failure = read(`watch-failure-${id}.json`);
+  assert.ok(failure && Object.keys(failure).length === 1 && Number.isSafeInteger(failure.helperLine) && failure.helperLine > 0
+    && !lstatSync(join(control, `receipt-${id}.json`), { throwIfNoEntry: false }), "original marker watcher failure without drain required");
+}
+
+export function absentLaunchReceipt(state, { archiveSha256, evidenceSha256, evidence, destroyedAt }, controllerCommit, launch) {
+  return { schema: "benchmark-absent-failed-launch/v1", controllerCommit, launch, reservationSha256: digest(JSON.stringify(state)),
+    hostId: state.id, exactGetHttpStatus: 404, destroyedAt, archiveSha256, evidenceSha256, evidence };
+}
+
 export function verifyFailedSetupRetirement(local, state) {
   assert.equal(state.retirement?.kind, "setup-failed");
   const bytes = regular(join(local, failedSetupRetirementFile), state.control ? 8 * 1024 * 1024 : 4096);
   assert.equal(digest(bytes), state.retirement.evidenceSha256, "setup retirement receipt changed");
   const record = JSON.parse(bytes);
   const extracted = join(local, state.evidence), campaign = join(extracted, "campaign");
+  if (state.deletionIntentAt === undefined) {
+    const original = beforeAbsentLaunch(state);
+    assert.ok(/^[a-f0-9]{40}$/.test(record.controllerCommit) && record.controllerCommit !== original.commit
+      && /^[a-f0-9]{64}$/.test(record.launch), "absent launch receipt source differs");
+    assert.ok(isDeepStrictEqual(record, absentLaunchReceipt(original, state, record.controllerCommit, record.launch)),
+      "absent launch receipt differs");
+    assert.ok(fileHash(join(local, "results.tgz"), absentLaunchArchiveBounds.compressed) === state.archiveSha256, "setup archive changed");
+    assert.ok(treeHash(extracted, absentLaunchArchiveBounds) === state.evidenceSha256, "setup evidence changed");
+    verifyAbsentLaunchTree(local, extracted, original);
+    return record;
+  }
   assert.equal(fileHash(join(local, "results.tgz")), state.archiveSha256, "setup archive changed");
   assert.equal(treeHash(extracted), state.evidenceSha256, "setup evidence changed");
   if (lstatSync(campaign, { throwIfNoEntry: false })) {

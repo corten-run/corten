@@ -3,7 +3,7 @@ import { execFile, execFileSync, spawn } from "node:child_process";
 import { EventEmitter, on, once } from "node:events";
 import { createReadStream, existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
-import { checkPostReads, checkSplitReads, followReads } from "./split-reads.mjs";
+import { checkPostReads, checkRefusalClose, checkSplitReads, followReads } from "./split-reads.mjs";
 import net from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -332,9 +332,9 @@ export async function send(connection, name, count, depth = 1, reads) {
 
 /** Each request opens a socket and must receive its complete answer through server EOF.
  * @param {string} name @param {number} port @param {number} count @param {number} [patience]
- * @param {{ deadline?: AbortSignal, pace?: typeof TURNOVER_ALLOCATION_PACE, headRead?: (socket: net.Socket) => Promise<void> }} [how] */
-export async function sendEach(name, port, count, patience = 30_000, { deadline, pace, headRead } = {}) {
-  const { request: wire, afterPost } = /** @type {typeof cases[string]} */ (cases[name]);
+ * @param {{ deadline?: AbortSignal, pace?: typeof TURNOVER_ALLOCATION_PACE, headRead?: (socket: net.Socket) => Promise<void>, heldFin?: {waiting(signal: AbortSignal): Promise<void>, drained(signal: AbortSignal): Promise<void>} }} [how] */
+export async function sendEach(name, port, count, patience = 30_000, { deadline, pace, headRead, heldFin } = {}) {
+  const { request: wire, afterPost, quiet } = /** @type {typeof cases[string]} */ (cases[name]);
   const request = wire(port);
   const bounds = afterPost && postReadBounds(request);
   /** @type {Buffer | undefined} */
@@ -342,19 +342,25 @@ export async function sendEach(name, port, count, patience = 30_000, { deadline,
   for (let at = 0; at < count; at += 1) {
     if (pace && at > 0 && at % pace.batch === 0) await sleep(pace.pauseMs);
     const signal = deadline ?? AbortSignal.timeout(patience);
-    const socket = net.connect({ host: "127.0.0.1", port, noDelay: true, signal });
+    const socket = net.connect({ host: "127.0.0.1", port, noDelay: true, signal, allowHalfOpen: Boolean(heldFin) });
     const gone = new Promise((resolve) => socket.once("close", resolve));
     try {
+      if (bounds || heldFin) socket.on("error", () => {});
       if (bounds) {
         // The read witness checks the head was consumed before the rest is sent, not just written first.
-        socket.on("error", () => {});
         await once(socket, "connect");
         socket.write(request.subarray(0, bounds.head));
         if (headRead) await headRead(socket);
         else await waitForSocketRead(socket, patience, signal);
         if (socket.errored) throw socket.errored;
         socket.write(request.subarray(bounds.head));
-      } else socket.write(request);
+      } else if (quiet) socket.end(request);
+      else socket.write(request);
+      if (heldFin) {
+        await heldFin.waiting(signal);
+        if (socket.errored) throw socket.errored;
+        socket.end();
+      }
       const chunks = [];
       let size = 0;
       for await (const chunk of socket) {
@@ -363,6 +369,7 @@ export async function sendEach(name, port, count, patience = 30_000, { deadline,
         chunks.push(chunk);
       }
       if (await gone) throw new Error(`${name}: the probe connection did not close cleanly`);
+      await heldFin?.drained(signal);
       const answer = Buffer.concat(chunks, size);
       const { why, bytes: same } = recorded(name, answer);
       if (why) throw new Error(`${name}: ${why}\n${answer.subarray(0, 400).latin1Slice()}`);
@@ -400,12 +407,14 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   const directory = mkdtempSync(join(scratch, "run-"));
   const out = join(directory, "callgrind");
   const options = ["--separate-threads=yes", "--compress-strings=no", "--compress-pos=no"];
-  const { configuration, hosts, own, accessLog, turnover, afterPost, request } = /** @type {typeof cases[string]} */ (cases[name]);
+  const { configuration, hosts, own, accessLog, turnover, afterPost, parkedFin, request } = /** @type {typeof cases[string]} */ (cases[name]);
+  const watchClose = parkedFin ? "parked" : Boolean(afterPost && own);
   if (turnover && depth !== 1) throw new Error(`${name} sends one request per connection`);
   const pace = turnover && allocations ? TURNOVER_ALLOCATION_PACE : undefined;
   const split = cases[name]?.split;
   const trace = join(directory, "syscalls");
-  if (split || afterPost) options.push("--trace-syscalls=yes", `--log-file=${trace}`);
+  const traced = split || afterPost || parkedFin;
+  if (traced) options.push("--trace-syscalls=yes", `--log-file=${trace}`);
   const probe = await start(binary, configuration, { cpu, port, hosts, own, accessLog, callgrind: { out, options } });
   /** The files of a dump, one a thread: `callgrind.<part>-<thread>`. */
   const written = (/** @type {number} */ part) => readdirSync(directory).filter((file) => new RegExp(`^callgrind\\.${part}-\\d+$`).test(file));
@@ -419,7 +428,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   let seconds = 0;
   let reads;
   try {
-    const observed = split || afterPost ? followReads(trace, Boolean(afterPost)) : undefined;
+    const observed = traced ? followReads(trace, Boolean(afterPost || parkedFin), watchClose) : undefined;
     reads = observed;
     const connection = turnover ? undefined : await connect(name, port);
     const bounds = afterPost && postReadBounds(request(port));
@@ -428,8 +437,13 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
       await observed.through(prior + bounds.head, 30_000);
       prior += bounds.end;
     } : undefined;
+    let closeAt = 0;
+    const heldFin = watchClose && observed ? {
+      waiting: (/** @type {AbortSignal} */ signal) => observed.waitingForFin(++closeAt, signal),
+      drained: (/** @type {AbortSignal} */ signal) => observed.drained(closeAt, signal),
+    } : undefined;
     const requests = (/** @type {number} */ count, /** @type {typeof TURNOVER_ALLOCATION_PACE | undefined} */ pace = undefined) =>
-      connection ? send(connection, name, count, depth, reads) : sendEach(name, port, count, undefined, { pace, headRead });
+      connection ? send(connection, name, count, depth, reads) : sendEach(name, port, count, undefined, { pace, headRead, heldFin });
     await requests(WARM);
     if (turnover) await sleep(TURNOVER_SETTLE_MS);
     const began = performance.now();
@@ -443,11 +457,12 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
     reads?.close();
     await probe.stop();
   }
-  let postReads;
-  if (split || afterPost) {
+  let postReads, refusalClose;
+  if (traced) {
     const bytes = request(port);
     const lines = createInterface({ input: createReadStream(trace), crlfDelay: Infinity });
-    if (afterPost) postReads = { case: name, port, ...await checkPostReads(lines, { ...postReadBounds(bytes), connections: WARM + COUNTED }) };
+    if (afterPost) postReads = { case: name, port, ...await checkPostReads(lines, { ...postReadBounds(bytes), connections: WARM + COUNTED, heldFin: Boolean(watchClose) }) };
+    else if (parkedFin) refusalClose = { case: name, port, ...await checkRefusalClose(lines, { end: bytes.length, connections: WARM + COUNTED }) };
     else await checkSplitReads(lines, [...splitCuts(bytes.length), bytes.length], WARM + COUNTED);
   }
   const first = "callgrind.2-01";
@@ -458,7 +473,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   alone(window, depth, Boolean(turnover));
   const watchProfiles = turnover ? { warm: otherProfiles(1).map(watchProfile), counted: rest.map(watchProfile) } : undefined;
   const watchFrees = watchProfiles && verifyWatchFrees(watchProfiles);
-  return { profile, otherProfiles: turnover ? rest : [], ...window, watchFrees, watchProfiles, pace, postReads };
+  return { profile, otherProfiles: turnover ? rest : [], ...window, watchFrees, watchProfiles, pace, postReads, refusalClose };
 }
 
 /** @param {{ warm: ReturnType<typeof watchProfile>[], counted: ReturnType<typeof watchProfile>[] }} profiles */

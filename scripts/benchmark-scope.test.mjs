@@ -10,7 +10,8 @@ import { build } from "esbuild";
 import { parse } from "yaml";
 import { teardownReserve } from "../bench/marketplace/alert-probe-run.mjs";
 import { sourceRoots } from "../bench/workloads/isolated/contract.mjs";
-import { eventPaths, mainPushBase, selectEvidence, selectKernel, selectRequestCost, selectScope } from "./benchmark-scope.mjs";
+import { catalogScopeInputs, eventPaths, mainPushBase, selectEvidence, selectKernel, selectRequestCost } from "./benchmark-scope.mjs";
+import { selectCatalog } from "./catalog-scope.mjs";
 import { LIMIT, LIST, run as checkBenchSize } from "./bench-size.mjs";
 import { canReuseRust } from "./ci-rust-scope.mjs";
 import { runExampleSmoke } from "./ci-example-scope.mjs";
@@ -21,6 +22,7 @@ const root = new URL("../", import.meta.url);
 const workflow = parse(readFileSync(new URL(".github/workflows/catalog.yml", root), "utf8"));
 const allApps = JSON.parse(workflow.jobs.scope.env.PARITY_APPS);
 const packageScripts = JSON.parse(readFileSync(new URL("package.json", root), "utf8")).scripts;
+const selectScope = (apps, paths) => selectCatalog(apps, paths, catalogScopeInputs);
 
 for (const [name, paths, apps, json] of [
   ["framework only", ["crates/corten/src/lib.rs", "Cargo.toml", "Cargo.lock"], ["corten"], false],
@@ -208,8 +210,8 @@ test("the Catalog Docker cleanup test stays in the harness without unrelated ada
   }
 });
 
-test("the workload guide, generator and offline test keep Corten and JSON checks only", () => {
-  const paths = ["README.md", "docs.mjs", "plan.test.mjs"].map(name => `bench/workloads/${name}`);
+test("the workload guide, generator and read-only planner keep Corten and JSON checks only", () => {
+  const paths = ["README.md", "docs.mjs", "plan.mjs", "plan.test.mjs"].map(name => `bench/workloads/${name}`);
   const guideChange = [...paths, "changelog.d/branch-i1321-evidence-index-1.md"];
   for (const change of [...paths.map(path => [path]), guideChange]) {
     assert.deepEqual(selectScope(allApps, change), { apps: ["corten"], json: true }, change.join(", "));
@@ -219,7 +221,7 @@ test("the workload guide, generator and offline test keep Corten and JSON checks
   assert.match(packageScripts["check:workloads"], /(?:^| )bench\/workloads\/\*\.test\.mjs(?: |$)/);
   assert.deepEqual(selectScope(allApps, [...guideChange, "bench/fullstack/apps/astro/package-lock.json"]),
     { apps: ["corten", "astro"], json: true });
-  for (const shared of ["bench/workloads/registry.mjs", "bench/workloads/plan.mjs", "bench/workloads/docs.mjs.bak",
+  for (const shared of ["bench/workloads/registry.mjs", "bench/workloads/run.mjs", "bench/workloads/plan.mjs.bak", "bench/workloads/docs.mjs.bak",
     "bench/workloads/other/plan.test.mjs", "scripts/benchmark-scope.mjs"]) {
     assert.deepEqual(selectScope(allApps, [...guideChange, shared]), { apps: allApps, json: true }, shared);
   }
@@ -610,6 +612,8 @@ test("a first direct main push or manual CI dispatch checks admission before hea
 
 const longGateName = "Run the full HTTP/1.1 differential gate";
 const longTestName = "tests::h1_fuzz::own_and_hyper_answer_every_stream_of_a_long_run_alike";
+const seedsGateName = "Run the HTTP/1.1 differential gate at more seeds";
+const seedsTestName = "tests::h1_fuzz::own_and_hyper_answer_every_stream_alike_at_more_seeds";
 
 function rustWorkflow() {
   return parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8")).jobs;
@@ -681,6 +685,13 @@ for name in H1_FUZZ_ONLY H1_FUZZ_SEED H1_FUZZ_STREAMS; do
     exit 97
   fi
 done
+if [[ -v CALLS ]]; then
+  printf '%s\\n' "$*" >> "$CALLS"
+fi
+# The run without --all-features answers with DEFAULT_* where a case sets them.
+if [[ " $* " != *" --all-features "* ]]; then
+  SUMMARY=\${DEFAULT_SUMMARY-$SUMMARY} REPORT=\${DEFAULT_REPORT-$REPORT} STATUS=\${DEFAULT_STATUS-$STATUS}
+fi
 printf '%s\\n' "$SUMMARY" "$REPORT"
 exit "$STATUS"
 `, { mode: 0o755 });
@@ -706,6 +717,37 @@ exit "$STATUS"
     });
     assert.equal(result.status, want, result.error ?? result.stdout + result.stderr);
   }
+  // The totals are pinned for each feature set, so the step runs the gate twice: in the release
+  // suite's all-feature build, then corten-run alone with its default features, and either run
+  // failing, or missing its test or report, fails the step.
+  const calls = join(dir, "calls");
+  const passing = run(gate.run, {
+    PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir, CALLS: calls, SUMMARY: pass, REPORT: report, STATUS: "0",
+  });
+  assert.equal(passing.status, 0, passing.error ?? passing.stdout + passing.stderr);
+  const invoked = readFileSync(calls, "utf8").trim().split("\n").map(line => line.split(" "));
+  assert.equal(invoked.length, 2, JSON.stringify(invoked));
+  for (const args of invoked) {
+    for (const word of ["test", "--locked", "--release", "--lib", longTestName, "--exact", "--ignored"]) {
+      assert.ok(args.includes(word), `${word} in ${args.join(" ")}`);
+    }
+  }
+  assert.ok(invoked[0].includes("--workspace") && invoked[0].includes("--all-features"), invoked[0].join(" "));
+  assert.ok(invoked[1].includes("-p") && invoked[1].includes("corten-run"), invoked[1].join(" "));
+  assert.ok(!invoked[1].includes("--all-features") && !invoked[1].includes("--workspace"), invoked[1].join(" "));
+  for (const [DEFAULT_SUMMARY, DEFAULT_REPORT, DEFAULT_STATUS, want] of /** @type {[string, string, string, number][]} */ ([
+    ["test result: ok. 0 passed; 0 failed; 1 ignored;", report, "0", 1],
+    [pass, "not a gate report", "0", 1],
+    [pass, "H1 FUZZ seed=1 streams=252454", "0", 1],
+    [pass, `${report}\n${report}`, "0", 1],
+    [pass, report, "101", 101],
+  ])) {
+    const result = run(gate.run, {
+      PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir, SUMMARY: pass, REPORT: report, STATUS: "0",
+      DEFAULT_SUMMARY, DEFAULT_REPORT, DEFAULT_STATUS,
+    });
+    assert.equal(result.status, want, result.error ?? `${DEFAULT_SUMMARY} ${DEFAULT_REPORT}: ${result.stdout}${result.stderr}`);
+  }
   for (const EVENT of ["pull_request", "push", "workflow_dispatch"]) {
     for (const SCOPE of ["success", "failure", "cancelled", "skipped"]) {
       for (const [CHECKS, RELEASE] of [["success", "success"], ["success", "failure"], ["skipped", "skipped"],
@@ -718,6 +760,48 @@ exit "$STATUS"
         }
       }
     }
+  }
+  // The gate at more seeds, behind the long one, requires one report for each of its nine seeds,
+  // each seed once and of the streams the test sends at each, as h1_fuzz.rs declares them.
+  const fuzz = readFileSync(new URL("crates/corten/src/tests/h1_fuzz.rs", root), "utf8");
+  const declared = /const MORE_SEEDS: \[u64; 9\] = \[([^\]]+)\];/.exec(fuzz);
+  const atEach = /const AT_MORE_SEEDS: usize = ([\d_]+);/.exec(fuzz);
+  assert.ok(declared && atEach, "MORE_SEEDS and AT_MORE_SEEDS in h1_fuzz.rs");
+  const moreSeeds = declared[1].split(",").map(seed => seed.trim().replaceAll("_", "")).filter(Boolean);
+  const streams = atEach[1].replaceAll("_", "");
+  assert.equal(moreSeeds.length, 9);
+  const seedsIndex = release.steps.findIndex(step => step.name === seedsGateName);
+  assert.equal(seedsIndex, release.steps.indexOf(gate) + 1);
+  const seeds = release.steps[seedsIndex];
+  assert.equal(seeds.if, undefined);
+  assert.equal(seeds["continue-on-error"], undefined);
+  assert.equal(seeds.shell, "bash");
+  for (const word of [seedsTestName, "--exact", "--ignored"]) {
+    assert.ok(seeds.run.split(/\s+/).includes(word), word);
+  }
+  assert.ok(seeds.run.includes(`printf '%s ${streams}\\n' ${moreSeeds.join(" ")} | sort`), "the step's seeds");
+  const reports = (/** @type {string[]} */ seeds, count = streams) =>
+    seeds.map(seed => `H1 FUZZ seed=${seed} streams=${count} same=6980 listed=20 failed=0`).join("\n");
+  const all = reports(moreSeeds);
+  for (const [SUMMARY, REPORT, STATUS, want] of /** @type {[string, string, string, number][]} */ ([
+    [pass, all, "0", 0],
+    [pass, reports([...moreSeeds].reverse()), "0", 0],
+    [pass, reports(moreSeeds.slice(1)), "0", 1],
+    [pass, `${all}\n${reports(["4"])}`, "0", 1],
+    [pass, reports(moreSeeds.map(() => "1")), "0", 1],
+    [pass, reports([...moreSeeds.slice(1), "2"]), "0", 1],
+    [pass, reports([...moreSeeds.slice(1), "4"]), "0", 1],
+    [pass, reports(moreSeeds, String(Number(streams) - 1)), "0", 1],
+    [pass, `${reports(moreSeeds.slice(1))}\n${reports(["1"], `${streams}0`)}`, "0", 1],
+    ["test result: ok. 0 passed; 0 failed; 1 ignored;", all, "0", 1],
+    [`${pass}\n${pass}`, all, "0", 1],
+    [pass, all, "101", 101],
+  ])) {
+    const result = run(seeds.run, {
+      PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir, SUMMARY, REPORT, STATUS,
+      H1_FUZZ_ONLY: "0", H1_FUZZ_SEED: "1", H1_FUZZ_STREAMS: "1",
+    });
+    assert.equal(result.status, want, result.error ?? result.stdout + result.stderr);
   }
 });
 
@@ -1535,7 +1619,9 @@ test("Browser CI scopes the workload suite, retaining its Python requirement and
 
 test("example browser groups omit only audited placement changes in the verified PR merge", async t => {
   const { cwd, env, git, write, commit, rename, merge } = fixture(t);
-  const audited = ["bench/placement/model.mjs", "bench/placement/pilot.mjs", "bench/placement/stats.test.mjs", "bench/placement/README.md"];
+  const audited = ["bench/placement/model.mjs", "bench/placement/pilot.mjs", "bench/placement/stats.test.mjs", "bench/placement/README.md",
+    "bench/placement/run.sh", "bench/placement/trend.test.mjs", "bench/placement/turn-tools.mjs", "bench/placement/turns.sh",
+    "bench/placement/verify.test.mjs"];
   const note = "changelog.d/branch-placement-1.md";
   const current = () => ({ ...env, ...prEvent(git("rev-parse", "HEAD")),
     EXAMPLE_PR_BASE: git("rev-parse", "HEAD^1"), EXAMPLE_PR_HEAD: git("rev-parse", "HEAD^2") });
@@ -1565,17 +1651,18 @@ test("example browser groups omit only audited placement changes in the verified
   ]) assert.equal(await runExampleSmoke({ ...event, ...overrides }, cwd), true);
 
   git("switch", "--quiet", "--detach", "main");
-  rename(audited[0], "scripts/smoke/placement.mjs");
+  rename("bench/placement/turn-tools.mjs", "scripts/smoke/placement.mjs");
   merge(commit());
   assert.equal(await runExampleSmoke(current(), cwd), true, "rename out of the allowlist");
 
   git("switch", "--quiet", "--detach", "main");
-  rename("scripts/smoke/placement.mjs", audited[0]);
+  rename("scripts/smoke/placement.mjs", "bench/placement/turn-tools.mjs");
   merge(commit());
   assert.equal(await runExampleSmoke(current(), cwd), true, "rename into the allowlist still removes a shared path");
 
   for (const path of ["examples/watchlist/src/main.rs", "scripts/smoke.mjs", "crates/corten/src/lib.rs",
-    ".github/workflows/ci.yml", ".node-version", "package-lock.json", "bench/placement/serve.mjs", "changelog.d/not-a-fragment.md"]) {
+    ".github/workflows/ci.yml", ".node-version", "package-lock.json", "bench/placement/serve.mjs", "bench/placement/turn-tools.mjs.bak",
+    "changelog.d/not-a-fragment.md"]) {
     git("switch", "--quiet", "--detach", "main");
     write(path, "mixed change\n");
     write(audited[0], "audited change\n");
@@ -1654,7 +1741,10 @@ test("the example scope step trusts only unchanged tooling and never omits anoth
   };
 
   topic();
-  write("bench/placement/pilot.mjs", "placement-only\n");
+  for (const file of ["README.md", "run.sh", "trend.test.mjs", "turn-tools.mjs", "turns.sh", "verify.test.mjs"]) {
+    write(`bench/placement/${file}`, "placement-only\n");
+  }
+  write("changelog.d/branch-turn-deadlines-1.md", "- Reviewed standalone placement change.\n");
   const positive = commit();
   merge(positive);
   for (const group of ["chromium-examples", "firefox-feeds", "webkit-gallery"]) {
@@ -2181,6 +2271,52 @@ test("Request Cost's scope reads a pull request's merge against its first parent
   // The base changed the framework after the fork; the pull request changed a guide.
   assert.equal(scope(fork, "docs/guide/views.md"), "run=false\n");
   assert.equal(scope("main", "crates/corten-macros/src/lib.rs"), "run=true\n");
+});
+
+test("Catalog policy alone selects full parity but does not run Request Cost", t => {
+  const script = fileURLToPath(new URL("./benchmark-scope.mjs", import.meta.url));
+  const scope = paths => {
+    const { cwd, git, write, commit, merge } = fixture(t);
+    const output = join(cwd, "scope-output");
+    write("initial");
+    const base = commit();
+    git("switch", "--quiet", "--detach", base);
+    for (const path of paths) write(path);
+    const event = prEvent(merge(commit()));
+    writeFileSync(output, "");
+    const env = fixtureGitEnv({ ...event, GITHUB_OUTPUT: output, PARITY_APPS: JSON.stringify(allApps) });
+    for (const command of ["catalog-cumulative-v1", "request-cost"]) {
+      execFileSync(process.execPath, [script, command], { cwd, env });
+    }
+    return readFileSync(output, "utf8");
+  };
+  const catalogPolicy = "scripts/catalog-scope.mjs";
+  const parity = `apps=${JSON.stringify(allApps)}\njson=true\n`;
+  assert.equal(scope([catalogPolicy]), `${parity}run=false\n`);
+  for (const path of ["scripts/benchmark-scope.mjs", ".github/workflows/request-cost.yml", "crates/corten/src/lib.rs", "bench/catalog/.gitattributes"]) {
+    assert.equal(scope([catalogPolicy, path]), `${parity}run=true\n`, path);
+  }
+  assert.equal(selectEvidence([catalogPolicy]), true);
+  assert.equal(selectKernel([catalogPolicy]), true);
+});
+
+test("Request Cost does not load the Catalog policy module", t => {
+  const { cwd, write, commit, merge } = fixture(t);
+  write("initial");
+  commit();
+  write("scripts/catalog-scope.mjs", 'throw new Error("Catalog module must not load here");\n');
+  const event = prEvent(merge(commit()));
+  const source = new URL("./benchmark-scope.mjs", import.meta.url);
+  const script = join(cwd, "scripts", "benchmark-scope.mjs");
+  const output = join(cwd, "output");
+  // Use the actual entry point next to a Catalog module that refuses at load time.
+  writeFileSync(script, readFileSync(source));
+  const env = fixtureGitEnv({ ...event, GITHUB_OUTPUT: output, PARITY_APPS: JSON.stringify(allApps) });
+  execFileSync(process.execPath, [script, "request-cost"], { cwd, env });
+  assert.equal(readFileSync(output, "utf8"), "run=false\n");
+  const catalog = spawnSync(process.execPath, [script, "catalog-cumulative-v1"], { cwd, env, encoding: "utf8" });
+  assert.equal(catalog.status, 1);
+  assert.match(catalog.stderr, /Catalog module must not load here/);
 });
 
 test("Request Cost runs for pull requests alone, in one job that always scopes, counts only what the scope selects and asks nothing of the token", () => {
