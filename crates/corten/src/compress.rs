@@ -36,13 +36,13 @@ use std::{
     cell::RefCell,
     io::Write,
     sync::{
-        Arc, OnceLock,
         atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
+        Arc, OnceLock,
     },
 };
 
 use bytes::Bytes;
-use http::{HeaderMap, HeaderValue, StatusCode, header};
+use http::{header, HeaderMap, HeaderValue, StatusCode};
 use http_body::Body as HttpBody;
 
 use crate::{body::Body, response::Response};
@@ -586,8 +586,12 @@ pub(crate) fn vary(headers: &mut HeaderMap) {
                 .is_ok_and(|v| v.split(',').map(str::trim_ascii).any(|f| f.eq_ignore_ascii_case("accept-encoding") || f == "*"))
     }
     const ENCODING: HeaderValue = HeaderValue::from_static("accept-encoding");
-    // `entry` reserves a slot even for an occupied key. Don't grow a full map just to read its lines.
-    if headers.keys_len() == headers.capacity() && headers.get_all(header::VARY).iter().any(covers) {
+    // An entry reserves even for an occupied key. Use it for an ordinary answer with a spare slot;
+    // on a full or large map (whose growth may hit the size limit), read existing lines first.
+    if headers.keys_len() == headers.capacity() || headers.keys_len() > crate::response::APP_HEADERS {
+        if !headers.get_all(header::VARY).iter().any(covers) {
+            headers.append(header::VARY, ENCODING);
+        }
         return;
     }
     match headers.entry(header::VARY) {
@@ -769,7 +773,7 @@ mod tests {
     use super::*;
     use crate::{
         http::Request,
-        router::{Table, get},
+        router::{get, Table},
     };
     use http_body_util::BodyExt;
 
