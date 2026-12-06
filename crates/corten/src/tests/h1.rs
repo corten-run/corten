@@ -257,7 +257,8 @@ fn last() -> String {
 
 /// An answer of each kind, to a request of each kind, is the same bytes from Corten's connection
 /// as from hyper's: the status line, each header's name, value and place, how the body is framed
-/// and what closes the connection. Only the `Date` is left out. The requests with a body are read
+/// and what closes the connection. Only the `Date` and the fixed closing HTTP/1.0 token difference
+/// are left out. The requests with a body are read
 /// and answered by Corten's connection, as are the HTTP/1.0 ones that keep it. The request that
 /// asks to switch is hyper's on both, behind the answers of Corten's own.
 #[tokio::test]
@@ -335,7 +336,11 @@ async fn an_answer_is_hypers_byte_for_byte() {
         let request = if closes { request } else { request + &last() };
         let (theirs, ours) = (hyper.closed(&request).await, own.closed(&request).await);
         assert!(theirs.starts_with("HTTP/1."), "{name}: hyper answered {theirs:?}");
-        assert_eq!(dateless(&ours), dateless(&theirs), "{name}");
+        if name == "HTTP/1.0, a streamed body" {
+            assert_closing_http10_connection_diff(&ours, &theirs, "keep-alive", None);
+        } else {
+            assert_eq!(dateless(&ours), dateless(&theirs), "{name}");
+        }
         if name == "the asterisk form" {
             // Alike, and the server's answer, not the router's 404 (`tests::security` holds its `Allow`).
             assert_eq!(statuses(&ours).first(), Some(&204), "{name}: {ours}");
@@ -348,6 +353,18 @@ async fn an_answer_is_hypers_byte_for_byte() {
     }
     hyper.stop().await;
     own.stop().await;
+}
+
+/// Both captures have reached EOF. Pin the one changed line in the first response head; check
+/// every other byte, including the stream and anything sent behind it, as in the equal cases.
+fn assert_closing_http10_connection_diff(ours: &str, theirs: &str, old: &str, new: Option<&str>) {
+    assert!(ours.starts_with("HTTP/1.0 ") && theirs.starts_with("HTTP/1.0 "));
+    let end = theirs.find("\r\n\r\n").unwrap() + 2;
+    let line = format!("\r\nconnection: {old}\r\n");
+    let at = theirs[..end].find(&line).expect("hyper writes the exact old Connection value");
+    let mut expected = theirs.to_owned();
+    expected.replace_range(at + 2..at + line.len(), &new.map_or_else(String::new, |value| format!("connection: {value}\r\n")));
+    assert_eq!(dateless(ours), dateless(&expected));
 }
 
 /// What the grammar of a head does not have is refused as hyper refuses it (400, with the same
@@ -844,13 +861,15 @@ async fn http_1_0_framing_and_host_checks_match_hyper() {
         if line.starts_with("HEAD ") || matches!(statuses_expected[0], 204 | 304) {
             assert!(behind.starts_with("HTTP/1.1 200 OK\r\n"), "{request:?}: {behind:.300}");
         }
-        if line == "GET /close" {
-            assert!(first.contains("\r\nconnection: close, keep-alive"), "{first}");
-        }
         if line == "POST /read" {
             assert!(behind.starts_with("read 5HTTP/1.1 200 OK\r\n"), "{behind}");
         }
-        assert_eq!(dateless(&got), dateless(&hyper.closed(&request).await), "{request:?}");
+        let theirs = hyper.closed(&request).await;
+        match line {
+            "GET /stream" => assert_closing_http10_connection_diff(&got, &theirs, "keep-alive", None),
+            "GET /close" => assert_closing_http10_connection_diff(&got, &theirs, "close, keep-alive", Some("close")),
+            _ => assert_eq!(dateless(&got), dateless(&theirs), "{request:?}"),
+        }
     }
     let bad = format!("{KEEP_10}POST /read HTTP/1.0\r\ntransfer-encoding: chunked\r\n\r\n{}", last());
     let got = dateless(&own.closed(&bad).await);
@@ -888,8 +907,8 @@ async fn http_1_0_normalizes_an_application_response() {
     for (path, line, kept) in [
         ("/old", None, false),
         ("/keep", Some("Keep-Alive"), true),
-        ("/both", Some("Keep-Alive, Close"), false),
-        ("/repeated", Some("Keep-Alive, Close"), false),
+        ("/both", Some("Close"), false),
+        ("/repeated", Some("Close"), false),
         ("/http2", None, false),
         ("/http2-keep", Some("Keep-Alive"), true),
     ] {
@@ -905,6 +924,8 @@ async fn http_1_0_normalizes_an_application_response() {
             assert_eq!(dateless(&format!("{first}\r\n\r\nhi")), dateless(&got), "{theirs}");
             assert!(rest.starts_with("hiHTTP/1.0 200 OK\r\n") && rest.ends_with("last"), "{theirs}");
             assert_eq!(body, "hi", "{got}");
+        } else if matches!(path, "/both" | "/repeated") {
+            assert_closing_http10_connection_diff(&got, &theirs, "Keep-Alive, Close", Some("Close"));
         } else {
             assert_eq!(dateless(&got), dateless(&theirs), "{path}");
         }
