@@ -15703,6 +15703,13 @@ rules something out.
     19.58 seconds in the same binary without it. Opening sockets and serving already open
     ones are different measurements.
 
+    Without the option, the [request-cost kit](../bench/request-cost/README.md) counted
+    16,650 then 16,672 instructions for `get-own` and 25,323 then 25,451 for `close-own`
+    (medians of three 1,000-request windows per build under callgrind). The counts were not
+    identical, although the default still calls the original accept loop. An alternating
+    repeat confirmed the direction. Allocations and frees stayed at 13 of each per kept
+    request and 22 of each per connection that closed.
+
     Stands on: measured (the sleeping-handler comparison above is closed-loop loopback,
     not a database workload or an Internet latency result); platform (on a Tokio current-thread
     runtime a handler that blocks stops its worker, `block_in_place` panics and a socket opened
