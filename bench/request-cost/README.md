@@ -419,9 +419,9 @@ moving the reading into that slot. The answer writer digests the bytes it
 captures, including historical answers and switch refusals. When each group
 finishes, the collector compares its files with those digests before adding
 them to the record. Each capture, reading and seal uses the ID issued when
-that collection began. The release commands use `flock` to refuse a second
-writer to the same directory. The empty lock file remains; do not remove it
-to start a second writer.
+that collection began. Build and read commands use `flock` on the directory
+itself before writing anything. Ordinary and release writers cannot overlap,
+and a refused command leaves no lock file.
 The completion seal binds both records and the exact accepted bytes to the
 tag, both commits and kit checkout. Sealing and reporting reject replaced
 answers or readings and missing, duplicate or extra records. Keep both records

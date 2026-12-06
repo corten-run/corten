@@ -50,6 +50,7 @@ const standIns = {
     'import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";',
     'import { join } from "node:path";',
     'const [mode, root, side, group, id] = process.argv.slice(2);',
+    'if (mode !== "pair") readFileSync(join(root, "release-pair.json"));',
     'if (mode === "pair") console.log(JSON.stringify({ tag: root, base: process.env.STAND_IN_TAG, head: side }));',
     'else if (mode === "changed") console.log("prefill-f32");',
     'else if (mode === "plan") {',
@@ -180,13 +181,24 @@ fi
     git("merge", "-q", "--no-ff", "--no-edit", "change");
   }
   const job = (/** @type {Record<string, string>} */ asked, /** @type {string[]} */ ...args) =>
-    spawnSync("bash", ["-c", 'if [ -n "$STAND_IN_RELEASE_LOCK" ]; then exec 9>>"$STAND_IN_RELEASE_LOCK"; flock -n 9 || exit 3; fi; export STAND_IN_JOB_PID=$$; exec bash "$@"',
+    spawnSync("bash", ["-c", 'if [ -n "$STAND_IN_WRITER_LOCK" ]; then exec 9<"$STAND_IN_WRITER_LOCK"; flock -n 9 || exit 3; fi; export STAND_IN_JOB_PID=$$; exec bash "$@"',
       "job fixture", join(copy, "job.sh"), ...args], { cwd: checkout, env: { ...env, STAND_IN_CALLS: calls, ...(realPlan && { PATH: `${copy}:${env.PATH}`, STAND_IN_CUTOFF: `${calls}.cutoff` }), ...asked }, encoding: "utf8" });
+  const releaseDuringMergeBase = (/** @type {string} */ tag) => spawnSync("bash", ["-c", `
+export SCRIPT="$1" DIRECTORY="$2" STAND_IN_TAG="$3" CANDIDATE="$4"
+git() {
+  if [ "$1" = merge-base ]; then
+    bash "$SCRIPT" build-release "$DIRECTORY" v0.3.1 "$CANDIDATE" >&2 || return 1
+  fi
+  command git "$@"
+}
+export -f git
+exec bash "$SCRIPT" build "$DIRECTORY"
+`, "merge-base interleaving", join(copy, "job.sh"), builds, tag, head], { cwd: checkout, env, encoding: "utf8" });
   /** The calls of the stand-in for count.mjs and idle.mjs, in order. */
   const called = () => (existsSync(calls) ? readFileSync(calls, "utf8").trimEnd().split("\n") : []);
   const left = (/** @type {string} */ file) => (existsSync(join(builds, file)) ? readFileSync(join(builds, file), "utf8") : null);
   const compared = (description = "Request path: counted") => compare(join(builds, "base"), join(builds, "head"), { description });
-  return { builds, base, head, job, called, left, compared };
+  return { builds, base, head, job, called, left, compared, releaseDuringMergeBase };
 }
 
 /** An hour from now, and `seconds` from now, in seconds since the epoch. */
@@ -255,15 +267,42 @@ test("a competing release writer and an ordinary read cannot erase release evide
   assert.equal(job({ STOP_AT: later() }, "read-release", builds, "3").status, 0);
   const before = called();
   const journal = left("release-readings");
-  const locked = job({ STOP_AT: later(), STAND_IN_RELEASE_LOCK: join(builds, "release-writer.lock") }, "read-release", builds, "3");
+  const locked = job({ STOP_AT: later(), STAND_IN_WRITER_LOCK: builds }, "read-release", builds, "3");
   assert.equal(locked.status, 1, locked.stderr);
-  assert.match(locked.stderr, /another release writer holds this directory/);
+  assert.match(locked.stderr, /another Request Cost writer holds this directory/);
+  const lockedBuild = job({ STAND_IN_WRITER_LOCK: builds }, "build", builds);
+  assert.equal(lockedBuild.status, 1, lockedBuild.stderr);
+  assert.match(lockedBuild.stderr, /another Request Cost writer holds this directory/);
   const ordinary = job({ STOP_AT: later() }, "read", builds, "3");
   assert.equal(ordinary.status, 1, ordinary.stderr);
   assert.match(ordinary.stderr, /use the release commands with a release directory/);
   assert.equal(left("release-complete"), "finished");
   assert.equal(left("release-readings"), journal);
   assert.deepEqual(called(), before);
+});
+
+test("an ordinary build cannot claim a fresh path reserved during merge-base resolution", { skip }, (t) => {
+  const { builds, head, left, releaseDuringMergeBase } = fixture(t);
+  assert.ok(!existsSync(builds));
+  const tag = "a".repeat(40);
+  const ordinary = releaseDuringMergeBase(tag);
+  assert.deepEqual(JSON.parse(left("release-pair.json") ?? "null"), { tag: "v0.3.1", base: tag, head });
+  assert.equal(ordinary.status, 1, ordinary.stderr);
+  assert.match(ordinary.stderr, /use the release commands with a release directory/);
+  assert.equal(left("base/commit"), `${tag}\n`);
+  assert.equal(left("seconds")?.trim().split("\n").length, 2);
+});
+
+test("a mistaken release read does not mark an ordinary directory", { skip }, (t) => {
+  const { builds, job, left } = fixture(t);
+  const build = job({}, "build", builds);
+  assert.equal(build.status, 0, build.stderr);
+  const refused = job({ STOP_AT: later() }, "read-release", builds, "3");
+  assert.equal(refused.status, 1, refused.stderr);
+  assert.match(refused.stderr, /read-release requires a release build directory/);
+  assert.equal(left("release-writer.lock"), null);
+  const ordinary = job({ STOP_AT: later() }, "read", builds, "3");
+  assert.equal(ordinary.status, 0, ordinary.stderr);
 });
 
 test("release readings keep the originally bound probe across a temporary selector change", { skip }, (t) => {

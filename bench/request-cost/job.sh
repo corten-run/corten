@@ -39,17 +39,18 @@ usage() { echo "usage: bash job.sh build <directory> | bash job.sh read <directo
 kit=$(cd "$(dirname "$0")" && pwd -P)
 builds=${2:-}
 
-lock_release_writer() {
-  # Keep the lock inode in place. The kernel releases the lock when the last holder exits.
-  exec {release_lock}>>"$builds/release-writer.lock"
-  if ! flock -n "$release_lock"; then
-    echo "::error::another release writer holds this directory" >&2
+lock_writer() {
+  [ -d "$builds" ] || { echo "::error::Request Cost build directory does not exist" >&2; exit 1; }
+  # Lock the directory itself, so every writer opens the same inode without leaving a marker.
+  exec {writer_lock}<"$builds"
+  if ! flock -n "$writer_lock"; then
+    echo "::error::another Request Cost writer holds this directory" >&2
     exit 1
   fi
 }
 
 require_ordinary_directory() {
-  if [ -e "$builds/release-pair.json" ] || [ -e "$builds/release-writer.lock" ]; then
+  if [ -e "$builds/release-pair.json" ]; then
     echo "::error::use the release commands with a release directory" >&2
     exit 1
   fi
@@ -75,15 +76,12 @@ build|build-release)
     [ $# -eq 4 ] && [ -n "$builds" ] || usage
     pair=$(node "$kit/release.mjs" pair "$3" "$4")
     mkdir -- "$builds"
-    lock_release_writer
+    lock_writer
     printf '%s\n' "$pair" > "$builds/release-pair.json"
     base=$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).base' "$builds/release-pair.json")
     head=$4
   else
     [ $# -eq 2 ] && [ -n "$builds" ] || usage
-    require_ordinary_directory
-    # This invocation can replace the build records underneath earlier readings.
-    rm -f -- "$builds/collection"
     # The checkout's second parent is the head, and the merge base of its parents is where the
     # head left the base's branch.
     base=$(git merge-base 'HEAD^1' 'HEAD^2') || base=
@@ -92,6 +90,11 @@ build|build-release)
       exit 1
     fi
     head=$(git rev-parse 'HEAD^2')
+    mkdir -p -- "$builds"
+    lock_writer
+    require_ordinary_directory
+    # This invocation can replace the build records underneath earlier readings.
+    rm -f -- "$builds/collection"
   fi
   for side in base head; do
     commit=$base
@@ -134,10 +137,13 @@ read|read-release|diagnose)
   fi
   cpu=$3
   : "${STOP_AT:?job.sh $mode: STOP_AT is not set}"
-  if [ "$releasing" = yes ]; then
-    lock_release_writer
-  elif [ "$mode" = read ]; then
-    require_ordinary_directory
+  if [ "$mode" = read ]; then
+    lock_writer
+    if [ "$releasing" = yes ]; then
+      [ -f "$builds/release-pair.json" ] || { echo "::error::read-release requires a release build directory" >&2; exit 1; }
+    else
+      require_ordinary_directory
+    fi
   fi
   # A build's probe, or nothing: for a build with `unbuilt`, though a build that was stopped
   # may have left a binary.
