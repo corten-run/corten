@@ -13880,7 +13880,8 @@ rules something out.
     that went out to a connection that sent something behind it, so bytes neither such
     connection was sent could not describe a request one of them answered or refused
     (`an_answer_to_a_last_request_cut_short_by_its_close_is_compared`, which fails with the old
-    capture; since the follow-ups below, each connection is judged by its own bytes). The four
+    capture; since the follow-ups below, stricter refusals, refused `CONNECT`s and requests
+    answered behind hyper's close are judged by each connection's own bytes). The four
     are alike in both builds, and so is stream 16977 of seed 6101454330,
     which the old capture fails in the same way. The canonical long release gate moved no
     stream: built with all features and with the default ones, each with the stream trace,
@@ -15616,10 +15617,13 @@ rules something out.
     the hosted Request Cost report's instruction, allocation and allocator live-byte figures at
     `3064be1fda`, and the canonical gate totals for both feature sets. None of those runs was
     repeated for the waiver;
-    2026-12-05, the follow-ups to the gate: 88 release tests passed with each feature set,
-    including the nine additional seeds. At the canonical seed, all 1,724 listed streams with
-    all features and all 1,686 with default features matched the [hosted baseline](https://github.com/corten-run/corten/actions/runs/47563128950/job/145813306228)
-    at `a76c0f3d65` by stream number, class and replay flag. Neither build had a failure or a changed pin.
+    2026-12-05, the follow-ups to the gate at `f38f381662`: 88 release tests passed with each
+    feature set, including the nine additional seeds. At the canonical seed, all 1,724 listed
+    streams with all features and all 1,686 with default features matched the [hosted baseline](https://github.com/corten-run/corten/actions/runs/47563128950/job/145813306228)
+    at `a76c0f3d65` by stream number, class and replay flag. Neither build had a failure or a changed pin;
+    2026-12-06, at `007aafaa24`, after the early close a final request asks for: 89 release tests
+    passed with each feature set, the canonical totals were the same and the nine seeds' 270,000
+    streams had no failure. The stream-by-stream comparison was not repeated.
 
 ## Rules
 

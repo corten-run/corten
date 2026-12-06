@@ -30,12 +30,14 @@
 //! After a stream, if the server has not closed, one more request is sent that every server
 //! answers: where a server took the stream's last message to end shows in whether, and how, that
 //! request is answered. What a server sends behind it, and its close, are compared even where the
-//! server closed before that request had gone out whole ([`exchange_capturing`]). Each
-//! connection is judged by its own bytes: what its pipe accepted of the stream, and of that
-//! request only where the connection sent something behind it ([`Exchange::answered_input`]),
-//! never the part only the other's pipe took. Those are the bytes the pipe took, not the ones the
-//! connection had parsed when it answered: a closing drain can take the rest of that request
-//! behind an answer.
+//! server closed before that request had gone out whole ([`exchange_capturing`]). A stricter
+//! refusal, a refused `CONNECT` and requests answered behind hyper's close are judged by each
+//! connection's own bytes: what its pipe accepted of the stream, and of that request only where
+//! the connection sent something behind it ([`Exchange::answered_input`]), never the part only
+//! the other's pipe took. Those are the bytes the pipe took, not the ones the connection had
+//! parsed when it answered: a closing drain can take the rest of that request behind an answer.
+//! The check of a delayed 400 ([`refused_late`]) still finds malformed syntax in the planned
+//! stream, not in either pipe's bytes.
 //!
 //! **What fails the gate**, for any stream:
 //! 1. Corten's own connection is laxer than hyper's: it answers more requests than hyper does
@@ -134,9 +136,10 @@
 //!    holds only while hyper is compared; once it is not, fixed tests hold the rule (`tests::h1`, `a_client_that_closes_its_side_behind_whole_requests_is_answered_each`).
 //! 7. Own answers requests behind the point where hyper's connection closed, each read whole
 //!    and hyper's gives the same requests sent alone the same answers ([`answered_on`]); where own
-//!    answered the last before its body had all come and closed behind, hyper's is given them in
-//!    the stream's own writes, and closes behind them too (the rest of that body, where own's pipe
-//!    did not take it, is walked from those writes; its head must be in own's bytes). The walk
+//!    answered the last before its body had all come and closed behind, hyper's is given them,
+//!    and closes behind them too: in the stream's own writes over its pipe, or in one write over a
+//!    wide pipe where that last request itself asked to close (the rest of that body, where own's
+//!    pipe did not take it, is walked from those writes; its head must be in own's bytes). The walk
 //!    holds the limits on a body for the last request own answered too, so a last body past one
 //!    that own refused and closed behind is not listed: a known way the class fails closed
 //!    (`docs/design.md`). hyper's answers walk by their framing
