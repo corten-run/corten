@@ -194,11 +194,22 @@ git() {
 export -f git
 exec bash "$SCRIPT" build "$DIRECTORY"
 `, "merge-base interleaving", join(copy, "job.sh"), builds, tag, head], { cwd: checkout, env, encoding: "utf8" });
+  const ordinaryAfterReleaseMkdir = (/** @type {string} */ tag) => spawnSync("bash", ["-c", `
+export SCRIPT="$1" DIRECTORY="$2" STAND_IN_TAG="$3"
+mkdir() {
+  command mkdir "$@" || return
+  if [ "$#" = 2 ] && [ "$1" = -- ] && [ "$2" = "$DIRECTORY" ]; then
+    bash "$SCRIPT" build "$DIRECTORY" >&2 || return
+  fi
+}
+export -f mkdir
+exec bash "$SCRIPT" build-release "$DIRECTORY" v0.3.1 "$4"
+`, "release mkdir interleaving", join(copy, "job.sh"), builds, tag, head], { cwd: checkout, env, encoding: "utf8" });
   /** The calls of the stand-in for count.mjs and idle.mjs, in order. */
   const called = () => (existsSync(calls) ? readFileSync(calls, "utf8").trimEnd().split("\n") : []);
   const left = (/** @type {string} */ file) => (existsSync(join(builds, file)) ? readFileSync(join(builds, file), "utf8") : null);
   const compared = (description = "Request path: counted") => compare(join(builds, "base"), join(builds, "head"), { description });
-  return { builds, base, head, job, called, left, compared, releaseDuringMergeBase };
+  return { builds, base, head, job, called, left, compared, releaseDuringMergeBase, ordinaryAfterReleaseMkdir };
 }
 
 /** An hour from now, and `seconds` from now, in seconds since the epoch. */
@@ -290,6 +301,20 @@ test("an ordinary build cannot claim a fresh path reserved during merge-base res
   assert.equal(ordinary.status, 1, ordinary.stderr);
   assert.match(ordinary.stderr, /use the release commands with a release directory/);
   assert.equal(left("base/commit"), `${tag}\n`);
+  assert.equal(left("seconds")?.trim().split("\n").length, 2);
+});
+
+test("a release build cannot claim a path used by an ordinary build before it locked it", { skip }, (t) => {
+  const { builds, base, head, left, ordinaryAfterReleaseMkdir } = fixture(t);
+  assert.ok(!existsSync(builds));
+  const tag = "a".repeat(40);
+  const release = ordinaryAfterReleaseMkdir(tag);
+  assert.equal(release.status, 1, release.stderr);
+  assert.match(release.stderr, /release build directory is no longer empty/);
+  assert.equal(left("release-pair.json"), null);
+  assert.equal(left("base/commit"), `${base}\n`);
+  assert.equal(left("head/commit"), `${head}\n`);
+  assert.equal(readdirSync(join(builds, "bin")).length, 4);
   assert.equal(left("seconds")?.trim().split("\n").length, 2);
 });
 

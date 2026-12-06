@@ -77,6 +77,12 @@ build|build-release)
     pair=$(node "$kit/release.mjs" pair "$3" "$4")
     mkdir -- "$builds"
     lock_writer
+    # An ordinary writer may have taken and released the lock after mkdir.
+    occupied=$(find "$builds/." -mindepth 1 -maxdepth 1 -printf x -quit)
+    if [ -n "$occupied" ]; then
+      echo "::error::release build directory is no longer empty" >&2
+      exit 1
+    fi
     printf '%s\n' "$pair" > "$builds/release-pair.json"
     base=$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).base' "$builds/release-pair.json")
     head=$4

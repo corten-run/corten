@@ -421,7 +421,8 @@ finishes, the collector compares its files with those digests before adding
 them to the record. Each capture, reading and seal uses the ID issued when
 that collection began. Build and read commands use `flock` on the directory
 itself before writing anything. Ordinary and release writers cannot overlap,
-and a refused command leaves no lock file.
+and a refused command leaves no lock file. A release build also refuses if
+another writer used the new directory before the release build locked it.
 The completion seal binds both records and the exact accepted bytes to the
 tag, both commits and kit checkout. Sealing and reporting reject replaced
 answers or readings and missing, duplicate or extra records. Keep both records
