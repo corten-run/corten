@@ -2369,7 +2369,7 @@ where
         if let Some(OwnHttp1 { head, clock }) = held.own {
             let own = OwnConnection { head, clock, watch, bound, permit, alive, stop };
             // Keep the task's timer for its requests' deadlines, as hyper's connection does.
-            tokio::spawn(crate::deadline::Keeps::new(own.serve(async move { wrap(io).await.ok() }, connection)));
+            tokio::spawn(crate::deadline::Keeps::new(own.serve(connection_step(wrap, io), connection)));
             continue;
         }
         let http = http.clone();
@@ -2458,6 +2458,16 @@ where
         cut += 1;
     }
     cut
+}
+
+// The task belongs to the accepted stream, not the listener. Keeping its step independent of
+// the accept loop lets both listener types use the same task and poll function.
+async fn connection_step<W, Raw, F, T, E>(wrap: Arc<W>, io: Raw) -> Option<T>
+where
+    W: Fn(Raw) -> F,
+    F: Future<Output = Result<T, E>>,
+{
+    wrap(io).await.ok()
 }
 
 #[cfg(test)]
