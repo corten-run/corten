@@ -4035,6 +4035,45 @@ async fn an_early_close_after_an_app_answer_still_needs_the_request_head() {
     );
 }
 
+/// The last request may ask to close even when Corten answers before its body has all come.
+/// The tenth class still needs the same reply and close from the replay (RFC 9112 sections 9.3 and 9.6).
+#[tokio::test(start_paused = true)]
+async fn an_early_close_requested_by_the_last_head_needs_an_exact_replay() {
+    let first = b"POST /unread HTTP/1.1\r\nhost: localhost\r\ntransfer-encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n";
+    let body = "x".repeat(64 * 1024);
+    let head = format!("POST /unread HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\ncontent-length: {}\r\n\r\n", body.len());
+    let last = [head.as_bytes(), body.as_bytes()].concat();
+    let stream = Stream { index: 1, writes: vec![first.to_vec(), last.clone()], closes: false, pipe: 1024 };
+    let (hyper, own, wide) = (serve(false, limit(stream.index)), serve(true, limit(stream.index)), serve(false, WIDE));
+    let theirs = observed_exchange(&hyper, &stream).await;
+    let ours = observed_exchange(&own, &stream).await;
+    assert!(ours.outcome.closed && ours.probe == 0);
+    assert!(ours.submitted.starts_with(&[first.as_slice(), head.as_bytes()].concat()));
+    assert!(ours.submitted.len() < first.len() + last.len());
+
+    let replay = exchange(&hyper, &Stream { writes: vec![last.clone()], pipe: WIDE, ..stream.clone() }).await;
+    let reply = replay.before.0;
+    assert!(replay.closed && reply.ends_with(b"\r\n\r\nunread"));
+    assert_eq!(answers(&reply), [Answer { status: 200, apps: true }]);
+    assert_eq!(final_head(&ours.outcome.before.0).unwrap().1, reply);
+    assert_eq!(judged(&stream, [&hyper, &wide], &theirs, &ours, None).await.verdict, Verdict::Listed(ANSWERED_ON));
+
+    // The same reply is not enough if the replay keeps its side open.
+    let (open, mut accept) = tokio::sync::mpsc::unbounded_channel::<DuplexStream>();
+    let replay = tokio::spawn(async move {
+        let mut conn = accept.recv().await.unwrap();
+        let mut input = vec![0; last.len()];
+        conn.read_exact(&mut input).await.unwrap();
+        assert_eq!(input, last);
+        conn.write_all(&reply).await.unwrap();
+        conn.read_to_end(&mut Vec::new()).await.unwrap();
+    });
+    let verdict = judged(&stream, [&open, &wide], &theirs, &ours, None).await.verdict;
+    drop(open);
+    replay.await.unwrap();
+    assert_eq!(verdict, Verdict::Laxer("own answers more requests than hyper"));
+}
+
 /// A chunked body the client's end cut behind two answers (seed 8802584074): hyper's finds that
 /// end while it sends the first, long answer and stops behind the second, where Corten's answers
 /// the third request too, with the head of the answer the app began from its body, and closes
