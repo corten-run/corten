@@ -15318,7 +15318,11 @@ rules something out.
     little; or hyper flushes a 101 before it fulfills the upgrade, which takes the sentence on
     hyper's hand-over off [Limit 13](#limit-protocol-switch) once its fixed test reads so.
 
-    Last checked: 2026-11-25, the rest of the HttpArena attack list on `f02d8511f`;
+    Last checked: 2026-12-06 for authority-form CONNECT at `53f9e948b`: one paired wire test
+    read the same 407, 200 and opaque echo on both connections, including early bytes that look
+    like another request. The paired endpoint tests held the host and app checks and connection
+    cap, and a layer replacing success failed the waiting future on both. The native access log
+    recorded the successful tunnel's wire status once. 2026-11-25, the rest of the HttpArena attack list on `f02d8511f`;
     2026-11-26, the counts and idle figures with `bench/request-cost` on `0e1d764fb` and on
     `568aa8d1a` with the switch off and on; 2026-11-26, the gate's long run and the suite on
     both connections at `568aa8d1a`; 2026-11-26, the pipelining flood with
