@@ -13,6 +13,9 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { RUNS, STOPPED, allocatorReport, compare, declared, figure, over, readings } from "./compare.mjs";
 import { WARM, median } from "./figures.mjs";
+import { REFUSAL } from "./own-http1.mjs";
+import { releaseReadings, releaseReport } from "./release.mjs";
+import { differences, releaseAnswer } from "./release-differences.mjs";
 import { cases, postReadBounds } from "./requests.mjs";
 import { POST_CLOSE_SEQUENCE } from "./split-reads.mjs";
 import { answer } from "./test-answer.mjs";
@@ -142,6 +145,126 @@ const readCounted = "Read from the description: `Request path: counted`, at line
 const readMeasured = "Read from the description: `Request path: measured`, at line 1.";
 /** The verdict's line of a table. @param {string} markdown */
 const verdict = (markdown) => /** @type {string} */ (markdown.split("\n").find((line) => line.startsWith("**")));
+
+const RELEASE = { tag: "v0.3.1", base: "907da923b9088fde5f433be20d61613e41d91777", head: "a".repeat(40), kit: "b".repeat(40) };
+const legacy = (name) => {
+  if (!name.startsWith("prefill-")) {
+    const body = '{"title":"Not Found","status":404}';
+    return Buffer.from(`HTTP/1.1 404 Not Found\r\ncontent-type: application/problem+json\r\ncontent-length: ${body.length}\r\n\r\n${body}`);
+  }
+  const [head, doc] = answer(name).toString("latin1").split("\r\n\r\n");
+  const body = name === "prefill-f32" ? doc.replace('value="335545.10"', 'value="335545.09"') : doc.replace('value="0.35"', 'value="0"');
+  return Buffer.from(`${head.replace(/content-length: \d+/, `content-length: ${body.length}`)}\r\n\r\n${body}`, "latin1");
+};
+
+function releaseBuilds(t) {
+  const paths = builds(t);
+  const root = dirname(paths.base);
+  const bin = join(root, "bin");
+  mkdirSync(bin);
+  for (const side of ["base", "head"]) {
+    const built = Buffer.from(side);
+    const capability = side === "base" ? "without\n" : "with\n";
+    writeFileSync(join(bin, RELEASE[side]), built);
+    writeFileSync(join(bin, RELEASE[side] + ".own-http1"), capability);
+    writeFileSync(join(paths[side], "commit"), RELEASE[side] + "\n");
+    writeFileSync(join(paths[side], "own-http1"), capability);
+    writeFileSync(join(paths[side], "sha256"), createHash("sha256").update(built).digest("hex") + "\n");
+  }
+  for (const name of differences(RELEASE.base).keys()) {
+    writeFileSync(join(paths.base, "answers", name + ".http"), legacy(name));
+    for (const { file } of readings().filter(({ expect }) => expect.case === name)) {
+      for (const side of ["base", "head"]) unlinkSync(join(paths[side], file));
+    }
+  }
+  for (const name of Object.keys(cases).filter((name) => cases[name].own)) {
+    unlinkSync(join(paths.base, "answers", name + ".http"));
+    writeFileSync(join(paths.base, "answers", name + ".unsupported"), REFUSAL + "\n");
+    for (const { file, expect: shape } of readings().filter(({ expect }) => expect.case === name)) {
+      writeFileSync(join(paths.base, file), JSON.stringify({ ...shape, unsupported: REFUSAL }));
+    }
+  }
+  return { root, ...paths };
+}
+
+test("the release tag alone selects the five exact historical answers, not the ordinary PR oracle", () => {
+  const changed = ["prefill-f32", "prefill-f64", "options-star", "connect-tunnel", "connect-portless"];
+  assert.deepEqual([...differences(RELEASE.base).keys()], changed);
+  assert.deepEqual(releaseReadings(RELEASE.base), readings().filter(({ expect }) => !changed.includes(expect.case)));
+  assert.deepEqual(releaseReadings(RELEASE.head), readings());
+  for (const name of changed) {
+    const old = legacy(name);
+    assert.equal(releaseAnswer(RELEASE.base, "base", name, old).why, null);
+    assert.equal(releaseAnswer(RELEASE.base, "head", name, answer(name)).why, null);
+    assert.notEqual(releaseAnswer(RELEASE.base, "head", name, old).why, null);
+    assert.notEqual(releaseAnswer(RELEASE.head, "base", name, old).why, null);
+    assert.notEqual(releaseAnswer(RELEASE.base, "base", name, answer(name)).why, null);
+    assert.notEqual(releaseAnswer(RELEASE.base, "base", name, Buffer.concat([old, Buffer.from("x")])).why, null);
+  }
+});
+
+test("the release report keeps every equivalent reading and explains exclusions with exact answers", (t) => {
+  const at = releaseBuilds(t);
+  const report = releaseReport(at.root, RELEASE);
+  assert.equal(report.base, RELEASE.base);
+  assert.equal(report.head, RELEASE.head);
+  assert.ok(report.casesCompared.includes("get"));
+  assert.ok(report.casesCompared.includes("prefill-f32-exact"));
+  assert.equal(report.notCompared.find((row) => row.case === "connect-tunnel").answers.length, 2);
+  assert.deepEqual(report.notCompared.find((row) => row.case === "get-own").unavailable, ["base"]);
+  assert.equal(report.readings.length, releaseReadings(RELEASE.base).length);
+  assert.equal(report.readings.find((row) => row.file === "count-get-own.json").base, null);
+  assert.ok(report.readings.find((row) => row.file === "count-get-own.json").head.median > 0);
+});
+
+test("release comparisons refuse missing counts, changed probe identity and unexplained wire differences", (t) => {
+  const at = releaseBuilds(t);
+  const reading = join(at.head, "count-get.json");
+  const observed = readFileSync(reading);
+  unlinkSync(reading);
+  assert.throws(() => releaseReport(at.root, RELEASE), /count-get\.json/);
+  writeFileSync(reading, Buffer.concat([observed, Buffer.from("failed")]));
+  assert.throws(() => releaseReport(at.root, RELEASE), /head count-get\.json: no whole figure/);
+  writeFileSync(reading, observed);
+  const binary = join(at.root, "bin", RELEASE.head);
+  writeFileSync(binary, "replacement");
+  assert.throws(() => releaseReport(at.root, RELEASE), /head probe checksum changed/);
+  writeFileSync(binary, "head");
+  const capture = join(at.base, "answers", "get.http");
+  writeFileSync(capture, answer("get").toString().replace("\r\ndate", "\r\nx-example: changed\r\ndate"));
+  assert.throws(() => releaseReport(at.root, RELEASE), /get: unexplained wire difference/);
+  writeFileSync(capture, answer("get"));
+  writeFileSync(join(at.base, "answers", "options-star.http"), answer("options-star"));
+  assert.throws(() => releaseReport(at.root, RELEASE), /base options-star: not a 404/);
+});
+
+test("release comparisons normalize only build markers proved by each side's page", (t) => {
+  const at = releaseBuilds(t);
+  for (const [side, digit] of [["base", "a"], ["head", "b"]]) {
+    const path = join(at[side], "answers", "page.http");
+    const asset = `/corten/${digit.repeat(12)}/corten.js`;
+    const shell = digit.repeat(16);
+    const map = JSON.stringify({ imports: { corten: asset } });
+    const hash = createHash("sha256").update(map).digest("base64");
+    const [head, page] = answer("page").toString("latin1").split("\r\n\r\n");
+    const body = page.replace("<!DOCTYPE html>", `<!DOCTYPE html><meta name="corten-shell" content="${shell}"><script type="importmap">${map}</script><script type="module" src="${asset}"></script>`);
+    writeFileSync(path, `${head.replace(/content-length: \d+/, `content-length: ${body.length}`)}\r\ncorten-shell: ${shell}\r\ncontent-security-policy: default-src 'none'; script-src 'self' 'sha256-${hash}';\r\n\r\n${body}`);
+  }
+  const page = join(at.head, "answers", "page.http");
+  const matched = readFileSync(page, "latin1");
+  assert.deepEqual(releaseReport(at.root, RELEASE).buildMarkerDifferences.map((row) => row.case), ["page"]);
+  for (const altered of [
+    matched.replace("default-src 'none'", "default-src 'self'"),
+    matched.replace(/'sha256-[^']+'/, "'sha256-wrong'"),
+    matched.replace('content="bbbbbbbbbbbbbbbb"', 'content="cccccccccccccccc"'),
+    matched.replace(/src="\/corten\/b{12}/, 'src="/corten/cccccccccccc'),
+    matched.replace("<!DOCTYPE html>", "<!DOCTYPE html> ").replace(/content-length: (\d+)/, (_, length) => `content-length: ${Number(length) + 1}`),
+  ]) {
+    assert.notEqual(altered, matched);
+    writeFileSync(page, altered, "latin1");
+    assert.throws(() => releaseReport(at.root, RELEASE), /page: unexplained wire difference/);
+  }
+});
 
 test("the runs to take are every case's instructions, five at a depth of 16, every case's allocations and six idle readings three times", () => {
   const all = readings();

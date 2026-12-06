@@ -45,6 +45,20 @@ const standIns = {
     `if (process.argv.includes("--allocator")) console.log(${JSON.stringify(allocatorPlan.map(({ file, script, options }) => [file, script, ...options].join(" ")).join("\n"))});`,
     'else console.log("count-get.json count.mjs --json --cases get\\nidle-silent-1.json idle.mjs --json --silent");',
   ],
+  "release.mjs": [
+    'import { mkdirSync, writeFileSync } from "node:fs";',
+    'import { join } from "node:path";',
+    'const [mode, root, side] = process.argv.slice(2);',
+    'if (mode === "pair") console.log(JSON.stringify({ tag: root, base: process.env.STAND_IN_TAG, head: side }));',
+    'else if (mode === "changed") console.log("prefill-f32");',
+    'else if (mode === "plan") console.log("count-get.json count.mjs --json --cases get");',
+    'else if (mode === "capture") {',
+    '  const at = join(root, side, "answers");',
+    '  mkdirSync(at, { recursive: true });',
+    '  writeFileSync(join(at, "prefill-f32.http"), side);',
+    '} else if (mode === "seal") writeFileSync(join(root, "release-complete"), "finished");',
+    'else process.exit(2);',
+  ],
   // node count.mjs <probe> --cpu <cpu> <options>: notes the call, as `<commit> <options>`, and
   // does what STAND_IN_DOES says of that call's first time, second time and so on: refuses as the
   // kit does, exits 124, waits for or ignores TERM, or prints a line and ends. One allocator
@@ -64,6 +78,10 @@ const standIns = {
     '  if (process.env.STAND_IN_CUTOFF && (!options[3] || options[3].includes("switch"))) writeFileSync(process.env.STAND_IN_CUTOFF, "spent");',
     '} else if (does === "refuses") {',
     '  console.error("valgrind: a line that is not the reason\\nError: not a count: the stand-in refuses\\n    at a line of a stack");',
+    "  process.exit(1);",
+    '} else if (does === "prints then fails") {',
+    '  console.log(JSON.stringify({ call }));',
+    '  console.error("Error: failure after output");',
     "  process.exit(1);",
     '} else if (does === "exits 124") {',
     "  process.exit(124);",
@@ -140,6 +158,28 @@ fi
 
 /** An hour from now, and `seconds` from now, in seconds since the epoch. */
 const later = (seconds = 3600) => String(Math.floor(Date.now() / 1000) + seconds);
+
+test("a release excludes changed captures from ordinary collection and seals only a completed pair", { skip }, (t) => {
+  const { builds, base, head, job, called, left } = fixture(t);
+  const built = job({ STAND_IN_TAG: base }, "build-release", builds, "v0.3.1", head);
+  assert.equal(built.status, 0, built.stderr);
+  assert.deepEqual(JSON.parse(left("release-pair.json") ?? "null"), { tag: "v0.3.1", base, head });
+  const success = job({ STOP_AT: later() }, "read-release", builds, "3");
+  assert.equal(success.status, 0, success.stderr);
+  assert.equal(left("release-complete"), "finished");
+  assert.equal(left("base/answers/prefill-f32.http"), "base");
+  assert.equal(left("head/answers/prefill-f32.http"), "head");
+  assert.ok(called().filter((call) => call.includes(" --answers ")).every((call) => !call.split(/[ ,]/).includes("prefill-f32")));
+  const count = head + " --json --cases get";
+  const failure = job({
+    STOP_AT: later(),
+    STAND_IN_DOES: JSON.stringify({ [count]: [null, "prints then fails", "prints then fails"] }),
+  }, "read-release", builds, "3");
+  assert.equal(failure.status, 1, failure.stderr);
+  assert.equal(left("head/count-get.json"), null);
+  assert.equal(left("head/count-get.json.refused"), "Error: failure after output\n".repeat(2));
+  assert.equal(left("release-complete"), null);
+});
 
 test("hosted identical probes capture one set of observations without copying it", { skip }, (t) => {
   const { builds, head, job, called, left } = fixture(t);

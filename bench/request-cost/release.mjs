@@ -1,0 +1,200 @@
+// Candidate-versus-tag readings. The hosted PR comparator does not use this policy.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { figure, readings, unsupported } from "./compare.mjs";
+import { checkIdleSample } from "./figures.mjs";
+import { REFUSAL } from "./own-http1.mjs";
+import { connect, start } from "./probe.mjs";
+import { cases, masked } from "./requests.mjs";
+import { differences, normalizedReleaseAnswer, releaseAnswer, releaseMarkers } from "./release-differences.mjs";
+
+const SHA = /^[0-9a-f]{40}$/;
+const SIDES = ["base", "head"];
+const checkout = fileURLToPath(new URL(".", import.meta.url));
+const git = (...args) => execFileSync("git", ["-C", checkout, ...args], { encoding: "utf8" }).trim();
+const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+
+/** Resolve, not guess, the two commits and the checkout that supplies the oracles. */
+export function pair(tag, head) {
+  assert.match(tag, /^v\d+\.\d+\.\d+$/, "give the published release tag as vX.Y.Z");
+  assert.match(head, SHA, "give the exact 40-digit candidate commit");
+  const base = git("rev-parse", "--verify", `refs/tags/${tag}^{commit}`);
+  assert.match(base, SHA);
+  assert.equal(git("rev-parse", "--verify", `${head}^{commit}`), head);
+  git("merge-base", "--is-ancestor", base, head);
+  assert.notEqual(base, head, "the candidate is the release itself");
+  assert.equal(git("status", "--porcelain", "--untracked-files=all", "--", "."), "", "commit the kit before collecting release evidence");
+  return { tag, base, head, kit: git("rev-parse", "HEAD") };
+}
+
+export const releaseReadings = (base) => readings().filter(({ expect }) => !differences(base).has(expect.case));
+
+/** Read the build's actual binary and switch record; a stale directory cannot supply evidence. */
+export function buildBinding(root, side, commit) {
+  const directory = join(root, side);
+  assert.equal(readFileSync(join(directory, "commit"), "utf8"), `${commit}\n`, `${side} commit changed`);
+  assert.ok(!existsSync(join(directory, "unbuilt")), `${side} did not build`);
+  const binary = join(root, "bin", commit);
+  const sum = sha256(readFileSync(binary));
+  assert.equal(readFileSync(join(directory, "sha256"), "utf8"), `${sum}\n`, `${side} probe checksum changed`);
+  const own = readFileSync(`${binary}.own-http1`, "utf8");
+  assert.ok(own === "with\n" || own === "without\n", `${side} probe has no valid switch record`);
+  assert.equal(readFileSync(join(directory, "own-http1"), "utf8"), own, `${side} switch receipt changed`);
+  return { binary, sum, own: own === "with\n" };
+}
+
+/** Only these historical differences are captured separately; ordinary captures still use count.mjs. */
+export async function captureChanges(base, side, binary, cpu, directory) {
+  assert.ok(SIDES.includes(side));
+  mkdirSync(directory, { recursive: true });
+  for (const name of differences(base).keys()) {
+    const { configuration, request } = cases[name];
+    const deadline = AbortSignal.timeout(10_000);
+    const port = 8080;
+    const probe = await start(binary, configuration, { cpu, port, deadline });
+    let first;
+    try {
+      const connection = await connect(name, port, undefined, deadline);
+      try {
+        for (let i = 0; i < 3; i += 1) {
+          connection.write(request(port));
+          const bytes = await connection.answer();
+          const { why } = releaseAnswer(base, side, name, bytes);
+          assert.equal(why, null, `${side} ${name}: ${why}`);
+          const clean = masked(bytes);
+          first ??= clean;
+          assert.ok(first.equals(clean), `${side} ${name}: answer not repeatable`);
+        }
+        await connection.finishCapture();
+      } finally {
+        connection.socket.destroy();
+      }
+    } finally {
+      await probe.stop();
+    }
+    deadline.throwIfAborted();
+    writeFileSync(join(directory, `${name}.http`), first, { flag: "wx" });
+  }
+}
+
+/** Refuse incomplete evidence even for a changed or unsupported case. */
+export function releaseReport(root, identity) {
+  const builds = Object.fromEntries(SIDES.map((side) => [side, buildBinding(root, side, identity[side])]));
+  const sameProbe = builds.base.sum === builds.head.sum;
+  if (sameProbe) assert.equal(builds.base.own, builds.head.own, "identical probes have different switch records");
+  const changed = differences(identity.base);
+  const casesCompared = [];
+  const buildMarkerDifferences = [];
+  const notCompared = [];
+  const count = [];
+  const idle = new Map();
+  let markers;
+  for (const name of Object.keys(cases)) {
+    const rows = SIDES.map((side) => {
+      const at = join(root, side, "answers", name);
+      if (cases[name].own && !builds[side].own) {
+        assert.ok(!existsSync(`${at}.http`), `${side} ${name}: both an answer and a switch refusal`);
+        assert.equal(readFileSync(`${at}.unsupported`, "utf8"), `${REFUSAL}\n`, `${side} ${name}: no exact switch refusal`);
+        return null;
+      }
+      assert.ok(!existsSync(`${at}.unsupported`), `${side} ${name}: unexpected switch refusal`);
+      const bytes = readFileSync(`${at}.http`);
+      const checked = releaseAnswer(identity.base, side, name, bytes);
+      assert.equal(checked.why, null, `${side} ${name}: ${checked.why}`);
+      return checked.bytes;
+    });
+    if (changed.has(name)) {
+      assert.ok(rows.every(Boolean) && !rows[0].equals(rows[1]), `${name}: the declared change was not observed`);
+      const { base, candidate, reason, source } = changed.get(name);
+      notCompared.push({ case: name, base, candidate, reason, source, answers: rows.map(sha256) });
+    } else if (!rows.every(Boolean)) {
+      notCompared.push({ case: name, reason: "App::own_http1 is absent", unavailable: SIDES.filter((_, index) => rows[index] === null) });
+    } else {
+      if (!rows[0].equals(rows[1])) {
+        try {
+          markers ??= SIDES.map((side) => {
+            const page = readFileSync(join(root, side, "answers", "page.http"));
+            assert.equal(releaseAnswer(identity.base, side, "page", page).why, null);
+            return releaseMarkers(page);
+          });
+          assert.ok(normalizedReleaseAnswer(name, rows[0], markers[0]).equals(normalizedReleaseAnswer(name, rows[1], markers[1])));
+        } catch {
+          throw new Error(`${name}: unexplained wire difference`);
+        }
+        buildMarkerDifferences.push({ case: name, answers: rows.map(sha256) });
+      }
+      casesCompared.push(name);
+    }
+  }
+  for (const { file, expect } of releaseReadings(identity.base)) {
+    const row = Object.fromEntries(SIDES.map((side) => {
+      const text = readFileSync(join(root, side, file), "utf8");
+      if (cases[expect.case].own && !builds[side].own) {
+        assert.equal(unsupported(text, expect), REFUSAL, `${side} ${file}: missing switch refusal`);
+        return [side, null];
+      }
+      const value = figure(text, expect);
+      assert.ok(value, `${side} ${file}: no whole figure`);
+      return [side, value];
+    }));
+    if (expect.kind === "idle-allocator") {
+      const key = file.replace(/-\d+\.json$/, "");
+      if (!idle.has(key)) idle.set(key, []);
+      idle.get(key).push(row);
+    }
+    const overTwoPercent = !sameProbe && expect.kind === "instructions" && row.base && row.head &&
+      BigInt(row.head.median - row.base.median) * 50n > BigInt(row.base.median);
+    count.push({ file, ...row, ...(overTwoPercent && { overTwoPercent: true }) });
+  }
+  for (const [key, rows] of idle) {
+    const pages = new Set();
+    for (const side of SIDES) {
+      const samples = rows.map((row) => row[side]).filter(Boolean);
+      if (samples.length === 0) continue;
+      for (const sample of samples) pages.add(sample.page);
+      checkIdleSample(side, samples.map((sample) => sample.allocator.live), samples[0].page, samples[0].connections);
+    }
+    assert.ok(pages.size <= 1, `${key}: different page sizes`);
+  }
+  return {
+    format: "release-request-cost/v1",
+    ...identity,
+    probes: Object.fromEntries(SIDES.map((side) => [side, { sha256: builds[side].sum, ownHttp1: builds[side].own }])),
+    sameProbe,
+    casesCompared, buildMarkerDifferences, notCompared, readings: count,
+  };
+}
+
+async function main([mode, first, ...rest]) {
+  if (mode === "pair" && rest.length === 1) {
+    console.log(JSON.stringify(pair(first, rest[0])));
+    return;
+  }
+  const root = first;
+  const identity = JSON.parse(readFileSync(join(root, "release-pair.json"), "utf8"));
+  assert.deepEqual(identity, pair(identity.tag, identity.head), "release tag, candidate or kit changed");
+  if (mode === "plan" && rest.length === 0) {
+    for (const { file, script, options } of releaseReadings(identity.base)) console.log([file, script, ...options].join(" "));
+  } else if (mode === "changed" && rest.length === 0) {
+    console.log([...differences(identity.base).keys()].join(","));
+  } else if (mode === "capture" && rest.length === 2 && SIDES.includes(rest[0])) {
+    const [side, cpu] = rest;
+    const { binary } = buildBinding(root, side, identity[side]);
+    await captureChanges(identity.base, side, binary, cpu, join(root, side, "answers"));
+  } else if (mode === "seal" && rest.length === 0) {
+    writeFileSync(join(root, "release-complete"), `${identity.base} ${identity.head} ${identity.kit}\n`, { flag: "wx" });
+  } else if (mode === "report" && rest.length === 0) {
+    assert.equal(readFileSync(join(root, "release-complete"), "utf8"), `${identity.base} ${identity.head} ${identity.kit}\n`);
+    console.log(JSON.stringify(releaseReport(root, identity), null, 2));
+  } else {
+    throw new Error("usage: node release.mjs report <release-directory>");
+  }
+}
+
+if (import.meta.main ?? (process.argv[1] !== undefined && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url))) {
+  await main(process.argv.slice(2));
+}

@@ -393,6 +393,48 @@ and after). The scripts use distinct receipt names: the original `idle-{request,
 for the gate, and `idle-allocator-*.json` for diagnostics. Both require complete observer-on
 readings. There is no fallback to observer-off receipts or to RSS if live bytes are missing.
 
+## Compare a release with its candidate
+
+For [release readiness](../../RELEASING.md#readiness-checkpoints), use one clean kit
+checkout with the published tag and the exact candidate commit available. Use the
+same Linux tools as above, an unused loopback port 8080 and a CPU available to the
+probe. Give the build a new directory outside any checkout:
+
+```sh
+tag=vX.Y.Z
+candidate=FULL_CANDIDATE_SHA
+out=/path/to/new-release-cost-directory
+cpu=CPU_FOR_THE_PROBE
+bash bench/request-cost/job.sh build-release "$out" "$tag" "$candidate"
+STOP_AT=$(( $(date +%s) + 2700 )) bash bench/request-cost/job.sh read-release "$out" "$cpu"
+node bench/request-cost/release.mjs report "$out" > "$out/report.json"
+```
+
+The report binds the tag, both commits, the kit checkout and each probe checksum.
+It includes every equivalent case's instructions, allocations and idle readings
+that the ordinary kit asks for; instruction rows more than 2% above the tag are
+marked for release review when the probe binaries differ. It is not a PR Request
+Cost verdict. Keep the raw
+readings out of Git and record the report's conclusions and evidence in the
+release-preparation pull request. If a probe does not build, keep its build log
+and apply the separate documented release procedure; do not report a comparison.
+
+For a case known to answer differently at a specific tag commit, the release
+oracle checks the exact historical expectation on the tag and the ordinary
+expectation on the candidate. It lists the reason and both normalized answer
+digests instead of comparing counts. This does not accept a different answer on
+another tag, or exclude a case merely because the tool failed. The exact
+`App::own_http1` capability record and the ordinary refusal still account for
+cases a probe cannot run. Other cases must give the same complete answer with
+`Date` and `ETag` masked. The release reader also checks each probe's shell key
+and versioned runtime URLs against its own page, and checks the import-map
+hash in its CSP against that page's actual map. It compares through those
+reported build-identity differences only when every other header and body byte
+matches, with the same original encoded length for a compressed page. Every
+planned reading must be valid. A deadline, missing reading or unexplained
+difference does not establish readiness. As with
+ordinary readings, retry a refused reading, not a figure you did not like.
+
 ## How a number is read
 
 **Instructions.** A count is one run of the probe under callgrind. The client checks the case's

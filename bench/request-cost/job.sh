@@ -27,9 +27,15 @@
 # bash job.sh diagnose <directory> <cpu> <new-diagnostic-directory>
 #   The separate observer-on idle plan, with the same bounds and both builds, but no
 #   answer captures, request counts or allocation profiles. Never reuses a diagnostic directory.
+#
+# bash job.sh build-release <new-directory> vX.Y.Z <candidate-commit>
+# bash job.sh read-release <directory> <cpu>
+#   The local release pair, not the pull request's merge parents. read-release uses the same
+#   bounded runner and ordinary captures for equivalent work. The version-bound oracle captures
+#   only documented changed answers separately; node release.mjs report verifies completeness.
 set -eo pipefail
 
-usage() { echo "usage: bash job.sh build <directory> | bash job.sh read <directory> <cpu> [--reuse-identical] | bash job.sh diagnose <directory> <cpu> <new-diagnostic-directory>" >&2; exit 2; }
+usage() { echo "usage: bash job.sh build <directory> | bash job.sh read <directory> <cpu> [--reuse-identical] | bash job.sh diagnose <directory> <cpu> <new-diagnostic-directory> | bash job.sh build-release <new-directory> vX.Y.Z <candidate-commit> | bash job.sh read-release <directory> <cpu>" >&2; exit 2; }
 kit=$(cd "$(dirname "$0")" && pwd -P)
 builds=${2:-}
 
@@ -48,18 +54,27 @@ run_timed() {
 }
 
 case "${1:-}" in
-build)
-  [ $# -eq 2 ] && [ -n "$builds" ] || usage
-  # This invocation can replace the build records underneath earlier readings.
-  rm -f -- "$builds/collection"
-  # The checkout's second parent is the head, and the merge base of its parents is where the
-  # head left the base's branch.
-  base=$(git merge-base 'HEAD^1' 'HEAD^2') || base=
-  if [ -z "$base" ]; then
-    echo "::error::the checkout is not the pull request's merge, or its parents have no merge base, so there is no commit to count the head against"
-    exit 1
+build|build-release)
+  if [ "$1" = build-release ]; then
+    [ $# -eq 4 ] && [ -n "$builds" ] || usage
+    pair=$(node "$kit/release.mjs" pair "$3" "$4")
+    mkdir -- "$builds"
+    printf '%s\n' "$pair" > "$builds/release-pair.json"
+    base=$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).base' "$builds/release-pair.json")
+    head=$4
+  else
+    [ $# -eq 2 ] && [ -n "$builds" ] || usage
+    # This invocation can replace the build records underneath earlier readings.
+    rm -f -- "$builds/collection"
+    # The checkout's second parent is the head, and the merge base of its parents is where the
+    # head left the base's branch.
+    base=$(git merge-base 'HEAD^1' 'HEAD^2') || base=
+    if [ -z "$base" ]; then
+      echo "::error::the checkout is not the pull request's merge, or its parents have no merge base, so there is no commit to count the head against"
+      exit 1
+    fi
+    head=$(git rev-parse 'HEAD^2')
   fi
-  head=$(git rev-parse 'HEAD^2')
   for side in base head; do
     commit=$base
     if [ "$side" = head ]; then commit=$head; fi
@@ -83,10 +98,17 @@ build)
       echo "the probe built against $side: sha256 $(cat "$builds/$side/sha256")"
     fi
     echo "build $side $((SECONDS - began))" >> "$builds/seconds"
+    if [ "$1" = build-release ] && [ ! -f "$builds/$side/sha256" ]; then exit 1; fi
   done
   ;;
-read|diagnose)
+read|read-release|diagnose)
   mode=$1
+  releasing=no
+  if [ "$mode" = read-release ]; then
+    [ $# -eq 3 ] || usage
+    mode=read
+    releasing=yes
+  fi
   if [ "$mode" = read ]; then
     [ $# -eq 3 ] || { [ $# -eq 4 ] && [ "$4" = --reuse-identical ]; } || usage
   else
@@ -118,7 +140,13 @@ read|diagnose)
   sides=(base head)
   if [ "$mode" = read ]; then
     plan=readings
-    node "$kit/compare.mjs" --readings > "$output/$plan"
+    if [ "$releasing" = yes ]; then
+      changed=$(node "$kit/release.mjs" changed "$builds")
+      rm -f -- "$output/release-complete"
+      node "$kit/release.mjs" plan "$builds" > "$output/$plan"
+    else
+      node "$kit/compare.mjs" --readings > "$output/$plan"
+    fi
     groups=$(node -p 'const {cases} = require(process.argv[1]); [false, true].map(turn => Object.keys(cases).filter(name => Boolean(cases[name].turnover) === turn).join(",")).join(" ")' "$kit/requests.mjs")
     kept=${groups%% *}
     turnover=${groups#* }
@@ -141,6 +169,12 @@ read|diagnose)
       binary=$(probe "$side")
       if [ -n "$binary" ] && [ -f "$binary.own-http1" ]; then cp "$binary.own-http1" "$builds/$side/own-http1"; fi
     done
+    if [ "$releasing" = yes ]; then
+      kept=$(node -p 'process.argv[1].split(",").filter(name => !process.argv[2].split(",").includes(name)).join(",")' "$kept" "$changed")
+      for side in base head; do
+        within node "$kit/release.mjs" capture "$builds" "$side" "$cpu"
+      done
+    fi
     if [ "${4:-}" = --reuse-identical ]; then
       declare -A digests=([base]=unbuilt [head]=unbuilt)
       # Build failures keep their ordinary report. An executable that contradicts its build's
@@ -181,7 +215,10 @@ read|diagnose)
       for side in "${sides[@]}"; do
         binary=$(probe "$side")
         [ -n "$binary" ] || continue
-        within node "$kit/count.mjs" "$binary" --cpu "$cpu" --answers "$builds/$side/answers" --cases "$group" < /dev/null || echo "::warning::not every answer from $side"
+        if ! within node "$kit/count.mjs" "$binary" --cpu "$cpu" --answers "$builds/$side/answers" --cases "$group" < /dev/null; then
+          echo "::warning::not every answer from $side"
+          [ "$releasing" = no ] || return 1
+        fi
       done
       answers_seconds=$((answers_seconds + SECONDS - started))
     }
@@ -218,6 +255,7 @@ read|diagnose)
   fi
   began=$SECONDS
   turnover_started=no
+  release_failed=no
   while read -r file script options; do
     # The plan puts turnover readings last. Take their captures just before them.
     if [ "$mode" = read ] && [ "$turnover_started" = no ] && [ "$script" = count.mjs ]; then
@@ -265,10 +303,15 @@ read|diagnose)
         fi
         printf '%s %s %s\n' "$side" "$file" "$digest" >> "$output/complete.tmp"
       fi
+      if [ "$releasing" = yes ] && [ "$status" != 0 ]; then release_failed=yes; fi
     done
   done < "$output/$plan"
   if [ "$mode" = read ]; then echo "answers $answers_seconds" >> "$output/seconds"; fi
   echo "$plan $((SECONDS - began))" >> "$output/seconds"
+  if [ "$releasing" = yes ]; then
+    [ "$release_failed" = no ] || exit 1
+    node "$kit/release.mjs" seal "$builds"
+  fi
   if [ "$mode" = diagnose ]; then
     # Publish the commits and receipt digests only once the plan finishes.
     mv -- "$output/complete.tmp" "$output/complete"

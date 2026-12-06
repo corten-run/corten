@@ -87,7 +87,7 @@ const LISTING = /^<!DOCTYPE html><html\b[^>]*><head>.*<title>Listing<\/title>.*<
 const PREFILL_START = /^<!DOCTYPE html><html lang="[a-zA-Z0-9-]+"><head><meta charset="utf-8"><title>Number field prefill<\/title>/;
 const PREFILL_HEAD = /(?:(?:<meta|<link)(?: [a-z][a-z0-9-]*="[^"<>]*")+>|<script(?: [a-z][a-z0-9-]*="[^"<>]*")*>[^<]*<\/script>)*<\/head><body><main><label>Amount/;
 const PREFILL_END = /<\/label><\/main><\/body><\/html>$/;
-const prefill = (/** @type {RegExp} */ input) => new RegExp(PREFILL_START.source + PREFILL_HEAD.source + input.source + PREFILL_END.source);
+export const prefill = (/** @type {RegExp} */ input) => new RegExp(PREFILL_START.source + PREFILL_HEAD.source + input.source + PREFILL_END.source);
 
 /**
  * Each case: the probe's configuration that answers it, its request for a port, and the answer
@@ -293,7 +293,7 @@ const hasFraming = (head) => fieldValues(head, "content-length:").length > 0 || 
 /** @param {string} head */
 const hasValidFields = (head) => head.split("\r\n").slice(1).every((line) => /^[!#$%&'*+.^_`|~0-9A-Za-z-]+:/.test(line));
 
-/** @param {string} name @param {Pick<Case, "body" | "encoding" | "type" | "keep10" | "turnover" | "status" | "allow">} expected @param {Buffer} answer */
+/** @param {string} name @param {Pick<Case, "body" | "encoding" | "type" | "keep10" | "turnover" | "allow"> & { status?: number }} expected @param {Buffer} answer */
 function checkAnswer(name, { body, encoding, type, keep10, turnover, status = turnover === "switch" ? 101 : 200, allow }, answer, kept = false) {
   const end = answer.indexOf("\r\n\r\n");
   if (end === -1) return "not a whole answer head";
@@ -389,9 +389,9 @@ export class Answers {
 }
 
 /** Verify an entire capture before masking each HTTP head independently.
- * @param {string} name @param {Buffer} bytes */
-export function recorded(name, bytes) {
-  const expected = cases[name];
+ * @param {string} name @param {Buffer} bytes
+ * @param {Omit<Case, "status"> & { status?: number }} [expected] The release-only reader may name a historical expectation. */
+export function recorded(name, bytes, expected = cases[name]) {
   if (expected?.turnover === "switch") {
     const why = unexpected(name, bytes);
     return { why, bytes: why ? bytes : masked(bytes) };
@@ -406,7 +406,7 @@ export function recorded(name, bytes) {
     const wrong = checkAnswer("post", /** @type {Case} */ (cases.post), /** @type {Buffer} */ (frames[0]), true);
     if (wrong) return { bytes, why: `the first answer: ${wrong}` };
   }
-  const why = unexpected(name, /** @type {Buffer} */ (frames[count - 1]));
+  const why = checkAnswer(name, expected, /** @type {Buffer} */ (frames[count - 1]));
   return { why, bytes: why ? bytes : Buffer.concat(frames.map(masked)) };
 }
 
