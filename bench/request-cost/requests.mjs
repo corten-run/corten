@@ -101,9 +101,10 @@ const prefill = (/** @type {RegExp} */ input) => new RegExp(PREFILL_START.source
  * `turnover` opens a connection per request and reads it through the server's EOF: ordinary close or a 101.
  * `quiet` sends a FIN immediately after the request and expects the quiet bound's 503 at that HTTP version.
  * `afterPost` requires the kept `post` answer before the closing answer, on each connection.
+ * `parkedFin` holds FIN after a standalone refusal until the server enters its reactor turn.
  * `keep10` sends one request at a time on a kept HTTP/1.0 connection and requires that mode in the answer.
  * `accessLog` enables `App::access_log` and the probe's access event sink (`PROBE_ACCESS_LOG=1`).
- * @typedef {{ configuration: "api" | "pages" | "public-page" | "screen" | "switch" | "answers" | "rebuilt" | "prefills" | "short-head" | "quiet", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch", quiet?: "1.0" | "1.1", afterPost?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string, status?: 204 | 400 | 431 | 501 | 503, allow?: string }} Case
+ * @typedef {{ configuration: "api" | "pages" | "public-page" | "screen" | "switch" | "answers" | "rebuilt" | "prefills" | "short-head" | "quiet", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch", quiet?: "1.0" | "1.1", afterPost?: true, parkedFin?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string, status?: 204 | 400 | 431 | 501 | 503, allow?: string }} Case
  * @type {Record<string, Case>}
  */
 const off = {
@@ -235,10 +236,15 @@ const ownAnswer = {
   "post-long-method-byte": { status: 501, body: "" },
 };
 
+const parkedRefusals = new Set(["empty-leading-lines", "long-method-head", "short-method-head", "many-request-fields"]);
+
 /** Every case: switch-off first, then switch-on. @type {Record<string, Case>} */
 export const cases = {
   ...off,
-  ...Object.fromEntries(OWN.map((name) => [`${name}-own`, { .../** @type {Case} */ (off[name]), ...ownAnswer[name], own: /** @type {const} */ (true) }])),
+  ...Object.fromEntries(OWN.map((name) => [`${name}-own`, {
+    .../** @type {Case} */ (off[name]), ...ownAnswer[name], own: /** @type {const} */ (true),
+    ...(parkedRefusals.has(name) && { parkedFin: /** @type {const} */ (true) }),
+  }])),
   "get-handed-own": { .../** @type {Case} */ (off.get), own: true, before: "post" },
   "get-10-log-own": { .../** @type {Case} */ (off["get-10"]), own: true, accessLog: true },
   "quiet-timeout-own": { configuration: "quiet", own: true, turnover: "close", quiet: "1.1", request: get("/wait"), status: 503, body: "" },

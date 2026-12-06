@@ -3,10 +3,11 @@ import { closeSync, openSync, readSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 
 export const POST_CLOSE_SEQUENCE = "held-fin/v1";
+export const REFUSAL_CLOSE_SEQUENCE = "parked-fin/v2";
 
 /** Decode reads of the accepted socket by the serving thread. A nonblocking miss or EOF adds no bytes.
  * @param {(() => void) | undefined} [onAccept] When absent, only one connection is expected.
- * @param {{ receive(asked: number, ok: boolean, result: number): void, closed(): void }} [closing] */
+ * @param {{ shutWrite?(): void, receive(asked: number, ok: boolean, result: number): void, closed(): void }} [closing] */
 function socketReads(onAccept, closing) {
   let call;
   let operation = "";
@@ -30,7 +31,10 @@ function socketReads(onAccept, closing) {
     const ok = result[1] === "Success";
     const value = Number(result[2]);
     if (operation === "shutdown") {
-      if (ok && value === 0) writeClosed = true;
+      if (ok && value === 0) {
+        closing?.shutWrite?.();
+        writeClosed = true;
+      }
       return 0;
     }
     if (operation === "close") {
@@ -54,24 +58,55 @@ function socketReads(onAccept, closing) {
   };
 }
 
-/** @typedef {{first?: "waiting" | "other", eof?: true, closed?: true}} CloseRead */
+/** @typedef {{first?: "waiting" | "other", parked?: true, poll?: string, invalid?: true, eof?: true, closed?: true}} CloseRead */
 
-/** @param {CloseRead} close @param {number} asked @param {boolean} ok @param {number} result */
-function closeRead(close, asked, ok, result) {
+/** @param {CloseRead} close @param {number} asked @param {boolean} ok @param {number} result @param {boolean} [parked] */
+function closeRead(close, asked, ok, result, parked) {
+  if (parked && close.first && (close.poll || close.eof || asked === 0 || (ok ? !close.parked || result !== 0 : result !== 11))) {
+    close.invalid = true;
+  }
   close.first ??= asked === 1 && !ok && result === 11 ? "waiting" : "other";
   if (asked > 0 && ok && result === 0) close.eof = true;
 }
 
+/** The driver needs the first nonzero-timeout poll entry to send FIN. The completed
+ * trace pairs each such entry with its return, not with the event that woke it.
+ * @param {CloseRead} close @param {string} line */
+function closePark(close, line) {
+  if (close.first !== "waiting" || close.invalid || close.eof || close.closed) return;
+  const wait = /^(SYSCALL\[\d+,1\]\(\d+\)) sys_epoll_(?:wait|pwait)\s*\([^,]*,[^,]*,[^,]*,\s*(0x[\da-f]+|-?\d+)\s*[,)]/i.exec(line);
+  if (wait) {
+    if (close.poll) { close.invalid = true; return; }
+    if (Number(wait[2]) === 0) return;
+    close.parked = true;
+    close.poll = wait[1];
+  }
+  if (!close.poll || !line.startsWith(close.poll + " ")) return;
+  const result = /--> (Success|Failure)\((0x[\da-f]+|\d+)\)/i.exec(line);
+  if (!result) return;
+  close.poll = undefined;
+  if (result[1] !== "Success") close.invalid = true;
+}
+
+/** @param {CloseRead} close @param {boolean} parked */
+function waiting(close, parked) {
+  return close.first === "waiting" && (!parked || (close.parked === true && !close.invalid));
+}
+
 /** Follow the live log between writes. A timer only retries a read of the log; it never releases a piece.
  * @param {string} path @param {boolean} [multiple] Follow serial accepts, keeping the cumulative byte count.
- * @param {boolean} [watchClose] Observe the first direct read after shut-write on each socket. */
+ * @param {boolean | "parked"} [watchClose] Observe the first direct read after shut-write and, for a refusal, its reactor turn. */
 export function followReads(path, multiple = false, watchClose = false) {
   const fd = openSync(path, "r");
   const buffer = Buffer.alloc(32768);
   let accepted = 0;
   let close = /** @type {CloseRead} */ ({});
-  const read = socketReads(multiple ? () => { accepted++; close = {}; } : undefined,
-    watchClose ? { receive: (asked, ok, result) => closeRead(close, asked, ok, result), closed: () => { close.closed = true; } } : undefined);
+  const read = socketReads(multiple ? () => {
+    if (watchClose === "parked" && accepted && !close.closed) throw new Error("refusal trace overlaps accepted sockets");
+    accepted++;
+    close = {};
+  } : undefined,
+    watchClose ? { receive: (asked, ok, result) => closeRead(close, asked, ok, result, watchClose === "parked"), closed: () => { close.closed = true; } } : undefined);
   let partial = "";
   let received = 0;
   function advance() {
@@ -79,7 +114,10 @@ export function followReads(path, multiple = false, watchClose = false) {
     if (!n) return false;
     const lines = (partial + buffer.toString("latin1", 0, n)).split("\n");
     partial = /** @type {string} */ (lines.pop());
-    for (const line of lines) received += read(line);
+    for (const line of lines) {
+      received += read(line);
+      if (watchClose === "parked") closePark(close, line);
+    }
     return true;
   }
   /** @param {number} connection @param {AbortSignal} signal @param {boolean} drained */
@@ -87,9 +125,10 @@ export function followReads(path, multiple = false, watchClose = false) {
     for (;;) {
       signal.throwIfAborted();
       if (accepted > connection) throw new Error(`close trace passed connection ${connection}`);
-      if (accepted === connection && (drained ? close.closed : close.first || close.closed)) {
-        if (close.first !== "waiting" || (drained ? !close.eof : close.eof || close.closed)) {
-          throw new Error(`close trace does not prove ${drained ? "FIN was drained" : "a held FIN"} on connection ${connection}`);
+      const ready = waiting(close, watchClose === "parked");
+      if (accepted === connection && (close.invalid || (drained ? close.closed : ready || close.first === "other" || close.eof || close.closed))) {
+        if (!ready || (drained ? !close.eof : close.eof || close.closed)) {
+          throw new Error(`close trace does not prove ${drained ? "FIN was drained" : watchClose === "parked" ? "a reactor turn with held FIN" : "a held FIN"} on connection ${connection}`);
         }
         return;
       }
@@ -113,6 +152,43 @@ export function followReads(path, multiple = false, watchClose = false) {
     },
     close() { closeSync(fd); },
   };
+}
+
+/** Recheck the complete trace, not just what the driver saw before sending FIN.
+ * @param {Iterable<string> | AsyncIterable<string>} lines
+ * @param {{end: number, connections: number}} plan */
+export async function checkRefusalClose(lines, { end, connections }) {
+  let at = 0;
+  let shut = false;
+  let accepted = 0;
+  let close = /** @type {CloseRead} */ ({});
+  const done = () => {
+    if (at !== end || !shut || !waiting(close, true) || !close.eof || !close.closed) {
+      throw new Error(`refusal trace does not prove the request, reactor turn and FIN on connection ${accepted}`);
+    }
+  };
+  const read = socketReads(() => {
+    if (accepted) done();
+    if (++accepted > connections) throw new Error(`refusal trace holds more than ${connections} connections`);
+    at = 0;
+    shut = false;
+    close = {};
+  }, {
+    shutWrite: () => {
+      if (shut || at !== end) close.invalid = true;
+      shut = true;
+    },
+    receive: (asked, ok, result) => closeRead(close, asked, ok, result, true),
+    closed: () => { close.closed = true; },
+  });
+  for await (const line of lines) {
+    const size = read(line);
+    at += size;
+    closePark(close, line);
+  }
+  if (accepted !== connections) throw new Error(`refusal trace accepted ${accepted} of ${connections} connections`);
+  done();
+  return { end, close: REFUSAL_CLOSE_SEQUENCE, drained: accepted };
 }
 
 /** Each newly accepted connection read the head separately, and a read that started in the

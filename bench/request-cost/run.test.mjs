@@ -20,7 +20,7 @@ import * as compare from "./compare.mjs";
 import { WARM } from "./figures.mjs";
 import { counted } from "./probe.mjs";
 import { cases, postReadBounds, unexpected } from "./requests.mjs";
-import { POST_CLOSE_SEQUENCE } from "./split-reads.mjs";
+import { POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
 import { answer } from "./test-answer.mjs";
 
 const kit = dirname(fileURLToPath(import.meta.url));
@@ -475,10 +475,13 @@ function seedReadings(at) {
       case: expect.case, port, head, end, starts: Array(WARM + expect.requests).fill(0),
       ...(scenario.own && { close: POST_CLOSE_SEQUENCE, drained: WARM + expect.requests }),
     } } : {};
+    const refusal = scenario?.parkedFin ? { refusalClose: {
+      case: expect.case, port, end: scenario.request(port).length, close: REFUSAL_CLOSE_SEQUENCE, drained: WARM + expect.requests,
+    } } : {};
     const receipt = expect.kind === "allocations" ? { allocations: 16_000, frees, calls: { malloc: 16_000, free: frees }, ...(turnover && {
       serving: { allocations: 16_000, frees: 0, calls: { malloc: 16_000 } }, others: { allocations: 0, frees }, ...sweep, pace: { batch: 160, pauseMs: 1250 },
-    }), ...post } : expect.kind === "instructions" ? { counts: [1000, 1000, 1000], median: 1000, windows: Array(3).fill({
-      instructions, seconds: 1, others: turnover ? 100_243 : 243, threads: 1, ...(turnover && { serving: instructions - 100_243, ...sweep }), ...post,
+    }), ...post, ...refusal } : expect.kind === "instructions" ? { counts: [1000, 1000, 1000], median: 1000, windows: Array(3).fill({
+      instructions, seconds: 1, others: turnover ? 100_243 : 243, threads: 1, ...(turnover && { serving: instructions - 100_243, ...sweep }), ...post, ...refusal,
     }) } : { page: 4096, before: 4096, after: 8192, grown: 4096, bytes: 1, allocator: { live: 4096, threadNet: 0, active: 4096 }, sweepNanos: [1, 2] };
     writeFileSync(join(at, file), JSON.stringify({ ...expect, ...receipt }));
   }
