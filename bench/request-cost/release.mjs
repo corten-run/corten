@@ -25,8 +25,8 @@ export function pair(tag, head) {
   const base = git("rev-parse", "--verify", `refs/tags/${tag}^{commit}`);
   assert.match(base, SHA);
   assert.equal(git("rev-parse", "--verify", `${head}^{commit}`), head);
-  git("merge-base", "--is-ancestor", base, head);
   assert.notEqual(base, head, "the candidate is the release itself");
+  assert.notEqual(git("merge-base", base, head), head, "the candidate predates the release branch");
   assert.equal(git("status", "--porcelain", "--untracked-files=all", "--", "."), "", "commit the kit before collecting release evidence");
   return { tag, base, head, kit: git("rev-parse", "HEAD") };
 }

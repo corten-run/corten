@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -201,6 +201,43 @@ test("the release tag alone selects the five exact historical answers, not the o
     assert.notEqual(releaseAnswer(RELEASE.base, "base", name, answer(name)).why, null);
     assert.notEqual(releaseAnswer(RELEASE.base, "base", name, Buffer.concat([old, Buffer.from("x")])).why, null);
   }
+});
+
+test("a published maintenance-branch tag and a newer main candidate bind as exact separate commits", (t) => {
+  const at = mkdtempSync(join(tmpdir(), "request-cost-release-pair-"));
+  t.after(() => rmSync(at, { recursive: true, force: true }));
+  const checkout = join(at, "bench", "request-cost");
+  mkdirSync(checkout, { recursive: true });
+  for (const file of readdirSync(kit).filter((file) => file.endsWith(".mjs"))) {
+    copyFileSync(join(kit, file), join(checkout, file));
+  }
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
+  const run = (program, args) => spawnSync(program, args, { cwd: at, env, encoding: "utf8" });
+  const git = (...args) => {
+    const result = run("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", ...args]);
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trimEnd();
+  };
+  const commit = (message) => {
+    git("commit", "--allow-empty", "-qm", message);
+    return git("rev-parse", "HEAD");
+  };
+  git("init", "-qb", "main");
+  git("add", "bench");
+  const common = commit("fork point");
+  git("switch", "-qc", "maintenance");
+  const base = commit("patch release");
+  git("tag", "v0.3.1", base);
+  git("switch", "-q", "main");
+  const head = commit("candidate on main");
+  const bind = (candidate) => run(process.execPath, [join(checkout, "release.mjs"), "pair", "v0.3.1", candidate]);
+  const result = bind(head);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), { tag: "v0.3.1", base, head, kit: head });
+  assert.match(bind(common).stderr, /the candidate predates the release branch/);
+  assert.match(bind(base).stderr, /the candidate is the release itself/);
+  writeFileSync(join(checkout, "untracked.mjs"), "");
+  assert.match(bind(head).stderr, /commit the kit before collecting release evidence/);
 });
 
 test("the release report keeps every equivalent reading and explains exclusions with exact answers", (t) => {
