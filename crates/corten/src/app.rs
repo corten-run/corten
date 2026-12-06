@@ -2369,7 +2369,7 @@ where
         if let Some(OwnHttp1 { head, clock }) = held.own {
             let own = OwnConnection { head, clock, watch, bound, permit, alive, stop };
             // Keep the task's timer for its requests' deadlines, as hyper's connection does.
-            tokio::spawn(crate::deadline::Keeps::new(own.serve(connection_step(wrap, io), connection)));
+            own.spawn(wrap, io, connection);
             continue;
         }
         let http = http.clone();
@@ -2460,16 +2460,6 @@ where
     cut
 }
 
-// The task belongs to the accepted stream, not the listener. Keeping its step independent of
-// the accept loop lets both listener types use the same task and poll function.
-async fn connection_step<W, Raw, F, T, E>(wrap: Arc<W>, io: Raw) -> Option<T>
-where
-    W: Fn(Raw) -> F,
-    F: Future<Output = Result<T, E>>,
-{
-    wrap(io).await.ok()
-}
-
 #[cfg(test)]
 std::thread_local! {
     /// Hyper connection futures constructed on the current test's Tokio executor thread.
@@ -2493,6 +2483,19 @@ struct OwnConnection {
 }
 
 impl OwnConnection {
+    // The task belongs to the accepted stream, not the listener. Both accept loops use the
+    // same task and poll function; the wrapping step is constructed inside the task.
+    fn spawn<W, Raw, F, Io, E, D>(self, wrap: Arc<W>, io: Raw, connection: Connection)
+    where
+        Raw: Send + 'static,
+        W: Fn(Raw) -> F + Send + Sync + 'static,
+        F: Future<Output = Result<(Io, D), E>> + Send + 'static,
+        Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+        D: ConnectionData,
+    {
+        tokio::spawn(crate::deadline::Keeps::new(self.serve(async move { wrap(io).await.ok() }, connection)));
+    }
+
     /// One connection, from its step (`step`: the IO it gives, or `None` when it fails) to its
     /// end: held to the same clock, cap and shutdown as hyper's in `serve_listener`.
     async fn serve<S, Io, D>(self, step: S, connection: Connection)

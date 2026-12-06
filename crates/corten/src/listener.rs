@@ -34,6 +34,7 @@ impl Listener for tokio::net::TcpListener {
     /// waited for the other end's delayed acknowledgement, about 40 ms behind nginx on Linux
     /// (`docs/design.md#choice-tcp-nodelay`). A connection the option cannot be set on is served
     /// as it is.
+    #[inline(always)] // Keep the TCP accept in its caller when both listener loops use it.
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
         loop {
             match tokio::net::TcpListener::accept(self).await {
