@@ -46,9 +46,11 @@ export async function checkDiscardReads(lines, { head, first, tail, connections 
     } else if (event === "write") {
       written += size;
       if (received === head && written > interim.length) throw fail("wrote more than the interim reply before reading the body");
-    } else if (event === "receiveError" && size !== 11) { // EAGAIN leaves the read pending.
-      throw fail("read a fatal socket error during the discard");
-    } else if (event === "receive") {
+    } else if (event === "receive" || event === "receiveError") {
+      if (event === "receiveError" && size !== 11) throw fail("read a fatal socket error during the discard");
+      // Once discarding, even a would-block read must fit the remaining allowance.
+      if (received > head && Number(limit) > Math.min(4096, end - received)) throw fail("read outside the bounded discard");
+      if (event === "receiveError") continue;
       if (size === 0) {
         if (written <= interim.length) throw fail("saw EOF before the final reply");
       } else if (received < head) {
@@ -57,8 +59,7 @@ export async function checkDiscardReads(lines, { head, first, tail, connections 
         if (written !== interim.length || size !== first) throw fail("lacks the separate app-byte read after the interim reply");
         received += size;
       } else {
-        const limitHere = Math.min(4096, end - received);
-        if (size > Number(limit) || Number(limit) > limitHere) throw fail("read outside the bounded discard");
+        if (size > Number(limit)) throw fail("read outside the bounded discard");
         received += size;
       }
     }

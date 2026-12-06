@@ -170,6 +170,9 @@ test("the discard trace binds the interim, separate first byte, cap and final re
   await assert.rejects(checkDiscardReads([...complete, ...complete.slice(0, -2)], again), /lacks a complete discard and later reply on connection 2/);
   for (const [lines, why] of [
     [[accept, data, continued, app, part, read("[sync] --> Failure(0x68)", 4, 1), last, write(), close], /read a fatal socket error/],
+    [[accept, data, continued, app, part, read("[sync] --> Failure(0xb)", 4, 2), last, write(), close], /outside the bounded discard/],
+    [[accept, data, continued, app, part, last, read("[sync] --> Failure(0xb)"), write(), close], /outside the bounded discard/],
+    [[accept, data, continued, app, part, last, write(), eof, close], /outside the bounded discard/],
     [[accept, data, continued, eof, app, part, last, write()], /saw EOF before the final reply/],
     [[accept, data, continued, app, part, write("[sync] --> Failure(0xb)"), last, write()], /attempted the final reply before the cap/],
     [[accept, data, continued, app, part, read("[sync] --> Success(1)", 8, 1), write()], /attempted the final reply before the cap/],

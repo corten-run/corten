@@ -54,12 +54,26 @@ test("the closing-drain reply rejects a malformed framing field", () => {
   assert.match(recorded(name, answer("ok", fields + "Transfer-Encoding : chunked\r\n")).why ?? "", /invalid response header field name/);
 });
 
-test("the closing-drain reply refuses control bytes before masking a saved date", () => {
-  const name = "closing-drain-own";
-  const fields = "content-type: text/plain; charset=utf-8\r\nconnection: close\r\n";
-  assert.equal(recorded(name, answer("ok", fields + "Date:\tThu, 03 Dec 2026 12:00:00 GMT\r\n")).why, null);
-  for (const control of ["\x00", "\x0c", "\x7f"]) {
-    assert.match(recorded(name, answer("ok", fields + `Date: Thu, 03 Dec 2026${control} 12:00:00 GMT\r\n`)).why ?? "", /invalid response header byte/);
+test("the new reply cases refuse control bytes before masking a saved date", () => {
+  const type = "content-type: text/plain; charset=utf-8\r\n";
+  const close = "connection: close\r\n";
+  const final = (/** @type {string} */ date) => answer("", close + "cache-control: private, no-store\r\n" + date, "503 Service Unavailable");
+  const builders = {
+    "closing-drain-own": (/** @type {string} */ date) => answer("ok", type + close + date),
+    "half-close-reply-own": (/** @type {string} */ date) => answer("waited", type + date),
+    "abandoned-upload-cap-own": (/** @type {string} */ date) => Buffer.concat([Buffer.from(CONTINUE), final(date)]),
+    "stalled-offer-own": (/** @type {string} */ date) => Buffer.concat(Array.from({ length: 16 }, (_, i) => answer(String(i + 1), type + (i === 7 ? date : "")))),
+  };
+  for (const [name, capture] of Object.entries(builders)) {
+    const good = recorded(name, capture("Date:\tThu, 03 Dec 2026 12:00:00 GMT\r\n"));
+    assert.equal(good.why, null, name);
+    for (const control of ["\x00", "\x0c", "\x7f"]) {
+      const bad = capture(`Date: Thu, 03 Dec 2026${control} 12:00:00 GMT\r\n`);
+      const refused = recorded(name, bad);
+      assert.match(refused.why ?? "", /invalid response header byte/, name);
+      assert.deepEqual(refused.bytes, bad, name);
+      assert.notDeepEqual(refused.bytes, good.bytes, name);
+    }
   }
 });
 
