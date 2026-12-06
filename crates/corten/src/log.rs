@@ -755,14 +755,13 @@ mod tests {
         let mut answer = String::new();
         let lines = access_lines(async {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
-            let routes = crate::router::Table::new().route(
-                "/",
-                crate::router::any(|| async {
+            let app = crate::App::new(crate::Routes::new())
+                .connect(|_| async {
                     let chunks = [Ok::<_, std::io::Error>(crate::http::Bytes::from_static(b"not content"))];
                     crate::http::Body::from_stream(futures_util::stream::iter(chunks))
-                }),
-            );
-            let app = crate::App::new(crate::Routes::from(routes)).access_log(true).own_http1(false);
+                })
+                .access_log(true)
+                .own_http1(false);
             let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
             let addr = listeners[0].local_addr().unwrap();
             let (stop, stopped) = tokio::sync::oneshot::channel::<()>();

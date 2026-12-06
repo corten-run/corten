@@ -262,9 +262,14 @@ async fn http_does_not_allow(own: bool) {
         assert!(head.contains("\r\ncontent-type: text/plain; charset=utf-8\r\n"), "{asked:?}: {head}");
         assert!(head.contains("\r\nx-content-type-options: nosniff\r\n"), "{asked:?}: {head}");
         assert!(head.contains("\r\ncache-control: private, no-cache\r\n"), "{asked:?}: {head}");
-        assert!(!head.contains("\r\nconnection:"), "{asked:?}: {head}");
         assert_eq!(WIRE_RUNS.load(Relaxed), 0, "{asked:?} reached a handler");
-        // The connection is open: the next request on it is answered, by its handler.
+        if request.starts_with(b"CONNECT ") {
+            assert!(head.contains("\r\nconnection: close\r\n"), "{asked:?}: {head}");
+            wire = Wire::to(addr).await;
+        } else {
+            assert!(!head.contains("\r\nconnection:"), "{asked:?}: {head}");
+        }
+        // Only a CONNECT refusal requires a new connection for the next request.
         let (status, _, body) = wire.ask(GOOD).await;
         assert_eq!((status, body.as_str()), (200, "word spec"), "after {asked:?}");
         assert_eq!(WIRE_RUNS.swap(0, Relaxed), 1);

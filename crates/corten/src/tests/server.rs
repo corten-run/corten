@@ -1249,10 +1249,9 @@ async fn a_connect_tunnel_outlives_the_header_timeout_and_a_refused_connect_clos
                 return StatusCode::FORBIDDEN;
             }
             let flood = req.headers().contains_key("x-flood");
-            let on = hyper::upgrade::on(&mut req);
+            let on = crate::upgrade::on(&mut req);
             tokio::spawn(async move {
-                let Ok(upgraded) = on.await else { return };
-                let mut io = hyper_util::rt::TokioIo::new(upgraded);
+                let Ok(mut io) = on.await else { return };
                 if flood {
                     let chunk = vec![b'x'; 64 * 1024];
                     loop {
@@ -1374,10 +1373,9 @@ async fn a_tunnel_answered_with(name: http::HeaderName, value: &'static str) {
     let tunnel = move |mut req: Request<Body>| {
         let name = said.clone();
         async move {
-            let on = hyper::upgrade::on(&mut req);
+            let on = crate::upgrade::on(&mut req);
             tokio::spawn(async move {
-                let Ok(upgraded) = on.await else { return };
-                let mut io = hyper_util::rt::TokioIo::new(upgraded);
+                let Ok(mut io) = on.await else { return };
                 let mut buf = [0u8; 64];
                 loop {
                     match io.read(&mut buf).await {

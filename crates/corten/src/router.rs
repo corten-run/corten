@@ -76,8 +76,8 @@ where
     R: IntoResponse,
 {
     fn call(&self, mut req: Request) -> Answering {
-        if let Err(status) = crate::upgrade::admit_tunnel(&mut req) {
-            return Box::pin(std::future::ready(crate::cache::unshared(status.into_response())));
+        if let Err(refusal) = crate::upgrade::admit_tunnel(&mut req) {
+            return Box::pin(std::future::ready(refusal.response()));
         }
         let answer = (self.0)(req);
         Box::pin(async move { answer.await.into_response() })

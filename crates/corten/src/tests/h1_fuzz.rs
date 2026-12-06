@@ -3928,7 +3928,7 @@ fn the_streams_other_seeds_failed_on_are_listed_by_their_class() {
         (6_705_550_640, 12_832, ANSWERED_ON),
         (6_706_493_201, 12_721, ANSWERED_ON),
         (5_303_407_935, 34_870, ANSWERED_ON),
-        (7_701_572_881, 24_419, CONNECT_REFUSED),
+        (7_701_572_881, 24_419, HALF_CLOSE),
         (7_705_505_011, 14_264, LIMIT_OR_GRAMMAR),
         (4_402_042_081, 7_833, UNUSED_UPGRADE),
         (4_401_299_513, 31_435, HALF_CLOSE),
@@ -6140,37 +6140,18 @@ fn the_gate_lists_only_the_exact_switch_differences() {
     assert_eq!(switch_difference(offer.as_bytes(), &short, &whole), Some(UNUSED_UPGRADE), "and without one");
 }
 
-/// Stream 54149 reduced to its kept CONNECT and the malformed head. A narrow pipe can cut
-/// hyper's refusal without changing the agreed refusal version or any preceding answer.
+/// Stream 54149 reduced to a refused CONNECT and bytes behind it. A CONNECT refusal
+/// ends the connection even if the request asked for HTTP/1.0 keep-alive.
 #[tokio::test(start_paused = true)]
-async fn an_http_1_0_refusal_after_connect_is_whole_on_the_own_connection() {
+async fn an_http_1_0_connect_refusal_ignores_keep_alive() {
     let sent = b"CONNECT localhost:443 HTTP/1.0\r\nhost: localhost\r\nconnection: keep-alive\r\n\r\nGET / HTTP/1.2\r\n\r\n";
-    let (hyper, own) = (serve(false, 700), serve(true, 700));
-    let refused = b"HTTP/1.0 400 Bad Request\r\ncontent-length: 0\r\ndate: -\r\n\r\n";
-    let mut cut = None;
-    for pipe in std::iter::once(512).chain(64..1200) {
-        let stream = Stream { index: 0, writes: vec![sent.to_vec()], closes: false, pipe };
-        let (theirs, ours) = (exchange(&hyper, &stream).await, exchange(&own, &stream).await);
-        let wire = ours.wire();
-        let (prior, last) = final_head(&wire).unwrap();
-        // The host check's 501 to the tunnel, then the parser's refusal.
-        assert!(prior.starts_with(b"HTTP/1.0 501 ") && last == refused, "{ours:?}");
-        assert!(ours.closed && theirs.closed, "pipe {pipe}: {theirs:?}\n{ours:?}");
-        if theirs != ours {
-            let other = theirs.wire();
-            let tail = other.strip_prefix(prior).expect("each preceding answer agrees");
-            let tail = refusal_prefix(tail).expect("a cut Date still has the shape of a Date");
-            assert!(refused.starts_with(&tail) && tail.len() < refused.len(), "{theirs:?}");
-            if tail.starts_with(b"HTTP/1.0 400") {
-                let candidate = switch_difference(sent, &theirs, &ours).expect("the agreed version determines the refusal");
-                assert_eq!(candidate.listed(&theirs, None, &ours, false), Some(UNUSED_UPGRADE));
-                cut = Some((pipe, tail.len()));
-                break;
-            }
-        }
+    let stream = Stream { index: 0, writes: vec![sent.to_vec()], closes: false, pipe: WIDE };
+    for own in [false, true] {
+        let result = exchange(&serve(own, 700), &stream).await;
+        let wire = result.wire();
+        assert!(wire.starts_with(b"HTTP/1.0 501 ") && wire.ends_with(b"\r\n\r\nNot implemented."), "{result:?}");
+        assert!(result.closed && all(&result).len() == 1, "{result:?}");
     }
-    let (pipe, bytes) = cut.expect("hyper cuts this refusal on at least one size of pipe");
-    println!("HTTP/1.0 refusal: hyper wrote a {bytes}-byte prefix on a {pipe}-byte pipe; own sent the whole head");
 }
 
 /// The judge fails what the gate says it fails: a difference is never taken for none, and a

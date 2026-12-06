@@ -336,21 +336,36 @@ pub(crate) enum TunnelRoute {
 struct TunnelNative(Native);
 
 #[derive(Clone)]
-struct TunnelHyper(HyperRequest);
+struct TunnelHyper(HyperRequest, OnUpgrade);
+
+#[derive(Clone, Copy)]
+pub(crate) enum TunnelRefusal {
+    Content,
+    Continue,
+}
+
+impl TunnelRefusal {
+    pub(crate) fn response(self) -> Response {
+        match self {
+            Self::Content => crate::cache::unshared(StatusCode::BAD_REQUEST.into_response()),
+            Self::Continue => crate::cache::unshared(StatusCode::EXPECTATION_FAILED.into_response()),
+        }
+    }
+}
 
 /// A CONNECT has no content (RFC 9110 9.3.6). Any transfer coding or nonzero or invalid
 /// length is a 400 (RFC 9112 6.3, RFC 9110 15.5.1); the endpoint cannot honor a request for
 /// 100 Continue and answers 417 instead (RFC 9110 10.1.1 and 15.5.18).
-pub(crate) fn tunnel_framing(headers: &HeaderMap) -> Option<StatusCode> {
+pub(crate) fn tunnel_framing(headers: &HeaderMap) -> Option<TunnelRefusal> {
     if headers.contains_key(header::TRANSFER_ENCODING)
         || headers.get_all(header::CONTENT_LENGTH).iter().any(|value| {
             let digits = value.as_bytes();
             digits.is_empty() || digits.iter().any(|&digit| digit != b'0')
         })
     {
-        Some(StatusCode::BAD_REQUEST)
+        Some(TunnelRefusal::Content)
     } else if headers.get_all(header::EXPECT).iter().any(|value| crate::h1::head::has_token(value, "100-continue")) {
-        Some(StatusCode::EXPECTATION_FAILED)
+        Some(TunnelRefusal::Continue)
     } else {
         None
     }
@@ -359,7 +374,7 @@ pub(crate) fn tunnel_framing(headers: &HeaderMap) -> Option<StatusCode> {
 /// Called at the tunnel endpoint, after policy and middleware, even when the handler does
 /// not take the socket. Check the wire framing as well as the headers a layer passed on;
 /// changing the headers cannot move the reader's HTTP boundary.
-pub(crate) fn admit_tunnel(req: &mut http::Request<impl Sized>) -> Result<(), StatusCode> {
+pub(crate) fn admit_tunnel(req: &mut http::Request<impl Sized>) -> Result<(), TunnelRefusal> {
     let native = req.extensions().get::<TunnelNative>();
     let hyper = req.extensions().get::<TunnelHyper>();
     let refusal = native
@@ -396,10 +411,8 @@ pub fn on(req: &mut crate::http::Request) -> impl Future<Output = io::Result<Str
                 }));
                 native = Some(take);
             }
-        } else if let (Some(TunnelHyper(offer)), Some(on)) =
-            (req.extensions_mut().remove::<TunnelHyper>(), req.extensions_mut().remove::<OnUpgrade>())
-        {
-            // A raw hyper upgrade can resolve for a 101 too. Release this handle only for
+        } else if let Some(TunnelHyper(offer, on)) = req.extensions_mut().remove::<TunnelHyper>() {
+            // Hyper can fulfill its raw handle even for a refusal. Release it only for
             // the matching request's final successful CONNECT response.
             let (send, take) = tokio::sync::oneshot::channel();
             if offer.0.register_tunnel((
@@ -507,7 +520,7 @@ impl Selection {
 struct Offer<W> {
     protocols: Selection,
     websocket_key: Option<WebSocketKey>,
-    tunnel_refusal: Option<StatusCode>,
+    tunnel_refusal: Option<TunnelRefusal>,
     pending: Mutex<Pending<W>>,
 }
 
@@ -570,7 +583,7 @@ pub(crate) struct Offered {
 }
 
 impl Offered {
-    pub(crate) fn for_tunnel(extensions: &mut http::Extensions, refusal: Option<StatusCode>) -> Self {
+    pub(crate) fn for_tunnel(extensions: &mut http::Extensions, refusal: Option<TunnelRefusal>) -> Self {
         let native = Native(Arc::new(Offer::tunnel(refusal)));
         extensions.insert(TunnelNative(native.clone()));
         Self { native, expects: false }
@@ -616,9 +629,9 @@ impl Drop for Offered {
 
 /// The end of a request's offer on hyper's connection that the future handing hyper its answer
 /// holds, as [`Offered`] is the own connection's. Dropped with that future, it drops the work
-/// and hyper's upgrade handle the request registered unless the final 101 started them, even
-/// if middleware kept the response's marker. A raw `OnUpgrade` stays on the request for an app
-/// that takes it, and is not checked here.
+/// and hyper's upgrade handle the request registered unless a final 101 or CONNECT success
+/// commits it, even if middleware kept the response's marker. A raw `OnUpgrade` stays on a
+/// non-CONNECT request for an app that takes it, and is not checked here.
 pub(crate) struct HyperOffer(HyperRequest);
 
 impl HyperOffer {
@@ -629,15 +642,22 @@ impl HyperOffer {
         req.extensions().get::<OnUpgrade>()?;
         match *req.method() {
             Method::GET => Self::capture(req),
-            Method::CONNECT
-                if req.version() == Version::HTTP_11 && req.uri().authority().is_some() && req.uri().scheme().is_none() =>
-            {
-                let request = HyperRequest(Arc::new(Offer::tunnel(tunnel_framing(req.headers()))));
-                req.extensions_mut().insert(TunnelHyper(request.clone()));
-                Some(Self(request))
-            }
+            Method::CONNECT => Self::capture_tunnel(req),
             _ => None,
         }
+    }
+
+    #[cold]
+    fn capture_tunnel<B>(req: &mut http::Request<B>) -> Option<Self> {
+        // Hyper can hand off the socket on a closing refusal when it still holds the
+        // request's upgrade. No layer or path route gets the unchecked handle for CONNECT.
+        let on = req.extensions_mut().remove::<OnUpgrade>()?;
+        if req.version() != Version::HTTP_11 || req.uri().authority().is_none() || req.uri().scheme().is_some() {
+            return None;
+        }
+        let request = HyperRequest(Arc::new(Offer::tunnel(tunnel_framing(req.headers()))));
+        req.extensions_mut().insert(TunnelHyper(request.clone(), on));
+        Some(Self(request))
     }
 
     /// Commit only the offer admitted by the endpoint for this wire request.
@@ -754,7 +774,7 @@ pub(crate) fn finish_hyper_connect(offer: Option<&HyperOffer>, res: &mut Respons
 }
 
 impl<W> Offer<W> {
-    fn tunnel(tunnel_refusal: Option<StatusCode>) -> Self {
+    fn tunnel(tunnel_refusal: Option<TunnelRefusal>) -> Self {
         Self { protocols: Selection::Lines(Vec::new()), websocket_key: None, tunnel_refusal, pending: Mutex::new(Pending::Open) }
     }
 
