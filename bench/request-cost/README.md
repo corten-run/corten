@@ -393,6 +393,72 @@ and after). The scripts use distinct receipt names: the original `idle-{request,
 for the gate, and `idle-allocator-*.json` for diagnostics. Both require complete observer-on
 readings. There is no fallback to observer-off receipts or to RSS if live bytes are missing.
 
+## Compare a release with its candidate
+
+For [release readiness](../../RELEASING.md#readiness-checkpoints), use one clean kit
+checkout with the published tag and the exact candidate commit available. A tag
+from a maintenance branch need not be an ancestor of the candidate. Use the
+same Linux tools as above, an unused loopback port 8080 and a CPU available to the
+probe. Give the build a new directory outside any checkout:
+
+```sh
+tag=vX.Y.Z
+candidate=FULL_CANDIDATE_SHA
+out=/path/to/new-release-cost-directory
+cpu=CPU_FOR_THE_PROBE
+bash bench/request-cost/job.sh build-release "$out" "$tag" "$candidate"
+STOP_AT=$(( $(date +%s) + 2700 )) bash bench/request-cost/job.sh read-release "$out" "$cpu"
+node bench/request-cost/release.mjs report "$out" > "$out/report.json"
+```
+
+The collector pins both build identities, probe checksums and switch records
+before collection. It launches the pinned probe after checking those bytes,
+without selecting it again from the side's build record. The collector
+records each successful reading's digest for its probe and plan slot before
+moving the reading into that slot. The answer writer digests the bytes it
+captures, including historical answers and switch refusals. When each group
+finishes, the collector compares its files with those digests before adding
+them to the record. Each capture, reading and seal uses the ID issued when
+that collection began. Build and read commands use `flock` on the directory
+itself before writing anything. Ordinary and release writers cannot overlap,
+and a refused command leaves no lock file. A release build also refuses if
+another writer used the new directory before the release build locked it.
+The completion seal binds both records and the exact accepted bytes to the
+tag, both commits and kit checkout. Sealing and reporting reject replaced
+answers or readings and missing, duplicate or extra records. Keep both records
+from the same uninterrupted collection. A reading excluded by the plan for a
+known wire difference cannot be present. Unrelated files are not evidence.
+It includes every equivalent case's instructions, allocations and idle readings
+that the ordinary kit asks for; instruction rows more than 2% above the tag are
+marked for release review when the probe binaries differ. For identical probe
+binaries a difference greater than 2% of the lower median is marked
+`sameProbeInconsistent`: treat it as a disagreement between repeated counts,
+not a regression between releases. Identical binaries must also produce
+identical masked answers; build-marker normalization is only for different
+binaries. This is not a PR Request Cost verdict. Keep the raw
+readings out of Git and record the report's conclusions and evidence in the
+release-preparation pull request. If a probe does not build, keep its build log
+and apply the separate documented release procedure; do not report a comparison.
+
+For a case known to answer differently at a specific tag commit, the release
+oracle checks the exact historical expectation on the tag and the ordinary
+expectation on the candidate. It lists the reason and both normalized answer
+digests instead of comparing counts. The rest of the two answers must still
+agree after removing only the declared change and any verified build markers.
+This does not accept a different answer on
+another tag, or exclude a case merely because the tool failed. The exact
+`App::own_http1` capability record and the ordinary refusal still account for
+cases an older tag cannot run. A candidate that loses the tag's switch support
+refuses the comparison. Other cases must give the same complete answer with
+`Date` and `ETag` masked. To normalize a build-identity difference, the reader
+checks each probe's shell key and versioned runtime URLs against its own page,
+and the import-map hash in its CSP against that page's actual map. It reports
+those differences only when every other header and body byte matches, with the
+same original encoded length for a compressed page. Every
+planned reading must be valid. A deadline, missing reading or unexplained
+difference does not establish readiness. As with
+ordinary readings, retry a refused reading, not a figure you did not like.
+
 ## How a number is read
 
 **Instructions.** A count is one run of the probe under callgrind. The client checks the case's
