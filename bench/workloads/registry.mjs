@@ -60,6 +60,7 @@ export const groups = freeze({
 });
 
 export const groupNames = Object.freeze(Object.keys(groups));
+export const liveGroup = (group) => group === "live-delivery" || group === "recoverable-live";
 const runners = Object.freeze({
   "catalog-page": ["bench/catalog/run.mjs", "--group", "catalog-page"],
   "json-api": ["bench/json-api/run.mjs", "--group", "json-api"],

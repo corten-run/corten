@@ -192,10 +192,12 @@ rounds have no receipt unless they explicitly requested it.
 The isolated `native-feed-runtime-observations` recipe for both Live groups
 requires the same native feed and fan-out windows as `native-feed-measure`.
 Replay requires the recipe's measured-source binding: the receipt and plan
-cannot supply their own expected probe or parser hashes. The normal grouped
-recipe and generated cloud jobs still omit the flag. This separately bound
-recipe is not yet selectable from cloud launch; its short-lived probe still
-needs validation under the real grouped host observer before rollout.
+cannot supply their own expected probe or parser hashes. For a new monitored
+single-group cloud attempt, select the recipe at
+[preparation](../workloads/CLOUD.md#live-runtime-observations-opt-in).
+Default jobs omit the flag. The short-lived probe runs outside the workload
+windows but still inside the monitored command, not outside its custody or
+cleanup checks.
 
 Checked-in bounded native captures are under `evidence/native-delivery/` and
 `bench/recoverable-live/evidence/native-recovery/`. They are raw correctness evidence from a

@@ -10,7 +10,10 @@ try {
   const { input, root, sources } = workerData, base = new URL(root);
   assert.equal(base.protocol, "file:"); assert.ok(base.href.endsWith("/"));
   const preflight = input.action === "actor-role-preflight";
-  assert.deepEqual(Object.keys(input).sort(), preflight ? ["action", "commit", "group", "mode", "round"] : ["commit", "folder", "round"]);
+  const marked = Object.hasOwn(input, "runtimeObservations");
+  assert.deepEqual(Object.keys(input).sort(), preflight
+    ? ["action", "commit", "group", "mode", "round", ...(marked ? ["runtimeObservations"] : [])] : ["commit", "folder", "round"]);
+  if (marked) assert.ok(input.runtimeObservations === true && typeof input.group === "string");
   assert.match(input.commit, /^[a-f0-9]{40}$/);
   // Grow the source budget only for the exact new replay dependencies.
   const additionalSources = new Set([
@@ -66,7 +69,8 @@ try {
     const { bindCampaign, bindGroupCampaign, campaignRoleBlockers } = await import(new URL("bench/workloads/isolated/campaign-contract.mjs", base).href);
     const { round, commit, group, mode } = input;
     assert.ok(group === null ? mode === null : typeof group === "string" && typeof mode === "string");
-    report = campaignRoleBlockers(group === null ? bindCampaign({ round, commit }) : bindGroupCampaign({ round, commit, group }, mode));
+    report = campaignRoleBlockers(group === null ? bindCampaign({ round, commit }) : bindGroupCampaign({ round, commit, group,
+      ...(marked ? { runtimeObservations: true } : {}) }, mode));
   } else {
     const native = await import(new URL("bench/workloads/isolated/campaign-verify.mjs", base).href);
     if (typeof native.validateCampaign !== "function") throw new Error("validator unavailable");

@@ -405,6 +405,23 @@ test("offline handoff is selected only at fresh single-group prepare and bound i
   assert.deepEqual(p.children, []);
 });
 
+test("Live runtime observations are saved at monitored preparation, not at detach", async (t) => {
+  const p = continuationFixture(t), group = "recoverable-live", root = join(p.h.base, group);
+  const base = ["r21", "--continuation-root", p.h.base, "--group", group];
+  const prepare = ["--prepare", "--commit", commit, "--ssh-key", "42", "--account-id", accountId, "--context", context];
+  const flag = "--runtime-observations";
+  for (const args of [[...base, "--detach"], [...base, ...prepare, "--offline-handoff"],
+    ["r21", "--fleet-root", root, ...prepare], ["r21", "--continuation-root", p.h.base, "--group", "json-api", ...prepare]])
+    assert.throws(() => parseFleetArgs([...args, flag]), /monitored Live single-group preparation/);
+  assert.equal(await fleetMain([...base, ...prepare, flag], p.deps), 3);
+  const saved = readFleet(root, "r21");
+  assert.equal(saved.manifest.single.runtimeObservations, true);
+  assert.equal(await fleetMain([...base, "--detach", "--print-approval"], p.deps), 3);
+  assert.deepEqual(p.output.at(-1).subject.fleet.single, saved.manifest.single);
+  assert.equal(existsSync(join(root, "launch-intent.json")), false);
+  assert.deepEqual(p.children, []);
+});
+
 test("approved continuation dispatch selects the monitor callback from the locked handoff mode", async (t) => {
   for (const offline of [false, true]) await t.test(offline ? "offline" : "supervised", async (t) => {
     const p = continuationFixture(t), callbacks = [];

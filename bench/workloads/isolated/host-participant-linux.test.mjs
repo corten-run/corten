@@ -1,8 +1,13 @@
 // Opt-in real Docker/PID/cgroup control, not a framework or benchmark qualification.
 // Caller creates/owns/removes the fixture container and supplies its original full ID.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { setTimeout } from "node:timers/promises";
 import { test } from "node:test";
+import { liveRuntimeSources, runRuntimeProbe } from "../../live/parity.mjs";
+import { verifyLiveRuntimeReceipt } from "../../live/runtime-observations.mjs";
+import { nodeImage } from "../../json-api/contract.mjs";
 import { captureBrowserParticipant, inspectBrowserParticipants, processIdentity, resolveParticipantExecutables } from "./host-lifetime.mjs";
 import { participantExecutables } from "./participant-executables.mjs";
 
@@ -20,15 +25,36 @@ test("actual owned Docker participant has host-visible PID/start/cgroup and effe
     return;
   }
   const records = [], executables = new Map(), pending = participantExecutables();
-  let proof, hashMs;
+  let proof, hashMs, observedRuntime;
   try {
-    for (let i = 0; i < 3; i++) { records.push(captureBrowserParticipant(id, executables, pending)); await setTimeout(100); }
+    for (let i = 0; i < 3; i++) {
+      const row = captureBrowserParticipant(id, executables, pending);
+      records.push(row);
+      if (i === 0) {
+        // The already-owned Node fixture stays running through both kernel
+        // observations. Use the same source-pinned probe as the Live runner.
+        const identity = { imageId: row.container.imageId, containerId: id };
+        const sourceBytes = (path) => readFileSync(new URL("../../../" + path, import.meta.url));
+        const sources = Object.fromEntries(liveRuntimeSources.map((path) => [path,
+          createHash("sha256").update(sourceBytes(path)).digest("hex")]));
+        const plan = { group: "live-delivery", round: "kernel-control", commit: "a".repeat(40), runtimeObservationSources: sources };
+        const receipt = { schema: "native-live-runtime-observations/v1", group: plan.group, round: plan.round, commit: plan.commit, sources,
+          apps: { express: runRuntimeProbe("express", identity, { entry: sourceBytes(liveRuntimeSources[0]), sources }) } };
+        observedRuntime = verifyLiveRuntimeReceipt(receipt, plan, new Map([["express", identity]])).express;
+        assert.deepEqual(observedRuntime.observation, { status: "observed", engine: "node",
+          version: /^node:([\d.]+)-/.exec(nodeImage)[1], imageId: identity.imageId });
+      }
+      await setTimeout(100);
+    }
     const before = Date.now(); proof = pending.finish(); hashMs = Date.now() - before;
   } finally { pending.close(); }
   for (const r of records) if (r.kernel)
     r.kernel.processes = r.kernel.processes.map((p) => resolveParticipantExecutables(p, proof));
   const first = records[0], last = records.at(-1);
   assert.ok(records.every((r) => r.kernel));
+  assert.equal(last.container.imageId, observedRuntime.imageId);
+  assert.equal(last.container.state.StartedAt, first.container.state.StartedAt);
+  assert.deepEqual(processIdentity(last.kernel.stat), processIdentity(first.kernel.stat));
   const p = { id, imageId: first.container.imageId, role: "application", app: "fixture", case: "kernel-control",
     window: { startedAt: first.endedAt, endedAt: last.startedAt }, terminal: { id, imageId: first.container.imageId,
       restartCount: last.container.restartCount, state: structuredClone(last.container.state),

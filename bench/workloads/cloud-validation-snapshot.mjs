@@ -349,8 +349,10 @@ export function captureValidation(commit, { root = checkout, readGit = spawnSync
 // can supply a snapshot, worker implementation, module, command or package.
 export function validationTask(input, { snapshot = captureValidation(input.commit), WorkerClass = Worker } = {}) {
   try {
+    const marked = Object.hasOwn(input, "runtimeObservations");
     assert.deepEqual(Object.keys(input).sort(), input.action === "actor-role-preflight"
-      ? ["action", "commit", "group", "mode", "round"] : ["commit", "folder", "round"]);
+      ? ["action", "commit", "group", "mode", "round", ...(marked ? ["runtimeObservations"] : [])] : ["commit", "folder", "round"]);
+    if (marked) assert.ok(input.runtimeObservations === true && typeof input.group === "string");
     assert.match(input.commit, /^[a-f0-9]{40}$/);
     const { sources, root } = snapshot;
     assert.deepEqual(sources.map((row) => row.path), [...validationPaths, typescriptPath, ...Object.keys(semverSources)]);

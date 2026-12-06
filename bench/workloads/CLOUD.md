@@ -970,6 +970,20 @@ This does not change the measured workload window or qualify older evidence:
 replay uses the measured checkout, and r68 does not contain the terminal and
 executable proof needed for a settle.
 
+### Live Runtime Observations (Opt-In)
+
+For a new single-group continuation of `live-delivery` or `recoverable-live`,
+add `--runtime-observations` at `--prepare`. Do not add it at detach or combine
+it with `--offline-handoff`. The manifest saves `single.runtimeObservations: true`
+for approval and preflight. The bootstrap marker, native entry, measured recipe,
+and collected inspection must agree with that opt-in. Jobs without it keep their
+existing command and receipt schema, including when replaying earlier attempts.
+
+The probe runs on the owned application container after each app's workload
+windows. It does not change those windows, placement, or qualification rules.
+It does add post-window work under the host observer, so it does not establish
+unchanged total wall time. Do not retrofit or rerun saved groups for this option.
+
 ### Offline handoff
 
 For a **new single-group continuation attempt**, add `--offline-handoff` to

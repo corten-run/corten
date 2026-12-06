@@ -15,7 +15,7 @@ import { controlCheckpoint, shellTransport } from "./cloud-transport.mjs";
 import { continuationPeer, fleetChildOptions as childOptions, fleetRoot, present, readFleet, readGroup, readLaunchIntent, readRemainingIntent,
   recheckCollectedGroup, replacementQuarantine, supervisedHost, verifyCollectedGroup } from "./fleet-verify.mjs";
 import { localCompiler, localCompilerMissing } from "./cloud-validation-snapshot.mjs";
-import { groupNames } from "./registry.mjs";
+import { groupNames, liveGroup } from "./registry.mjs";
 import { acknowledgedBootstrapSeal } from "./cloud-control-runtime.mjs";
 
 const checkout = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -39,7 +39,7 @@ export function parseFleetArgs(args) {
     "--load-layout": "loadLayout", "--replace-quarantined-create": "replacesQuarantineSha256" };
   for (let i = 1; i < args.length; i++) {
     const flag = args[i]; assert.ok(!seen.has(flag), "fleet-option"); seen.add(flag);
-    if (["--prepare", "--detach", "--admit-remaining", "--collect", "--print-approval", "--offline-handoff"].includes(flag)) o[flag.slice(2)] = true;
+    if (["--prepare", "--detach", "--admit-remaining", "--collect", "--print-approval", "--offline-handoff", "--runtime-observations"].includes(flag)) o[flag.slice(2)] = true;
     else {
       assert.ok(Object.hasOwn(values, flag), "fleet-option");
       const value = args[++i]; assert.ok(value && !value.startsWith("--"), "fleet-option"); o[values[flag]] = value;
@@ -54,6 +54,8 @@ export function parseFleetArgs(args) {
   } else assert.equal(o.group, undefined, "group requires a continuation root");
   fleetRoot(o.root);
   if (o["offline-handoff"]) assert.ok(o.prepare && o.continuationRoot, "offline handoff must be selected at single-group preparation");
+  if (o["runtime-observations"]) assert.ok(o.prepare && o.continuationRoot && liveGroup(o.group) && !o["offline-handoff"],
+    "runtime observations require monitored Live single-group preparation");
   // The opted-in layout is saved in the fleet at preparation; nothing later selects it.
   if (o.loadLayout !== undefined) assert.ok(o.prepare && o.continuationRoot
     && jsonFleetPlacementFor(o.group, o.loadLayout), "fleet-load-layout");
@@ -457,6 +459,7 @@ async function runFleet(options, { repo = checkout, spawn, providerFactory, insp
       const provider = { accountId: options.accountId, context: options.context };
       const single = continuation && { group: options.group, indexSha256: continuation.indexSha256, checkout: repo,
         ...(options["offline-handoff"] ? { offlineHandoff: true } : {}), ...(options.loadLayout ? { loadLayout: options.loadLayout } : {}),
+        ...(options["runtime-observations"] ? { runtimeObservations: true } : {}),
         ...(options.replacesQuarantineSha256 ? { replacesQuarantineSha256: options.replacesQuarantineSha256 } : {}) };
       const region = await readPlacement(provider, placement, undefined, { staged: true, group: single?.group,
         ...(single?.loadLayout ? { loadLayout: single.loadLayout } : {}) });

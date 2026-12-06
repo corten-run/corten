@@ -69,8 +69,9 @@ export function parseProductionArgs(args) {
   return { options: parseDropletArgs(core), approval, preview };
 }
 
-async function launchRoles({ round, commit, group, mode }, interrupted) {
-  return inspectCampaign({ action: "actor-role-preflight", round, commit, group: group ?? null, mode: mode ?? null }, { interrupted });
+async function launchRoles({ round, commit, group, mode, runtimeObservations }, interrupted) {
+  return inspectCampaign({ action: "actor-role-preflight", round, commit, group: group ?? null, mode: mode ?? null,
+    ...(runtimeObservations ? { runtimeObservations: true } : {}) }, { interrupted });
 }
 
 // compiler, roleCheck and captureReplay are synthetic TEST seams, never CLI options.
@@ -100,7 +101,7 @@ export async function productionPlan(options, { repo = checkout, run, compiler =
   if ((options.detach || options.collect && options.unusedBootstrapKnownHosts === undefined && !options.r21MeasuredCheckout
     && options.absentMeasuredCheckout === undefined && options.sealedMeasuredCheckout === undefined && !options.recoverBootstrapMarker
     && !options.absentLaunchArchive) && !compiler()) missing.push(localCompilerMissing);
-  let reservationSha256 = null, deliverySha256 = null, fleetSha256, recovery, launchHostKeySha256;
+  let reservationSha256 = null, deliverySha256 = null, fleetSha256, recovery, launchHostKeySha256, runtimeObservations;
   if (options.group !== undefined) {
     const bytes = regular(resolve(options.fleet), 1024 * 1024), fleet = requireStagedFleet(JSON.parse(bytes));
     assert.equal(fleet.round, options.round); assert.equal(fleet.commit, head); assert.equal(fleet.sshKey, options.sshKey);
@@ -113,10 +114,12 @@ export async function productionPlan(options, { repo = checkout, run, compiler =
     assert.equal(physicalRequest, join(root, options.group));
     assert.equal(current.manifestSha256, fleetSha256);
     mode = fleetCreateMode(options.group, fleet, remainingPlacement?.region);
+    runtimeObservations = fleet.single?.runtimeObservations;
   }
   if (options.detach) {
     assert.equal(options.commit, head, "launch must measure the approved controller source");
-    if (!missing.length) missing.push(...await roleCheck({ round: options.round, commit: head, group: options.group, mode }, interrupted));
+    if (!missing.length) missing.push(...await roleCheck({ round: options.round, commit: head, group: options.group, mode,
+      ...(runtimeObservations ? { runtimeObservations: true } : {}) }, interrupted));
   }
   else {
     const bytes = regular(join(physicalRequest, `groups-${options.round}`, "state.json"), 1024 * 1024);

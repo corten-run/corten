@@ -60,6 +60,7 @@ export function bootstrapControl(input) {
   assert.equal(marker.round, input.round); assert.equal(marker.commit, input.commit);
   assert.equal(marker.controlHelperSha256, guardianSha256);
   assert.equal(marker.group, input.group ?? "all");
+  assert.equal(marker.runtimeObservations, input.runtimeObservations, "bootstrap Live runtime observations differ from native entry");
   if (marker.offlineHandoff !== undefined) {
     assert.equal(marker.offlineHandoff, true);
     assert.equal(marker.monitorId, undefined);

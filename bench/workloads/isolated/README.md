@@ -118,8 +118,9 @@ live group (same windows, with a post-window runtime receipt bound to the measur
 source), and [`client-heavy-comparison-v1`](../../client-heavy/README.md#dedicated-comparison-recipe)
 for dedicated client-heavy campaigns. No arbitrary numeric tuning, caller-selected profile,
 sustained attack override or alternative deployment selection is accepted.
-The runtime receipt recipe can be bound and replayed, but is not yet admitted
-by the cloud launch path. Existing default and saved recipes need no receipt.
+Cloud launch admits the runtime receipt recipe only on a new monitored Live
+group whose prepared fleet manifest names it. Existing default and saved
+recipes need no receipt.
 
 `reviewSubject(request)` returns the exact source/registry/round/recipe subject hash.
 A review declaration has schema `benchmark-isolated-review/v1`, that `subjectSha256`,
