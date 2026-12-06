@@ -71,11 +71,11 @@ export function beginReleaseReadings(root, identity) {
   const header = collectionHeader(identity, probeReceipts(bindings(root, identity)), randomUUID());
   writeFileSync(join(root, "release-readings"), JSON.stringify(header) + "\n", { flag: "wx" });
   writeFileSync(join(root, "release-answers"), JSON.stringify(answerHeader(identity, header.probes, header.collectionId)) + "\n", { flag: "wx" });
-  return header.probes;
+  return { probes: header.probes, collectionId: header.collectionId };
 }
 
 /** Admit the bytes while finishing the capture, never from the later seal. */
-export function recordReleaseAnswers(root, identity, side, group, digests) {
+export function recordReleaseAnswers(root, identity, side, group, collectionId, digests) {
   assert.ok(SIDES.includes(side), "unknown release answer side");
   const { sum, own } = buildBinding(root, side, identity[side]);
   const journal = join(root, "release-answers");
@@ -83,8 +83,8 @@ export function recordReleaseAnswers(root, identity, side, group, digests) {
   assert.ok(isDeepStrictEqual(header, answerHeader(identity, header.probes, header.collectionId)) &&
     isDeepStrictEqual(header.probes?.[side], { sha256: sum, ownHttp1: own }), "answer record is for different builds");
   const reading = JSON.parse(readFileSync(join(root, "release-readings"), "utf8").split("\n", 1)[0]);
-  assert.ok(typeof header.collectionId === "string" && COLLECTION.test(header.collectionId) &&
-    isDeepStrictEqual(reading, collectionHeader(identity, header.probes, header.collectionId)), "answer record is for a different collection");
+  assert.ok(typeof collectionId === "string" && COLLECTION.test(collectionId) && header.collectionId === collectionId &&
+    isDeepStrictEqual(reading, collectionHeader(identity, header.probes, collectionId)), "answer record is for a different collection");
   const directory = join(root, side, "answers");
   const names = answerNames(identity.base, group);
   assert.equal(digests.length, names.length, `${side} ${group}: capture digests do not cover the exact plan`);
@@ -93,20 +93,21 @@ export function recordReleaseAnswers(root, identity, side, group, digests) {
     const refusal = file.endsWith(".unsupported");
     assert.ok(!existsSync(join(directory, `${name}.${refusal ? "http" : "unsupported"}`)), `${side} ${name}: both an answer and a switch refusal`);
     const bytes = readFileSync(join(directory, file));
-    assert.ok(digests[index] === answerDigest(file, bytes), `${side} ${file}: does not match the capture digest`);
+    const digest = answerDigest(file, bytes);
+    assert.ok(digests[index] === `${collectionId} ${digest}`, `${side} ${file}: does not match the capture digest`);
     if (refusal) {
       assert.ok(bytes.equals(Buffer.from(`${REFUSAL}\n`)), `${side} ${name}: no exact switch refusal`);
     } else {
       const checked = releaseAnswer(identity.base, side, name, bytes);
       assert.equal(checked.why, null, `${side} ${name}: ${checked.why}`);
     }
-    return `${side} ${group} ${digests[index]}\n`;
+    return `${collectionId} ${side} ${group} ${digest}\n`;
   });
   if (records.length) appendFileSync(journal, records.join(""));
 }
 
 /** Only these historical differences are captured separately; ordinary captures still use count.mjs. */
-export async function captureChanges(base, side, binary, cpu, directory) {
+export async function captureChanges(base, side, binary, cpu, directory, collectionId) {
   assert.ok(SIDES.includes(side));
   mkdirSync(directory, { recursive: true });
   const digests = [];
@@ -138,13 +139,13 @@ export async function captureChanges(base, side, binary, cpu, directory) {
     deadline.throwIfAborted();
     const file = `${name}.http`;
     writeFileSync(join(directory, file), first, { flag: "wx" });
-    digests.push(answerDigest(file, first));
+    digests.push(`${collectionId} ${answerDigest(file, first)}`);
   }
   return digests;
 }
 
 /** Validate and hash the very same bytes. A page used as a marker source is read only once. */
-function checkedRelease(root, identity) {
+function checkedRelease(root, identity, expectedCollectionId) {
   const builds = bindings(root, identity);
   const sameProbe = builds.base.sum === builds.head.sum;
   if (sameProbe) assert.equal(builds.base.own, builds.head.own, "identical probes have different switch records");
@@ -156,6 +157,7 @@ function checkedRelease(root, identity) {
   const { collectionId } = started;
   assert.ok(typeof collectionId === "string" && COLLECTION.test(collectionId) &&
     isDeepStrictEqual(started, collectionHeader(identity, probes, collectionId)), "release collection is for different builds");
+  assert.ok(expectedCollectionId === undefined || expectedCollectionId === collectionId, "sealer is for a different collection");
   const plan = releaseReadings(identity.base);
   const changed = differences(identity.base);
   assert.ok(!sameProbe || changed.size === 0, "identical probes cannot prove declared wire differences");
@@ -188,7 +190,7 @@ function checkedRelease(root, identity) {
       for (const name of answerNames(identity.base, group)) {
         const file = answerFile(name, builds[side].own);
         const digest = answerDigest(file, read(side, `answers/${file}`));
-        assert.ok(captured[answerIndex++] === `${side} ${group} ${digest}`,
+        assert.ok(captured[answerIndex++] === `${collectionId} ${side} ${group} ${digest}`,
           `${side} ${file}: does not match the answer record`);
       }
     }
@@ -224,6 +226,7 @@ function checkedRelease(root, identity) {
       notCompared.push({ case: name, reason: "App::own_http1 is absent", unavailable: SIDES.filter((_, index) => rows[index] === null) });
     } else {
       if (!rows[0].equals(rows[1])) {
+        assert.ok(!sameProbe, `${name}: identical probes produced different answers`);
         try {
           const [a, b] = getMarkers();
           assert.ok(normalizedReleaseAnswer(name, rows[0], a).equals(normalizedReleaseAnswer(name, rows[1], b)));
@@ -247,7 +250,7 @@ function checkedRelease(root, identity) {
         value = figure(text, expect);
         assert.ok(value, `${side} ${file}: no whole figure`);
       }
-      assert.ok(collected[next++] === `${side} ${file} ${sha256(bytes)}`, `${side} ${file}: does not match the collection record`);
+      assert.ok(collected[next++] === `${collectionId} ${side} ${file} ${sha256(bytes)}`, `${side} ${file}: does not match the collection record`);
       return [side, value];
     }));
     if (expect.kind === "idle-allocator") {
@@ -286,8 +289,9 @@ function checkedRelease(root, identity) {
 
 export const releaseReport = (root, identity) => checkedRelease(root, identity).report;
 
-export function sealRelease(root, identity) {
-  const { seal } = checkedRelease(root, identity);
+export function sealRelease(root, identity, collectionId) {
+  assert.ok(typeof collectionId === "string" && COLLECTION.test(collectionId), "sealing requires the collector's ID");
+  const { seal } = checkedRelease(root, identity, collectionId);
   writeFileSync(join(root, "release-complete"), JSON.stringify(seal) + "\n", { flag: "wx" });
 }
 
@@ -310,21 +314,22 @@ async function main([mode, first, ...rest]) {
     for (const { file, script, options } of releaseReadings(identity.base)) console.log([file, script, ...options].join(" "));
   } else if (mode === "changed" && rest.length === 0) {
     console.log([...differences(identity.base).keys()].join(","));
-  } else if (mode === "capture" && rest.length === 4 && SIDES.includes(rest[0])) {
-    const [side, cpu, expectedSum, expectedSwitch] = rest;
+  } else if (mode === "capture" && rest.length === 5 && SIDES.includes(rest[0]) && COLLECTION.test(rest[4])) {
+    const [side, cpu, expectedSum, expectedSwitch, collectionId] = rest;
     const { binary, sum, own } = buildBinding(root, side, identity[side]);
     assert.ok(sum === expectedSum && (own ? "with" : "without") === expectedSwitch, `${side} probe no longer matches release collection`);
-    const digests = await captureChanges(identity.base, side, binary, cpu, join(root, side, "answers"));
-    recordReleaseAnswers(root, identity, side, "historical", digests);
-  } else if (mode === "record-answers" && rest.length === 2 && ["kept", "turnover"].includes(rest[1])) {
+    const digests = await captureChanges(identity.base, side, binary, cpu, join(root, side, "answers"), collectionId);
+    recordReleaseAnswers(root, identity, side, "historical", collectionId, digests);
+  } else if (mode === "record-answers" && rest.length === 3 && ["kept", "turnover"].includes(rest[1])) {
     const lines = readFileSync(0, "utf8").split("\n");
     assert.equal(lines.pop(), "", "capture digest stream did not finish");
     recordReleaseAnswers(root, identity, ...rest, lines);
   } else if (mode === "begin" && rest.length === 0) {
-    const probes = beginReleaseReadings(root, identity);
+    const { collectionId, probes } = beginReleaseReadings(root, identity);
+    console.log(collectionId);
     for (const side of SIDES) console.log(side, identity[side], probes[side].sha256, probes[side].ownHttp1 ? "with" : "without");
-  } else if (mode === "seal" && rest.length === 0) {
-    sealRelease(root, identity);
+  } else if (mode === "seal" && rest.length === 1) {
+    sealRelease(root, identity, rest[0]);
   } else if (mode === "report" && rest.length === 0) {
     console.log(JSON.stringify(sealedReleaseReport(root, identity), null, 2));
   } else {

@@ -17,6 +17,7 @@ import { cases } from "./requests.mjs";
 
 const kept = Object.keys(cases).filter((name) => !cases[name]?.turnover).join(",");
 const turnover = Object.keys(cases).filter((name) => cases[name]?.turnover).join(",");
+const RELEASE_ID = "11111111-1111-4111-8111-111111111111";
 
 const kit = dirname(fileURLToPath(import.meta.url));
 const linux = process.platform === "linux" && spawnSync("bash", ["-c", "git --version"]).status === 0;
@@ -48,7 +49,7 @@ const standIns = {
   "release.mjs": [
     'import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";',
     'import { join } from "node:path";',
-    'const [mode, root, side, group] = process.argv.slice(2);',
+    'const [mode, root, side, group, id] = process.argv.slice(2);',
     'if (mode === "pair") console.log(JSON.stringify({ tag: root, base: process.env.STAND_IN_TAG, head: side }));',
     'else if (mode === "changed") console.log("prefill-f32");',
     'else if (mode === "plan") {',
@@ -59,9 +60,11 @@ const standIns = {
     'else if (mode === "begin") {',
     '  writeFileSync(join(root, "release-readings"), "started\\n", { flag: "wx" });',
     '  writeFileSync(join(root, "release-answers"), "started\\n", { flag: "wx" });',
+    `  console.log("${RELEASE_ID}");`,
     '  for (const bind of ["base", "head"]) console.log(bind, ...["commit", "sha256", "own-http1"].map(file => readFileSync(join(root, bind, file), "utf8").trim()));',
     '}',
     'else if (mode === "capture") {',
+    `  if (process.argv[8] !== "${RELEASE_ID}") process.exit(2);`,
     '  const at = join(root, side, "answers");',
     '  mkdirSync(at, { recursive: true });',
     '  writeFileSync(join(at, "prefill-f32.http"), side);',
@@ -69,10 +72,11 @@ const standIns = {
     '} else if (mode === "record-answers") {',
     '  const file = `${group === "kept" ? "get" : process.env.STAND_IN_TURNOVER}.http`;',
     '  readFileSync(join(root, side, "answers", file));',
-    '  if (!readFileSync(0, "utf8").split("\\n").includes(`${file} an-answer-digest`)) process.exit(2);',
+    `  if (id !== "${RELEASE_ID}") process.exit(2);`,
+    '  if (!readFileSync(0, "utf8").split("\\n").includes(`${id} ${file} an-answer-digest`)) process.exit(2);',
     '  appendFileSync(join(root, "release-answers"), `${side} ${group}\\n`);',
     '  appendFileSync(process.env.STAND_IN_CALLS, `record ${side} ${group}\\n`);',
-    '} else if (mode === "seal") writeFileSync(join(root, "release-complete"), "finished");',
+    `} else if (mode === "seal" && side === "${RELEASE_ID}") writeFileSync(join(root, "release-complete"), "finished");`,
     'else process.exit(2);',
   ],
   // node count.mjs <probe> --cpu <cpu> <options>: notes the call, as `<commit> <options>`, and
@@ -92,7 +96,7 @@ const standIns = {
     "  mkdirSync(options[1], { recursive: true });",
     '  for (const name of (options[3] ?? "get").split(",")) {',
     '    writeFileSync(join(options[1], `${name}.http`), "an answer");',
-    '    if (options.includes("--answer-digests")) console.log(`${name}.http an-answer-digest`);',
+    '    if (options.includes("--answer-digests")) console.log(`${options[options.indexOf("--answer-digests") + 1]} ${name}.http an-answer-digest`);',
     '  }',
     '  if (does === "fails after answers") process.exit(1);',
     '  if (process.env.STAND_IN_CUTOFF && (!options[3] || options[3].includes("switch"))) writeFileSync(process.env.STAND_IN_CUTOFF, "spent");',
@@ -176,7 +180,8 @@ fi
     git("merge", "-q", "--no-ff", "--no-edit", "change");
   }
   const job = (/** @type {Record<string, string>} */ asked, /** @type {string[]} */ ...args) =>
-    spawnSync("bash", ["-c", 'export STAND_IN_JOB_PID=$$; exec bash "$@"', "job fixture", join(copy, "job.sh"), ...args], { cwd: checkout, env: { ...env, STAND_IN_CALLS: calls, ...(realPlan && { PATH: `${copy}:${env.PATH}`, STAND_IN_CUTOFF: `${calls}.cutoff` }), ...asked }, encoding: "utf8" });
+    spawnSync("bash", ["-c", 'if [ -n "$STAND_IN_RELEASE_LOCK" ]; then exec 9>>"$STAND_IN_RELEASE_LOCK"; flock -n 9 || exit 3; fi; export STAND_IN_JOB_PID=$$; exec bash "$@"',
+      "job fixture", join(copy, "job.sh"), ...args], { cwd: checkout, env: { ...env, STAND_IN_CALLS: calls, ...(realPlan && { PATH: `${copy}:${env.PATH}`, STAND_IN_CUTOFF: `${calls}.cutoff` }), ...asked }, encoding: "utf8" });
   /** The calls of the stand-in for count.mjs and idle.mjs, in order. */
   const called = () => (existsSync(calls) ? readFileSync(calls, "utf8").trimEnd().split("\n") : []);
   const left = (/** @type {string} */ file) => (existsSync(join(builds, file)) ? readFileSync(join(builds, file), "utf8") : null);
@@ -197,7 +202,7 @@ test("a release excludes changed captures from ordinary collection and seals onl
   assert.equal(left("release-complete"), "finished");
   assert.equal(left("base/answers/prefill-f32.http"), "base");
   assert.equal(left("head/answers/prefill-f32.http"), "head");
-  const row = (side) => `${side} count-get.json ${createHash("sha256").update(left(`${side}/count-get.json`) ?? "").digest("hex")}\n`;
+  const row = (side) => `${RELEASE_ID} ${side} count-get.json ${createHash("sha256").update(left(`${side}/count-get.json`) ?? "").digest("hex")}\n`;
   assert.equal(left("release-readings"), `started\n${row("base")}${row("head")}`);
   assert.equal(left("release-answers"), "started\nbase historical\nhead historical\nbase kept\nhead kept\n");
   assert.equal(left("release-reading.tmp"), null);
@@ -226,13 +231,13 @@ test("release answer receipts follow completed capture groups and precede their 
   for (const [phase, group, row] of [["kept", kept.split(",").filter((name) => name !== "prefill-f32").join(","), "get"],
     ["turnover", turnover, turn]]) {
     for (const [side, commit] of [["base", base], ["head", head]]) {
-      const capture = calls.indexOf(`${commit} --answers ${join(builds, side, "answers")} --cases ${group} --answer-digests`);
+      const capture = calls.indexOf(`${commit} --answers ${join(builds, side, "answers")} --cases ${group} --answer-digests ${RELEASE_ID}`);
       assert.ok(capture >= 0);
       assert.equal(calls[capture + 1], `record ${side} ${phase}`);
       assert.ok(calls.indexOf(`${commit} --json --cases ${row}`) > capture + 1);
     }
   }
-  const failedCapture = calls.find((call) => call.startsWith(head + " --answers ") && call.endsWith(` --cases ${turnover} --answer-digests`));
+  const failedCapture = calls.find((call) => call.startsWith(head + " --answers ") && call.endsWith(` --cases ${turnover} --answer-digests ${RELEASE_ID}`));
   assert.ok(failedCapture);
   const failed = job({
     STOP_AT: later(), STAND_IN_TURNOVER: turn,
@@ -242,6 +247,23 @@ test("release answer receipts follow completed capture groups and precede their 
   assert.equal(left(`head/answers/${turn}.http`), "an answer");
   assert.equal(left("release-answers"), "started\nbase historical\nhead historical\nbase kept\nhead kept\nbase turnover\n");
   assert.equal(left("release-complete"), null);
+});
+
+test("a competing release writer and an ordinary read cannot erase release evidence", { skip }, (t) => {
+  const { builds, base, head, job, called, left } = fixture(t);
+  assert.equal(job({ STAND_IN_TAG: base }, "build-release", builds, "v0.3.1", head).status, 0);
+  assert.equal(job({ STOP_AT: later() }, "read-release", builds, "3").status, 0);
+  const before = called();
+  const journal = left("release-readings");
+  const locked = job({ STOP_AT: later(), STAND_IN_RELEASE_LOCK: join(builds, "release-writer.lock") }, "read-release", builds, "3");
+  assert.equal(locked.status, 1, locked.stderr);
+  assert.match(locked.stderr, /another release writer holds this directory/);
+  const ordinary = job({ STOP_AT: later() }, "read", builds, "3");
+  assert.equal(ordinary.status, 1, ordinary.stderr);
+  assert.match(ordinary.stderr, /use the release commands with a release directory/);
+  assert.equal(left("release-complete"), "finished");
+  assert.equal(left("release-readings"), journal);
+  assert.deepEqual(called(), before);
 });
 
 test("release readings keep the originally bound probe across a temporary selector change", { skip }, (t) => {

@@ -39,6 +39,22 @@ usage() { echo "usage: bash job.sh build <directory> | bash job.sh read <directo
 kit=$(cd "$(dirname "$0")" && pwd -P)
 builds=${2:-}
 
+lock_release_writer() {
+  # Keep the lock inode in place. The kernel releases the lock when the last holder exits.
+  exec {release_lock}>>"$builds/release-writer.lock"
+  if ! flock -n "$release_lock"; then
+    echo "::error::another release writer holds this directory" >&2
+    exit 1
+  fi
+}
+
+require_ordinary_directory() {
+  if [ -e "$builds/release-pair.json" ] || [ -e "$builds/release-writer.lock" ]; then
+    echo "::error::use the release commands with a release directory" >&2
+    exit 1
+  fi
+}
+
 run_timed() {
   local limit=$1 start end status=0
   shift
@@ -59,11 +75,13 @@ build|build-release)
     [ $# -eq 4 ] && [ -n "$builds" ] || usage
     pair=$(node "$kit/release.mjs" pair "$3" "$4")
     mkdir -- "$builds"
+    lock_release_writer
     printf '%s\n' "$pair" > "$builds/release-pair.json"
     base=$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).base' "$builds/release-pair.json")
     head=$4
   else
     [ $# -eq 2 ] && [ -n "$builds" ] || usage
+    require_ordinary_directory
     # This invocation can replace the build records underneath earlier readings.
     rm -f -- "$builds/collection"
     # The checkout's second parent is the head, and the merge base of its parents is where the
@@ -116,6 +134,11 @@ read|read-release|diagnose)
   fi
   cpu=$3
   : "${STOP_AT:?job.sh $mode: STOP_AT is not set}"
+  if [ "$releasing" = yes ]; then
+    lock_release_writer
+  elif [ "$mode" = read ]; then
+    require_ordinary_directory
+  fi
   # A build's probe, or nothing: for a build with `unbuilt`, though a build that was stopped
   # may have left a binary.
   probe() {
@@ -183,15 +206,16 @@ read|read-release|diagnose)
     done
     if [ "$releasing" = yes ]; then
       pinned=$(node "$kit/release.mjs" begin "$builds")
+      release_id=${pinned%%$'\n'*}
       declare -A release_commits release_checksums release_switches
       while read -r side commit checksum capability; do
         release_commits[$side]=$commit
         release_checksums[$side]=$checksum
         release_switches[$side]=$capability
-      done <<< "$pinned"
+      done <<< "${pinned#*$'\n'}"
       kept=$(node -p 'process.argv[1].split(",").filter(name => !process.argv[2].split(",").includes(name)).join(",")' "$kept" "$changed")
       for side in base head; do
-        within node "$kit/release.mjs" capture "$builds" "$side" "$cpu" "${release_checksums[$side]}" "${release_switches[$side]}"
+        within node "$kit/release.mjs" capture "$builds" "$side" "$cpu" "${release_checksums[$side]}" "${release_switches[$side]}" "$release_id"
       done
     fi
     if [ "${4:-}" = --reuse-identical ]; then
@@ -239,11 +263,11 @@ read|read-release|diagnose)
         fi
         [ -n "$binary" ] || continue
         if [ "$releasing" = yes ]; then
-          if ! digests=$(within node "$kit/count.mjs" "$binary" --cpu "$cpu" --answers "$builds/$side/answers" --cases "$group" --answer-digests < /dev/null); then
+          if ! digests=$(within node "$kit/count.mjs" "$binary" --cpu "$cpu" --answers "$builds/$side/answers" --cases "$group" --answer-digests "$release_id" < /dev/null); then
             echo "::warning::not every answer from $side"
             return 1
           fi
-          printf '%s\n' "$digests" | within node "$kit/release.mjs" record-answers "$builds" "$side" "$phase" || return 1
+          printf '%s\n' "$digests" | within node "$kit/release.mjs" record-answers "$builds" "$side" "$phase" "$release_id" || return 1
         elif ! within node "$kit/count.mjs" "$binary" --cpu "$cpu" --answers "$builds/$side/answers" --cases "$group" < /dev/null; then
           echo "::warning::not every answer from $side"
         fi
@@ -316,7 +340,7 @@ read|read-release|diagnose)
         if [ "$status" = 0 ]; then
           if [ "$releasing" = yes ]; then
             digest=$(sha256sum < "$stdout")
-            printf '%s %s %s\n' "$side" "$file" "${digest%% *}" >> "$output/release-readings"
+            printf '%s %s %s %s\n' "$release_id" "$side" "$file" "${digest%% *}" >> "$output/release-readings"
             mv -- "$stdout" "$out"
           fi
           cat "$out"
@@ -346,7 +370,7 @@ read|read-release|diagnose)
   echo "$plan $((SECONDS - began))" >> "$output/seconds"
   if [ "$releasing" = yes ]; then
     [ "$release_failed" = no ] || exit 1
-    node "$kit/release.mjs" seal "$builds"
+    node "$kit/release.mjs" seal "$builds" "$release_id"
   fi
   if [ "$mode" = diagnose ]; then
     # Publish the commits and receipt digests only once the plan finishes.

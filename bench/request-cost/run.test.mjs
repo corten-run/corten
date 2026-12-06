@@ -751,10 +751,11 @@ test("answer digest output is opt-in and covers both the captured bytes and the 
   const plain = await running("count.mjs", options, { STAND_IN_NO_OWN: "1" }, { capability: "without" });
   assert.equal(plain.status, 0, plain.stderr);
   assert.equal(plain.stdout, "");
-  const recorded = await running("count.mjs", [...options, "--answer-digests"], { STAND_IN_NO_OWN: "1" }, { capability: "without" });
+  const collectionId = "11111111-1111-4111-8111-111111111111";
+  const recorded = await running("count.mjs", [...options, "--answer-digests", collectionId], { STAND_IN_NO_OWN: "1" }, { capability: "without" });
   assert.equal(recorded.status, 0, recorded.stderr);
   const expected = ["get.http", "get-own.unsupported"].map((file) =>
-    `${file} ${createHash("sha256").update(readFileSync(join(directory, file))).digest("hex")}\n`).join("");
+    `${collectionId} ${file} ${createHash("sha256").update(readFileSync(join(directory, file))).digest("hex")}\n`).join("");
   assert.equal(recorded.stdout, expected);
 });
 
@@ -970,7 +971,7 @@ test("an option that would give a figure of something else is refused before any
   refused("count.mjs", ["--answers", "answers", "--reps", "2"], /--reps is for instruction counts/);
   refused("count.mjs", ["--answers", "answers", "--depth", "2"], /--answers sends its requests one at a time/);
   refused("count.mjs", ["--answers", "answers", "--json"], /--json is of a count/);
-  refused("count.mjs", ["--answer-digests"], /--answer-digests requires --answers/);
+  refused("count.mjs", ["--answer-digests", "11111111-1111-4111-8111-111111111111"], /--answer-digests requires --answers/);
   refused("count.mjs", ["--cases", "get,pages"], /no case "pages"/);
   for (const name of ["switch", "close"]) {
     refused("idle.mjs", ["--case", name], new RegExp(`${name} closes after one request; it cannot measure an idle connection`));

@@ -197,7 +197,7 @@ function releaseBuilds(t, { baseOwn = false, headOwn = true, baseGet = null, hea
   if (baseGet) writeFileSync(join(paths.base, "count-get.json"), printed("count-get.json", baseGet));
   if (headGet) writeFileSync(join(paths.head, "count-get.json"), printed("count-get.json", headGet));
   beforeAnswers(paths);
-  release.beginReleaseReadings(root, identity);
+  const { collectionId } = release.beginReleaseReadings(root, identity);
   const historic = [...differences(identity.base).keys()];
   const groups = [
     ["historical", historic],
@@ -208,19 +208,19 @@ function releaseBuilds(t, { baseOwn = false, headOwn = true, baseGet = null, hea
     for (const [side, own] of [["base", baseOwn], ["head", headOwn]]) {
       const digests = names.map((name) => {
         const file = name + (cases[name].own && !own ? ".unsupported" : ".http");
-        return `${file} ${createHash("sha256").update(readFileSync(join(paths[side], "answers", file))).digest("hex")}`;
+        return `${collectionId} ${file} ${createHash("sha256").update(readFileSync(join(paths[side], "answers", file))).digest("hex")}`;
       });
-      afterDigests(paths, side, group, digests);
-      release.recordReleaseAnswers(root, identity, side, group, digests);
+      afterDigests(paths, side, group, digests, collectionId);
+      release.recordReleaseAnswers(root, identity, side, group, collectionId, digests);
     }
   }
   const record = join(root, "release-readings");
   const rows = releaseReadings(identity.base).flatMap(({ file }) => ["base", "head"].map((side) => {
     const sum = createHash("sha256").update(readFileSync(join(paths[side], file))).digest("hex");
-    return `${side} ${file} ${sum}\n`;
+    return `${collectionId} ${side} ${file} ${sum}\n`;
   }));
   writeFileSync(record, rows.join(""), { flag: "a" });
-  return { root, ...paths };
+  return { root, ...paths, collectionId, seal: () => release.sealRelease(root, identity, collectionId) };
 }
 
 test("the release tag alone selects the five exact historical answers, not the ordinary PR oracle", () => {
@@ -288,7 +288,10 @@ test("a published maintenance-branch tag and a newer main candidate bind as exac
   }
   const begin = run(process.execPath, [join(checkout, "release.mjs"), "begin", out]);
   assert.equal(begin.status, 0, begin.stderr);
-  assert.equal(begin.stdout.trim(), expectedPins.join("\n"));
+  const [collectionId, ...pins] = begin.stdout.trim().split("\n");
+  assert.match(collectionId, /^[0-9a-f-]{36}$/);
+  assert.equal(JSON.parse(readFileSync(join(out, "release-answers"), "utf8")).collectionId, collectionId);
+  assert.deepEqual(pins, expectedPins);
   assert.match(bind(common).stderr, /the candidate predates the release branch/);
   assert.match(bind(base).stderr, /the candidate is the release itself/);
   writeFileSync(join(checkout, "untracked.mjs"), "");
@@ -342,9 +345,9 @@ test("a sealed release binds figures and answers to their exact probe", (t) => {
   const get = join(at.head, "answers", "get.http");
   const counted = readFileSync(slot);
   copyFileSync(join(at.base, "count-get.json"), slot);
-  assert.throws(() => release.sealRelease(at.root, RELEASE), /head count-get\.json: does not match the collection record/);
+  assert.throws(at.seal, /head count-get\.json: does not match the collection record/);
   writeFileSync(slot, counted);
-  release.sealRelease(at.root, RELEASE);
+  at.seal();
   const check = () => release.sealedReleaseReport(at.root, RELEASE);
   assert.equal(check().readings.find(({ file }) => file === "count-get.json").overTwoPercent, true);
   copyFileSync(join(at.base, "count-get.json"), slot);
@@ -354,7 +357,7 @@ test("a sealed release binds figures and answers to their exact probe", (t) => {
   assert.throws(check, /head get\.http: does not match the answer record/);
   const journal = join(at.root, "release-answers");
   const sum = createHash("sha256").update(readFileSync(get)).digest("hex");
-  writeFileSync(journal, readFileSync(journal, "utf8").replace(/^(head kept get\.http )[0-9a-f]{64}$/m, `$1${sum}`));
+  writeFileSync(journal, readFileSync(journal, "utf8").replace(/^([0-9a-f-]{36} head kept get\.http )[0-9a-f]{64}$/m, `$1${sum}`));
   assert.throws(check, /release seal does not match the accepted bytes/);
 });
 
@@ -364,7 +367,7 @@ test("an answer replaced before sealing cannot pass as the other build's equival
     writeFileSync(file, readFileSync(file, "latin1").replace("\r\ndate:", "\r\nx-example: changed\r\ndate:"), "latin1");
   } });
   copyFileSync(join(at.base, "answers", "get.http"), join(at.head, "answers", "get.http"));
-  assert.throws(() => release.sealRelease(at.root, RELEASE), /head get\.http: does not match the answer record/);
+  assert.throws(at.seal, /head get\.http: does not match the answer record/);
   assert.ok(!existsSync(join(at.root, "release-complete")));
 });
 
@@ -395,11 +398,23 @@ test("a file replaced between capture and recording cannot supply a fresh digest
   }
 });
 
+test("an old capture cannot join a second collection even if both journal headers changed", (t) => {
+  assert.throws(() => releaseBuilds(t, { afterDigests(paths, side, group) {
+    if (side !== "base" || group !== "historical") return;
+    for (const name of ["release-readings", "release-answers"]) {
+      const file = join(dirname(paths.base), name);
+      const header = JSON.parse(readFileSync(file, "utf8"));
+      header.collectionId = "11111111-1111-4111-8111-111111111111";
+      writeFileSync(file, JSON.stringify(header) + "\n");
+    }
+  } }), /answer record is for a different collection/);
+});
+
 test("release sealing refuses an incomplete, duplicated or foreign collection record", (t) => {
   const at = releaseBuilds(t);
   const path = join(at.root, "release-readings");
   const [header, first, second, ...rest] = readFileSync(path, "utf8").split("\n");
-  const seal = () => release.sealRelease(at.root, RELEASE);
+  const { seal } = at;
   writeFileSync(path, [header, first, ...rest].join("\n"));
   assert.throws(seal, /release collection does not cover the exact plan/);
   writeFileSync(path, [header, first, first, ...rest].join("\n"));
@@ -417,13 +432,13 @@ test("release sealing refuses missing, duplicate, wrong-side, wrong-group or for
   const path = join(at.root, "release-answers");
   const journal = readFileSync(path, "utf8");
   const [header, first, second, ...rest] = journal.split("\n");
-  const seal = () => release.sealRelease(at.root, RELEASE);
+  const { seal } = at;
   unlinkSync(path);
   assert.throws(seal, /release-answers/);
   for (const [lines, reason] of [
     [[header, first, ...rest], /answer record does not cover the exact plan/],
     [[header, first, first, ...rest], /does not match the answer record/],
-    [[header, first.replace(/^base /, "head "), second, ...rest], /does not match the answer record/],
+    [[header, first.replace(/ base /, " head "), second, ...rest], /does not match the answer record/],
     [[header, first.replace(/ historical /, " kept "), second, ...rest], /does not match the answer record/],
     [[header, first, second, first, ...rest], /answer record does not cover the exact plan/],
   ]) {
@@ -434,7 +449,7 @@ test("release sealing refuses missing, duplicate, wrong-side, wrong-group or for
   foreign.probes.head.sha256 = foreign.probes.base.sha256;
   writeFileSync(path, [JSON.stringify(foreign), first, second, ...rest].join("\n"));
   assert.throws(seal, /answer record is for different builds/);
-  assert.throws(() => release.recordReleaseAnswers(at.root, RELEASE, "head", "kept"), /answer record is for different builds/);
+  assert.throws(() => release.recordReleaseAnswers(at.root, RELEASE, "head", "kept", at.collectionId, []), /answer record is for different builds/);
   writeFileSync(path, journal);
   for (const extra of ["unknown.http", "get.unsupported"]) {
     const file = join(at.head, "answers", extra);
@@ -459,19 +474,34 @@ test("a release cannot mix complete readings and captures from different runs of
   const old = releaseBuilds(t);
   const next = releaseBuilds(t, { headGet: [20_500, 20_500, 20_500] });
   copyFileSync(join(old.root, "release-answers"), join(next.root, "release-answers"));
-  assert.throws(() => release.sealRelease(next.root, RELEASE), /answer record is for a different collection/);
+  assert.throws(next.seal, /answer record is for a different collection/);
+});
+
+test("a release cannot splice a reading and its journal row from a different run of the same probes", (t) => {
+  const old = releaseBuilds(t, { headGet: [20_500, 20_500, 20_500] });
+  const next = releaseBuilds(t);
+  const reading = "count-get.json";
+  const slot = (line) => line.includes(`head ${reading} `);
+  const oldRows = readFileSync(join(old.root, "release-readings"), "utf8").split("\n");
+  const path = join(next.root, "release-readings");
+  const rows = readFileSync(path, "utf8").split("\n");
+  const earlier = oldRows.find(slot);
+  assert.ok(earlier && rows.some(slot));
+  copyFileSync(join(old.head, reading), join(next.head, reading));
+  writeFileSync(path, rows.map((row) => slot(row) ? earlier : row).join("\n"));
+  assert.throws(next.seal, /head count-get\.json: does not match the collection record/);
 });
 
 test("identical binaries cannot supply the two incompatible historical answers", (t) => {
   const at = releaseBuilds(t, { baseOwn: true, sameProbe: true });
-  assert.throws(() => release.sealRelease(at.root, RELEASE), /identical probes cannot prove declared wire differences/);
+  assert.throws(at.seal, /identical probes cannot prove declared wire differences/);
 });
 
 test("a reading omitted for a historical wire difference cannot appear in a release", (t) => {
   const at = releaseBuilds(t);
   const file = "count-options-star.json";
   writeFileSync(join(at.head, file), printed(file, [20_000, 20_000, 20_000]));
-  assert.throws(() => release.sealRelease(at.root, RELEASE), /head count-options-star\.json: outside the release plan/);
+  assert.throws(at.seal, /head count-options-star\.json: outside the release plan/);
 });
 
 test("intentional release wire differences cannot hide unrelated headers or body content", (t) => {
@@ -511,6 +541,9 @@ test("release comparisons normalize only build markers proved by each side's pag
   }
   const at = releaseBuilds(t, { beforeAnswers: markPages });
   assert.deepEqual(releaseReport(at.root, RELEASE).buildMarkerDifferences.map((row) => row.case), ["page"]);
+  const identity = { ...RELEASE, base: "c".repeat(40) };
+  const identical = releaseBuilds(t, { baseOwn: true, sameProbe: true, identity, beforeAnswers: markPages });
+  assert.throws(identical.seal, /page: identical probes produced different answers/);
   for (const alter of [
     (text) => text.replace("default-src 'none'", "default-src 'self'"),
     (text) => text.replace(/'sha256-[^']+'/, "'sha256-wrong'"),
