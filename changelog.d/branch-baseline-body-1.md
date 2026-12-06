@@ -1,0 +1,1 @@
+- Whole-body readers no longer grow a temporary buffer when the first piece is already the whole request body. [#2835 Corten serves HttpArena's baseline at 72% of hyper's rate and limited-conn at 62%, at about 1.6 times its CPU a request](https://github.com/corten-run/corten/issues/2835)

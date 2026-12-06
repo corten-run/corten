@@ -243,6 +243,9 @@ pub async fn bytes_up_to(body: Body, max: usize) -> Result<Option<Bytes>, Error>
 /// `over` marks a wait there for the deadline, as [`read_past`] says.
 async fn up_to(body: Body, max: usize, past: usize, over: Option<Over>) -> Result<Option<Bytes>, Error> {
     let declared = body.size_hint().lower();
+    if declared == 0 && body.is_end_stream() {
+        return Ok(Some(Bytes::new()));
+    }
     if declared > max.saturating_add(past) as u64 {
         return Ok(None);
     }
@@ -267,6 +270,11 @@ async fn up_to(body: Body, max: usize, past: usize, over: Option<Over>) -> Resul
             read_past(&mut stream, len, max.saturating_add(past), &mut Idle::new(None), over).await;
             return Ok(None);
         }
+        // A complete first piece needs no growing buffer or final poll. Its length alone
+        // cannot prove it was the last frame: a body can still send trailers or fail.
+        if len == piece.len() && stream.ended() {
+            return Ok(Some(one_piece(piece)));
+        }
         if piece.len() >= SMALL_PIECE {
             if !small.is_empty() {
                 pieces.push(Bytes::from(std::mem::take(&mut small)));
@@ -278,12 +286,18 @@ async fn up_to(body: Body, max: usize, past: usize, over: Option<Over>) -> Resul
     }
     Ok(Some(match (pieces.len(), small.is_empty()) {
         (0, _) => Bytes::from(small.into_boxed_slice()),
-        // A large body that came in one piece is kept as it came. A small one is copied: the piece
-        // can be a slice of a read buffer hundreds of KiB long, which keeping it would hold whole.
-        (1, true) if pieces[0].len() >= KEPT_AS_IT_CAME => pieces.swap_remove(0),
-        (1, true) => Bytes::copy_from_slice(&pieces[0]),
+        (1, true) => one_piece(pieces.swap_remove(0)),
         _ => join(&pieces, &small, len),
     }))
+}
+
+/// A small body can be a slice of a read buffer hundreds of KiB long. Keep only its bytes.
+fn one_piece(piece: Bytes) -> Bytes {
+    if piece.len() >= KEPT_AS_IT_CAME {
+        piece
+    } else {
+        Bytes::copy_from_slice(&piece)
+    }
 }
 
 /// The most of a body [`crate::http::Bytes`], `String`, [`crate::Json`] and [`crate::Form`] read, and
@@ -1085,10 +1099,15 @@ mod tests {
     #[tokio::test]
     async fn a_small_body_is_copied_and_a_large_one_kept() {
         let buffer = Bytes::from(vec![b'x'; 256 << 10]);
-        let small = bytes_up_to(Body::from(buffer.slice(..1024)), 1 << 20).await.unwrap().unwrap();
-        assert_ne!(small.as_ptr(), buffer.as_ptr());
-        let large = bytes_up_to(Body::from(buffer.slice(..128 << 10)), 1 << 20).await.unwrap().unwrap();
-        assert_eq!(large.as_ptr(), buffer.as_ptr());
+        for n in [2, super::KEPT_AS_IT_CAME - 1, super::KEPT_AS_IT_CAME] {
+            for body in
+                [Body::received(buffer.slice(..n)), Body::from_stream(stream::iter([Ok::<_, std::io::Error>(buffer.slice(..n))]))]
+            {
+                let read = bytes_up_to(body, n).await.unwrap().unwrap();
+                assert_eq!(read.len(), n);
+                assert_eq!(read.as_ptr() == buffer.as_ptr(), n >= super::KEPT_AS_IT_CAME);
+            }
+        }
     }
 
     /// A body that says it holds more than 64 MiB past the limit, and fails if it is read.

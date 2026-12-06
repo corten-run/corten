@@ -287,6 +287,12 @@ where
 /// A [`Body`]'s pieces as a stream: [`Body::into_data_stream`].
 pub struct BodyDataStream(Body);
 
+impl BodyDataStream {
+    pub(crate) fn ended(&self) -> bool {
+        http_body::Body::is_end_stream(&self.0)
+    }
+}
+
 impl fmt::Debug for BodyDataStream {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("BodyDataStream").field(&self.0).finish()
