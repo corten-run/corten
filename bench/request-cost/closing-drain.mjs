@@ -41,6 +41,8 @@ export async function checkClosingDrains(lines, { head, tail, connections }) {
     else if (event === "shutdownWrite") {
       if (!socket.wrote || socket.shut || socket.received >= end) throw fail("did not shut its write side after the reply and before draining");
       socket.shut = true;
+    } else if (event === "receiveError" && size !== 11) { // EAGAIN is not a read failure.
+      throw fail("read a fatal socket error instead of draining to EOF");
     } else if (event === "receive") {
       if (size === 0) {
         if (!socket.kernelByte || socket.received !== end || socket.eof) throw fail("saw EOF before draining the queued pipeline");

@@ -55,6 +55,8 @@ export async function checkDiscardReads(lines, { head, first, tail, connections 
     } else if (event === "write") {
       written += size;
       if (received === head && written > interim.length) throw fail("wrote more than the interim reply before reading the body");
+    } else if (event === "receiveError" && size !== 11) { // EAGAIN leaves the read pending.
+      throw fail("read a fatal socket error during the discard");
     } else if (event === "receive") {
       if (size === 0) {
         if (written <= interim.length) throw fail("saw EOF before the final reply");

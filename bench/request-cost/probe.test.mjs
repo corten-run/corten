@@ -127,6 +127,7 @@ test("a closing drain proves the direct kernel read after writing and shutting t
   const rest = read("[sync] --> Success(4096)");
   const complete = [accept, first, write(), shutdown, one, rest, eof, close];
   assert.deepEqual(await checkClosingDrains(complete, plan), plan);
+  assert.deepEqual(await checkClosingDrains([accept, first, write(), shutdown, read("[sync] --> Failure(0xb)", 4, 1), one, rest, eof, close], plan), plan);
   const two = { ...plan, connections: 2 };
   assert.deepEqual(await checkClosingDrains([...complete, ...complete], two), two);
   const other = complete.map((line, at) => at === 0 ? line.replace("Success(0x4)", "Success(0x5)") : line.replace("( 4", "( 5"));
@@ -136,6 +137,7 @@ test("a closing drain proves the direct kernel read after writing and shutting t
   await assert.rejects(checkClosingDrains([...complete.slice(0, -1), ...other], two), /lacks a completed socket close on connection 1/);
   await assert.rejects(checkClosingDrains(complete, two), /accepted 1 of 2/);
   for (const [lines, why] of [
+    [[accept, first, write(), shutdown, one, rest, read("[sync] --> Failure(0x68)"), eof, close], /read a fatal socket error/],
     [[accept, first, write(), one, rest, shutdown, eof, close], /did not shut its write side.*before draining/],
     [[accept, first, write(), shutdown.replace(", 1 )", ", 0 )"), one, rest, eof, close], /saw EOF before draining/],
     [[accept, first, write(), shutdown.replace("Success(0x0)", "Failure(0x9)"), one, rest, eof, close], /saw EOF before draining/],
@@ -161,11 +163,13 @@ test("the discard trace binds the interim, separate first byte, cap and final re
   const again = { ...plan, connections: 2 };
   const complete = [accept, data, continued, app, part, last, write(), close];
   assert.deepEqual(await checkDiscardReads(complete, plan), plan);
+  assert.deepEqual(await checkDiscardReads([accept, data, continued, app, part, read("[sync] --> Failure(0xb)", 4, 1), last, write(), close], plan), plan);
   assert.deepEqual(await checkDiscardReads([...complete, ...complete], again), again);
   await assert.rejects(checkDiscardReads([...complete, ...complete], plan), /extra accept/);
   await assert.rejects(checkDiscardReads(complete, again), /accepted 1 of 2/);
   await assert.rejects(checkDiscardReads([...complete, ...complete.slice(0, -2)], again), /lacks a complete discard and later reply on connection 2/);
   for (const [lines, why] of [
+    [[accept, data, continued, app, part, read("[sync] --> Failure(0x68)", 4, 1), last, write(), close], /read a fatal socket error/],
     [[accept, data, continued, eof, app, part, last, write()], /saw EOF before the final reply/],
     [[accept, data, continued, app, part, write("[sync] --> Failure(0xb)"), last, write()], /attempted the final reply before the cap/],
     [[accept, data, continued, app, part, read("[sync] --> Success(1)", 8, 1), write()], /attempted the final reply before the cap/],
