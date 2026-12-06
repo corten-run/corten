@@ -1210,10 +1210,11 @@ impl<M: Middleware> App<M> {
     /// cannot hold them, and an idle keep-alive connection is closed after it too. A request
     /// whose head has arrived is not bounded by it: a long upload and a live stream are the
     /// [deadline](App::deadline)'s and their own, with [`App::send_timeout`] for their writes.
-    /// Once the answer is flushed, the connection is idle again. If a task the handler started
-    /// still reads the upload, the next transport read for it after the timeout fails and the
-    /// connection closes (with [`App::own_http1`], as when its client has finished, not as after
-    /// a reset). Holding the body without reading can keep the connection open past the timeout.
+    /// Once the last answer is flushed and no newer request has started, the connection is idle
+    /// again. If a task the handler started still reads the upload, the next transport read for
+    /// it after the timeout fails and the connection closes (with [`App::own_http1`], as when its
+    /// client has finished, not as after a reset). Holding the body without reading can defer
+    /// that read and keep the connection open past the timeout.
     /// A connection that switches (a WebSocket's `101`, or a tunnel's `2xx` to `CONNECT`) is the
     /// route's: neither this nor the deadline, which covers only the handler, bounds it, and
     /// [`App::send_timeout`] bounds only a write that waits, so how long one may sit idle is the

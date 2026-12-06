@@ -12241,9 +12241,11 @@ rules something out.
 
     hyper 1.12.0's HTTP/1 dispatcher checks the incoming body's channel for room before it reads.
     Its decoder reaches the same `Watched` transport when buffered input is exhausted, and sends
-    that read's error to the body as a hyper body error. Thus neither connection's header
-    timeout forces an upload held unread by a task to end at expiry. Where reading continues,
-    the next transport read after expiry is what fails.
+    that read's error to the body as a hyper body error. On both connections the header timeout
+    is observed on a transport read. Hyper can read ahead while its body channel has room, so
+    an upload's read there may fail at expiry even while the task holds the body unread; a
+    task that holds the body without reading can also defer that read and keep the connection
+    open past the timeout.
 
     A known EOF arms a quiet `send_timeout` (60 seconds by default) after output has flushed;
     output progress restarts the interval and a blocked write or flush has its own timeout.
