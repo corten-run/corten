@@ -27,7 +27,9 @@
 // A case with `App::own_http1` on, given a probe built without that switch (build.sh), is not
 // run: its line says so (with `--json`, its JSON's `unsupported` holds the probe's word, and with
 // `--answers` a file `<case>.unsupported` does), and the other cases are counted.
+// With `--answer-digests COLLECTION_ID`, the answer writer also prints each file's capture digest.
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -46,6 +48,7 @@ const { values, positionals } = parseArgs({
     port: { type: "string", default: "8080" },
     allocations: { type: "boolean", default: false },
     answers: { type: "string" },
+    "answer-digests": { type: "string" },
     json: { type: "boolean", default: false },
   },
 });
@@ -62,6 +65,7 @@ if (depth > WARM) throw new Error(`--depth takes at most ${WARM}`);
 if (values.reps !== undefined && (values.allocations || values.answers !== undefined)) throw new Error("--reps is for instruction counts: --allocations and --answers read one run");
 if (values.answers !== undefined && depth !== 1) throw new Error("--answers sends its requests one at a time: it takes no --depth");
 if (values.answers !== undefined && values.json) throw new Error("--json is of a count: --answers writes files");
+if (values["answer-digests"] !== undefined && values.answers === undefined) throw new Error("--answer-digests requires --answers");
 const reps = whole("reps", values.reps ?? "3");
 const port = whole("port", values.port);
 const cpu = values.cpu;
@@ -182,6 +186,14 @@ async function answers(/** @type {string} */ directory) {
   await forCases(ordered, "captures", (name) => capture(directory, name), true);
 }
 
+/** @param {string} directory @param {string} file @param {Buffer | string} bytes */
+function writeAnswer(directory, file, bytes) {
+  writeFileSync(join(directory, file), bytes);
+  if (values["answer-digests"] !== undefined) {
+    console.log(`${values["answer-digests"]} ${file} ${createHash("sha256").update(bytes).digest("hex")}`);
+  }
+}
+
 /** @param {string} directory @param {string} name */
 async function capture(directory, name) {
   const { configuration, hosts, own, accessLog, turnover } = /** @type {typeof cases[string]} */ (cases[name]);
@@ -208,11 +220,11 @@ async function capture(directory, name) {
     }
     await probe.stop();
     deadline.throwIfAborted();
-    writeFileSync(join(directory, `${name}.http`), bytes);
+    writeAnswer(directory, `${name}.http`, bytes);
   } catch (error) {
     if (deadline.aborted) throw new Error(`capture did not finish within ${CAPTURE_MS / 1000} s`);
     if (!(error instanceof WithoutOwnHttp1)) throw error;
-    writeFileSync(join(directory, `${name}.unsupported`), `${error.message}\n`);
+    writeAnswer(directory, `${name}.unsupported`, `${error.message}\n`);
   } finally {
     await probe?.stop();
   }

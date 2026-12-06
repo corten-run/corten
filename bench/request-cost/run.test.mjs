@@ -747,6 +747,21 @@ test("an unexpected refusal line, status, switch request or build record fails t
   assert.match(ready.stderr, /said READY.*build record says without/);
 });
 
+test("answer digest output is opt-in and covers both the captured bytes and the exact switch refusal", { skip }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "request-cost-answers-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const options = ["--answers", directory, "--cases", "get,get-own"];
+  const plain = await running("count.mjs", options, { STAND_IN_NO_OWN: "1" }, { capability: "without" });
+  assert.equal(plain.status, 0, plain.stderr);
+  assert.equal(plain.stdout, "");
+  const collectionId = "11111111-1111-4111-8111-111111111111";
+  const recorded = await running("count.mjs", [...options, "--answer-digests", collectionId], { STAND_IN_NO_OWN: "1" }, { capability: "without" });
+  assert.equal(recorded.status, 0, recorded.stderr);
+  const expected = ["get.http", "get-own.unsupported"].map((file) =>
+    `${collectionId} ${file} ${createHash("sha256").update(readFileSync(join(directory, file))).digest("hex")}\n`).join("");
+  assert.equal(recorded.stdout, expected);
+});
+
 test("a repeated answer capture clears both artifacts of selected cases before any probe starts", { skip }, async (t) => {
   const answers = mkdtempSync(join(tmpdir(), "request-cost-answers-"));
   t.after(() => rmSync(answers, { recursive: true, force: true }));
@@ -959,6 +974,7 @@ test("an option that would give a figure of something else is refused before any
   refused("count.mjs", ["--answers", "answers", "--reps", "2"], /--reps is for instruction counts/);
   refused("count.mjs", ["--answers", "answers", "--depth", "2"], /--answers sends its requests one at a time/);
   refused("count.mjs", ["--answers", "answers", "--json"], /--json is of a count/);
+  refused("count.mjs", ["--answer-digests", "11111111-1111-4111-8111-111111111111"], /--answer-digests requires --answers/);
   refused("count.mjs", ["--cases", "get,pages"], /no case "pages"/);
   for (const name of ["switch", "close"]) {
     refused("idle.mjs", ["--case", name], new RegExp(`${name} closes after one request; it cannot measure an idle connection`));
