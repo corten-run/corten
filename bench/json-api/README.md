@@ -501,6 +501,10 @@ bodies. The request return or deadline drops the local socket without waiting fo
 a background task. This does not prove the peer finished its own work. Page and
 form reads keep their existing pooled clients.
 
+Express's native Catalog and Marketplace record routes discard an upstream 404's
+body without buffering it. Only a complete response denotes a missing record;
+an incomplete one fails as a source error without retrying.
+
 ASP.NET and ASP.NET AOT's native JSON routes use HTTP/1.1 GETs with explicit empty
 content, no Expect handshake and no redirect follow. This keeps connection pooling
 but prevents the pinned .NET runtime's automatic replay when the upstream received
