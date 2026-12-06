@@ -234,7 +234,7 @@ async fn check_mode(address: std::net::SocketAddr, own: bool) -> std::io::Result
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     let usage =
-        "usage: <port> <api|short-head|pages|public-page|answers|rebuilt|screen|check-mode|switch|prefills|unsendable-head>";
+        "usage: <port> <api|short-head|pages|public-page|answers|rebuilt|screen|check-mode|switch|prefills|unsendable-head|quiet>";
     let port: u16 = args.get(1).ok_or(usage)?.parse()?;
     if args.get(2).is_some_and(|name| name == "rebuilt") {
         if own_http1()? {
@@ -248,6 +248,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = match args.get(2).map(String::as_str) {
         Some("api") => App::new(Routes::new()).api(url::api),
         Some("short-head") => App::new(Routes::new()).api(url::api).max_request_head(300),
+        Some("quiet") => App::new(quiet_routes::router()).send_timeout(std::time::Duration::from_millis(4)),
         Some("pages") => App::new(pages::router()),
         Some("public-page") => App::new(public_pages::router()).kept_answers(0),
         Some("answers") => App::new(answers::router()),
@@ -385,4 +386,14 @@ mod unsendable {
 
 async fn wrong_length() -> ([(corten::http::header::HeaderName, &'static str); 1], &'static str) {
     ([(corten::http::header::CONTENT_LENGTH, "3")], "ok")
+}
+
+#[corten::routes]
+mod quiet_routes {
+    #[route("/wait", get = crate::wait_for_quiet_timeout)]
+    pub struct Wait;
+}
+
+async fn wait_for_quiet_timeout() -> &'static str {
+    std::future::pending().await
 }
