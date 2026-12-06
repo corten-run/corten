@@ -33,7 +33,10 @@ fn WithoutEventScope() -> impl Render {
 
 #[component]
 fn OrdinaryEventNamedAttribute(scope: &'static str) -> impl Render {
-    html! { <div data-on:sl-change={scope}></div><span></span> }
+    html! {
+        <div data-on:sl-change={scope}></div>
+        <span></span>
+    }
 }
 
 #[component]
