@@ -252,6 +252,52 @@ test("the step script measures its command, prints its output, and fails with it
   assert.equal(readStep(failed.stdout), null);
 });
 
+test("overlapping steps keep their own output and remove their samples", { skip: !cgroup && "no bash with cgroup v2 here" }, () => {
+  const first = stepScript(`echo 'first build output'
+: > "$fixture/ready"
+for ((i = 0; i < 500; i++)); do
+  [[ -f "$fixture/done" ]] && exit 0
+  sleep 0.01
+done
+exit 4`);
+  const second = stepScript(`shopt -s nullglob
+logs=("$TMPDIR"/corten-build-step.*/step.log)
+echo "private logs \${#logs[@]}"
+echo 'second build failure' >&2; exit 3`);
+  const run = bash(`fixture=$(mktemp -d) || exit 5
+trap 'rm -f "$fixture/"{ready,done,first,second}; rmdir "$fixture"' EXIT
+export fixture TMPDIR="$fixture"
+bash -s > "$fixture/first" 2>&1 <<'FIRST' &
+${first}
+FIRST
+pid=$!
+for ((i = 0; i < 500; i++)); do
+  [[ -f "$fixture/ready" ]] && break
+  sleep 0.01
+done
+[[ -f "$fixture/ready" ]] || { wait "$pid"; cat "$fixture/first"; exit 6; }
+status=0
+bash -s > "$fixture/second" 2>&1 <<'SECOND' || status=$?
+${second}
+SECOND
+: > "$fixture/done"
+wait "$pid" || { cat "$fixture/first"; exit 7; }
+cat "$fixture/first"
+printf 'SECOND %s\\n' "$status"
+cat "$fixture/second"
+! compgen -G "$fixture/corten-build-step.*"`);
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.equal(run.stderr, "");
+  const [ok, failed] = run.stdout.split(/^SECOND 1\r?\n/m);
+  assert.match(ok, /^first build output\s*$/m);
+  assert.doesNotMatch(ok, /second build failure/);
+  assert.ok(readStep(ok), ok);
+  assert.match(failed, /^second build failure\s*$/m);
+  assert.match(failed, /^private logs 2\s*$/m);
+  assert.doesNotMatch(failed, /first build output/);
+  assert.match(failed, /^BENCH failed\s*$/m);
+});
+
 test("cargo's timing units are found in its report and split between own crates and dependencies", () => {
   const html = `<script>\nDURATION = 9;\nconst UNIT_DATA = [\n  {"i": 0, "name": "serde", "version": "1.0.0", "target": "", "start": 0.5, "duration": 4.5},\n  {"i": 1, "name": "corten-macros", "version": "0.1.0", "target": "", "start": 0.5, "duration": 1.25},\n  {"i": 2, "name": "card-market", "version": "0.1.0", "target": " card-market \\"bin\\"", "start": 5, "duration": 3}\n];\nconst CONCURRENCY_DATA = [\n];\n</script>`;
   const units = timingUnits(html);
