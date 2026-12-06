@@ -124,6 +124,18 @@ read|read-release|diagnose)
     binary=$builds/bin/$(cat "$builds/$1/commit")
     if [ -x "$binary" ]; then echo "$binary"; fi
   }
+  release_probe() {
+    local side=$1 binary digest
+    binary=$builds/bin/${release_commits[$side]}
+    if [ -x "$binary" ] && digest=$(sha256sum < "$binary") &&
+       [ "${digest%% *}" = "${release_checksums[$side]}" ] &&
+       printf '%s\n' "${release_switches[$side]}" | cmp -s -- - "$binary.own-http1"; then
+      echo "$binary"
+    else
+      echo "The $side probe no longer matches release collection" >&2
+      return 1
+    fi
+  }
   within() {
     local left=$((STOP_AT - $(date +%s))) status=0
     reading_end=
@@ -170,10 +182,16 @@ read|read-release|diagnose)
       if [ -n "$binary" ] && [ -f "$binary.own-http1" ]; then cp "$binary.own-http1" "$builds/$side/own-http1"; fi
     done
     if [ "$releasing" = yes ]; then
-      node "$kit/release.mjs" begin "$builds"
+      pinned=$(node "$kit/release.mjs" begin "$builds")
+      declare -A release_commits release_checksums release_switches
+      while read -r side commit checksum capability; do
+        release_commits[$side]=$commit
+        release_checksums[$side]=$checksum
+        release_switches[$side]=$capability
+      done <<< "$pinned"
       kept=$(node -p 'process.argv[1].split(",").filter(name => !process.argv[2].split(",").includes(name)).join(",")' "$kept" "$changed")
       for side in base head; do
-        within node "$kit/release.mjs" capture "$builds" "$side" "$cpu"
+        within node "$kit/release.mjs" capture "$builds" "$side" "$cpu" "${release_checksums[$side]}" "${release_switches[$side]}"
       done
     fi
     if [ "${4:-}" = --reuse-identical ]; then
@@ -214,7 +232,11 @@ read|read-release|diagnose)
       local group=$1 side binary started=$SECONDS
       [ -n "$group" ] || return 0
       for side in "${sides[@]}"; do
-        binary=$(probe "$side")
+        if [ "$releasing" = yes ]; then
+          binary=$(release_probe "$side") || return 1
+        else
+          binary=$(probe "$side")
+        fi
         [ -n "$binary" ] || continue
         if ! within node "$kit/count.mjs" "$binary" --cpu "$cpu" --answers "$builds/$side/answers" --cases "$group" < /dev/null; then
           echo "::warning::not every answer from $side"
@@ -273,7 +295,7 @@ read|read-release|diagnose)
     for side in "${sides[@]}"; do
       if [ "$mode" = diagnose ]; then
         binary=${diagnostic_probes[$side]}
-      else
+      elif [ "$releasing" = no ]; then
         binary=$(probe "$side")
         [ -n "$binary" ] || continue
       fi
@@ -282,6 +304,7 @@ read|read-release|diagnose)
       if [ "$releasing" = yes ]; then stdout=$output/release-reading.tmp; fi
       for attempt in 1 2; do
         echo "$(date +%T) $side $file, attempt $attempt"
+        if [ "$releasing" = yes ]; then binary=$(release_probe "$side"); fi
         status=0
         # shellcheck disable=SC2086 # the options are words
         within node "$kit/$script" "$binary" --cpu "$cpu" $options > "$stdout" 2> "$out.said" < /dev/null || status=$?

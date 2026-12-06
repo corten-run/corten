@@ -411,7 +411,9 @@ STOP_AT=$(( $(date +%s) + 2700 )) bash bench/request-cost/job.sh read-release "$
 node bench/request-cost/release.mjs report "$out" > "$out/report.json"
 ```
 
-The collector records both verified probe checksums before taking readings. It
+The collector pins both build identities, probe checksums and switch records
+before collection. It launches the pinned probe after checking those bytes,
+without selecting it again from the side's build record. The collector
 records each successful reading's digest for its probe and plan slot before
 moving the reading into that slot. The completion seal binds this record and
 the exact accepted answers, refusals and readings to the tag, both commits and

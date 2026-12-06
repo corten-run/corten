@@ -251,6 +251,25 @@ test("a published maintenance-branch tag and a newer main candidate bind as exac
   const result = bind(head);
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout), { tag: "v0.3.1", base, head, kit: head });
+  const out = join(at, "builds");
+  const bin = join(out, "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(out, "release-pair.json"), result.stdout);
+  const expectedPins = [];
+  for (const [side, commit, capability] of [["base", base, "without"], ["head", head, "with"]]) {
+    const files = join(out, side);
+    const sum = createHash("sha256").update(side).digest("hex");
+    mkdirSync(files);
+    writeFileSync(join(bin, commit), side);
+    writeFileSync(join(bin, `${commit}.own-http1`), `${capability}\n`);
+    writeFileSync(join(files, "commit"), `${commit}\n`);
+    writeFileSync(join(files, "sha256"), `${sum}\n`);
+    writeFileSync(join(files, "own-http1"), `${capability}\n`);
+    expectedPins.push(`${side} ${commit} ${sum} ${capability}`);
+  }
+  const begin = run(process.execPath, [join(checkout, "release.mjs"), "begin", out]);
+  assert.equal(begin.status, 0, begin.stderr);
+  assert.equal(begin.stdout.trim(), expectedPins.join("\n"));
   assert.match(bind(common).stderr, /the candidate predates the release branch/);
   assert.match(bind(base).stderr, /the candidate is the release itself/);
   writeFileSync(join(checkout, "untracked.mjs"), "");

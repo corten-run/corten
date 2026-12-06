@@ -46,13 +46,16 @@ const standIns = {
     'else console.log("count-get.json count.mjs --json --cases get\\nidle-silent-1.json idle.mjs --json --silent");',
   ],
   "release.mjs": [
-    'import { mkdirSync, writeFileSync } from "node:fs";',
+    'import { mkdirSync, readFileSync, writeFileSync } from "node:fs";',
     'import { join } from "node:path";',
     'const [mode, root, side] = process.argv.slice(2);',
     'if (mode === "pair") console.log(JSON.stringify({ tag: root, base: process.env.STAND_IN_TAG, head: side }));',
     'else if (mode === "changed") console.log("prefill-f32");',
     'else if (mode === "plan") console.log("count-get.json count.mjs --json --cases get");',
-    'else if (mode === "begin") writeFileSync(join(root, "release-readings"), "started\\n", { flag: "wx" });',
+    'else if (mode === "begin") {',
+    '  writeFileSync(join(root, "release-readings"), "started\\n", { flag: "wx" });',
+    '  for (const bind of ["base", "head"]) console.log(bind, ...["commit", "sha256", "own-http1"].map(file => readFileSync(join(root, bind, file), "utf8").trim()));',
+    '}',
     'else if (mode === "capture") {',
     '  const at = join(root, side, "answers");',
     '  mkdirSync(at, { recursive: true });',
@@ -77,6 +80,14 @@ const standIns = {
     "  mkdirSync(options[1], { recursive: true });",
     '  for (const name of (options[3] ?? "get").split(",")) writeFileSync(join(options[1], `${name}.http`), "an answer");',
     '  if (process.env.STAND_IN_CUTOFF && (!options[3] || options[3].includes("switch"))) writeFileSync(process.env.STAND_IN_CUTOFF, "spent");',
+    '} else if (process.env.STAND_IN_HEAD_SELECTOR) {',
+    '  const selector = process.env.STAND_IN_HEAD_SELECTOR;',
+    '  const head = process.env.STAND_IN_HEAD_COMMIT;',
+    '  writeFileSync(selector, `${before === 0 && basename(probe) !== head ? basename(probe) : head}\\n`);',
+    '  console.log(JSON.stringify({ call }));',
+    '} else if (process.env.STAND_IN_CHANGE_FILE) {',
+    '  appendFileSync(process.env.STAND_IN_CHANGE_FILE, "changed\\n");',
+    '  console.log(JSON.stringify({ call }));',
     '} else if (does === "refuses") {',
     '  console.error("valgrind: a line that is not the reason\\nError: not a count: the stand-in refuses\\n    at a line of a stack");',
     "  process.exit(1);",
@@ -185,6 +196,35 @@ test("a release excludes changed captures from ordinary collection and seals onl
   assert.equal(left("release-complete"), null);
   assert.equal(left("release-readings"), `started\n${row("base")}`);
   assert.equal(left("release-reading.tmp"), null);
+});
+
+test("release readings keep the originally bound probe across a temporary selector change", { skip }, (t) => {
+  const { builds, base, head, job, left } = fixture(t);
+  assert.equal(job({ STAND_IN_TAG: base }, "build-release", builds, "v0.3.1", head).status, 0);
+  const read = job({
+    STOP_AT: later(),
+    STAND_IN_HEAD_SELECTOR: join(builds, "head", "commit"),
+    STAND_IN_HEAD_COMMIT: head,
+  }, "read-release", builds, "3");
+  assert.equal(read.status, 0, read.stderr);
+  assert.equal(left("head/commit"), `${head}\n`);
+  assert.deepEqual(JSON.parse(left("head/count-get.json") ?? "null"), { call: `${head} --json --cases get` });
+});
+
+test("release readings refuse a changed probe or switch record before launching it", { skip }, async (t) => {
+  for (const suffix of ["", ".own-http1"]) await t.test(suffix || "executable", (t) => {
+    const { builds, base, head, job, called, left } = fixture(t);
+    assert.equal(job({ STAND_IN_TAG: base }, "build-release", builds, "v0.3.1", head).status, 0);
+    const read = job({
+      STOP_AT: later(), STAND_IN_CHANGE_FILE: join(builds, "bin", head + suffix),
+    }, "read-release", builds, "3");
+    assert.equal(read.status, 1);
+    assert.match(read.stderr, /The head probe no longer matches release collection/);
+    assert.ok(called().includes(`${base} --json --cases get`));
+    assert.ok(!called().includes(`${head} --json --cases get`));
+    assert.equal(left("head/count-get.json"), null);
+    assert.equal(left("release-complete"), null);
+  });
 });
 
 test("hosted identical probes capture one set of observations without copying it", { skip }, (t) => {

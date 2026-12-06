@@ -57,6 +57,7 @@ const collectionHeader = (identity, probes) => ({ format: "release-request-cost-
 export function beginReleaseReadings(root, identity) {
   const header = collectionHeader(identity, probeReceipts(bindings(root, identity)));
   writeFileSync(join(root, "release-readings"), JSON.stringify(header) + "\n", { flag: "wx" });
+  return header.probes;
 }
 
 /** Only these historical differences are captured separately; ordinary captures still use count.mjs. */
@@ -230,12 +231,14 @@ async function main([mode, first, ...rest]) {
     for (const { file, script, options } of releaseReadings(identity.base)) console.log([file, script, ...options].join(" "));
   } else if (mode === "changed" && rest.length === 0) {
     console.log([...differences(identity.base).keys()].join(","));
-  } else if (mode === "capture" && rest.length === 2 && SIDES.includes(rest[0])) {
-    const [side, cpu] = rest;
-    const { binary } = buildBinding(root, side, identity[side]);
+  } else if (mode === "capture" && rest.length === 4 && SIDES.includes(rest[0])) {
+    const [side, cpu, expectedSum, expectedSwitch] = rest;
+    const { binary, sum, own } = buildBinding(root, side, identity[side]);
+    assert.ok(sum === expectedSum && (own ? "with" : "without") === expectedSwitch, `${side} probe no longer matches release collection`);
     await captureChanges(identity.base, side, binary, cpu, join(root, side, "answers"));
   } else if (mode === "begin" && rest.length === 0) {
-    beginReleaseReadings(root, identity);
+    const probes = beginReleaseReadings(root, identity);
+    for (const side of SIDES) console.log(side, identity[side], probes[side].sha256, probes[side].ownHttp1 ? "with" : "without");
   } else if (mode === "seal" && rest.length === 0) {
     sealRelease(root, identity);
   } else if (mode === "report" && rest.length === 0) {
