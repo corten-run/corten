@@ -1676,7 +1676,8 @@ impl<'a> Origin<'a> {
     }
 
     fn site(&mut self) -> Option<&'a HeaderValue> {
-        *self.site.get_or_insert_with(|| self.headers.get("sec-fetch-site"))
+        const SITE: HeaderName = HeaderName::from_static("sec-fetch-site");
+        *self.site.get_or_insert_with(|| self.headers.get(&SITE))
     }
 
     pub(crate) fn host(&mut self) -> Option<&'a HeaderValue> {
