@@ -9,11 +9,13 @@
     "request": true,
     "response": true
   },
-  "engine": "hyper",
-  "description": "Corten is a server-rendered web framework on hyper. Default configuration: typed routes for paths and query parameters, Json for JSON, Corten's own per-request compression, and every App default (security headers, host and origin checks, deadlines) left on.",
+  "engine": "corten",
+  "description": "Corten is a server-rendered web framework running on Corten's own HTTP/1.1 connection. Default configuration: typed routes for paths and query parameters, Json for JSON, Corten's own per-request compression, and every App default (security headers, host and origin checks, deadlines) left on. Built with thin LTO and run with jemalloc as in the starter image.",
   "repo": "https://github.com/corten-run/corten",
   "website": "https://corten.run",
   "enabled": true,
+  "resilience": true,
+  "spec": ["h1"],
   "tests": [
     "baseline",
     "pipelined",

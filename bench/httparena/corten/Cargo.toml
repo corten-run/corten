@@ -7,7 +7,7 @@ publish = false
 [workspace]
 
 [dependencies]
-corten = { package = "corten-run", git = "https://github.com/corten-run/corten", rev = "65e82d2046419f6d4c4be49ba3d3d8deb4725cd8", features = ["json", "compress"] }
+corten = { package = "corten-run", git = "https://github.com/corten-run/corten", rev = "2f4ea4e1beda568d2b79901bb5163261324f9fd5", features = ["json", "compress"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

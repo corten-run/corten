@@ -6,7 +6,8 @@
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use corten::http::Bytes;
+use corten::answer::{Answer, AnyAnswer, AnyInputs, Format, NotAFeed};
+use corten::http::{Bytes, HeaderMap, IntoResponse, Response, header};
 use corten::prelude::*;
 use corten::{Media, ToJson};
 use serde::Deserialize;
@@ -83,6 +84,12 @@ mod url {
 
     #[route("/echo", post = echo)]
     pub struct Echo;
+
+    #[route("/spec", get = spec, post = echo, options = spec_options)]
+    pub struct Spec;
+
+    #[route("/spec/headers", get = spec_headers, post = spec_headers)]
+    pub struct SpecHeaders;
 }
 
 /// baseline, limited-conn and the latency tests: the sum of the query values, plus the number
@@ -125,9 +132,43 @@ async fn json(Params(at): Params<url::JsonItems>) -> Json<Items<'static>> {
     Json(Items { items, count })
 }
 
-/// 8gbit: the body back as it came.
+/// 8gbit and protocol compliance: the body back as it came.
 async fn echo(body: Bytes) -> Media {
     Media::new("application/octet-stream", body)
+}
+
+async fn spec() -> &'static str {
+    "spec ok"
+}
+
+struct SpecOptions;
+
+impl IntoResponse for SpecOptions {
+    fn into_response(self) -> Response {
+        [(header::ALLOW, "GET, HEAD, POST, OPTIONS")].into_response()
+    }
+}
+
+impl Answer for SpecOptions {
+    const FORMAT: Format = Format::Html;
+    type Inputs = AnyInputs;
+    type Rows = NotAFeed;
+    type Kind = AnyAnswer;
+}
+
+async fn spec_options(_: Bytes) -> SpecOptions {
+    SpecOptions
+}
+
+async fn spec_headers(headers: HeaderMap, _: Bytes) -> Media {
+    let mut body = Vec::new();
+    for (name, value) in &headers {
+        body.extend_from_slice(name.as_str().as_bytes());
+        body.extend_from_slice(b": ");
+        body.extend_from_slice(value.as_bytes());
+        body.push(b'\n');
+    }
+    Media::new("text/plain", body)
 }
 
 fn app() -> App {

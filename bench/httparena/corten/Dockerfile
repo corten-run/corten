@@ -2,11 +2,11 @@ FROM rust:1-trixie AS build
 RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libzstd-dev && rm -rf /var/lib/apt/lists/*
 ENV ZSTD_SYS_USE_PKG_CONFIG=1
 WORKDIR /src
-COPY Cargo.toml ./
+COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 ENV CARGO_HOME=/var/cache/cargo
 RUN --mount=type=cache,target=/var/cache/cargo \
-    cargo build --release && cp target/release/httparena-corten /server
+    cargo build --release --locked && cp target/release/httparena-corten /server
 
 # Use the same allocator settings as the Dockerfile `corten new` writes.
 FROM debian:trixie-slim
