@@ -28,9 +28,10 @@ keeping or changing the cadence. No schedule is in effect until approved.
    keep the record private under [Urgent patches](#urgent-patches). This does not waive review,
    required checks, candidate-versus-tag evidence below, publication approval or any applicable
    P0/P1 defect. Take
-   [`bench/request-cost`](bench/request-cost/README.md)'s counts of the candidate and of the
-   last release's tag and record both in the release-preparation pull request, or that its
-   probe does not build against that tag, unless
+   [Request Cost's release comparison](bench/request-cost/README.md#compare-a-release-with-its-candidate)
+   of the candidate and the last release's tag and record both commits and the results in the
+   release-preparation pull request, or record that its probe does not build against that tag,
+   unless
    [the trend's page](bench/placement/trend/README.md) has a row to cite in their place: its
    base is the last release's tag, its head is the commit of `main` to which the candidate
    adds that pull request alone, and every workload is read. The row stands in for the counts
@@ -38,7 +39,12 @@ keeping or changing the cadence. No schedule is in effect until approved.
    both workloads at `056aba61c` against `v0.2.0`. The 2026-12-03 row reads only `unstaged` at
    `380ead3e1` against `v0.3.1`; it says nothing about the cost of `plain` and cannot stand in
    for the counts, even for a candidate made from that head. When no row meets the conditions
-   above, take the candidate and tag counts. A row past its threshold is no gate. The first
+   above, take the candidate and tag counts. Compare only equivalent rows. For an intentional
+   wire change, give both checked expectations and the reason the row was not compared.
+   An unexplained missing or different answer, missing figure, or failed tool is incomplete
+   evidence, not a release comparison. Report a `sameProbeInconsistent` row as
+   a disagreement between counts of identical probes, not a release regression.
+   A row past its threshold is no gate. The first
    release to record the counts is the baseline: the changes before it were not counted.
    From the release after it, a case that counts over 2% more is no gate: it reopens
    [design Choice 76](docs/design.md#choice-counted-or-measured).
@@ -80,7 +86,10 @@ publication.
    yet on crates.io, plan the [bootstrap](#before-a-release-that-adds-a-crate) before proceeding.
    Open its temporary token window only after validating the candidate and before pushing the tag.
 2. Open one release-preparation pull request. Set `version` in `[workspace.package]` and the same
-   version on every `corten*` entry in `[workspace.dependencies]` in `Cargo.toml`. Update
+   exact requirement (for example `version = "=0.4.0"`) on every `corten*` entry in
+   `[workspace.dependencies]` in `Cargo.toml`. A published sibling needs the crate it was built
+   with, not a newer compatible release already on the registry. CI checks the requirements
+   before verifying the actual package tarballs. Update
    `Cargo.lock` and the benchmark app lockfiles that build from `crates/`: `bench/catalog/corten`
    and `bench/marketplace/corten` (built with `--locked`), `bench/live/apps/corten` and
    `bench/nodelay/app`. `cargo metadata --manifest-path <app>/Cargo.toml` rewrites an app's
