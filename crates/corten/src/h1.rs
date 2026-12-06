@@ -584,8 +584,6 @@ enum Quiet {
     Timed(Pin<Box<Timed>>),
 }
 
-const _: () = assert!(std::mem::size_of::<Quiet>() == std::mem::size_of::<Duration>());
-
 impl Quiet {
     /// The quiet bound, where the runtime has a clock.
     fn bound(&self) -> Option<Duration> {
@@ -2424,3 +2422,6 @@ mod tests {
         }
     }
 }
+
+// Last in the file, so the lines it adds move no location the release build carries.
+const _: () = assert!(std::mem::size_of::<Quiet>() == std::mem::size_of::<Duration>());
