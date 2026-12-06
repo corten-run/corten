@@ -707,12 +707,30 @@ test("sealed replay loads the Live receipt verifier, not the probe entry", { tim
   assert.deepEqual(await h.inspect(h.input), { release: "26.13.1", producerUnavailable: true });
 });
 
-test("historical replay uses its own measured closure without the Live receipt dependencies", { timeout: 15000 }, async (t) => {
-  const omit = ["bench/catalog/runtime-version.mjs", "bench/live/runtime-observations.mjs"];
+for (const omit of [
+  ["bench/catalog/runtime-version.mjs", "bench/live/runtime-observations.mjs"],
+  ["bench/live/runtime-observations.mjs"],
+]) test(`successor recovery replays an older measured checkout without ${omit.length} Live receipt dependencies`, { timeout: 15000 }, async (t) => {
   const h = await fakeNative(t, 'import "../../catalog/raw.mjs"; export function validateCampaign() { return { historical: true }; }', { omit });
   for (const path of omit) assert.throws(() => git(h.repo, "cat-file", "-e", `${h.input.commit}:${path}`));
-  assert.throws(() => captureFixture(h.input.commit, { root: h.repo }), /validation unavailable/);
   assert.deepEqual(await h.inspect(h.input), { historical: true });
+  // This is the measured-root worker start used by sealed/absence-only reconciliation.
+  const snapshot = captureFixture(h.input.commit, { root: h.repo });
+  for (const path of omit) assert.ok(!snapshot.sources.some((row) => row.path === path));
+  const start = (input) => validationTask(input, { snapshot: captureFixture(input.commit, { root: h.repo }) });
+  assert.deepEqual(await inspectCampaign(h.input, { start }), { historical: true });
+  assert.throws(() => validationTask(h.input, { snapshot: structuredClone(snapshot) }), /validation unavailable/);
+  assert.throws(() => validationTask({ ...h.input, commit: "a".repeat(40) }, { snapshot }), /validation unavailable/);
+  const { commit, round } = h.input;
+  assert.throws(() => validationTask({ commit, round, action: "actor-role-preflight", group: "live-delivery",
+    mode: "monitor", runtimeObservations: true }, { snapshot }), /validation unavailable/);
+});
+
+test("successor recovery still refuses a measured worker import that is missing", { timeout: 15000 }, async (t) => {
+  const h = await fakeNative(t, 'import "../../live/runtime-observations.mjs"; export function validateCampaign() { return {}; }',
+    { omit: ["bench/live/runtime-observations.mjs"] });
+  const snapshot = captureFixture(h.input.commit, { root: h.repo });
+  await assert.rejects(validationTask(h.input, { snapshot }).result, /validation unavailable/);
 });
 
 test("unchanged native campaign API evaluates captured real sources and rejects an empty archive", { timeout: 15000 }, async (t) => {

@@ -980,9 +980,14 @@ and collected inspection must agree with that opt-in. Jobs without it keep their
 existing command and receipt schema, including when replaying earlier attempts.
 
 The probe runs on the owned application container after each app's workload
-windows. It does not change those windows, placement, or qualification rules.
+windows. Live Delivery samples its workload end before the last probe, then
+publishes the marker only with a complete workload. It does not change the
+window placement or qualification rules.
 It does add post-window work under the host observer, so it does not establish
 unchanged total wall time. Do not retrofit or rerun saved groups for this option.
+Successor replay reads the approved measured commit. An older commit can
+predate the two runtime-observation modules; a missing imported module still
+refuses replay, and marked preflight requires both.
 
 ### Offline handoff
 

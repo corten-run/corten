@@ -44,6 +44,8 @@ try {
     const url = new URL(row.path, base).href;
     assert.ok(!approved.has(url)); approved.set(url, row.source);
   }
+  if (marked) assert.ok(!additionalSources.has("bench/catalog/runtime-version.mjs")
+    && !additionalSources.has("bench/live/runtime-observations.mjs"));
   const self = approved.get(new URL("bench/workloads/cloud-validation-worker.mjs", base).href);
   assert.equal(import.meta.url, "data:text/javascript;base64," + Buffer.from(self).toString("base64"));
   const typescript = new URL("bench/node_modules/typescript/lib/typescript.js", base).href;

@@ -197,7 +197,8 @@ single-group cloud attempt, select the recipe at
 [preparation](../workloads/CLOUD.md#live-runtime-observations-opt-in).
 Default jobs omit the flag. The short-lived probe runs outside the workload
 windows but still inside the monitored command, not outside its custody or
-cleanup checks.
+cleanup checks. Live Delivery records its workload-end clock before the
+last probe, after it has written the measured window manifests.
 
 Checked-in bounded native captures are under `evidence/native-delivery/` and
 `bench/recoverable-live/evidence/native-recovery/`. They are raw correctness evidence from a
