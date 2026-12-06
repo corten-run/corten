@@ -619,7 +619,7 @@ async fn streamed_static_revalidation_uses_the_whole_response_tag_without_pollin
         }
     }
 
-    for (offer, no_transform, encoded) in [("zstd", true, false), ("zstd", false, true), ("br", false, false)] {
+    for (offer, no_transform, encoded) in [("zstd", true, false), ("zstd", false, true), ("identity", false, false)] {
         let polls = Arc::new(AtomicUsize::new(0));
         let app = App::new(Routes::new()).assets(Captions).middleware(Wrap { polls: Arc::clone(&polls), no_transform }).router();
         let request = || Request::get(CAPTIONS_URL).header(header::ACCEPT_ENCODING, offer);
@@ -632,7 +632,8 @@ async fn streamed_static_revalidation_uses_the_whole_response_tag_without_pollin
         let decoded = if encoded { bytes::Bytes::from(zstd::stream::decode_all(bytes.as_ref()).unwrap()) } else { bytes };
         assert_eq!(decoded.as_ref(), &[b'x'; 2048]);
         assert_eq!(polls.swap(0, Ordering::Relaxed), 1);
-        let req = request().header(header::IF_NONE_MATCH, &tag).body(Body::empty()).unwrap();
+        // Even with an identity offer, the combination of conditions is settled after middleware.
+        let req = request().header(header::IF_MATCH, "*").header(header::IF_NONE_MATCH, &tag).body(Body::empty()).unwrap();
         let res = app.oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
         assert_eq!(res.headers()[header::ETAG], tag);
