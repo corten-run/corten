@@ -1,5 +1,21 @@
 use super::*;
 
+#[test]
+fn long_escape_scan_preserves_html_and_json_bytes() {
+    let clean = "café 日本 ".repeat(32);
+    let escaped = format!("{clean} # \"'&<>\t\n");
+    let mut html = String::from("prefix:");
+    crate::view::escape_into(&clean, &mut html);
+    crate::view::escape_into(&escaped, &mut html);
+    assert_eq!(html, format!("prefix:{clean}{clean} # &quot;&#39;&amp;&lt;&gt;\t\n"));
+
+    #[cfg(feature = "json")]
+    for text in [&clean, &escaped] {
+        use crate::json::ToJson;
+        assert_eq!(text.to_json(), serde_json::to_string(text).unwrap());
+    }
+}
+
 /// `style={FILL.pct(..)}` is written as `data-vars`, so a literal `style` beside it is another
 /// attribute, in either order.
 #[crate::component(css)]
