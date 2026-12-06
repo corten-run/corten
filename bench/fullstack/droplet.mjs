@@ -53,7 +53,7 @@
 // which does the same.
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, rmSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -481,6 +481,14 @@ const launch = async () => {
   const token = `${hostname().replace(/[^A-Za-z0-9._-]/g, "_")}-${process.pid}-${randomUUID()}`;
   const owns = ownsLaunch(lock, token);
   let started = false;
+  let uploadStage = "";
+  const discardUpload = () => {
+    if (!uploadStage) return;
+    process.off("exit", discardUpload);
+    remove(join(uploadStage, "src.tgz"));
+    try { rmdirSync(uploadStage); } catch (e) { console.log(`could not remove ${uploadStage}: ${/** @type {any} */ (e).code}`); }
+    uploadStage = "";
+  };
   try {
     lockHeld = true;
     // A round of this name already there (a reused droplet): its unit is disabled and stopped, and
@@ -507,10 +515,15 @@ const launch = async () => {
       sourceHash = String(saved.stdout ?? "").trim();
       if (!/^[a-f0-9]{64}$/.test(sourceHash)) throw new Error("Cannot resume without a stamped source upload on the droplet; start a new round");
     }
-    const tarball = join(here, "results", ".upload.tgz");
+    let tarball = "";
     if (!resumeFullstack) {
       console.log("uploading the working tree");
-      mkdirSync(dirname(tarball), { recursive: true });
+      const results = join(here, "results");
+      mkdirSync(results, { recursive: true });
+      // The upload excludes results, so neither this archive nor another launch's enters it.
+      uploadStage = mkdtempSync(join(results, ".upload-"));
+      process.once("exit", discardUpload);
+      tarball = join(uploadStage, "src.tgz");
       // Not the droplet's own results, nor a round's progress file or log (round.mjs, hostOnlyFile).
       run("tar", ["-czf", tarball, "--exclude=target", "--exclude=node_modules", "--exclude=./bench/fullstack/results", "--exclude=./bench/fullstack/diagnostics", "--exclude=./bench/live/results", "--exclude=./bench/browser/results", "--exclude=./bench/browser/out", ...roundOutputTarArgs, "--exclude=./bench/fullstack/.build-source", "--exclude=./.git", "-C", repo, "."], { timeout: 5 * minute });
       const listed = run("tar", ["-tzf", tarball], { quiet: true, timeout: 5 * minute }).stdout.split("\n").filter(hostOnlyFile);
@@ -530,9 +543,9 @@ const launch = async () => {
     // as the first did and only reads, so a unit that started again since refuses (round.mjs,
     // clearAfterCustody).
     await custodyStep(() => retry(3, () => remote(clearAfterCustody({ lock, token, custody: relaunchCustody(unitName, progressFile, { observe: true }), expected: String(custody.stdout ?? ""), clear: `${from ? "mkdir -p /bench" : "rm -rf /bench && mkdir -p /bench"} && rm -f ${suiteDir}/results-${round}.progress` }), 2, { quiet: true }), lockLost));
-    if (!resumeFullstack) {
+    if (tarball) {
       await retry(3, () => scp(tarball, `root@${host}:/bench/src.tgz`));
-      remove(tarball);
+      discardUpload();
     }
 
     console.log("building the images");
@@ -621,6 +634,8 @@ const launch = async () => {
     if (startUnknown) console.log(`the start of ${unitName} on the droplet at ${host} was not acknowledged, so whether round ${round} is running is not known and the launch lock ${lock} is left there, as is the droplet (below). Check read-only with ssh root@${host} systemctl status ${unitName} and ssh root@${host} systemctl list-jobs, and do not run --collect until the unit is running, or no start job for it is queued and it is inactive or failed: --collect waits for the unit to read inactive or failed with no job queued for it, but a start still waiting its turn at the droplet's flock, not yet queued, reads as a stopped round, and --collect then downloads partial results and deletes the droplet. Once no droplet.mjs is launching round ${round} there, remove the lock with ssh root@${host} rm ${lock}`);
     else if (!started) await releaseLock(token);
     throw e;
+  } finally {
+    discardUpload();
   }
   // Started: the lock has done its work. One left behind refuses the next launch until removed.
   await releaseLock(token);
