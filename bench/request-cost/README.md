@@ -77,6 +77,11 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `switch`, `switch-own` | `switch`, with `App::own_http1` off and on | `GET /socket` with a WebSocket handshake, once per connection | 101, `Connection: upgrade`, `Upgrade: websocket`, the expected `Sec-WebSocket-Accept`, `88 00` (an empty WebSocket close frame, hexadecimal), then EOF |
 | `close`, `close-own` | `switch`, with `App::own_http1` off and on | `GET /socket` with `Connection: close`, once per connection | 200, `Connection: close`, length-framed `ok`, then EOF |
 | `quiet-timeout-own`, `quiet-timeout-10-own` | `quiet`, with `App::own_http1(true)` and a 4 ms send timeout | `GET /wait` over HTTP/1.1 or HTTP/1.0, then close only the client's writing side while the handler stays pending | Bodyless 503 at the request's HTTP version, `Cache-Control: private, no-store`, `Connection: close` only for HTTP/1.1, then clean EOF |
+| `half-close-reply-own` | `fin-reply`, with `App::own_http1(true)` and the default send timeout | HTTP/1.1 `GET /wait`, then close only the client's writing side while the handler waits for the socket's EOF | Plain `200` with `waited`, one `Content-Length`, no `Connection` field, then clean EOF |
+| `abandoned-upload-cap-own` | `discard`, with `App::own_http1(true)` and a 4 ms send timeout | An HTTP/1.1 POST with `Expect: 100-continue`: send one byte to the handler, then 24 KiB to discard, without completing the body or sending FIN | One exact interim 100, then an empty 503 with `Cache-Control: private, no-store` and `Connection: close`, then clean EOF |
+| `closing-drain-own` | `switch`, with `App::own_http1(true)` over plain TCP | `GET /socket` with `Connection: close`, then 128 queued GETs and FIN on that socket | One length-framed 200 with `ok` and `Connection: close`, then clean EOF |
+| `body-reset-own` | `api`, with `App::own_http1(true)` | `POST /baseline11?a=1&b=2` with `Expect: 100-continue`, one byte of the declared 400, then TCP reset after that byte is read | One exact `100 Continue` before the reset; no final reply is expected |
+| `stalled-offer-own` | `stalled-offer`, with `App::own_http1(true)` and a probe-only transport wrapper | Sixteen small numbered GETs, then FIN; the wrapper keeps the writer pending until it presents the read error | Sixteen whole 200s with bodies 1 to 16 in order, then clean EOF |
 | `unstaged` | `api` | `GET /unstaged11?a=1&b=2`: the same answer from a route that says `unstaged` | `3` |
 | `pipeline` | `api` | `GET /pipeline`: an `unstaged` route | `ok` |
 | `text` | `pages` | `GET /text` | `ok` |
@@ -113,8 +118,9 @@ for review; it does not measure native submission or browser work.
 
 **The cases with the switch on.** The probe explicitly selects the connection, regardless of
 the app default: every case without `-own` runs on hyper. All but `get-handed-own`,
-`reset-own`, `unsendable-head-own`, `quiet-timeout-own` and `quiet-timeout-10-own` repeat requests on hyper,
-so that a change to Corten's own HTTP/1.1 connection
+`reset-own`, `unsendable-head-own`, `quiet-timeout-own`, `quiet-timeout-10-own`, `half-close-reply-own`,
+`abandoned-upload-cap-own`, `closing-drain-own`, `body-reset-own` and
+`stalled-offer-own` repeat requests on hyper, so that a change to Corten's own HTTP/1.1 connection
 ([design Choice 78](../../docs/design.md#choice-own-http1)) is counted. These include the bare
 `get`, `unstaged` and `pipeline` (also 16 at a time), `get-browser` and `page-browser` with a
 browser's lines, and `unstaged-any-long`, whose head is longer than the connection's first read
@@ -491,13 +497,65 @@ counts (`callgrind_control -d`), the client sends 1,000 more requests, and the p
 The count is what the second dump holds for the threads the case counts, divided by the
 requests and rounded to the nearest instruction. Kept-connection cases open before the first
 dump and close after the second. At a depth of 16 they send whole batches, so the window holds
-992 requests. For turnover cases each request opens a fresh connection and reads through server
-close, except `reset-own`, where the client resets it after the answer. The kit waits 1.25 seconds after the last close of both warm-up and counted requests,
-before each dump. The default header and send timeouts make `Clock::start` use its one-second
+992 requests. Turnover cases open a fresh connection and read through server close, except
+`reset-own`, where the client resets it after the answer, and `body-reset-own`, where the
+client resets it during the upload. The kit waits 1.25 seconds after the last close of both
+warm-up and counted requests, before each dump. The default header and send timeouts make `Clock::start` use its one-second
 maximum tick interval; the extra 250 ms gives the connection task and clock time to finish.
 The quiet-timeout cases instead use a 4 ms send timeout and the clock's 10 ms minimum tick.
 They use the same settle time and count the whole connection, including the clock's work.
 They do not isolate the quiet timer's cost or subtract the idle work of a faster tick.
+
+The delayed `200` uses the default send timeout. A probe-only wrapper notifies that connection's
+handler when a real read reports EOF; the handler yields before returning. The wrapper passes
+through the underlying reads and writes unchanged. The answer capture checks the wire only.
+For each counted quiet `503` or delayed `200` window (including allocation counts), the kit reads the serving thread's
+syscall trace: every accepted socket, including warm-up, must read exactly the request and then
+EOF on a nonempty read before its first write attempt. The write must eventually send bytes;
+the client checks the whole answer and clean EOF. In each serving-thread profile, every
+connection must arm the quiet timer, and only the timed-out connections may call the last-reply
+writer. The count includes the EOF notification, handler yield and turnover;
+it does not measure latency or the quiet bound's cost in isolation.
+
+The abandoned upload declares 32 KiB, waits for an exact HTTP/1.1 `100 Continue`, then sends one
+byte. The handler reads only that byte, drops the upload and stays pending. The driver waits
+for that read before sending the remaining 24 KiB. In counted windows the live syscall trace
+sets this boundary; answer-only runs observe the socket's received bytes and empty receive queue
+with Linux `ss`. Replay checks the interim write, the isolated application byte, and exact
+discard in reads of at most 4 KiB before the first final write attempt on every accepted socket.
+No peer EOF may precede the final reply. This counts the discard cap's quiet failure and
+connection's turnover together, not either in isolation. There is no switch-off counterpart
+with this discard policy.
+
+The closing drain uses the same route as `close-own` with a train of pipelined requests behind
+the closing one. The queued bytes exceed the initial read but fit inside the drain's bound.
+The client checks that only the closing request is answered. Beyond the complete reply, the
+count needs the serving thread's trace on every accepted socket: a successful write-side
+shutdown, a successful one-byte kernel read, then the rest of the queued bytes through peer
+EOF and close. At least one byte of the pipeline must already have been read before the
+first write attempt. A lone 200 or a receive before shutdown is not that evidence. There is no
+switch-off case for this particular plain TCP drain.
+
+The body reset uses the ordinary route that reads a full text body. After exactly one
+`100 Continue`, the client sends one byte, waits for it to be read, then resets the TCP
+connection instead of sending FIN. The count requires the serving thread to read that
+byte and then get Linux `ECONNRESET` on the same accepted socket while the declared body
+is still incomplete. Corten reports a read failure to the pending body reader. The
+trace must end with that socket closed. An answer-only capture holds just the interim
+reply; it does not prove what error the server read. The count includes connection
+turnover, not just error handling, and has no switch-off counterpart.
+
+The stalled offer uses a probe-only `serve_wrapped` transport. It holds output until
+the first write has returned pending and the real socket has read the client's FIN.
+It presents that EOF as `UnexpectedEof` and lets the pending writer take what it can in
+the same poll. A TCP reset could not demonstrate successful delivery of the replies.
+This is a controlled read error, not a TLS test or a claim that plain TCP treats FIN as
+an error. The serving thread's syscall trace has to show the whole request batch, then
+EOF, a single write of the small reply batch, write-side shutdown and close on every
+socket. The two Callgrind dumps also have to show calls to Corten's `Conn::offer` totaling
+one per connection in each window. The answer check requires all sixteen complete replies
+in order. The figures include all sixteen requests per connection and the wrapper, not
+just the offer. There is no switch-off equivalent to the Corten offer.
 
 The wait is not the proof. Both kinds of run count direct external calls to `free` whose
 Callgrind caller name contains `corten::watch::Clock`'s `start` or `tick` on a thread other
@@ -743,7 +801,7 @@ above, may be where the code was placed and not the change.
 
 The `Request Cost` workflow ([`.github/workflows/request-cost.yml`](../../.github/workflows/request-cost.yml))
 counts a pull request against its base when it changes what the probe is built from or counted
-with, so its author prepares no host. Its one job counts when the pull request changes `crates/corten`,
+with, so its author prepares no host. It counts when the pull request changes `crates/corten`,
 `crates/corten-macros`, `crates/corten-feed`, `crates/corten-protocol`, the root `Cargo.toml`
 or `Cargo.lock`, this kit, the workflow, the script that scopes it, `.node-version` or a
 `.gitattributes` in any directory (which says what the archive `build.sh` builds from holds),
@@ -759,58 +817,54 @@ selects the job and is not what either probe is built with: such a change is mea
 fourth kind of item 2.1's list. The root's `.cargo` configuration is in neither build and
 selects nothing.
 
-On one runner it does what [Running it](#running-it) says, the first three by
-[`job.sh`](job.sh):
+It builds once, reads two disjoint parts in parallel, and leaves the comparison to the required
+`request-cost` verdict. Base and head still share a CPU for each row. All kept and idle readings
+stay together on one runner; all turnover readings use the other.
 
-1. Builds the probe against the merge base and then against the head, in one directory, with
+1. Preparation uses [`job.sh`](job.sh) to build the probe against the merge base and then against the head, in one directory, with
    the kit of the pull request's merge, so the probe's source is the same for both. The head
    is counted against the commit where it left the base's branch, not as merged: what the
    base gained since is in neither build. The build limit is 420 seconds. An unsuccessful
    build leaves its error or `timeout`'s status and timing, as below. That build is not run at
    all, whatever it left, and the table is written without its figures. A successful build
    leaves its probe's SHA-256, which the log prints (`the probe built against base: sha256 ...`).
-2. Clears prior answers, figures, refusals and capability records in both readings directories
-   before either build can be skipped, verifies both executable checksums on the hosted path,
-   then takes kept-case answers on the retained probe or on base and head
-   (`count.mjs --answers`). A failed capture fails the batch but leaves later cases eligible for
-   capture. A kept answer is saved only after the socket closes with no bytes left over.
-3. Takes each run [`compare.mjs`](compare.mjs) names (`node compare.mjs --readings`) with
-   `--json`, a case a run, base then head for each case with distinct probes: kept instructions (three windows each),
-   five kept rows at depth 16, kept allocations, and the six idle readings (three with the
-   switch off and three with it on, each repeated three times a build). Only after these
-   does it take turnover answers, then turnover instructions and allocations.
-   The cases with the switch
-   on took the readings from 297 seconds to 452 on an 8-CPU host (`job.sh read`, one run
-   each, with the kit at `2f8984ddc` and at `8c4957bea`), about half as long again; the hosted
-   job's readings took 155 to 288 seconds before them, in its last four runs of the pull
-   request that adds the switch (on `17aa12549`, `69bfdbebf`, `554e0c57f` and `2f8984ddc`),
-   so the estimate is 236 to 438 seconds of readings, not total job time. Just before starting
-   `timeout`, the job samples the clock. It skips starting a reading if the sample is at or
-   past `STOP_AT`, 36 minutes from the first step. A prior hosted run reached the old 24-minute
-   cutoff while collecting turnover allocations; on that runner a standalone turnover
-   instruction row took about 13 seconds per build and a paced allocation row about 12.
-   A later identical-binary run still ran out of time at the 36-minute cutoff with three
-   allocation rows incomplete ([hosted Request Cost job](https://github.com/corten-run/corten/actions/runs/47187298928/job/144542733187)).
+   Preparation uploads the same build outputs for both readers.
+2. Each reader verifies the executable checksums before running either probe. It uses
+   `job.sh read --reuse-identical --part` to take its answers and the readings
+   [`compare.mjs`](compare.mjs) names, pairing base then head for distinct probes, or reading
+   just one set for matching binaries and capabilities. Kept takes kept instructions (three windows
+   each), five depth-16 rows, kept allocations and the six idle readings. Turnover takes turnover
+   instructions and allocations. A failed answer capture leaves later cases eligible for capture.
+   A kept answer is saved only after the socket closes with no bytes left over.
+3. Each reader samples the clock just before starting `timeout` and starts no reading at or
+   past `STOP_AT`, 36 minutes from its own first step. This keeps each reader's checkout,
+   tool setup and download within its budget. The split addresses the earlier serial run that spent
+   its budget before completing allocation rows ([#2848 Request Cost can spend its 36-minute budget before counting every allocation row](https://github.com/corten-run/corten/issues/2848)).
    Otherwise the job gives the reading the
    remaining time at that sample, at most 120 seconds. A launch can cross the cutoff after
-   the sample, and a stopped run can take 10 more seconds to end. The six minutes left for
-   the table are a reserve, not a guarantee. The checkout, the toolchain and the builds are
-   not held to those 36 minutes: the workflow's 42-minute job limit bounds everything, and
-   if setup or builds spend it there is no table. Turnover runs last inside those limits.
+   the sample, and a stopped run can take 10 more seconds to end. The 42-minute job limit
+   leaves time to seal and upload the part, not a guarantee.
    A failed reading, including a turnover allocation window with a non-multiple, gets one
    retry (at most two attempts) in the same job if time remains. The job keeps the status
    and timing for statuses 124 and 137, and otherwise the kit's error, its last line or its
    exit status. If neither attempt gives a count, the summary says `no figure` for the row
    and lists each reason under **Runs that gave no figure**. A reading is never taken again
    for its figure.
-4. Runs `compare.mjs` on the two builds' directories with the pull request's description, and
+4. The verdict verifies the two parts against the checkout, run and attempt, build records,
+   and exact disjoint file inventories before assembling the original comparison input. A
+   missing, wrong or failed part cannot pass as a scope skip. Cancellation or a skipped
+   comparison on a counted run cannot count as a completed verdict. To retry an infrastructure
+   failure, rerun all jobs: the verdict does not combine artifacts across attempts. It runs
+   `compare.mjs` on the joined directories with the pull request's description, and
    writes what it prints to the job's summary: for each case base, head, the difference and
    the percent, every count of every run with its longest window and the most that other
    threads ran in one, the allocator's calls, every idle run's live growth in bytes with its
    resident growth and what base's runs allow, each idle run's line with its resident
    before, after, growth and page size, each attempt that gave
    no figure, and one
-   line of verdict. Its exit status is the job's.
+   line of verdict. The summary names the compiler that built the probes, and the CPU model,
+   tools and elapsed readings for each part. The required job passes only when the scope proves
+   there is nothing to count or the comparison completes and passes.
 
 The hosted job starts with a fresh directory. When reusing one locally, `job.sh read` clears
 known readings and case captures from both sides before looking for a probe or checking the
@@ -839,7 +893,8 @@ reading must carry the sweep proof.
 
 An ordinary answer capture contains one whole answer by its `Content-Length`, with nothing
 after it, and must match the case. The post-body pair instead has two length-framed answers in
-order, each checked against its request. A switch capture contains the 101 head and exactly
+order, each checked against its request. An abandoned-upload capture keeps the exact interim
+100 before its length-framed 503; neither frame may be missing. A switch capture contains the 101 head and exactly
 the expected WebSocket close frame. There is no `Content-Length` or `Transfer-Encoding` on
 that 101: the client reads through EOF, and the comparator bypasses the length parser and checks
 the complete saved bytes with the case oracle. The unsendable head capture also bypasses the
