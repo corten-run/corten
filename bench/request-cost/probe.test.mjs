@@ -108,14 +108,28 @@ test("standalone refusal counts need a serving reactor turn before EOF, on every
   const shut = "SYSCALL[7,1](48) sys_shutdown ( 4, 1 ) [sync] --> Success(0x0)";
   const waiting = "SYSCALL[7,1](45) sys_recvfrom ( 4, 0x1, 1, 0, 0x0, 0x0 ) [sync] --> Failure(0xb)";
   const park = "SYSCALL[7,1](232) sys_epoll_wait ( 3, 0xabc, 1024, 35 ) --> [async] ...";
+  const ready = "SYSCALL[7,1](232) ... [async] --> Success(0x1)";
+  const timeout = ready.replace("0x1", "0x0");
   const eof = read.replace("0x12", "0x0");
   const closed = "SYSCALL[7,1](3) sys_close ( 4 ) [sync] --> Success(0x0)";
   const request = [accept, read, shut];
-  const good = [...request, waiting, park, eof, closed];
+  const good = [...request, waiting, park, ready, eof, closed];
   const plan = { end: 18, connections: 2 };
-  assert.deepEqual(await checkRefusalClose([...good, ...good], plan),
+  const stillWaiting = waiting.replace("1, 0,", "4096, 0,");
+  const twoReadyPolls = [...request, waiting, stillWaiting, park, ready.replace("0x1", "0x2"), stillWaiting, park, ready, eof, closed];
+  assert.deepEqual(await checkRefusalClose([...good, ...twoReadyPolls], plan),
+    { end: 18, close: REFUSAL_CLOSE_SEQUENCE, drained: 2 });
+  // An observed timeout and a later completed poll do not identify what woke the reactor.
+  assert.deepEqual(await checkRefusalClose([...good, ...request, waiting, park, timeout, park, ready, eof, closed], plan),
     { end: 18, close: REFUSAL_CLOSE_SEQUENCE, drained: 2 });
   for (const bad of [
+    [accept, shut, waiting, park, ready, read, eof, closed],
+    [...request, waiting, park, timeout, park, eof, closed],
+    [...request, waiting, park, park, ready, eof, closed],
+    [...request, waiting, park, eof, ready, closed],
+    [...request, waiting, park, ready.replace("(232)", "(281)"), eof, closed],
+    [...request, waiting, park, ready.replace("Success(0x1)", "Failure(0x4)"), eof, closed],
+    [...request, waiting, park, eof, closed],
     [park, ...request, waiting, eof, closed],
     [...request, park, waiting, eof, closed],
     [...request, waiting, eof, park, closed],
@@ -142,7 +156,7 @@ test("standalone refusal counts need a serving reactor turn before EOF, on every
     await assert.rejects(live.waitingForFin(1, AbortSignal.timeout(12)), expires);
     appendFileSync(trace, "\n");
     await live.waitingForFin(1, AbortSignal.timeout(100));
-    appendFileSync(trace, eof + "\n");
+    appendFileSync(trace, ready + "\n" + eof + "\n");
     await assert.rejects(live.drained(1, AbortSignal.timeout(12)), expires);
     appendFileSync(trace, closed + "\n");
     await live.drained(1, AbortSignal.timeout(100));

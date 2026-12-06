@@ -245,7 +245,8 @@ test("standalone refusal figures need the parked FIN receipt in every window; th
       assert.notEqual(figure(JSON.stringify(run), expect[file]), null, file);
       for (const wrong of [
         undefined, { ...good, case: "close-own" }, { ...good, port: "8080" }, { ...good, port: 65536 },
-        { ...good, close: POST_CLOSE_SEQUENCE }, { ...good, end: good.end - 1 }, { ...good, drained: WARM },
+        { ...good, close: POST_CLOSE_SEQUENCE }, { ...good, close: "parked-fin/v1" },
+        { ...good, end: good.end - 1 }, { ...good, drained: WARM },
       ]) {
         last.refusalClose = wrong;
         assert.equal(figure(JSON.stringify(run), expect[file]), null, file);

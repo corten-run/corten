@@ -485,9 +485,12 @@ The four standalone refusals with Corten's connection on (leading empty lines, t
 and long method heads, and too many request fields) hold the client's FIN. On each serial
 socket, the serving thread must shut its write side, try a one-byte receive and get
 would-block, then enter a reactor poll with a nonzero timeout. Only then does the driver
-send FIN. The finished trace must also account for every request byte and prove EOF and close
-on that same accepted socket, for both warm-up and counted connections. Instructions and
-allocations carry a separate `parked-fin/v1` receipt; an older receipt without this proof
+send FIN. The finished trace must account for all request bytes before shut-write, pair
+each nonzero-timeout poll during drain with its return, and prove EOF and close on the same
+accepted socket. A poll can return zero (timeout) or the number of ready events. The receipt
+does not say whether FIN woke a poll, or subtract the instructions of intervening reactor
+turns. This applies to both warm-up and counted connections. Instructions and
+allocations carry a separate `parked-fin/v2` receipt; an older receipt without this proof
 does not count for these four rows in the current reader. Use its own kit to read an old
 report.
 
