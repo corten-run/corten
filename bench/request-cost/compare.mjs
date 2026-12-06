@@ -63,7 +63,7 @@ import { allocatorTotals, isAllocatorCalls, nonRequestCalls, watchSweep } from "
 import { COUNTED, FLOOR_WORD, TURNOVER_ALLOCATION_PACE, WARM, checkIdleSample, idleRise, median, sent } from "./figures.mjs";
 import { REFUSAL, builtWithoutOwnHttp1 } from "./own-http1.mjs";
 import { cases, postReadBounds, recorded } from "./requests.mjs";
-import { POST_CLOSE_SEQUENCE } from "./split-reads.mjs";
+import { POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
 
 /** Idle readings taken on each build, and the counts of a case `count.mjs` takes in a run. */
 export const RUNS = 3;
@@ -163,9 +163,16 @@ export function figure(text, expect, refused) {
   const whole = (/** @type {unknown} */ n) => Number.isSafeInteger(n) && /** @type {number} */ (n) >= 0;
   const scenario = cases[String(expect.case)];
   const turnover = scenario?.turnover;
-  const witnessed = (/** @type {any} */ receipt) => {
+  const validPort = (/** @type {number} */ port) => Number.isSafeInteger(port) && port >= 1 && port <= 65535;
+  const witnessedRefusal = (/** @type {any} */ receipt) => {
+    if (!scenario?.parkedFin) return receipt === undefined;
+    return receipt?.case === expect.case && validPort(receipt.port) &&
+      receipt.close === REFUSAL_CLOSE_SEQUENCE && receipt.end === scenario.request(receipt.port).length &&
+      receipt.drained === WARM + found.requests;
+  };
+  const witnessedPost = (/** @type {any} */ receipt) => {
     if (!scenario?.afterPost) return true;
-    if (receipt?.case !== expect.case || !Number.isSafeInteger(receipt.port) || receipt.port < 1 || receipt.port > 65535) return false;
+    if (receipt?.case !== expect.case || !validPort(receipt.port)) return false;
     const { head, bodyEnd, end } = postReadBounds(scenario.request(receipt.port));
     const connections = WARM + found.requests;
     if (scenario.own ? receipt.close !== POST_CLOSE_SEQUENCE || receipt.drained !== connections
@@ -181,7 +188,7 @@ export function figure(text, expect, refused) {
     const sound = ["allocations", "frees"].every((kind) => whole(found[kind]) && (!turnover || (
       whole(found.serving?.[kind]) && whole(found.others?.[kind]) && found[kind] === found.serving[kind] + found.others[kind]
     )));
-    if (!sound || found.allocations < found.requests || !witnessed(found.postReads)) return null;
+    if (!sound || found.allocations < found.requests || !witnessedPost(found.postReads) || !witnessedRefusal(found.refusalClose)) return null;
     if (turnover) {
       if (found.pace?.batch !== TURNOVER_ALLOCATION_PACE.batch || found.pace?.pauseMs !== TURNOVER_ALLOCATION_PACE.pauseMs) return null;
       const sweep = swept(found);
@@ -222,7 +229,7 @@ export function figure(text, expect, refused) {
   if (!Array.isArray(counts) || !Array.isArray(windows) || counts.length !== RUNS || windows.length !== RUNS || found.median !== median(counts)) return null;
   const sound = windows.every((window, at) => {
     if (!window || !whole(window.instructions) || window.instructions < found.requests || counts[at] !== Math.round(window.instructions / found.requests) || !Number.isFinite(window.seconds) || window.seconds < 0 || !whole(window.others) || !whole(window.threads)) return false;
-    if (!witnessed(window.postReads)) return false;
+    if (!witnessedPost(window.postReads) || !witnessedRefusal(window.refusalClose)) return false;
     if (!turnover) return true;
     const sweep = swept(window);
     return whole(window.serving) && window.serving >= found.requests && window.instructions === window.serving + window.others &&
@@ -313,8 +320,8 @@ function taken(directory, { file, expect }, digest) {
 }
 
 /**
- * A case's capture: one whole answer the case must get, or the probe's exact refusal and no
- * capture at all. A directory with both files has contradictory evidence.
+ * A case's capture: the bytes the case must get (empty for a silent close), or the probe's
+ * exact refusal and no capture at all. A directory with both files has contradictory evidence.
  * @param {string} directory @param {string} name
  * @returns {{ bytes: Buffer, why: string | null, unsupported?: string }}
  */
@@ -329,7 +336,7 @@ function captured(directory, name) {
     return { bytes, why: "the refusal is not the probe's own line" };
   }
   try {
-    if (bytes.length === 0) return { bytes, why: "no capture" };
+    if (!present || (bytes.length === 0 && cases[name]?.turnover !== "no-answer")) return { bytes, why: "no capture" };
     return { bytes, why: recorded(name, bytes).why };
   } catch (error) {
     return { bytes, why: /** @type {Error} */ (error).message };

@@ -6,15 +6,18 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { RUNS, STOPPED, allocatorReport, compare, declared, figure, over, readings } from "./compare.mjs";
 import { WARM, median } from "./figures.mjs";
+import { REFUSAL } from "./own-http1.mjs";
+import * as release from "./release.mjs";
+import { differences, releaseAnswer } from "./release-differences.mjs";
 import { cases, postReadBounds } from "./requests.mjs";
-import { POST_CLOSE_SEQUENCE } from "./split-reads.mjs";
+import { POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
 import { answer } from "./test-answer.mjs";
 
 const CASES = Object.keys(cases).length;
@@ -87,12 +90,15 @@ function printed(file, measured, page = 4_096) {
     case: of.case, port, head, end, starts: Array(connections).fill(0),
     ...(scenario.own && { close: POST_CLOSE_SEQUENCE, drained: connections }),
   } } : {};
+  const refusal = scenario?.parkedFin ? { refusalClose: {
+    case: of.case, port, end: scenario.request(port).length, close: REFUSAL_CLOSE_SEQUENCE, drained: connections,
+  } } : {};
   if (of.kind === "instructions") {
     const counts = /** @type {number[]} */ (measured);
     const others = turnover ? 100_243 : 243;
     const windows = counts.map((each) => {
       const instructions = each * of.requests;
-      return { instructions, seconds: turnover ? 2.2 : 0.9, others, threads: 1, ...(turnover && { serving: instructions - others, watchFrees, watchProfiles }), ...post };
+      return { instructions, seconds: turnover ? 2.2 : 0.9, others, threads: 1, ...(turnover && { serving: instructions - others, watchFrees, watchProfiles }), ...post, ...refusal };
     });
     return JSON.stringify({ ...of, counts, median: median(counts), windows }) + "\n";
   }
@@ -103,7 +109,7 @@ function printed(file, measured, page = 4_096) {
       serving: { allocations, frees: frees - otherFrees, calls: { malloc: allocations, free: frees - otherFrees } },
       others: { allocations: 0, frees: otherFrees }, watchFrees, watchProfiles, pace: { batch: 160, pauseMs: 1250 },
     };
-    return JSON.stringify({ ...of, allocations, frees, calls: { free: frees, malloc: allocations }, ...split, ...post }) + "\n";
+    return JSON.stringify({ ...of, allocations, frees, calls: { free: frees, malloc: allocations }, ...split, ...post, ...refusal }) + "\n";
   }
   const grown = /** @type {number} */ (measured) * page;
   // Resident memory is whole pages, so the reading before is one too, in either page size.
@@ -142,6 +148,420 @@ const readCounted = "Read from the description: `Request path: counted`, at line
 const readMeasured = "Read from the description: `Request path: measured`, at line 1.";
 /** The verdict's line of a table. @param {string} markdown */
 const verdict = (markdown) => /** @type {string} */ (markdown.split("\n").find((line) => line.startsWith("**")));
+
+const RELEASE = { tag: "v0.3.1", base: "907da923b9088fde5f433be20d61613e41d91777", head: "a".repeat(40), kit: "b".repeat(40) };
+const { releaseReadings, releaseReport } = release;
+const legacy = (name) => {
+  if (!name.startsWith("prefill-")) {
+    const body = '{"title":"Not Found","status":404}';
+    return Buffer.from(`HTTP/1.1 404 Not Found\r\ncontent-type: application/problem+json\r\ncontent-length: ${body.length}\r\nvary: accept-encoding\r\ndate: -\r\n\r\n${body}`);
+  }
+  const [head, doc] = answer(name).toString("latin1").split("\r\n\r\n");
+  const body = name === "prefill-f32" ? doc.replace('value="335545.10"', 'value="335545.09"') : doc.replace('value="0.35"', 'value="0"');
+  return Buffer.from(`${head.replace(/content-length: \d+/, `content-length: ${body.length}`)}\r\n\r\n${body}`, "latin1");
+};
+
+function releaseBuilds(t, { baseOwn = false, headOwn = true, baseGet = null, headGet = null,
+  sameProbe = false, identity = RELEASE, beforeAnswers = () => {}, afterDigests = () => {} } = {}) {
+  const paths = builds(t);
+  const root = dirname(paths.base);
+  const bin = join(root, "bin");
+  mkdirSync(bin);
+  for (const side of ["base", "head"]) {
+    const built = Buffer.from(sameProbe ? "same probe" : side);
+    const capability = (side === "base" ? baseOwn : headOwn) ? "with\n" : "without\n";
+    writeFileSync(join(bin, identity[side]), built);
+    writeFileSync(join(bin, identity[side] + ".own-http1"), capability);
+    writeFileSync(join(paths[side], "commit"), identity[side] + "\n");
+    writeFileSync(join(paths[side], "own-http1"), capability);
+    writeFileSync(join(paths[side], "sha256"), createHash("sha256").update(built).digest("hex") + "\n");
+  }
+  for (const name of differences(identity.base).keys()) {
+    writeFileSync(join(paths.base, "answers", name + ".http"), legacy(name));
+    if (name.startsWith("connect-")) {
+      const extra = name === "connect-tunnel" ? "content-type: text/plain; charset=utf-8\r\n" : "";
+      const captured = answer(name).toString("latin1").replace("\r\ndate:", `\r\n${extra}vary: accept-encoding\r\ndate:`);
+      writeFileSync(join(paths.head, "answers", name + ".http"), captured, "latin1");
+    }
+    for (const { file } of readings().filter(({ expect }) => expect.case === name)) {
+      for (const side of ["base", "head"]) unlinkSync(join(paths[side], file));
+    }
+  }
+  for (const [side, own] of [["base", baseOwn], ["head", headOwn]]) {
+    if (own) continue;
+    for (const name of Object.keys(cases).filter((name) => cases[name].own)) {
+      unlinkSync(join(paths[side], "answers", name + ".http"));
+      writeFileSync(join(paths[side], "answers", name + ".unsupported"), REFUSAL + "\n");
+      for (const { file, expect: shape } of readings().filter(({ expect }) => expect.case === name)) {
+        writeFileSync(join(paths[side], file), JSON.stringify({ ...shape, unsupported: REFUSAL }));
+      }
+    }
+  }
+  if (baseGet) writeFileSync(join(paths.base, "count-get.json"), printed("count-get.json", baseGet));
+  if (headGet) writeFileSync(join(paths.head, "count-get.json"), printed("count-get.json", headGet));
+  beforeAnswers(paths);
+  const { collectionId } = release.beginReleaseReadings(root, identity);
+  const historic = [...differences(identity.base).keys()];
+  const groups = [
+    ["historical", historic],
+    ["kept", names.filter((name) => !historic.includes(name) && !cases[name].turnover)],
+    ["turnover", names.filter((name) => !historic.includes(name) && cases[name].turnover)],
+  ];
+  for (const [group, names] of groups) {
+    for (const [side, own] of [["base", baseOwn], ["head", headOwn]]) {
+      const digests = names.map((name) => {
+        const file = name + (cases[name].own && !own ? ".unsupported" : ".http");
+        return `${collectionId} ${file} ${createHash("sha256").update(readFileSync(join(paths[side], "answers", file))).digest("hex")}`;
+      });
+      afterDigests(paths, side, group, digests, collectionId);
+      release.recordReleaseAnswers(root, identity, side, group, collectionId, digests);
+    }
+  }
+  const record = join(root, "release-readings");
+  const rows = releaseReadings(identity.base).flatMap(({ file }) => ["base", "head"].map((side) => {
+    const sum = createHash("sha256").update(readFileSync(join(paths[side], file))).digest("hex");
+    return `${collectionId} ${side} ${file} ${sum}\n`;
+  }));
+  writeFileSync(record, rows.join(""), { flag: "a" });
+  return { root, ...paths, collectionId, seal: () => release.sealRelease(root, identity, collectionId) };
+}
+
+test("the release tag alone selects the five exact historical answers, not the ordinary PR oracle", () => {
+  const changed = ["prefill-f32", "prefill-f64", "options-star", "connect-tunnel", "connect-portless"];
+  assert.deepEqual([...differences(RELEASE.base).keys()], changed);
+  assert.deepEqual(releaseReadings(RELEASE.base), readings().filter(({ expect }) => !changed.includes(expect.case)));
+  assert.deepEqual(releaseReadings(RELEASE.head), readings());
+  for (const name of changed) {
+    const old = legacy(name);
+    assert.equal(releaseAnswer(RELEASE.base, "base", name, old).why, null);
+    assert.equal(releaseAnswer(RELEASE.base, "head", name, answer(name)).why, null);
+    assert.notEqual(releaseAnswer(RELEASE.base, "head", name, old).why, null);
+    assert.notEqual(releaseAnswer(RELEASE.head, "base", name, old).why, null);
+    assert.notEqual(releaseAnswer(RELEASE.base, "base", name, answer(name)).why, null);
+    assert.notEqual(releaseAnswer(RELEASE.base, "base", name, Buffer.concat([old, Buffer.from("x")])).why, null);
+  }
+});
+
+test("a published maintenance-branch tag and a newer main candidate bind as exact separate commits", (t) => {
+  const at = mkdtempSync(join(tmpdir(), "request-cost-release-pair-"));
+  t.after(() => rmSync(at, { recursive: true, force: true }));
+  const checkout = join(at, "bench", "request-cost");
+  mkdirSync(checkout, { recursive: true });
+  for (const file of readdirSync(kit).filter((file) => file.endsWith(".mjs"))) {
+    copyFileSync(join(kit, file), join(checkout, file));
+  }
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
+  const run = (program, args) => spawnSync(program, args, { cwd: at, env, encoding: "utf8" });
+  const git = (...args) => {
+    const result = run("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", ...args]);
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trimEnd();
+  };
+  const commit = (message) => {
+    git("commit", "--allow-empty", "-qm", message);
+    return git("rev-parse", "HEAD");
+  };
+  git("init", "-qb", "main");
+  git("add", "bench");
+  const common = commit("fork point");
+  git("switch", "-qc", "maintenance");
+  const base = commit("patch release");
+  git("tag", "v0.3.1", base);
+  git("switch", "-q", "main");
+  const head = commit("candidate on main");
+  const bind = (candidate) => run(process.execPath, [join(checkout, "release.mjs"), "pair", "v0.3.1", candidate]);
+  const result = bind(head);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), { tag: "v0.3.1", base, head, kit: head });
+  const out = join(at, "builds");
+  const bin = join(out, "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(out, "release-pair.json"), result.stdout);
+  const expectedPins = [];
+  for (const [side, commit, capability] of [["base", base, "without"], ["head", head, "with"]]) {
+    const files = join(out, side);
+    const sum = createHash("sha256").update(side).digest("hex");
+    mkdirSync(files);
+    writeFileSync(join(bin, commit), side);
+    writeFileSync(join(bin, `${commit}.own-http1`), `${capability}\n`);
+    writeFileSync(join(files, "commit"), `${commit}\n`);
+    writeFileSync(join(files, "sha256"), `${sum}\n`);
+    writeFileSync(join(files, "own-http1"), `${capability}\n`);
+    expectedPins.push(`${side} ${commit} ${sum} ${capability}`);
+  }
+  const begin = run(process.execPath, [join(checkout, "release.mjs"), "begin", out]);
+  assert.equal(begin.status, 0, begin.stderr);
+  const [collectionId, ...pins] = begin.stdout.trim().split("\n");
+  assert.match(collectionId, /^[0-9a-f-]{36}$/);
+  assert.equal(JSON.parse(readFileSync(join(out, "release-answers"), "utf8")).collectionId, collectionId);
+  assert.deepEqual(pins, expectedPins);
+  assert.match(bind(common).stderr, /the candidate predates the release branch/);
+  assert.match(bind(base).stderr, /the candidate is the release itself/);
+  writeFileSync(join(checkout, "untracked.mjs"), "");
+  assert.match(bind(head).stderr, /commit the kit before collecting release evidence/);
+});
+
+test("the release report keeps every equivalent reading and explains exclusions with exact answers", (t) => {
+  const at = releaseBuilds(t);
+  const report = releaseReport(at.root, RELEASE);
+  assert.equal(report.base, RELEASE.base);
+  assert.equal(report.head, RELEASE.head);
+  assert.ok(report.casesCompared.includes("get"));
+  assert.ok(report.casesCompared.includes("prefill-f32-exact"));
+  assert.equal(report.notCompared.find((row) => row.case === "connect-tunnel").answers.length, 2);
+  assert.deepEqual(report.notCompared.find((row) => row.case === "get-own").unavailable, ["base"]);
+  assert.equal(report.readings.length, releaseReadings(RELEASE.base).length);
+  assert.equal(report.readings.find((row) => row.file === "count-get-own.json").base, null);
+  assert.ok(report.readings.find((row) => row.file === "count-get-own.json").head.median > 0);
+});
+
+test("release comparisons refuse missing counts, changed probe identity and unexplained wire differences", (t) => {
+  const at = releaseBuilds(t);
+  const reading = join(at.head, "count-get.json");
+  const observed = readFileSync(reading);
+  unlinkSync(reading);
+  assert.throws(() => releaseReport(at.root, RELEASE), /count-get\.json/);
+  writeFileSync(reading, Buffer.concat([observed, Buffer.from("failed")]));
+  assert.throws(() => releaseReport(at.root, RELEASE), /head count-get\.json: no whole figure/);
+  writeFileSync(reading, observed);
+  const binary = join(at.root, "bin", RELEASE.head);
+  writeFileSync(binary, "replacement");
+  assert.throws(() => releaseReport(at.root, RELEASE), /head probe checksum changed/);
+  writeFileSync(binary, "head");
+  const different = releaseBuilds(t, { beforeAnswers({ base }) {
+    writeFileSync(join(base, "answers", "get.http"), answer("get").toString().replace("\r\ndate", "\r\nx-example: changed\r\ndate"));
+  } });
+  assert.throws(() => releaseReport(different.root, RELEASE), /get: unexplained wire difference/);
+  assert.throws(() => releaseBuilds(t, { beforeAnswers({ base }) {
+    writeFileSync(join(base, "answers", "options-star.http"), answer("options-star"));
+  } }), /base options-star: not a 404/);
+});
+
+test("the release candidate cannot lose the tag's own HTTP/1 capability", (t) => {
+  const at = releaseBuilds(t, { baseOwn: true, headOwn: false });
+  assert.throws(() => releaseReport(at.root, RELEASE), /candidate lost App::own_http1/);
+});
+
+test("a sealed release binds figures and answers to their exact probe", (t) => {
+  const at = releaseBuilds(t, { headGet: [21_000, 21_000, 21_001] });
+  const slot = join(at.head, "count-get.json");
+  const get = join(at.head, "answers", "get.http");
+  const counted = readFileSync(slot);
+  copyFileSync(join(at.base, "count-get.json"), slot);
+  assert.throws(at.seal, /head count-get\.json: does not match the collection record/);
+  writeFileSync(slot, counted);
+  at.seal();
+  const check = () => release.sealedReleaseReport(at.root, RELEASE);
+  assert.equal(check().readings.find(({ file }) => file === "count-get.json").overTwoPercent, true);
+  copyFileSync(join(at.base, "count-get.json"), slot);
+  assert.throws(check, /head count-get\.json: does not match the collection record/);
+  writeFileSync(slot, counted);
+  writeFileSync(get, readFileSync(get, "latin1").replace("date: -", "date: after sealing"), "latin1");
+  assert.throws(check, /head get\.http: does not match the answer record/);
+  const journal = join(at.root, "release-answers");
+  const sum = createHash("sha256").update(readFileSync(get)).digest("hex");
+  writeFileSync(journal, readFileSync(journal, "utf8").replace(/^([0-9a-f-]{36} head kept get\.http )[0-9a-f]{64}$/m, `$1${sum}`));
+  assert.throws(check, /release seal does not match the accepted bytes/);
+});
+
+test("an answer replaced before sealing cannot pass as the other build's equivalent answer", (t) => {
+  const at = releaseBuilds(t, { beforeAnswers({ head }) {
+    const file = join(head, "answers", "get.http");
+    writeFileSync(file, readFileSync(file, "latin1").replace("\r\ndate:", "\r\nx-example: changed\r\ndate:"), "latin1");
+  } });
+  copyFileSync(join(at.base, "answers", "get.http"), join(at.head, "answers", "get.http"));
+  assert.throws(at.seal, /head get\.http: does not match the answer record/);
+  assert.ok(!existsSync(join(at.root, "release-complete")));
+});
+
+test("repeat instruction counts that disagree on the same binary are not regressions or silent equivalence", (t) => {
+  const identity = { ...RELEASE, base: "c".repeat(40) };
+  for (const [base, head, inconsistent] of [
+    [20_000, 21_000, true], [21_000, 20_000, true], [20_000, 20_400, undefined], [20_000, 20_000, undefined],
+  ]) {
+    const at = releaseBuilds(t, { baseOwn: true, sameProbe: true, identity, baseGet: [base, base, base], headGet: [head, head, head] });
+    const report = releaseReport(at.root, identity);
+    const get = report.readings.find(({ file }) => file === "count-get.json");
+    assert.equal(report.sameProbe, true);
+    assert.equal(get.sameProbeInconsistent, inconsistent);
+    assert.equal(get.overTwoPercent, undefined);
+  }
+});
+
+test("a file replaced between capture and recording cannot supply a fresh digest", (t) => {
+  for (const [group, file, pattern] of [
+    ["kept", "get.http", /head get\.http: does not match the capture digest/],
+    ["historical", "options-star.http", /head options-star\.http: does not match the capture digest/],
+  ]) {
+    assert.throws(() => releaseBuilds(t, { afterDigests(paths, side, phase) {
+      if (side !== "head" || phase !== group) return;
+      const target = join(paths.head, "answers", file);
+      writeFileSync(target, readFileSync(target, "latin1").replace("\r\ndate:", "\r\nx-example: replacement\r\ndate:"), "latin1");
+    } }), pattern);
+  }
+});
+
+test("an old capture cannot join a second collection even if both journal headers changed", (t) => {
+  assert.throws(() => releaseBuilds(t, { afterDigests(paths, side, group) {
+    if (side !== "base" || group !== "historical") return;
+    for (const name of ["release-readings", "release-answers"]) {
+      const file = join(dirname(paths.base), name);
+      const header = JSON.parse(readFileSync(file, "utf8"));
+      header.collectionId = "11111111-1111-4111-8111-111111111111";
+      writeFileSync(file, JSON.stringify(header) + "\n");
+    }
+  } }), /answer record is for a different collection/);
+});
+
+test("release sealing refuses an incomplete, duplicated or foreign collection record", (t) => {
+  const at = releaseBuilds(t);
+  const path = join(at.root, "release-readings");
+  const [header, first, second, ...rest] = readFileSync(path, "utf8").split("\n");
+  const { seal } = at;
+  writeFileSync(path, [header, first, ...rest].join("\n"));
+  assert.throws(seal, /release collection does not cover the exact plan/);
+  writeFileSync(path, [header, first, first, ...rest].join("\n"));
+  assert.throws(seal, /does not match the collection record/);
+  const foreign = JSON.parse(header);
+  foreign.probes.head.sha256 = foreign.probes.base.sha256;
+  writeFileSync(path, [JSON.stringify(foreign), first, second, ...rest].join("\n"));
+  assert.throws(seal, /release collection is for different builds/);
+  writeFileSync(path, [header, first, second, ...rest].join("\n"));
+  seal();
+});
+
+test("release sealing refuses missing, duplicate, wrong-side, wrong-group or foreign-probe answer records", (t) => {
+  const at = releaseBuilds(t);
+  const path = join(at.root, "release-answers");
+  const journal = readFileSync(path, "utf8");
+  const [header, first, second, ...rest] = journal.split("\n");
+  const { seal } = at;
+  unlinkSync(path);
+  assert.throws(seal, /release-answers/);
+  for (const [lines, reason] of [
+    [[header, first, ...rest], /answer record does not cover the exact plan/],
+    [[header, first, first, ...rest], /does not match the answer record/],
+    [[header, first.replace(/ base /, " head "), second, ...rest], /does not match the answer record/],
+    [[header, first.replace(/ historical /, " kept "), second, ...rest], /does not match the answer record/],
+    [[header, first, second, first, ...rest], /answer record does not cover the exact plan/],
+  ]) {
+    writeFileSync(path, lines.join("\n"));
+    assert.throws(seal, reason);
+  }
+  const foreign = JSON.parse(header);
+  foreign.probes.head.sha256 = foreign.probes.base.sha256;
+  writeFileSync(path, [JSON.stringify(foreign), first, second, ...rest].join("\n"));
+  assert.throws(seal, /answer record is for different builds/);
+  assert.throws(() => release.recordReleaseAnswers(at.root, RELEASE, "head", "kept", at.collectionId, []), /answer record is for different builds/);
+  writeFileSync(path, journal);
+  for (const extra of ["unknown.http", "get.unsupported"]) {
+    const file = join(at.head, "answers", extra);
+    writeFileSync(file, "unexpected");
+    assert.throws(seal, /head: answer files do not match the exact plan/);
+    unlinkSync(file);
+  }
+  for (const [name, pattern] of [
+    ["options-star.http", /base options-star\.http: does not match the answer record/],
+    ["get-own.unsupported", /base get-own\.unsupported: does not match the answer record/],
+  ]) {
+    const file = join(at.base, "answers", name);
+    const before = readFileSync(file);
+    writeFileSync(file, Buffer.concat([before, Buffer.from("\n")]));
+    assert.throws(seal, pattern);
+    writeFileSync(file, before);
+  }
+  seal();
+});
+
+test("a release cannot mix complete readings and captures from different runs of the same probes", (t) => {
+  const old = releaseBuilds(t);
+  const next = releaseBuilds(t, { headGet: [20_500, 20_500, 20_500] });
+  copyFileSync(join(old.root, "release-answers"), join(next.root, "release-answers"));
+  assert.throws(next.seal, /answer record is for a different collection/);
+});
+
+test("a release cannot splice a reading and its journal row from a different run of the same probes", (t) => {
+  const old = releaseBuilds(t, { headGet: [20_500, 20_500, 20_500] });
+  const next = releaseBuilds(t);
+  const reading = "count-get.json";
+  const slot = (line) => line.includes(`head ${reading} `);
+  const oldRows = readFileSync(join(old.root, "release-readings"), "utf8").split("\n");
+  const path = join(next.root, "release-readings");
+  const rows = readFileSync(path, "utf8").split("\n");
+  const earlier = oldRows.find(slot);
+  assert.ok(earlier && rows.some(slot));
+  copyFileSync(join(old.head, reading), join(next.head, reading));
+  writeFileSync(path, rows.map((row) => slot(row) ? earlier : row).join("\n"));
+  assert.throws(next.seal, /head count-get\.json: does not match the collection record/);
+});
+
+test("identical binaries cannot supply the two incompatible historical answers", (t) => {
+  const at = releaseBuilds(t, { baseOwn: true, sameProbe: true });
+  assert.throws(at.seal, /identical probes cannot prove declared wire differences/);
+});
+
+test("a reading omitted for a historical wire difference cannot appear in a release", (t) => {
+  const at = releaseBuilds(t);
+  const file = "count-options-star.json";
+  writeFileSync(join(at.head, file), printed(file, [20_000, 20_000, 20_000]));
+  assert.throws(at.seal, /head count-options-star\.json: outside the release plan/);
+});
+
+test("intentional release wire differences cannot hide unrelated headers or body content", (t) => {
+  const header = (text) => text.replace("\r\ndate:", "\r\nx-example: unexpected\r\ndate:");
+  for (const [name, change] of [
+    ...[...differences(RELEASE.base).keys()].map((name) => [name, header]),
+    ["prefill-f32", (text) => text.replace('lang="en"', 'lang="de"')],
+  ]) {
+    const at = releaseBuilds(t, { beforeAnswers({ head }) {
+      const file = join(head, "answers", `${name}.http`);
+      const actual = readFileSync(file, "latin1");
+      const changed = change(actual);
+      assert.notEqual(changed, actual);
+      writeFileSync(file, changed, "latin1");
+    } });
+    assert.throws(() => releaseReport(at.root, RELEASE), /outside the declared wire change/);
+  }
+});
+
+test("release comparisons normalize only build markers proved by each side's page", (t) => {
+  function markPages(paths, alter = (text) => text) {
+    for (const [side, digit] of [["base", "a"], ["head", "b"]]) {
+      const asset = `/corten/${digit.repeat(12)}/corten.js`;
+      const shell = digit.repeat(16);
+      const map = JSON.stringify({ imports: { corten: asset } });
+      const hash = createHash("sha256").update(map).digest("base64");
+      const buildMarkers = `<meta name="corten-shell" content="${shell}"><script type="importmap">${map}</script><script type="module" src="${asset}"></script>`;
+      for (const name of ["page", "prefill-f32", "prefill-f64"]) {
+        const file = join(paths[side], "answers", `${name}.http`);
+        const [head, page] = readFileSync(file, "latin1").split("\r\n\r\n");
+        const body = name === "page" ? page.replace("<!DOCTYPE html>", `<!DOCTYPE html>${buildMarkers}`)
+          : page.replace("</head>", `${buildMarkers}</head>`);
+        const captured = `${head.replace(/content-length: \d+/, `content-length: ${body.length}`)}\r\ncorten-shell: ${shell}\r\ncontent-security-policy: default-src 'none'; script-src 'self' 'sha256-${hash}';\r\n\r\n${body}`;
+        writeFileSync(file, side === "head" && name === "page" ? alter(captured) : captured);
+      }
+    }
+  }
+  const at = releaseBuilds(t, { beforeAnswers: markPages });
+  assert.deepEqual(releaseReport(at.root, RELEASE).buildMarkerDifferences.map((row) => row.case), ["page"]);
+  const identity = { ...RELEASE, base: "c".repeat(40) };
+  const identical = releaseBuilds(t, { baseOwn: true, sameProbe: true, identity, beforeAnswers: markPages });
+  assert.throws(identical.seal, /page: identical probes produced different answers/);
+  for (const alter of [
+    (text) => text.replace("default-src 'none'", "default-src 'self'"),
+    (text) => text.replace(/'sha256-[^']+'/, "'sha256-wrong'"),
+    (text) => text.replace('content="bbbbbbbbbbbbbbbb"', 'content="cccccccccccccccc"'),
+    (text) => text.replace(/src="\/corten\/b{12}/, 'src="/corten/cccccccccccc'),
+    (text) => text.replace("<!DOCTYPE html>", "<!DOCTYPE html> ").replace(/content-length: (\d+)/, (_, length) => `content-length: ${Number(length) + 1}`),
+  ]) {
+    const altered = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, (text) => {
+      const changed = alter(text);
+      assert.notEqual(changed, text);
+      return changed;
+    }) });
+    assert.throws(() => releaseReport(altered.root, RELEASE), /page: unexplained wire difference/);
+  }
+});
 
 test("the runs to take are every case's instructions, five at a depth of 16, every case's allocations and six idle readings three times", () => {
   const all = readings();
@@ -229,6 +649,36 @@ test("own post-body counts must all prove the current close sequence without cha
       }
     }
   }
+});
+
+test("standalone refusal figures need the parked FIN receipt in every window; the limits still apply", (t) => {
+  const names = ["empty-leading-lines-own", "long-method-head-own", "short-method-head-own", "many-request-fields-own"];
+  assert.deepEqual(Object.keys(cases).filter((name) => cases[name].parkedFin).sort(), names.toSorted());
+  for (const name of names) {
+    for (const [file, measured] of [[`count-${name}.json`, [20_000, 20_000, 20_002]], [`allocations-${name}.json`, [16_000, 16_000]]]) {
+      const run = JSON.parse(printed(file, measured));
+      const last = run.windows?.at(-1) ?? run;
+      const good = last.refusalClose;
+      assert.notEqual(figure(JSON.stringify(run), expect[file]), null, file);
+      for (const wrong of [
+        undefined, { ...good, case: "close-own" }, { ...good, port: "8080" }, { ...good, port: 65536 },
+        { ...good, close: POST_CLOSE_SEQUENCE }, { ...good, close: "parked-fin/v1" },
+        { ...good, end: good.end - 1 }, { ...good, drained: WARM },
+      ]) {
+        last.refusalClose = wrong;
+        assert.equal(figure(JSON.stringify(run), expect[file]), null, file);
+      }
+    }
+  }
+  const { base, head } = builds(t, (before, after) => {
+    before.count[names[0]] = [14_070, 14_070, 14_070];
+    after.count[names[0]] = [14_141, 14_141, 14_141];
+    after.allocations[names[0]] = [17_000, 17_000];
+  });
+  const report = compare(base, head, { description: counting });
+  assert.equal(report.holds, false);
+  assert.match(report.markdown, /runs 71 more instructions a request than base's 14,070, over the budget of 70/);
+  assert.match(report.markdown, /makes 1,000 more allocations in 1,000 requests/);
 });
 
 test("post-body differences are reported per connection, not per one of its requests", (t) => {
@@ -972,6 +1422,21 @@ test("builds that answer differently are said to and fail nothing; a case either
   }
 });
 
+test("silent refusal needs a present, empty capture on both builds", (t) => {
+  const { base, head } = builds(t);
+  assert.equal(compare(base, head, { description: counting }).status, 0);
+  const missing = join(base, "answers", "unsendable-head-own.http");
+  rmSync(missing);
+  const absent = compare(base, head, { description: counting });
+  assert.equal(absent.status, 1);
+  assert.match(verdict(absent.markdown), /`unsendable-head-own` has no answer on base \(`no capture`\)/);
+  writeFileSync(missing, "");
+  writeFileSync(join(head, "answers", "unsendable-head-own.http"), answer("close-own"));
+  const nonempty = compare(base, head, { description: counting });
+  assert.equal(nonempty.status, 1);
+  assert.match(verdict(nonempty.markdown), /`unsendable-head-own` has no answer on head \(`expected no answer bytes`\)/);
+});
+
 test("the comparison requires one OPTIONS answer and the declared CONNECT status", (t) => {
   const { base, head } = builds(t);
   assert.equal(compare(base, head, { description: counting }).status, 0);
@@ -1210,7 +1675,7 @@ test("every switch-on row validates head's evidence the same way with or without
     for (const name of OWNED) {
       const at = join(head, "answers", `${name}.http`);
       if (state === "missing" || state === "refused") rmSync(at);
-      if (state === "malformed") writeFileSync(at, answer(name).subarray(0, -1));
+      if (state === "malformed") writeFileSync(at, cases[name]?.turnover === "no-answer" ? "H" : answer(name).subarray(0, -1));
       if (state === "wrong case") writeFileSync(at, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
       if (state === "refused") writeFileSync(join(head, "answers", `${name}.unsupported`), `${WITHOUT}\n`);
     }

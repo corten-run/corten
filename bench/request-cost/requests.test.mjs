@@ -6,7 +6,7 @@ import { Answers, OWN, cases, countCases, masked, named, recorded, screenDocumen
 
 test("pipelined counts omit split, turnover and HTTP/1.0 cases and refuse them when named", () => {
   assert.deepEqual(countCases(undefined, 1), Object.keys(cases));
-  const notPipelined = /^(?:(?:switch|close|get-10|empty-leading-lines|(?:long|short)-method-head|post-long-(?:many-fields|method-byte)|many-request-fields)(?:-own)?|get-10-log-own)$/;
+  const notPipelined = /^(?:(?:switch|close|get-10|empty-leading-lines|(?:long|short)-method-head|post-long-(?:many-fields|method-byte)|many-request-fields)(?:-own)?|get-10-log-own|unsendable-head-own|quiet-timeout(?:-10)?-own)$/;
   assert.deepEqual(countCases(undefined, 16), Object.keys(cases).filter((name) => !name.includes("-split") && !notPipelined.test(name)));
   for (const name of ["get-10", "get-10-own", "get-10-log-own"]) {
     assert.throws(() => countCases(`get,${name}`, 16), /does not pipeline HTTP\/1\.0/);
@@ -14,7 +14,7 @@ test("pipelined counts omit split, turnover and HTTP/1.0 cases and refuse them w
   for (const name of ["unstaged-any-long-split", "unstaged-any-long-split-own"]) {
     assert.throws(() => countCases(`get,${name}`, 16), /one split head at a time/);
   }
-  for (const name of ["switch", "switch-own", "close", "close-own"]) {
+  for (const name of ["switch", "switch-own", "close", "close-own", "quiet-timeout-own", "quiet-timeout-10-own"]) {
     assert.throws(() => countCases(`get,${name}`, 16), /one request per connection/);
   }
 });
@@ -108,6 +108,27 @@ test("masking replaces the date and the tag and nothing else", () => {
   // A body that looks like a header line is left as it is.
   const body = answer("date: today\r\n");
   assert.equal(String(masked(body)), String(body));
+});
+
+test("saved quiet-timeout captures keep the selected HTTP version and connection fields", () => {
+  const headers = "content-length: 0\r\ncache-control: private, no-store\r\n";
+  const old = Buffer.from(`HTTP/1.0 503 Service Unavailable\r\n${headers}\r\n`);
+  const current = Buffer.from(`HTTP/1.1 503 Service Unavailable\r\n${headers}connection: close\r\n\r\n`);
+  assert.deepEqual(recorded("quiet-timeout-10-own", old), { bytes: old, why: null });
+  assert.deepEqual(recorded("quiet-timeout-own", current), { bytes: current, why: null });
+  assert.match(String(recorded("quiet-timeout-10-own", current).why), /not a 503/);
+  assert.match(String(recorded("quiet-timeout-own", old).why), /not a 503/);
+  const wronglyClosed = Buffer.from(String(current).replace("HTTP/1.1", "HTTP/1.0"));
+  assert.match(String(recorded("quiet-timeout-10-own", wronglyClosed).why), /unexpected Connection field/);
+});
+
+test("a capture expected to be silent is held to the expectation it is given, not the named case's", () => {
+  const empty = Buffer.alloc(0);
+  assert.deepEqual(recorded("unsendable-head-own", empty), { bytes: empty, why: null });
+  assert.equal(recorded("unsendable-head-own", Buffer.from("HTTP/1.1 200 OK\r\n\r\n")).why, "expected no answer bytes");
+  const silent = { ...cases["unsendable-head-own"] };
+  assert.deepEqual(recorded("get", empty, silent), { bytes: empty, why: null });
+  assert.equal(recorded("get", Buffer.from("x"), silent).why, "expected no answer bytes");
 });
 
 test("a post-body capture keeps both complete answers in order and masks only their own heads", () => {
@@ -228,10 +249,13 @@ test("each case is its request, byte for byte, to its configuration", () => {
     ...Object.fromEntries(own.map((name) => [`${name}-own`, [...expected[/** @type {keyof typeof expected} */ (name)], "own"]])),
     "get-handed-own": [...expected.get, "own", "post"],
     "get-10-log-own": [...expected["get-10"], "own", "log"],
+    "unsendable-head-own": ["unsendable-head", `GET /unsendable-head HTTP/1.1\r\n${host}\r\n`, "no-answer", "own"],
+    "quiet-timeout-own": ["quiet", `GET /wait HTTP/1.1\r\n${host}\r\n`, "close", "fin-1.1", "own"],
+    "quiet-timeout-10-own": ["quiet", `GET /wait HTTP/1.0\r\n${host}\r\n`, "close", "fin-1.0", "own"],
   };
   assert.deepEqual(
     Object.fromEntries(
-      Object.entries(cases).map(([name, { configuration, hosts, own, accessLog, request, before, afterPost, turnover }]) => [name, [configuration, request(8123).latin1Slice(), ...(hosts === undefined ? [] : [hosts]), ...(turnover ? [turnover] : []), ...(afterPost ? ["after-post"] : []), ...(own ? ["own"] : []), ...(before ? [before] : []), ...(accessLog ? ["log"] : [])]]),
+      Object.entries(cases).map(([name, { configuration, hosts, own, accessLog, request, before, afterPost, turnover, quiet }]) => [name, [configuration, request(8123).latin1Slice(), ...(hosts === undefined ? [] : [hosts]), ...(turnover ? [turnover] : []), ...(quiet ? [`fin-${quiet}`] : []), ...(afterPost ? ["after-post"] : []), ...(own ? ["own"] : []), ...(before ? [before] : []), ...(accessLog ? ["log"] : [])]]),
     ),
     all,
   );
@@ -241,7 +265,8 @@ test("each case is its request, byte for byte, to its configuration", () => {
     assert.equal(on, true, name);
     const changed = name === "empty-leading-lines" ? { status: 400, body: "" }
       : ["long-method-head", "post-long-many-fields", "post-long-method-byte"].includes(name) ? { status: 501, body: "" } : {};
-    assert.deepEqual(rest, { ...cases[name], ...changed }, name);
+    const parked = ["empty-leading-lines", "long-method-head", "short-method-head", "many-request-fields"].includes(name);
+    assert.deepEqual(rest, { ...cases[name], ...changed, ...(parked && { parkedFin: true }) }, name);
   }
   // The names other than `localhost`: 40 bytes, 4,096 whose last is the only one not a letter,
   // 4,096 whose last three are its only percent-encoded byte, 6, fewer than the 8 read in line,

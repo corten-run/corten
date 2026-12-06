@@ -411,3 +411,11 @@ The Ruby image, Rails, Puma and the rest of each lock stay unchanged. Both image
 builds install the gem, but only Fullstack Rails loads it at boot. This refresh
 does not measure build or boot time. Existing results and reservations retain
 their original inputs.
+
+## FastAPI framework patch (2026-12-04)
+
+The FastAPI benchmark app takes [FastAPI 0.165.1](https://github.com/fastapi/fastapi/releases/tag/0.165.1),
+which fixes multiple upload pickers in Swagger UI and updates translations.
+The app retains Uvicorn, OpenTelemetry and the Python image pins. The FastAPI
+patch changes a future build input, not a saved result or pinned reservation.
+No performance effect was measured.

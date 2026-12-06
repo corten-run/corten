@@ -4259,7 +4259,7 @@ async fn an_upload_read_past_the_header_timeout_closes_as_main_does(dropped: boo
         tokio::spawn(async move {
             let mut body = request.into_body();
             if !dropped {
-                read.send(crate::body::to_bytes(body, 4).await.is_err()).unwrap();
+                read.send(crate::body::to_bytes(body, 4).await.map(|_| ())).unwrap();
                 return;
             }
             // The piece that came with the head, then nothing until the connection has expired.
@@ -4269,7 +4269,7 @@ async fn an_upload_read_past_the_header_timeout_closes_as_main_does(dropped: boo
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
             drop(body);
-            read.send(true).unwrap();
+            read.send(Ok(())).unwrap();
         });
         let inner = std::future::ready(Ok::<_, std::convert::Infallible>(Response::new(Body::from("made"))));
         let head = watch.busy();
@@ -4278,7 +4278,14 @@ async fn an_upload_read_past_the_header_timeout_closes_as_main_does(dropped: boo
     let ending = AtomicBool::new(false);
     let serving = crate::h1::serve(io, service, 32 * 1024, send, true, &ending);
     assert!(tokio::time::timeout(SOON, serving).await.expect("the connection ends").is_none(), "{name}");
-    assert!(tokio::time::timeout(SOON, result).await.unwrap().unwrap(), "{name}: the task's read failed, or it dropped the body");
+    let read = tokio::time::timeout(SOON, result).await.unwrap().unwrap();
+    if dropped {
+        read.unwrap();
+    } else {
+        use crate::h1::body::Broken;
+        let error = read.expect_err("the task's read fails");
+        assert_eq!(error.downcast_ref::<Broken>(), Some(&Broken::Reading), "{name}: {error:?}");
+    }
     let asked = shutdowns.load(SeqCst);
     // Under a send timeout the IO is asked twice in a poll that waits (`Watched`), and once more
     // in the poll after the send timeout passed.
