@@ -697,8 +697,9 @@ async fn an_http_1_0_client_keeps_its_connection_only_if_it_asks() {
     let got = own.closed("GET /stream HTTP/1.0\r\nconnection: keep-alive\r\n\r\nGET / HTTP/1.0\r\n\r\n").await;
     assert_eq!(statuses(&got), [200], "the stream's end is the connection's: {got}");
     assert!(!got.contains("transfer-encoding") && !got.contains("content-length"), "{}", &got[..got.len().min(400)]);
-    let body = got.split_once("\r\n\r\n").unwrap().1;
+    let (head, body) = got.split_once("\r\n\r\n").unwrap();
     assert_eq!(body.len(), "firstsecondlast".len() + X.len(), "the body as it is, not chunked");
+    assert!(!head.contains("connection: keep-alive"), "a close-delimited body cannot keep the connection: {head}");
     own.stop().await;
 }
 
