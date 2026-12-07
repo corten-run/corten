@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
-import { classifyNoJSRequests, defaultIconForDocument, nativeNetworkRequests } from "./lifecycle.mjs";
+import { classifyNoJSRequests, contradictsPreWireIcon, defaultIconForDocument, nativeNetworkRequests } from "./lifecycle.mjs";
 import { astroClientRouterPath, astroClientRouterSha256, svelteKitDataProof, svelteKitDataType } from "./navigation.mjs";
 import { nativeOriginId } from "./cancellations.mjs";
 import { encodedSha256 } from "./json-records.mjs";
@@ -363,9 +363,8 @@ export function reconcileNativeNetwork(evidence, documentNavigation = evidence.d
         const icons = new Set(network.browserAttempts.map(({ dispatch }) => dispatch.request));
         for (let i = events.length; i < closed.length; i++) {
           const r = closed[i];
-          need(!(r?.event === "Network.responseReceivedExtraInfo" && icons.has(r.request)
-            && finite(r.receivedAt) && r.receivedAt >= j.boundaries.endedAt),
-          "Post-seal native response contradicts a pre-wire icon attempt");
+          need(!(contradictsPreWireIcon(r?.event) && icons.has(r.request)),
+          "Post-seal network receipt contradicts a pre-wire icon attempt");
         }
       }
       const phases = (evidence.steps ?? []).map((step) => ({

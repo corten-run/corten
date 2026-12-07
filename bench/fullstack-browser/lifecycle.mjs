@@ -1076,6 +1076,9 @@ export function defaultIconForDocument(dispatch, doc) {
 
 // Playwright omits favicon URLs indiscriminately. Account separately for
 // an icon at the default URL, without guessing whether HTML declared it.
+export const contradictsPreWireIcon = (event) => ["Network.requestWillBeSentExtraInfo", "Network.responseReceivedExtraInfo",
+  "Network.responseReceived", "Network.loadingFinished", "native-document-body", "native-response-body"].includes(event);
+
 function canceledBrowserIcons(journal, requests) {
   const candidates = new Set(), contradicted = new Set();
   for (const { dispatch: d, response, terminal: t } of requests) {
@@ -1109,8 +1112,7 @@ function canceledBrowserIcons(journal, requests) {
           && d.receivedAt <= response.receivedAt && response.receivedAt <= commit.receivedAt && commit.receivedAt <= terminal.receivedAt)
         && journal.documents?.some((doc) => defaultIconForDocument(e, doc)
           && doc.observedAt >= commit.receivedAt && doc.observedAt <= journal.boundaries.endedAt)) bound.add(e);
-    } else if (["Network.requestWillBeSentExtraInfo", "Network.responseReceivedExtraInfo", "Network.responseReceived", "Network.loadingFinished",
-      "native-document-body", "native-response-body"].includes(e.event)) contradicted.add(e.request);
+    } else if (contradictsPreWireIcon(e.event)) contradicted.add(e.request);
   }
   return new Set([...bound].filter((d) => !contradicted.has(d.request)));
 }

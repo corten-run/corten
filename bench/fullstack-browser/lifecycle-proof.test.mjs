@@ -122,7 +122,7 @@ test("reconcile only Chromium's default icon attempt canceled before the HTTP st
           assert.deepEqual(Object.keys(receipt).sort(), ["event", "receivedAt", "request"]);
           const replay = reconcileNativeNetwork({ ...e, harnessClosedLifecycle: closed }, !js);
           assert.equal(replay.outcome, matching ? "unknown" : "reconciled", "only a matching late response contradicts the icon");
-          if (matching) assert.deepEqual(replay.reasons, ["Post-seal native response contradicts a pre-wire icon attempt"]);
+          if (matching) assert.deepEqual(replay.reasons, ["Post-seal network receipt contradicts a pre-wire icon attempt"]);
           if (!matching) assert.deepEqual(replay, result, "late evidence cannot add admitted observations");
         }
         const otherObserver = { ...dom, observer: randomUUID() };
@@ -204,16 +204,20 @@ test("Home's pre-wire icon needs the landing document and no later response", { 
   let browser;
   try {
     ({ browser } = await launchNativeChromium(chromium));
-    const cases = [["landing Home", false], ["outgoing item", true], ["late response", false, true]];
-    for (const [name, old, lateResponse] of cases) await t.test(name, async (control) => {
+    const cases = [["landing Home", false], ["outgoing item", true],
+      ["late request extra info", false, "Network.requestWillBeSentExtraInfo"],
+      ["late response extra info", false, "Network.responseReceivedExtraInfo"],
+      ["late response", false, "Network.responseReceived"]];
+    for (const [name, old, lateReceipt] of cases) await t.test(name, async (control) => {
       outgoing = old; alert = null; message = "";
-      if (lateResponse) {
+      if (lateReceipt) {
         const { finishObservation } = PlatformLifecycle.prototype;
         control.mock.method(PlatformLifecycle.prototype, "finishObservation", async function (...args) {
           const sealed = await finishObservation.apply(this, args);
           const icon = sealed.events.find((e) => e.event === "Network.requestWillBeSent" && e.path === "/favicon.ico");
           assert.ok(icon);
-          this.cdp.emit("Network.responseReceivedExtraInfo", { requestId: icon.request, statusCode: 204, headers: {} });
+          this.cdp.emit(lateReceipt, { requestId: icon.request, frameId: icon.frame, loaderId: icon.loader,
+            type: icon.type, timestamp: icon.at, statusCode: 204, headers: {}, response: { status: 204, headers: {} } });
           return sealed;
         });
       }
@@ -234,14 +238,14 @@ test("Home's pre-wire icon needs the landing document and no later response", { 
       assert.ok(old ? terminal.receivedAt < commit.receivedAt : commit.receivedAt <= icon.receivedAt);
       assert.equal(receivedIcons, 0);
       assert.ok(!evidence.requestLedger.some((r) => r.path === "/favicon.ico"));
-      const expected = old || lateResponse ? "unknown" : "proved";
+      const expected = old || lateReceipt ? "unknown" : "proved";
       const saved = JSON.parse(JSON.stringify(evidence));
       delete saved.jsDocumentNavigationProof;
       const replay = replayJSReplacement(saved, profile, settings);
-      if (lateResponse) {
-        assert.ok(!j.events.some((r) => r.event === "Network.responseReceivedExtraInfo" && r.request === icon.request));
+      if (lateReceipt) {
+        assert.ok(!j.events.some((r) => r.event === lateReceipt && r.request === icon.request));
         const receipt = evidence.harnessClosedLifecycle.events.slice(j.events.length).find((r) =>
-          r.event === "Network.responseReceivedExtraInfo" && r.request === icon.request);
+          r.event === lateReceipt && r.request === icon.request);
         assert.ok(receipt?.receivedAt >= j.boundaries.endedAt);
         assert.equal(replayJSReplacement({ ...saved, harnessClosedLifecycle: undefined }, profile, settings).outcome, "proved");
       }
@@ -249,7 +253,7 @@ test("Home's pre-wire icon needs the landing document and no later response", { 
         replay.reason ?? "Only an uncontradicted landing icon may be attributed to Home");
       assert.equal(reconcileNativeNetwork(saved, false).outcome, expected === "unknown" ? "unknown" : "reconciled");
       if (old) assert.match(replay.reason, /Native-only icon attempt lacks an in-window/);
-      else if (!lateResponse) {
+      else if (!lateReceipt) {
         const journal = saved.platformLifecycle, end = journal.boundaries.terminalStartedAt, start = cleanup.landingSettledAt;
         assert.ok(start < end);
         const moved = journal.events.filter((e) => e.request === icon.request && [icon.event, terminal.event].includes(e.event));
