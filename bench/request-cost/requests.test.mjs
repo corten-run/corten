@@ -195,10 +195,11 @@ test("OPTIONS * requires a whole bodyless 204 with exactly the probe's methods",
 
 test("CONNECT over ordinary HTTP requires the exact refusal, not any non-success status", () => {
   for (const name of ["connect-tunnel", "connect-tunnel-own"]) {
-    assert.equal(unexpected(name, answer("Not implemented.", "", "501 Not Implemented")), null);
+    assert.equal(unexpected(name, answer("Not implemented.", "Connection: close\r\n", "501 Not Implemented")), null);
+    assert.match(String(unexpected(name, answer("Not implemented.", "", "501 Not Implemented"))), /Connection: close/);
     assert.match(String(unexpected(name, answer("Not implemented.", "Content-Length : 0\r\n", "501 Not Implemented"))), /invalid response header field name/);
     assert.match(String(unexpected(name, answer("Not implemented.", "", "400 Bad Request"))), /not a 501/);
-    assert.match(String(unexpected(name, answer("different", "", "501 Not Implemented"))), /not the body/);
+    assert.match(String(unexpected(name, answer("different", "Connection: close\r\n", "501 Not Implemented"))), /not the body/);
   }
 });
 
@@ -276,10 +277,10 @@ test("standalone head cases check exact status, body, framing and connection fie
     assert.match(String(wrong(sent.latin1Slice() + sent.latin1Slice())), /Content-Length/, name);
     assert.throws(() => countCases(name, 16), /one request per connection/, name);
   }
-  const fields = "Content-Type: text/plain; charset=utf-8\r\n";
+  const fields = "Content-Type: text/plain; charset=utf-8\r\nConnection: close\r\n";
   for (const name of ["connect-portless", "connect-portless-own"]) {
     assert.equal(unexpected(name, answer("Bad request.", fields, "400 Bad Request")), null);
-    assert.match(String(unexpected(name, answer("Bad request.", fields + "Connection: keep-alive, CLOSE\r\n", "400 Bad Request"))), /unexpected Connection: close/);
+    assert.match(String(unexpected(name, answer("Bad request.", fields + "Connection: keep-alive, CLOSE\r\n", "400 Bad Request"))), /single Connection: close/);
     assert.match(String(unexpected(name, answer("Not implemented.", fields, "501 Not Implemented"))), /not a 400/);
     assert.match(String(unexpected(name, answer("Bad request.", fields + "Content-Length: 12\r\n", "400 Bad Request"))), /Content-Length/);
   }
@@ -328,8 +329,8 @@ test("each case is its request, byte for byte, to its configuration", () => {
       Array.from("123456789123456789", (digit) => `1 \t;probe=sample\r\n${digit}\r\n`).join("") + "0 \t;probe=sample\r\n\r\n"],
     "get-10": ["api", `GET /baseline11?a=1&b=2 HTTP/1.0\r\n${host}Connection: keep-alive\r\n\r\n`],
     "options-star": ["api", `OPTIONS * HTTP/1.1\r\n${host}\r\n`],
-    "connect-tunnel": ["api", `CONNECT localhost:8123 HTTP/1.1\r\n${host}\r\n`],
-    "connect-portless": ["api", `CONNECT localhost HTTP/1.1\r\n${host}\r\n`],
+    "connect-tunnel": ["api", `CONNECT localhost:8123 HTTP/1.1\r\n${host}Connection: close\r\n\r\n`, "close"],
+    "connect-portless": ["api", `CONNECT localhost HTTP/1.1\r\n${host}Connection: close\r\n\r\n`, "close"],
     "empty-leading-lines": ["api", `${"\r\n".repeat(34)}GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Connection: close\r\n\r\n`, "close"],
     "long-method-head": ["short-head", "A".repeat(300), "close"],
     "short-method-head": ["short-head", `${"A".repeat(20)} /${"x".repeat(278)}`, "close"],

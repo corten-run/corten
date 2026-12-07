@@ -531,6 +531,8 @@ pub(crate) struct Connections {
     pub drain: Drain,
     /// [`App::own_http1`].
     pub own: bool,
+    /// Only an app with an authority-form handler needs a transport offer for CONNECT.
+    tunnels: bool,
 }
 
 /// How long a connection still answering may go on once shutdown begins: the longer of the grace
@@ -615,6 +617,7 @@ impl Default for Connections {
             max: None,
             drain: Drain { grace: GRACE, most: GRACE.max(DEADLINE), each: false },
             own: default_own_http1(),
+            tunnels: false,
         }
     }
 }
@@ -727,6 +730,7 @@ impl<M: Middleware> App<M> {
         F: Future<Output = R> + Send + 'static,
         R: crate::http::IntoResponse,
     {
+        self.connections.tunnels = true;
         self.connect = Some(Arc::new(crate::router::TunnelHandler(handler)));
         self
     }
@@ -2065,6 +2069,7 @@ pub(crate) async fn serve_router<L, W, F, Io, E, D>(
         clock: crate::watch::Clock::start(connections.header_timeout, connections.send_timeout),
         open: connections.max.map(|max| Arc::new(tokio::sync::Semaphore::new(max))),
         bounds: connections.drain.each,
+        tunnels: connections.tunnels,
         // Whether the runtime has a clock is asked here, once a server, and not by a
         // connection, where a client could choose when ([`crate::h1::has_clock`]).
         own: connections.own.then(|| OwnHttp1 { head: connections.head, clock: crate::h1::has_clock() }),
@@ -2107,6 +2112,7 @@ struct Held {
     /// For [`App::own_http1`]: each connection is served by Corten's own HTTP/1.1 connection
     /// ([`crate::h1`]).
     own: Option<OwnHttp1>,
+    tunnels: bool,
 }
 
 /// What each connection served by Corten's own HTTP/1.1 connection is given by its server.
@@ -2204,7 +2210,8 @@ where
         };
         let watch = held.clock.as_ref().map(crate::watch::Clock::watch);
         let bound = held.bounds.then(|| Arc::new(Bound::new()));
-        let connection = Connection { router: router.clone(), peer, watch: watch.clone(), bound: bound.clone() };
+        let connection =
+            Connection { router: router.clone(), peer, watch: watch.clone(), bound: bound.clone(), tunnels: held.tunnels };
         let (alive, mut stop, wrap) = (alive.clone(), stop.clone(), wrap.clone());
         if let Some(OwnHttp1 { head, clock }) = held.own {
             let own = OwnConnection { head, clock, watch, bound, permit, alive, stop };
@@ -2354,7 +2361,9 @@ impl OwnConnection {
         let send_timeout = watch.as_deref().and_then(crate::watch::Watch::send_timeout);
         let io = crate::watch::Watched { io: crate::h1::Apart(io), watch, _open: permit };
         let switched = 'own: {
-            let mut conn = std::pin::pin!(crate::h1::serve(io, data.service(connection), head, send_timeout, clock, &ending));
+            let tunnels = connection.tunnels;
+            let mut conn =
+                std::pin::pin!(crate::h1::serve(io, data.service(connection), head, send_timeout, clock, tunnels, &ending));
             let closing = match until_stopped(conn.as_mut(), &mut stop).await {
                 Ok(handed) => break 'own handed,
                 Err(closing) => closing,
@@ -2424,6 +2433,7 @@ async fn until_stopped<C: Future>(
 #[derive(Clone)]
 pub(crate) struct Connection {
     router: Router,
+    tunnels: bool,
     peer: Peer,
     /// For [`App::header_timeout`] and [`App::send_timeout`].
     watch: Option<Arc<crate::watch::Watch>>,
@@ -2560,7 +2570,7 @@ impl Connection {
         crate::security::mark_unnamed(&mut req);
         // After the request is mapped: taken before, it cost every request a copy of the request
         // (callgrind, about 30 instructions).
-        let hyper_offer = (crate::upgrade::HyperOffer::for_request(&mut req), req.version());
+        let hyper_offer = (crate::upgrade::HyperOffer::for_request(&mut req, self.tunnels), req.version());
         let watch = self.watch.map(|watch| {
             let head = watch.busy();
             (watch, head)

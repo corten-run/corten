@@ -3665,7 +3665,7 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
         let (features, expected) = if cfg!(feature = "compress") {
             (
                 "with `compress` (as `--all-features` builds it, and CI)",
-                (256_094, 1_724, [233, 8, 59, 321, 112, 28, 0, 3, 960, 0], 30, 1, 0),
+                (256_229, 1_589, [232, 8, 59, 300, 0, 26, 0, 3, 961, 0], 30, 1, 0),
             )
         } else {
             (
@@ -3760,6 +3760,8 @@ fn own_and_hyper_answer_every_stream_alike_at_more_seeds() {
         all.long_methods += found.long_methods;
         all.half_closes += found.half_closes;
         all.answered_on += found.answered_on;
+        all.connects += found.connects;
+        all.half_close_connects += found.half_close_connects;
     }
     // The stricter classes and the tenth, each held to fewer than one stream in 2,000, are a few
     // streams at a seed of this size, as many as the bound allows give or take a few: their bound

@@ -52,8 +52,9 @@ export function differences(base) {
   if (base === V031) {
     for (const name of prior.keys()) {
       const row = cases[name];
-      assert.ok(row && !row.own && !row.turnover && !row.afterPost && !row.before && !row.split &&
-        !row.hosts && !row.accessLog, `${name}: the release oracle only handles ordinary kept requests`);
+      const turnover = name === "connect-tunnel" || name === "connect-portless" ? "close" : undefined;
+      assert.ok(row && !row.own && row.turnover === turnover && !row.afterPost && !row.before && !row.split &&
+        !row.hosts && !row.accessLog, `${name}: unexpected request shape for this release oracle`);
     }
   }
   return base === V031 ? prior : none;

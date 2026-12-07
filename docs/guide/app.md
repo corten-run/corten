@@ -54,10 +54,8 @@ while it is open, so a route that accepts them ends idle ones (closing one that 
 for a set time, and pinging one that only listens so its pongs count) and bounds how many it
 keeps, or idle sockets take the cap from every other request. A `CONNECT` to a host and port is
 answered `501 Not Implemented` unless the app registers a [CONNECT handler](#connect-tunnels).
-A `CONNECT` to a path is routed, and a
-refused one is an answer like any other. Only hyper opens a tunnel for a `2xx` to it, without a body,
-`Content-Length` or `Transfer-Encoding` (RFC 9110 9.3.6). The own connection sends `501 Not
-Implemented` and closes instead. A clock of
+A `CONNECT` to a path is routed, but neither connection opens a tunnel for it: a `2xx` or `101`
+becomes `501 Not Implemented`. All CONNECT refusals close the connection. A clock of
 the server's own checks the header timeout a few times a
 second, so a connection closes within a tenth of the timeout of it (at most a second either way). It applies to `serve`, `serve_on` and `serve_wrapped` alike (where a TLS handshake's time counts toward it), on
 every listener. `App::send_timeout` (60 seconds unless set, nginx's `send_timeout`) bounds what
@@ -664,12 +662,13 @@ to a host and port (`CONNECT shop.example:443`), which asks for a tunnel, is hel
 above for `Host` and a target's host (a missing or invalid `Host`, or a target that is no host
 and port, is the `400`), must name a port from 0 to 65535 (`CONNECT shop.example` and
 `CONNECT shop.example:` are the `400`, as RFC 9110 9.3.6 asks). Without a [CONNECT handler](#connect-tunnels)
-it gets `501 Not Implemented`, whatever host it names. With one, the target's host must be one
-of the app's names or it gets `421`. A `CONNECT` to a path is routed as any request is. Of what else the parse
+it gets `501 Not Implemented`, whatever host it names. With one, the app authorizes the target
+and port; neither the `Host` line nor the target must be one of the app's names. A `CONNECT` to a path is routed as any request is. Of what else the parse
 lets through that no URI holds, a `|` or a `%` before no hex digits, and a host alone with a
 method other than `CONNECT`, nothing is refused.
 
-The connection stays open after it, as after the `421`: the server knows where the request
+A CONNECT refusal closes. After a `400` or `421` for an ordinary request, the connection stays
+open when the server knows where the request
 ends, so the next one on the connection is answered (one whose body had not all arrived is
 closed, as after any answer that leaves a body unread). A request-line that cannot be parsed at
 all (a target that is not UTF-8) never reaches the check: the server answers its own bare `400`

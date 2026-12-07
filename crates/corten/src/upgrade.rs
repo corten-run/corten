@@ -638,21 +638,21 @@ impl HyperOffer {
     /// Only a request hyper keeps an upgrade for has one; for any other this is one look at
     /// extensions, which are empty.
     #[inline]
-    pub(crate) fn for_request<B>(req: &mut http::Request<B>) -> Option<Self> {
+    pub(crate) fn for_request<B>(req: &mut http::Request<B>, tunnels: bool) -> Option<Self> {
         req.extensions().get::<OnUpgrade>()?;
         match *req.method() {
             Method::GET => Self::capture(req),
-            Method::CONNECT => Self::capture_tunnel(req),
+            Method::CONNECT => Self::capture_tunnel(req, tunnels),
             _ => None,
         }
     }
 
     #[cold]
-    fn capture_tunnel<B>(req: &mut http::Request<B>) -> Option<Self> {
+    fn capture_tunnel<B>(req: &mut http::Request<B>, tunnels: bool) -> Option<Self> {
         // Hyper can hand off the socket on a closing refusal when it still holds the
         // request's upgrade. No layer or path route gets the unchecked handle for CONNECT.
         let on = req.extensions_mut().remove::<OnUpgrade>()?;
-        if req.version() != Version::HTTP_11 || req.uri().authority().is_none() || req.uri().scheme().is_some() {
+        if !tunnels || req.version() != Version::HTTP_11 || req.uri().authority().is_none() || req.uri().scheme().is_some() {
             return None;
         }
         let request = HyperRequest(Arc::new(Offer::tunnel(tunnel_framing(req.headers()))));

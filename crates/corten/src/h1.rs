@@ -490,6 +490,7 @@ struct Conn<I> {
     together: bool,
     /// The last successfully parsed request's version, or HTTP/1.1 before any request.
     http11: bool,
+    tunnels: bool,
     indices: Vec<head::Indices>,
     /// The header map of the last answer, emptied, for the next request.
     cached: Option<HeaderMap>,
@@ -647,6 +648,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             partial: 0,
             together: false,
             http11: true,
+            tunnels: false,
             indices: Vec::new(),
             cached: None,
             limit,
@@ -748,7 +750,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         let http11 = scanned.http11;
         let mut body = None;
         let Head { parts, keep_alive } =
-            head::build(&bytes, scanned, &self.indices, &mut self.cached, &mut body, &mut self.switch)?;
+            head::build(&bytes, scanned, &self.indices, &mut self.cached, &mut body, &mut self.switch, self.tunnels)?;
         self.http11 = http11;
         let asked = Asked { head: parts.method == Method::HEAD, http11, keep_alive };
         let answering = if let Some(said) = body {
@@ -2087,6 +2089,7 @@ pub(crate) fn serve<'a, I, S>(
     head_limit: usize,
     send_timeout: Option<Duration>,
     clock: bool,
+    tunnels: bool,
     closing: &'a AtomicBool,
 ) -> impl Future<Output = Option<(I, Bytes, Offered)>> + 'a
 where
@@ -2094,6 +2097,7 @@ where
     S: tower_service::Service<http::Request<Body>, Response = http::Response<Answered>, Error = Infallible> + 'a,
 {
     let mut conn = Conn::new(io, head_limit, send_timeout, clock);
+    conn.tunnels = tunnels;
     let serve = async move {
         let mut first = true;
         // How many requests have been answered since the task last waited.
@@ -2403,7 +2407,7 @@ mod tests {
         let scanned = head::scan(conn.inbox.data(), conn.limit, &mut conn.indices).unwrap().expect("a whole head");
         let bytes = conn.inbox.take(scanned.len);
         let mut said = None;
-        let made = head::build(&bytes, scanned, &conn.indices, &mut None, &mut said, &mut conn.switch).unwrap();
+        let made = head::build(&bytes, scanned, &conn.indices, &mut None, &mut said, &mut conn.switch, false).unwrap();
         let before = FEEDS.get();
         let request = conn.request(made.parts, said.expect("a body"), bytes.len());
         let fed = FEEDS.get() > before;

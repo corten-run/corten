@@ -13136,8 +13136,10 @@ rules something out.
     suggest an unexpected failure rather than a transport that intentionally cannot tunnel.
     Closing does not try to read another HTTP request from a client that sent tunnel bytes.
     The switch check's replacement 400, 500 and 501 responses discard the app's headers and
-    say `Cache-Control: private, no-store`. The differential gate allows only the exact CONNECT
-    replacement or a whole parser refusal after an unused Upgrade or a refused `CONNECT` where
+    say `Cache-Control: private, no-store`. The live differential gate requires zero differences
+    from hyper granting an unadmitted tunnel, including on a half-close replay. The historical
+    classifier described below recognizes that old difference for comparison with earlier runs.
+    It recognized only the exact CONNECT replacement or a whole parser refusal after an unused Upgrade or a refused `CONNECT` where
     hyper sent a strict prefix of the refusal, before the last request of a stream or in the
     answer to it. The judge reads the last accepted request's version from the shared request
     prefix. The whole refusal must have that version, with no `Connection` line on HTTP/1.0.
