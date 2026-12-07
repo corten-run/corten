@@ -89,6 +89,57 @@ async fn per_core_serves_one_listener_with_one_limit_and_one_shutdown() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
+async fn per_core_strict_pipelining_flushes_before_the_next_handler() {
+    use super::h1::{assert_every_previous_answer_flushed, mark_handler_start, PipelineIo, PipelineWrites};
+    use super::h1_fuzz::Piped;
+    use crate::app::{prepare_supplied, serve_per_core, Connections, WorkerPool};
+    use std::sync::Mutex;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let writes = Arc::new(Mutex::new(PipelineWrites::with_flush_credit(usize::MAX)));
+    let starts = Arc::new(Mutex::new(Vec::new()));
+    let answer = {
+        let (writes, starts) = (writes.clone(), starts.clone());
+        move || {
+            assert!(on_per_core_worker());
+            mark_handler_start(&writes, &starts);
+            async { "ok" }
+        }
+    };
+    let router = App::new(Routes::from(Table::new().route("/", get(answer)))).router();
+    let connections = Connections { own: true, strict_pipelining: true, ..Connections::default() };
+    let pool = WorkerPool::start(1, |_| WorkerPool::runtime()).unwrap();
+    let handles = pool.handles.clone();
+    let (mut client, pipe) = tokio::io::duplex(8 * 1024);
+    // Both small requests must already be readable, so a wait for input cannot force a flush.
+    client
+        .write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\nGET / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let (connect, accept) = tokio::sync::mpsc::unbounded_channel();
+    connect.send(pipe).unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(serve_per_core(
+        vec![Piped(accept)],
+        move |pipe| std::future::ready(Ok::<_, std::convert::Infallible>((PipelineIo::wrap(pipe, writes.clone()), ()))),
+        router,
+        connections,
+        async {
+            let _ = stopped.await;
+        },
+        |_| Ok(handles),
+        prepare_supplied,
+    ));
+    let mut wire = String::new();
+    tokio::time::timeout(PER_CORE_WAIT, client.read_to_string(&mut wire)).await.unwrap().unwrap();
+    stop.send(()).unwrap();
+    tokio::time::timeout(PER_CORE_WAIT, server).await.unwrap().unwrap();
+    assert_eq!(wire.matches("HTTP/1.1 200 ").count(), 2);
+    assert_every_previous_answer_flushed(&starts.lock().unwrap(), &wire);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
 async fn per_core_reclaims_workers_after_a_partial_start() {
     use crate::app::WorkerPool;
     let (built, first) = std::sync::mpsc::channel();

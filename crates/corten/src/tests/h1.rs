@@ -1581,7 +1581,7 @@ async fn a_pipeline_is_bounded_by_answers_and_bytes() {
 }
 
 #[derive(Default)]
-struct PipelineWrites {
+pub(super) struct PipelineWrites {
     writes: Vec<usize>,
     flush_calls: usize,
     flush_credit: usize,
@@ -1611,17 +1611,21 @@ struct PipelineWrites {
 }
 
 /// A pipe whose writes are ready but whose flushes need the test's permission.
-struct PipelineIo {
+pub(super) struct PipelineIo {
     pipe: tokio::io::DuplexStream,
     writes: Arc<std::sync::Mutex<PipelineWrites>>,
 }
 
 impl PipelineIo {
+    pub(super) fn wrap(pipe: tokio::io::DuplexStream, writes: Arc<std::sync::Mutex<PipelineWrites>>) -> Self {
+        Self { pipe, writes }
+    }
+
     async fn new(requests: usize, flush_credit: usize) -> (Self, tokio::io::DuplexStream) {
         let (mut client, pipe) = tokio::io::duplex(8 * 1024);
         client.write_all(GET.repeat(requests).as_bytes()).await.unwrap();
-        let writes = Arc::new(std::sync::Mutex::new(PipelineWrites { flush_credit, ..PipelineWrites::default() }));
-        (Self { pipe, writes }, client)
+        let writes = Arc::new(std::sync::Mutex::new(PipelineWrites::with_flush_credit(flush_credit)));
+        (Self::wrap(pipe, writes), client)
     }
 }
 
@@ -1712,6 +1716,10 @@ impl AsyncWrite for PipelineIo {
 }
 
 impl PipelineWrites {
+    pub(super) fn with_flush_credit(flush_credit: usize) -> Self {
+        Self { flush_credit, ..Self::default() }
+    }
+
     fn flushed_bytes(&self) -> usize {
         self.writes[..self.flushed_writes].iter().sum()
     }
@@ -1731,8 +1739,7 @@ fn piped_pipeline(
     let (connect, accept) = tokio::sync::mpsc::unbounded_channel();
     connect.send(pipe).unwrap();
     let writes = writes.clone();
-    let wrap =
-        move |pipe| std::future::ready(Ok::<_, std::convert::Infallible>((PipelineIo { pipe, writes: writes.clone() }, ())));
+    let wrap = move |pipe| std::future::ready(Ok::<_, std::convert::Infallible>((PipelineIo::wrap(pipe, writes.clone()), ())));
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let server = tokio::spawn(crate::app::run(vec![super::h1_fuzz::Piped(accept)], wrap, app, async {
         let _ = stopped.await;
@@ -1740,11 +1747,11 @@ fn piped_pipeline(
     (client, stop, server)
 }
 
-fn mark_handler_start(writes: &std::sync::Mutex<PipelineWrites>, starts: &std::sync::Mutex<Vec<usize>>) {
+pub(super) fn mark_handler_start(writes: &std::sync::Mutex<PipelineWrites>, starts: &std::sync::Mutex<Vec<usize>>) {
     starts.lock().unwrap().push(writes.lock().unwrap().flushed_bytes());
 }
 
-fn assert_every_previous_answer_flushed(starts: &[usize], wire: &str) {
+pub(super) fn assert_every_previous_answer_flushed(starts: &[usize], wire: &str) {
     // The fixture bodies contain no status lines. Each next status line starts at the byte
     // count that includes every earlier head AND body, regardless of write sizes.
     let boundaries: Vec<_> = wire.match_indices("HTTP/1.1 ").map(|(at, _)| at).collect();
