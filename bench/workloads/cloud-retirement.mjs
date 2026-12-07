@@ -483,6 +483,8 @@ function retirementGuardian(state, kind) {
     || state.status === "retired" && state.retirement?.kind === kind && knownGuardianSource(helper);
 }
 
+export const exitOneTerminalSha256 = ({ id, campaign, sealSha256 }) => digest(JSON.stringify([id, campaign, sealSha256]));
+
 // The append-only monitor journal independently recorded the seal before writing
 // the terminal sidecar. The receipt anchors the registration and archive, not a
 // journal digest. Check the first and last frames, not the intervening progress.

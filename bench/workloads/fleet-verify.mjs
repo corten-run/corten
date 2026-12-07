@@ -13,7 +13,7 @@ import { digest, durable, evidenceFileIdentity, fileHash, physical, pinEvidenceT
 import { inspectCampaign } from "./cloud-validation.mjs";
 import { localCompiler, localCompilerMissing } from "./cloud-validation-snapshot.mjs";
 import { absentLaunchLocks, createContradiction, createErroredCustody, failedSetupRetirementFile, readRetainedInvalidLocks, retainedInvalidOwner, verifyCreateErrored, verifyFailedNativeRetirement, verifyFailedSetupRetirement,
-  exitOneEvidenceFingerprint, exitOneReadLocks, failedExitOneCandidate, failedExitOneScope, handoffLocks, verifyFailedExitOneRetirement, verifyHistoricalFailedNativeRetirement,
+  exitOneEvidenceFingerprint, exitOneReadLocks, exitOneTerminalSha256, failedExitOneCandidate, failedExitOneScope, groupedFailure, handoffLocks, verifyFailedExitOneRetirement, verifyHistoricalFailedNativeRetirement,
   verifySettledNativeRetirement, verifyUnusedEvidence } from "./cloud-retirement.mjs";
 
 export const outside = (root, path) => { const r = relative(root, path); return isAbsolute(r) || r === ".." || r.startsWith(`..${sep}`); };
@@ -826,7 +826,7 @@ export function recheckSetupRetirement(root, row, indexedCustody, { evidence = t
 
 // Absence of an old ID in the provider account is necessary but not sufficient:
 // the terminal attempt named in the approval must still be idle and unchanged.
-export function recheckSetupAttempt(root, row, successor, selectedGroup = successor?.single?.group) {
+export function recheckSetupAttempt(root, row, successor, { selectedGroup = successor?.single?.group, recordsOnly = false } = {}) {
   assert.equal(dirname(row.root), root, "setup attempt belongs to another continuation");
   const idleAttempt = () => {
     const fleet = readFleet(row.root, row.round, { priorSelection: true });
@@ -849,7 +849,7 @@ export function recheckSetupAttempt(root, row, successor, selectedGroup = succes
   const saved = idleAttempt();
   // A sibling only needs to know the old host is not active. Its create
   // still requires account absence; only retrying this group uses its archive.
-  if (selectedGroup && selectedGroup !== row.group) return idleAttempt;
+  if (recordsOnly || selectedGroup && selectedGroup !== row.group) return idleAttempt;
   evidenceSnapshot(saved);
   const extracted = join(saved.local, saved.state.evidence), campaign = join(extracted, "campaign");
   const marker = full(regular(join(extracted, "exit-code"), 16).toString("utf8"), /[1-9]\d{0,2}\n/, "nonzero setup exit");
@@ -1103,11 +1103,11 @@ export function recheckOrdinaryScopedRetirement(root, row) {
 
 // Other groups need only the exact retirement binding and account census.
 // A same-group retry also rechecks the metadata of the evidence replayed at admission.
-export function recheckExitOneRetirement(root, row, { evidence = true } = {}) {
+export function observeExitOneRetirement(root, row, { evidence = false } = {}) {
   try {
     const { state, local } = scopedRetirementSlot(root, row);
-    const record = evidence ? settledExitOneRetirementReceipt(local, state)
-      : verifyFailedExitOneRetirement(local, state, row.receiptSha256, false, true).record;
+    const { record, grouped } = evidence ? { record: settledExitOneRetirementReceipt(local, state), grouped: groupedFailure(local, state) }
+      : verifyFailedExitOneRetirement(local, state, row.receiptSha256, false, true);
     assert.ok(record, "exit-one retirement receipt required");
     assert.equal(record.fleetManifestSha256, row.manifestSha256);
     assert.equal(record.launchIntentSha256, row.launch);
@@ -1115,9 +1115,15 @@ export function recheckExitOneRetirement(root, row, { evidence = true } = {}) {
     assert.equal(digest(regular(join(local, "failed-native-reservation.json"), 1024 * 1024)), row.reservationSha256);
     if (evidence) assert.equal(exitOneEvidenceFingerprint(local, state), record.evidenceFingerprint);
     exitOneReadLocks(local);
+    return exitOneTerminalSha256(grouped.terminal);
   } catch (cause) {
     throw new Error("prior exit-one retirement changed or holds custody; do not create", { cause });
   }
+}
+
+export function recheckExitOneRetirement(root, row, { evidence = true } = {}) {
+  assert.ok(observeExitOneRetirement(root, row, { evidence }) === row.terminalSha256,
+    "prior exit-one retirement changed: terminal observation differs from approval; do not create");
 }
 // A posted create is contradicted by a recorded reappearance, a witness or reappearance stage
 // beside it, or a contradicted bind (retired or not).

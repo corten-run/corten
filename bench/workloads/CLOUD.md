@@ -2079,6 +2079,10 @@ its custody before recording the create intent and again before provider dispatc
 A different group binds the completed setup retirement's manifest, launch,
 state, receipt and custody locks at those same checks, without reading its
 archive or extraction. That check does not verify the retired group's evidence.
+For a stopped setup attempt without confirmed deletion, the child also checks
+the exact manifest, launch, reservation and custody locks after its final
+checkpoint, before dispatch. This check reads no archive or extraction; a
+same-group retry still checks its setup evidence before saving create intent.
 A local refusal before sending the create keeps the new reservation unused;
 a missing provider reply does not count as a local refusal.
 
@@ -2237,7 +2241,10 @@ different group, admission and dispatch check those records, the original
 reservation, and the custody locks without opening the archive or walking the
 extraction. The first and last frames of the retained monitor journal must
 match the state-bound registration and terminal campaign and seal. This
-checks the separate monitor records against each other; it is not a replay of
+checks the separate monitor records against each other. Approval binds a digest
+of the observed terminal ID, campaign and seal, and the child checks it again
+after the last checkpoint before dispatch. This detects a joint change after
+preview, not matching corruption already present at preview, and does not replay
 the archived campaign seal. A local exit-one custody refusal at dispatch
 withdraws the successor's unsent create intent. An ordinary retirement in one
 of these slots still binds its locks and exact ID. The saved ID must still be

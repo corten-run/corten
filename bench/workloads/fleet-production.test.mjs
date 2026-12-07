@@ -214,7 +214,7 @@ const synthetic = (${syntheticDependencies.toString()})({
 export async function productionMain(...args) {
   const dispatch = ${JSON.stringify(dispatch ? { path: path.join(h.base, ...dispatch.path), cancel: dispatch.cancel,
     quarantine: dispatch.quarantine, rewriteIntent: dispatch.rewriteIntent, retainedReceipt: dispatch.retainedReceipt, changeArchive: dispatch.changeArchive,
-    offlineReservation: dispatch.offlineReservation,
+    offlineReservation: dispatch.offlineReservation, afterIntent: dispatch.afterIntent,
     group: dispatch.group, round: dispatch.round } : undefined)};
   if (dispatch && (!dispatch.group || dispatch.group === syntheticGroup) && (!dispatch.round || dispatch.round === syntheticArgs[0])) {
     const previous = args[1].interrupted;
@@ -222,7 +222,7 @@ export async function productionMain(...args) {
     args[1].interrupted = () => {
       const target = syntheticPath.join(syntheticArgs[syntheticArgs.indexOf('--state-dir') + 1], 'groups-' + syntheticArgs[0], 'state.json');
       if (syntheticFs.existsSync(target) && JSON.parse(syntheticFs.readFileSync(target, 'utf8')).createIntentAt
-          && ++afterIntent >= (dispatch.cancel || 1)) {
+          && ++afterIntent >= (dispatch.afterIntent || dispatch.cancel || 1)) {
         if (dispatch.offlineReservation && afterIntent === 1) {
           const saved = JSON.parse(syntheticFs.readFileSync(target, 'utf8'));
           saved.fleet.single.offlineHandoff = true;
@@ -839,10 +839,14 @@ test("continuation schedules around pinned catalog and retired JSON without repl
 });
 
 for (const [retry, change] of [
-  ...["none", "cleanup lock", "late account lock", "reservation bytes", "renamed host", "offline archive"].map((change) => [false, change]),
+  ...["none", "cleanup lock", "late account lock", "reservation bytes", "renamed host", "offline archive", "offline archive, lock after intent"].map((change) => [false, change]),
   ...["none", "late account lock", "archive bytes", "renamed host"].map((change) => [true, change]),
 ]) test(`stopped ${retry ? "predecessor" : "sibling"}, after intent: ${change}`, { timeout: retry ? 90000 : 60000 }, async (t) => {
-  const p = fixture(t, "ssh-late"), group = retry ? "recoverable-live" : "fullstack-browser", other = "hardening";
+  const group = retry ? "recoverable-live" : "fullstack-browser", other = "hardening", lockAfterIntent = change === "offline archive, lock after intent";
+  // The second interruption poll after intent is the transport checkpoint.
+  const p = fixture(t, "ssh-late", undefined, lockAfterIntent ? {
+    path: [group, group, "groups-r21", "operation.lock"], group: other, afterIntent: 2,
+  } : undefined);
   const old = path.join(p.h.base, group), target = retry ? group : other, oldRound = retry ? "r20" : "r21", round = "r21";
   const slot = path.join(p.h.base, retry ? `${group}--${round}` : other);
   const historical = retry ? "b".repeat(40) : commit;
@@ -929,7 +933,8 @@ for (const [retry, change] of [
   const census = p.output.at(-1).subject.continuation.unconfirmed;
   assert.deepEqual(census, [{ group, round: oldRound, accountId, manifestSha256: fileHash(path.join(old, `fleet-${oldRound}.json`)),
     stateSha256: fileHash(path.join(local, "state.json")), id: state.id, root: old, launch: fileHash(path.join(old, "launch-intent.json")) }]);
-  if (change === "offline archive") fs.renameSync(tar, tar + ".offline");
+  const offline = change.startsWith("offline archive") ? [tar, evidence] : [];
+  for (const payload of offline) fs.renameSync(payload, payload + ".offline");
   const lock = path.join(local, "operation.lock");
   if (change === "late account lock") fs.writeFileSync(p.hosts + ".late-lock", lock);
   if (change === "cleanup lock") {
@@ -957,20 +962,27 @@ for (const [retry, change] of [
     }
   };
   const canCreate = ["none", "offline archive"].includes(change);
-  assert.equal(await fleetMain(approved, p.deps), canCreate ? 3 : 2);
+  const code = await fleetMain(approved, p.deps);
   assert.ok(reached);
   const trace = p.events().filter(({ boundary }) => boundary === "provider");
   assert.ok(trace.some(({ method, path }) => method === "GET" && path.startsWith("/v2/droplets?")));
+  if (lockAfterIntent) {
+    assert.ok(fs.existsSync(lock), "sibling acquired custody after the child saved its create intent");
+    assert.equal(trace.filter(({ method }) => method === "POST").length, 0, "changed stopped-setup custody must never reach POST");
+    assert.ok(p.refusals().flat().some((message) => /local custody or cancellation refused create before dispatch/.test(message)));
+  }
+  assert.equal(code, canCreate ? 3 : 2);
   if (canCreate) assert.deepEqual(trace.filter(({ method }) => method === "POST").map(({ group }) => group), [target]);
   else {
     assert.ok(trace.every(({ method }) => method === "GET"), "no provider mutation after handoff");
     const saved = JSON.parse(fs.readFileSync(path.join(slot, target, `groups-${round}`, "state.json")));
     assert.equal(saved.createIntentAt, undefined);
+    assert.equal(saved.status, "reserved");
   }
-  if (change === "cleanup lock" || change === "late account lock") fs.unlinkSync(lock);
+  if (change === "cleanup lock" || change === "late account lock" || lockAfterIntent) fs.unlinkSync(lock);
   if (change === "reservation bytes") save();
   if (change === "archive bytes") fs.writeFileSync(tar, bytes);
-  if (change === "offline archive") fs.renameSync(tar + ".offline", tar);
+  for (const payload of offline) fs.renameSync(payload + ".offline", payload);
   assert.equal(treeHash(old), original);
 });
 

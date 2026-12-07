@@ -10,10 +10,10 @@ import { roundName, selection, stagedFleet } from "./cloud-contract.mjs";
 import { digest, physical, regular } from "./cloud-local.mjs";
 import { full } from "./cloud-options.mjs";
 import { createContradiction, createErroredCustody, createErroredReceipt, createRecheckLock, failedSetupRetirementFile, verifyCreateErrored,
-  exitOneReadLocks, failedExitOneCandidate, failedExitOneScope, verifyFailedExitOneRetirement, verifySettledNativeRetirement,
+  exitOneReadLocks, exitOneTerminalSha256, failedExitOneCandidate, failedExitOneScope, verifyFailedExitOneRetirement, verifySettledNativeRetirement,
   verifyUnusedEvidence } from "./cloud-retirement.mjs";
 import { assertContinuationPeerGroups, continuationIndex, continuationIndexSha256, continuationPeer, differsCatalogRoster, fleetBatchLock, fleetLockSnapshot, fleetRoot, historicalChildLocks, notCreated, outside, present, readCreateQuarantine, readFleet, readGroup,
-  manifestOnly, postedContradiction, readExternalFailedHost, readLaunchIntent, readRemainingIntent, recheckCollectedGroup, recheckExternalFailedHost, recheckIndexedLaunchCustody, recheckSetupAttempt, recheckSetupRetirement, reportBatch, sameReportBatch,
+  manifestOnly, observeExitOneRetirement, postedContradiction, readExternalFailedHost, readLaunchIntent, readRemainingIntent, recheckCollectedGroup, recheckExternalFailedHost, recheckIndexedLaunchCustody, recheckSetupAttempt, recheckSetupRetirement, reportBatch, sameReportBatch,
   recheckExitOneRetirement, recheckOrdinaryScopedRetirement, recheckRetainedRetryHistory, replacementQuarantine, readRetiredDownload, retainedDownloadPeer, retainedReplacementIntent, settledRetainedReplacement,
   settledExitOneRetirementReceipt, verifyCollectedGroup, verifyFleet, verifySetupRetry } from "./fleet-verify.mjs";
 
@@ -103,9 +103,9 @@ function verifyRetryRetirement(saved, processStart, retainedLocks, exitOne) {
     if (exitOne) {
       assert.equal(saved.outcome, "available", "exit-one retirement still holds custody");
       exitOneReadLocks(local);
-      const { record, assertCustody } = verifyFailedExitOneRetirement(local, state, evidenceSha256, true);
+      const { grouped, assertCustody } = verifyFailedExitOneRetirement(local, state, evidenceSha256, true);
       retainedLocks.push(() => { exitOneReadLocks(local); assertCustody(); });
-      return { receiptSha256: evidenceSha256, reservationSha256: record.reservationSha256 };
+      return exitOneTerminalSha256(grouped.terminal);
     } else if (saved.outcome === "available") verifySettledNativeRetirement(local, state);
     else {
       const sameLocks = historicalChildLocks(saved, processStart);
@@ -182,7 +182,7 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
         && state?.status === "starting" && state.preBootstrapTerminal && state.evidence)) return;
     const row = { group, round, accountId: provider.accountId, manifestSha256: fleet.manifestSha256,
       stateSha256, id: state.id, root: fleet.root, launch };
-    retainedLocks.push(() => recheckSetupAttempt(root, row, undefined, admittedGroup));
+    retainedLocks.push(() => recheckSetupAttempt(root, row, undefined, { selectedGroup: admittedGroup }));
     return row;
   };
   const claim = (id) => { assert.ok(!ids.has(id), "duplicate continuation host identity"); ids.add(id); };
@@ -291,12 +291,9 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
                   accountId: manifest.provider.accountId, id: state.id, receiptSha256: state.retirement.evidenceSha256 };
                 if (exitOne) {
                   const exact = { ...binding, reservationSha256: exitOne.reservationSha256 };
-                  if (selected) verifyRetryRetirement(saved, processStart, retainedLocks, exitOne);
-                  else {
-                    const check = () => recheckExitOneRetirement(root, exact, { evidence: false });
-                    check();
-                    retainedLocks.push(check);
-                  }
+                  exact.terminalSha256 = selected ? verifyRetryRetirement(saved, processStart, retainedLocks, exitOne)
+                    : observeExitOneRetirement(root, exact);
+                  if (!selected) retainedLocks.push(() => recheckExitOneRetirement(root, exact, { evidence: false }));
                   exitOneRetirements.push(exact);
                 } else {
                   const check = () => recheckOrdinaryScopedRetirement(root, binding);

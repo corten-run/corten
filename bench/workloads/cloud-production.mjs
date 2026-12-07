@@ -428,6 +428,7 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
   const admission = manifest && !preview ? readAdmission() : undefined;
   const unconfirmed = manifest?.single ? admission?.subject.continuation.unconfirmed ?? [] : [];
   const externalFailures = unconfirmed.filter((row) => row.externalFailureSha256 !== undefined);
+  const setupAttempts = unconfirmed.filter((row) => row.root !== undefined && row.externalFailureSha256 === undefined);
   // Every posted droplet of an earlier provider-errored attempt, in any group, is fenced
   // too, by ID alone: a renamed or untagged droplet with that ID still refuses the create.
   const continuation = manifest?.single ? admission?.subject.continuation : undefined;
@@ -492,8 +493,7 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
       if (manifest.single.offlineHandoff) assert.deepEqual(currentPeers, [], "offline handoff requires no live peer");
       if (beforeCreate === true) {
         recheckIndexedLaunchCustody(root, indexSha256, indexedCustody);
-        const checks = unconfirmed.filter((row) => row.root !== undefined && row.externalFailureSha256 === undefined)
-          .map((row) => recheckSetupAttempt(root, row, manifest));
+        const checks = setupAttempts.map((row) => recheckSetupAttempt(root, row, manifest));
         for (const stillIdle of checks) stillIdle(); // Another attempt's archive may have taken time to hash.
         // Last, immediately before the create is recorded and dispatched under this child's
         // own locks: an earlier provider-errored attempt of this group must still hold no
@@ -569,6 +569,20 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
     // Even an approval with no historical rows might encounter a restored slot.
     checkHistoricalDispatch = () => {
       try { checkUnboundExitOne(admission.fleetRoot); } catch (error) {
+        if (error instanceof Error) createDispatchRefusals.add(error);
+        throw error;
+      }
+    };
+  }
+  if (setupAttempts.length) {
+    const recheckHistorical = checkHistoricalDispatch, root = dirname(admission.fleetRoot);
+    checkHistoricalDispatch = () => {
+      recheckHistorical();
+      // The selected retry already checked its setup evidence before intent.
+      // After the last checkpoint, recheck just the small custody records.
+      try {
+        for (const row of setupAttempts) recheckSetupAttempt(root, row, manifest, { recordsOnly: true });
+      } catch (error) {
         if (error instanceof Error) createDispatchRefusals.add(error);
         throw error;
       }

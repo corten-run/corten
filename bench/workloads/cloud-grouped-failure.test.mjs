@@ -1421,11 +1421,42 @@ test("a torn exit-one withdrawal of a positively unsent DELETE leaves its own st
   assert.ok(readFileSync(join(h.local, stages[0])).equals(tornBytes));
 });
 
+function replaceExitOneTerminal(local) {
+  const sidecar = join(local, "monitor-terminal.json"), journal = join(local, "monitor-journal.jsonl");
+  const terminal = JSON.parse(readFileSync(sidecar)), frames = readFileSync(journal, "utf8").trimEnd().split("\n");
+  const frame = JSON.parse(frames.at(-1));
+  assert.equal(frame.kind, "terminal");
+  const changed = { campaign: terminal.campaign.slice(0, -16) + "f".repeat(16), sealSha256: digest("changed terminal seal") };
+  assert.notEqual(terminal.campaign, changed.campaign);
+  writeFileSync(sidecar, JSON.stringify({ ...terminal, ...changed }));
+  frames[frames.length - 1] = JSON.stringify({ ...frame, payload: { ...frame.payload, ...changed } });
+  writeFileSync(journal, frames.join("\n") + "\n");
+}
+
+test("exit-one approval binds the jointly observed terminal campaign and seal", async (t) => {
+  const { f, preview, retire, deps } = await handoffFixture(t, {
+    exitOne: true, browserExitOne: true, measuredSource: browserMeasuredSource,
+  });
+  assert.equal(await retire(await preview()), 1);
+  const { h } = f, root = dirname(f.root);
+  const admit = (group) => continuationAdmission(root, group, { repo: h.repo, inspect: deps.inspect });
+  const approved = await admit("mixed-production");
+  approved.recheck();
+  replaceExitOneTerminal(h.local);
+  await assert.rejects(admit("fullstack-browser"), /retirement is not verified/);
+  const payloads = [join(h.local, "results.tgz"), join(h.local, h.saved().evidence)];
+  for (const path of payloads) renameSync(path, path + ".offline");
+  const repeated = await admit("mixed-production");
+  assert.notEqual(JSON.stringify(repeated.subject), JSON.stringify(approved.subject), "jointly changed terminal must invalidate approval");
+  assert.throws(() => approved.recheck(), /retirement changed/);
+});
+
 test("the production child refuses changed exit-one custody after the successor fleet intent", async (t) => {
   const r78Cases = ["receipt", "retained lock", "receipt after child intent", "archive after child intent",
     "extraction after child intent", "missing binding", "none"];
   for (const [browserExitOne, cases] of [[false, r78Cases], [true, ["archive after child intent", "missing binding", "restore unresolved slot after child intent", "none",
-    "unrelated payload offline", "unrelated ordinary payload offline", "unrelated ordinary renamed host",
+    "unrelated payload offline", "unrelated terminal after approval", "unrelated terminal after child intent",
+    "unrelated ordinary payload offline", "unrelated ordinary renamed host",
     "unrelated ordinary operation lock after child intent", "unrelated receipt after child intent", "unrelated state stage after child intent"]]])
     for (const changed of cases) await t.test(`${browserExitOne ? "r175" : "r78"}: ${changed}`, async (t) => {
     const ordinary = changed.startsWith("unrelated ordinary ");
@@ -1440,7 +1471,8 @@ test("the production child refuses changed exit-one custody after the successor 
     else assert.equal(await retire(await preview()), 1);
     const unrelated = changed.startsWith("unrelated ");
     const stateStage = changed === "unrelated state stage after child intent";
-    const payloadOffline = ordinary || stateStage || changed === "unrelated payload offline";
+    const changedTerminal = changed.startsWith("unrelated terminal ");
+    const payloadOffline = ordinary || stateStage || changedTerminal || changed === "unrelated payload offline";
     if (payloadOffline) {
       const payloads = [join(h.local, "results.tgz"), join(h.local, h.saved().evidence)];
       for (const path of payloads) renameSync(path, path + ".offline");
@@ -1465,14 +1497,18 @@ test("the production child refuses changed exit-one custody after the successor 
     writeFileSync(join(root, "launch-intent.json"), JSON.stringify({ ...f.intent, subject, approvalSha256 }));
     writeFileSync(join(root, ".fleet-operation.lock"), JSON.stringify({ pid: process.pid, approvalSha256 }));
     writeFileSync(join(continuation, ".continuation-operation.lock"), JSON.stringify({ pid: process.pid, group }));
+    if (changed === "unrelated terminal after approval") replaceExitOneTerminal(h.local);
     let creates = 0, afterCatalog = 0;
     const statePath = join(options.stateDir, `groups-${round}`, "state.json");
-    let changedAfterIntent = false;
+    let changedAfterIntent = false, intentChecks = 0;
     function interrupted() {
+      // For the matching terminal rewrite, wait for the transport checkpoint
+      // after the controller's synchronous post-intent check.
       if (changed.endsWith("after child intent") && !changedAfterIntent && existsSync(statePath)
-          && JSON.parse(readFileSync(statePath)).createIntentAt) {
+          && JSON.parse(readFileSync(statePath)).createIntentAt && ++intentChecks >= (changedTerminal ? 2 : 1)) {
         changedAfterIntent = true;
-        if (restoreSlot) renameSync(hidden, f.root);
+        if (changedTerminal) replaceExitOneTerminal(h.local);
+        else if (restoreSlot) renameSync(hidden, f.root);
         else if (operationLock) writeFileSync(join(h.local, "operation.lock"), JSON.stringify({ pid: process.pid }));
         else if (stateStage) writeFileSync(join(h.local, "state.json.review-control.tmp"), "", { flag: "wx" });
         else {
@@ -1502,11 +1538,15 @@ test("the production child refuses changed exit-one custody after the successor 
     await assert.rejects(productionMain([round, "--state-dir", options.stateDir, "--detach", "--commit", repairCommit,
       "--ssh-key", "42", "--account-id", accountId, "--context", context, "--group", group, "--fleet", fleet.path,
       "--approve-reviewed-merged-ready", plan.approvalSha256], { ...deps, ...integrations, interrupted, providerFactory }),
-    renamed ? /historical host not proved absent/ : changed.endsWith("after child intent") ? /local custody or cancellation refused create before dispatch/
+    changedTerminal ? (error) => {
+      assert.equal(creates, 0, "jointly changed terminal must never reach POST");
+      assert.match(error.message, changedAfterIntent ? /local custody or cancellation refused create before dispatch/ : /exit-one retirement changed/);
+      return true;
+    } : renamed ? /historical host not proved absent/ : changed.endsWith("after child intent") ? /local custody or cancellation refused create before dispatch/
       : changed === "none" || payloadOffline ? /synthetic POST reached/
       : /exit-one retirement.*(?:changed or holds custody|not bound)/);
     if (!renamed) assert.ok(afterCatalog >= 3, JSON.stringify(calls));
-    const canCreate = changed === "none" || payloadOffline && !renamed && !operationLock && !stateStage;
+    const canCreate = changed === "none" || payloadOffline && !renamed && !operationLock && !stateStage && !changedTerminal;
     assert.equal(creates, Number(canCreate));
     assert.equal(changedAfterIntent, changed.endsWith("after child intent"));
     const state = JSON.parse(readFileSync(statePath));
