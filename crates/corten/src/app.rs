@@ -533,7 +533,7 @@ pub(crate) struct Connections {
     /// [`App::own_http1`].
     pub own: bool,
     /// [`App::strict_pipelining`].
-    strict_pipelining: bool,
+    pub strict_pipelining: bool,
 }
 
 /// How long a connection still answering may go on once shutdown begins: the longer of the grace
