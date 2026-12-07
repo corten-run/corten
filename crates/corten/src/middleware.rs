@@ -274,7 +274,16 @@ fn handle<'a>(ends: &'a Ends<'a>, mut req: Request) -> impl Future<Output = Resp
     // A request a middleware rebuilt, with a signal of its own or none: the signal its `Req`s
     // mark (`Req::rendered`), read as the answer comes back. The usual request carries the
     // stages' own, which `Keyed` marks.
-    let theirs = if req.extensions().get::<crate::Signal>().is_some_and(|signal| signal.is(ends.signal)) {
+    let original = req.extensions().get::<crate::Signal>().is_some_and(|signal| signal.is(ends.signal));
+    #[cfg(feature = "compress")]
+    if original && ends.asset.is_some() && ends.signal.asset_identity_offer() {
+        // Publish the offer straight to the asset handler, not on a path visible to middleware.
+        // A forwarded or replaced Signal alone does not authorize the early match.
+        if let Some(matched) = req.extensions_mut().get_mut::<crate::router::MatchedPath>() {
+            matched.confirm_asset_identity_offer();
+        }
+    }
+    let theirs = if original {
         None
     } else if has_layout_reads
         || !req.extensions().is_empty()
