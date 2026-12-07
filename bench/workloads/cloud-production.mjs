@@ -446,10 +446,9 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
   const indexedCatalog = continuation?.indexedCustody?.find((row) => row.catalogResult)?.catalogResult;
   if (indexedCatalog) assert.ok(options.group === "catalog-page" && !manifest.single.offlineHandoff
     && Number(options.round.slice(1)) > Number(indexedCatalog.round.slice(1)), "historical Catalog pin requires a higher monitored Catalog round");
-  // An ordinary selected retry may retain local records from another account.
-  // It still rechecks those records at dispatch, but this account's census
-  // cannot establish anything about the old allocation there.
-  const ordinaryCensus = ordinaryScopedRetirements.filter((row) => !row.selectedRetry || row.accountId === manifest.provider.accountId);
+  // Recheck every ordinary retirement locally. Only this account's retired
+  // host IDs can be checked by its census.
+  const ordinaryCensus = ordinaryScopedRetirements.filter((row) => row.accountId === manifest.provider.accountId);
   const historicalIds = new Set([...unconfirmed, ...exitOneRetirements, ...ordinaryCensus, ...[indexedCatalog, settledReplacement].filter(Boolean),
     ...posted.map(({ accountId, dropletId }) => ({ accountId, id: dropletId }))].map(({ accountId, id }) => {
     assert.equal(accountId, manifest.provider.accountId, "historical custody requires the same provider account");

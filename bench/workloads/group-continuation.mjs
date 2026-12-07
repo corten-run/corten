@@ -307,8 +307,7 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
                 }
               } else {
                 const terminalSha256 = verifyRetryRetirement(saved, processStart, retainedLocks, false);
-                if (state.retirement.kind === "native-failed" && terminalSha256)
-                  bindOrdinaryRetirement({ ...binding, selectedRetry: true }, terminalSha256);
+                if (state.retirement.kind === "native-failed" && terminalSha256) bindOrdinaryRetirement(binding, terminalSha256);
               }
             }
             catch (cause) { refuseAdmission("custody-replay", new Error("unresolved custody: selected group retirement is not verified", { cause })); }

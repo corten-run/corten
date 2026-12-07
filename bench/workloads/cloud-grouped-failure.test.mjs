@@ -1476,7 +1476,8 @@ test("the production child refuses changed exit-one custody after the successor 
     "receipt", "retained lock", "receipt after child intent", "archive after child intent", "extraction after child intent", "missing binding", "none"];
   for (const [browserExitOne, cases] of [[false, r78Cases], [true, ["archive after child intent", "missing binding", "restore unresolved slot after child intent", "none",
     "unrelated payload offline", "unrelated terminal after approval", "unrelated terminal after child intent",
-    "unrelated ordinary payload offline", "unrelated ordinary renamed host",
+    "unrelated ordinary payload offline", "unrelated ordinary renamed host", "Browser ordinary payload offline on another account",
+    "unrelated ordinary payload offline on another account", "unrelated ordinary cross-account terminal after child intent",
     "unrelated ordinary operation lock after child intent", "unrelated ordinary sidecar after child intent",
     "unrelated ordinary terminal after child intent", "unrelated receipt after child intent", "unrelated state stage after child intent"]]])
     for (const changed of cases) await t.test(`${changed.startsWith("same-group ordinary ") ? "r37" : browserExitOne ? "r175" : "r78"}: ${changed}`, async (t) => {
@@ -1555,7 +1556,7 @@ test("the production child refuses changed exit-one custody after the successor 
         }
         return { status: 0, stdout: JSON.stringify({ uuid: newUserId, droplet_limit: 20 }) };
       }
-      if (argv[2] === "list") return { status: 0, stdout: renamed
+      if (argv[2] === "list") return { status: 0, stdout: renamed || newUserId !== userId
         ? JSON.stringify([{ id: Number(h.saved().id), name: "renamed-untagged", tags: [] }]) : "[]" };
       if (argv[1] === "placement") { afterCatalog = 1; return { status: 0, stdout: JSON.stringify(syntheticPlacement()) }; }
       assert.equal(argv[2], "create");
