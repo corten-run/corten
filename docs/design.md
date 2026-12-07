@@ -15677,7 +15677,11 @@ rules something out.
     27,152 / 27,144 with the offer moved into the head read at `27f9b14964`, and 27,159 /
     27,149 / 27,152 with the drop order restored at `737e4ddfb6`. Allocations per request
     were 24 on base and 23 on both heads. Each window verified a reset on every connection.
-    These are local counts. The hosted comparison for this change is pending.
+    These are local counts. The hosted comparison for this change is pending;
+    2026-12-06, hyper 1.12.0's dispatch and flush order, and the pipelined-handler test at
+    `595d2d4704`: for ready, blocked, partial and failed writes and blocked and failed flushes,
+    16 handlers started before the first successful flush in the default mode, and one in
+    strict mode and on hyper. The test uses controlled I/O through the transport wrapper.
 
 ## Rules
 

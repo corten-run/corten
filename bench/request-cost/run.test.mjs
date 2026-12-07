@@ -144,6 +144,18 @@ async function running(script, args, asked = {}, { preload = true, capability, i
   }
 }
 
+test("strict pipelining readings are distinct and require the probe to acknowledge the setting", { skip }, async () => {
+  const options = ["--strict-pipelining", "--cases", "pipeline-own", "--depth", "16", "--json"];
+  const measured = await running("count.mjs", options);
+  assert.equal(measured.status, 0, measured.stderr);
+  assert.ok(measured.started.options.includes("--strict-pipelining"));
+  assert.equal(JSON.parse(measured.stdout).case, "pipeline-own-strict");
+  const refused = await running("count.mjs", options, { STAND_IN_IGNORE_STRICT: "1" });
+  assert.equal(refused.status, 1, refused.stderr);
+  assert.match(refused.stderr, /did not acknowledge own_http1=on strict_pipelining=on/);
+  assert.equal(refused.stdout, "");
+});
+
 test("count.mjs emits no reset figure if the first counted connection has no reset read", { skip }, async () => {
   const run = await running("count.mjs", ["--cases", "reset-own", "--json", "--reps", "1"], { STAND_IN_MISSING_RESET: String(WARM + 1) });
   assert.equal(run.status, 1, run.stderr);

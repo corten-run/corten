@@ -400,6 +400,7 @@ node bench/request-cost/count.mjs <directory>/bin/<commit>-strict --cpu <cpu> --
 The flag selects only `get-own` and `pipeline-own`, and requires the probe to acknowledge strict
 mode on its `READY` line. Compare answers first with `--answers` as usual. For an on/off comparison,
 run that same binary again without `--strict-pipelining`, selecting `--cases get-own,pipeline-own`.
+Strict JSON readings use a `-strict` case suffix and are not ordinary comparison inputs.
 The hosted comparison uses the standard builds and does not select this mode.
 
 ### Allocator diagnostics

@@ -120,7 +120,7 @@ async function count() {
 
 /** What a line of `--json` opens with: the run it is of. @param {string} kind @param {string} name */
 function of(kind, name) {
-  return { kind, case: name, depth, requests: sent(COUNTED, depth), ...(strict && { strictPipelining: true }) };
+  return { kind, case: strict ? `${name}-strict` : name, depth, requests: sent(COUNTED, depth) };
 }
 
 /** Says that the probe could not run a case, which has no figure. @param {string} kind @param {string} name @param {Error} error */
