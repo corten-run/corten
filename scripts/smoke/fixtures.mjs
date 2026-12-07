@@ -1,5 +1,5 @@
 import { retrying } from "../steady.mjs";
-import { base, engine, check, driverStep, openOwnedContext, openPage, preservePendingRequests, watchlistBrowserBug, withCleanup, withPage } from "./helpers.mjs";
+import { base, check, driverStep, openOwnedContext, openPage, preservePendingRequests, watchlistBrowserBug, withCleanup, withPage } from "./helpers.mjs";
 
 /** @param {import("@playwright/test").Browser} browser */
 export async function openWatchlist(browser) {
@@ -8,7 +8,7 @@ export async function openWatchlist(browser) {
   // A navigation Chromium aborts gives way to its error page, which would interrupt a retry made at
   // once (#839). The smoke's retry is for ERR_NETWORK_CHANGED, which a test cannot make; an abort it
   // can make (a refused connection, once) takes the same path.
-  if (engine === "chromium") {
+  if (browser.browserType().name() === "chromium") {
     for (const from of ["a page", "an error page"]) {
       await withPage(browser, `Chromium navigation retry from ${from}`, async (page) => {
         const aborted = retrying(page, "net::ERR_CONNECTION_REFUSED");
@@ -68,6 +68,9 @@ export async function openWatchlist(browser) {
 /** @param {import("@playwright/test").Browser} browser
  * @param {import("@playwright/test").Page} page @param {(text: string) => boolean} bug */
 async function prepareWatchlist(browser, page, bug) {
+  const webkit = browser.browserType().name() === "webkit";
+  // Allow the Linux WebKit gate's setup and cleanup in addition to the navigation and its retry.
+  const navigationMs = webkit ? 90_000 : 65_000;
   const errors = [];
   // Firefox logs an open stream that a full page load cuts (data-reload, an error page, a section
   // stylesheet that failed), and the stream the status check drops on purpose, as an error, in one
@@ -171,9 +174,9 @@ async function prepareWatchlist(browser, page, bug) {
   // runtime intercepts a navigation: every later action waits for a navigation that never ends.
   // WebKit's swaps are checked from inside the page here; the rest of the run hides the API, so
   // its navigations are full page loads, the documented fallback.
-  if (engine === "webkit") {
+  if (webkit) {
     await withPage(browser, "WebKit navigation probe", async (probe) => {
-      await driverStep("WebKit navigation probe: open Watchlist", probe.goto(base), 30_000);
+      await driverStep("WebKit navigation probe: open Watchlist", probe.goto(base), navigationMs);
       if (!await driverStep("WebKit navigation probe: read Navigation API presence", probe.evaluate(() => "navigation" in window))) return;
       const seen = await driverStep("WebKit navigation probe: swap and restore", probe.evaluate(async () => {
         const until = async (/** @type {() => boolean} */ done) => {
@@ -201,9 +204,9 @@ async function prepareWatchlist(browser, page, bug) {
     }));
   }
 
-  await driverStep("Watchlist startup: open Watchlist", page.goto(base), 65_000);
+  await driverStep("Watchlist startup: open Watchlist", page.goto(base), navigationMs);
   await withPage(browser, "Scoped document probe", async (scoped) => {
-    await driverStep("Scoped document probe: open document", scoped.goto(`${base}/smoke/scoped`), 65_000);
+    await driverStep("Scoped document probe: open document", scoped.goto(`${base}/smoke/scoped`), navigationMs);
     await driverStep("Scoped document probe: wait for standards mode",
       scoped.waitForFunction(() => document.querySelector("output")?.value === "CSS1Compat"), 30_000);
     check(
@@ -283,7 +286,7 @@ async function prepareWatchlist(browser, page, bug) {
   const swaps = await driverStep("Watchlist startup: read Navigation API presence", page.evaluate(() => "navigation" in window));
   const noSwaps = "no Navigation API: navigations are full page loads";
   // Playwright's WebKit stores a Secure cookie from http://localhost but never sends it back.
-  const signsIn = engine !== "webkit";
+  const signsIn = !webkit;
   const live = "[data-scope=live-prices]";
   await driverStep("Watchlist startup: wait for feed", page.waitForSelector(`${live}[data-status="live"]`, { timeout: 5000 }).catch(() => {}), 10_000);
   check("on:connect runs the script's watch(), which subscribes to the feed",
@@ -291,7 +294,7 @@ async function prepareWatchlist(browser, page, bug) {
   await withPage(browser, "Shared refs probe", async (shared) => {
     /** @template T @param {string} label @param {Promise<T>} work */
     const step = (label, work) => driverStep(`Shared refs probe: ${label}`, work, 30_000);
-    await driverStep("Shared refs probe: open document", shared.goto(`${base}/smoke/shared-refs`), 65_000);
+    await driverStep("Shared refs probe: open document", shared.goto(`${base}/smoke/shared-refs`), navigationMs);
     const owners = shared.locator('section[data-scope="shared-refs-page"]');
     const first = owners.nth(0);
     const second = owners.nth(1);
@@ -330,9 +333,11 @@ async function prepareWatchlist(browser, page, bug) {
       body,
     );
     await step("remove patch target", secondPart.evaluate((node) => node.remove()));
-    const diagnostic = shared.waitForEvent("console", (m) =>
-      m.type() === "error" && m.text().includes("corten: patch element <p> needs an id that exists on the page"),
-    );
+    // The named step owns the deadline; closing this context ends the event wait on failure.
+    const diagnostic = shared.waitForEvent("console", {
+      predicate: (m) => m.type() === "error" && m.text().includes("corten: patch element <p> needs an id that exists on the page"),
+      timeout: 0,
+    });
     await step("observe missing-target diagnostic", Promise.all([replace(), diagnostic]));
     await readPart(first, "Original 1");
     check("a standalone patch with a missing target reports it without inserting the part",

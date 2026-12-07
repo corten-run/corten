@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
+import { gateInitialLoad } from "../steady.mjs";
 import { openWatchlist } from "./fixtures.mjs";
 import { withSmokeBrowser } from "./helpers.mjs";
 
@@ -92,7 +93,50 @@ test("Watchlist startup reports and retries a pending GET after context cleanup"
     /Watchlist startup: still loading before context cleanup:\n  \d+ms page 1\.1 GET http:\/\/watchlist\.invalid\/pending\.js \(script\)/);
 });
 
-test("A failed scoped document probe closes both contexts and keeps WebKit's CSP reporter", async () => {
+test("The WebKit navigation probe waits for gate cleanup after a slow first load", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const calls = [];
+  const stop = new Error("stop at the shared page navigation");
+  const main = {
+    on() {},
+    async addInitScript() {},
+    async route() {},
+    async goto() { throw stop; },
+  };
+  const probe = gateInitialLoad({
+    url: () => "about:blank",
+    isClosed: () => false,
+    async route() { calls.push("install gate"); },
+    async goto() { await delay(29_000); },
+    async unroute() {
+      await delay(2_000);
+      calls.push("remove gate");
+    },
+    async evaluate() { calls.push("read Navigation API presence"); return false; },
+  });
+  const contexts = [["main", main], ["probe", probe]];
+  const browser = {
+    browserType: () => ({ name: () => "webkit" }),
+    version: () => "not the CSP reporter version",
+    async newContext() {
+      const [name, page] = contexts.shift();
+      return { async newPage() { return page; }, async close() { calls.push(`close ${name}`); } };
+    },
+  };
+  const done = assert.rejects(openWatchlist(browser), (error) => error === stop);
+  // Keep a failure observed while advancing the fake clock between each gate command.
+  void done.catch(() => {});
+  await nextTurn();
+  assert.deepEqual(calls, ["install gate"]);
+  t.mock.timers.tick(29_000);
+  await nextTurn();
+  t.mock.timers.tick(2_000);
+  await done;
+  assert.deepEqual(calls, ["install gate", "remove gate", "read Navigation API presence", "close probe", "close main"]);
+});
+
+test("A failed scoped document probe closes every owned context and keeps WebKit's CSP reporter", async () => {
   const calls = [];
   const setupError = new Error("failed scoped navigation");
   const main = {
@@ -104,7 +148,8 @@ test("A failed scoped document probe closes both contexts and keeps WebKit's CSP
   const scoped = {
     async goto() { throw setupError; },
   };
-  const contexts = [["main", main], ["scoped", scoped]];
+  const probe = { async goto() {}, async evaluate() { return false; } };
+  const contexts = [["main", main], ["probe", probe], ["scoped", scoped]];
   const browser = {
     browserType: () => ({ name: () => "webkit" }),
     version: () => "27.2",
@@ -124,6 +169,7 @@ test("A failed scoped document probe closes both contexts and keeps WebKit's CSP
   });
   assert.deepEqual(calls, [
     "main: Trusted Types", "main: CSP reporter", "main: open page", "stream init",
+    "probe: Trusted Types", "probe: CSP reporter", "probe: open page", "probe: close", "stream init",
     "scoped: Trusted Types", "scoped: CSP reporter", "scoped: open page",
     "scoped: close", "main: close", "close browser",
   ]);
