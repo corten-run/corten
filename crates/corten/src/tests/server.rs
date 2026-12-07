@@ -107,7 +107,7 @@ async fn per_core_reclaims_workers_after_a_partial_start() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn per_core_serves_on_the_caller_after_a_thread_spawn_failure_and_retries() {
-    use crate::app::{plain, serve_per_core, Connections, WorkerPool};
+    use crate::app::{plain, prepare_supplied, serve_per_core, Connections, WorkerPool};
     use tokio::io::AsyncWriteExt;
 
     let slot = Arc::new(std::sync::Mutex::new(None));
@@ -152,6 +152,7 @@ async fn per_core_serves_on_the_caller_after_a_thread_spawn_failure_and_retries(
                     )
                 })
             },
+            prepare_supplied,
         ));
         let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
         client.write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
@@ -199,10 +200,24 @@ async fn per_core_drain_timer_falls_back_to_a_worker_that_can_poll() {
         let _ = released.recv_timeout(2 * PER_CORE_WAIT);
     });
     tokio::time::timeout(PER_CORE_WAIT, blocking).await.unwrap().unwrap();
-    let deadline = Instant::now() + Duration::from_millis(50);
-    let timer = worker_drain_timeout(deadline, &pool.handles, |_, _| Err(std::io::ErrorKind::WouldBlock.into()));
-    tokio::time::timeout(PER_CORE_WAIT, timer).await.expect("the second worker enforces the outer deadline");
-    assert!(Instant::now() >= deadline, "failed thread creation did not shorten the drain");
+    let workers = pool.handles.clone();
+    let (cancel, cancelled) = tokio::sync::oneshot::channel::<()>();
+    let mut clockless = tokio::task::spawn_blocking(move || {
+        tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+            let deadline = Instant::now() + Duration::from_millis(50);
+            let timer = worker_drain_timeout(deadline, &workers, |_, _| Err(std::io::ErrorKind::WouldBlock.into()));
+            tokio::select! {
+                () = timer => assert!(Instant::now() >= deadline, "failed thread creation did not shorten the drain"),
+                _ = cancelled => panic!("the second worker's timer did not wake the clockless caller"),
+            }
+        });
+    });
+    let result = tokio::time::timeout(PER_CORE_WAIT, &mut clockless).await;
+    drop(cancel);
+    if result.is_err() {
+        let _ = clockless.await;
+    }
+    result.expect("the second worker enforces the outer deadline").unwrap();
     release.send(()).expect("the first worker is still blocked");
     blocker.await.unwrap();
 }
@@ -210,7 +225,7 @@ async fn per_core_drain_timer_falls_back_to_a_worker_that_can_poll() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn per_core_expires_partial_heads_on_both_workers_and_a_request_deadline() {
-    use crate::app::{plain, serve_per_core, Connections, WorkerPool};
+    use crate::app::{plain, prepare_supplied, serve_per_core, Connections, WorkerPool};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let pool = WorkerPool::start(2, |_| WorkerPool::runtime()).unwrap();
     let handles = pool.handles.clone();
@@ -234,6 +249,7 @@ async fn per_core_expires_partial_heads_on_both_workers_and_a_request_deadline()
                 let _ = stopped.await;
             },
             |_| Ok(handles),
+            prepare_supplied,
         )
         .await;
     });
@@ -322,12 +338,13 @@ async fn per_core_drains_a_request_in_flight_at_shutdown() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn per_core_shutdown_is_bounded_when_another_server_blocks_the_worker() {
-    use crate::app::{plain, serve_per_core, Connections, Drain, WorkerPool};
+    use crate::app::{plain, prepare_owned_tcp, serve_per_core, Connections, Drain, WorkerPool};
     use tokio::io::AsyncWriteExt;
+    #[cfg(any(feature = "log", feature = "agent", not(debug_assertions)))]
+    let logs = Lines(Arc::default());
     let pool = WorkerPool::start(1, |_| WorkerPool::runtime()).unwrap();
     let grace = Duration::from_millis(50);
-    let connections =
-        Connections { stop_sockets: true, drain: Drain { grace, most: grace, each: false }, ..Connections::default() };
+    let connections = Connections { drain: Drain { grace, most: grace, each: false }, ..Connections::default() };
     let serve = async |routes: Table, clockless| {
         let handles = pool.handles.clone();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -343,11 +360,16 @@ async fn per_core_shutdown_is_bounded_when_another_server_blocks_the_worker() {
                     let _ = stopped.await;
                 },
                 |_| Ok(handles),
+                prepare_owned_tcp,
             )
             .await;
         };
         let server = if clockless {
+            #[cfg(any(feature = "log", feature = "agent", not(debug_assertions)))]
+            let logs = logs.clone();
             tokio::task::spawn_blocking(move || {
+                #[cfg(any(feature = "log", feature = "agent", not(debug_assertions)))]
+                let _logging = log_to(&logs);
                 tokio::runtime::Builder::new_current_thread().enable_io().build().unwrap().block_on(run)
             })
         } else {
@@ -391,6 +413,11 @@ async fn per_core_shutdown_is_bounded_when_another_server_blocks_the_worker() {
         .expect("the idle server does not wait for the blocked worker")
         .unwrap();
     assert!(began.elapsed() >= grace, "the idle server gave the worker its grace");
+    #[cfg(any(feature = "log", feature = "agent", not(debug_assertions)))]
+    {
+        let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        assert!(logs.contains("the connection close count may be incomplete"), "{logs}");
+    }
     assert!(tokio::net::TcpStream::connect(idle).await.is_err(), "even its duplicate TCP socket stopped listening");
     release.send(()).expect("the worker was still blocked when the idle server returned");
     assert_eq!(worker_answer(&mut busy).await.1, "unblocked");
@@ -485,31 +512,30 @@ async fn per_core_public_serve_stops_its_own_socket_before_a_blocked_worker_retu
 #[cfg(all(target_os = "linux", any(feature = "log", feature = "agent", not(debug_assertions))))]
 #[tokio::test]
 async fn per_core_does_not_log_an_accept_error_from_stopping_its_socket() {
-    use std::{
-        future::Future,
-        task::{Context, Waker},
-    };
+    use crate::app::{prepare_owned_tcp, stop_worker_sockets, Closing, Connections};
 
-    let logs = Lines(Arc::default());
-    let _logging = log_to(&logs);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let (stop, stopped) = tokio::sync::watch::channel(false);
-    // Force the interleaving: the accept loop checked stop, then the caller stopped the socket.
-    assert!(!*stopped.borrow());
-    stop.send(true).unwrap();
-    socket2::SockRef::from(&listener).shutdown(std::net::Shutdown::Both).unwrap();
-    let error = tokio::time::timeout(PER_CORE_WAIT, listener.accept()).await.unwrap().unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
-    let errno = error.raw_os_error().unwrap();
-    let silent = std::pin::pin!(crate::listener::retry_tcp_accept(error, || *stopped.borrow()));
-    let mut cx = Context::from_waker(Waker::noop());
-    assert!(silent.poll(&mut cx).is_pending());
-    assert!(logs.0.lock().unwrap().is_empty());
-
-    let unexpected = std::pin::pin!(crate::listener::retry_tcp_accept(std::io::Error::from_raw_os_error(errno), || false));
-    assert!(unexpected.poll(&mut cx).is_pending());
-    let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
-    assert!(logs.contains("accepting a connection failed"), "{logs}");
+    for notify in [true, false] {
+        let logs = Lines(Arc::default());
+        let _logging = log_to(&logs);
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (stop, stopped) = tokio::sync::watch::channel(None);
+        let worker = tokio::runtime::Handle::current();
+        let mut plan = prepare_owned_tcp(vec![socket], &[worker], stopped);
+        // Poll the accept stream after the socket stopped, as if the worker had just checked
+        // the stop notification and was about to try accept. Notify the connection loops' watch.
+        assert!(plan.watch.borrow().is_none());
+        if notify {
+            stop.send(Some(Closing { began: tokio::time::Instant::now(), drain: Connections::default().drain })).unwrap();
+        }
+        assert_eq!(plan.watch.borrow().is_some(), notify);
+        stop_worker_sockets(&plan.owned);
+        let error = tokio::time::timeout(PER_CORE_WAIT, plan.owned[0].accept()).await.unwrap().unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        let accepted = crate::Listener::accept(&mut plan.listeners[0]);
+        assert!(tokio::time::timeout(Duration::from_millis(100), accepted).await.is_err());
+        let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(logs.contains("accepting a connection failed"), !notify, "{logs}");
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -543,7 +569,7 @@ async fn per_core_leaves_an_independently_held_listener_copy_usable() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn per_core_custom_listeners_keep_pending_accepts_when_another_address_wins() {
-    use crate::app::{plain, serve_per_core, Connections, WorkerPool};
+    use crate::app::{plain, prepare_supplied, serve_per_core, Connections, WorkerPool};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::{unix::SocketAddr, UnixStream},
@@ -614,6 +640,7 @@ async fn per_core_custom_listeners_keep_pending_accepts_when_another_address_win
                 let _ = stopped.await;
             },
             |_| Ok(handles),
+            prepare_supplied,
         )
         .await;
     });

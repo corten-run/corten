@@ -528,8 +528,6 @@ pub(crate) struct Connections {
     pub max: Option<usize>,
     /// [`App::per_core`].
     pub per_core: bool,
-    /// Only `serve` owns the listening sockets themselves, not just its copies of them.
-    pub(crate) stop_sockets: bool,
     /// How long a connection may go on once shutdown begins, set by `run` (`App::drain`).
     pub drain: Drain,
     /// [`App::own_http1`].
@@ -617,7 +615,6 @@ impl Default for Connections {
             send_timeout: Some(Duration::from_secs(60)),
             max: None,
             per_core: false,
-            stop_sockets: false,
             drain: Drain { grace: GRACE, most: GRACE.max(DEADLINE), each: false },
             own: default_own_http1(),
         }
@@ -1818,14 +1815,20 @@ impl<M: Middleware> From<App<M>> for Router {
 /// A tower layer of the app's own goes around it with [`App::layer`]. To serve it on listeners of
 /// the app's own (a Unix socket, a socket a supervisor hands over) with the same shutdown, see
 /// [`serve_on`]; for HTTPS, [`serve_wrapped`].
-pub async fn serve<M: Middleware>(mut app: App<M>) -> std::io::Result<()> {
+pub async fn serve<M: Middleware>(app: App<M>) -> std::io::Result<()> {
     let listeners = listeners(3000).await?;
-    app.connections.stop_sockets = true;
     let shown = match std::env::var("HOST").ok().as_deref() {
         None | Some("0.0.0.0" | "::") => "localhost".to_string(),
         Some(host) => host.to_string(),
     };
     println!("corten: listening on http://{shown}:{}", listeners[0].local_addr()?.port());
+    #[cfg(target_os = "linux")]
+    if app.connections.per_core {
+        #[cfg(feature = "log")]
+        crate::log::init();
+        // These are the only listeners for which we own the sockets, not just their descriptors.
+        return Box::pin(run_with(listeners, plain, app, crate::shutdown_signal(), prepare_owned_tcp)).await;
+    }
     serve_on(listeners, app).await
 }
 
@@ -1955,11 +1958,30 @@ pub(crate) fn plain<I>(io: I) -> std::future::Ready<Result<(I, ()), std::convert
 /// and work handlers finish to stop, lets each listener finish its requests and waits for the
 /// tasks, then the work, up to the app's grace from when `stop` resolved. `wrap` is each connection's step before HTTP
 /// ([`serve_wrapped`]), [`plain`] for none.
-pub(crate) async fn run<L, W, F, Io, E, D, M>(
+pub(crate) fn run<L, W, F, Io, E, D, M>(
+    listeners: Vec<L>,
+    wrap: W,
+    app: App<M>,
+    stop: impl Future<Output = ()>,
+) -> impl Future<Output = std::io::Result<()>>
+where
+    L: Listener,
+    L::Addr: std::fmt::Debug + 'static,
+    W: Fn(L::Io) -> F + Send + Sync + 'static,
+    F: Future<Output = Result<(Io, D), E>> + Send + 'static,
+    Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    D: ConnectionData,
+    M: Middleware,
+{
+    run_with(listeners, wrap, app, stop, prepare_supplied)
+}
+
+async fn run_with<L, W, F, Io, E, D, M>(
     listeners: Vec<L>,
     wrap: W,
     mut app: App<M>,
     stop: impl Future<Output = ()>,
+    prepare: PrepareWorkers<L>,
 ) -> std::io::Result<()>
 where
     L: Listener,
@@ -1984,7 +2006,7 @@ where
     };
     if connections.per_core && cfg!(target_os = "linux") && !listeners.is_empty() {
         // Keep the workers' join set and registration state out of the default serving future.
-        Box::pin(serve_per_core(listeners, wrap, router, connections, stop, |_| workers())).await;
+        Box::pin(serve_per_core(listeners, wrap, router, connections, stop, |_| workers(), prepare)).await;
     } else {
         serve_router(listeners, wrap, router, connections, stop).await;
     }
@@ -2134,6 +2156,7 @@ pub(crate) async fn serve_per_core<L, W, F, Io, E, D>(
     connections: Connections,
     stop: impl Future<Output = ()>,
     workers: impl FnOnce(Option<&crate::watch::Clock>) -> std::io::Result<Arc<[tokio::runtime::Handle]>>,
+    prepare: PrepareWorkers<L>,
 ) where
     L: Listener,
     L::Addr: std::fmt::Debug + 'static,
@@ -2145,7 +2168,7 @@ pub(crate) async fn serve_per_core<L, W, F, Io, E, D>(
     // Reserve the header/send clock before optional workers can use the last thread slot.
     let mut limits = connections.limits(|| true);
     match workers(limits.0.clock.as_deref()) {
-        Ok(workers) => serve_workers(listeners, wrap, router, connections, stop, &workers, limits).await,
+        Ok(workers) => serve_workers(listeners, wrap, router, connections.drain, stop, (&workers, prepare), limits).await,
         Err(error) => {
             tracing::warn!(%error, "corten: could not start per-core workers; serving on the calling runtime instead");
             if let Some(own) = &mut limits.0.own {
@@ -2160,9 +2183,9 @@ async fn serve_workers<L, W, F, Io, E, D>(
     listeners: Vec<L>,
     wrap: W,
     router: Router,
-    connections: Connections,
+    drain: Drain,
     stop: impl Future<Output = ()>,
-    workers: &[tokio::runtime::Handle],
+    (workers, prepare): (&[tokio::runtime::Handle], PrepareWorkers<L>),
     (held, http): (Held, hyper::server::conn::http1::Builder),
 ) where
     L: Listener,
@@ -2174,17 +2197,7 @@ async fn serve_workers<L, W, F, Io, E, D>(
 {
     let (stopped, watch) = tokio::sync::watch::channel(None);
     let wrap = Arc::new(wrap);
-    let drain = connections.drain;
-    // One pending accept per address. None reserves a place while another address is
-    // ready, and an accept of a custom listener is not cancelled when another wins.
-    let (ready, sockets): (Vec<_>, _) = if let Some(local) = worker_sockets(&listeners, workers) {
-        let sockets = connections.stop_sockets.then_some(listeners);
-        let owned = sockets.as_ref().map(|_| watch.clone());
-        (local.into_iter().map(|sockets| WorkerListener::Local(accepts(sockets, owned.as_ref()))).collect(), sockets)
-    } else {
-        let shared = Arc::new(tokio::sync::Mutex::new(accepts(listeners, None)));
-        (workers.iter().map(|_| WorkerListener::Shared(shared.clone())).collect(), None)
-    };
+    let WorkerPlan { listeners: ready, owned, watch } = prepare(listeners, workers, watch);
     let mut loops = tokio::task::JoinSet::new();
     for (listener, worker) in ready.into_iter().zip(workers) {
         let (wrap, http, router, held, watch) = (wrap.clone(), http.clone(), router.clone(), held.clone(), watch.clone());
@@ -2194,9 +2207,7 @@ async fn serve_workers<L, W, F, Io, E, D>(
         stop.await;
         let closing = Closing { began: std::time::Instant::now().into(), drain };
         let _ = stopped.send(Some(closing));
-        if let Some(sockets) = sockets {
-            stop_worker_sockets(&sockets);
-        }
+        stop_worker_sockets(&owned);
         closing
     };
     let mut cut = 0;
@@ -2364,81 +2375,145 @@ impl Drop for WorkerPool {
 }
 
 type Accepts<I, A> = stream::SelectAll<stream::BoxStream<'static, (I, A)>>;
+type ClosingWatch = tokio::sync::watch::Receiver<Option<Closing>>;
+type PrepareWorkers<L> =
+    fn(Vec<L>, &[tokio::runtime::Handle], ClosingWatch) -> WorkerPlan<<L as Listener>::Io, <L as Listener>::Addr>;
 
-fn accepts<L: Listener>(
-    listeners: Vec<L>,
-    owned: Option<&tokio::sync::watch::Receiver<Option<Closing>>>,
-) -> Accepts<L::Io, L::Addr>
+pub(crate) struct WorkerPlan<I, A> {
+    pub(crate) listeners: Vec<WorkerListener<I, A>>,
+    /// Empty for supplied listeners and when registration fell back to shared accepts.
+    pub(crate) owned: Vec<tokio::net::TcpListener>,
+    /// The connection loops watch the same notification as the owned TCP accepts.
+    pub(crate) watch: ClosingWatch,
+}
+
+fn accepts<L: Listener>(listeners: Vec<L>) -> Accepts<L::Io, L::Addr>
 where
     L::Addr: 'static,
 {
+    // Keep one pending accept per address; one address becoming ready does not cancel another.
     stream::select_all(listeners.into_iter().map(|listener| {
-        if let Some(stop) = owned {
-            // Only the duplicated Tokio TCP sockets `serve` owns can be stopped concurrently.
-            use std::any::Any;
-            stream::unfold((listener, stop.clone()), |(mut listener, stop)| async move {
-                let socket = (&mut listener as &mut dyn Any).downcast_mut::<tokio::net::TcpListener>().unwrap();
-                let mut accepted = Some(crate::listener::accept_tcp(socket, || stop.borrow().is_some()).await);
-                let accepted = (&mut accepted as &mut dyn Any).downcast_mut::<Option<(L::Io, L::Addr)>>().unwrap();
-                Some((accepted.take().unwrap(), (listener, stop)))
-            })
-            .boxed()
-        } else {
-            stream::unfold(listener, |mut listener| async move { Some((listener.accept().await, listener)) }).boxed()
-        }
+        stream::unfold(listener, |mut listener| async move { Some((listener.accept().await, listener)) }).boxed()
     }))
 }
 
-/// Duplicate the *descriptor*, not the listening socket: every worker can accept from the
-/// same backlog on each address, using its own reactor. An idle address cannot hold the
-/// server's last permit. A listener supplied by an app need not be duplicable.
+fn shared_accepts<L: Listener>(listeners: Vec<L>, count: usize, watch: ClosingWatch) -> WorkerPlan<L::Io, L::Addr>
+where
+    L::Addr: 'static,
+{
+    let shared = Arc::new(tokio::sync::Mutex::new(accepts(listeners)));
+    WorkerPlan { listeners: (0..count).map(|_| WorkerListener::Shared(shared.clone())).collect(), owned: Vec::new(), watch }
+}
+
+pub(crate) fn prepare_supplied<L: Listener>(
+    listeners: Vec<L>,
+    workers: &[tokio::runtime::Handle],
+    watch: ClosingWatch,
+) -> WorkerPlan<L::Io, L::Addr>
+where
+    L::Addr: 'static,
+{
+    #[cfg(target_os = "linux")]
+    if let Some(local) = supplied_tcp(&listeners, workers) {
+        return WorkerPlan {
+            listeners: local.into_iter().map(|sockets| WorkerListener::Local(accepts(sockets))).collect(),
+            owned: Vec::new(),
+            watch,
+        };
+    }
+    shared_accepts(listeners, workers.len(), watch)
+}
+
 #[cfg(target_os = "linux")]
-fn worker_sockets<L: Listener>(listeners: &[L], workers: &[tokio::runtime::Handle]) -> Option<Vec<Vec<L>>> {
-    use std::{any::Any, os::fd::AsFd};
+fn supplied_tcp<L: Listener>(listeners: &[L], workers: &[tokio::runtime::Handle]) -> Option<Vec<Vec<L>>> {
+    use std::any::Any;
     use tokio::net::TcpListener;
     let sockets = listeners.iter().map(|l| (l as &dyn Any).downcast_ref::<TcpListener>()).collect::<Option<Vec<_>>>()?;
-    let local = workers
+    duplicate_tcp(sockets.into_iter(), workers)?
+        .into_iter()
+        .map(|sockets| {
+            sockets
+                .into_iter()
+                .map(|socket| {
+                    let socket: Box<dyn Any> = Box::new(socket);
+                    socket.downcast::<L>().ok().map(|socket| *socket)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Only `serve` can stop the original sockets; it supplies this typed plan on Linux.
+#[cfg(target_os = "linux")]
+pub(crate) fn prepare_owned_tcp(
+    listeners: Vec<tokio::net::TcpListener>,
+    workers: &[tokio::runtime::Handle],
+    watch: ClosingWatch,
+) -> WorkerPlan<tokio::net::TcpStream, std::net::SocketAddr> {
+    let Some(local) = duplicate_tcp(listeners.iter(), workers) else {
+        return shared_accepts(listeners, workers.len(), watch);
+    };
+    let ready = local.into_iter().map(|sockets| {
+        WorkerListener::Local(accepts(sockets.into_iter().map(|socket| OwnedTcp { socket, stop: watch.clone() }).collect()))
+    });
+    WorkerPlan { listeners: ready.collect(), owned: listeners, watch }
+}
+
+#[cfg(target_os = "linux")]
+struct OwnedTcp {
+    socket: tokio::net::TcpListener,
+    stop: ClosingWatch,
+}
+
+#[cfg(target_os = "linux")]
+impl Listener for OwnedTcp {
+    type Io = tokio::net::TcpStream;
+    type Addr = std::net::SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        crate::listener::accept_tcp(&self.socket, || self.stop.borrow().is_some()).await
+    }
+
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        self.socket.local_addr()
+    }
+}
+
+/// Duplicate the descriptor, not the listening socket: each worker registers the same backlog
+/// on its own reactor. All copies are discarded if one registration fails.
+#[cfg(target_os = "linux")]
+fn duplicate_tcp<'a>(
+    sockets: impl Iterator<Item = &'a tokio::net::TcpListener> + Clone,
+    workers: &[tokio::runtime::Handle],
+) -> Option<Vec<Vec<tokio::net::TcpListener>>> {
+    use std::os::fd::AsFd;
+    use tokio::net::TcpListener;
+    workers
         .iter()
         .map(|worker| {
             let _runtime = worker.enter();
             sockets
-                .iter()
-                .map(|socket| {
-                    let fd = socket.as_fd().try_clone_to_owned()?;
-                    let listener = TcpListener::from_std(fd.into())?;
-                    let boxed: Box<dyn Any> = Box::new(listener);
-                    Ok(*boxed.downcast::<L>().expect("the original listener is a TCP listener"))
-                })
+                .clone()
+                .map(|socket| TcpListener::from_std(socket.as_fd().try_clone_to_owned()?.into()))
                 .collect::<std::io::Result<Vec<_>>>()
         })
-        .collect::<std::io::Result<Vec<_>>>();
-    local
-        .map_err(
-            |error| tracing::warn!(%error, "corten: could not register TCP listeners on every worker; sharing accepts instead"),
-        )
+        .collect::<std::io::Result<Vec<_>>>()
+        .map_err(|error| {
+            tracing::warn!(%error, "corten: could not register TCP listeners on every worker; sharing accepts instead");
+        })
         .ok()
 }
 
-#[cfg(not(target_os = "linux"))]
-fn worker_sockets<L: Listener>(_: &[L], _: &[tokio::runtime::Handle]) -> Option<Vec<Vec<L>>> {
-    None
-}
-
 /// Stop listening even if a worker cannot drop its duplicate descriptor yet.
-#[cfg(target_os = "linux")]
-fn stop_worker_sockets<L: Listener>(listeners: &[L]) {
-    for listener in listeners {
-        let socket = (listener as &dyn std::any::Any).downcast_ref::<tokio::net::TcpListener>().unwrap();
+pub(crate) fn stop_worker_sockets(listeners: &[tokio::net::TcpListener]) {
+    for socket in listeners {
         if let Err(error) = socket2::SockRef::from(socket).shutdown(std::net::Shutdown::Both) {
             tracing::warn!(%error, "corten: could not stop the per-core TCP listening socket");
         }
     }
 }
 
-#[cfg(not(target_os = "linux"))]
-fn stop_worker_sockets<L: Listener>(_: &[L]) {}
-
-enum WorkerListener<I, A> {
+pub(crate) enum WorkerListener<I, A> {
     Local(Accepts<I, A>),
     Shared(Arc<tokio::sync::Mutex<Accepts<I, A>>>),
 }
@@ -2489,9 +2564,9 @@ struct OwnHttp1 {
 
 /// When shutdown began, and how long connections may go on from then.
 #[derive(Clone, Copy)]
-struct Closing {
-    began: tokio::time::Instant,
-    drain: Drain,
+pub(crate) struct Closing {
+    pub(crate) began: tokio::time::Instant,
+    pub(crate) drain: Drain,
 }
 
 impl Closing {
