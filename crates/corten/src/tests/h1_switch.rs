@@ -9,14 +9,14 @@ use std::{
     io,
     pin::Pin,
     sync::{
-        atomic::{AtomicU8, Ordering::SeqCst},
         Arc, Mutex,
+        atomic::{AtomicU8, Ordering::SeqCst},
     },
-    task::{ready, Context, Poll},
+    task::{Context, Poll, ready},
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf},
-    sync::{mpsc, oneshot, Notify},
+    sync::{Notify, mpsc, oneshot},
 };
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -1513,43 +1513,70 @@ async fn an_authority_form_tunnel_is_not_under_a_root_api() {
 }
 
 #[tokio::test]
-async fn a_connect_handler_sees_document_mode_and_a_get_action_still_redirects_on_the_wire() {
+async fn a_connect_handler_sees_document_mode_even_after_a_method_override() {
     use crate::extract::FromRequestParts;
     use tokio::net::{TcpListener, TcpStream};
+
+    struct Override;
+    impl crate::Middleware for Override {
+        async fn call(&self, mut req: Request<Body>, next: impl crate::Next) -> Response {
+            if req.headers().contains_key("x-test-as-get") {
+                *req.method_mut() = http::Method::GET;
+            }
+            next.run(req).await
+        }
+    }
 
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (seen, mut modes) = mpsc::unbounded_channel();
-    let app =
-        routes(Table::new().route("/redirect", get(|req: Req| async move { req.redirect::<()>(&Done) }))).connect(move |req| {
+    let redirect = |req: Req| async move { req.redirect::<()>(&Done) };
+    let app = routes(Table::new().route("/redirect", get(redirect).post(redirect)))
+        .connect(move |req| {
             let seen = seen.clone();
             async move {
                 let (mut parts, _) = req.into_parts();
+                let method = parts.method.clone();
                 let req = Req::from_request_parts(&mut parts, &()).await.unwrap();
-                seen.send(req.mode).unwrap();
+                seen.send((method, req.mode)).unwrap();
                 StatusCode::FORBIDDEN
             }
-        });
+        })
+        .middleware(Override);
     let (stop, stopped) = oneshot::channel::<()>();
     let server = tokio::spawn(crate::app::run(vec![listener], crate::app::plain, app, async {
         let _ = stopped.await;
     }));
-    for field in ["Accept: application/json", "corten: action", "corten: nav", "corten: page"] {
+    for (extra, method) in [("", http::Method::CONNECT), ("x-test-as-get: yes\r\n", http::Method::GET)] {
+        for field in ["Accept: application/json", "corten: action", "corten: nav", "corten: page"] {
+            let mut client = TcpStream::connect(addr).await.unwrap();
+            client
+                .write_all(format!("CONNECT localhost:443 HTTP/1.1\r\nHost: localhost\r\n{extra}{field}\r\n\r\n").as_bytes())
+                .await
+                .unwrap();
+            assert!(head(&mut client).await.starts_with("HTTP/1.1 403 "), "{field}");
+            assert_eq!(
+                tokio::time::timeout(WAIT, modes.recv()).await.unwrap(),
+                Some((method.clone(), Mode::Document)),
+                "{field}"
+            );
+        }
+    }
+    for (method, extra) in [("GET", ""), ("POST", "x-test-as-get: yes\r\nContent-Length: 0\r\n")] {
         let mut client = TcpStream::connect(addr).await.unwrap();
         client
-            .write_all(format!("CONNECT localhost:443 HTTP/1.1\r\nHost: localhost\r\n{field}\r\n\r\n").as_bytes())
+            .write_all(
+                format!("{method} /redirect HTTP/1.1\r\nHost: localhost\r\n{extra}corten: action\r\nConnection: close\r\n\r\n")
+                    .as_bytes(),
+            )
             .await
             .unwrap();
-        assert!(head(&mut client).await.starts_with("HTTP/1.1 403 "), "{field}");
-        assert_eq!(tokio::time::timeout(WAIT, modes.recv()).await.unwrap(), Some(Mode::Document), "{field}");
+        let answer = head(&mut client).await;
+        assert!(answer.starts_with("HTTP/1.1 204 "), "{answer}");
+        assert!(answer.lines().any(|line| line == "corten-location: /done"), "{answer}");
+        assert!(!answer.lines().any(|line| line.starts_with("location:")), "{answer}");
+        assert!(tokio::time::timeout(WAIT, client.read_u8()).await.unwrap().unwrap_err().kind() == io::ErrorKind::UnexpectedEof);
     }
-    let mut client = TcpStream::connect(addr).await.unwrap();
-    client.write_all(b"GET /redirect HTTP/1.1\r\nHost: localhost\r\ncorten: action\r\nConnection: close\r\n\r\n").await.unwrap();
-    let answer = head(&mut client).await;
-    assert!(answer.starts_with("HTTP/1.1 204 "), "{answer}");
-    assert!(answer.lines().any(|line| line == "corten-location: /done"), "{answer}");
-    assert!(!answer.lines().any(|line| line.starts_with("location:")), "{answer}");
-    assert!(tokio::time::timeout(WAIT, client.read_u8()).await.unwrap().unwrap_err().kind() == io::ErrorKind::UnexpectedEof);
     stop.send(()).unwrap();
     tokio::time::timeout(WAIT, server).await.unwrap().unwrap().unwrap();
 }
@@ -1806,11 +1833,7 @@ async fn connect_cannot_switch_with_101_or_with_a_success_before_the_endpoint() 
     struct ShortCircuit;
     impl crate::Middleware for ShortCircuit {
         async fn call(&self, req: Request<Body>, next: impl crate::Next) -> Response {
-            if req.headers().contains_key("x-short-circuit") {
-                StatusCode::OK.into_response()
-            } else {
-                next.run(req).await
-            }
+            if req.headers().contains_key("x-short-circuit") { StatusCode::OK.into_response() } else { next.run(req).await }
         }
     }
     for own in [false, true] {
