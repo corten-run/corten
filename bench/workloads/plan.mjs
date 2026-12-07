@@ -28,6 +28,7 @@ const groupedFleet = Object.freeze({
   status: "plan-only; saved placement, approval and native qualification required",
 });
 const nativeOnly = "this native runner does not launch or collect droplets; see groupedFleet";
+const cellFields = new Set(["app", "case", "implementation", "parity", "measurement", "reason", "artifact", "measurementArtifact", "metrics"]);
 
 function coverageRows(name, evidence, apps, cases) {
   assert.ok(evidence && !Array.isArray(evidence) && Array.isArray(evidence.cells),
@@ -36,7 +37,14 @@ function coverageRows(name, evidence, apps, cases) {
     && evidence.contractSha256 === contractSha256(name) && isDeepStrictEqual(evidence.apps, apps)
     && isDeepStrictEqual(evidence.cases, cases), "supplied evidence does not match the current group contract");
   assert.equal(evidence.cells.length, apps.length * cases.length, "supplied evidence must include every adapter/case cell");
-  return evidence.cells;
+  return evidence.cells.map((row) => {
+    assert.ok(row && typeof row === "object" && !Array.isArray(row), "supplied coverage cells must be objects");
+    for (const reference of [row.artifact, row.measurementArtifact]) {
+      assert.ok(reference === undefined || typeof reference === "string" && reference.trim(),
+        "supplied coverage artifact references must be strings");
+    }
+    return Object.fromEntries(Object.entries(row).filter(([field]) => cellFields.has(field)));
+  });
 }
 
 export function plan(name, evidence) {

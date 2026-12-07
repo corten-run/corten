@@ -81,6 +81,20 @@ test("planning does not give supplied evidence a new workload contract", () => {
   assert.ok(!Object.hasOwn(plan(name), "coverageSource"));
 });
 
+test("planning keeps coverage fields, not extra verdicts from supplied cells", () => {
+  const name = "live-delivery";
+  const [cell] = coverage(name).cells;
+  const measured = { ...cell, implementation: "implemented", parity: "passed", measurement: "complete",
+    artifact: "native.json", measurementArtifact: "measurements.json", metrics: { rps: 1 } };
+  const extra = { readyForLoad: true, qualification: { verified: true }, provenance: { commit: "unknown" } };
+  const ledger = coverage(name, [{ ...measured, ...extra }]);
+  assert.deepEqual(plan(name, ledger).coverage.cells[0], measured);
+  for (const field of ["artifact", "measurementArtifact"]) {
+    const bad = { ...ledger, cells: [{ ...measured, measurement: "failed", metrics: undefined, [field]: extra }, ...ledger.cells.slice(1)] };
+    assert.throws(() => plan(name, bad), /artifact references must be strings/);
+  }
+});
+
 test("each group supported by the fleet points to it without promising availability or qualification", () => {
   const plans = selection().groups.map(({ group, apps }) => ({ group, apps, p: JSON.parse(JSON.stringify(plan(group))) }));
   assert.deepEqual(plans.filter(({ p }) => !p.execution.groupedFleet).map(({ group }) => group), [],

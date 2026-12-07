@@ -217,8 +217,9 @@ The optional `--evidence` input takes a full versioned `coverage.json` ledger, n
 array of cells. Use the measured checkout: the ledger's group, contract hash, adapter
 roster and cases must match the plan's, and every adapter/case cell must be present.
 The plan displays supplied cells as
-`supplied-ledger-not-replayed`. It does not check source, images or raw artifacts or
-carry forward a readiness verdict; use the native verifier for those checks.
+`supplied-ledger-not-replayed`. It keeps only known coverage fields, including artifact
+references; it does not carry forward extra verdict or provenance fields. It does not
+check source, images or raw artifacts; use the native verifier for those checks.
 
 Planning is read-only and never creates cloud work. For an authorized official localized
 round use the [marketplace launch and collection procedure](../marketplace/nightly.md), with
