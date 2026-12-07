@@ -11944,7 +11944,7 @@ rules something out.
     repeated for the waiver. 2026-12-06, the gate tightening at `91a0cb2e9e` and the one-shot
     reset offer at `737e4ddfb6`: the canonical seed had no failures with either feature set,
     and nine additional all-feature seeds passed. These later checks attest to their own
-    trees, not a new cycle reading or a test of the current tip; the full prior account
+    trees, not a new cycle reading or a test of the current tip. The full prior account
     identifies their local and hosted evidence separately.
 
 ## Rules
