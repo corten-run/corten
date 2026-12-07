@@ -12026,12 +12026,14 @@ rules something out.
     connection takes back an answer hyper's never began); what the app did is not, and a
     handler that changes something has changed it. HTTP promises a client that pipelines
     nothing about a request whose answer it did not get, so the app is not wrong either way.
-    An app that needs hyper's ordering or has costly handlers can set
-    [`App::strict_pipelining(true)`](guide/app.md#cortens-own-connection): select a limit of one
-    when starting the server, and require each final answer to be written in full and successfully
-    flushed to the transport before calling the next handler. The EOF look-ahead and read limits
-    still apply. This also waits for a wrapped transport's flush, but it does not show that the
-    peer read the answer or prevent a retry. Batching stays the default. Tracking each answer's
+    An app can set [`App::strict_pipelining(true)`](guide/app.md#cortens-own-connection) to require
+    each final answer to be written in full and successfully flushed to the transport before
+    calling the next handler, by selecting a limit of one when starting the server. This matched
+    hyper 1.12's handler ordering in tests of bodyless pipelines. It is stronger when a request's
+    upload finishes while its answer's flush is pending: hyper can dispatch the next handler on
+    upload completion, while Corten in strict mode still waits for the flush. The EOF look-ahead
+    and read limits still apply. This also waits for a wrapped transport's flush, but it does not
+    show that the peer read the answer or prevent a retry. Batching stays the default. Tracking each answer's
     last byte instead would let partial writes grant credit; keeping the whole batch charged
     avoids that bookkeeping and does not admit more work on a stalled batch. The default count
     requires no new write on the ready path where the fairness yield already flushes.

@@ -1341,8 +1341,11 @@ impl<M: Middleware> App<M> {
     /// drain and flush before beginning another request after finishing 16 answers since the
     /// last successful flush. Answers to requests with bodies count too. Neither a handler
     /// wait, a body read that waits, nor a partial write resets the count on its own. The 16 KiB
-    /// buffer threshold can require a flush sooner. Apps with costly handlers or side effects
-    /// can opt out of batching with [`App::strict_pipelining`] without switching to hyper.
+    /// buffer threshold can require a flush sooner. A flush means only that the transport took
+    /// the bytes. A handler can run for a request whose answer is never sent, and even a single
+    /// request can run after the client has left with a clean FIN. Use [`App::strict_pipelining`]
+    /// when a handler should wait for the previous answer's flush, not to limit how much work
+    /// a client can ask the app to do.
     pub fn own_http1(mut self, enabled: bool) -> Self {
         self.connections.own = enabled;
         self

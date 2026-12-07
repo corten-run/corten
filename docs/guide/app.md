@@ -340,9 +340,11 @@ answers any other ([below](#host-names)). What differs:
    change something, can set `App::strict_pipelining(true)`. Corten will not start the next
    request until the previous final answer is written in full and the transport flush succeeds,
    including when `serve_wrapped` supplies a TLS transport. The same read-ahead limits still
-   apply. This trades batching for ordering; it does not wait for the client to read the answer
-   or guarantee that a retried request runs only once. The setting is off by default and has
-   no effect on hyper's connection.
+   apply. This matched hyper's ordering on bodyless pipelines in tests, but is stronger when a
+   request's upload ends with its answer's flush still pending: Corten still waits for the flush.
+   This trades batching for ordering, not a limit on how much work a client can request. It does
+   not wait for the client to read the answer or guarantee that a retried request runs only once.
+   The setting is off by default and has no effect on hyper's connection.
 2. An answer's trailers are not sent, nor a `Trailer` line with them, and a status's reason
    phrase is always its own.
 3. A head that reaches `max_request_head` unfinished and is malformed further on is refused by
