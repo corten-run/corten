@@ -328,7 +328,9 @@ export async function run({ group, out, apps: requested, build = false, round, p
 export async function runLiveAdapters({ group, out, requested, build, round, profile, measure, isolated, runtimeObservations = false },
   { spawn = spawnSync, chromium, signal: testSignal, journey = browserJourney, fanout = fanoutJourney } = {}) {
   assert.equal(typeof runtimeObservations, "boolean", "invalid Live runtime observation option");
-  assert.ok(!runtimeObservations || !isolated, "Live runtime observations are standalone only");
+  assert.ok(!runtimeObservations || !isolated || liveGroup(group) && profile === "native-feed"
+    && build === true && measure === true && requested === undefined,
+  "isolated Live runtime observations require a full built native-feed measurement");
   const prepared = runtimeObservations ? {
     entry: await readFile(join(root, liveRuntimeSources[0])), sources: await runtimeSourceHashes(),
   } : null;
@@ -389,7 +391,7 @@ export async function runLiveAdapters({ group, out, requested, build, round, pro
       const docker = (args, options) => command("docker", args, options, spawn);
       const files = [], qualified = [], measurementFiles = [];
       const scenarioManifest = `${app}-artifacts.json`;
-      let scenarioFailures = 0, measurementFailures = 0, adapterError, wroteScenarios = false;
+      let scenarioFailures = 0, measurementFailures = 0, adapterError, wroteScenarios = false, captureRuntime = false;
       const saveScenarios = async () => {
         await writeFile(join(out, scenarioManifest), JSON.stringify({ app, group, files }, null, 2));
         wroteScenarios = true;
@@ -521,10 +523,7 @@ export async function runLiveAdapters({ group, out, requested, build, round, pro
         }
         signal.throwIfAborted();
         assert.deepEqual(await appSources(), sourceHashes, "native source changed during measurement");
-        if (prepared && qualified.length) {
-          signal.throwIfAborted();
-          observedRuntimes[app] = runRuntimeProbe(app, provenance, prepared, spawn);
-        }
+        captureRuntime = !!prepared && qualified.length > 0;
       } catch (error) {
         if (!signal.aborted || error !== signal.reason) adapterError = error;
       } finally {
@@ -536,6 +535,14 @@ export async function runLiveAdapters({ group, out, requested, build, round, pro
           if (artifact && !wroteScenarios) await saveScenarios();
           if (measurementArtifact) await writeFile(join(out, measurementArtifact),
             JSON.stringify({ app, group, profile: fanoutProfile, files: measurementFiles }, null, 2));
+          let preProbeClock;
+          if (prepared && captureRuntime && !signal.aborted) {
+            // As on the ordinary path, sample after the last workload manifests
+            // are written, before any extra observation work or app teardown.
+            if (retainWorkloadEnd && cells.length + 1 === plan.apps.length) preProbeClock = liveWorkloadClock();
+            try { observedRuntimes[app] = runRuntimeProbe(app, qualified[0].provenance, prepared, spawn); }
+            catch (error) { adapterError = error; }
+          }
           if (prepared && qualified.length && !observedRuntimes[app]) {
             const { imageId, containerId } = qualified[0].provenance;
             observedRuntimes[app] = { imageId, containerId, observation: { status: "unavailable", reason: "capture-not-completed" } };
@@ -552,7 +559,7 @@ export async function runLiveAdapters({ group, out, requested, build, round, pro
             && cells.every((c) => c.parity === "passed" && c.measurement === "complete")) {
             // All actor windows and their manifests are complete. The last
             // browser and application still belong to this invocation.
-            const clock = liveWorkloadClock();
+            const clock = prepared ? preProbeClock : liveWorkloadClock();
             if (clock) await writeFile(join(out, liveWorkloadEndFile), JSON.stringify({
               schema: liveWorkloadEndSchema, round: plan.round, commit, pid: process.pid, clock,
             }), { flag: "wx" });
@@ -616,7 +623,10 @@ export async function runRound(group, args) {
       if (args[i] === "--apps") { assert.ok(args[i + 1], "--apps needs a value"); apps = args[++i]; }
       else if (args[i] === "--build") build = true;
       else if (args[i] === "--measure") measure = true;
-      else if (args[i] === "--runtime-observations") runtimeObservations = true;
+      else if (args[i] === "--runtime-observations") {
+        assert.equal(runtimeObservations, false, "duplicate runtime observation flag");
+        runtimeObservations = true;
+      }
       else if (args[i] === "--isolated") { assert.equal(isolated, false, "duplicate isolation flag"); isolated = true; }
       else if (args[i] === "--profile") { assert.ok(args[i + 1], "--profile needs a value"); profile = args[++i]; }
       else assert.fail(`unknown argument: ${args[i]}`);

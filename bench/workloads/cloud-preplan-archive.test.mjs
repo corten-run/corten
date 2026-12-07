@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import childProcess from "node:child_process";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -11,7 +13,7 @@ import { digest, extractArchive } from "./cloud-local.mjs";
 import { remoteFiles } from "./cloud-remote.mjs";
 import { failedNativeArchive, failedNativeScript, groupedFailure, groupedPreplanFailure, verifyFailedNativeCustody,
   retainedInvalidOwner, verifyFailedNativeRetirement } from "./cloud-retirement.mjs";
-import { fleetChildOptions, readFleet, verifyFleet } from "./fleet-verify.mjs";
+import { fleetChildOptions, historicalChildLocks, readFleet, reportBatch, verifyFleet } from "./fleet-verify.mjs";
 import { continuationAdmission } from "./group-continuation.mjs";
 import { registration } from "./test-fixtures/control-stream-fixture.mjs";
 import { streamLimits } from "./isolated/control-stream.mjs";
@@ -216,6 +218,100 @@ test("historical child PID reuse preserves strict retired replay and never settl
   assert.equal((await verify(deps)).groups[0].outcome, "error", "reuse is not evidence authority");
   writeFileSync(launch, JSON.stringify({ round: "r35", pid: process.pid }));
   assert.equal((await verify(deps)).groups[0].outcome, "error", "foreign launch lock");
+});
+
+test("Windows protected PID reuse is read-only proof for a destroyed invalid monitor", { skip: process.platform !== "win32" }, async (t) => {
+  const fixture = await custody(t, { report: true }), { base, local, state } = fixture;
+  recordRetirement(fixture);
+  const operation = join(local, "operation.lock"), launch = join(dirname(local), ".groups-launch.lock");
+  const receipt = join(local, "failed-native-host.json");
+  const { pid, at } = JSON.parse(readFileSync(operation)), original = [operation, launch, receipt].map((path) => readFileSync(path));
+  const destroyed = Date.now() + 1000, created = destroyed + 1000;
+  const destroyedAt = new Date(destroyed).toISOString();
+  state.destroyedAt = destroyedAt;
+  const save = () => writeFileSync(join(local, "state.json"), JSON.stringify(state));
+  save();
+  t.mock.method(Date, "now", () => created + 1000);
+  const kill = process.kill;
+  let errno = "EPERM";
+  t.mock.method(process, "kill", (id, signal) => {
+    if (id !== pid) return kill(id, signal);
+    assert.equal(signal, 0);
+    throw Object.assign(new Error("synthetic signal-0 refusal"), { code: errno });
+  });
+  const spawn = childProcess.spawnSync;
+  const response = (time = created) => ({ status: 0, stdout: `${pid} ${time}\r\n`, stderr: "" });
+  let result = response(), queries = 0;
+  t.mock.method(childProcess, "spawnSync", (command, argv, options) => {
+    if (!command.endsWith("powershell.exe")) return spawn(command, argv, options);
+    assert.equal(command, join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"));
+    assert.deepEqual(argv.slice(0, 3), ["-NoProfile", "-NonInteractive", "-Command"]);
+    assert.ok(argv[3].includes(String.raw`CimCmdlets\Get-CimInstance -Namespace root/cimv2 -ClassName Win32_Process`));
+    assert.match(argv[3], new RegExp(`ProcessId = ${pid}\\b`));
+    assert.equal(options.timeout, 5000);
+    assert.equal(options.maxBuffer, 4096);
+    queries++;
+    return result;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const deps = { inspect: () => assert.fail("failed retirement is not timing evidence"),
+    processStart: () => assert.fail("ordinary process start is not used after EPERM") };
+  const verify = () => verifyFleet({ root: base, round, commit }, deps);
+  const admit = () => continuationAdmission(dirname(base), group, deps);
+
+  // Check the blocked positive first so pre-fix runs fail here, not on a negative.
+  const successor = await admit();
+  assert.equal(successor.rows.find((row) => row.group === group).retryable, true);
+  assert.equal((await verify()).groups[0].outcome, "native-failed-retired");
+  successor.recheck();
+  assert.equal(queries, 2, "exact lock rechecks do not repeat the OS query");
+  assert.deepEqual([operation, launch, receipt].map((path) => readFileSync(path)), original);
+
+  for (const [label, reply] of [
+    ["no matching row", { ...response(), stdout: "" }],
+    ["original owner time", response(Date.parse(at))],
+    ["after locks but before destruction", response(destroyed - 1)],
+    ["same as destruction", response(destroyed)],
+    ["ambiguous rows", { ...response(), stdout: response().stdout.repeat(2) }],
+    ["wrong PID", { ...response(), stdout: `${pid - 1} ${created}\r\n` }],
+    ["ambiguous wall time", { ...response(), stdout: `${pid} 2026-11-01T01:30:00\r\n` }],
+    ["future", response(Date.now() + 1)],
+    ["stderr", { ...response(), stderr: "synthetic warning" }],
+    ["timeout", { ...response(), error: Object.assign(new Error(), { code: "ETIMEDOUT" }) }],
+    ["failed query", { ...response(), status: 1 }],
+  ]) {
+    result = reply;
+    assert.equal((await verify()).groups[0].outcome, "busy", label);
+    await assert.rejects(admit(), /unresolved custody/, label);
+  }
+  result = response(); errno = "EACCES";
+  const beforeOther = queries;
+  await assert.rejects(admit(), /unresolved custody/);
+  assert.equal(queries, beforeOther, "only EPERM reaches CIM");
+  errno = "EPERM";
+
+  delete state.destroyedAt; save();
+  const pending = (await admit()).rows.find((row) => row.group === group);
+  assert.equal(pending.unresolved, true);
+  assert.equal(pending.retryable, undefined);
+  assert.equal((await verify()).groups[0].outcome, "busy");
+  assert.equal(queries, beforeOther, "cleanup-pending custody does not query CIM");
+  state.destroyedAt = destroyedAt; save();
+  assert.equal(historicalChildLocks({ local, outcome: "busy", state: { ...state, status: "running" } }), undefined);
+  assert.throws(() => historicalChildLocks({ local: join(local, "missing-locks"), outcome: "busy", state }), { code: "ENOENT" });
+  assert.ok(retainedInvalidOwner(local, state));
+  assert.throws(() => verifyFailedNativeRetirement(local, state), /original monitor owner/);
+  putJson(local, ".fleet-operation.lock", { pid, approvalSha256: "a".repeat(64) });
+  assert.equal(reportBatch({ root: local }), "busy");
+  assert.equal(queries, beforeOther, "paid custody and batch ownership do not query CIM");
+
+  const late = new Date(destroyed + 100);
+  utimesSync(launch, late, late);
+  assert.deepEqual(readFileSync(launch), original[1], "unchanged bytes do not excuse changed lock metadata");
+  assert.throws(() => successor.recheck(), /historical child locks changed/);
+  assert.equal((await verify()).groups[0].outcome, "busy");
+  assert.equal(queries, beforeOther, "a lock dated after destruction does not reach CIM");
 });
 
 test("preplan custody refuses a capture without the launch-intent digest", async (t) => {

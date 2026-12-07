@@ -17,6 +17,9 @@ Each native app gets one CPU, 1 GiB memory and
 a fresh container/store per case. The independent numeric upstream gets one CPU and 256 MiB.
 The browser runs on the host, outside that budget; these are development diagnostics, not
 isolated performance measurements.
+The runner passes the installed Chromium executable explicitly to the headless launch and
+records that same executable. Playwright's default headless launch selects a different
+binary, Headless Shell, whose renderer does not match the recorded Chromium executable.
 
 The [isolated campaign](../workloads/isolated/CAMPAIGN.md) adds `--isolated`. Its
 delegated command cgroup places Chromium and the Node driver on logical CPUs 4-7;

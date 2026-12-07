@@ -5,12 +5,13 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomUUID } from "node:crypto";
 import { chromium } from "@playwright/test";
+import { launchNativeChromium } from "./run.mjs";
 import { afterHotwireRenderFrame, dispatch, readStore, semanticSignature, waitForSemanticChange, readAstroAnnouncement, waitForAstroRoute, observedFrame } from "./journey.mjs";
 import { inspectScopedBinding } from "./scopes.mjs";
 import { nativeDOM, nativeForm, observeNetwork } from "./observe.mjs";
@@ -19,6 +20,27 @@ import { performance } from "node:perf_hooks";
 import { mutationProbes } from "./probes.mjs";
 import { installResourceObserver, ResourceAudit } from "./resources.mjs";
 import { marketplaceFixture } from "../fullstack/apps/nuxt/marketplace.fixture.mjs";
+
+test("the native runner launches the same Chromium executable it records", { skip: process.platform !== "linux", timeout: 30000 }, async () => {
+  const { browser, executable } = await launchNativeChromium(chromium);
+  try {
+    const page = await browser.newPage();
+    await page.goto("data:text/html,<h1>Native renderer</h1>");
+    assert.equal(await page.locator("h1").textContent(), "Native renderer");
+    const cdp = await browser.newBrowserCDPSession();
+    const { processInfo } = await cdp.send("SystemInfo.getProcessInfo");
+    const identity = (path) => {
+      const { dev, ino } = statSync(path, { bigint: true });
+      return { dev, ino };
+    };
+    assert.equal(executable, chromium.executablePath());
+    for (const type of ["browser", "renderer"]) {
+      const process = processInfo.find((row) => row.type === type);
+      assert.ok(Number.isSafeInteger(process?.id) && process.id > 0, `missing Chromium ${type} process`);
+      assert.deepEqual(identity(`/proc/${process.id}/exe`), identity(executable), `${type} ran a different executable`);
+    }
+  } finally { await browser.close(); }
+});
 
 test("independent cookie readback and CSP-safe semantic observation", { timeout: 30000 }, async () => {
   const stores = new Map();

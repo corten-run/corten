@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { bindExecution, captureSources, nativeExecution, recipes, reviewSubject, validateArtifactPaths, validateBinding } from "./contract.mjs";
+import { bindExecution, captureSources, liveRuntimeRecipe, nativeExecution, recipes, reviewSubject, validateArtifactPaths, validateBinding } from "./contract.mjs";
 import { contractSha256, definition, groupNames, selectedApps } from "../registry.mjs";
 import { deploymentSha256 } from "../deployments.mjs";
 import { invocation } from "../run.mjs";
@@ -211,20 +211,36 @@ test("live preserves historical-mode guard, unchanged defaults, registered ports
   }
 });
 
-test("reviewed live CLI parser keeps runtime observations out of isolated mode", async () => {
+test("reviewed live CLI parser keeps runtime observations opt-in and refuses incomplete isolated runs", async () => {
   const source = readFileSync(join(root, "bench/live/parity.mjs"), "utf8").replaceAll("\r\n", "\n");
   const parser = source.slice(source.indexOf("export async function main("));
-  assert.equal(createHash("sha256").update(parser).digest("hex"), "f2197f7b31bd2beda27e0f7668d0df38639ba9053b5ffd507bf1f9df9ea4b711");
+  assert.equal(createHash("sha256").update(parser).digest("hex"), "9ad13f53f4fd58a8c2e4817731ebe76b3800afe7a419a25d25786113d7e49178");
   assert.ok(source.includes('export async function run({ group, out, apps: requested, build = false, round, profile = "bounded",\n  measure = false, isolated = false, runtimeObservations = false })'));
   const { runRound } = await import("../../live/parity.mjs");
   for (const group of ["live-delivery", "recoverable-live"]) {
     await assert.rejects(runRound(group, ["w1", "--duration", "1"]), /unknown argument/);
     await assert.rejects(runRound(group, ["w1", "--profile"]), /needs a value/);
     await assert.rejects(runRound(group, ["w1", "--isolated", "--isolated"]), /duplicate isolation flag/);
-    await assert.rejects(runRound(group, ["w1", "--isolated", "--runtime-observations"]), /runtime observations are standalone only/);
-    await assert.rejects(runRound(group, { round: "w1", isolated: true, runtimeObservations: true }), /runtime observations are standalone only/);
+    await assert.rejects(runRound(group, ["w1", "--isolated", "--runtime-observations"]), /require a full built native-feed measurement/);
+    await assert.rejects(runRound(group, { round: "w1", isolated: true, runtimeObservations: true }), /require a full built native-feed measurement/);
+    await assert.rejects(runRound(group, ["w1", "--runtime-observations", "--runtime-observations"]), /duplicate runtime observation flag/);
     await assert.rejects(runRound(group, ["../escape"]), /safe round/);
   }
+});
+
+test("the separate Live runtime recipe adds only an observation after the unchanged workload", () => {
+  assert.deepEqual(recipes[liveRuntimeRecipe], ["live-delivery", "recoverable-live"]);
+  for (const group of recipes[liveRuntimeRecipe]) {
+    const standard = bind(group, "native-feed-measure"), observed = bind(group, liveRuntimeRecipe);
+    assert.deepEqual(observed.execution.invocation.argv, [...standard.execution.invocation.argv, "--runtime-observations"]);
+    assert.deepEqual(observed.execution.effectiveOptions, { ...standard.execution.effectiveOptions, runtimeObservations: true });
+    assert.deepEqual(observed.execution.settings, standard.execution.settings);
+    assert.deepEqual(observed.resources, standard.resources);
+    assert.deepEqual(observed.validation.required, [...standard.validation.required, "runtime-observations.json"]);
+    assert.equal(observed.validation.validatorState, "requires-bound-native-replay");
+    validateBinding(observed);
+  }
+  assert.throws(() => bind("json-api", liveRuntimeRecipe), /recipe is not supported for this group/);
 });
 
 test("live rebinding rejects rehashed HTTP source, profile and registered topology substitutions", () => {

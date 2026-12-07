@@ -151,6 +151,32 @@ test("alternate placement agrees across saved identity, census, remote entry and
   assert.throws(() => campaignOutcome(report, state(plan(), group), 0), /replayed host placement differs/);
 });
 
+test("a saved Live runtime marker binds the bootstrap, invocation and replay verdict", () => {
+  for (const group of ["live-delivery", "recoverable-live"]) {
+    const layout = input(), single = { group, indexSha256: "e".repeat(64), checkout: resolve("synthetic") };
+    layout.tokens = { [group]: layout.tokens[group] };
+    const build = (extras) => contract.fleetPlan(layout, at, "sfo2", { stagedPlacement: true, single: { ...single, ...extras } });
+    const normal = state(build({}), group), marked = state(build({ runtimeObservations: true }), group);
+    const ordinaryFiles = remoteFiles(normal), files = remoteFiles(marked);
+    assert.deepEqual(bootstrapMarker(marked), { ...bootstrapMarker(normal), runtimeObservations: true });
+    assert.equal(files[marked.unit], ordinaryFiles[normal.unit]);
+    const entries = (body) => body.split("\n").filter((line) => line.startsWith("node 'bench/workloads/isolated/campaign-entry.mjs'"));
+    const [entry] = entries(ordinaryFiles["job.sh"]);
+    assert.deepEqual(entries(files["job.sh"]), [entry + " --runtime-observations"]);
+    for (const opts of [{ runtimeObservations: false }, { runtimeObservations: null },
+      { runtimeObservations: true, offlineHandoff: true }, { runtimeObservations: true, group: "json-api" }])
+      assert.throws(() => build(opts), /runtime observations require a monitored Live group/);
+    const all = syntheticInspection("verified"), report = { ...all, commit: marked.commit, placement: "dedicated-sfo2",
+      schema: "benchmark-isolated-group-campaign-inspection/v1", selection: marked.selection,
+      groups: all.groups.filter((row) => row.group === group) };
+    assert.equal(campaignOutcome(report, normal, 0).evidenceOutcome, "validated");
+    assert.throws(() => campaignOutcome(report, marked, 0), /runtime observations differ from reservation/);
+    report.runtimeObservations = true;
+    assert.equal(campaignOutcome(report, marked, 0).evidenceOutcome, "validated");
+    assert.throws(() => campaignOutcome(report, normal, 0), /runtime observations differ from reservation/);
+  }
+});
+
 // Captured by evaluating the committed 9f3d3588 generator and its committed
 // imports against synthetic account/SSH/ownership values, not today's fleetPlan.
 const originalReservation = () => JSON.parse(readFileSync(new URL("./test-fixtures/grouped-sfo2-reservation.json", import.meta.url)));

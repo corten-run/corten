@@ -44,6 +44,18 @@ test("fixed entry accepts one exact registry group, never app filters or overrid
     assert.throws(() => parseCampaignArgs([...args, "--group", "catalog-page", "--placement", placement]), /unknown group placement/);
   }
 });
+test("fixed entry accepts only a final Live runtime observation marker", () => {
+  const flag = "--runtime-observations";
+  for (const group of ["live-delivery", "recoverable-live"]) {
+    const base = [...args, "--group", group], expected = { ...parseCampaignArgs(base), runtimeObservations: true };
+    assert.deepEqual(parseCampaignArgs([...base, flag]), expected);
+    assert.deepEqual(parseCampaignArgs([...base, "--placement", "dedicated-sfo2", flag]), { ...expected, placement: "dedicated-sfo2" });
+    for (const extra of [[flag, flag], [flag, "true"], [flag, "--placement", "dedicated-sfo2"]])
+      assert.throws(() => parseCampaignArgs([...base, ...extra]));
+  }
+  assert.throws(() => parseCampaignArgs([...args, flag]), /require one Live group/);
+  assert.throws(() => parseCampaignArgs([...args, "--group", "json-api", flag]), /require one Live group/);
+});
 test("private inbox has bounded physical bytes, never follows producer hardlinks", () => {
   for (const group of ["json-api", "mixed-production"]) {
     const directory = join(temporary, group); mkdirSync(directory);

@@ -156,6 +156,15 @@ test("server recipes use the refreshed production toolchain", () => {
   }
 });
 
+test("Spring's Catalog and Mixed recipes use the same pinned base images", () => {
+  const images = (file) => [...readFileSync(join(repo, "bench/fullstack/apps/spring", file), "utf8")
+    .matchAll(/^FROM (\S+)/gm)].map(([, image]) => image);
+  const catalog = images("Dockerfile");
+  assert.equal(catalog.length, 2);
+  assert.deepEqual(images("Dockerfile.mixed"), catalog);
+  for (const image of catalog) assert.match(image, /@sha256:[a-f0-9]{64}$/);
+});
+
 test("native .NET CI tests use each production SDK", () => {
   const workflow = parseYaml(readFileSync(join(repo, ".github/workflows/catalog.yml"), "utf8"));
   for (const [app, job, name] of [
@@ -250,6 +259,52 @@ test("the step script measures its command, prints its output, and fails with it
   assert.match(failed.stdout, /error: it broke/);
   assert.match(failed.stdout, /^BENCH oomKills \d+$/m);
   assert.equal(readStep(failed.stdout), null);
+});
+
+test("overlapping steps keep their own output and remove their samples", { skip: !cgroup && "no bash with cgroup v2 here" }, () => {
+  const first = stepScript(`echo 'first build output'
+: > "$fixture/ready"
+for ((i = 0; i < 500; i++)); do
+  [[ -f "$fixture/done" ]] && exit 0
+  sleep 0.01
+done
+exit 4`);
+  const second = stepScript(`shopt -s nullglob
+logs=("$TMPDIR"/corten-build-step.*/step.log)
+echo "private logs \${#logs[@]}"
+echo 'second build failure' >&2; exit 3`);
+  const run = bash(`fixture=$(mktemp -d) || exit 5
+trap 'rm -f "$fixture/"{ready,done,first,second}; rmdir "$fixture"' EXIT
+export fixture TMPDIR="$fixture"
+bash -s > "$fixture/first" 2>&1 <<'FIRST' &
+${first}
+FIRST
+pid=$!
+for ((i = 0; i < 500; i++)); do
+  [[ -f "$fixture/ready" ]] && break
+  sleep 0.01
+done
+[[ -f "$fixture/ready" ]] || { wait "$pid"; cat "$fixture/first"; exit 6; }
+status=0
+bash -s > "$fixture/second" 2>&1 <<'SECOND' || status=$?
+${second}
+SECOND
+: > "$fixture/done"
+wait "$pid" || { cat "$fixture/first"; exit 7; }
+cat "$fixture/first"
+printf 'SECOND %s\\n' "$status"
+cat "$fixture/second"
+! compgen -G "$fixture/corten-build-step.*"`);
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.equal(run.stderr, "");
+  const [ok, failed] = run.stdout.split(/^SECOND 1\r?\n/m);
+  assert.match(ok, /^first build output\s*$/m);
+  assert.doesNotMatch(ok, /second build failure/);
+  assert.ok(readStep(ok), ok);
+  assert.match(failed, /^second build failure\s*$/m);
+  assert.match(failed, /^private logs 2\s*$/m);
+  assert.doesNotMatch(failed, /first build output/);
+  assert.match(failed, /^BENCH failed\s*$/m);
 });
 
 test("cargo's timing units are found in its report and split between own crates and dependencies", () => {

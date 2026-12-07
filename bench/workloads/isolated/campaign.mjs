@@ -8,6 +8,7 @@ import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { validateCampaign, freeze, jsonPhase, mixedPhase, offlineAuditRemainingMs, verifyOfflineAuditStart } from "./campaign-contract.mjs";
+import { liveRuntimeRecipe } from "./contract.mjs";
 import { verifyWorkingSources } from "./worker.mjs";
 import { copyEvidence, digest, durable, inside, phaseSnapshot, physical, publishDurable, readRegular, syncDirectory, transferEvidence, tree } from "./evidence.mjs";
 import { browserSealRefusal, browserSealUnsettled, startupOutcome, supervise } from "./process.mjs";
@@ -135,7 +136,7 @@ export function createCampaign({ authorize }) {
       if (compilerTarget) compilerTarget.settled = false;
       const group = binding.request.group;
       const browserDockerGate = process.platform === "linux"
-        && (group === "fullstack-browser" || liveGroup(group) && binding.request.recipe === "native-feed-measure")
+        && (group === "fullstack-browser" || liveGroup(group) && ["native-feed-measure", liveRuntimeRecipe].includes(binding.request.recipe))
         && invocation === binding.execution.invocation ? { fd, identity: browserDockerGateIdentity(fd) } : undefined;
       if (browserDockerGate) browserDockerFd = reopenBrowserDockerGate(browserDockerGate);
       result = await supervise({ ...invocation, shell: false }, { cwd: repo,
@@ -306,6 +307,8 @@ export function createCampaign({ authorize }) {
   return Object.freeze({
     async begin(plan, { stateRoot, signal, control } = {}) {
       plan = freeze(structuredClone(plan)); validateCampaign(plan);
+      if (plan.runtimeObservations) assert.ok(control?.stream && control.admission?.apparatus && !control.offlineHandoff,
+        "runtime observations require a monitored Live group");
       assert.equal(os.platform(), "linux"); assert.ok(os.availableParallelism() >= 8);
       assert.ok(Number(process.versions.node.split(".")[0]) >= 24); assert.ok(!signal?.aborted);
       verifyWorkingSources(plan.bindings[0]);

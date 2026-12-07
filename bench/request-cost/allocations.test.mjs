@@ -54,7 +54,23 @@ totals: 18971934
 test("a profile's instructions are its totals line, read whole", () => {
   assert.equal(instructions(profile), 18_971_934);
   assert.equal(instructions("events: Ir\nsummary: 7\n\ntotals: 221809112\n"), 221_809_112);
+  assert.equal(instructions("totals: 0\n"), 0);
+  assert.equal(instructions("events: Ir\r\n\r\ntotals: 9007199254740991\r\n"), Number.MAX_SAFE_INTEGER);
   assert.throws(() => instructions("events: Ir\nsummary: 7\nsubtotals: 9\n"), /without a totals line/);
+});
+
+test("instructions refuse counts from incomplete, duplicated or nonterminal totals", () => {
+  for (const saved of [
+    "totals: 21",
+    "totals: 21\nfn=still writing\n",
+    "totals: 21\npart: 2\ntotals: 99\n",
+    "totals: x\ntotals: 99\n",
+    "totals: 21 99\n",
+  ]) assert.throws(() => instructions(saved), /one complete terminal totals line/);
+});
+
+test("instructions refuse a total that would be rounded", () => {
+  assert.throws(() => instructions("totals: 9007199254740993\n"), /outside the safe integer range/);
 });
 
 test("calls into the allocator are counted by function, and jemalloc's calls to itself are not", () => {

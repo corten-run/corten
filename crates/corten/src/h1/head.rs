@@ -529,6 +529,14 @@ pub(crate) fn final_status(status: StatusCode, sends_101: bool) -> StatusCode {
 #[derive(Debug)]
 pub(crate) struct Unsendable;
 
+impl Unsendable {
+    #[cold]
+    fn warn(reason: &'static str) -> Self {
+        tracing::warn!(target: "corten::h1", "cannot send response head; closing connection: {reason}");
+        Self
+    }
+}
+
 /// Adjusts the headers of an HTTP/1.0 reply and returns whether they permit reuse.
 #[cold]
 fn http10_headers(
@@ -552,7 +560,7 @@ fn http10_headers(
     for value in headers.get_all(header::CONTENT_LENGTH) {
         let value = value.as_bytes();
         if value.is_empty() || !value.iter().all(u8::is_ascii_digit) {
-            return Err(Unsendable);
+            return Err(Unsendable::warn("invalid Content-Length"));
         }
     }
     if status == StatusCode::NO_CONTENT {
@@ -566,10 +574,11 @@ fn http10_headers(
     // others and to the coding. (`write` holds each length to an exactly sized body it sends.)
     let mut lengths = headers.get_all(header::CONTENT_LENGTH).iter();
     let Some(first) = lengths.next().filter(|_| body != Known::Nothing || asked.head) else { return Ok(keep_alive) };
-    if lengths.any(|other| significant(other.as_bytes()) != significant(first.as_bytes()))
-        || headers.contains_key(header::TRANSFER_ENCODING)
-    {
-        return Err(Unsendable);
+    if lengths.any(|other| significant(other.as_bytes()) != significant(first.as_bytes())) {
+        return Err(Unsendable::warn("conflicting Content-Length values"));
+    }
+    if headers.contains_key(header::TRANSFER_ENCODING) {
+        return Err(Unsendable::warn("conflicting response framing fields"));
     }
     Ok(keep_alive)
 }
@@ -638,59 +647,70 @@ pub(crate) fn write(
     let mut coding = Coding::Length(0);
     let mut wrote_date = false;
     // A header with several values that is written as one line: `name: a, b`.
-    let mut joined = false;
+    let mut joined = None;
     let mut adds_chunked = false;
-    let mut current: Option<HeaderName> = None;
     let mut first_length = None;
     macro_rules! end_joined {
         () => {
-            if joined {
-                out.extend_from_slice(if adds_chunked { b", chunked\r\n".as_slice() } else { b"\r\n" });
-            }
+            out.extend_from_slice(if adds_chunked { b", chunked\r\n".as_slice() } else { b"\r\n" });
         };
     }
-    for (name, value) in headers.drain() {
-        if let Some(name) = name {
+    // Like drain, iter visits each name's values together, in the map's order.
+    for (name, value) in headers.iter() {
+        if joined.is_some_and(|joined| joined != name) {
             end_joined!();
-            joined = false;
-            current = Some(name);
+            joined = None;
         }
-        let name = current.as_ref().expect("the first entry has a name");
         match *name {
             // A `204` cannot say a length (RFC 9110 8.6); hyper writes one it is given.
             header::CONTENT_LENGTH if status == StatusCode::NO_CONTENT => continue,
             header::CONTENT_LENGTH => {
-                if wrote_len && !joined {
+                if wrote_len && joined.is_none() {
+                    headers.clear();
                     out.truncate(start);
-                    return Err(Unsendable);
+                    return Err(Unsendable::warn(if matches!(coding, Coding::Chunked) {
+                        "conflicting response framing fields"
+                    } else {
+                        "more than one Content-Length"
+                    }));
                 }
                 match body {
                     Known::Exactly(known) => {
                         // Where the body is sent, every length has to be its size, or the bytes
                         // after it would be read as the next answer. hyper's release build
                         // trusts the header here; its debug build asserts that they agree.
-                        if content && digits(value.as_bytes()) != Some(known) {
-                            out.truncate(start);
-                            return Err(Unsendable);
+                        if content {
+                            let length = digits(value.as_bytes());
+                            if length != Some(known) {
+                                headers.clear();
+                                out.truncate(start);
+                                return Err(Unsendable::warn(if length.is_some() {
+                                    "Content-Length does not match the response body size"
+                                } else {
+                                    "invalid Content-Length"
+                                }));
+                            }
                         }
-                        if !joined {
+                        if joined.is_none() {
                             coding = Coding::Length(known);
                             out.extend_from_slice(b"content-length: ");
                             out.extend_from_slice(value.as_bytes());
                             wrote_len = true;
-                            joined = true;
+                            joined = Some(name);
                         }
                         continue;
                     }
                     Known::Unknown => {
                         let Some(length) = digits(value.as_bytes()) else {
+                            headers.clear();
                             out.truncate(start);
-                            return Err(Unsendable);
+                            return Err(Unsendable::warn("invalid Content-Length"));
                         };
                         match first_length {
                             Some(first) if first != length => {
+                                headers.clear();
                                 out.truncate(start);
-                                return Err(Unsendable);
+                                return Err(Unsendable::warn("conflicting Content-Length values"));
                             }
                             Some(_) => {}
                             None => {
@@ -698,7 +718,7 @@ pub(crate) fn write(
                                 out.extend_from_slice(b"content-length: ");
                                 out.extend_from_slice(value.as_bytes());
                                 wrote_len = true;
-                                joined = true;
+                                joined = Some(name);
                                 first_length = Some(length);
                             }
                         }
@@ -711,9 +731,10 @@ pub(crate) fn write(
                 wrote_len = true;
             }
             header::TRANSFER_ENCODING => {
-                if wrote_len && !joined {
+                if wrote_len && joined.is_none() {
+                    headers.clear();
                     out.truncate(start);
-                    return Err(Unsendable);
+                    return Err(Unsendable::warn("conflicting response framing fields"));
                 }
                 if !chunks {
                     continue;
@@ -725,24 +746,24 @@ pub(crate) fn write(
                 adds_chunked = !value
                     .to_str()
                     .is_ok_and(|list| list.rsplit(',').next().is_some_and(|last| last.trim().eq_ignore_ascii_case("chunked")));
-                if joined {
+                if joined.is_some() {
                     out.extend_from_slice(b", ");
                 } else {
                     coding = Coding::Chunked;
-                    joined = true;
+                    joined = Some(name);
                     out.extend_from_slice(b"transfer-encoding: ");
                 }
                 out.extend_from_slice(value.as_bytes());
                 continue;
             }
             header::CONNECTION => {
-                if !last && has_token(&value, "close") {
+                if !last && has_token(value, "close") {
                     last = true;
                 }
-                if joined {
+                if joined.is_some() {
                     out.extend_from_slice(b", ");
                 } else {
-                    joined = true;
+                    joined = Some(name);
                     out.extend_from_slice(b"connection: ");
                 }
                 out.extend_from_slice(value.as_bytes());
@@ -758,7 +779,10 @@ pub(crate) fn write(
         out.extend_from_slice(value.as_bytes());
         out.extend_from_slice(b"\r\n");
     }
-    end_joined!();
+    if joined.is_some() {
+        end_joined!();
+    }
+    headers.clear();
     if !wrote_len {
         coding = match body {
             Known::Unknown if chunks => {

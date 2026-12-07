@@ -69,6 +69,9 @@ jobs:
       - run: npm ci --no-audit --no-fund
       # Native replay's binding parser loads the classic TypeScript compiler (bench/package.json).
       - run: npm --prefix bench ci --no-audit --no-fund
+      # The Docker-backed checks in Playwright use this runner's daemon and keep their image pins.
+      - name: Add Google's Docker Hub cache to Docker's registry mirrors
+        run: sudo env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" CI="$CI" /bin/bash scripts/ci-docker-hub-mirror.sh "$(command -v node)"
       # The browser checks run in Playwright's image, which has Chromium and the system libraries it
       # needs, for the @playwright/test version in package.json. Installing them on the runner
       # (`npx playwright install --with-deps chromium`) fetched their apt packages from the Ubuntu

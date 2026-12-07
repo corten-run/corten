@@ -50,7 +50,7 @@ import { appendFileSync, closeSync, constants, fstatSync, lstatSync, openSync, r
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { finalBlock, finalLines, problems, starts, stated } from "./mask.mjs";
-import { checkScript, readBatch, requestProblems, wireProof, wireStatusProblem } from "./request.mjs";
+import { checkScript, notModifiedLine, readBatch, requestProblems, wireProof, wireStatusProblem } from "./request.mjs";
 
 /** A failure this module says as it is, with no stack. */
 export class Refusal extends Error {}
@@ -279,7 +279,10 @@ async function difference(a, b, x, y, seconds) {
 export const VERDICT = { same: "answers: same", expected: "answers: differ only as the plan's expected difference says" };
 
 /** The one form of a handoff: these keys in this order, as JSON.stringify writes them, and a newline. */
-const sealOf = ({ outcome, diff, bodies, wire }) => Buffer.from(`${JSON.stringify({ outcome, diff, bodies, ...(wire === undefined ? {} : { wire }) })}\n`);
+const sealOf = ({ outcome, diff, bodies, wire, headers304 }) => Buffer.from(`${JSON.stringify({
+  outcome, diff, bodies, ...(wire === undefined ? {} : { wire }), ...(headers304 === undefined ? {} : { headers304 }),
+})}\n`);
+const captureNames = ["A", "A-again", "B"];
 
 /**
  * A's answer twice and B's once, compared, kept and sealed (the usage above): { outcome, seal },
@@ -291,11 +294,13 @@ const sealOf = ({ outcome, diff, bodies, wire }) => Buffer.from(`${JSON.stringif
 export async function compare({ dir, ports: [aport, bport], path, lines, request = null, status, mask, expect = null, expected = null, say = (t) => process.stderr.write(t), diffSeconds = 10 }) {
   const why = problems(mask);
   if (why.length) refuse(`the plan's mask is not usable: ${why.join("; ")}`);
-  const answers = {}, open = [];
+  const answers = {}, open = [], headers304 = request && status === 304 ? [] : undefined;
   try {
-    for (const [name, port] of [["A", aport], ["A-again", aport], ["B", bport]]) {
+    for (const [i, name] of captureNames.entries()) {
+      const port = i === 2 ? bport : aport;
       const at = join(dir, name);
       const replies = request ? await captureWire(port, request, status, at) : [await capture(port, path, lines, at)];
+      if (headers304) headers304.push(sha256(replies[0].raw));
       const many = replies.length > 1, heads = [], bodies = [];
       for (const [i, { raw, body, status: got, line }] of replies.entries()) {
         const slot = many ? ` reply ${i + 1}` : "";
@@ -342,7 +347,7 @@ export async function compare({ dir, ports: [aport, bport], path, lines, request
       outcome = "expected";
     } else outcome = text.length === 0 ? "same" : "differ";
     if (outcome === "differ") say(text);
-    const seal = sealOf({ outcome, diff: sha256(text), bodies: sha256(bodies), wire: request ? wireProof(request) : undefined });
+    const seal = sealOf({ outcome, diff: sha256(text), bodies: sha256(bodies), wire: request ? wireProof(request) : undefined, headers304 });
     create(join(dir, "handoff.json"), seal);
     return { outcome, seal: sha256(seal) };
   } finally { for (const fd of open) closeSync(fd); }
@@ -359,7 +364,7 @@ const BODIES = /^body (\d+) bytes as received, sha256 ([0-9a-f]{16}) A and ([0-9
  * { outcome, diff, bodies: { line, bytes, a, b } }, diff diff.txt's bytes, or why not as a
  * string. Throws for a file that is not a regular file (code ENOTREG) or not there (lstat's error).
  */
-export function handoff(dir, log, say, allowed, wire = null) {
+export function handoff(dir, log, say, allowed, wire = null, status) {
   const said = log.split("\n").filter((l) => l.startsWith(`${say}: handoff `));
   if (said.length !== 1 || !/^[0-9a-f]{64}$/.test(said[0].slice(-64)) || said[0] !== `${say}: handoff sha256 ${said[0].slice(-64)}`) return `turns.sh did not say once, after its stop, which handoff its comparison sealed (${said.length} such lines)`;
   const seal = regularBytes(join(dir, "handoff.json"));
@@ -375,12 +380,23 @@ export function handoff(dir, log, say, allowed, wire = null) {
   const text = bodies.toString("latin1"), m = text.endsWith("\n") ? BODIES.exec(text.slice(0, -1)) : null;
   if (!m) return `${join(dir, "bodies.txt")} is not a bodies line the kit writes`;
   if ((h.outcome === "same") !== (diff.length === 0) || (h.outcome === "same" && m[2] !== m[3])) return `the comparison sealed the outcome ${h.outcome} with a difference that does not say so`;
+  if (wire && status === 304) {
+    const empty = sha256(Buffer.alloc(0)).slice(0, 16);
+    if (Number(m[1]) !== 0 || m[2] !== empty || m[3] !== empty) return "the 304 comparison did not seal two empty bodies";
+    if (!Array.isArray(h.headers304) || h.headers304.length !== captureNames.length
+      || h.headers304.some(d => typeof d !== "string" || !/^[0-9a-f]{64}$/.test(d))) return "the comparison did not seal all three 304 headers";
+    for (const [i, name] of captureNames.entries()) {
+      const raw = regularBytes(join(dir, `${name}.raw-headers`));
+      if (sha256(raw) !== h.headers304[i]) return `${name}'s headers do not match the 304 seal`;
+      try { notModifiedLine(raw); } catch (e) { return `${name}: ${e.message}`; }
+    }
+  } else if (h.headers304 !== undefined) return "unexpected 304 header proof for this workload";
   return { outcome: h.outcome, diff, bodies: { line: m[0], bytes: Number(m[1]), a: m[2], b: m[3] } };
 }
 
 /** A saved comparison must have the same verdict as its post-stop handoff. */
-export function checkedVerdict(dir, log, say, allowed, wire) {
-  const h = handoff(dir, log, say, allowed, wire);
+export function checkedVerdict(dir, log, say, allowed, wire, status) {
+  const h = handoff(dir, log, say, allowed, wire, status);
   if (typeof h === "string") refuse(h);
   if (!regularBytes(join(dir, "verdict.txt")).equals(Buffer.from(`${VERDICT[h.outcome]}\n`))) refuse(`${join(dir, "verdict.txt")} is not the verdict of the outcome turns.sh sealed, ${h.outcome}`);
   return h;
@@ -478,8 +494,8 @@ async function main([mode, say, ...a]) {
       if (why.length) refuse(why.join("; "));
       process.stdout.write(`${startLine(mask)}\n`);
     } else if (mode === "verified" && (a.length === 3 || a.length === 6)) {
-      const [dir, log, turns, ...plan] = a, wire = plan.length ? planned(...plan).wire : null;
-      const h = checkedVerdict(dir, regularBytes(log).toString("utf8"), turns, ["same", "expected"], wire);
+      const [dir, log, turns, ...plan] = a, checked = plan.length ? planned(...plan) : null;
+      const h = checkedVerdict(dir, regularBytes(log).toString("utf8"), turns, ["same", "expected"], checked?.wire ?? null, checked?.w.status);
       process.stdout.write(`${VERDICT[h.outcome]}; ${h.bodies.line}\n`);
     } else if (mode === "turn" && a.length === 7) {
       const [perfFile, wrkFile, events, pair, version, raw, csv] = a, perf = regularBytes(perfFile), wrk = regularBytes(wrkFile);

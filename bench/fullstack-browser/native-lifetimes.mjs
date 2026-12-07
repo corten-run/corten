@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { encodedSha256 } from "./json-records.mjs";
 import { reconciledRouteOrigins } from "./ledger.mjs";
+import { startupOmniboxTarget, targetsContinuousThroughSeal, unfilteredTargetDiscovery } from "./lifecycle.mjs";
 
 const finite = (v) => Number.isFinite(v) && v >= 0;
 const text = (v) => typeof v === "string" && v.length > 0;
@@ -17,18 +18,15 @@ function base(journal) {
   if (!Array.isArray(journal.observationFailures) || journal.observationFailures.length) block("native-observer-failure");
   const initial = events.filter((e) => e.event === "Target.getTargets" && e.phase === "initial");
   const terminal = events.filter((e) => e.event === "Target.getTargets" && e.phase === "terminal");
-  const discovery = events.filter((e) => e.event === "Target.setDiscoverTargets");
+  const discovery = unfilteredTargetDiscovery(events, initial[0]);
   if (initial.length !== 1 || terminal.length !== 1 || ![initial[0], terminal[0]].every((e) =>
     finite(e.startedAt) && e.startedAt <= e.receivedAt && Array.isArray(e.targets))
     || initial[0]?.receivedAt > b.startedAt || terminal[0]?.startedAt < b.terminalStartedAt || terminal[0]?.receivedAt > b.endedAt) block("native-target-inventories-incomplete");
-  if (discovery.length !== 1 || discovery[0].params?.discover !== true || !finite(discovery[0].startedAt)
-    || discovery[0].startedAt > discovery[0].receivedAt || !discovery[0].result || Array.isArray(discovery[0].result)
-    || typeof discovery[0].result !== "object" || Object.keys(discovery[0].result).length !== 0
-    || discovery[0].receivedAt > initial[0]?.startedAt) block("native-target-discovery-command-missing");
+  if (!discovery) block("native-target-discovery-command-missing");
   for (const domain of ["Runtime", "Page", "Network"]) if (!events.some((e) => e.event === "domain-enabled"
     && e.domain === domain && e.receivedAt <= initial[0]?.startedAt)) block("native-domain-enable-missing");
   if (events.some((e) => /Crashed|crashed|detached|session-closed/.test(e.event))) block("native-observer-interruption");
-  return { blocked, block, valid: blocked.length === 0, events, b, target, initial: initial[0], terminal: terminal[0] };
+  return { blocked, block, valid: blocked.length === 0, events, b, target, initial: initial[0], terminal: terminal[0], discovery };
 }
 function result(schema, journal, blocked, fields = {}) {
   return { schema, status: blocked.length ? "blocked" : "verified", blocked, journalSha256: encodedSha256(journal ?? null), ...fields };
@@ -37,36 +35,28 @@ function result(schema, journal, blocked, fields = {}) {
 export function replayWorkerAbsence(journal) {
   const s = base(journal), population = [];
   if (!s.valid) return result("native-browser-worker-absence/v2", journal, s.blocked, { population });
-  const { events, initial, terminal, target, block } = s, live = new Map();
+  const { events, initial, terminal, target, block } = s;
+  const omnibox = startupOmniboxTarget(journal, initial, terminal, s.discovery);
+  if (!targetsContinuousThroughSeal(journal, s.discovery, initial, terminal)) block("native-target-discovery-interrupted-before-seal");
   function observe(t) {
     if (!text(t?.target) || !text(t?.type) || !(t.context === null || text(t.context))) { block("native-target-record-incomplete"); return; }
     const relevant = t.context === target.context || t.context === null || t.opener === target.target;
     if (/worker/.test(t.type) && relevant) { population.push(t.target); block("worker-present-proof-missing"); }
-    if (relevant && !["page", "browser", "tab"].includes(t.type) && !/worker/.test(t.type)) block("uncovered-native-target-type");
+    if (relevant && t.target !== omnibox && !["page", "browser", "tab"].includes(t.type) && !/worker/.test(t.type)) block("uncovered-native-target-type");
     if (relevant && t.type === "page" && t.target !== target.target) block("additional-page-coverage-missing");
   }
-  for (const t of initial.targets) { observe(t); if (live.has(t.target)) block("duplicate-native-target"); live.set(t.target, t); }
-  if (!live.has(target.target) || live.get(target.target).context !== target.context) block("native-page-not-in-initial-inventory");
-  if (live.get(target.target)?.scheme !== "about:") block("initial-page-already-has-uncovered-application");
+  for (const t of [...initial.targets, ...terminal.targets]) observe(t);
+  const initialPage = initial.targets.find((t) => t?.target === target.target);
+  if (initialPage?.context !== target.context) block("native-page-not-in-initial-inventory");
+  if (initialPage?.scheme !== "about:") block("initial-page-already-has-uncovered-application");
   if (events.some((e) => e.event === "Network.requestWillBeSent" && ["http:", "https:"].includes(e.scheme)
     && e.receivedAt < s.b.applicationStartedAt)) block("application-network-precedes-observation-boundary");
-  // Include discovery-time transient workers, even if gone before first inventory.
-  for (const e of events) if (["Target.targetCreated", "Target.targetInfoChanged"].includes(e.event)) observe(e);
-  for (const e of events.filter((e) => e.receivedAt > initial.receivedAt && e.receivedAt <= terminal.receivedAt)) {
-    if (e.event === "Target.targetCreated") { if (live.has(e.target)) block("duplicate-live-native-target"); live.set(e.target, e); }
-    if (e.event === "Target.targetInfoChanged") {
-      if (!live.has(e.target)) block("unmatched-native-target-change");
-      else if (live.get(e.target).context !== e.context || live.get(e.target).type !== e.type) block("native-target-identity-changed");
-      live.set(e.target, e);
-    }
-    if (e.event === "Target.targetDestroyed") { if (!live.delete(e.target)) block("unmatched-native-target-destruction"); }
+  for (const e of events) {
+    if (e.receivedAt > s.b.endedAt) break;
+    if (["Target.targetCreated", "Target.targetInfoChanged"].includes(e.event)) observe(e);
     if (e.event === "Page.frameNavigated" && e.frame !== target.target) block("child-frame-coverage-missing");
     if (e.event === "Runtime.executionContextCreated" && e.frame && e.frame !== target.target) block("child-context-coverage-missing");
   }
-  const identity = (t) => [t.target, t.context, t.type];
-  const final = new Map();
-  for (const t of terminal.targets) { observe(t); if (final.has(t.target)) block("duplicate-terminal-native-target"); final.set(t.target, t); }
-  if (JSON.stringify([...live.values()].map(identity).sort()) !== JSON.stringify([...final.values()].map(identity).sort())) block("native-target-inventory-event-gap");
   return result("native-browser-worker-absence/v2", journal, s.blocked, { population: [...new Set(population)].sort() });
 }
 /** Peers mean application WebSocket/EventSource/stream, not completed HTTP sockets. */

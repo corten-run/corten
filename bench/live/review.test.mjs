@@ -37,13 +37,16 @@ test("a legacy Live round cannot acquire version observations", async () => {
     await save("plan.json", marked);
     await assert.rejects(verifyRound(directory), /native scenario code differs from the plan/);
     await save("plan.json", { ...marked, isolated: true });
-    await assert.rejects(verifyRound(directory), /runtime observations are standalone only/);
+    await assert.rejects(verifyRound(directory), /isolated Live runtime observations differ from the bound sources/);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
-test("the isolated Live path refuses runtime observations before Docker or output", async () => {
-  await assert.rejects(runLiveAdapters({ group: "live-delivery", isolated: true, runtimeObservations: true },
-    { spawn() { assert.fail("must not start a command"); } }), /runtime observations are standalone only/);
+test("isolated Live observations require a full built native-feed measurement before Docker or output", async () => {
+  const valid = { group: "live-delivery", isolated: true, runtimeObservations: true, profile: "native-feed", build: true, measure: true };
+  for (const change of [{ profile: "bounded" }, { build: false }, { measure: false }, { requested: "express" }, { group: "json-api" }]) {
+    await assert.rejects(runLiveAdapters({ ...valid, ...change }, { spawn() { assert.fail("must not start a command"); } }),
+      /isolated Live runtime observations require a full built native-feed measurement/);
+  }
 });
 
 async function runtimeProbeInputs() {

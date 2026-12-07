@@ -5,6 +5,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { retainedPrefix, verifyRound } from "../../../live/verify.mjs";
+import { liveRuntimeBinding, liveRuntimeSources } from "../../../live/parity.mjs";
 import { groupNames } from "../../registry.mjs";
 import { deploymentSha256 } from "../../deployments.mjs";
 import { campaignSchema, groupCampaignSchema } from "../campaign-contract.mjs";
@@ -240,7 +241,17 @@ export async function inspectLiveSaved(binding, folder, group) {
     const sourceFiles = binding.sources.files, sourceMap = new Map(sourceFiles.map((f) => [f.path, f.sha256]));
     assert.equal(sourceMap.size, sourceFiles.length);
     assert.ok(plan.code && typeof plan.code === "object");
-    for (const key of Object.keys(plan.code)) assert.ok(Object.hasOwn(codePaths, key));
+    let isolatedRuntimeSources;
+    if (Object.hasOwn(options, "runtimeObservations")) {
+      assert.ok(options.runtimeObservations === true && options.isolated === true && options.build === true
+        && options.measure === true && options.profile === "native-feed");
+      isolatedRuntimeSources = Object.fromEntries(liveRuntimeSources.map((path) => [path, sourceMap.get(path)]));
+      assert.ok(plan.runtimeObservations === true && isDeepStrictEqual(plan.runtimeObservationSources, isolatedRuntimeSources),
+        "isolated Live runtime observations differ from the bound sources");
+      assert.equal(plan.code.runtimeObservations, liveRuntimeBinding({ group, round, commit, runtimeObservationSources: isolatedRuntimeSources }));
+    } else assert.ok(!Object.hasOwn(plan, "runtimeObservations"), "unrequested isolated Live runtime observations");
+    for (const key of Object.keys(plan.code)) assert.ok(Object.hasOwn(codePaths, key)
+      || isolatedRuntimeSources && key === "runtimeObservations");
     for (const [key, path] of Object.entries(codePaths)) {
       if (need(plan.code[key] !== undefined, `native-code-proof-missing:${key}`)) {
         sha(sourceMap.get(path)); assert.equal(plan.code[key], sourceMap.get(path), "native code differs from binding");
@@ -361,7 +372,7 @@ export async function inspectLiveSaved(binding, folder, group) {
     }
     // Run the committed native validator over the entire tree, not only passing cells.
     let native;
-    try { native = await verifyRound(folder); }
+    try { native = await verifyRound(folder, { isolatedRuntimeSources }); }
     catch (error) {
       if ([...missing].some((m) => m.startsWith("native-scenarios-not-run:"))
         && error?.code === "ERR_ASSERTION" && error.message.split("\n")[0] === "missing native startup failure evidence") {

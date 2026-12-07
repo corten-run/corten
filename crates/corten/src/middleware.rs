@@ -364,8 +364,8 @@ impl<F: Future<Output = Response>> Future for Keyed<'_, F> {
                 keyed(this.ends.signal);
             }
             if let Some(slot) = this.ends.asset {
-                // Remember the check before middleware can rebuild the answer without extensions.
-                if let Some(pending) = crate::assets::PendingMatch::take(res) {
+                // Remember the check before middleware can wrap or replace the body.
+                if let Some(pending) = res.body_mut().take_asset_match() {
                     let _ = slot.set(pending);
                 }
             }

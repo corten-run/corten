@@ -12,7 +12,9 @@ import { liveCaptureSchema, liveContracts } from "../../live.mjs";
 import { negativeRequests } from "../../../live/admission.mjs";
 import { inventory, scenarios, settingsFor, workloadFor } from "../../../live/native.mjs";
 import { fanoutProfile } from "../../../live/fanout.mjs";
+import { liveRuntimeBinding, liveRuntimeSources } from "../../../live/parity.mjs";
 import { verifyRound } from "../../../live/verify.mjs";
+import { liveActorCpus } from "../native-roles.mjs";
 
 export const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const paths = { runner: "bench/live/parity.mjs", verifier: "bench/live/verify.mjs", oracle: "bench/workloads/live.mjs",
@@ -128,6 +130,44 @@ if (resolve(process.argv[1] ?? "") === fileURLToPath(import.meta.url)) {
     assert.equal(r.status, "failed"); assert.equal(r.attemptComplete, true);
     assert.ok(r.outcomes.every((row) => row.outcome === "failed"));
     assert.equal(r.resources, "blocked"); assert.equal(r.cleanupComplete, false);
+  });
+  for (const group of ["live-delivery", "recoverable-live"]) test(`${group}: only a bound runtime receipt replays`, async (t) => {
+    const f = await syntheticFixture(t, group, { allRegistered: true });
+    const { inspectLiveSaved } = await import("./live-delivery.mjs");
+    const options = f.binding.execution.effectiveOptions;
+    Object.assign(options, { isolated: true, measure: true, runtimeObservations: true });
+    f.binding.resources.actorCpus = liveActorCpus;
+    f.binding.execution.settings.measurement = fanoutProfile;
+    const sources = Object.fromEntries(liveRuntimeSources.map((path) => [path, hash(path)]));
+    for (const [path, sha256] of Object.entries(sources)) f.binding.sources.files.push({ path, mode: "100644", sha256 });
+    Object.assign(f.plan, { isolated: true, measurement: fanoutProfile, runtimeObservations: true,
+      runtimeObservationSources: { ...sources } });
+    const save = async () => {
+      f.plan.code.runtimeObservations = liveRuntimeBinding(f.plan);
+      await f.json("plan.json", f.plan);
+      for (const app of f.plan.apps) for (const [i] of f.plan.scenarios.entries())
+        await rewriteArtifact(f, app, i, (a) => { a.provenance.code = f.plan.code; });
+      await f.json("runtime-observations.json", { schema: "native-live-runtime-observations/v1", group,
+        round: f.plan.round, commit: f.plan.commit, sources: f.plan.runtimeObservationSources, apps: {} });
+    };
+    const replay = () => inspectLiveSaved(f.binding, f.folder, group);
+    await save();
+    await assert.rejects(verifyRound(f.folder), /isolated Live runtime observations differ from the bound sources/);
+    const native = await verifyRound(f.folder, { isolatedRuntimeSources: sources });
+    assert.deepEqual(native.runtimeObservations, {});
+    const result = await replay();
+    assert.equal(result.status, "blocked"); assert.equal(result.attemptComplete, false);
+    assert.ok(result.blockers.includes("native-live-actor-tools-missing"));
+    assert.ok(result.outcomes.every((row) => row.outcome === "failed"));
+    delete options.runtimeObservations;
+    assert.equal((await replay()).status, "invalid");
+    options.runtimeObservations = true;
+    const omitted = f.binding.sources.files.pop();
+    assert.equal((await replay()).status, "invalid");
+    f.binding.sources.files.push(omitted);
+    f.plan.runtimeObservationSources[liveRuntimeSources[0]] = "b".repeat(64);
+    await save(); // All saved values now agree with each other, but not the measured source.
+    assert.equal((await replay()).status, "invalid");
   });
   for (const mutation of ["missing", "mismatched", "rehashed-provenance"]) test(`native HTTP ${mutation} cannot escape the committed code closure`, async (t) => {
     const f = await syntheticFixture(t);

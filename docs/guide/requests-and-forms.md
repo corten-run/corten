@@ -23,9 +23,18 @@ axum's compiles against them with its `use` changed; `Request` and `Response` ar
 crate's with Corten's `Body`, and `IntoResponse` is Corten's, so the app imports one crate and
 Corten depends on no web framework ([design Choice 21](../design.md#choice-own-extractors)).
 A body read whole (`Bytes`, `String`, `Json`, `Form`) is refused over its limit with a 413 (the
-rest read past until twice the limit has arrived, at most 64 MiB past it, so a browser still
-sending reads it, and refused unread when its length says it is longer than that), or with a 400
-when it cannot be read. The limit is 2 MiB unless the app, an area or an API sets its own, as it
+rest read past until more than twice the limit has arrived, or the limit and 64 MiB if that is
+less, the piece that crosses it read whole, so a browser still sending reads it; refused unread
+when its length says it is longer than that), or with a 400 when it cannot be read. A
+`Body::empty()` or a body Corten already holds in memory needs no frame polls when it fits the limit. Corten's
+own connection hands over a fixed-length body received whole with its request head that way,
+unless the request expects `100 Continue` or may switch protocols (`CONNECT` or an `Upgrade`
+header), whether or not it does.
+A streamed read that succeeds within the limit reads to the end; reaching the declared length
+alone does not finish it. A body received in one piece is copied under 64 KiB so keeping it
+never keeps the socket's larger read buffer, and is kept without that copy at 64 KiB or more.
+A body received in several pieces is joined.
+The limit is 2 MiB unless the app, an area or an API sets its own, as it
 sets a deadline: `App::body_limit`, `Area::body_limit`, `Api::body_limit` (in bytes; the
 innermost area or API that sets one decides), so `.api(|api| api.body_limit(16 << 20))` takes
 large documents there while every page keeps 2 MiB, and an `Upload` keeps the same limit unless

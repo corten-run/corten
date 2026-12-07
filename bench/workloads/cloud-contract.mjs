@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { isIP } from "node:net";
 import { cpuEnv as catalogCpuEnv, host as catalogHost } from "../catalog/droplet-contract.mjs";
-import { contractSha256, groupNames, registrySchema, selectedApps } from "./registry.mjs";
+import { contractSha256, groupNames, liveGroup, registrySchema, selectedApps } from "./registry.mjs";
 
 const legacyHost = Object.freeze({ ...catalogHost, region: "sfo2" });
 export const host = Object.freeze({ ...catalogHost, region: "sfo3" });
@@ -126,9 +126,13 @@ function fleetHost(region, regions = fleetRegions) {
 function fleetSelection(single) {
   const current = selection();
   if (!single) return current;
-  exact(single, ["group", "indexSha256", "checkout", ...["offlineHandoff", "loadLayout", "replacesQuarantineSha256"].filter((key) => single[key] !== undefined)]);
+  exact(single, ["group", "indexSha256", "checkout",
+    ...["offlineHandoff", "loadLayout", "replacesQuarantineSha256", "runtimeObservations"].filter((key) => single[key] !== undefined)]);
   if (single.offlineHandoff !== undefined) assert.equal(single.offlineHandoff, true, "offline handoff marker");
   assert.ok(groupNames.includes(single.group), "unknown independent group");
+  if (Object.hasOwn(single, "runtimeObservations"))
+    assert.ok(single.runtimeObservations === true && liveGroup(single.group) && !single.offlineHandoff,
+      "runtime observations require a monitored Live group");
   if (single.loadLayout !== undefined) assert.ok(jsonFleetPlacementFor(single.group, single.loadLayout), "unknown independent group load layout");
   if (single.replacesQuarantineSha256 !== undefined) full(single.replacesQuarantineSha256, /[a-f0-9]{64}/, "create quarantine replacement digest");
   full(single.indexSha256, /[a-f0-9]{64}/, "continuation index digest");
@@ -179,6 +183,7 @@ export function requireStagedFleet(plan) {
 // Only derive placement from a validated fleet, never from free-form launch options.
 const jobHost = (fleet, job, region) => job.host ?? (stagedFleet(fleet) && !fleet.single ? fleetHost(region) : fleet.host);
 export const savedLoadLayout = (s) => s.fleet?.jobs.find((job) => job.group === s.group)?.loadLayout;
+export const savedRuntimeObservations = (s) => s.fleet?.single?.runtimeObservations;
 export function savedPlacement(s) {
   if (s.fleet?.schema !== launchFleetSchema && !stagedFleet(s.fleet)) return;
   const mode = fleetCreateMode(s.group, s.fleet, s.remainingPlacement?.region);
@@ -1213,7 +1218,7 @@ unset BENCH_APPS BENCH_TIER BENCH_EDGE PROFILE
 ${s.quietBootstrap ? requireIdleUserManager("root-manager-verification") : waitForIdleUserManager}${sshIngress ? `bootstrap_stage=ssh-ingress-verification
 ${verifySshIngress}
 ` : ""}bootstrap_stage=native-entry
-node bench/workloads/isolated/campaign-entry.mjs ${s.round} --commit ${s.commit} --state-dir /bench/campaign${s.group === undefined ? "" : ` --group ${s.group}`}${loadLayout ? ` --load-layout ${loadLayout}` : ""}${placement ? ` --placement ${placement}` : ""}
+node bench/workloads/isolated/campaign-entry.mjs ${s.round} --commit ${s.commit} --state-dir /bench/campaign${s.group === undefined ? "" : ` --group ${s.group}`}${loadLayout ? ` --load-layout ${loadLayout}` : ""}${placement ? ` --placement ${placement}` : ""}${savedRuntimeObservations(s) ? " --runtime-observations" : ""}
 `;
   return { "job.sh": job, "pack.sh": pack, [s.unit]: `[Unit]
 Description=Official grouped benchmark ${s.round}, pinned ${s.commit}

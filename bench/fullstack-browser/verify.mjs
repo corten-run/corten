@@ -1155,6 +1155,12 @@ async function validateNativeV2(input) {
         || Math.ceil(e.clock.timeOrigin + j.boundaries.endedAt) > windows[0].endedAt + 1) block("native-case-process-window-unbound");
       const key = `${app}/${cell.case}`, tail = e.lateHomeTail;
       const epoch = (at) => e.clock?.timeOrigin + at;
+      if (e.cleanup?.closeStartedAt !== undefined || e.cleanup?.closeCompletedAt !== undefined) {
+        const { closeStartedAt, closeCompletedAt } = e.cleanup;
+        if (!context || !finite(closeStartedAt) || !finite(closeCompletedAt) || closeStartedAt > closeCompletedAt
+          || Math.floor(epoch(closeStartedAt)) !== context.closeStartedAt
+          || Math.floor(epoch(closeCompletedAt)) !== context.closeCompletedAt) block("native-context-close-clock-unbound");
+      }
       const lateHome = tail && cell.outcome === "unsupported" && context && windows.length === 1
         && epoch(tail.sealedAt) <= context.closeStartedAt + 1 && context.closeCompletedAt <= windows[0].endedAt
         && e.harnessClosedLifecycle?.observationFailures?.every((r) => context.closeStartedAt <= epoch(r.at) + 1

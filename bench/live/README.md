@@ -186,8 +186,19 @@ a version when a retained journey or fan-out prefix proves that the probe
 could not have run.
 Compiled apps without a supported probe report unavailable; a cancellation
 before the probe does not infer a version. These are observations from the
-running image instance, not compiler versions or load qualification. The
-isolated campaign rejects the option, and older rounds have no receipt.
+running image instance, not compiler versions or load qualification. Older
+rounds have no receipt unless they explicitly requested it.
+
+The isolated `native-feed-runtime-observations` recipe for both Live groups
+requires the same native feed and fan-out windows as `native-feed-measure`.
+Replay requires the recipe's measured-source binding: the receipt and plan
+cannot supply their own expected probe or parser hashes. For a new monitored
+single-group cloud attempt, select the recipe at
+[preparation](../workloads/CLOUD.md#live-runtime-observations-opt-in).
+Default jobs omit the flag. The short-lived probe runs outside the workload
+windows but still inside the monitored command, not outside its custody or
+cleanup checks. Live Delivery records its workload-end clock before the
+last probe, after it has written the measured window manifests.
 
 Checked-in bounded native captures are under `evidence/native-delivery/` and
 `bench/recoverable-live/evidence/native-recovery/`. They are raw correctness evidence from a

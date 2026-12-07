@@ -333,23 +333,35 @@ browser smokes in three groups, one engine of the watchlist's smoke in each. The
 `rust` and `browser` normally pass only when every job under them ran and passed. For a pull
 request into `main` that only edits the [multicore guide](bench/workloads/multicore/README.md)
 plus optional changelog fragments, use a `codex/prose-` branch to ask CI to reuse Rust coverage.
-A `codex/bench-input-` branch can do the same for regular-file edits to `package.json` or
-`package-lock.json` in one of the standalone Astro, Nuxt, or SvelteKit benchmark apps, or in
-React Router and TanStack Start separately or together. Those are the only apps that can be
-combined. Optional changelog fragments and the existing dependency note are allowed
-(`bench/fullstack/README.md` for SvelteKit, `bench/fullstack/server-refresh.md` for the others).
+A `codex/bench-input-` branch can do the same for edits to existing regular dependency files
+in the standalone apps under `bench/fullstack/apps/`: `package.json` or `package-lock.json`
+for Astro, Nuxt, SvelteKit, React Router or TanStack Start; `requirements.txt` for FastAPI;
+`requirements.txt` or `requirements-matched.txt` for Django; and `go.mod` or `go.sum` for Gin.
+React Router and TanStack Start are the only apps that can be combined. With a dependency edit,
+the PR may also include changelog fragments and edit the existing dependency note
+(`bench/fullstack/README.md` for SvelteKit, `bench/fullstack/server-refresh.md` for the others)
+and, for FastAPI or Django, its own `README.md` or `production.md` respectively.
+
+A `codex/request-cost-` branch can reuse only `rust-release`, and keeps `rust-checks` and
+`request-cost`. This is for regular-file modifications to the exact collector and test paths
+listed in [`ci-rust-scope.mjs`](scripts/ci-rust-scope.mjs), with optional changelog fragments.
+New paths, removals, moves, the probe, shell scripts, guides, and changes outside that list
+do not qualify. The exact main base must have a successful CI push with a completed, passing
+`rust-release` job and passing release suite, long gate and more-seeds steps in that attempt.
+A successful workflow with a skipped release job is not evidence.
+
 Other branches do not start
 the scope job. The branch name is not proof: the exact base's
 selector must verify the candidate merge's diff, and that base's full main CI push must
 have passed. An unknown diff, missing proof, or any other changed input runs both lanes;
 pushes, releases, and dispatches still run the full gates. The browser, documentation, and
 benchmark checks do not inherit this decision. `msrv` checks the supported Rust floor.
-`request-cost`, the one job of the `Request Cost` workflow
+`request-cost`, the verdict job of the `Request Cost` workflow
 (`.github/workflows/request-cost.yml`), is required too (Pull requests, item 2.1, Counted).
 A new smoke step names
 its part in its condition and in exactly one group's `parts`, or `browser` fails.
-The `rust-release` job runs [the HTTP/1.1 differential gate's long test](docs/design.md#choice-own-http1)
-after the release suite, with no path filter. It requires one passing test and its report of
+When it runs, `rust-release` runs [the HTTP/1.1 differential gate's long test](docs/design.md#choice-own-http1)
+after the release suite, with no separate path filter. It requires one passing test and its report of
 fixed and 250,000 seeded streams for each of two builds: the release suite's `--all-features`
 build and the framework library with default features. A pull request that changes either
 connection reports the seed, stream counts and listed-difference totals from its candidate's CI log.
@@ -789,9 +801,9 @@ establish a general ranking.
          cannot count (Counted, below).
       7. A change whose reason is a win in cycles, time or requests a second.
 
-      **Counted.** The hosted `Request Cost` job takes these counts for a pull request that
-      changes what the probe is built from or counted with, base and head on one runner, and
-      writes every figure and its verdict to its summary, to copy into the description, so the
+      **Counted.** The hosted `Request Cost` workflow takes these counts for a pull request that
+      changes what the probe is built from or counted with, pairing base and head on the same CPU
+      for each reading. Its verdict job writes every figure and verdict to its summary, so the
       author prepares no host ([The hosted job](bench/request-cost/README.md#the-hosted-job)). Its
       green check is evidence for a reviewer to read, not an attestation: the counts are of
       the pull request's own tree, by its own workflow, scope, kit and comparison, so a pull

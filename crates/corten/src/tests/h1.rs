@@ -989,6 +989,82 @@ fn http_1_0_length_metadata_is_decimal_without_counting_absent_content() {
     }
 }
 
+/// Values appended out of order are written grouped by name, in the order each name first
+/// appeared: framing and `connection` values on one line, any other field on a line per value.
+#[test]
+fn native_head_groups_interleaved_values_by_name() {
+    use crate::h1::head::{write, Asked, Coding, Known};
+    let asked = Asked { head: false, http11: true, keep_alive: true };
+    let x = ::http::HeaderName::from_static("x-a");
+    let cases = [
+        (
+            [
+                (header::TRANSFER_ENCODING, "gzip"),
+                (x.clone(), "1"),
+                (header::CONNECTION, "keep-alive"),
+                (x.clone(), "2"),
+                (header::TRANSFER_ENCODING, "chunked"),
+                (header::CONNECTION, "upgrade"),
+            ],
+            "transfer-encoding: gzip, chunked\r\nx-a: 1\r\nx-a: 2\r\nconnection: keep-alive, upgrade\r\n",
+        ),
+        (
+            [
+                (x.clone(), "1"),
+                (header::TRANSFER_ENCODING, "gzip"),
+                (x.clone(), "2"),
+                (header::TRANSFER_ENCODING, "br"),
+                (x.clone(), "3"),
+                (x.clone(), "4"),
+            ],
+            "x-a: 1\r\nx-a: 2\r\nx-a: 3\r\nx-a: 4\r\ntransfer-encoding: gzip, br, chunked\r\n",
+        ),
+    ];
+    for (fields, lines) in cases {
+        let mut headers = ::http::HeaderMap::new();
+        for (name, value) in fields {
+            headers.append(name, ::http::HeaderValue::from_static(value));
+        }
+        let mut wire = Vec::new();
+        let coded = write(&mut wire, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, Known::Unknown, asked);
+        assert_eq!(coded.unwrap(), (Coding::Chunked, false));
+        assert!(headers.is_empty());
+        let wire = dateless(&String::from_utf8(wire).unwrap());
+        assert_eq!(wire, format!("HTTP/1.1 200 OK\r\n{lines}date: -\r\n\r\n"));
+    }
+}
+
+/// A head refused after some fields were written leaves the output as it was and the map empty,
+/// with its capacity kept, as dropping a partly read `drain` did.
+#[test]
+fn refused_native_head_rolls_back_and_empties_the_map() {
+    use crate::h1::head::{write, Asked, Known};
+    let asked = Asked { head: false, http11: true, keep_alive: true };
+    let x = ::http::HeaderName::from_static("x-a");
+    let cases = [
+        (Known::Unknown, vec![(header::CONTENT_LENGTH, "1"), (header::CONTENT_LENGTH, "2")]),
+        (Known::Unknown, vec![(header::CONTENT_LENGTH, "abc")]),
+        (Known::Exactly(2), vec![(header::CONTENT_LENGTH, "3")]),
+        (Known::Exactly(2), vec![(header::CONTENT_LENGTH, "2"), (header::TRANSFER_ENCODING, "chunked")]),
+        (Known::Unknown, vec![(header::TRANSFER_ENCODING, "chunked"), (header::CONTENT_LENGTH, "2")]),
+    ];
+    for (body, fields) in cases {
+        let mut headers = ::http::HeaderMap::with_capacity(32);
+        headers.append(x.clone(), ::http::HeaderValue::from_static("1"));
+        for (name, value) in &fields {
+            headers.append(name, ::http::HeaderValue::from_static(value));
+        }
+        headers.append(x.clone(), ::http::HeaderValue::from_static("2"));
+        let capacity = headers.capacity();
+        let mut wire = b"before".to_vec();
+        let coded = write(&mut wire, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, body, asked);
+        assert!(coded.is_err(), "{fields:?}");
+        assert_eq!(wire, b"before", "{fields:?}");
+        assert!(headers.is_empty(), "{fields:?}");
+        assert_eq!(headers.capacity(), capacity, "{fields:?}");
+    }
+}
+
 /// Neither an app-authored success nor a 101 opens a tunnel for HTTP/1.0 on the own connection.
 #[tokio::test]
 async fn http_1_0_connect_is_refused_without_switching() {
@@ -1461,7 +1537,10 @@ struct PipelineWrites {
     reset: bool,
     reset_on_progress: bool,
     read_error: Option<std::io::ErrorKind>,
+    read_payload: Option<Arc<std::io::Error>>,
+    dropped_before_offer: std::sync::Weak<std::io::Error>,
     shut: bool,
+    shutdown_calls: usize,
     /// A shutdown never completes: over TLS, a `close_notify` its transport does not take.
     shutdown_waits: bool,
     drain_reads: usize,
@@ -1490,7 +1569,10 @@ impl AsyncRead for PipelineIo {
         buf: &mut tokio::io::ReadBuf<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
         {
-            let writes = self.writes.lock().unwrap();
+            let mut writes = self.writes.lock().unwrap();
+            if let Some(payload) = writes.read_payload.take() {
+                return std::task::Poll::Ready(Err(std::io::Error::other(payload)));
+            }
             if let Some(kind) = writes.read_error.or(writes.reset.then_some(std::io::ErrorKind::ConnectionReset)) {
                 return std::task::Poll::Ready(Err(kind.into()));
             }
@@ -1517,6 +1599,7 @@ impl AsyncWrite for PipelineIo {
     ) -> std::task::Poll<std::io::Result<usize>> {
         {
             let mut writes = self.writes.lock().unwrap();
+            assert!(writes.dropped_before_offer.upgrade().is_none(), "the failed head read's error still lives at the offer");
             writes.write_calls += 1;
             if std::mem::take(&mut writes.fails_once) {
                 return std::task::Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()));
@@ -1545,6 +1628,7 @@ impl AsyncWrite for PipelineIo {
     fn poll_shutdown(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
         let mut writes = self.writes.lock().unwrap();
         writes.shut = true;
+        writes.shutdown_calls += 1;
         if writes.shutdown_waits {
             return std::task::Poll::Pending;
         }
@@ -1751,12 +1835,45 @@ async fn a_read_error_behind_part_of_a_head_offers_the_answers_once() {
         writes.block_write = false;
         writes.waits_once = true;
         writes.write_calls = 0;
-        writes.read_error = Some(std::io::ErrorKind::ConnectionReset);
+        let payload = Arc::new(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
+        writes.dropped_before_offer = Arc::downgrade(&payload);
+        writes.read_payload = Some(payload);
     }
     assert!(matches!(poll_once(serving.as_mut()).await, std::task::Poll::Ready(None)));
     let writes = writes.lock().unwrap();
     assert_eq!(writes.write_calls, 1, "the writer is asked once after the read error");
     assert!(writes.writes.is_empty(), "an offer the writer did not take is not made again");
+}
+
+/// The same read error, where the writer takes the bytes when the offer is made: the waiting
+/// answer goes out whole in that poll, and the shutdown is tried once without being waited for.
+#[tokio::test]
+async fn a_read_error_behind_part_of_a_head_delivers_a_taken_offer_and_tries_the_shutdown_once() {
+    let (io, mut client) = PipelineIo::new(1, usize::MAX).await;
+    let writes = io.writes.clone();
+    writes.lock().unwrap().block_write = true;
+    client.write_all(b"GET /next HTTP/1.1\r\n").await.unwrap();
+    let ending = AtomicBool::new(false);
+    let mut serving =
+        std::pin::pin!(crate::h1::serve(io, Does(|_| Response::new(Body::from("first"))), 32 * 1024, None, true, &ending));
+    assert!(poll_once(serving.as_mut()).await.is_pending());
+    {
+        let mut writes = writes.lock().unwrap();
+        assert!(writes.write_waiting, "the first answer waits to go");
+        writes.block_write = false;
+        writes.shutdown_waits = true;
+        writes.read_error = Some(std::io::ErrorKind::ConnectionReset);
+    }
+    assert!(matches!(poll_once(serving.as_mut()).await, std::task::Poll::Ready(None)), "nothing is waited for");
+    {
+        let writes = writes.lock().unwrap();
+        assert!(!writes.writes.is_empty(), "the offer was taken");
+        assert_eq!(writes.shutdown_calls, 1, "the shutdown is tried once");
+    }
+    let mut sent = Vec::new();
+    tokio::time::timeout(SOON, client.read_to_end(&mut sent)).await.unwrap().unwrap();
+    let sent = String::from_utf8(sent).unwrap();
+    assert!(sent.starts_with("HTTP/1.1 200 OK\r\n") && sent.ends_with("\r\n\r\nfirst"), "the whole answer went: {sent:?}");
 }
 
 /// A send that fails while the connection waits for the next head, before the read or, where the
@@ -4259,7 +4376,7 @@ async fn an_upload_read_past_the_header_timeout_closes_as_main_does(dropped: boo
         tokio::spawn(async move {
             let mut body = request.into_body();
             if !dropped {
-                read.send(crate::body::to_bytes(body, 4).await.is_err()).unwrap();
+                read.send(crate::body::to_bytes(body, 4).await.map(|_| ())).unwrap();
                 return;
             }
             // The piece that came with the head, then nothing until the connection has expired.
@@ -4269,7 +4386,7 @@ async fn an_upload_read_past_the_header_timeout_closes_as_main_does(dropped: boo
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
             drop(body);
-            read.send(true).unwrap();
+            read.send(Ok(())).unwrap();
         });
         let inner = std::future::ready(Ok::<_, std::convert::Infallible>(Response::new(Body::from("made"))));
         let head = watch.busy();
@@ -4278,7 +4395,14 @@ async fn an_upload_read_past_the_header_timeout_closes_as_main_does(dropped: boo
     let ending = AtomicBool::new(false);
     let serving = crate::h1::serve(io, service, 32 * 1024, send, true, &ending);
     assert!(tokio::time::timeout(SOON, serving).await.expect("the connection ends").is_none(), "{name}");
-    assert!(tokio::time::timeout(SOON, result).await.unwrap().unwrap(), "{name}: the task's read failed, or it dropped the body");
+    let read = tokio::time::timeout(SOON, result).await.unwrap().unwrap();
+    if dropped {
+        read.unwrap();
+    } else {
+        use crate::h1::body::Broken;
+        let error = read.expect_err("the task's read fails");
+        assert_eq!(error.downcast_ref::<Broken>(), Some(&Broken::Reading), "{name}: {error:?}");
+    }
     let asked = shutdowns.load(SeqCst);
     // Under a send timeout the IO is asked twice in a poll that waits (`Watched`), and once more
     // in the poll after the send timeout passed.

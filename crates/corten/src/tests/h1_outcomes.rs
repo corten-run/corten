@@ -229,6 +229,74 @@ async fn an_unsendable_response_head_leaves_the_previous_reply_whole() {
     }
 }
 
+#[cfg(feature = "log")]
+#[tokio::test(start_paused = true)]
+async fn only_unsendable_response_heads_warn_once_and_close_without_bytes() {
+    let lines = Lines(Arc::default());
+    let _logging = log_to(&lines);
+    for (method, headers, streaming, reason) in [
+        ("GET", &[("content-length", "4")][..], false, Some("Content-Length does not match the response body size")),
+        ("GET", &[("content-length", "not-a-length")][..], false, Some("invalid Content-Length")),
+        ("GET", &[("content-length", "not-a-length")][..], true, Some("invalid Content-Length")),
+        ("GET", &[("content-length", "5"), ("content-length", "4")][..], true, Some("conflicting Content-Length values")),
+        ("HEAD", &[("content-length", "5"), ("content-length", "5")][..], false, Some("more than one Content-Length")),
+        (
+            "GET",
+            &[("content-length", "5"), ("transfer-encoding", "chunked")][..],
+            false,
+            Some("conflicting response framing fields"),
+        ),
+        (
+            "GET",
+            &[("transfer-encoding", "chunked"), ("content-length", "5")][..],
+            false,
+            Some("conflicting response framing fields"),
+        ),
+        ("GET", &[("content-length", "5")][..], false, None),
+    ] {
+        for minor in [0, 1] {
+            let scenario = format!("{method} HTTP/1.{minor} {headers:?}, streaming: {streaming}");
+            let ran = Ledger::default();
+            let case = move || {
+                let body = if method == "HEAD" {
+                    Body::empty()
+                } else if streaming {
+                    unknown(stream::iter([Ok(Bytes::from_static(b"five!"))]))
+                } else {
+                    Body::from("five!")
+                };
+                let mut response = reply("case", body);
+                for (name, value) in headers {
+                    response.headers_mut().append(*name, http::HeaderValue::from_static(value));
+                }
+                response
+            };
+            let mut client = connect(app(&ran, case), true, PIPE);
+            let requests = format!(
+                "{method} /case HTTP/1.{minor}\r\nhost: localhost\r\nconnection: keep-alive\r\n\r\n\
+                 GET /after HTTP/1.{minor}\r\nhost: localhost\r\nconnection: close\r\n\r\n"
+            );
+            client.write_all(requests.as_bytes()).await.unwrap();
+            let wire = eof(&mut client).await;
+            if reason.is_some() {
+                assert!(wire.is_empty(), "{scenario}: no bytes from the refused reply");
+                assert_eq!(*ran.lock().unwrap(), ["case"], "{scenario}");
+            } else {
+                let rest = framed_in(&wire, minor, "case", ("content-length", b"5"));
+                let rest = rest.strip_prefix(b"five!").expect("whole case body");
+                assert_eq!(framed_in(rest, minor, "after", ("content-length", b"5")), b"after", "{scenario}");
+                assert_eq!(*ran.lock().unwrap(), ["case", "after"], "{scenario}");
+            }
+            let bytes = std::mem::take(&mut *lines.0.lock().unwrap());
+            let text = std::str::from_utf8(&bytes).unwrap();
+            let warnings: Vec<_> = text.lines().map(str::trim_start).filter(|line| line.starts_with("WARN ")).collect();
+            let expected =
+                reason.map(|reason| format!("WARN corten::h1: cannot send response head; closing connection: {reason}"));
+            assert_eq!(warnings, expected.as_slice(), "{scenario}");
+        }
+    }
+}
+
 /// A final informational answer is replaced with an empty `500` that ends the connection, while a
 /// task the handler started holds the request's unfinished upload. The own connection's `101` to
 /// HTTP/1.0 is a switch it refuses: as for a refused switch on HTTP/1.1, the connection closes

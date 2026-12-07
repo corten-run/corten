@@ -1,0 +1,1 @@
+- The benchmark controller can retire the exact sealed Fullstack Browser r191 host without qualifying its failed result. [#1860 Publish benchmark results by workload and measured commit](https://github.com/corten-run/corten/pull/1860)

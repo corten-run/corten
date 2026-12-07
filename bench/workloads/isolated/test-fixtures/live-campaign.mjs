@@ -7,6 +7,8 @@ import { deploymentSha256 } from "../../deployments.mjs";
 import { liveCaptureSchema, liveContracts } from "../../live.mjs";
 import { runnerFor } from "../../registry.mjs";
 import { fanoutProfile } from "../../../live/fanout.mjs";
+import { liveRuntimeBinding, liveRuntimeSources } from "../../../live/parity.mjs";
+import { liveRuntimeRecipe } from "../contract.mjs";
 import { rewriteArtifact, syntheticFixture, hash } from "../adapters/live-delivery.test.mjs";
 import { tree } from "../evidence.mjs";
 import { processIdentity } from "../host-lifetime.mjs";
@@ -33,8 +35,21 @@ async function isolatedBinding(t, group, round, profile) {
   return { ...f, tools };
 }
 
-export async function isolatedLiveCapture(t, group, round) {
+export async function isolatedLiveCapture(t, group, round, { runtimeObservations = false } = {}) {
   const f = await isolatedBinding(t, group, round, "native-feed"), { plan } = f;
+  if (runtimeObservations) {
+    f.binding.request.recipe = liveRuntimeRecipe;
+    f.binding.execution.effectiveOptions.runtimeObservations = true;
+    f.binding.execution.invocation.argv.push("--runtime-observations");
+    plan.runtimeObservations = true;
+    plan.runtimeObservationSources = Object.fromEntries(liveRuntimeSources.map((path) => [path, hash(path)]));
+    for (const [path, sha256] of Object.entries(plan.runtimeObservationSources))
+      f.binding.sources.files.push({ path, mode: "100644", sha256 });
+    plan.code.runtimeObservations = liveRuntimeBinding(plan);
+    await f.json("plan.json", plan);
+    await f.json("runtime-observations.json", { schema: "native-live-runtime-observations/v1", group, round,
+      commit: plan.commit, sources: plan.runtimeObservationSources, apps: {} });
+  }
   const start = Date.parse(plan.startedAt), records = [];
   for (const [appIndex, app] of plan.apps.entries()) {
     const id = hash(`synthetic container ${app}`), imageId = `sha256:${hash(`synthetic image ${app}`)}`;
@@ -51,6 +66,7 @@ export async function isolatedLiveCapture(t, group, round) {
     for (const [index] of plan.scenarios.entries()) {
       const scenarioStart = appStart + index * 10;
       await rewriteArtifact(f, app, index, (artifact) => {
+        artifact.provenance.code = plan.code;
         const url = "http://127.0.0.1:12345/";
         Object.assign(artifact, { actorWindow: { startedAt: scenarioStart, endedAt: scenarioStart + 9,
           renderer: { startedAt: scenarioStart + 2, endedAt: scenarioStart + 8 } },

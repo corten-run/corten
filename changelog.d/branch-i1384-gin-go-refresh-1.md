@@ -1,0 +1,1 @@
+- Refreshed the [Fullstack Gin benchmark app's Go modules](https://github.com/corten-run/corten/blob/main/bench/fullstack/server-refresh.md#gin-catalog-and-marketplace-go-modules-2026-12-05) for future builds. Existing measurements keep their original inputs.

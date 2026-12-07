@@ -660,18 +660,21 @@ test("isolated Live fixture drains a setup fault without OS signaling", { timeou
 
 for (const [group, offline, scenario] of [["live-delivery", false], ["live-delivery", true],
   ["recoverable-live", false], ["recoverable-live", true], ["live-delivery", true, "early"],
-  ["live-delivery", false, "late-docker"], ["recoverable-live", false, "late-docker"]]) {
-  const early = scenario === "early", lateDocker = scenario === "late-docker";
-  const suffix = early ? " refuses unproved early settle" : lateDocker ? " refuses late terminal Docker census" : "";
+  ["live-delivery", false, "late-docker"], ["recoverable-live", false, "late-docker"],
+  ["live-delivery", false, "runtime"], ["recoverable-live", false, "runtime"]]) {
+  const early = scenario === "early", lateDocker = scenario === "late-docker", runtimeObservations = scenario === "runtime";
+  const suffix = early ? " refuses unproved early settle" : lateDocker ? " refuses late terminal Docker census"
+    : runtimeObservations ? " binds runtime receipt" : "";
   test(`isolated Live round trip: ${group} ${offline ? "offline" : "monitored"}${suffix}`, lateDocker ? { timeout: 20000 } : {}, async (t) => {
     forbidLiveSignals(t);
     const { campaign, plan } = setupGroup(group), proof = syntheticBootstrap(t);
     plan.round = proof.binding.round;
-    const capture = await isolatedLiveCapture(t, group, campaignRounds(plan.round)[group]);
+    const capture = await isolatedLiveCapture(t, group, campaignRounds(plan.round)[group], { runtimeObservations });
     const output = join(temporary, `native-r${round}`, group);
     capture.binding.validation = { artifactRoot: relative(repo, output).replaceAll("\\", "/") };
     capture.binding.latestStable = plan.bindings[0].latestStable;
     plan.bindings[0] = capture.binding;
+    if (runtimeObservations) plan.runtimeObservations = true;
     delete plan.campaignSha256; plan.campaignSha256 = deploymentSha256(plan);
     admittedHost = proof.admission.host;
     settleWorkerTicks = early ? "10304" : "10601"; settleSurvives = false;
@@ -679,6 +682,7 @@ for (const [group, offline, scenario] of [["live-delivery", false], ["live-deliv
     const clock = { ...udevClock(), monoNs: String(boot + 4000000n) };
     const events = offline ? fakeOfflineFenceCommands(t, proof.binding, 0, 1) : [];
     const control = offline ? { ...proof, offlineHandoff: true } : monitoredSettlementControl(proof, liveActorCpus, events);
+    if (runtimeObservations) await assert.rejects(begin({ campaign, plan }), /require a monitored Live group/);
     const offlineClock = offline ? [0n, 0n, 2000000n, 5000000n, 5015000000n].map((offset) => String(boot + offset)) : null;
     const workloadEnd = early ? { bootId: clock.bootId, uptime: "103.03 1277.00\n", monoNs: String(boot + 3500000n) } : undefined;
     liveRoundTrip = { capture, output, clock, workloadEnd, offlineClock, events, nativeReads: [], lateDocker };
@@ -742,6 +746,7 @@ for (const [group, offline, scenario] of [["live-delivery", false], ["live-deliv
     const saved = await validateSavedCampaign({ folder: root, round: plan.round, commit: plan.commit });
     assert.equal(saved.status, "verified", JSON.stringify(saved));
     assert.equal(saved.collectionIntegrity, "manifest-verified");
+    assert.equal(saved.runtimeObservations, runtimeObservations ? true : undefined);
     assert.deepEqual(saved.groups[0].appOutcomes, status.outcomes[0].appOutcomes);
     assert.ok(saved.groups[0].appOutcomes.every(({ outcome, comparisonEligible }) => outcome === "failed" && !comparisonEligible));
     assert.deepEqual(liveRoundTrip.nativeReads.map(({ resources, cleanupComplete }) => [resources, cleanupComplete]),

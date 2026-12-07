@@ -41,6 +41,7 @@ export async function validateCampaign(input) {
     assert.equal(status.campaign, id); assert.equal(status.round, round); assert.equal(status.campaignSha256, plan.campaignSha256);
     assert.equal(status.controllerReady, false); assert.equal(status.isolation, "unverified");
     const offline = status.executionVersion === 6, currentExecution = [2, 3, 4, 5, 6].includes(status.executionVersion);
+    if (plan.runtimeObservations) assert.equal(status.executionVersion, 5, "runtime observations require a monitored Live group");
     const mixedStaging = [3, 4, 5, 6].includes(status.executionVersion), groups = currentExecution ? executionGroups : supportedGroups;
     if (offline) assert.ok(groupScoped && plan.order.length === 1, "offline handoff must be a single group");
     assert.ok(!groupScoped || mixedStaging, "group campaigns require current audit and host lifetime gates");
@@ -337,6 +338,7 @@ export async function validateCampaign(input) {
     const common = { schema: groupScoped ? "benchmark-isolated-group-campaign-inspection/v1" : "benchmark-isolated-campaign-inspection/v1", scope: "intrinsic-evidence",
       round, commit, campaign: id, campaignSha256: plan.campaignSha256, sourceSha256: plan.sourceSha256,
       ...(loadLayout ? { loadLayout } : {}),
+      ...(plan.runtimeObservations ? { runtimeObservations: true } : {}),
       ...(placement ? { placement } : {}),
       ...(supervisedTerminal ? { supervisedTerminal } : {}),
       ...(offlineTerminal ? { offlineTerminal } : {}),

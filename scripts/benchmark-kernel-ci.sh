@@ -51,7 +51,7 @@ cleanup() {
     result=1
   fi
   if test -n "$id"; then
-    test "$(docker inspect --format '{{index .Config.Labels "agent.task"}}' "$id")" = "$task"
+    test "$(docker inspect --format '{{.Id}} {{index .Config.Labels "agent.owner"}} {{index .Config.Labels "agent.task"}} {{index .Config.Labels "corten.bench.kernel-task"}}' "$id")" = "$id codex bench-parity-live $task"
     docker rm -f -v "$id"
     test -z "$(docker container ls -aq --no-trunc --filter "id=$id")"
   fi
@@ -61,7 +61,10 @@ cleanup() {
 }
 trap cleanup EXIT
 "$node" scripts/benchmark-mixed-mount-smoke.mjs "$image" "$task-mixed-mount" "$work"
-id=$(docker run -d --pull=never --network none --label agent.owner=codex --label "agent.task=$task" \
+# Exercise the production Live probe's task check without sharing teardown
+# authority: the kernel fixture has its own unique custody label as well.
+id=$(docker run -d --pull=never --network none --label agent.owner=codex --label agent.task=bench-parity-live \
+  --label "corten.bench.kernel-task=$task" \
   --cpus 1 --memory 1g "$image" node -e 'setInterval(()=>{},1000)')
 [[ "$id" =~ ^[a-f0-9]{64}$ ]]
 

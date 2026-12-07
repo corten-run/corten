@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
-import { classifyNoJSRequests, nativeNetworkRequests } from "./lifecycle.mjs";
+import { classifyNoJSRequests, defaultIconForDocument, nativeNetworkEvent, nativeNetworkRequests } from "./lifecycle.mjs";
 import { astroClientRouterPath, astroClientRouterSha256, svelteKitDataProof, svelteKitDataType } from "./navigation.mjs";
 import { nativeOriginId } from "./cancellations.mjs";
 import { encodedSha256 } from "./json-records.mjs";
@@ -55,13 +55,13 @@ function nativeRequestClock(events) {
   const earliestHost = (row) => earliest + row.at * 1000;
   const latestHost = (row) => Math.min(row.receivedAt, latest + row.at * 1000);
   const observedAfterNativeStart = (row) => finite(row.at) && earliestHost(row) <= row.receivedAt;
+  const dispatchedAfter = (row, actionAt) => observedAfterNativeStart(row) && earliestHost(row) > actionAt;
   // The response clock was matched to its independent network-stack receipt.
   const startedAfter = ({ dispatch, response }, actionAt) => {
     const at = response?.timing?.requestTime;
-    return finite(at) && earliestHost({ at }) > actionAt && earliestHost(dispatch) > actionAt
-      && observedAfterNativeStart(dispatch);
+    return finite(at) && earliestHost({ at }) > actionAt && dispatchedAfter(dispatch, actionAt);
   };
-  return { startedAfter, latestHost, observedAfterNativeStart };
+  return { dispatchedAfter, startedAfter, latestHost, observedAfterNativeStart };
 }
 
 // This exact compiled Home route module is the only additional request proved
@@ -354,6 +354,53 @@ export function reconcileNativeNetwork(evidence, documentNavigation = evidence.d
       .map((r) => r.dispatch.request));
     const network = nativeNetworkRequests(j, disabled); need(!network.reasons.length, network.reasons.join("; "));
     const c = evidence.nativeCleanup, lastAction = evidence.steps?.at(-1), last = lastAction?.resources, before = c?.before, target = c?.after;
+    if (network.browserAttempts.length) {
+      // The closure journal can contradict a sealed icon, but cannot supply
+      // dispatch, cancellation, or document observations to its proof.
+      const closedJournal = evidence.harnessClosedLifecycle, closed = closedJournal?.events;
+      if (evidence.cleanup || closedJournal?.observationFailures?.length) {
+        const { closeStartedAt, closeCompletedAt, contextClosed } = evidence.cleanup ?? {};
+        need(contextClosed === true && finite(closeStartedAt) && finite(closeCompletedAt)
+          && j.boundaries.endedAt <= closeStartedAt && closeStartedAt <= closeCompletedAt
+          && Array.isArray(closed) && closed.length >= events.length
+          && Array.isArray(closedJournal.observationFailures)
+          && closedJournal.observationFailures.some((r) => r?.phase === "page-session-closed")
+          && closedJournal.observationFailures.every((r) => ["page-session-closed", "inspector-detached"].includes(r?.phase)
+            && finite(r.at) && closeStartedAt <= r.at && r.at <= closeCompletedAt),
+        "Native icon observer coverage ended before verified context close");
+      }
+      if (closed !== undefined) {
+        need(Array.isArray(closed) && closed.length <= 100000, "Invalid post-seal lifecycle journal");
+        const icons = new Set(network.browserAttempts.map(({ dispatch }) => dispatch.request));
+        for (let i = events.length; i < closed.length; i++) {
+          const r = closed[i];
+          need(!(nativeNetworkEvent(r) && icons.has(r.request)),
+          "Post-seal network receipt contradicts a pre-wire icon attempt");
+        }
+      }
+      const phases = (evidence.steps ?? []).map((step) => ({
+        start: step.dispatchStartedAt, end: step.resources?.at, sample: step.resources, observer: step.dom?.observer, path: step.dom?.url?.path,
+      }));
+      if (finite(c?.landingSettledAt)) phases.push({
+        start: c.navigation?.at, end: c.landingSettledAt, sample: c.after, observer: c.landingResources?.observer, path: c.navigation?.path,
+      });
+      const iconClock = network.browserAttempts.length ? nativeRequestClock(events) : null;
+      for (const { dispatch, terminal } of network.browserAttempts) {
+        const matches = phases.filter(({ start, end }) => finite(start) && finite(end) && iconClock?.dispatchedAfter(dispatch, start)
+          && terminal.receivedAt <= end && end <= j.boundaries.terminalStartedAt);
+        const { sample, observer, path } = matches[0] ?? {};
+        // Home can begin before the old document leaves. The time window
+        // alone does not make the outgoing loader's icon a landing request.
+        const documents = text(observer) && text(sample?.realm) && text(sample.scope) && text(path)
+          ? j.documents.filter((d) => d.observer === observer && d.realm === sample.realm && d.scope === sample.scope && d.path === path) : [];
+        const [doc] = documents;
+        need(matches.length === 1 && documents.length === 1 && defaultIconForDocument(dispatch, doc)
+          && finite(sample.at) && sample.at <= doc.observedAt && doc.identityObservation.finishedAt <= j.boundaries.terminalStartedAt
+          && j.realms.some((r) => r.realm === doc.realm && r.frame === doc.frame && r.loader === doc.loader && r.uniqueId === doc.identityObservation.uniqueId)
+          && (!finite(c?.landingSettledAt) || terminal.receivedAt <= c.landingSettledAt),
+        "Native-only icon attempt lacks an in-window action or landing document assignment");
+      }
+    }
     const leptosCleanup = evidence.architecture === "leptos" && evidence.environment?.js === true
       && (c?.navigation != null || target != null || c?.outcome === "observed");
     if (leptosCleanup || network.historyHomes.length) {
@@ -431,7 +478,7 @@ export function reconcileNativeNetwork(evidence, documentNavigation = evidence.d
       journal: j, journalSha256: encodedSha256(j),
       origins: parserOrigins.map(({ doc, document }) => [doc, document.dispatch]),
     });
-    result.namespace = ns; result.requests = network.requests; result.outcome = "reconciled";
+    result.namespace = ns; result.requests = network.requests; result.browserAttempts = network.browserAttempts; result.outcome = "reconciled";
   } catch (error) { result.reasons.push(error.message); }
   return result;
 }
