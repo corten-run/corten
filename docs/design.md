@@ -12059,15 +12059,18 @@ rules something out.
     (`the_answers_before_one_given_up_wait_for_their_client_on_both_connections`, where this
     connection takes back an answer hyper's never began); what the app did is not, and a
     handler that changes something has changed it. HTTP promises a client that pipelines
-    nothing about a request whose answer it did not get, so the app is not wrong either way,
-    but an app that counted on hyper's order here would be, and so would one whose handlers
-    are costly, for requests with a body or without: it sets `App::own_http1(false)`, or bounds that
-    work itself, for each client or by how much runs at once. Matching hyper's one-answer bound
-    would require a write and flush before each next handler rather than sharing a write.
-    Tracking each answer's last byte instead would let partial writes grant credit; keeping
-    the whole batch charged avoids that bookkeeping and does not admit more work on a stalled
-    batch. The count requires no new write on the ready path where the fairness yield already
-    flushes.
+    nothing about a request whose answer it did not get, so the app is not wrong either way.
+    An app can set [`App::strict_pipelining(true)`](guide/app.md#cortens-own-connection) to require
+    each final answer to be written in full and successfully flushed to the transport before
+    calling the next handler, by selecting a limit of one when starting the server. This matched
+    hyper 1.12's handler ordering in tests of bodyless pipelines. It is stronger when a request's
+    upload finishes while its answer's flush is pending: hyper can dispatch the next handler on
+    upload completion, while Corten in strict mode still waits for the flush. The EOF look-ahead
+    and read limits still apply. This also waits for a wrapped transport's flush, but it does not
+    show that the peer read the answer or prevent a retry. Batching stays the default. Tracking each answer's
+    last byte instead would let partial writes grant credit; keeping the whole batch charged
+    avoids that bookkeeping and does not admit more work on a stalled batch. The default count
+    requires no new write on the ready path where the fairness yield already flushes.
     Everything around the loop is what hyper's connection
     has: the service, the watched socket and so both timeouts and the connection's place under the
     cap, the request's deadline and shutdown. The timer a connection keeps for its requests'
@@ -15293,8 +15296,10 @@ rules something out.
     Revisit when: the weekly trend run or a later HttpArena run shows a throughput or latency
     regression attributable to the connection, or a condition for keeping the default is found
     not to hold (turn the default back off before release if the long gate fails at the merge to
-    `main`); a change to when this connection writes, or to how much it offers a
-    socket in one write, which takes the flood's reading again; a kernel is found to take a write past the send buffer
+    `main`); a change to when the default connection writes, or to how much it offers a
+    socket in one write, which takes the flood's reading again; strict pipelining is proposed
+    as the default, which requires both the flood and request-cost readings on that mode;
+    a kernel is found to take a write past the send buffer
     otherwise than the one traced; a request-cost or cycles reading shows the count changes
     the existing batching benefit; the gate meets a difference that is not on its list, which
     is fixed or argued here before the list grows;
@@ -15708,7 +15713,11 @@ rules something out.
     27,152 / 27,144 with the offer moved into the head read at `27f9b14964`, and 27,159 /
     27,149 / 27,152 with the drop order restored at `737e4ddfb6`. Allocations per request
     were 24 on base and 23 on both heads. Each window verified a reset on every connection.
-    These are local counts. The hosted comparison for this change is pending.
+    These are local counts. The hosted comparison for this change is pending;
+    2026-12-06, hyper 1.12.0's dispatch and flush order, and the pipelined-handler test at
+    `595d2d4704`: for ready, blocked, partial and failed writes and blocked and failed flushes,
+    16 handlers started before the first successful flush in the default mode, and one in
+    strict mode and on hyper. The test uses controlled I/O through the transport wrapper.
 
 ## Rules
 
