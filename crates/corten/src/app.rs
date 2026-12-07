@@ -2222,7 +2222,7 @@ async fn serve_workers<L, W, F, Io, E, D>(
         tokio::select! {
             biased;
             () = serving => {}
-            () = worker_drain_timeout(collect_until, std::thread::Builder::spawn) => {
+            () = worker_drain_timeout(collect_until, workers, std::thread::Builder::spawn) => {
                 tracing::warn!("corten: stopped waiting for per-core workers to finish draining; the connection close count may be incomplete");
             }
         }
@@ -2232,9 +2232,10 @@ async fn serve_workers<L, W, F, Io, E, D>(
 
 type ThreadBody = Box<dyn FnOnce() + Send>;
 
-/// Independent of the workers and the caller, whose runtime may have no time driver.
+/// Normally independent of both the workers and the caller, whose runtime may have no time driver.
 pub(crate) async fn worker_drain_timeout(
     until: std::time::Instant,
+    workers: &[tokio::runtime::Handle],
     spawn: impl FnOnce(std::thread::Builder, ThreadBody) -> std::io::Result<std::thread::JoinHandle<()>>,
 ) {
     let (cancel, cancelled) = std::sync::mpsc::channel::<()>();
@@ -2248,9 +2249,20 @@ pub(crate) async fn worker_drain_timeout(
         }),
     );
     if let Err(error) = timer {
-        tracing::warn!(%error, "corten: could not start the per-core shutdown timer; waiting for workers without an outer deadline");
-        // A timer that did not start must not win the race against workers still draining.
-        std::future::pending::<()>().await;
+        tracing::warn!(%error, "corten: could not start the per-core shutdown timer; using timers on the workers");
+        // A blocked worker cannot run a timer. Give every worker the same absolute deadline,
+        // so any one that can still run its timer can enforce it.
+        let mut timers = tokio::task::JoinSet::new();
+        for worker in workers {
+            timers.spawn_on(async move { tokio::time::sleep_until(until.into()).await }, worker);
+        }
+        while let Some(timer) = timers.join_next().await {
+            if timer.is_ok() {
+                return;
+            }
+        }
+        // If no timer can run, keep waiting for the drain itself.
+        return std::future::pending().await;
     }
     let _ = expired.await;
     drop(cancel);

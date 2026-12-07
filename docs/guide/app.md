@@ -1357,8 +1357,9 @@ workers until the greater of the server's own shutdown grace and longest request
 100 ms to collect the workers' close counts. This does not extend the connections' deadlines.
 If the caller stops waiting before all workers finish, the warning notes that the count may
 be incomplete. If the thread that enforces the caller's limit cannot start, Corten logs a
-warning and waits for the workers without the outer limit. Connections and tasks on a blocked worker can outlive their
-limits; an async timer cannot interrupt synchronous code.
+warning and sets the same timer on each worker. Any worker still running can enforce the
+limit. If all workers are blocked, the caller waits until one can run again. Connections and
+tasks on a blocked worker can outlive their limits; an async timer cannot interrupt synchronous code.
 
 `tokio::task::block_in_place` panics on these runtimes, including when a dependency calls it.
 Corten turns an unwinding handler panic into a 500; a build with `panic = "abort"` exits instead.

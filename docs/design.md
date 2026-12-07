@@ -15698,8 +15698,10 @@ rules something out.
     allows the accept loops the longer of the server's grace and longest deadline, plus 100 ms
     to collect the workers' close counts without extending connection deadlines. A slow or
     blocked worker may not report its count before that limit; the warning says the count may
-    be incomplete. The caller's timer is independent of both the caller and workers. If its thread cannot start, the caller waits
-    without the outer limit. A blocked worker may hold accepted connections past their limits.
+    be incomplete. The timer normally runs independently of the caller and workers. If its
+    thread cannot start, each worker runs a timer for the same absolute deadline. Any worker
+    that can still poll can enforce it; if all are blocked, the caller must wait until one runs
+    again. A blocked worker may hold accepted connections past their limits.
     Detached handler tasks
     can outlive `serve` and the caller's runtime; `Signal` and `App::task` are the same lifecycle
     hooks as on the default runtime.

@@ -179,10 +179,32 @@ fn per_core_drain_timer_spawn_failure_does_not_signal_expiry() {
         task::{Context, Waker},
     };
 
-    let timer = std::pin::pin!(crate::app::worker_drain_timeout(std::time::Instant::now(), |_, _| {
+    let timer = std::pin::pin!(crate::app::worker_drain_timeout(std::time::Instant::now(), &[], |_, _| {
         Err(std::io::ErrorKind::WouldBlock.into())
     }));
     assert!(timer.poll(&mut Context::from_waker(Waker::noop())).is_pending());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_drain_timer_falls_back_to_a_worker_that_can_poll() {
+    use crate::app::{worker_drain_timeout, WorkerPool};
+    use std::time::Instant;
+
+    let pool = WorkerPool::start(2, |_| WorkerPool::runtime()).unwrap();
+    let (blocked, blocking) = tokio::sync::oneshot::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let blocker = pool.handles[0].spawn(async move {
+        blocked.send(()).unwrap();
+        let _ = released.recv_timeout(2 * PER_CORE_WAIT);
+    });
+    tokio::time::timeout(PER_CORE_WAIT, blocking).await.unwrap().unwrap();
+    let deadline = Instant::now() + Duration::from_millis(50);
+    let timer = worker_drain_timeout(deadline, &pool.handles, |_, _| Err(std::io::ErrorKind::WouldBlock.into()));
+    tokio::time::timeout(PER_CORE_WAIT, timer).await.expect("the second worker enforces the outer deadline");
+    assert!(Instant::now() >= deadline, "failed thread creation did not shorten the drain");
+    release.send(()).expect("the first worker is still blocked");
+    blocker.await.unwrap();
 }
 
 #[cfg(target_os = "linux")]
