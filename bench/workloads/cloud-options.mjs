@@ -321,6 +321,7 @@ export function settledBootstrapRecoveryRow(s) {
   const { ledger } = s.control, rows = ledger.filter((row) => row.request.epoch === "bootstrap");
   if (s.preBootstrapTerminal) {
     if (s.status !== "starting" && !(s.status === "retired" && s.retirement?.kind === "setup-failed")) return;
+    if (ledger.at(-1)?.setupProofRejected) return;
     if (!ledger.slice(rows.length).every((row) => row.request.epoch === "collection" && row.localTerminal)) return;
   } else if (s.status !== "running" || rows.length !== ledger.length || s.evidence || s.archiveSha256 || s.deletionIntentAt) return;
   const start = rows.findIndex((row) => acknowledgedSsh(row, `systemctl start ${s.unit}`));

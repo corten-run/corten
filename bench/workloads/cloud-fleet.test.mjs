@@ -492,8 +492,11 @@ for (const mode of ["ordinary", "cancel", "recover-settled", "recover-settled-ac
       reservationSha256: digest(readFileSync(h.statePath)) } }, { recoverSettledBootstrap: true }).collect();
     if (mode === "recover-settled-wrong-proof") {
       await assert.rejects(collect(), /setup-host-proof-refused/);
+      const rejected = h.saved();
       assert.equal(h.deletes, 0);
-      assert.equal(h.saved().deletionIntentAt, undefined);
+      assert.equal(rejected.deletionIntentAt, undefined);
+      assert.equal(rejected.control.ledger.at(-1).setupProofRejected, true);
+      assert.equal(settledBootstrapRecoveryRow(rejected), undefined, "preview must not approve a recorded setup proof refusal");
       return;
     }
     if (mode === "recover-settled-account-failure") {
