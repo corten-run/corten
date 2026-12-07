@@ -21,14 +21,20 @@ export async function observedContext(browser, options, observation, role) {
   observation.contexts.push(row);
   const context = await browser.newContext(options); row.createdAt = Date.now();
   observation.byContext.set(context, row); observation.byRequest.set(context.request, row);
-  context.on("close", () => { row.closeEventAt = Date.now(); });
+  context.on("close", () => { row.closeEventAt = Math.floor(performance.timeOrigin + performance.now()); });
   return context;
 }
 export async function closeObservedContext(browser, context, observation) {
   const row = observation?.byContext.get(context);
-  if (row) row.closeStartedAt = Date.now();
+  const closeStartedAt = performance.now();
+  if (row) row.closeStartedAt = Math.floor(performance.timeOrigin + closeStartedAt);
   await context.close();
-  if (row) { row.closeCompletedAt = Date.now(); row.absentAfter = !browser.contexts().includes(context); }
+  const closeCompletedAt = performance.now();
+  if (row) {
+    row.closeCompletedAt = Math.floor(performance.timeOrigin + closeCompletedAt);
+    row.absentAfter = !browser.contexts().includes(context);
+  }
+  return { closeStartedAt, closeCompletedAt };
 }
 
 export function classifyDisabledPreloads(rows, dom, javaScriptEnabled) {
