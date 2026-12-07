@@ -12,7 +12,7 @@ import { controllerFailure, fleetCatalogResult, full, providerAccount, providerF
 import { controllerPaths, productionPlan, productionSignals } from "./cloud-production.mjs";
 import { providerFiles, providerTransport } from "./cloud-provider.mjs";
 import { controlCheckpoint, shellTransport } from "./cloud-transport.mjs";
-import { continuationPeer, fleetChildOptions as childOptions, fleetRoot, present, readFleet, readGroup, readLaunchIntent, readRemainingIntent,
+import { continuationPeer, fleetChildOptions as childOptions, fleetRoot, manifestOnly, present, readFleet, readGroup, readLaunchIntent, readRemainingIntent,
   recheckCollectedGroup, replacementQuarantine, supervisedHost, verifyCollectedGroup } from "./fleet-verify.mjs";
 import { localCompiler, localCompilerMissing } from "./cloud-validation-snapshot.mjs";
 import { groupNames, liveGroup } from "./registry.mjs";
@@ -496,6 +496,12 @@ async function runFleet(options, { repo = checkout, spawn, providerFactory, insp
     assert.equal(options.approval, action.approvalSha256, "fleet-exact-approval-required");
     assert.ok(action.subject.jobs.every((j) => !j.missing?.length), "fleet-integration-missing");
   };
+  const recheckLockedAttempt = (fleet) => {
+    // Continuation custody skips the operating root's pristine check to allow our lock.
+    assert.equal(digest(regular(fleet.path, 1024 * 1024)), fleet.manifestSha256, "fleet-manifest-changed");
+    assert.ok(manifestOnly(fleet, readdirSync(root).filter((name) => name !== ".fleet-operation.lock")), "unlaunched attempt changed");
+    assert.equal(regular(lock, 1024 * 1024).toString(), owner, "fleet-lock-changed");
+  };
   let uncertain = false, ownsLock = false;
   let preIntentStage = continuation ? "initial-plan" : undefined;
   try {
@@ -530,6 +536,7 @@ async function runFleet(options, { repo = checkout, spawn, providerFactory, insp
       preIntentStage = "initial-plan"; // Preserve the exact-approval refusal diagnostic.
       requireApproval(repeated);
       continuation.recheck(root);
+      recheckLockedAttempt(repeated.fleet);
       preview = repeated;
     } else assert.equal(repeated.approvalSha256, options.approval, "fleet-action-changed");
     if (continuation) preIntentStage = "final-pre-intent-recheck";
@@ -545,6 +552,7 @@ async function runFleet(options, { repo = checkout, spawn, providerFactory, insp
     }
     await controlCheckpoint(interrupted);
     continuation?.recheck(root);
+    if (approvedIndependentDetach) recheckLockedAttempt(repeated.fleet);
     preIntentStage = undefined; // The intent write can partially succeed; do not label it a pre-intent refusal.
     if (options.detach) durable(join(root, "launch-intent.json"), json({ schema: "benchmark-group-fleet-staged-launch-intent/v1",
       approvalSha256: options.approval, subject: preview.subject }));
