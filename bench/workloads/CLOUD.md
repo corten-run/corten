@@ -679,7 +679,8 @@ another host. Only Catalog can launch a higher monitored round for a different
 current app membership beside one indexed result. The original must be
 verified, with confirmed deletion, and its exact indexed archive and extracted
 tree must pass strict replay at its measured commit. Admission replays this
-archive only when selecting Catalog. Approval binds the original host ID,
+archive only for this explicit Catalog roster replacement, not to start another
+group. Approval binds the original host ID,
 state, archive and tree. Before handing off the create, dispatch rechecks
 their hashes, then checks the archive and tree identities, indexed locks and
 intent bytes again without rereading payloads. The complete same-account
@@ -1158,8 +1159,10 @@ lock remains. This is local eligibility, not a retirement receipt or a result.
 The new reservation leaves the old attempt untouched. Its approval binds the
 old host ID and evidence; immediately before create, the worker checks the
 old ID is absent from the full census in the same account (even if the host was
-renamed), and rechecks the original locks and evidence. Do not interpret prepare
-or preview as proof of provider absence.
+renamed), and rechecks the original locks and reservation. A different group
+does not read this setup archive. The same group's retry still checks the
+nonzero exit and campaign-free archive. Do not interpret prepare or preview as
+proof of provider absence.
 
 If a standalone group was prepared but never launched, use the same prepare
 command in the same continuation root with an explicitly higher round and a
@@ -2074,7 +2077,14 @@ verify the final setup query and the original control files in the extraction.
 Verified setup retirement permits a retry; it does not qualify a result.
 The retry approval binds the prior retirement, and the child rechecks it and
 its custody before recording the create intent and again before provider dispatch.
-A local refusal before contacting the provider keeps the new reservation unused;
+A different group binds the completed setup retirement's manifest, launch,
+state, receipt and custody locks at those same checks, without reading its
+archive or extraction. That check does not verify the retired group's evidence.
+For a stopped setup attempt without confirmed deletion, the child also checks
+the exact manifest, launch, reservation and custody locks after its final
+checkpoint, before dispatch. This check reads no archive or extraction; a
+same-group retry still checks its setup evidence before saving create intent.
+A local refusal before sending the create keeps the new reservation unused;
 a missing provider reply does not count as a local refusal.
 
 ### Failed Native Custody And Retirement
@@ -2226,13 +2236,29 @@ receipt without its intent, interrupted publication or retained lock requires
 operator inspection, never automatic takeover. Fleet and continuation treat
 the attempt as unqualified and do not admit a successor before confirmed
 absence. A successor approval binds the retired attempt's exact state, launch
-intent and retirement receipt. The receipt binds a local metadata fingerprint
-of the verified archive and extraction. The child rechecks these bindings and
-the absence of retained custody before create intent and again before dispatch,
-without rereading archive or extraction payloads. Keep the original files in
-place; replaced or moved evidence may not match that fingerprint. The saved
-ID must also still be absent from the same-account census. No timings or result
-are accepted by this route.
+intent and retirement receipt. The state-bound receipt, not the extracted exit
+marker, distinguishes exit-one retirement from ordinary retirement. For a
+different group, admission and dispatch check those records, the original
+reservation, and the custody locks without opening the archive or walking the
+extraction. The first and last frames of the retained monitor journal must
+match the state-bound registration and terminal campaign and seal. This
+checks the separate monitor records against each other. Approval binds a digest
+of the observed terminal ID, campaign and seal, and the child checks it again
+after the last checkpoint before dispatch. This detects a joint change after
+preview, not matching corruption already present at preview, and does not replay
+the archived campaign seal. A local exit-one custody refusal at dispatch
+withdraws the successor's unsent create intent. An ordinary retirement in one
+of these slots still binds its locks and exact ID; a v2 handoff also checks the
+two journal frames and binds the terminal digest to approval the same way.
+A sibling's settled named replacement also binds its sealed terminal without
+opening the replacement's archive. A retry of that replacement's own group
+still checks the relevant archive when it grants authority to retry.
+The saved ID must still be absent from the same-account census.
+A same-group retry after exit-one retirement still replays
+the retirement evidence at admission, and its child rechecks the archive and
+extraction fingerprint; keep those files in place for that retry. Result
+verification still reads the evidence. No timings or result are accepted by
+the retirement route.
 
 ### Retire The Sealed Fullstack Browser Exit 1
 
@@ -2483,12 +2509,19 @@ Existing locks are never taken over or cleared by recovery.
 The saved measured commit and failure evidence remain unchanged; no validation,
 successful exit or collection result is invented. Fleet inspection reports
 `native-failed-retired` or `cleanup-pending`, never a qualified baseline.
-During [independent group continuation](#independent-group-continuation), the
-destroyed r27 and r41 marketplace hosts and the r67, r99 and r105 JSON API hosts
-retired after native failure replay against their exact original rosters. This
-regenerates the three custody scripts for comparison with their saved hashes;
-it does not make these historical rosters valid in standalone fleet inspection,
-reservation, launch or live custody checks.
+During [independent group continuation](#independent-group-continuation),
+launch checks settled ordinary grouped retirements from the saved reservation,
+receipt and controller records, including the same custody script hashes. For
+a same-group retry with a sealed terminal, it binds the observed campaign and
+seal and checks that binding before dispatch. It does not reopen the old
+archive or extraction, and still checks that a retained owner has stopped.
+For an indexed attempt it rechecks the saved batch lock instead of requiring
+its removal. A confirmed retirement from another account remains a local
+record check, not part of the current account's census.
+The report, actual retirement and same-group retry of a named
+retained-download replacement still verify the applicable payloads. Historical
+rosters, including Marketplace r27/r41 and JSON API r67/r99/r105, remain bound
+to their own measurements.
 
 After independent review and merge, an operator previews the exact action with:
 
