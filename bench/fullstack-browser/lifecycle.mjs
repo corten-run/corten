@@ -23,6 +23,10 @@ export function unfilteredTargetDiscovery(events, initial) {
   return ack;
 }
 
+export function pageDestroyedBeforeSeal(events, target, endedAt) {
+  return events.some((e) => e.event === "Target.targetDestroyed" && e.target === target && e.receivedAt <= endedAt);
+}
+
 // Keep Chromium's built-in UI in the ledger, but do not treat it as an app page.
 export function startupOmniboxTarget(journal, initial, terminal, discovery) {
   const page = journal.target;
@@ -1148,6 +1152,9 @@ export function validatePlatformRetirement(journal, { realm, retiredAt, observat
   const omnibox = startupOmniboxTarget(journal, initial[0], terminal[0], discovery);
   if (live.size !== initial[0].targets.length || new Set(terminal[0].targets.map((t) => t.target)).size !== terminal[0].targets.length) unknown("Duplicate inventory target identities");
   const inspectTarget = (t) => {
+    if (typeof t.target !== "string" || !t.target || typeof t.type !== "string" || !t.type) {
+      unknown("Missing native target identity"); return;
+    }
     if (!t.context && t.type !== "browser") unknown(`Target ${t.target} has unknown browser-context ownership`);
     if (t.context === target?.context && t.target !== omnibox && (t.target !== target.target || t.type !== "page")) unknown(`Application-context target ${t.target} (${t.type}) lacks complete owned page coverage`);
     if (t.target === target?.target && t.context !== target.context) unknown("Owned target changed browser-context identity");
@@ -1155,6 +1162,7 @@ export function validatePlatformRetirement(journal, { realm, retiredAt, observat
   initial[0].targets.forEach(inspectTarget); terminal[0].targets.forEach(inspectTarget);
   if (!initial[0].targets.some((t) => t.target === target?.target && t.context === target.context)
     || !terminal[0].targets.some((t) => t.target === target?.target && t.context === target.context)) unknown("Owned page target absent from boundary inventory");
+  if (pageDestroyedBeforeSeal(events, target?.target, b.endedAt)) unknown("Owned page target destroyed before journal seal");
   for (const e of events) {
     const betweenInventories = e.receivedAt > initial[0].receivedAt && e.receivedAt <= terminal[0].receivedAt;
     if (["Target.targetCreated", "Target.targetInfoChanged"].includes(e.event)) {

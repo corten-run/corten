@@ -101,6 +101,11 @@ test("pinned full Chromium accounts for its startup omnibox across a document re
           ["changed identity", (j, row, inventories) => { inventories[1].target = "replacement-ui"; }],
           ["app opener", (j, row) => { row.opener = j.target.target; }],
           ["same-ID change", (j, row) => { j.events.splice(j.events.indexOf(row) + 1, 0, { ...row, event: "Target.targetInfoChanged" }); }],
+          ["owned page destroyed after terminal inventory but before seal", (j) => {
+            const terminal = j.events.findLast((e) => e.event === "Target.getTargets" && e.phase === "terminal");
+            assert.ok(terminal.receivedAt < j.boundaries.endedAt);
+            j.events.push({ event: "Target.targetDestroyed", receivedAt: j.boundaries.endedAt, target: j.target.target });
+          }],
           ...["browser_ui", "page", "service_worker"].map((type) => [`additional ${type}`, (j, row) => {
             const initial = j.events.find((e) => e.phase === "initial" && e.event === "Target.getTargets");
             initial.targets.push({ target: "extra-target", context: row.context, type });
@@ -112,6 +117,10 @@ test("pinned full Chromium accounts for its startup omnibox across a document re
           assert.equal(replayWorkerAbsence(copy).status, "blocked", name);
           assert.equal(validatePlatformRetirement(copy, options).outcome, "unknown", name);
         }
+        const afterSeal = structuredClone(saved);
+        afterSeal.events.push({ event: "Target.targetDestroyed", receivedAt: afterSeal.boundaries.endedAt + 1, target: afterSeal.target.target });
+        assert.equal(replayWorkerAbsence(afterSeal).status, "verified", "teardown after sealing is not a workload event");
+        assert.equal(validatePlatformRetirement(afterSeal, options).outcome, "proved", "teardown after sealing is not a workload event");
       } finally { await context.close(); }
     }
   } finally { await browser?.close(); server.close(); }
@@ -191,6 +200,15 @@ test("real no-JS document replacement proves only platform retirement and journa
       const snapshot = journal.snapshot(), options = { realm: before.realm, retiredAt, observationMs: 25 }, original = JSON.stringify(snapshot);
       const proof = validatePlatformRetirement(snapshot, options);
       assert.equal(proof.outcome, "proved", JSON.stringify(proof.reasons));
+      assert.ok(snapshot.events.every((row) => row.startupOmnibox !== true && !row.targets?.some((target) => target.startupOmnibox === true)));
+      const unidentified = structuredClone(snapshot);
+      const earlier = unidentified.events.findIndex((e) => e.event === "Target.getTargets" && e.phase === "initial");
+      const receivedAt = unidentified.events[earlier + 1].receivedAt;
+      unidentified.events.splice(earlier + 1, 0,
+        { event: "Target.targetCreated", type: "worker", context: unidentified.target.context, target: null, receivedAt },
+        { event: "Target.targetDestroyed", target: null, receivedAt });
+      assert.equal(replayWorkerAbsence(unidentified).status, "blocked");
+      assert.equal(validatePlatformRetirement(unidentified, options).outcome, "unknown", "missing target identity is not a proved startup popup");
       assert.equal(proof.binding.realm, before.realm); assert.notEqual(proof.binding.loader, proof.replacement.binding.loader);
       assert.ok(proof.nativeFailures.length > 0, "Native blocked preloads stay failed receipts");
       assert.ok(proof.requests.some((r) => r.terminal.event === "Network.loadingFailed"));

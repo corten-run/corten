@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { encodedSha256 } from "./json-records.mjs";
 import { reconciledRouteOrigins } from "./ledger.mjs";
-import { startupOmniboxTarget, unfilteredTargetDiscovery } from "./lifecycle.mjs";
+import { pageDestroyedBeforeSeal, startupOmniboxTarget, unfilteredTargetDiscovery } from "./lifecycle.mjs";
 
 const finite = (v) => Number.isFinite(v) && v >= 0;
 const text = (v) => typeof v === "string" && v.length > 0;
@@ -37,6 +37,7 @@ export function replayWorkerAbsence(journal) {
   if (!s.valid) return result("native-browser-worker-absence/v2", journal, s.blocked, { population });
   const { events, initial, terminal, target, block } = s, live = new Map();
   const omnibox = startupOmniboxTarget(journal, initial, terminal, s.discovery);
+  if (pageDestroyedBeforeSeal(events, target.target, s.b.endedAt)) block("owned-page-destroyed-before-seal");
   function observe(t) {
     if (!text(t?.target) || !text(t?.type) || !(t.context === null || text(t.context))) { block("native-target-record-incomplete"); return; }
     const relevant = t.context === target.context || t.context === null || t.opener === target.target;
