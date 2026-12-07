@@ -431,7 +431,7 @@ export function reconcileNativeNetwork(evidence, documentNavigation = evidence.d
       journal: j, journalSha256: encodedSha256(j),
       origins: parserOrigins.map(({ doc, document }) => [doc, document.dispatch]),
     });
-    result.namespace = ns; result.requests = network.requests; result.outcome = "reconciled";
+    result.namespace = ns; result.requests = network.requests; result.browserAttempts = network.browserAttempts; result.outcome = "reconciled";
   } catch (error) { result.reasons.push(error.message); }
   return result;
 }

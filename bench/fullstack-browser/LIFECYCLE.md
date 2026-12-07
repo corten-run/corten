@@ -118,6 +118,11 @@ stylesheet initiator, or a stylesheet declared in the same Document's response L
 and live DOM. The header proof requires a successful CSS response, matching document dispatch
 and response URL digests, the same frame and loader, and response order. It retains no Link
 text and does not change the initiator.
+Playwright omits favicon URLs from its request ledger. The native journal still retains them.
+Only Chromium's default same-origin icon attempt, bound to the current top-level document and
+canceled before any HTTP-stack receipt, is reconciled separately from app requests. An explicit
+fetch, image, prefetch, on-wire response, or an unfinished attempt still refuses if coverage is
+missing. The app cleanup cutoff and journal seal do not move.
 Chromium can load WebAssembly from a document's `rel=preload as=fetch` declaration with
 JavaScript disabled. An `Other` request is a parser asset only when the known document
 parser initiated a same-origin, non-redirected GET, one unconditional live preload has

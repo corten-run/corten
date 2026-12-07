@@ -336,7 +336,12 @@ export class PlatformLifecycle {
       for (const context of this.contexts.values()) context.live = false;
     });
     cdp.on("Page.frameNavigated", ({ frame: f, type }) => {
-      const row = record("Page.frameNavigated", { frame: f.id, parent: f.parentId ?? null, loader: f.loaderId, navigationType: type ?? null, ...address(f.url) }); this.frames.set(f.id, row);
+      const url = URL.parse(f.url);
+      const iconOrigin = f.id === this.target?.target && !f.parentId && url?.protocol === "http:" && url.hostname === "127.0.0.1"
+        && !url.username && !url.password;
+      const row = record("Page.frameNavigated", { frame: f.id, parent: f.parentId ?? null, loader: f.loaderId, navigationType: type ?? null, ...address(f.url),
+        ...(iconOrigin ? { iconDocumentSha256: urlHash(f.url), defaultIconSha256: urlHash(url.origin + "/favicon.ico") } : {}) });
+      this.frames.set(f.id, row);
     });
     const astroHistory = this.contextConfiguration.astroHistory === true;
     if (this.contextConfiguration.leptosHome || this.contextConfiguration.svelteKitData || this.contextConfiguration.hotwireHome === true || astroHistory
@@ -1055,10 +1060,43 @@ export function replacedRealm(before, after) {
 
 // Reuse the native redirect/clock/commit coverage rules without interpreting
 // JavaScript or assigning a Playwright request to a native dispatch.
+// Playwright omits favicon URLs, not just the browser's own icon attempts.
+// Prove this exact CDP-only pre-wire attempt independently of that URL filter.
+function canceledBrowserIcons(journal, requests) {
+  const candidates = new Set(), contradicted = new Set();
+  for (const { dispatch: d, response, terminal: t } of requests) {
+    if (d.frame === journal.target?.target && d.scheme === "http:" && d.path === "/favicon.ico"
+      && d.type === "Other" && d.method === "GET" && d.sameDocumentOrigin === true
+      && d.redirectStatus === null && d.redirectResponse === null && d.redirectHasExtraInfo === false
+      && isDeepStrictEqual(d.initiator, { type: "other", scheme: null, path: null, urlSha256: null, sameDocumentOrigin: false, line: null, request: null })
+      && !response && t?.event === "Network.loadingFailed" && t.canceled === true && t.errorText === "net::ERR_ABORTED"
+      && t.blockedReason === null && t.receivedAt <= journal.boundaries?.endedAt) candidates.add(d);
+  }
+  if (!candidates.size) return new Set();
+  const seen = new Set(), bound = new Set();
+  let commit = null;
+  for (const e of journal.events) {
+    if (e.frame === journal.target?.target) {
+      if (e.event === "Page.frameNavigated") commit = e;
+      if (e.event === "Page.frameDetached") commit = null;
+    }
+    if (e.event === "Network.requestWillBeSent") {
+      if (seen.has(e.request)) contradicted.add(e.request);
+      seen.add(e.request);
+      if (candidates.has(e) && commit?.parent === null && commit.scheme === "http:" && commit.loader === e.loader
+        && e.document?.scheme === "http:" && e.document.path === commit.path
+        && /^[a-f0-9]{64}$/.test(commit.iconDocumentSha256 ?? "") && commit.iconDocumentSha256 === e.document.urlSha256
+        && /^[a-f0-9]{64}$/.test(commit.defaultIconSha256 ?? "") && commit.defaultIconSha256 === e.urlSha256) bound.add(e);
+    } else if (["Network.requestWillBeSentExtraInfo", "Network.responseReceived", "Network.loadingFinished",
+      "native-document-body", "native-response-body"].includes(e.event)) contradicted.add(e.request);
+  }
+  return new Set([...bound].filter((d) => !contradicted.has(d.request)));
+}
+
 export function nativeNetworkRequests(journal, preNetworkBlocks = new Set()) {
-  const requests = [], reasons = [], routeReads = [], historyHomes = [], live = new Map(), events = journal?.events, b = journal?.boundaries;
+  const requests = [], browserAttempts = [], reasons = [], routeReads = [], historyHomes = [], live = new Map(), events = journal?.events, b = journal?.boundaries;
   if (!Array.isArray(events) || !b || ![b.startedAt, b.applicationStartedAt, b.terminalStartedAt, b.endedAt].every((v, i, all) => Number.isFinite(v) && v >= 0 && (!i || all[i - 1] <= v)))
-    return { requests, routeReads, historyHomes, reasons: ["Native network journal/window unavailable"] };
+    return { requests, browserAttempts, routeReads, historyHomes, reasons: ["Native network journal/window unavailable"] };
   const identities = redirectDispatchIdentities(events);
   for (const e of events) {
     if (e.event === "Network.requestWillBeSent" && ["http:", "https:"].includes(e.scheme)) {
@@ -1086,9 +1124,11 @@ export function nativeNetworkRequests(journal, preNetworkBlocks = new Set()) {
     if (!extras.has(e.request)) extras.set(e.request, []); extras.get(e.request).push(e);
   }
   for (const request of extras.keys()) if (!chains.has(request)) reasons.push("Orphan native network-stack dispatch receipt");
+  const icons = canceledBrowserIcons(journal, requests);
   const clock = events.find((e) => e.event === "native-clock-sample" && e.phase === "initial-native-clock"), endClock = events.find((e) => e.event === "native-clock-sample" && e.phase === "terminal-native-clock");
   for (const [request, chain] of chains) {
     const stack = extras.get(request) ?? [];
+    if (chain.length === 1 && icons.has(chain[0].dispatch)) { browserAttempts.push(chain[0]); continue; }
     // A classified disabled preload can stop before it reaches the HTTP stack.
     // Only its independently observed browser-side dispatch/failure survives.
     if (preNetworkBlocks.has(request)) {
@@ -1104,7 +1144,7 @@ export function nativeNetworkRequests(journal, preNetworkBlocks = new Set()) {
     });
   }
   reasons.push(...networkCoverage(journal, requests, [], routeReads, historyHomes));
-  return { requests, routeReads, historyHomes, reasons: [...new Set(reasons)] };
+  return { requests: requests.filter((r) => !icons.has(r.dispatch)), browserAttempts, routeReads, historyHomes, reasons: [...new Set(reasons)] };
 }
 
 // This proof is deliberately separate from the shared DOM/event-probe oracle.
@@ -1305,6 +1345,7 @@ export function classifyNoJSRequests(journal) {
       }
     }
   }
+  const icons = canceledBrowserIcons(journal, result.requests);
   for (const row of result.requests) {
     const r = row.dispatch;
     if (!row.terminal) { result.reasons.push(`Unfinished request ${r.request}`); continue; }
@@ -1312,6 +1353,7 @@ export function classifyNoJSRequests(journal) {
       || row.response.type !== r.type || !Number.isInteger(row.response.status) || row.response.status < 100 || row.response.status > 599)) {
       result.reasons.push(`Request ${r.request} lacks a matched native response/status receipt`); continue;
     }
+    if (icons.has(r)) { row.classification = "browser-icon-aborted-before-wire"; continue; }
     if (r.type === "Document") {
       if (!r.frame || !r.loader) result.reasons.push(`Document ${r.request} lacks native frame/loader ownership`);
       else if (row.terminal.event === "Network.loadingFailed") row.classification = "failed-document";

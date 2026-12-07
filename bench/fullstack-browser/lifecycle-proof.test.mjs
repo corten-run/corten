@@ -10,7 +10,79 @@ import { PlatformLifecycle, validatePlatformRetirement, classifyNoJSRequests } f
 import { replayWorkerAbsence } from "./native-lifetimes.mjs";
 import { launchNativeChromium } from "./run.mjs";
 import { ResourceAudit, installResourceObserver } from "./resources.mjs";
-import { nativeDOM } from "./observe.mjs";
+import { nativeDOM, observeNetwork } from "./observe.mjs";
+import { reconcileNativeNetwork } from "./ledger.mjs";
+
+test("reconcile only Chromium's default icon attempt canceled before the HTTP stack", { timeout: 30000 }, async (t) => {
+  let receivedIcons = 0;
+  const server = createServer((req, res) => {
+    if (req.url === "/favicon.ico") { receivedIcons++; res.writeHead(204); res.end(); return; }
+    res.setHeader("content-type", "text/html");
+    const explicit = {
+      "/image": '<img src="/favicon.ico" alt="">',
+      "/fetch": '<script>fetch("/favicon.ico").catch(() => {});</script>',
+      "/prefetch": '<link rel="prefetch" href="/favicon.ico">',
+    };
+    res.end(`<!doctype html><h1>Icon fixture</h1>${explicit[req.url] ?? ""}`);
+  });
+  server.listen(0, "127.0.0.1"); await once(server, "listening");
+  let browser;
+  try {
+    ({ browser } = await launchNativeChromium(chromium));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    for (const [path, route, js, explicitType] of [
+      ["/js", true, true], ["/no-js", true, false], ["/image", true, false, "Image"],
+      ["/fetch", true, true, "Fetch"], ["/prefetch", true, false, "Other"], ["/on-wire", false, true],
+    ]) await t.test(path, async () => {
+      const context = await browser.newContext({ javaScriptEnabled: js, serviceWorkers: "block" });
+      try {
+        await context.addInitScript(installResourceObserver);
+        if (route) await context.route("**/*", (r) => r.continue());
+        const page = await context.newPage(), cdp = await context.newCDPSession(page), network = observeNetwork(page);
+        const lifecycle = new PlatformLifecycle(cdp, await browser.newBrowserCDPSession(), { javaScriptEnabled: js });
+        await lifecycle.enable(); network.attachCDP(cdp, lifecycle); await lifecycle.enableDomains();
+        await lifecycle.startObservation(); lifecycle.markApplicationStart();
+        const audit = new ResourceAudit(page, cdp, js, lifecycle), before = receivedIcons;
+        await page.goto(base + path);
+        const resources = await audit.checkpoint();
+        await lifecycle.recordDocument({ observer: randomUUID(), scope: resources.scope, url: { path }, native: await page.evaluate(nativeDOM) }, resources);
+        await network.drain();
+        await lifecycle.finishObservation({ observationMs: 250 }, () => network.drain());
+        await network.drain();
+        const j = JSON.parse(JSON.stringify(lifecycle.snapshot()));
+        const dispatch = j.events.find((e) => e.event === "Network.requestWillBeSent" && e.path === "/favicon.ico"
+          && e.type === (explicitType ?? "Other") && (e.initiator.type === "other") === !explicitType);
+        assert.ok(dispatch, "real Chromium dispatched the control");
+        assert.equal(receivedIcons > before, !route, "HTTP server independently witnesses the wire boundary");
+        assert.ok(!network.rows.some((r) => r.path === "/favicon.ico"), "Playwright omitted this URL");
+        const e = { platformLifecycle: j, requestLedger: network.rows };
+        const result = reconcileNativeNetwork(e, !js);
+        if (explicitType || !route) { assert.equal(result.outcome, "unknown"); return; }
+        assert.equal(result.outcome, "reconciled", result.reasons.join("; "));
+        assert.equal(result.browserAttempts.length, 1);
+        assert.equal(result.browserAttempts[0].dispatch.request, dispatch.request);
+        assert.ok(result.requests.every((x) => x.dispatch.path !== "/favicon.ico"));
+        for (const mutate of [
+          (copy) => { copy.events.find((x) => x.request === dispatch.request && x.event === dispatch.event).urlSha256 = "0".repeat(64); },
+          (copy) => { copy.events.find((x) => x.request === dispatch.request && x.event === "Network.loadingFailed").canceled = false; },
+          (copy) => { copy.events.find((x) => x.request === dispatch.request && x.event === dispatch.event).loader = "another-loader"; },
+          (copy) => { delete copy.events.find((x) => x.event === "Page.frameNavigated" && x.loader === dispatch.loader).defaultIconSha256; },
+          (copy) => {
+            const i = copy.events.findIndex((x) => x.request === dispatch.request && x.event === dispatch.event);
+            copy.events.splice(i + 1, 0, { event: "Network.requestWillBeSentExtraInfo", request: dispatch.request, at: dispatch.at, receivedAt: dispatch.receivedAt });
+          },
+          (copy) => {
+            const terminal = copy.events.findIndex((x) => x.request === dispatch.request && x.event === "Network.loadingFailed");
+            copy.events.push({ ...copy.events.splice(terminal, 1)[0], receivedAt: copy.boundaries.endedAt + 1 });
+          },
+        ]) {
+          const copy = structuredClone(j); mutate(copy);
+          assert.equal(reconcileNativeNetwork({ ...e, platformLifecycle: copy }, !js).outcome, "unknown");
+        }
+      } finally { await context.close(); }
+    });
+  } finally { await browser?.close(); server.close(); }
+});
 
 test("pinned full Chromium accounts for its startup omnibox across a document replacement", { timeout: 30000 }, async () => {
   const server = createServer((req, res) => {
