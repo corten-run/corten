@@ -2481,7 +2481,7 @@ pub(crate) struct Informed<T> {
 /// starts a helper's switch ([`crate::upgrade::HyperOffer`]).
 type HyperAnswer = crate::watch::Answer<
     crate::client::WithPeer<<Router as tower_service::Service<Request>>::Future>,
-    Option<crate::upgrade::HyperOffer>,
+    (Option<crate::upgrade::HyperOffer>, http::Version),
 >;
 
 /// Hold the request or its answer, never space for both on an idle connection. Hyper drops
@@ -2560,7 +2560,7 @@ impl Connection {
         crate::security::mark_unnamed(&mut req);
         // After the request is mapped: taken before, it cost every request a copy of the request
         // (callgrind, about 30 instructions).
-        let hyper_offer = crate::upgrade::HyperOffer::for_request(&mut req);
+        let hyper_offer = (crate::upgrade::HyperOffer::for_request(&mut req), req.version());
         let watch = self.watch.map(|watch| {
             let head = watch.busy();
             (watch, head)

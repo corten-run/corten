@@ -749,7 +749,7 @@ where
 /// Finish an HTTP/1.1 CONNECT at the wire, after every app layer. RFC 9931 section 8 requires
 /// a refusal to close without interpreting any following bytes as another HTTP request.
 #[cold]
-pub(crate) fn finish_hyper_connect(offer: Option<&HyperOffer>, res: &mut Response) -> bool {
+pub(crate) fn finish_hyper_connect(offer: Option<&HyperOffer>, request_version: Version, res: &mut Response) -> bool {
     let status = res.status();
     let switched = status.is_success() && offer.is_some_and(HyperOffer::commit_tunnel);
     let access = res.extensions_mut().remove::<crate::access::Deferred>();
@@ -765,7 +765,14 @@ pub(crate) fn finish_hyper_connect(offer: Option<&HyperOffer>, res: &mut Respons
                 tracing::warn!(target: "corten::h1", app_status = status.as_u16(), wire_status = 501u16, "CONNECT has no successful admitted tunnel on this connection");
             }
         }
-        res.headers_mut().insert(header::CONNECTION, HeaderValue::from_static("close"));
+        if request_version == Version::HTTP_10 {
+            // HTTP/1.0 closes by default. Mark the answer as 1.0 too, so hyper cannot
+            // append keep-alive on behalf of an HTTP/1.0 client that requested reuse.
+            *res.version_mut() = Version::HTTP_10;
+            res.headers_mut().remove(header::CONNECTION);
+        } else {
+            res.headers_mut().insert(header::CONNECTION, HeaderValue::from_static("close"));
+        }
     }
     if let Some(access) = access {
         access.write(res);

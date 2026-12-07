@@ -3139,21 +3139,24 @@ on hyper's connection (RFC 9110, 10.1.1). Replacement responses are private and 
 ### CONNECT tunnels
 
 `App::connect(handler)` serves an HTTP/1.1 `CONNECT host:port` on either connection. Without
-it a well-formed authority-form request gets `501`; an invalid `Host` or target port still gets
-`400`. With it the target must pass the app's [host policy](#host-names). The handler runs after
-the usual app middleware, including authorization. It has no path, so an area's or API's steps
-do not apply. Put proxy authentication at app scope or in the handler; check the destination
-**and port** before dialing. The host policy alone is not a proxy allowlist. An existing Tower
-layer can still authenticate and forward; move the code that accepts the tunnel into the
-registered handler, where `corten::upgrade::on` can take the socket.
+it a well-formed authority-form request gets `501`; an invalid `Host` or target gets `400`.
+`Host` must occur once and have valid syntax, but neither it nor the target is checked against
+[the app's host names](#host-names). The handler can receive any syntactically valid target,
+including IP literals, loopback and link-local addresses. Put proxy authentication at app scope
+or in the handler, and authorize the exact destination **and port** before dialing. The
+handler runs after the usual app checks and middleware. There is no path, so no area's or API's
+steps apply, even for an API mounted at `/`. A Tower layer can still authenticate; put the
+code that accepts the tunnel in the registered handler. The endpoint refuses a nonzero
+`Content-Length` or any `Transfer-Encoding` with `400`, and `Expect: 100-continue` with `417`
+when the framing is otherwise empty.
 
 This proxy serves one configured peer. `authorized` is the app's credential verifier and
 `upstream` is a configured address, never an address supplied by the client.
 
 ```rust
 use corten::{http::{header, HeaderMap, Request, StatusCode}, prelude::*};
-use std::net::SocketAddr;
-use tokio::{io::copy_bidirectional, net::TcpStream};
+use std::{net::SocketAddr, time::Duration};
+use tokio::{io::copy_bidirectional, net::TcpStream, time::timeout};
 
 fn proxy(upstream: SocketAddr, authorized: fn(&HeaderMap) -> bool) -> App {
     App::new(Routes::new()).connect(move |mut req: Request| async move {
@@ -3162,11 +3165,13 @@ fn proxy(upstream: SocketAddr, authorized: fn(&HeaderMap) -> bool) -> App {
             return (StatusCode::PROXY_AUTHENTICATION_REQUIRED,
                     [(header::PROXY_AUTHENTICATE, "Basic realm=\"relay\"")]).into_response();
         }
-        if req.uri().authority().map(|a| a.as_str()) != Some("localhost:443") {
+        if req.uri().authority().map(|a| a.as_str()) != Some("peer.example:443") {
             return StatusCode::FORBIDDEN.into_response();
         }
-        let Ok(mut peer) = TcpStream::connect(upstream).await else {
-            return StatusCode::BAD_GATEWAY.into_response();
+        let mut peer = match timeout(Duration::from_secs(3), TcpStream::connect(upstream)).await {
+            Ok(Ok(peer)) => peer,
+            Ok(Err(_)) => return StatusCode::BAD_GATEWAY.into_response(),
+            Err(_) => return StatusCode::GATEWAY_TIMEOUT.into_response(),
         };
         let on = corten::upgrade::on(&mut req);
         tokio::spawn(async move {
@@ -3184,12 +3189,19 @@ fn proxy(upstream: SocketAddr, authorized: fn(&HeaderMap) -> bool) -> App {
 
 Take the future in the handler and await it **after returning** the answer. Any `2xx` ends HTTP
 with no body, `Content-Length` or `Transfer-Encoding`; buffered bytes beyond the request arrive
-first on `Stream`, even if they look like another HTTP request. A refusal such as `407` is
-ordinary HTTP and can keep the connection. The permit, drain and timeouts work as for a protocol
-switch. The access event records the wire status and zero HTTP content bytes on success. Only
-authority-form requests go to this endpoint: a `CONNECT` to a path still reaches its path route,
-and on the own connection a `2xx` or `101` from that route becomes a closing `501`. A raw
-`hyper::upgrade::on` still requires `own_http1(false)`; the Corten helper works on both.
+first on `Stream`, even if they look like another HTTP request. A refusal such as `407` sends
+its HTTP response and closes without processing further requests on that connection (RFC 9931,
+section 8). Only an admitted authority-form request can open a tunnel. A `2xx` without admission
+or any `101` to `CONNECT` becomes a closing `501`. Use `corten::upgrade::on` on either connection;
+Corten does not expose hyper's unchecked upgrade handle for CONNECT.
+
+A tunnel holds a connection permit until its stream is dropped, even when idle. The HTTP header
+timeout and handler deadline no longer bound it; the send timeout still bounds a blocked write.
+Production handlers should cap concurrent tunnels and end inactive ones with an application idle
+timeout. Select `corten::draining()` in the tunnel task for process shutdown; a request's `Signal`
+serves request work, and a protocol-switch callback already receives its own shutdown signal.
+The access event records the wire status and zero HTTP content bytes on success. Record the
+destination in the handler if needed; the access event's path field is empty for authority-form.
 
 ### Relays
 

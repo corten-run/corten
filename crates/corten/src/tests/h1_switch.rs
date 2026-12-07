@@ -1444,6 +1444,34 @@ async fn a_tunnel_runs_after_host_and_app_policy_and_holds_its_connection_permit
     }
 }
 
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn an_authority_form_tunnel_is_not_under_a_root_api() {
+    struct ApiOnly;
+    impl crate::Middleware for ApiOnly {
+        async fn call(&self, _: Request<Body>, _: impl crate::Next) -> Response {
+            panic!("the root API must not run for CONNECT")
+        }
+    }
+    for own in [false, true] {
+        let app = App::new(Routes::new())
+            .api::<Root>(|api| api.allow_origin("https://web.example").middleware(ApiOnly))
+            .connect(|_| async { StatusCode::NO_CONTENT });
+        let server = Server::start(app, own, None);
+        for (origin, status) in [("", 204), ("Origin: https://web.example\r\n", 403)] {
+            let mut client = server.client();
+            client
+                .write_all(format!("CONNECT relay.example:443 HTTP/1.1\r\nHost: relay.example\r\n{origin}\r\n").as_bytes())
+                .await
+                .unwrap();
+            let answer = head(&mut client).await;
+            assert!(answer.starts_with(&format!("HTTP/1.1 {status} ")), "own={own}, {origin:?}: {answer}");
+            tail(&mut client).await;
+        }
+        server.stop().await;
+    }
+}
+
 #[tokio::test]
 async fn a_tunnel_future_fails_if_a_layer_replaces_the_success() {
     for own in [false, true] {

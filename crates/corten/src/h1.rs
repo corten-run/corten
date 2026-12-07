@@ -1634,6 +1634,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             self.switch = None;
             if connect {
                 // RFC 9931 section 8: optimistic tunnel bytes after a refusal are not HTTP.
+                // The encoder signals close for HTTP/1.1. Never advertise the app's keep-alive.
+                answer.headers_mut().remove(header::CONNECTION);
                 self.feed = None;
                 self.ends = true;
                 self.unkept = true;

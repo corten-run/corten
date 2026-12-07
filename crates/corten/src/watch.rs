@@ -514,14 +514,14 @@ impl FinishSwitch for () {
     fn finish(&self, _: &mut crate::response::Response) {}
 }
 
-impl FinishSwitch for Option<crate::upgrade::HyperOffer> {
+impl FinishSwitch for (Option<crate::upgrade::HyperOffer>, http::Version) {
     #[inline]
     fn finish(&self, res: &mut crate::response::Response) {
-        crate::upgrade::finish_hyper(self.as_ref(), res, |body| *body = Body::empty());
+        crate::upgrade::finish_hyper(self.0.as_ref(), res, |body| *body = Body::empty());
     }
 
     fn finish_connect(&self, res: &mut crate::response::Response) -> bool {
-        crate::upgrade::finish_hyper_connect(self.as_ref(), res)
+        crate::upgrade::finish_hyper_connect(self.0.as_ref(), self.1, res)
     }
 }
 

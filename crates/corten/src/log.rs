@@ -769,7 +769,7 @@ mod tests {
                 let _ = stopped.await;
             }));
             let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
-            stream.write_all(b"CONNECT / HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
+            stream.write_all(b"CONNECT relay.example:443 HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
             // Everything sent until the connection closes or stays quiet.
             let mut read = Vec::new();
             let mut buf = [0u8; 256];

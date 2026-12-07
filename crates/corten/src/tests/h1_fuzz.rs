@@ -3908,6 +3908,12 @@ fn the_streams_other_seeds_failed_on_are_listed_by_their_class() {
         (4_404_362_606, 8_423),
         (6_101_454_330, 16_977),
         (6_101_607_416, 13_891),
+        // Both connections now refuse a CONNECT outside the registered endpoint.
+        (8_800_333_435, 7_918),
+        (8_803_000_859, 19_185),
+        (8_803_000_859, 35_353),
+        (8_803_167_573, 17_284),
+        (8_804_667_999, 37_678),
     ];
     for (seed, index) in alike {
         let found = watched(seed, bases, vec![std::iter::once(index)], STALLED);
@@ -3937,11 +3943,6 @@ fn the_streams_other_seeds_failed_on_are_listed_by_their_class() {
         (6_103_827_163, 21_402, CHUNK_LINE),
         (6_100_000_013, 33_002, ANSWERED_ON),
         (7_300_865_401, 18_093, ANSWERED_ON),
-        (8_800_333_435, 7_918, CONNECT_REFUSED),
-        (8_803_000_859, 19_185, CONNECT_REFUSED),
-        (8_803_000_859, 35_353, CONNECT_REFUSED),
-        (8_803_167_573, 17_284, CONNECT_REFUSED),
-        (8_804_667_999, 37_678, CONNECT_REFUSED),
         (8_802_584_074, 8_929, HALF_CLOSE),
         (20_261_202, 28_468, CHUNK_LINE),
         (6_101_454_330, 34_295, ANSWERED_ON),
@@ -5526,6 +5527,7 @@ async fn exchanged(
 /// occur in fewer than one stream in 200, and each stricter class in fewer than one in 2,000, as
 /// do the requests answered on behind hyper's close.
 fn bounded(found: &Found) {
+    assert_eq!((found.connects, found.half_close_connects), (0, 0), "neither connection opens unadmitted CONNECTs");
     let limits_and_switches = found.listed
         - found.bare_lfs
         - found.both_framings
@@ -6150,6 +6152,7 @@ async fn an_http_1_0_connect_refusal_ignores_keep_alive() {
         let result = exchange(&serve(own, 700), &stream).await;
         let wire = result.wire();
         assert!(wire.starts_with(b"HTTP/1.0 501 ") && wire.ends_with(b"\r\n\r\nNot implemented."), "{result:?}");
+        assert!(!wire.windows(b"connection:".len()).any(|field| field.eq_ignore_ascii_case(b"connection:")), "{result:?}");
         assert!(result.closed && all(&result).len() == 1, "{result:?}");
     }
 }

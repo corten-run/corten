@@ -265,6 +265,7 @@ async fn http_does_not_allow(own: bool) {
         assert_eq!(WIRE_RUNS.load(Relaxed), 0, "{asked:?} reached a handler");
         if request.starts_with(b"CONNECT ") {
             assert!(head.contains("\r\nconnection: close\r\n"), "{asked:?}: {head}");
+            assert!(!wire.more().await, "open after a refused CONNECT: {asked:?}");
             wire = Wire::to(addr).await;
         } else {
             assert!(!head.contains("\r\nconnection:"), "{asked:?}: {head}");
@@ -353,6 +354,10 @@ async fn http_does_not_allow(own: bool) {
         }
         runs += usize::from(*status == 200);
         assert_eq!(WIRE_RUNS.load(Relaxed), runs, "{asked:?}");
+        if request.starts_with(b"CONNECT ") {
+            assert!(!wire.more().await, "open after a refused CONNECT: {asked:?}");
+            wire = Wire::to(addr).await;
+        }
     }
     // `OPTIONS *` says the methods the app's routes have, and every app has `GET`, `HEAD` and
     // `OPTIONS`; `*` with no `Host` is refused as any request with none is.

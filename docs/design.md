@@ -11700,8 +11700,8 @@ rules something out.
 
 78. <a id="choice-own-http1"></a>**Corten's own HTTP/1.1 connection is the app default. It reads
     requests and their bodies, including on a kept HTTP/1.0 connection, and commits HTTP/1.1
-    protocol switches without opening `CONNECT` tunnels. No request hands off to hyper. An app
-    that calls `App::own_http1(false)` uses hyper for every connection.**
+    protocol switches and explicitly registered `CONNECT` tunnels. No request hands off to hyper.
+    An app that calls `App::own_http1(false)` uses hyper for every connection.**
     On 2026-12-05 the maintainer [waived the dedicated-host cycle reading for the default](https://github.com/corten-run/corten/pull/2636#issuecomment-7438782630)
     at `3064be1fda`. The default rests on four pieces of evidence, comparing Corten's own
     connection against hyper on the same tree in each comparison:
@@ -11967,8 +11967,8 @@ rules something out.
     ([#2391 A handler's answer marked with a version HTTP/1.1 cannot carry (HTTP/3, HTTP/0.9) panics hyper's connection task on the default connection, where Corten's own connection refuses it](https://github.com/corten-run/corten/issues/2391)).
     `a_response_version_http1_cannot_say_is_written_as_http11` compares each case with the same
     answer marked HTTP/1.1 on that connection. Ordinary replies and a `101` from Corten's
-    `Upgrade` helper run on both connections; a raw `101` runs only on hyper. A successful
-    path-form `CONNECT` opens a tunnel on hyper and is replaced by a closing `501` on the own connection.
+    `Upgrade` helper and a successful `App::connect` tunnel run on both connections. A raw
+    `101` runs only on hyper.
     Coercion costs every answer one comparison of its version, which on this connection replaces
     the same comparison in the head's writer.
 
@@ -13100,32 +13100,33 @@ rules something out.
     **CONNECT.** An HTTP/1.1 authority-form request has no path. `App::connect(handler)` registers
     one endpoint for it, not a path alias or a catch-all; without one the host check still sends
     `501 Not Implemented` on either connection. The endpoint counts in `OPTIONS *`. It runs in the
-    app scope, after the host and cross-site checks and app middleware ([Choice 28](#choice-fixed-stages));
+    app scope, after the request syntax and cross-site checks and app middleware ([Choice 28](#choice-fixed-stages));
     Tower layers wrap those stages as usual. An authentication step can refuse without opening a
-    socket. Neither a prefix's middleware nor its deadline applies. The app must authorize the
-    destination and port as well as the client: the app's host policy does not limit ports.
-    What RFC 9112 3.2 requires of every request comes first: a `CONNECT` with no `Host` (in
-    HTTP/1.1), two of them, or one that is no host and maybe a port is the `400`, and so is one
-    whose target is no host and port. RFC 9110 9.3.6 has a recipient reject a `CONNECT` whose
-    port is empty or invalid, so the target's port, optional in `Host`, is required here: a
-    target with none (`localhost`), an empty one (`localhost:`) or one past 65535 is the `400`
-    (`security::tunnel_port`, read only for a tunnel, after the same check of its host). The
-    app's names are checked against the target for an opted-in endpoint: a different name gets
-    `421`. Without the endpoint, a valid target still gets the `501` whichever host it names.
-    A non-success refusal is ordinary HTTP. On success the final answer after middleware goes
-    without content or framing lines (RFC 9110 9.3.6, RFC 9112 6.3). `upgrade::on` gives the
-    handler a future for `Stream`: the own connection proves the request end and flushes as for
-    a 101, then hands over its buffered suffix and watched socket; the alternate connection
-    uses hyper's own upgrade. The permit stays until the socket drops; the HTTP timeouts no
-    longer apply, and tunnel work can select the same process drain as a switch
-    ([Limit 13](#limit-protocol-switch)).
-    With no taker a successful tunnel ends HTTP and the socket is dropped. The access event
-    records the wire status and zero content bytes, not the tunnel traffic. What follows is of
-    a `CONNECT` to a path that a route takes, not of the authority-form endpoint. A route's non-switching refusal remains an ordinary
-    answer. A final `2xx` (or 101) becomes an empty `501 Not Implemented` and closes the connection.
-    The method decides before anything the answer carries: a 101 with a helper's marker to a
-    `CONNECT` is the 501 too, not the 500 of an invalid switch, since no tunnel is made here
-    whatever it carries (hyper's connection, which makes tunnels, answers that 101 with the 500).
+    socket. Neither a prefix's middleware nor its deadline applies, even for an API at `/`.
+    What RFC 9112 3.2 requires of every request comes first: HTTP/1.1 needs exactly one
+    syntactically valid `Host` line. The `Host` line is not used for admission and need not
+    match the target. RFC 9110 9.3.6 requires a valid port in the target: an absent or empty
+    port, one past 65535, or an invalid target host is a `400`. The app's host list applies
+    to neither field for authority-form CONNECT: a proxy must not generate `421` (RFC 9110
+    15.5.20). The handler authorizes the exact destination and port as well as the client.
+    Without the endpoint, a valid target still gets the `501` whichever host it names.
+
+    Before calling the endpoint, either connection refuses content or indeterminate framing:
+    `400` for any `Transfer-Encoding` or a nonzero or invalid `Content-Length` (CONNECT has no
+    content, RFC 9110 9.3.6 and 15.5.1; request framing, RFC 9112 6.3). Without those fields or
+    with a zero length, `Expect: 100-continue` gets `417` without an interim response (RFC
+    9110 10.1.1 and 15.5.18). Middleware cannot move the wire boundary by editing the fields.
+    Only the admitted request's final `2xx` commits, without content or framing fields (RFC
+    9110 9.3.6 and RFC 9112 6.3). `upgrade::on` gives the handler a future for `Stream`: the own
+    connection also proves the boundary and flushes the response before handing over the
+    buffered suffix and watched socket; the alternate holds hyper's upgrade privately and
+    releases it only on success. With no taker the socket is dropped. The permit stays until
+    the socket drops. Tunnel work can select process drain ([Limit 13](#limit-protocol-switch)).
+
+    On either connection an unadmitted `2xx` or any `101` becomes an empty `501 Not Implemented`.
+    Other refusals keep their HTTP response. All refusals close without processing more requests
+    on the connection, even if the client did not ask to close (RFC 9931 section 8). Corten does
+    not opt into that section's exception for clients known to wait for success.
     The access event records the wire status for CONNECT and switch replacements
     ([Choice 61](#choice-access-logs)). When no access event is in use, an unsupported tunnel
     or invalid 101 logs a transport warning with both statuses. RFC 9110 9.3.6 makes any `2xx`
@@ -14917,7 +14918,9 @@ rules something out.
     waiting for it.
 
     Stands on: platform (RFC 9110 9.3.6 and RFC 9112 6.3: an authority-form CONNECT with any
-    successful status ends HTTP at the empty line; neither framing field is permitted);
+    successful status ends HTTP at the empty line; neither framing field is permitted;
+    RFC 9931 section 8, which updates RFC 9112: a proxy closes a refused CONNECT without
+    processing anything further on that connection unless the client is known to wait);
     measured (on `3064be1fda`, one hosted Request Cost run, with the switch on
     against off: fewer instructions per request on `get`, `post`, `pipeline` and `close`,
     13 against 15 allocations on `get`, and fewer live bytes over 5,000 idle connections,
@@ -16074,15 +16077,16 @@ by design; where it is known, a limit says what would lift it or why it is so.
     many it keeps: otherwise sockets no one uses take the cap from every other request. The work
     on a switched connection is told when shutdown begins and is not waited for.
 
-    With `own_http1(true)`, Corten never hands over a `CONNECT` socket or writes a `2xx` for
-    it, even after a kept HTTP/1.0 request. An app's final `2xx` or 101 is replaced by an empty,
-    non-cacheable `501 Not Implemented` and connection close. For a replaced `CONNECT` or
-    invalid 101, the access event records the wire status if access logging is enabled;
-    otherwise a `corten::h1` warning gives both statuses. A refused `CONNECT` stays an ordinary
-    response. On hyper's connection a `2xx` still opens a tunnel with no body, `Content-Length`
-    or `Transfer-Encoding` (RFC 9110 9.3.6); apps that use `hyper::upgrade::on` directly for it
-    must set `App::own_http1(false)`. The authority form a client sends (`CONNECT host:443`) names no path
-    a route can match, so it is a `404` ([Choice 25](#choice-axum-router), migration step 1).
+    On both connections only an admitted authority-form HTTP/1.1 `App::connect` request can
+    open a tunnel, and only with its final `2xx`, sent without content or framing fields
+    ([Choice 78](#choice-own-http1)). The app authorizes the destination and port. An app's
+    final `101` to `CONNECT` or an unadmitted `2xx` becomes a closing, empty, non-cacheable
+    `501 Not Implemented`. Other refused CONNECTs keep their status and close, as RFC 9931
+    section 8 requires. For a replaced `CONNECT` or invalid `101`, the access event records
+    the wire status if access logging is enabled; otherwise a `corten::h1` warning gives both
+    statuses. `corten::upgrade::on` works on either connection. Hyper's unchecked upgrade
+    handle is not exposed for CONNECT: hyper can fulfill it even on a closing refusal. The app bounds idle
+    tunnel work and uses `corten::draining()` to end it at process shutdown.
 14. <a id="limit-http1"></a>Connections are HTTP/1.1. An app with live streams needs an HTTP/2
     proxy or CDN even when it ends TLS itself. The connection bounds, measured tradeoff and
     reopening criteria are in [Choice 25](#choice-axum-router), protocol step 2; configuration
