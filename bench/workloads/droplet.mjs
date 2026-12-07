@@ -11,7 +11,8 @@ import { bootstrapMarker, bootstrapReadScript, remoteFiles } from "./cloud-remot
 import { archiveLimit, archiveMembers, digest, discardPublicationStage, durable, durableCopy, durableNew, evidenceFileIdentity, extractArchive, fileHash, finishLinkedPublication, physical, regular, resolveStateRoot, syncDirectory,
   pinEvidenceTree, treeHash, verifyArchiveTree, withReservedDownload, withVerifiedArchive } from "./cloud-local.mjs";
 import { absentCollectionCandidate, absentCollectionPolicy, absentLaunchOriginal, absentLaunchPolicy, bootstrapMarkerRecoveryPolicy, bootstrapMarkerRecoveryRow, campaignOutcome, controllerFailure, controllerState, erroredCreate, fleetCatalogResult, full,
-  bootstrapSshKeepalive, pendingCreate, providerAccount, providerFailure, sealedCollectionCandidate, sealedCollectionPolicy, unitQuery, unsentCreate, unsentDelete, validateOptions } from "./cloud-options.mjs";
+  bootstrapSshKeepalive, pendingCreate, providerAccount, providerFailure, sealedCollectionCandidate, sealedCollectionPolicy,
+  settledBootstrapRecoveryPolicy, settledBootstrapRecoveryRow, unitQuery, unsentCreate, unsentDelete, validateOptions } from "./cloud-options.mjs";
 import { auditDelivery, auditProtocol, auditScript } from "./cloud-audit.mjs";
 import { collectRefusal, inspectCampaign } from "./cloud-validation.mjs";
 import { captureValidation, validationTask } from "./cloud-validation-snapshot.mjs";
@@ -21,7 +22,7 @@ import { failedNativeArchive, failedNativeObservation, failedNativeScript, group
   absentLaunchArchiveBounds, absentLaunchLocks, absentLaunchReceipt, failedSetupRetirementFile, readAbsentLaunchArchive, verifyAbsentLaunchTree, verifyFailedSetupRetirement,
   bootstrapMarkerRecoveryEvidence, bootstrapMarkerRecoveryScript, handoffLocks, handoffRetirementPolicy, pinHandoffRetirement, verifyHandoffCustody,
   exitOneEvidenceFingerprint, failedExitOneObservation, failedExitOneScope, isFailedExitOnePolicy, verifyFailedExitOneCustody, verifyFailedExitOneRetirement,
-  interruptedFirstUpload, settledBootstrap, SetupWatcherProofMissing, setupWatcherFailures, terminalSetupScript, unusedBootstrap, unusedEvidence, unusedHostScript, verifyFailedNativeCustody, verifyFailedNativeReservation, verifyFailedNativeRetirement,
+  interruptedFirstUpload, settledBootstrap, setupProofRefused, SetupWatcherProofMissing, setupWatcherFailures, terminalSetupScript, unusedBootstrap, unusedEvidence, unusedHostScript, verifyFailedNativeCustody, verifyFailedNativeReservation, verifyFailedNativeRetirement,
   verifyUnusedEvidence, createErroredBytes, createErroredCustody, createErroredReceipt, createErroredRecord, createRecheckLock, pendingCreateErroredReceipt,
   verifyCreateErrored, offlineNeverStarted, createContradiction, contradictionStages, createReappeared, createReappearedWitness, publicationStages } from "./cloud-retirement.mjs";
 import { acknowledgedBootstrapSeal, controlRequest, controlRegistration, guardianSha256 } from "./cloud-control-runtime.mjs";
@@ -112,10 +113,13 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
   const absentLaunch = recoveryApproval?.policy === absentLaunchPolicy;
   const sealedRecovery = recoveryApproval?.policy === sealedCollectionPolicy;
   const markerRecovery = recoveryApproval?.policy === bootstrapMarkerRecoveryPolicy;
+  const settledRecovery = recoveryApproval?.policy === settledBootstrapRecoveryPolicy;
+  const startupRecoveryRow = settledRecovery ? settledBootstrapRecoveryRow : bootstrapMarkerRecoveryRow;
   assert.equal(options.absentMeasuredCheckout !== undefined, absenceOnly, "production absence approval required");
   assert.equal(options.absentLaunchArchive !== undefined, absentLaunch, "production absent launch approval required");
   assert.equal(options.sealedMeasuredCheckout !== undefined, sealedRecovery, "production sealed replay approval required");
   assert.equal(options.recoverBootstrapMarker !== undefined, markerRecovery, "production marker recovery approval required");
+  assert.equal(options.recoverSettledBootstrap !== undefined, settledRecovery, "production settled bootstrap recovery approval required");
   let state, preserveOperationLock = false, controlEpoch = "collection", sealing, monitor, verifyBootstrapPublication;
   let assertHandoffLock, assertHandoffCustody, handoffReceiptSha256, expectedHandoffState, afterSettle;
   // The lock this process's current locked() operation holds, while it holds it: its name
@@ -273,6 +277,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
       try { check(); }
       catch (error) {
         if (creating && argv[2] === "create") settleUnsentCreate();
+        registration?.recoveryProbe?.onUnsent();
         throw error;
       }
       const fresh = () => {
@@ -754,7 +759,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     launchHostKey(local, state);
     return result;
   }
-  const transport = async (binary, args, timeout, allowFail, deferCleanup, checkTransfer) => {
+  const transport = async (binary, args, timeout, allowFail, deferCleanup, checkTransfer, startupProbe = false) => {
     await own(); requireMarkerState(); assert.ok(state.id && state.ip, "bound host required");
     const mixedRecovery = state.group === "mixed-production" && (options.cancelMixedWait || options.retireFailedNative && !groupedPreplan);
     const pinnedKey = mixedRecovery ? mixedWait.knownHostsSha256 : options.r21MeasuredCheckout ? recoveryApproval.knownHostsSha256 : undefined;
@@ -771,6 +776,20 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
         const intent = controlRequest(state, binary, args, timeout ?? 60000, controlEpoch, sealing);
         state.control.ledger.push({ request: intent, localTerminal: false }); save();
         registration = controlRegistration(intent);
+        if (startupProbe) {
+          const fence = () => {
+            try {
+              requireMarkerState();
+              const row = state.control.ledger.at(-1);
+              assert.ok(row?.request === intent && row.localTerminal === false, "pending bootstrap observation changed");
+            } catch (error) { preserveOperationLock = true; throw error; }
+          };
+          registration = { ...registration, recoveryProbe: { beforeDispatch: fence, onUnsent: () => {
+            fence(); state.control.ledger.pop();
+            try { writeState(state, renameSync, "bootstrap-probe-unsent"); }
+            catch (error) { preserveOperationLock = true; throw error; }
+          } } };
+        }
         if (checkTransfer) {
           const pending = Buffer.from(stateBytes(state));
           const checkPending = (empty) => {
@@ -820,15 +839,18 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     assert.fail("SSH unavailable within readiness budget");
   }
   const unit = async () => terminalUnit((await ssh(unitQuery(state))).stdout, state);
-  const requireActiveStartup = async (message) => {
-    const { stdout } = await ssh(unitQuery(state));
-    if (!terminalUnit(stdout, state)) return;
-    if (state.fleet?.single?.offlineHandoff) assert.fail(message);
+  const saveTerminalStartup = (stdout) => {
     // An acknowledged start and positive terminal observation, not an SSH
     // failure or missing monitor. Keep the original output and its ledger row.
     state.preBootstrapTerminal = { hostId: state.id, ip: state.ip, monitorId: state.control.monitor.id,
       invocation: state.control.ledger.at(-1).request.invocation.id, stdout };
-    state.status = "starting"; save(); assert.fail(message);
+    state.status = "starting"; save();
+  };
+  const requireActiveStartup = async (message) => {
+    const { stdout } = await ssh(unitQuery(state));
+    if (!terminalUnit(stdout, state)) return;
+    if (!state.fleet?.single?.offlineHandoff) saveTerminalStartup(stdout);
+    assert.fail(message);
   };
   async function publishBootstrapSeal(remaining) {
     remaining();
@@ -1122,7 +1144,8 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
   };
   const retirementFile = (kind) => kind === "setup-failed" ? "failed-setup-host.json" : "unused-host.json";
   const boundedSetupProof = (schema) => schema === "benchmark-failed-setup-retirement/v3"
-    || schema === "benchmark-failed-setup-retirement/v2" && state.preBootstrapTerminal?.markerReceiptSha256 !== undefined;
+    || schema === "benchmark-failed-setup-retirement/v2" && !!state.preBootstrapTerminal
+      && (state.preBootstrapTerminal.markerReceiptSha256 !== undefined || !!settledBootstrapRecoveryRow(state));
   // `interrupted` verifies a receipt left without its intent for archival only: a retry
   // has since appended controls, so it is checked against the ledger prefix it was
   // written for. Only a receipt for the final control can authorize a DELETE.
@@ -1454,12 +1477,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     catch (error) { if (error instanceof SetupWatcherProofMissing) refuseSetup("setup-watcher-proof-missing"); throw error; }
     // An acknowledged refusal is not a missing result. Do not append more
     // controls on restart or treat the refusal as permission to retire.
-    const rows = state.control.ledger, last = rows.at(-1);
-    if (last?.setupProofRejected) refuseSetup("setup-host-proof-refused");
-    if (last?.localTerminal && last.code > 0 && last.code < 255 && last.request.epoch === "collection"
-      && last.request.invocation.channel === "ssh"
-      && last.request.invocation.requestSha256 === digest(`set -euo pipefail\n${terminalSetupScript(state, exit, rows.length - 1, failures)}\n`))
-      refuseSetup("setup-host-proof-refused");
+    if (setupProofRefused(state, local, exit, failures)) refuseSetup("setup-host-proof-refused");
     return failures;
   };
   // After registration a watcher failure still refuses before any query. The drain proof
@@ -2036,12 +2054,12 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
       const beforeRegistration = (s) => s.preBootstrapTerminal && s.control.ledger.every((row) => row.localTerminal)
         && !existsSync(join(base, ".groups-launch.lock")) && !readdirSync(local).some((name) => name.startsWith("monitor-"));
       let setupCandidate = !!observed.preBootstrapTerminal;
-      if (markerRecovery) {
-        assert.ok(bootstrapMarkerRecoveryRow(observed), "only an exact pre-registration Browser marker can use marker recovery");
+      if (markerRecovery || settledRecovery) {
+        assert.ok(startupRecoveryRow(observed), "exact pre-registration Browser custody required for bootstrap recovery");
         handoffLocks(local);
       }
       if (setupCandidate) assert.ok(beforeRegistration(observed), "ambiguous pre-bootstrap custody; preserve host");
-      if (observed.control?.monitor && !unusedCandidate && !setupCandidate && !markerRecovery) {
+      if (observed.control?.monitor && !unusedCandidate && !setupCandidate && !markerRecovery && !settledRecovery) {
         const { localStreamStatus, streamRecoveryReady } = await import("./cloud-control-stream.mjs");
         const status = localStreamStatus(local);
         if (["pending", "progress"].includes(status.kind)) {
@@ -2053,15 +2071,24 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
         if (failedMonitorRecovery) assert.equal(observed.control.monitor.phase, "invalid", "foreground monitor has not settled");
       }
       return locked(async () => {
-        if (markerRecovery) {
-          const row = bootstrapMarkerRecoveryRow(state);
+        if (markerRecovery || settledRecovery) {
+          const row = startupRecoveryRow(state);
           assert.ok(row && state.control.helperSha256 === guardianSha256, "marker recovery custody or guardian differs");
           const original = regular(statePath, 1024 * 1024);
           assert.equal(digest(original), recoveryApproval.reservationSha256, "marker recovery reservation changed");
           assert.equal(stateBytes(JSON.parse(original)), stateBytes(state), "locked marker reservation differs from loaded state");
           markerStateBytes = original; markerLock = heldLock;
           requireMarkerState();
-          if (!setupCandidate) {
+          if (settledRecovery && !setupCandidate) {
+            controlEpoch = "bootstrap";
+            let result;
+            try { result = await transport("ssh", [`root@${state.ip}`, unitQuery(state)], 30000, true, undefined, undefined, true); }
+            finally { controlEpoch = "collection"; }
+            check(); requireMarkerState();
+            assert.ok(result.status === 0 && !result.error, "settled bootstrap unit read failed; preserve host");
+            if (!terminalUnit(result.stdout, state)) return 3;
+            saveTerminalStartup(result.stdout); setupCandidate = true;
+          } else if (!setupCandidate) {
             await own(); check(); requireMarkerState();
             const script = bootstrapMarkerRecoveryScript(state, row);
             const result = await usingLaunchHostKey((hostOptions) =>

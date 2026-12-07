@@ -558,6 +558,23 @@ not sent can withdraw a saved intent and allow a fresh proof. Only this path
 can retire the exact host. It cannot qualify an attempt or make an unsettled
 attempt retryable.
 
+If the account check stops a monitored independent Fullstack Browser launch
+after its start and both initial unit reads settled, but before any marker
+request was sent, use the same collect preview and exact approval with
+`--recover-settled-bootstrap` instead. It requires the original local process
+tree to be gone, the recorded bootstrap calls to have exited zero, and the
+exact launch key. It runs one deadline-bound, registered read of the same
+unit. A cancellation that prevented SSH from starting withdraws only that
+unsent read; an acknowledged nonzero exit is recorded, and an unacknowledged
+exit retains custody and cannot retry. If the unit is live, collect returns
+without packing or deleting. If the unit is terminal, ordinary failed-setup
+collection still verifies the original archive, the exact unit, and fresh host
+proof before deleting. As with marker recovery, the DELETE account check
+precedes the intent, so a failed account check leaves a receipt that can be
+replaced on a fresh proof. A pending collection command or a definitive
+setup-proof refusal prevents another approval even in preview.
+This option does not retry startup, read the marker or register a monitor.
+
 For `offline-never-started` and `create-errored-contradicted` it adds fixed text
 naming the pinned route, `--collect --unused-bootstrap-known-hosts`; for
 `create-contradiction-unpublished` it names the custody step and the
