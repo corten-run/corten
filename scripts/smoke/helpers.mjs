@@ -271,13 +271,7 @@ export async function withContext(browser, name, run, options, closeMs) {
       await init();
       return await run(context);
     } catch (error) {
-      // Closing the context drops its requests from the suite's later failure report.
-      const loading = pending(context);
-      if (loading.length) console.log(`[${engine}] ${name}: still loading before context cleanup:\n${loading.join("\n")}`);
-      if (error instanceof Error && loading.length) {
-        const requests = [...inflight].filter(([, at]) => at.context === context).map(([request]) => request);
-        failedRequests.set(error, [...(failedRequests.get(error) ?? []), ...requests]);
-      }
+      preservePendingRequests(context, name, error);
       throw error;
     }
   }, close);
@@ -489,6 +483,17 @@ function pending(only) {
       if (page && !c.pages.has(page)) c.pages.set(page, c.pages.size + 1);
       return `  ${now - at}ms page ${c.n}.${page ? c.pages.get(page) : "worker"} ${r.method()} ${r.url()} (${r.resourceType()})`;
     });
+}
+
+/** Closing the context drops its requests from the suite's later failure report.
+ * @param {import("@playwright/test").BrowserContext} context @param {string} name @param {unknown} error */
+export function preservePendingRequests(context, name, error) {
+  const loading = pending(context);
+  if (loading.length) console.log(`[${engine}] ${name}: still loading before context cleanup:\n${loading.join("\n")}`);
+  if (error instanceof Error && loading.length) {
+    const requests = [...inflight].filter(([, at]) => at.context === context).map(([request]) => request);
+    failedRequests.set(error, [...(failedRequests.get(error) ?? []), ...requests]);
+  }
 }
 
 /**

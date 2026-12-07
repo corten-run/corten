@@ -45,6 +45,53 @@ test("Watchlist startup keeps the route installation failure if close also fails
   assert.deepEqual(log.mock.calls.map((call) => call.arguments), [["smoke cleanup:", closeError]]);
 });
 
+test("Watchlist startup reports and retries a pending GET after context cleanup", async (t) => {
+  const failure = new Error("startup navigation failed");
+  const url = "http://watchlist.invalid/pending.js";
+  const headers = { accept: "*/*" };
+  const calls = [];
+  const events = new Map();
+  const page = {
+    on() {},
+    async addInitScript() {},
+    async route() {},
+    async goto() {
+      events.get("request")({
+        frame: () => ({ page: () => page }),
+        method: () => "GET",
+        resourceType: () => "script",
+        url: () => url,
+        headers: () => headers,
+      });
+      throw failure;
+    },
+  };
+  const browser = {
+    browserType: () => ({ name: () => "firefox" }),
+    async newContext() {
+      return {
+        on: (event, handler) => events.set(event, handler),
+        async addInitScript() {},
+        async newPage() { return page; },
+        async close() {
+          calls.push("close context");
+          events.get("close")();
+        },
+      };
+    },
+    async close() {},
+  };
+  const log = t.mock.method(console, "log", () => {});
+  t.mock.method(globalThis, "fetch", async (address, options) => {
+    calls.push([address, options.headers]);
+    return new Response("");
+  });
+  await assert.rejects(withSmokeBrowser(browser, openWatchlist), (error) => error === failure);
+  assert.deepEqual(calls, ["close context", [url, headers]]);
+  assert.match(log.mock.calls[0].arguments[0],
+    /Watchlist startup: still loading before context cleanup:\n  \d+ms page 1\.1 GET http:\/\/watchlist\.invalid\/pending\.js \(script\)/);
+});
+
 test("A failed scoped document probe closes both contexts and keeps WebKit's CSP reporter", async () => {
   const calls = [];
   const setupError = new Error("failed scoped navigation");

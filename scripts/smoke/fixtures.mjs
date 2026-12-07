@@ -1,5 +1,5 @@
 import { retrying } from "../steady.mjs";
-import { base, engine, check, driverStep, openOwnedContext, openPage, watchlistBrowserBug, withCleanup, withPage } from "./helpers.mjs";
+import { base, engine, check, driverStep, openOwnedContext, openPage, preservePendingRequests, watchlistBrowserBug, withCleanup, withPage } from "./helpers.mjs";
 
 /** @param {import("@playwright/test").Browser} browser */
 export async function openWatchlist(browser) {
@@ -50,10 +50,15 @@ export async function openWatchlist(browser) {
   const { context, init, close } = await openOwnedContext(browser, name);
   let ready = false;
   return withCleanup(async () => {
-    await init();
-    const fixture = await prepareWatchlist(browser, await openPage(context, name), bug);
-    ready = true;
-    return fixture;
+    try {
+      await init();
+      const fixture = await prepareWatchlist(browser, await openPage(context, name), bug);
+      ready = true;
+      return fixture;
+    } catch (error) {
+      preservePendingRequests(context, name, error);
+      throw error;
+    }
   }, async () => {
     // After setup, this context belongs to the rest of the suite.
     if (!ready) await close();
