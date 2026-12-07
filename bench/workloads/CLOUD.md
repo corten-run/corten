@@ -21,6 +21,9 @@ systemd unit and archive namespace. There are no adapter, provider, workload,
 deployment, environment or numeric-settings CLI overrides. Popular/performance
 views share evidence; they do not launch a second campaign.
 
+To run a group or refresh a comparison, start with
+[Independent Group Continuation](#independent-group-continuation).
+
 ## Public Source Permissions
 
 New reservations save `gitSource: true`. Their guests build Git 2.56.1 from the
@@ -642,12 +645,25 @@ unbound recovery require a complete census.
 
 ## Independent Group Continuation
 
-For an incomplete round, retain the original fleet and use a separate physical
-continuation root outside the checkout. Its `index.json` is an array of original
-fleet references. Each reference names an absolute fleet root, the original
-round and commit, a clean checkout at that commit with its original npm installs,
-and the reviewed SHA-256 of `results.tgz` for every verified replayed group in
-that fleet. Use `[]` when starting without retained evidence. For example:
+For a fresh comparison, create one physical continuation root outside the
+checkout with an `index.json` containing `[]`. Use the prepare, preview and
+approved detach commands below for each ready group. Start the next ready
+group when the previous monitored launch has registered and released the
+shared lock; do not wait for that group to finish. Collect each terminal
+group and confirm its host was deleted without waiting for the others.
+Run the full report before publication, not as a gate between launches.
+
+For day-to-day decisions about a particular change, use the
+[per-change checks](../../CONTRIBUTING.md#pull-requests) and the relevant
+workload instead of waiting for a refresh of all nine groups. A partial run
+does not stand in for the full comparison.
+
+When completing an incomplete round, keep the original evidence and use a
+separate physical continuation root outside the checkout. Its `index.json`
+is an array of original fleet references. Each reference names an absolute fleet
+root, the original round and commit, a clean checkout at that commit with its
+original npm installs, and the reviewed SHA-256 of `results.tgz` for every
+verified replayed group in that fleet. For example:
 
 ```json
 [{"root":"/bench-state/original","checkout":"/src/measured","round":"r24","commit":"MEASURED_SHA","archives":{"catalog-page":"REVIEWED_ARCHIVE_SHA256"}}]
@@ -771,6 +787,24 @@ The old attempt remains `retained-download`, not retired or a result. Nothing
 here authorizes collecting, repacking or deleting it, or running offline. Only
 the new round's own collected and verified evidence can qualify the group.
 
+If separate operator cleanup has already removed the exact original allocation
+after the named replacement launched, an independent review can record that
+absence without modifying the retained records. The review binds the old
+reservation, stopped collector tree, original guest and terminal archive hash,
+the unchanged replacement launch, and an exact-ID 404 plus a complete
+same-account inventory. Keep the reviewed operator proof and raw archive
+outside Git and the attempt. While dispatch is stopped, publish an exclusive
+`receipts/retained-download-retired.json` in the original slot:
+`{ schema: "benchmark-retained-download-retired/v1", retainedReceiptSha256,
+abandonmentSha256, replacementLaunchSha256, archiveSha256, operatorProofSha256 }`.
+Use the new review's proof hash, not either earlier review's. If the original
+collector saved an archive hash, the new record must match it.
+This is only an allocation-custody record. It grants no collect, DELETE,
+same-group retry, publication or qualification. The original stays in the
+history, but does not count as a live peer. Before a later allocation the
+controller rechecks this record and its original bindings and requires a fresh
+complete same-account census without the old ID, name or owner tag.
+
 If the exact named replacement consumed that unchanged proof and was
 subsequently retired with verified native-failure evidence and confirmed
 destruction, a still-unqualified group can prepare a normal higher monitored
@@ -868,8 +902,12 @@ The next launch still checks the old ID, name and tag in its pre-create census.
 
 When retrying a group on a new host, a proved Windows PID reuse on a destroyed
 host does not make its old monitor active again. Preparation reads the original
-retirement evidence and rechecks the unchanged locks; it never removes them or
-authorizes collection or deletion on the old host.
+retirement evidence and rechecks the unchanged locks. If Windows denies the
+signal-zero probe with `EPERM`, only this read of a destroyed, invalid monitored
+native-failed attempt may check the exact PID's local `Win32_Process` creation
+time. It must be unambiguous and strictly later than both original locks and
+the saved destruction time. This neither removes locks nor authorizes batch
+takeover, collection or deletion on the old host.
 
 For an existing monitored external failure receipt for a bound droplet, replay
 can also recognize a Windows process whose start time is strictly later than the
@@ -918,10 +956,12 @@ refuses collection as a qualified result.
 
 If prepare or detach refuses before writing intent, `fleet-operation-failed`
 can name the failing stage: `continuation-admission`, `prepare-reservation`,
-`initial-plan` or `locked-plan` (including exact approval checks), or
-`final-pre-intent-recheck`. On independent detach, `attempt-lock` names the
-exclusive creation of the attempt's `.fleet-operation.lock` after initial approval.
-It does not establish who owns that lock or authorize removing it or retrying.
+`initial-plan` (including exact approval mismatch), `locked-plan`, or
+`final-pre-intent-recheck`. On approved independent detach, `attempt-lock`
+names exclusive acquisition of the attempt's `.fleet-operation.lock`.
+The controller rebuilds the action once under that lock and verifies the exact
+approval before rechecking placement or recording intent. A lock refusal does
+not establish who owns it or authorize removing it or retrying.
 Admission adds a fixed label: `lock-busy` means the
 continuation lock exists (not that its owner is live); `lock-check` means some
 other lock operation failed. `batch-owner` means the indexed fleet's batch
@@ -969,6 +1009,26 @@ probes stopped throughout the fenced phase, not just during measurement.
 This does not change the measured workload window or qualify older evidence:
 replay uses the measured checkout, and r68 does not contain the terminal and
 executable proof needed for a settle.
+
+### Live Runtime Observations (Opt-In)
+
+For a new single-group continuation of `live-delivery` or `recoverable-live`,
+add `--runtime-observations` at `--prepare`. Do not add it at detach or combine
+it with `--offline-handoff`. The manifest saves `single.runtimeObservations: true`
+for approval and preflight. The bootstrap marker, native entry, measured recipe,
+and collected inspection must agree with that opt-in. Jobs without it keep their
+existing command and receipt schema, including when replaying earlier attempts.
+
+The probe runs on the owned application container after each app's workload
+windows. Live Delivery samples its workload end before the last probe, then
+publishes the marker only with a complete workload. It does not change the
+window placement or qualification rules.
+It does add post-window work under the host observer, so it does not establish
+unchanged total wall time. Do not retrofit or rerun saved groups for this option.
+Successor replay reads the approved measured commit. It adds the two modules
+only when that commit's sealed worker admits them. A worker that admits Live
+receipts requires both; an older worker keeps its original source budget, and
+an import outside the captured closure still refuses replay.
 
 ### Offline handoff
 
@@ -1018,6 +1078,15 @@ it was not reproduced on a benchmark host. It is separate from the
 post-terminal failure in
 [#2051 Marketplace r65 completes timing but the post-terminal drain probe refuses](https://github.com/corten-run/corten/issues/2051).
 r62 remains an invalid attempt.
+
+The offline readback verifier also accepts the exact explicit OR form of the
+same TCP flag mask emitted by nftables 1.1.3 (Debian 13) and 1.1.6 (Ubuntu
+26.04). The recorded 1.0.9 readback and its replay are unchanged. This does
+not match arbitrary expressions or normalize differences between the start
+and end of a phase. The rule order, flags, actions, handles, metadata and
+counter checks remain in force. The hosted socket-stdin negative stays
+specific to 1.0.9; the real installation and policy checks are not skipped
+on the newer versions. This does not move any benchmark host to a newer OS.
 
 A fence refusal names only a fixed step and class, never host text: an `nft`
 call failure names its operation (`install`, `install readback`,
@@ -1077,8 +1146,8 @@ root** with a higher round for that group. This appends a reservation without
 reusing a consumed intent, rewriting old attempt bytes or changing any
 prepared sibling. Do not move attempts to a new index or root. An ambiguous or
 active attempt is refused; leave its evidence and locks in place and use the
-existing recovery procedure. Run the report after collection to select another
-missing group.
+existing recovery procedure. Use the full report to identify missing groups
+when needed; it is not required after each collection or before the next launch.
 
 If the operator independently confirmed external deletion of a standalone host
 whose setup stopped before native entry, continue with the same commands, a

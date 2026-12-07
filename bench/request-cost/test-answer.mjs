@@ -1,5 +1,5 @@
 import zlib from "node:zlib";
-import { cases } from "./requests.mjs";
+import { cases, CONTINUE, OFFER_REPLIES } from "./requests.mjs";
 
 const page = "<!DOCTYPE html><table><tr><td>119</td><td>A row of the page, about as long as a row of a listing is</td><td>833</td></tr></table></main></body></html>";
 
@@ -11,10 +11,18 @@ const prefills = {
 
 /** The answer a case must get, as `count.mjs --answers` writes it. @param {string} name */
 export function answer(name) {
-  const { body, encoding, keep10, turnover, quiet, type, status, allow, afterPost } = /** @type {typeof cases[string]} */ (cases[name]);
+  const { body, encoding, keep10, turnover, quiet, replyAfterFin, discardUpload, bodyReset, stalledOffer, type, status, allow, afterPost } = /** @type {typeof cases[string]} */ (cases[name]);
+  if (turnover === "no-answer") return Buffer.alloc(0);
   if (turnover === "switch") return Buffer.from("HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: websocket\r\nsec-websocket-accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\ndate: -\r\n\r\n\x88\x00", "latin1");
   if (status === 204) return Buffer.from(`HTTP/1.1 204 No Content\r\nallow: ${allow}\r\ndate: -\r\n\r\n`);
   if (quiet) return Buffer.from(`HTTP/${quiet} 503 Service Unavailable\r\ncontent-length: 0\r\ncache-control: private, no-store\r\n${quiet === "1.1" ? "connection: close\r\n" : ""}date: -\r\n\r\n`);
+  if (discardUpload) return Buffer.concat([Buffer.from(CONTINUE), answer("quiet-timeout-own")]);
+  if (bodyReset) return Buffer.from(CONTINUE);
+  if (stalledOffer) return Buffer.concat(Array.from({ length: OFFER_REPLIES }, (_, i) => {
+    const body = String(i + 1);
+    return Buffer.from(`HTTP/1.1 200 OK\r\ncontent-length: ${body.length}\r\ncontent-type: ${type}\r\ndate: -\r\n\r\n${body}`);
+  }));
+  if (replyAfterFin) return Buffer.from(`HTTP/1.1 200 OK\r\ncontent-length: ${Buffer.byteLength(String(body))}\r\ncontent-type: ${type}\r\ndate: -\r\n\r\n${body}`);
   const input = prefills[/** @type {keyof typeof prefills} */ (name)];
   const document = input ? `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Number field prefill</title></head><body><main><label>Amount${input}</label></main></body></html>` : page;
   const sent = typeof body === "string" ? Buffer.from(body) : encoding ? zlib.zstdCompressSync(document) : Buffer.from(document);
