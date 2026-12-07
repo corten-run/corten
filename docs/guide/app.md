@@ -465,8 +465,8 @@ answers any other ([below](#host-names)). What differs:
     answer; Corten's connection finds all of it and keeps the connection. With either, a body
     is read to the end its framing gives it or its connection is closed.
 12. A refusal cut under backpressure.
-    After a request with an unused `Upgrade`, or a `CONNECT` it did not tunnel, hyper can cut
-    its refusal of the next head short under backpressure. The own connection never transfers
+    After a request with an unused `Upgrade`, hyper can cut its refusal of the next head short
+    under backpressure. A refused `CONNECT` closes before there is a next head to read. The own connection never transfers
     the socket for that unused offer, so it flushes the refusal as it does for an ordinary
     request.
 13. A head with both a `Content-Length` and a `Transfer-Encoding` line. Corten's connection

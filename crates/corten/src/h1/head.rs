@@ -42,7 +42,7 @@
 //!
 //! An HTTP/1.0 request opts in to keeping the connection with an exact `keep-alive` token.
 //! A `close` token in any `Connection` line takes precedence. Only HTTP/1.1 can offer a
-//! protocol switch, and this connection does not open `CONNECT` tunnels.
+//! protocol switch or open a tunnel for a registered [`crate::App::connect`] endpoint.
 //!
 //! The answer's head is written as hyper 1.12 writes it (`proto/h1/role.rs`, `Server::encode`,
 //! and `proto/h1/conn.rs`, `enforce_version`): names in lower case in the order the map gives
@@ -1015,6 +1015,22 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn only_an_opted_in_app_builds_a_tunnel_offer() {
+        let bytes = Bytes::from_static(b"CONNECT peer.example:443 HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        for tunnels in [false, true] {
+            let mut indices = Vec::new();
+            let scanned = scan(&bytes, 1024, &mut indices).unwrap().unwrap();
+            let mut switch = None;
+            build(&bytes, scanned, &indices, &mut None, &mut None, &mut switch, tunnels).unwrap();
+            assert!(if tunnels {
+                matches!(switch, Some(super::super::SwitchRequest::Tunnel(_)))
+            } else {
+                matches!(switch, Some(super::super::SwitchRequest::Connect))
+            });
         }
     }
 
