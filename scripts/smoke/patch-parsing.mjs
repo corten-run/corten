@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { checkMarkupScanner } from "../markup-scan.mjs";
 import { checkCssScanner } from "../css-scan.mjs";
-import { engine, check, reportChecksAfter, withPage } from "./helpers.mjs";
+import { engine, check, driverStep, reportChecksAfter, withPage } from "./helpers.mjs";
 
 /**
  * How the browser parses the shapes `html!`'s examples in `view.rs` hold, accepted and refused
@@ -406,8 +406,12 @@ async function parsesAsHtmlMeans(page, record) {
     ])),
   ];
   for (const [name, markup, keeps] of shapes) {
-    await page.setContent(`<!DOCTYPE html><html><head><title>Shapes</title></head><body>${markup}</body></html>`);
-    record(`html! markup: ${name}`, await page.evaluate(keeps, { MATHML, XHTML, markup }), markup);
+    await driverStep(
+      `HTML parsing fixture: set content for ${name}`,
+      page.setContent(`<!DOCTYPE html><html><head><title>Shapes</title></head><body>${markup}</body></html>`),
+    );
+    const parsed = await driverStep(`HTML parsing fixture: read DOM for ${name}`, page.evaluate(keeps, { MATHML, XHTML, markup }));
+    record(`html! markup: ${name}`, parsed, markup);
   }
 }
 
