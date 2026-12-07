@@ -223,7 +223,8 @@ async fn per_core_shutdown_is_bounded_when_another_server_blocks_the_worker() {
     use tokio::io::AsyncWriteExt;
     let pool = WorkerPool::start(1, |_| WorkerPool::runtime()).unwrap();
     let grace = Duration::from_millis(50);
-    let connections = Connections { drain: Drain { grace, most: grace, each: false }, ..Connections::default() };
+    let connections =
+        Connections { stop_sockets: true, drain: Drain { grace, most: grace, each: false }, ..Connections::default() };
     let serve = async |routes: Table, clockless| {
         let handles = pool.handles.clone();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -292,6 +293,34 @@ async fn per_core_shutdown_is_bounded_when_another_server_blocks_the_worker() {
     assert_eq!(worker_answer(&mut busy).await.1, "unblocked");
     stop_busy.send(()).unwrap();
     tokio::time::timeout(PER_CORE_WAIT, busy_server).await.unwrap().unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_leaves_an_independently_held_listener_copy_usable() {
+    use tokio::{
+        io::AsyncWriteExt,
+        net::{TcpListener, TcpStream},
+    };
+    let supervisor = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    supervisor.set_nonblocking(true).unwrap();
+    let addr = supervisor.local_addr().unwrap();
+    let supplied = TcpListener::from_std(supervisor.try_clone().unwrap()).unwrap();
+    let supervisor = TcpListener::from_std(supervisor).unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let routes = Table::new().route("/", get(|| async { std::thread::current().name().unwrap().to_owned() }));
+    let app = App::new(Routes::from(routes)).per_core();
+    let server = tokio::spawn(crate::app::run(vec![supplied], crate::app::plain, app, async {
+        let _ = stopped.await;
+    }));
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    client.write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
+    assert!(worker_answer(&mut client).await.1.starts_with("corten-core-"));
+    stop.send(()).unwrap();
+    tokio::time::timeout(PER_CORE_WAIT, server).await.unwrap().unwrap().unwrap();
+    let next = TcpStream::connect(addr).await.expect("the listening socket still accepts connections");
+    let (_, peer) = tokio::time::timeout(PER_CORE_WAIT, supervisor.accept()).await.unwrap().unwrap();
+    assert_eq!(peer, next.local_addr().unwrap());
 }
 
 #[cfg(target_os = "linux")]

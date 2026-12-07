@@ -15672,11 +15672,16 @@ rules something out.
     No request hands its connection to another worker.
 
     Workers are shared by servers and last for the process, so a blocked handler can delay
-    other servers' accepts and cleanup on its worker. On shutdown the caller stops the duplicated
-    TCP sockets listening and waits for the accept loops no longer than its own outer drain limit
-    (the longer of the grace and longest deadline). That wait uses a clock independent of both
-    the caller and the workers. A blocked worker may still hold descriptors and connections,
-    including shared custom listeners, until it yields. Detached handler tasks
+    other servers' accepts and cleanup on its worker. On shutdown only `serve` stops listening
+    on the TCP sockets it opened itself, if it duplicated them for workers. For a listener an
+    app passed in, Corten closes only its own descriptors: stopping the socket itself would
+    also disable independently held copies, such as a supervisor's or a replacement server's.
+    A blocked worker may keep a supplied socket listening, or retain a shared custom listener,
+    until it yields. To stop supplied sockets too would require documenting exclusive ownership
+    and ruling out those shared-listener deployments. The caller waits for the accept loops no
+    longer than its own outer drain limit (the longer of the grace and longest deadline), using
+    a clock independent of both the caller and workers. A blocked worker may hold accepted
+    connections past that limit. Detached handler tasks
     can outlive `serve` and the caller's runtime; `Signal` and `App::task` are the same lifecycle
     hooks as on the default runtime.
 

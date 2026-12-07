@@ -528,6 +528,8 @@ pub(crate) struct Connections {
     pub max: Option<usize>,
     /// [`App::per_core`].
     pub per_core: bool,
+    /// Only `serve` owns the listening sockets themselves, not just its copies of them.
+    pub(crate) stop_sockets: bool,
     /// How long a connection may go on once shutdown begins, set by `run` (`App::drain`).
     pub drain: Drain,
     /// [`App::own_http1`].
@@ -615,6 +617,7 @@ impl Default for Connections {
             send_timeout: Some(Duration::from_secs(60)),
             max: None,
             per_core: false,
+            stop_sockets: false,
             drain: Drain { grace: GRACE, most: GRACE.max(DEADLINE), each: false },
             own: default_own_http1(),
         }
@@ -1310,6 +1313,8 @@ impl<M: Middleware> App<M> {
     /// registered, workers take turns accepting instead. Router, kept answers, connection
     /// cap, timeouts and shutdown are still one server's. App tasks stay on the caller's
     /// runtime. `tokio::spawn` in a handler stays on its worker and can outlive `serve`.
+    /// For app-supplied listeners, a blocked worker can keep Corten's copy listening until it
+    /// yields; Corten does not stop sockets a supervisor might still use.
     /// `block_in_place` panics. Move blocking work to `spawn_blocking`.
     /// A pool opened in `main` can wake another runtime for every operation; measure with
     /// production traffic before dividing a pool among workers, opening each on its worker.
@@ -1813,8 +1818,9 @@ impl<M: Middleware> From<App<M>> for Router {
 /// A tower layer of the app's own goes around it with [`App::layer`]. To serve it on listeners of
 /// the app's own (a Unix socket, a socket a supervisor hands over) with the same shutdown, see
 /// [`serve_on`]; for HTTPS, [`serve_wrapped`].
-pub async fn serve<M: Middleware>(app: App<M>) -> std::io::Result<()> {
+pub async fn serve<M: Middleware>(mut app: App<M>) -> std::io::Result<()> {
     let listeners = listeners(3000).await?;
+    app.connections.stop_sockets = true;
     let shown = match std::env::var("HOST").ok().as_deref() {
         None | Some("0.0.0.0" | "::") => "localhost".to_string(),
         Some(host) => host.to_string(),
@@ -2149,7 +2155,8 @@ pub(crate) async fn serve_workers<L, W, F, Io, E, D>(
     // One pending accept per address. None reserves a place while another address is
     // ready, and an accept of a custom listener is not cancelled when another wins.
     let (ready, sockets): (Vec<_>, _) = if let Some(local) = worker_sockets(&listeners, workers) {
-        (local.into_iter().map(|sockets| WorkerListener::Local(accepts(sockets))).collect(), Some(listeners))
+        let sockets = connections.stop_sockets.then_some(listeners);
+        (local.into_iter().map(|sockets| WorkerListener::Local(accepts(sockets))).collect(), sockets)
     } else {
         let shared = Arc::new(tokio::sync::Mutex::new(accepts(listeners)));
         (workers.iter().map(|_| WorkerListener::Shared(shared.clone())).collect(), None)
