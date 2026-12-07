@@ -1514,7 +1514,7 @@ async fn an_authority_form_tunnel_is_not_under_a_root_api() {
 
 #[tokio::test]
 async fn a_tunnel_future_fails_if_a_layer_replaces_the_success() {
-    for own in [false, true] {
+    for (own, redirect) in [(false, false), (true, false), (false, true), (true, true)] {
         let (closed, mut results) = mpsc::unbounded_channel();
         let app = routes(Table::new())
             .connect(move |mut req| {
@@ -1527,11 +1527,13 @@ async fn a_tunnel_future_fails_if_a_layer_replaces_the_success() {
                     StatusCode::CREATED
                 }
             })
-            .layer(tower::util::MapResponseLayer::new(|res: Response| {
-                if res.status() == StatusCode::CREATED {
-                    (StatusCode::FORBIDDEN, "declined").into_response()
-                } else {
+            .layer(tower::util::MapResponseLayer::new(move |res: Response| {
+                if res.status() != StatusCode::CREATED {
                     res
+                } else if redirect {
+                    (StatusCode::SEE_OTHER, [(header::LOCATION, "/sign-in")]).into_response()
+                } else {
+                    (StatusCode::FORBIDDEN, "declined").into_response()
                 }
             }));
         let server = Server::start(app, own, None);
@@ -1541,9 +1543,10 @@ async fn a_tunnel_future_fails_if_a_layer_replaces_the_success() {
             .await
             .unwrap();
         let answer = head(&mut client).await;
-        assert!(answer.starts_with("HTTP/1.1 403 ") && answer.contains("connection: close\r\n"), "{answer}");
+        let (status, body) = if redirect { (303, &b""[..]) } else { (403, &b"declined"[..]) };
+        assert!(answer.starts_with(&format!("HTTP/1.1 {status} ")) && answer.contains("connection: close\r\n"), "{answer}");
         assert_eq!(tokio::time::timeout(WAIT, results.recv()).await.unwrap(), Some(true));
-        assert_eq!(tail(&mut client).await, b"declined");
+        assert_eq!(tail(&mut client).await, body);
         server.stop().await;
     }
 }
