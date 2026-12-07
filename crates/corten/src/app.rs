@@ -2734,10 +2734,6 @@ impl Scopes {
     }
 
     fn prefixed_at(&self, path: &str) -> &Arc<Scope> {
-        // CONNECT authority-form has no path, not even one held by an API mounted at `/`.
-        if path.is_empty() {
-            return &self.app;
-        }
         self.prefixed.iter().find(|(prefix, _)| crate::api::under(prefix, path)).map_or(&self.app, |(_, scope)| scope)
     }
 
@@ -2870,6 +2866,8 @@ fn staged<S: Steps>(table: Table, connect: Option<Route>, layer: Layer<S>) -> Ro
         .chain(scopes.prefixed.iter().map(|(_, scope)| scope))
         .map(|scope| (scope, at(Some(scope))))
         .collect();
+    // The tunnel endpoint has no path. Fix its scope at registration, not for every empty path.
+    let connect = connect.map(|route| (route, at(Some(&scopes.app))));
     Router::new(table, connect, Some(at(None)), |path| {
         let scope = scopes.of_route(path)?;
         let (_, stages) = each.iter().find(|(each, _)| Arc::ptr_eq(each, scope)).expect("every scope has its stages");

@@ -16097,7 +16097,11 @@ by design; where it is known, a limit says what would lift it or why it is so.
     ([Choice 78](#choice-own-http1)). The app authorizes the destination and port. An app's
     final `101` to `CONNECT` or an unadmitted `2xx` becomes a closing, empty, non-cacheable
     `501 Not Implemented`. Other refused CONNECTs keep their status and close, as RFC 9931
-    section 8 requires. For a replaced `CONNECT` or invalid `101`, the access event records
+    section 8 requires. The own connection flushes the refusal before closing. If the refused
+    request has unread content and the write stalls, hyper can finish its pending upgrade
+    before flushing; the client may receive an incomplete response or no response. Removing
+    the request's upgrade handle withholds the socket from the app but does not cancel that
+    pending upgrade in hyper. For a replaced `CONNECT` or invalid `101`, the access event records
     the wire status if access logging is enabled; otherwise a `corten::h1` warning gives both
     statuses. `corten::upgrade::on` works on either connection. Hyper's unchecked upgrade
     handle is not exposed for CONNECT: hyper can fulfill it even on a closing refusal. The app bounds idle

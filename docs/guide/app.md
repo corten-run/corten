@@ -3188,9 +3188,11 @@ fn proxy(upstream: SocketAddr, authorized: fn(&HeaderMap) -> bool) -> App {
 
 Take the future in the handler and await it **after returning** the answer. Any `2xx` ends HTTP
 with no body, `Content-Length` or `Transfer-Encoding`; buffered bytes beyond the request arrive
-first on `Stream`, even if they look like another HTTP request. A refusal such as `407` sends
-its HTTP response and closes without processing further requests on that connection (RFC 9931,
-section 8). Only an admitted authority-form request can open a tunnel. A `2xx` without admission
+first on `Stream`, even if they look like another HTTP request. A refusal such as `407` closes
+without processing further requests on that connection (RFC 9931, section 8). Corten's own
+connection flushes the refusal before closing. On hyper's connection a refused request with
+unread content may close before all or any of the response is sent if the writer stalls
+([design Limit 13](../design.md#limit-protocol-switch)). Only an admitted authority-form request can open a tunnel. A `2xx` without admission
 or any `101` to `CONNECT` becomes a closing `501`. Use `corten::upgrade::on` on either connection;
 Corten does not expose hyper's unchecked upgrade handle for CONNECT.
 

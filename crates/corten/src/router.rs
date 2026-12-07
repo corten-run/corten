@@ -919,7 +919,7 @@ struct Dispatch {
     /// The app's stages for an unknown URL's `404`, and for a route given none of its own.
     stages: Option<Arc<dyn Stages>>,
     not_found: Route,
-    connect: Option<Route>,
+    connect: Option<(Route, Arc<dyn Stages>)>,
     /// A method no route in the app has a handler for (`PROPFIND` with no `any` route): `501`.
     not_implemented: Route,
     known: Known,
@@ -974,7 +974,7 @@ impl Router {
     /// router cannot hold beside another (`/a/{x}` beside `/a/{y}`) stops the app, naming it.
     pub(crate) fn new(
         table: Table,
-        connect: Option<Route>,
+        connect: Option<(Route, Arc<dyn Stages>)>,
         stages: Option<Arc<dyn Stages>>,
         at: impl Fn(&str) -> Option<Arc<dyn Stages>>,
     ) -> Self {
@@ -1132,10 +1132,11 @@ impl Dispatch {
             }
             _ => None,
         };
-        let route = if let Some(tunnel) = tunnel {
+        if let Some((route, stages)) = tunnel {
             req.extensions_mut().insert(crate::upgrade::TunnelRoute::Selected);
-            tunnel
-        } else if *req.method() == Method::OPTIONS && req.uri().path() == "*" {
+            return RouterFuture { answering: stages.clone().run(req, route), fix: Some(fix) };
+        }
+        let route = if *req.method() == Method::OPTIONS && req.uri().path() == "*" {
             star = Arc::new(ServerWide(self.known.allow())) as Route;
             &star
         } else {

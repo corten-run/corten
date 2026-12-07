@@ -1444,13 +1444,31 @@ async fn a_tunnel_runs_after_host_and_app_policy_and_holds_its_connection_permit
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_tunnel_refusal_waits_for_a_stalled_writer() {
+    for own in [true, false] {
+        let flush = Arc::new(Flush::default());
+        let app = App::new(Routes::new()).connect(|_| async { (StatusCode::FORBIDDEN, "denied") });
+        let server = Server::start(app, own, Some(flush.clone()));
+        let mut client = server.client();
+        flush.set(3);
+        client.write_all(b"CONNECT localhost:443 HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
+        tokio::time::timeout(WAIT, flush.tried.notified()).await.unwrap();
+        flush.set(0);
+        let answer = head(&mut client).await;
+        assert!(answer.starts_with("HTTP/1.1 403 ") && answer.contains("connection: close\r\n"), "own={own}: {answer}");
+        assert_eq!(tail(&mut client).await, b"denied");
+        server.stop().await;
+    }
+}
+
 #[cfg(feature = "json")]
 #[tokio::test]
 async fn an_authority_form_tunnel_is_not_under_a_root_api() {
     struct ApiOnly;
     impl crate::Middleware for ApiOnly {
         async fn call(&self, _: Request<Body>, _: impl crate::Next) -> Response {
-            panic!("the root API must not run for CONNECT")
+            (StatusCode::IM_A_TEAPOT, "root API").into_response()
         }
     }
     for own in [false, true] {
@@ -1468,6 +1486,11 @@ async fn an_authority_form_tunnel_is_not_under_a_root_api() {
             assert!(answer.starts_with(&format!("HTTP/1.1 {status} ")), "own={own}, {origin:?}: {answer}");
             tail(&mut client).await;
         }
+        let mut client = server.client();
+        client.write_all(b"GET localhost:443 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await.unwrap();
+        let answer = head(&mut client).await;
+        assert!(answer.starts_with("HTTP/1.1 418 "), "own={own}: {answer}");
+        assert_eq!(tail(&mut client).await, b"root API");
         server.stop().await;
     }
 }
