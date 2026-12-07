@@ -744,10 +744,13 @@ test("an exact successful workload seals its script and requires the declared st
   writeFileSync(saved, JSON.stringify(plan));
   writeFileSync(lua, exact);
   const admit = status => spawnSync(process.execPath,
-    [join(here, "answers.mjs"), "wire", "start", saved, w.name, lua, status], { encoding: "utf8" });
-  assert.equal(admit("206").status, 0);
-  assert.match(admit("206").stdout, /^yes\s*$/);
-  assert.match(admit("200").stderr, /effective status differs/);
+    [join(here, "answers.mjs"), "wire", "start", saved, w.name, lua, status,
+      r.path, join(dir, "headers.txt"), join(dir, "mask.json")], { encoding: "utf8" });
+  const accepted = admit("206"), refused = admit("200");
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.match(accepted.stdout, /^yes\s*$/);
+  assert.equal(refused.status, 2);
+  assert.match(refused.stderr, /effective status differs/);
   r.countStatus = 200;
   assert(problems(plan).some(x => x.includes("must match")));
   r.countStatus = 206;
