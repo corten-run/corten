@@ -125,7 +125,7 @@ fn EnabledHandlerMarkup() -> impl Render {
     macro_rules! html {
         ($($markup:tt)*) => { stringify!($($markup)*) };
     }
-    #[cfg(all())]
+    #[cfg(test)]
     let button = html! { <button on:document:keydown={shared::run(scope)}></button> };
     html! { <div>{button}</div> }
 }
