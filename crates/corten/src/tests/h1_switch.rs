@@ -1450,7 +1450,9 @@ async fn a_tunnel_refusal_waits_for_a_stalled_writer() {
         let flush = Arc::new(Flush::default());
         let app = App::new(Routes::new()).connect(|_| async { (StatusCode::FORBIDDEN, "denied") });
         let server = Server::start(app, own, Some(flush.clone()));
-        for (rest, status) in [("\r\n", 403), ("Content-Length: 1\r\n\r\nx", 400)] {
+        // Only the own connection promises to finish the refusal when content never arrives.
+        let outstanding = own.then_some(("Content-Length: 1\r\n\r\n", 400));
+        for (rest, status) in [("\r\n", 403), ("Content-Length: 1\r\n\r\nx", 400)].into_iter().chain(outstanding) {
             let mut client = server.client();
             flush.set(3);
             client.write_all(format!("CONNECT localhost:443 HTTP/1.1\r\nHost: localhost\r\n{rest}").as_bytes()).await.unwrap();
@@ -1540,6 +1542,78 @@ async fn a_tunnel_future_fails_if_a_layer_replaces_the_success() {
         assert_eq!(tail(&mut client).await, b"declined");
         server.stop().await;
     }
+}
+
+#[tokio::test]
+async fn a_final_success_after_tunnel_admission_ends_http_even_without_a_taker() {
+    struct ReplaceRefusal;
+    impl crate::Middleware for ReplaceRefusal {
+        async fn call(&self, req: Request<Body>, next: impl crate::Next) -> Response {
+            let mut res = next.run(req).await;
+            if res.status() == StatusCode::FORBIDDEN {
+                *res.status_mut() = StatusCode::CREATED;
+            }
+            res
+        }
+    }
+    for own in [true, false] {
+        let dispatches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = dispatches.clone();
+        let table = Table::new().route(
+            "/sentinel",
+            get(move || {
+                count.fetch_add(1, SeqCst);
+                async { "not a subsequent HTTP response" }
+            }),
+        );
+        let app = App::new(Routes::from(table))
+            .connect(|_| async { (StatusCode::FORBIDDEN, "not tunnel bytes") })
+            .middleware(ReplaceRefusal);
+        let server = Server::start(app, own, None);
+        let mut client = server.client();
+        client
+            .write_all(format!("CONNECT localhost:443 HTTP/1.1\r\nHost: localhost\r\n\r\n{SENTINEL}").as_bytes())
+            .await
+            .unwrap();
+        let answer = head(&mut client).await;
+        assert!(
+            answer.starts_with("HTTP/1.1 201 ") && !answer.contains("content-length:") && !answer.contains("transfer-encoding:"),
+            "own={own}: {answer}"
+        );
+        assert!(tail(&mut client).await.is_empty(), "the unclaimed socket closes after the response head");
+        assert_eq!(dispatches.load(SeqCst), 0, "own={own}");
+        server.stop().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn closing_a_refused_tunnel_offer_releases_its_live_hyper_receiver() {
+    // Give the offer a real, already upgraded transport. An OnUpgrade made on a request with
+    // no upgrade cannot hold a socket and would make the EOF assertion pass without the fix.
+    let (send, mut handles) = mpsc::unbounded_channel();
+    let route = get(move |mut req: Request<Body>| {
+        send.send(hyper::upgrade::on(&mut req)).unwrap();
+        async { (StatusCode::SWITCHING_PROTOCOLS, [("connection", "upgrade"), ("upgrade", "echo")]) }
+    });
+    let server = Server::start(routes(Table::new().route("/raw", route)), false, None);
+    let mut peer = server.client();
+    peer.write_all(ask("/raw", "echo", "").as_bytes()).await.unwrap();
+    assert!(head(&mut peer).await.starts_with("HTTP/1.1 101 "));
+    let mut req = Request::connect("localhost:443").body(Body::empty()).unwrap();
+    req.extensions_mut().insert(handles.try_recv().unwrap());
+    let offer = crate::upgrade::HyperOffer::for_request(&mut req, true).unwrap();
+    let retained = req.extensions().clone();
+    drop(req);
+    let mut refusal = StatusCode::FORBIDDEN.into_response();
+    assert!(!crate::upgrade::finish_hyper_connect(Some(&offer), ::http::Version::HTTP_11, &mut refusal));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), peer.read_u8()).await.is_err(),
+        "the receiver still owns the open transport"
+    );
+    drop(offer);
+    assert!(tail(&mut peer).await.is_empty(), "the offer releases the socket before retained extensions are dropped");
+    drop(retained);
+    server.stop().await;
 }
 
 #[tokio::test]

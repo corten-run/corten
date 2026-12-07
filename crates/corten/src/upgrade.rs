@@ -1237,25 +1237,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn retained_tunnel_extensions_hold_no_upgrade_receiver_after_the_connection_drops_its_offer() {
-        for admitted in [false, true] {
-            let mut req = http::Request::connect("localhost:443").body(crate::body::Body::empty()).unwrap();
-            let handle = hyper::upgrade::on(&mut req);
-            req.extensions_mut().insert(handle);
-            let offer = HyperOffer::for_request(&mut req, true).unwrap();
-            if admitted {
-                admit_tunnel(&mut req).unwrap_or_else(|_| panic!("empty tunnel request"));
-            }
-            let retained = req.extensions().clone();
-            drop(req);
-            drop(offer);
-            let request = &retained.get::<TunnelHyper>().unwrap().0;
-            assert!(retained.get::<OnUpgrade>().is_none());
-            assert!(matches!(*request.0.pending.lock().unwrap(), Pending::Closed));
-        }
-    }
-
-    #[test]
     fn the_accept_key_is_the_rfcs() {
         // RFC 6455, section 1.3.
         assert_eq!(accept(b"dGhlIHNhbXBsZSBub25jZQ=="), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");

@@ -3188,8 +3188,10 @@ fn proxy(upstream: SocketAddr, authorized: fn(&HeaderMap) -> bool) -> App {
 }
 ```
 
-Take the future in the handler and await it **after returning** the answer. Any `2xx` ends HTTP
-with no body, `Content-Length` or `Transfer-Encoding`; buffered bytes beyond the request arrive
+Take the future in the handler and await it **after returning** the answer. Once the endpoint has
+admitted the request, the final status after middleware decides: even if the handler refused, a
+replacement `2xx` commits the tunnel. Without a taker the socket is dropped, not reused for HTTP.
+A successful response has no body, `Content-Length` or `Transfer-Encoding`; buffered bytes beyond the request arrive
 first on `Stream`, even if they look like another HTTP request. A refusal such as `407` closes
 without processing further requests on that connection (RFC 9931, section 8). Corten's own
 connection flushes the refusal before closing. On hyper's connection a refused request with
