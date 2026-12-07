@@ -1150,7 +1150,9 @@ async fn connection_close_ends_the_connection_after_its_answer() {
                     let got = several(&mut client, before + 1).await;
                     let closing_answer = &got[got.rfind("HTTP/1.1 ").unwrap()..];
                     assert!(
-                        closing_answer.ends_with("\r\n\r\nhi") && closing_answer.matches("\r\n\r\n").count() == 1,
+                        closing_answer.ends_with("\r\n\r\nhi")
+                            && closing_answer.matches("\r\n\r\n").count() == 1
+                            && closing_answer.matches("\r\ncontent-length: 2\r\n").count() == 1,
                         "the closing answer is the last byte written: {got:?}"
                     );
                     assert_eq!(statuses(&got), vec![200; before + 1], "{got}");
