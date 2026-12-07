@@ -118,6 +118,26 @@ stylesheet initiator, or a stylesheet declared in the same Document's response L
 and live DOM. The header proof requires a successful CSS response, matching document dispatch
 and response URL digests, the same frame and loader, and response order. It retains no Link
 text and does not change the initiator.
+Playwright omits favicon URLs from its request ledger. The native journal still retains them.
+An icon attempt at the default same-origin URL, bound to the current top-level document and
+canceled before any HTTP-stack receipt, is reconciled separately. Replay derives the query-free
+`/favicon.ico` URL from the loopback port in the independent document identity read and compares
+its digest to the dispatch and commit. No raw URL is retained. The native dispatch must follow
+the start of exactly one original action or cleanup window and the matching document response;
+the cancellation must be received within that window. The attempt must match that phase's
+observed document and loader. An outgoing item cannot supply Home's icon even after the click.
+The evidence does not distinguish a declared icon from an implicit one. An `Other` dispatch
+to the icon pathname with a prefetch purpose or Chromium's Link-preload flag is not an icon
+candidate in either JS mode. Only true markers are saved, not header values or Link text.
+A response-side extra-info receipt rules out a pre-wire cancellation even if Chromium reports
+no normal response event. Only its request ID and observation time are recorded, not headers or
+cookies. A second dispatch or any contradictory HTTP-stack or terminal receipt in the sealed
+journal rules out the attempt. Any later native network receipt with the same request ID also
+rules it out. The observer must cover the context until harness teardown starts; a premature
+detach is not a close receipt. The closed journal cannot supply observations to the proof. An unrelated receipt
+has no effect. An explicit fetch, image, prefetch, on-wire response, or unfinished attempt still
+refuses if coverage is missing.
+The app cleanup cutoff and journal seal do not move.
 Chromium can load WebAssembly from a document's `rel=preload as=fetch` declaration with
 JavaScript disabled. An `Other` request is a parser asset only when the known document
 parser initiated a same-origin, non-redirected GET, one unconditional live preload has

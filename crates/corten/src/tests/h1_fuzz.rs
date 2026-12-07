@@ -3267,11 +3267,17 @@ async fn refused_behind_the_last_request(
 /// one limit on a head, by its number ([`limit`]): an even one under the app's own and an odd
 /// one under one a long line of the grammar passes, so no stream is sent under both. The first
 /// streams are cut from `bases` ([`stream`]).
-async fn run(seed: u64, bases: fn() -> Vec<Vec<u8>>, which: impl Iterator<Item = usize>, done: &AtomicUsize) -> Found {
+async fn run(
+    seed: u64,
+    bases: fn() -> Vec<Vec<u8>>,
+    which: impl Iterator<Item = usize>,
+    done: &AtomicUsize,
+    strict: bool,
+) -> Found {
     count_panics();
     let bases = bases();
     // Hyper's connection and Corten's own, for each limit.
-    let servers = LIMITS.map(|limit| (serve(false, limit), serve(true, limit)));
+    let servers = LIMITS.map(|limit| (serve(false, limit), serve_app(app().strict_pipelining(strict), true, limit)));
     let wide_hyper = serve(false, 1 << 20);
     let mut found = Found::default();
     let trace = std::env::var_os("H1_FUZZ_TRACE").is_some();
@@ -3440,6 +3446,13 @@ fn watched<W>(seed: u64, bases: fn() -> Vec<Vec<u8>>, parts: Vec<W>, stalled: Du
 where
     W: Iterator<Item = usize> + Send + 'static,
 {
+    watched_with_order(seed, bases, parts, stalled, false)
+}
+
+fn watched_with_order<W>(seed: u64, bases: fn() -> Vec<Vec<u8>>, parts: Vec<W>, stalled: Duration, strict: bool) -> Found
+where
+    W: Iterator<Item = usize> + Send + 'static,
+{
     let done = Arc::new(AtomicUsize::new(0));
     let (finding, finds) = std::sync::mpsc::channel();
     let threads = parts.len();
@@ -3447,7 +3460,7 @@ where
         let (done, finding) = (done.clone(), finding.clone());
         std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap();
-            let _ = finding.send(runtime.block_on(run(seed, bases, part, &done)));
+            let _ = finding.send(runtime.block_on(run(seed, bases, part, &done, strict)));
         });
     }
     drop(finding);
@@ -3572,25 +3585,29 @@ fn report(seed: u64, found: &Found) {
 /// random.
 #[test]
 fn own_and_hyper_answer_every_stream_alike() {
-    let found = watched(SEED, bases, std::iter::once(0..fixed(&bases()) + IN_SUITE).collect(), STALLED);
-    report(SEED, &found);
-    assert!(
-        found.failures.is_empty(),
-        "{} of {} streams fail the gate; the first:\n{}",
-        found.failures.len(),
-        found.streams,
-        found.failures[0]
-    );
-    bounded(&found);
-    assert_eq!(found.switched, IN_SUITE.div_ceil(257), "every additional switch committed");
-    // The run is of streams that reach the app, and that reach the end of what was sent.
-    assert!(found.answered * 2 > found.streams, "the app answered in {} of {} streams", found.answered, found.streams);
-    assert!(
-        found.last_replied * 4 > found.streams,
-        "the last request got a reply on {} of {} streams",
-        found.last_replied,
-        found.streams
-    );
+    for strict in [false, true] {
+        let streams = std::iter::once(0..fixed(&bases()) + IN_SUITE).collect();
+        let found = watched_with_order(SEED, bases, streams, STALLED, strict);
+        eprintln!("Corten strict pipelining: {strict}");
+        report(SEED, &found);
+        assert!(
+            found.failures.is_empty(),
+            "{} of {} streams fail the gate; the first:\n{}",
+            found.failures.len(),
+            found.streams,
+            found.failures[0]
+        );
+        bounded(&found);
+        assert_eq!(found.switched, IN_SUITE.div_ceil(257), "every additional switch committed");
+        // The run is of streams that reach the app, and that reach the end of what was sent.
+        assert!(found.answered * 2 > found.streams, "the app answered in {} of {} streams", found.answered, found.streams);
+        assert!(
+            found.last_replied * 4 > found.streams,
+            "the last request got a reply on {} of {} streams",
+            found.last_replied,
+            found.streams
+        );
+    }
 }
 
 /// The gate over [`both_bases`]: a head with a length and chunks, cut in two writes and ended at
