@@ -502,28 +502,26 @@ fn said_as_http11(version: http::Version) -> http::Version {
 
 /// What [`Answer`] does with a final 101 or CONNECT response before it is handed on.
 pub(crate) trait FinishSwitch {
-    fn switched(&self, res: &mut crate::response::Response, connect: bool) -> bool;
+    fn finish(&self, res: &mut crate::response::Response);
+
+    fn finish_connect(&self, res: &mut crate::response::Response) -> bool {
+        res.status().is_success() || res.status() == http::StatusCode::SWITCHING_PROTOCOLS
+    }
 }
 
 impl FinishSwitch for () {
     #[inline]
-    fn switched(&self, res: &mut crate::response::Response, connect: bool) -> bool {
-        // The own connection checks the final handoff when it writes this head.
-        res.status() == http::StatusCode::SWITCHING_PROTOCOLS || connect && res.status().is_success()
-    }
+    fn finish(&self, _: &mut crate::response::Response) {}
 }
 
 impl FinishSwitch for (Option<crate::upgrade::HyperOffer>, http::Version) {
     #[inline]
-    fn switched(&self, res: &mut crate::response::Response, connect: bool) -> bool {
-        if connect {
-            crate::upgrade::finish_hyper_connect(self.0.as_ref(), self.1, res)
-        } else if res.status() == http::StatusCode::SWITCHING_PROTOCOLS {
-            crate::upgrade::finish_hyper(self.0.as_ref(), res, |body| *body = Body::empty());
-            res.status() == http::StatusCode::SWITCHING_PROTOCOLS
-        } else {
-            false
-        }
+    fn finish(&self, res: &mut crate::response::Response) {
+        crate::upgrade::finish_hyper(self.0.as_ref(), res, |body| *body = Body::empty());
+    }
+
+    fn finish_connect(&self, res: &mut crate::response::Response) -> bool {
+        crate::upgrade::finish_hyper_connect(self.0.as_ref(), self.1, res)
     }
 }
 
@@ -546,7 +544,15 @@ where
         if !matches!(version, http::Version::HTTP_10 | http::Version::HTTP_11 | http::Version::HTTP_2) {
             *res.version_mut() = said_as_http11(version);
         }
-        let switched = this.hyper_offer.switched(&mut res, this.connect);
+        let status = res.status();
+        let switched = if this.connect {
+            this.hyper_offer.finish_connect(&mut res)
+        } else if status == http::StatusCode::SWITCHING_PROTOCOLS {
+            this.hyper_offer.finish(&mut res);
+            res.status() == status
+        } else {
+            false
+        };
         let watch = this.watch.take().filter(|_| !switched);
         Poll::Ready(Ok(res.map(|body| Answered { body, watch })))
     }
