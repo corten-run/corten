@@ -453,3 +453,13 @@ Currency brings CLDR 49 and requires apd 3.2.3. The Gin, templ, Go image and Liv
 pins stay unchanged. This changes future build inputs, including locale data, without
 changing the workload contract. Saved runs retain their measured source and images;
 this refresh does not establish a timing change.
+
+## Matched Django Granian patch (2026-12-06)
+
+The matched WSGI and ASGI images take
+[Granian 2.8.10](https://github.com/emmett-framework/granian/releases/tag/v2.8.10),
+which fixes TLS key loading and updates Prometheus handling and dependencies.
+The default Gunicorn image and the Live Uvicorn entry point stay unchanged, as do
+both matched profiles' launch settings. This changes a dependency for future
+matched builds, not saved results or pinned reservations. No performance effect
+was measured.
