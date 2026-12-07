@@ -989,6 +989,82 @@ fn http_1_0_length_metadata_is_decimal_without_counting_absent_content() {
     }
 }
 
+/// Values appended out of order are written grouped by name, in the order each name first
+/// appeared: framing and `connection` values on one line, any other field on a line per value.
+#[test]
+fn native_head_groups_interleaved_values_by_name() {
+    use crate::h1::head::{write, Asked, Coding, Known};
+    let asked = Asked { head: false, http11: true, keep_alive: true };
+    let x = ::http::HeaderName::from_static("x-a");
+    let cases = [
+        (
+            [
+                (header::TRANSFER_ENCODING, "gzip"),
+                (x.clone(), "1"),
+                (header::CONNECTION, "keep-alive"),
+                (x.clone(), "2"),
+                (header::TRANSFER_ENCODING, "chunked"),
+                (header::CONNECTION, "upgrade"),
+            ],
+            "transfer-encoding: gzip, chunked\r\nx-a: 1\r\nx-a: 2\r\nconnection: keep-alive, upgrade\r\n",
+        ),
+        (
+            [
+                (x.clone(), "1"),
+                (header::TRANSFER_ENCODING, "gzip"),
+                (x.clone(), "2"),
+                (header::TRANSFER_ENCODING, "br"),
+                (x.clone(), "3"),
+                (x.clone(), "4"),
+            ],
+            "x-a: 1\r\nx-a: 2\r\nx-a: 3\r\nx-a: 4\r\ntransfer-encoding: gzip, br, chunked\r\n",
+        ),
+    ];
+    for (fields, lines) in cases {
+        let mut headers = ::http::HeaderMap::new();
+        for (name, value) in fields {
+            headers.append(name, ::http::HeaderValue::from_static(value));
+        }
+        let mut wire = Vec::new();
+        let coded = write(&mut wire, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, Known::Unknown, asked);
+        assert_eq!(coded.unwrap(), (Coding::Chunked, false));
+        assert!(headers.is_empty());
+        let wire = dateless(&String::from_utf8(wire).unwrap());
+        assert_eq!(wire, format!("HTTP/1.1 200 OK\r\n{lines}date: -\r\n\r\n"));
+    }
+}
+
+/// A head refused after some fields were written leaves the output as it was and the map empty,
+/// with its capacity kept for the next answer on the connection.
+#[test]
+fn refused_native_head_rolls_back_and_empties_the_map() {
+    use crate::h1::head::{write, Asked, Known};
+    let asked = Asked { head: false, http11: true, keep_alive: true };
+    let x = ::http::HeaderName::from_static("x-a");
+    let cases = [
+        (Known::Unknown, vec![(header::CONTENT_LENGTH, "1"), (header::CONTENT_LENGTH, "2")]),
+        (Known::Unknown, vec![(header::CONTENT_LENGTH, "abc")]),
+        (Known::Exactly(2), vec![(header::CONTENT_LENGTH, "3")]),
+        (Known::Exactly(2), vec![(header::CONTENT_LENGTH, "2"), (header::TRANSFER_ENCODING, "chunked")]),
+        (Known::Unknown, vec![(header::TRANSFER_ENCODING, "chunked"), (header::CONTENT_LENGTH, "2")]),
+    ];
+    for (body, fields) in cases {
+        let mut headers = ::http::HeaderMap::with_capacity(32);
+        headers.append(x.clone(), ::http::HeaderValue::from_static("1"));
+        for (name, value) in &fields {
+            headers.append(name, ::http::HeaderValue::from_static(*value));
+        }
+        headers.append(x.clone(), ::http::HeaderValue::from_static("2"));
+        let capacity = headers.capacity();
+        let mut wire = b"before".to_vec();
+        let coded = write(&mut wire, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, body, asked);
+        assert!(coded.is_err(), "{fields:?}");
+        assert_eq!(wire, b"before", "{fields:?}");
+        assert!(headers.is_empty(), "{fields:?}");
+        assert_eq!(headers.capacity(), capacity, "{fields:?}");
+    }
+}
+
 /// Neither an app-authored success nor a 101 opens a tunnel for HTTP/1.0 on the own connection.
 #[tokio::test]
 async fn http_1_0_connect_is_refused_without_switching() {
