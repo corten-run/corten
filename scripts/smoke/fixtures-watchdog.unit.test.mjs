@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { test } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
 
-test("Chromium reports progress during a legal nested retry longer than the smoke watchdog", async (t) => {
+test("Watchlist startup reports progress across both kinds of long, bounded probes", async (t) => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
   let watchdog;
   t.mock.method(globalThis, "setInterval", (check) => {
@@ -76,4 +76,59 @@ test("Chromium reports progress during a legal nested retry longer than the smok
   assert.equal(exit.mock.callCount(), 0, "legal progress never looks stalled");
   assert.deepEqual(closed, [1, 2]);
   assert.equal(log.mock.calls.filter(({ arguments: [line] }) => /^ok .*a navigation Chromium aborted/.test(line)).length, 2);
+
+  // Every slow step is individually legal. The very first Shared refs verdict comes after
+  // more than five minutes, even though its driver commands have kept completing.
+  const slow = (value) => delay(28_000).then(() => value);
+  const ref = "shared-refs-page/part";
+  const loc = {
+    nth: () => loc, locator: () => loc, and: () => loc, getByText: () => loc, getByRole: () => loc,
+    getAttribute: (name) => slow(name === "data-ref" ? ref : null),
+    elementHandle: () => slow({ evaluate: () => true }),
+    evaluate: () => slow(), click: () => slow(), waitFor: () => slow(), dispatchEvent: () => slow(),
+    count: () => 0,
+  };
+  const shared = {
+    async goto() { await slow(); },
+    locator: () => loc,
+    waitForResponse: () => slow({ headers: () => ({ "corten-patch": "1" }), text: () => `<p data-ref="${ref}"></p>` }),
+    waitForEvent: () => slow(),
+  };
+  const scopes = [
+    true,
+    { replaced: "smoke-patch-root", expired: true, drawn: true, removed: "removed", script: "none" },
+    { ref: ["kept", "new"], connectRefs: ["kept", "new"], aborted: true, heard: 0, vars: "ready", current: "page" },
+  ];
+  const main = {
+    on() {}, async addInitScript() {}, async route() {}, async goto() {},
+    async evaluate() { return true; }, async waitForSelector() {}, async getAttribute() { return "live"; },
+  };
+  const scoped = {
+    async goto() {}, async waitForFunction() {}, async evaluate() { return scopes.shift(); },
+    async route() {}, async unroute() {},
+  };
+  const pages = [["main", main], ["scoped", scoped], ["shared", shared]];
+  const sharedBrowser = {
+    browserType: () => ({ name: () => "firefox" }),
+    async newContext() {
+      const [name, page] = pages.shift();
+      return { async newPage() { return page; }, async close() { closed.push(name); } };
+    },
+  };
+  let settled = false;
+  const started = Date.now();
+  const sharedProbe = openWatchlist(sharedBrowser).finally(() => { settled = true; });
+  void sharedProbe.catch(() => {});
+  await nextTurn();
+  for (let i = 0; i < 1200 && !settled; i++) {
+    t.mock.timers.tick(1000);
+    await nextTurn();
+    if (i % 5 === 0) watchdog();
+  }
+  assert.equal(settled, true, "the whole Shared refs probe settles");
+  assert.equal((await sharedProbe).page, main);
+  assert(Date.now() - started > 300_000, "the probe actually exceeded five minutes");
+  assert.equal(exit.mock.callCount(), 0, "bounded Shared refs work never looks stalled");
+  assert.deepEqual(closed.slice(2), ["scoped", "shared"]);
+  assert.equal(log.mock.calls.filter(({ arguments: [line] }) => /^ok .*a (shared handler|standalone patch)/.test(line)).length, 3);
 });

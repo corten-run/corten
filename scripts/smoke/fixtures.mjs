@@ -312,10 +312,15 @@ async function prepareWatchlist(browser, page, bug) {
   await driverStep("Watchlist startup: wait for feed", page.waitForSelector(`${live}[data-status="live"]`, { timeout: 5000 }).catch(() => {}), 10_000);
   check("on:connect runs the script's watch(), which subscribes to the feed",
     (await driverStep("Watchlist startup: read feed status", page.getAttribute(live, "data-status"), 30_000)) === "live");
+  seen("Shared refs probe: open the probe context");
   await withPage(browser, "Shared refs probe", async (shared) => {
-    /** @template T @param {string} label @param {Promise<T>} work */
-    const step = (label, work) => driverStep(`Shared refs probe: ${label}`, work, 30_000);
-    await driverStep("Shared refs probe: open document", shared.goto(`${base}/smoke/shared-refs`), navigationMs);
+    /** @template T @param {string} label @param {Promise<T>} work @param {number} [ms] */
+    const step = (label, work, ms = 30_000) => {
+      const name = `Shared refs probe: ${label}`;
+      seen(name);
+      return driverStep(name, work, ms);
+    };
+    await step("open document", shared.goto(`${base}/smoke/shared-refs`), navigationMs);
     const owners = shared.locator('section[data-scope="shared-refs-page"]');
     const first = owners.nth(0);
     const second = owners.nth(1);
@@ -342,7 +347,7 @@ async function prepareWatchlist(browser, page, bug) {
       second.getByRole("button", { name: "Replace part" }).click(),
     ]);
     const [patch] = await step("get replacement response", replace());
-    const body = await driverStep("Shared refs probe: read replacement body", patch.text());
+    const body = await step("read replacement body", patch.text(), 5000);
     await step("observe replaced part", secondPart.and(second.getByText("Replacement 2", { exact: true })).waitFor());
     await readPart(second, "Replacement 2");
     await readPart(first, "Original 1");
@@ -350,7 +355,7 @@ async function prepareWatchlist(browser, page, bug) {
       "a standalone patch keeps its ref across a nested scope and only replaces the targeted owner instance",
       ref === "shared-refs-page/part" && directRef === ref && patch.headers()["corten-patch"] === "1" && body.includes(`data-ref="${ref}"`) &&
         !body.includes("data-scope=") && (await step("read replacement ref", secondPart.getAttribute("data-ref"))) === ref &&
-        (await driverStep("Shared refs probe: verify untouched part", untouched.evaluate((node) => node.isConnected && node.textContent === "Original 1"))),
+        (await step("verify untouched part", untouched.evaluate((node) => node.isConnected && node.textContent === "Original 1"), 5000)),
       body,
     );
     await step("remove patch target", secondPart.evaluate((node) => node.remove()));
@@ -362,7 +367,7 @@ async function prepareWatchlist(browser, page, bug) {
     await step("observe missing-target diagnostic", Promise.all([replace(), diagnostic]));
     await readPart(first, "Original 1");
     check("a standalone patch with a missing target reports it without inserting the part",
-      (await driverStep("Shared refs probe: count unexpected parts", shared.locator("#shared-ref-part-2").count())) === 0);
+      (await step("count unexpected parts", shared.locator("#shared-ref-part-2").count(), 5000)) === 0);
   });
   return { page, errors, swaps, noSwaps, live, feedSources, signsIn, failWatch, openFeeds, holdWatch, bug, cut, abandoned, openStreams, located, navRequests };
 }
