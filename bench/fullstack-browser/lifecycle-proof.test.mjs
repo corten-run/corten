@@ -106,6 +106,9 @@ test("pinned full Chromium accounts for its startup omnibox across a document re
             assert.ok(terminal.receivedAt < j.boundaries.endedAt);
             j.events.push({ event: "Target.targetDestroyed", receivedAt: j.boundaries.endedAt, target: j.target.target });
           }],
+          ...[null, "never-discovered"].map((target) => [`unmatched destruction before seal (${target})`, (j) => {
+            j.events.push({ event: "Target.targetDestroyed", receivedAt: j.boundaries.endedAt, target });
+          }]),
           ...["browser_ui", "page", "service_worker"].map((type) => [`additional ${type}`, (j, row) => {
             const initial = j.events.find((e) => e.phase === "initial" && e.event === "Target.getTargets");
             initial.targets.push({ target: "extra-target", context: row.context, type });

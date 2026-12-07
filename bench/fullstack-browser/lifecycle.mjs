@@ -23,8 +23,27 @@ export function unfilteredTargetDiscovery(events, initial) {
   return ack;
 }
 
-export function pageDestroyedBeforeSeal(events, target, endedAt) {
-  return events.some((e) => e.event === "Target.targetDestroyed" && e.target === target && e.receivedAt <= endedAt);
+export function targetsContinuousThroughSeal(journal, terminal) {
+  const { events, target } = journal, endedAt = journal.boundaries?.endedAt;
+  if (!Number.isFinite(endedAt)) return false;
+  if (events.some((e) => e.event === "Target.targetDestroyed" && e.target === target?.target && e.receivedAt <= endedAt)) return false;
+  const live = new Map(terminal.targets.map((t) => [t?.target, t]));
+  for (let i = events.indexOf(terminal) + 1; i < events.length; i++) {
+    const e = events[i];
+    if (e.receivedAt > endedAt) break;
+    if (!["Target.targetCreated", "Target.targetInfoChanged", "Target.targetDestroyed"].includes(e.event)) continue;
+    if (typeof e.target !== "string" || !e.target) return false;
+    if (e.event === "Target.targetDestroyed") {
+      if (!live.delete(e.target)) return false;
+    } else if (e.event === "Target.targetCreated") {
+      if (live.has(e.target)) return false;
+      live.set(e.target, e);
+    } else {
+      const known = live.get(e.target);
+      if (!known || known.context !== e.context || known.type !== e.type) return false;
+    }
+  }
+  return true;
 }
 
 // Keep Chromium's built-in UI in the ledger, but do not treat it as an app page.
@@ -1162,9 +1181,11 @@ export function validatePlatformRetirement(journal, { realm, retiredAt, observat
   initial[0].targets.forEach(inspectTarget); terminal[0].targets.forEach(inspectTarget);
   if (!initial[0].targets.some((t) => t.target === target?.target && t.context === target.context)
     || !terminal[0].targets.some((t) => t.target === target?.target && t.context === target.context)) unknown("Owned page target absent from boundary inventory");
-  if (pageDestroyedBeforeSeal(events, target?.target, b.endedAt)) unknown("Owned page target destroyed before journal seal");
-  for (const e of events) {
-    const betweenInventories = e.receivedAt > initial[0].receivedAt && e.receivedAt <= terminal[0].receivedAt;
+  if (!targetsContinuousThroughSeal(journal, terminal[0])) unknown("Native target discovery interrupted before journal seal");
+  const firstTargetRead = events.indexOf(initial[0]), lastTargetRead = events.indexOf(terminal[0]);
+  if (firstTargetRead >= lastTargetRead) unknown("Native inventories out of event order");
+  for (const [i, e] of events.entries()) {
+    const betweenInventories = firstTargetRead < i && i < lastTargetRead;
     if (["Target.targetCreated", "Target.targetInfoChanged"].includes(e.event)) {
       inspectTarget(e);
       if (betweenInventories) live.set(e.target, e);
