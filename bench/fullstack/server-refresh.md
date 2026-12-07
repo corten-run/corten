@@ -444,3 +444,12 @@ which fixes multiple upload pickers in Swagger UI and updates translations.
 The app retains Uvicorn, OpenTelemetry and the Python image pins. The FastAPI
 patch changes a future build input, not a saved result or pinned reservation.
 No performance effect was measured.
+
+## Gin catalog and marketplace Go modules (2026-12-05)
+
+The Fullstack Gin app moves to [currency 1.5.1](https://github.com/bojanz/currency/releases/tag/v1.5.1)
+and [x/net 0.63.0](https://proxy.golang.org/golang.org/x/net/@v/v0.63.0.mod).
+Currency brings CLDR 49 and requires apd 3.2.3. The Gin, templ, Go image and Live Gin
+pins stay unchanged. This changes future build inputs, including locale data, without
+changing the workload contract. Saved runs retain their measured source and images;
+this refresh does not establish a timing change.
