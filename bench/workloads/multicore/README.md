@@ -87,10 +87,12 @@ does not prove any of those bounds. See the [Go runtime environment documentatio
 
 For Catalog page and JSON API's `catalog-v1` payload, use the checked-in Drogon image and its
 `/app/server` command. Keep one process from the one-vCPU reference through 2, 4 and 8 vCPUs.
-The [launcher](../../fullstack/apps/drogon/src/main.cc) caps the process's affinity width by
-the cgroup CPU quota rounded up, with a minimum of one, and passes that count to
-[`setThreadNum` in the pinned Drogon source](https://github.com/drogonframework/drogon/blob/571161281fb14bc583a33d84b527985cb7b084cf/lib/src/HttpAppFrameworkImpl.cc#L613-L614)
-(checked 2026-12-05). Do not use fractional quotas or a wider affinity set for this series:
+The [launcher](../../fullstack/apps/drogon/src/main.cc) sets the I/O thread count to the
+smaller of the affinity width and the cgroup CPU quota rounded up, with a minimum of one.
+It passes that count to
+[`setThreadNum` in the pinned Drogon source](https://github.com/drogonframework/drogon/blob/571161281fb14bc583a33d84b527985cb7b084cf/lib/src/HttpAppFrameworkImpl.cc#L348-L357)
+(checked 2026-12-07). The launcher does not change the process's affinity.
+Do not use fractional quotas or a wider affinity set for this series:
 set both to the intended allocation, for example `--cpus=2 --cpuset-cpus=0-1` for two vCPUs.
 Keep one aggregate 1 GiB app memory limit. Use `PROFILE=catalog-lean` for the Catalog page
 and the ordinary empty profile for `catalog-v1` JSON. Preserve the fixture and upstream
@@ -99,7 +101,8 @@ settings; account for the upstream in its own CPU and memory budget.
 In an untimed control, read `cpu.max`, `cpuset.cpus.effective` and `memory.max` and check the
 process census and every app thread's affinity before and after requests. Count
 `DrogonIoLoop` threads separately from all app threads: the I/O setting is not a thread limit.
-Local built-image checks saw one process and N I/O threads for N vCPUs. Fixture reads left
+[Local built-image checks on #1445 Benchmark: qualify fair multicore worker deployments across frameworks](https://github.com/corten-run/corten/issues/1445#issuecomment-7446772046)
+saw one process and N I/O threads for N vCPUs. Fixture reads left
 N+1 threads including the main thread. HTTP-backed reads left N+13, still within the same
 affinity and shared app budget. These are local observations, not guarantees about other
 hosts or a measurement of core utilization. A non-series control with two eligible CPUs
