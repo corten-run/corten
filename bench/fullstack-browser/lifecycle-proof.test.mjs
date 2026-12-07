@@ -7,8 +7,187 @@ import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { chromium } from "@playwright/test";
 import { PlatformLifecycle, validatePlatformRetirement, classifyNoJSRequests } from "./lifecycle.mjs";
+import { replayWorkerAbsence } from "./native-lifetimes.mjs";
+import { launchNativeChromium } from "./run.mjs";
 import { ResourceAudit, installResourceObserver } from "./resources.mjs";
 import { nativeDOM } from "./observe.mjs";
+
+test("pinned full Chromium accounts for its startup omnibox across a document replacement", { timeout: 30000 }, async () => {
+  const server = createServer((req, res) => {
+    if (req.url === "/favicon.ico") { res.writeHead(204); res.end(); return; }
+    res.setHeader("content-type", "text/html");
+    res.end("<!doctype html><h1>Apparatus fixture</h1>");
+  });
+  server.listen(0, "127.0.0.1"); await once(server, "listening");
+  let browser;
+  try {
+    ({ browser } = await launchNativeChromium(chromium));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    let observedStartup = false;
+    for (const [javaScriptEnabled, transientWorker] of [[true, false], [false, false], [true, true]]) {
+      const context = await browser.newContext({ javaScriptEnabled, serviceWorkers: "block" });
+      try {
+        await context.addInitScript(installResourceObserver);
+        const page = await context.newPage(), cdp = await context.newCDPSession(page);
+        const targets = await browser.newBrowserCDPSession();
+        const journal = new PlatformLifecycle(cdp, targets, { javaScriptEnabled });
+        await journal.enable(); await journal.enableDomains();
+        let workerId;
+        if (transientWorker) {
+          const created = once(targets, "Target.targetCreated");
+          await page.evaluate(() => new Promise((resolve, reject) => {
+            const script = URL.createObjectURL(new Blob(["postMessage('ready')"], { type: "text/javascript" }));
+            const worker = new Worker(script);
+            worker.onmessage = () => {
+              globalThis.stopFixtureWorker = () => { worker.terminate(); URL.revokeObjectURL(script); };
+              resolve();
+            };
+            worker.onerror = reject;
+          }));
+          const [{ targetInfo }] = await created;
+          assert.equal(targetInfo.type, "worker"); workerId = targetInfo.targetId;
+          const destroyed = once(targets, "Target.targetDestroyed");
+          await page.evaluate(() => globalThis.stopFixtureWorker());
+          assert.equal((await destroyed)[0].targetId, workerId);
+        }
+        await journal.startObservation(); journal.markApplicationStart();
+        const audit = new ResourceAudit(page, cdp, javaScriptEnabled, journal);
+        const observe = async (path) => {
+          await page.goto(base + path);
+          const resources = await audit.checkpoint();
+          await journal.recordDocument({ observer: randomUUID(), scope: resources.scope, url: { path }, native: await page.evaluate(nativeDOM) }, resources);
+          return resources.realm;
+        };
+        const realm = await observe("/before"), retiredAt = performance.now();
+        await observe("/after");
+        await journal.finishObservation({ observationMs: 100, realms: [realm] });
+        const saved = JSON.parse(JSON.stringify(journal.snapshot())), options = { realm, retiredAt, observationMs: 100 };
+        const startup = saved.events.find((e) => e.event === "Target.targetCreated" && e.type === "browser_ui" && e.context === saved.target.context);
+        if (startup) assert.equal(startup.startupOmnibox, true);
+        const workers = replayWorkerAbsence(saved), platform = validatePlatformRetirement(saved, options);
+        if (transientWorker) {
+          const initial = saved.events.findIndex((e) => e.event === "Target.getTargets" && e.phase === "initial");
+          assert.ok(saved.events.slice(0, initial).some((e) => e.event === "Target.targetCreated" && e.target === workerId && e.context === saved.target.context));
+          assert.ok(saved.events.slice(0, initial).some((e) => e.event === "Target.targetDestroyed" && e.target === workerId));
+          assert.ok(saved.events.filter((e) => e.event === "Target.getTargets").every((e) => e.targets.every((t) => t.target !== workerId)));
+          assert.ok(workers.blocked.includes("worker-present-proof-missing"));
+          assert.equal(platform.outcome, "unknown");
+          assert.ok(platform.reasons.some((reason) => reason.includes("lacks complete owned page coverage")));
+          continue;
+        }
+        assert.equal(workers.status, "verified", workers.blocked.join("; "));
+        assert.equal(platform.outcome, "proved", platform.reasons.join("; "));
+        if (startup) observedStartup = true;
+
+        const startupMutations = [
+          ["unidentified browser UI", (j, row, inventories) => { delete row.startupOmnibox; inventories.forEach((t) => { delete t.startupOmnibox; }); }],
+          ["missing discovery", (j, row) => { j.events.splice(j.events.indexOf(row), 1); }],
+          ["filtered discovery", (j) => { j.events.find((e) => e.event === "Target.setDiscoverTargets").params.filter = []; }],
+          ["late discovery", (j, row) => {
+            j.events.splice(j.events.indexOf(row), 1);
+            row.receivedAt = j.boundaries.applicationStartedAt;
+            j.events.splice(j.events.findIndex((e) => e.receivedAt >= row.receivedAt), 0, row);
+          }],
+          ["creation after acknowledgement on a tied timestamp", (j, row) => {
+            j.events.splice(j.events.indexOf(row), 1);
+            const ack = j.events.findIndex((e) => e.event === "Target.setDiscoverTargets");
+            row.receivedAt = j.events[ack].receivedAt;
+            j.events.splice(ack + 1, 0, row);
+          }],
+          ["acknowledgement after initial inventory on a tied timestamp", (j) => {
+            const [ack] = j.events.splice(j.events.findIndex((e) => e.event === "Target.setDiscoverTargets"), 1);
+            const initial = j.events.findIndex((e) => e.event === "Target.getTargets" && e.phase === "initial");
+            ack.receivedAt = j.events[initial].receivedAt = j.events[initial].startedAt;
+            j.events.splice(initial + 1, 0, ack);
+          }],
+          ["changed identity", (j, row, inventories) => { inventories[1].target = "replacement-ui"; }],
+          ["app opener", (j, row) => { row.opener = j.target.target; }],
+          ["same-ID change", (j, row) => { j.events.splice(j.events.indexOf(row) + 1, 0, { ...row, event: "Target.targetInfoChanged" }); }],
+          ...["browser_ui", "page", "service_worker"].map((type) => [`additional ${type}`, (j, row) => {
+            const initial = j.events.find((e) => e.phase === "initial" && e.event === "Target.getTargets");
+            initial.targets.push({ target: "extra-target", context: row.context, type });
+          }]),
+        ];
+        for (const [name, change] of [
+          ...(startup ? startupMutations : []),
+          ["destruction with no creation between discovery and initial inventory", (j) => {
+            const i = j.events.findIndex((e) => e.event === "Target.setDiscoverTargets");
+            j.events.splice(i + 1, 0, { event: "Target.targetDestroyed", receivedAt: j.events[i].receivedAt, target: "never-discovered" });
+          }],
+          ["change with no creation between inventories", (j) => {
+            const i = j.events.findIndex((e) => e.event === "Target.getTargets" && e.phase === "initial");
+            const receivedAt = j.events[i].receivedAt, target = "never-discovered";
+            j.events.splice(i + 1, 0,
+              { event: "Target.targetInfoChanged", receivedAt, target, context: "other-context", type: "page" },
+              { event: "Target.targetDestroyed", receivedAt, target });
+          }],
+          ...["Page.frameNavigated", "Runtime.executionContextCreated"].flatMap((event) =>
+            ["tied terminal inventory", "at the seal"].map((when) => [`${event} after ${when}`, (j) => {
+              const i = j.events.findIndex((e) => e.event === "Target.getTargets" && e.phase === "terminal");
+              const row = { event, frame: "unobserved-child", receivedAt: when === "at the seal" ? j.boundaries.endedAt : j.events[i].receivedAt };
+              if (when === "at the seal") j.events.push(row); else j.events.splice(i + 1, 0, row);
+            }])),
+          ["owned page destroyed after terminal inventory but before seal", (j) => {
+            const terminal = j.events.findLast((e) => e.event === "Target.getTargets" && e.phase === "terminal");
+            assert.ok(terminal.receivedAt < j.boundaries.endedAt);
+            j.events.push({ event: "Target.targetDestroyed", receivedAt: j.boundaries.endedAt, target: j.target.target });
+          }],
+          ...[null, "never-discovered"].map((target) => [`unmatched destruction before seal (${target})`, (j) => {
+            j.events.push({ event: "Target.targetDestroyed", receivedAt: j.boundaries.endedAt, target });
+          }]),
+        ]) {
+          const copy = structuredClone(saved), row = copy.events.find((e) => e.event === "Target.targetCreated" && e.target === startup?.target);
+          const inventories = copy.events.filter((e) => e.event === "Target.getTargets").map((e) => e.targets.find((t) => t.target === row?.target));
+          change(copy, row, inventories);
+          assert.equal(replayWorkerAbsence(copy).status, "blocked", name);
+          assert.equal(validatePlatformRetirement(copy, options).outcome, "unknown", name);
+        }
+        const afterSeal = structuredClone(saved);
+        afterSeal.events.push({ event: "Target.targetDestroyed", receivedAt: afterSeal.boundaries.endedAt + 1, target: afterSeal.target.target });
+        assert.equal(replayWorkerAbsence(afterSeal).status, "verified", "teardown after sealing is not a workload event");
+        assert.equal(validatePlatformRetirement(afterSeal, options).outcome, "proved", "teardown after sealing is not a workload event");
+      } finally { await context.close(); }
+    }
+    assert.ok(observedStartup, "at least one real worker-free context must expose the Chromium startup omnibox");
+  } finally { await browser?.close(); server.close(); }
+});
+
+test("filtered full Chromium discovery cannot hide a real application worker", { timeout: 30000 }, async () => {
+  const { browser } = await launchNativeChromium(chromium);
+  try {
+    const page = await browser.newPage(), cdp = await page.context().newCDPSession(page);
+    const witness = await browser.newBrowserCDPSession();
+    const { targetInfo } = await cdp.send("Target.getTargetInfo");
+    await page.evaluate(() => new Promise((resolve, reject) => {
+      const worker = new Worker(URL.createObjectURL(new Blob(["postMessage('ready')"], { type: "text/javascript" })));
+      globalThis.workerUnderTest = worker;
+      worker.onmessage = resolve; worker.onerror = reject;
+    }));
+    const workers = async () => (await witness.send("Target.getTargets")).targetInfos.filter((t) =>
+      t.browserContextId === targetInfo.browserContextId && t.type === "worker").map((t) => t.targetId);
+    const before = await workers();
+    assert.equal(before.length, 1);
+    for (const popupVisible of [true, false]) {
+      const targets = await browser.newBrowserCDPSession(), pageSession = await page.context().newCDPSession(page);
+      try {
+        const excluded = popupVisible ? ["worker"] : ["worker", "browser_ui"];
+        const filter = [...excluded.map((type) => ({ type, exclude: true })), {}];
+        const send = targets.send.bind(targets);
+        targets.send = (method, params) => send(method, method === "Target.setDiscoverTargets" ? Object.assign(params, { filter }) : params);
+        const journal = new PlatformLifecycle(pageSession, targets, { javaScriptEnabled: true });
+        await journal.enable(); await journal.enableDomains(); await journal.startObservation(); journal.markApplicationStart();
+        await journal.finishObservation({ observationMs: 25, realms: [] });
+        const saved = journal.snapshot();
+        assert.deepEqual(await workers(), before);
+        const inventories = saved.events.filter((e) => e.event === "Target.getTargets");
+        assert.equal(inventories.length, 2);
+        assert.ok(inventories.every((e) => e.targets.some((t) => t.startupOmnibox) === popupVisible
+          && e.targets.every((t) => t.target !== before[0])));
+        assert.equal(replayWorkerAbsence(saved).status, "blocked", `popup visible: ${popupVisible}`);
+      } finally { await targets.detach(); await pageSession.detach(); }
+    }
+  } finally { await browser.close(); }
+});
 
 test("real no-JS document replacement proves only platform retirement and journals parser failures", { timeout: 30000 }, async (t) => {
   const server = createServer((req, res) => {
@@ -22,7 +201,7 @@ test("real no-JS document replacement proves only platform retirement and journa
     else {
       res.setHeader("content-type", "text/html");
       if (req.url.startsWith("/before?")) res.setHeader("Link", "</site.css>; rel=preload; as=style; nopush, </alternate?token=HEADER-CANARY>; rel=alternate");
-      res.end('<!doctype html><html lang="en-US"><head><link rel="stylesheet" href="/site.css"><link rel="modulepreload" href="/module.js"><link rel="preload" as="fetch" type="application/wasm" href="/page.wasm?secret=WASM-CANARY" crossorigin></head><body>Actual native document</body></html>');
+      res.end('<!doctype html><html lang="en-US"><head><link rel="icon" href="data:,"><link rel="stylesheet" href="/site.css"><link rel="modulepreload" href="/module.js"><link rel="preload" as="fetch" type="application/wasm" href="/page.wasm?secret=WASM-CANARY" crossorigin></head><body>Actual native document</body></html>');
     }
   });
   server.listen(0, "127.0.0.1"); await once(server, "listening");
@@ -45,8 +224,22 @@ test("real no-JS document replacement proves only platform retirement and journa
       await page.goto(base + "/after"); await observe();
       await journal.finishObservation({ observationMs: 25, realms: [before.realm] });
       const snapshot = journal.snapshot(), options = { realm: before.realm, retiredAt, observationMs: 25 }, original = JSON.stringify(snapshot);
+      for (const doc of snapshot.documents) {
+        assert.deepEqual(doc.preloads.map((p) => p.path), ["/module.js", "/page.wasm"]);
+        assert.ok(doc.assets.some((a) => a.type === "Stylesheet" && a.path === "/site.css"));
+      }
+      assert.ok(!snapshot.events.some((e) => e.event === "Network.requestWillBeSent" && e.path === "/favicon.ico"));
       const proof = validatePlatformRetirement(snapshot, options);
       assert.equal(proof.outcome, "proved", JSON.stringify(proof.reasons));
+      assert.ok(snapshot.events.every((row) => row.startupOmnibox !== true && !row.targets?.some((target) => target.startupOmnibox === true)));
+      const unidentified = structuredClone(snapshot);
+      const earlier = unidentified.events.findIndex((e) => e.event === "Target.getTargets" && e.phase === "initial");
+      const receivedAt = unidentified.events[earlier + 1].receivedAt;
+      unidentified.events.splice(earlier + 1, 0,
+        { event: "Target.targetCreated", type: "worker", context: unidentified.target.context, target: null, receivedAt },
+        { event: "Target.targetDestroyed", target: null, receivedAt });
+      assert.equal(replayWorkerAbsence(unidentified).status, "blocked");
+      assert.equal(validatePlatformRetirement(unidentified, options).outcome, "unknown", "missing target identity is not a proved startup popup");
       assert.equal(proof.binding.realm, before.realm); assert.notEqual(proof.binding.loader, proof.replacement.binding.loader);
       assert.ok(proof.nativeFailures.length > 0, "Native blocked preloads stay failed receipts");
       assert.ok(proof.requests.some((r) => r.terminal.event === "Network.loadingFailed"));
