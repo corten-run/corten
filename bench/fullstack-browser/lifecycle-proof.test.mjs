@@ -41,6 +41,7 @@ test("reconcile only Chromium's default icon attempt canceled before the HTTP st
     for (const [path, route, js, explicitType] of [
       ["/js", true, true], ["/no-js", true, false], ["/image", true, false, "Image"],
       ["/fetch", true, true, "Fetch"], ["/prefetch", true, false, "Other"], ["/on-wire", false, true], ["/late-icon", true, true],
+      ["/response-only", true, true],
     ]) await t.test(path, async () => {
       const context = await browser.newContext({ javaScriptEnabled: js, serviceWorkers: "block" });
       try {
@@ -51,9 +52,12 @@ test("reconcile only Chromium's default icon attempt canceled before the HTTP st
         await lifecycle.enable(); network.attachCDP(cdp, lifecycle); await lifecycle.enableDomains();
         await lifecycle.startObservation(); lifecycle.markApplicationStart();
         const audit = new ResourceAudit(page, cdp, js, lifecycle), before = receivedIcons;
-        const normal = path === "/js" || path === "/no-js";
-        await Promise.all([page.goto(base + path),
+        const normal = path === "/js" || path === "/no-js" || path === "/response-only";
+        const [, canceled] = await Promise.all([page.goto(base + path),
           ...(normal ? [once(cdp, "Network.loadingFailed", { signal: AbortSignal.timeout(2500) })] : [])]);
+        if (path === "/response-only") cdp.emit("Network.responseReceivedExtraInfo", {
+          requestId: canceled[0].requestId, statusCode: 204, headers: { "set-cookie": "must-not-be-retained" },
+        });
         const resources = await audit.checkpoint();
         const dom = { observer: randomUUID(), scope: resources.scope, url: { path }, native: await page.evaluate(nativeDOM) };
         await lifecycle.recordDocument(dom, resources);
@@ -80,6 +84,12 @@ test("reconcile only Chromium's default icon attempt canceled before the HTTP st
           ...(landingSettledAt === undefined ? {} : { nativeCleanup: { navigation: { at: j.boundaries.applicationStartedAt }, landingSettledAt } }) };
         const result = reconcileNativeNetwork(e, !js);
         if (explicitType || !route) { assert.equal(result.outcome, "unknown"); return; }
+        if (path === "/response-only") {
+          const receipt = j.events.find((row) => row.event === "Network.responseReceivedExtraInfo" && row.request === dispatch.request);
+          assert.deepEqual(Object.keys(receipt ?? {}).sort(), ["event", "receivedAt", "request"]);
+          assert.equal(result.outcome, "unknown", "a response on the wire replaces the pre-wire interpretation");
+          return;
+        }
         if (path === "/late-icon") {
           assert.ok(dispatch.receivedAt > j.boundaries.terminalStartedAt && dispatch.receivedAt > landingSettledAt);
           assert.equal(result.outcome, "unknown");
@@ -106,6 +116,10 @@ test("reconcile only Chromium's default icon attempt canceled before the HTTP st
           (copy) => {
             const i = copy.events.findIndex((x) => x.request === dispatch.request && x.event === dispatch.event);
             copy.events.splice(i + 1, 0, { event: "Network.requestWillBeSentExtraInfo", request: dispatch.request, at: dispatch.at, receivedAt: dispatch.receivedAt });
+          },
+          (copy) => {
+            const i = copy.events.findIndex((x) => x.request === dispatch.request && x.event === dispatch.event);
+            copy.events.splice(i + 1, 0, { event: "Network.responseReceivedExtraInfo", request: dispatch.request, receivedAt: dispatch.receivedAt });
           },
           (copy) => {
             const terminal = copy.events.findIndex((x) => x.request === dispatch.request && x.event === "Network.loadingFailed");
@@ -189,6 +203,23 @@ test("Home cannot account for a pre-wire icon from the outgoing item document", 
         replay.reason ?? "The outgoing icon must not be attributed to Home");
       assert.equal(reconcileNativeNetwork(saved, false).outcome, old ? "unknown" : "reconciled");
       if (old) assert.match(replay.reason, /Native-only icon attempt lacks an in-window/);
+      else {
+        const journal = saved.platformLifecycle, end = journal.boundaries.terminalStartedAt, start = cleanup.landingSettledAt;
+        assert.ok(start < end);
+        const moved = journal.events.filter((e) => e.request === icon.request && [icon.event, terminal.event].includes(e.event));
+        assert.equal(moved.length, 2);
+        journal.events = journal.events.filter((e) => !moved.includes(e));
+        for (let i = 0; i < moved.length; i++) {
+          const receivedAt = start + (end - start) * (i + 1) / 3;
+          assert.ok(start < receivedAt && receivedAt < end);
+          const index = journal.events.findIndex((e) => e.receivedAt > receivedAt);
+          assert.ok(index >= 0);
+          journal.events.splice(index, 0, { ...moved[i], receivedAt });
+        }
+        const late = reconcileNativeNetwork(saved, false);
+        assert.equal(late.outcome, "unknown");
+        assert.ok(late.reasons.some((reason) => reason.includes("in-window action or landing document assignment")));
+      }
     });
   } finally {
     await browser?.close();

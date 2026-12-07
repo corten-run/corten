@@ -397,6 +397,7 @@ export class PlatformLifecycle {
         noSpeculativePurpose: e.headers !== null && typeof e.headers === "object" && !Array.isArray(e.headers)
           && !Object.keys(e.headers).some((key) => /^(sec-purpose|purpose)$/i.test(key)),
       } : {}) }));
+    cdp.on("Network.responseReceivedExtraInfo", (e) => record("Network.responseReceivedExtraInfo", { request: e.requestId }));
     cdp.on("Network.responseReceived", (e) => {
       const style = this.contextConfiguration.javaScriptEnabled === false && e.type === "Document" ? stylePreloadHashes(e.response) : [];
       record("Network.responseReceived", { request: e.requestId, frame: e.frameId ?? null, loader: e.loaderId, type: e.type, status: e.response.status, at: e.timestamp,
@@ -1102,7 +1103,7 @@ function canceledBrowserIcons(journal, requests) {
           && d.receivedAt <= response.receivedAt && response.receivedAt <= commit.receivedAt && commit.receivedAt <= terminal.receivedAt)
         && journal.documents?.some((doc) => defaultIconForDocument(e, doc)
           && doc.observedAt >= commit.receivedAt && doc.observedAt <= journal.boundaries.endedAt)) bound.add(e);
-    } else if (["Network.requestWillBeSentExtraInfo", "Network.responseReceived", "Network.loadingFinished",
+    } else if (["Network.requestWillBeSentExtraInfo", "Network.responseReceivedExtraInfo", "Network.responseReceived", "Network.loadingFinished",
       "native-document-body", "native-response-body"].includes(e.event)) contradicted.add(e.request);
   }
   return new Set([...bound].filter((d) => !contradicted.has(d.request)));
