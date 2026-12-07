@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import * as contract from "./cloud-contract.mjs";
 import { digest } from "./cloud-local.mjs";
-import { bootstrapProviderMode, providerBaseMode } from "./cloud-options.mjs";
+import { bootstrapProviderMode, preloginUserDataFor, providerBaseMode, providerUserData } from "./cloud-options.mjs";
 import { accountId, commit, context, harness, syntheticCatalogProvider, syntheticPlacement } from "./cloud-fixtures.mjs";
 import { productionPlan } from "./cloud-production.mjs";
 import { bootstrapMarker, bootstrapReadScript, remoteFiles } from "./cloud-remote.mjs";
@@ -39,11 +39,12 @@ test("fresh monitored JSON API and Browser keepalives do not change placement or
       const fleet = single(group, offlineHandoff ? { offlineHandoff } : {});
       const base = contract.fleetCreateMode(group, fleet);
       const mode = bootstrapProviderMode(base, fleet);
-      const enabled = !offlineHandoff && ["json-api", "fullstack-browser"].includes(group);
-      assert.equal(mode, enabled ? `${base}+ssh-keepalive` : base);
+      const policy = offlineHandoff ? undefined : group === "json-api" ? true : group === "fullstack-browser" ? "browser-5s" : undefined;
+      assert.equal(mode, policy === true ? `${base}+ssh-keepalive` : policy ? `${base}+ssh-keepalive5` : base);
       assert.equal(providerBaseMode(mode), base);
-      if (!enabled) continue;
-      const original = state(fleet), marked = { ...original, sshKeepalive: true };
+      assert.equal(providerUserData(mode), preloginUserDataFor(policy));
+      if (!policy) continue;
+      const original = state(fleet), marked = { ...original, sshKeepalive: policy };
       assert.deepEqual(contract.remoteFiles(marked), contract.remoteFiles(original));
       assert.deepEqual(remoteFiles(marked), remoteFiles(original));
     }
@@ -51,6 +52,7 @@ test("fresh monitored JSON API and Browser keepalives do not change placement or
   const full = contract.fleetPlan({ ...input("json-api"), tokens }, at, contract.host.region, { stagedPlacement: true });
   assert.equal(bootstrapProviderMode("dedicated", full), "dedicated");
   assert.throws(() => providerBaseMode("legacy+ssh-keepalive"), /dedicated allocation/);
+  assert.throws(() => providerBaseMode("legacy+ssh-keepalive5"), /dedicated allocation/);
 });
 
 test("an independent json-api fleet saved with the marker reserves c-16/sfo2 and passes the layout to its campaign", () => {

@@ -45,7 +45,7 @@ use bytes::Bytes;
 use http::{header, HeaderMap, HeaderValue, StatusCode};
 use http_body::Body as HttpBody;
 
-use crate::{body::Body, response::Response};
+use crate::{assets::PendingMatch, body::Body, response::Response};
 
 /// Bodies smaller than this are sent as they are: compression would not save a packet.
 pub(crate) const MIN_SIZE: u64 = 1024;
@@ -298,7 +298,7 @@ pub(crate) fn negotiate(headers: &HeaderMap) -> Accepts {
 
 /// `res` compressed for what the request accepts when it is worth it: a body compressed before
 /// ([`Stored`]) is sent in the form made for it, anything else is compressed now.
-pub(crate) async fn finish(mut res: Response, accepts: Accepts, pending: Option<Box<crate::assets::PendingMatch>>) -> Response {
+pub(crate) async fn finish(mut res: Response, accepts: Accepts, pending: Option<Box<PendingMatch>>) -> Response {
     let coding = accepts.now();
     // Another server's answer goes on as it came: its encoding is the upstream's (#205).
     if res.extensions().get::<crate::answer::Relayed>().is_some() {
@@ -307,32 +307,28 @@ pub(crate) async fn finish(mut res: Response, accepts: Accepts, pending: Option<
     let headers = res.headers();
     let essence = headers.get(header::CONTENT_TYPE).map_or("", response_type);
     if essence == "text/event-stream" {
-        return stream(res, accepts.streamed());
+        return stream(res, accepts.streamed(), pending.as_deref());
     }
     // A `Media::stream`: a chunk at a time as it comes, never collected, when its type is worth
     // it. Only a body of no stated size can be one, so a buffered answer pays one size check.
     if http_body::Body::size_hint(res.body()).exact().is_none() && res.extensions().get::<crate::answer::Streamed>().is_some() {
         if !varies_as(essence, headers) || headers.contains_key(header::CONTENT_ENCODING) {
-            return res;
+            return finish_unencoded(res, pending.as_deref());
         }
         // One whose length is too small to be worth it keeps it, as a buffered body does.
         let length = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
         if length.is_some_and(|n| n < MIN_SIZE) {
-            let (mut parts, body) = res.into_parts();
-            vary(&mut parts.headers);
-            return Response::from_parts(parts, body);
+            vary(res.headers_mut());
+            return finish_unencoded(res, pending.as_deref());
         }
-        return stream(res, accepts.streamed());
+        return stream(res, accepts.streamed(), pending.as_deref());
     }
     if !varies_as(essence, headers)
         || headers.contains_key(header::CONTENT_ENCODING)
         || headers.contains_key(header::CONTENT_RANGE)
         || matches!(res.status(), StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED)
     {
-        if let Some(pending) = pending {
-            crate::assets::finish_match(&pending, &mut res, false);
-        }
-        return res;
+        return finish_unencoded(res, pending.as_deref());
     }
     vary(res.headers_mut());
     let coding = coding.filter(|_| res.body().size_hint().exact().is_some_and(|n| n >= MIN_SIZE));
@@ -358,6 +354,13 @@ pub(crate) async fn finish(mut res: Response, accepts: Accepts, pending: Option<
     parts.headers.remove(header::ACCEPT_RANGES);
     weaken_etag(&mut parts.headers);
     Response::from_parts(parts, body)
+}
+
+fn finish_unencoded(mut res: Response, pending: Option<&PendingMatch>) -> Response {
+    if let Some(pending) = pending {
+        crate::assets::finish_match(pending, &mut res, false);
+    }
+    res
 }
 
 pub(crate) fn weaken_etag(headers: &mut HeaderMap) {
@@ -391,18 +394,27 @@ fn encode_buffered(extensions: &http::Extensions, bytes: &Bytes, accepts: Accept
 /// streamed `Media`, one chunk at a time. Each is flushed, so the client can use it at once, and
 /// a body that ends ends its coding too (zstd's frame, gzip's trailer), so a decoder that checks
 /// for the end takes it as whole; one that fails is cut where it failed, without that end.
-fn stream(res: Response, coding: Option<Coding>) -> Response {
+fn stream(mut res: Response, coding: Option<Coding>, pending: Option<&PendingMatch>) -> Response {
     let headers = res.headers();
     if headers.contains_key(header::CONTENT_ENCODING) || headers.get(header::CACHE_CONTROL).is_some_and(no_transform) {
+        return finish_unencoded(res, pending);
+    }
+    vary(res.headers_mut());
+    let Some(coder) = coding.and_then(StreamCoder::new) else {
+        return finish_unencoded(res, pending);
+    };
+    // Budget refusal leaves the stream unencoded. Once a coder is available, settle the
+    // condition with that selection before wrapping or pulling the body.
+    if pending.is_some_and(|pending| crate::assets::finish_match(pending, &mut res, true)) {
+        // Unlike buffered coding, the stream path did not reject a middleware-added range.
+        res.headers_mut().remove(header::CONTENT_RANGE);
         return res;
     }
     let (mut parts, body) = res.into_parts();
-    vary(&mut parts.headers);
-    let Some(coder) = coding.and_then(StreamCoder::new) else {
-        return Response::from_parts(parts, body);
-    };
     parts.headers.insert(header::CONTENT_ENCODING, coder.coding().header());
     parts.headers.remove(header::CONTENT_LENGTH);
+    parts.headers.remove(header::ACCEPT_RANGES);
+    weaken_etag(&mut parts.headers);
     let chunks = futures_util::stream::unfold(Some((body.into_data_stream(), coder)), |state| async move {
         let (mut data, mut coder) = state?;
         loop {
@@ -578,12 +590,14 @@ fn no_transform(line: &HeaderValue) -> bool {
 /// compared with those before it is split, and a test holds the two to what splitting them finds.
 pub(crate) fn vary(headers: &mut HeaderMap) {
     fn covers(line: &HeaderValue) -> bool {
-        let bytes = line.as_bytes();
-        bytes != crate::page::VARY.as_bytes()
-            && bytes != crate::page::VARY_LANGUAGE.as_bytes()
-            && line
+        match line.as_bytes() {
+            // An asset's own line can pass through middleware to the final encoder unchanged.
+            b"accept-encoding" => true,
+            text if text == crate::page::VARY.as_bytes() || text == crate::page::VARY_LANGUAGE.as_bytes() => false,
+            _ => line
                 .to_str()
-                .is_ok_and(|v| v.split(',').map(str::trim_ascii).any(|f| f.eq_ignore_ascii_case("accept-encoding") || f == "*"))
+                .is_ok_and(|v| v.split(',').map(str::trim_ascii).any(|f| f.eq_ignore_ascii_case("accept-encoding") || f == "*")),
+        }
     }
     const ENCODING: HeaderValue = HeaderValue::from_static("accept-encoding");
     // An entry reserves even for an occupied key. Use it for an ordinary answer with a spare slot;
@@ -661,7 +675,7 @@ impl Precompressed {
         }
     }
 
-    fn worth_coding(&self) -> bool {
+    pub(crate) fn worth_coding(&self) -> bool {
         compressible(crate::api::media_type(self.content_type)) && (self.identity.len() as u64) >= MIN_SIZE
     }
 
@@ -892,6 +906,18 @@ mod tests {
                     assert_eq!(headers.capacity(), capacity, "full={full}, before={before:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn vary_keeps_an_existing_encoding_field_or_wildcard() {
+        for line in ["accept-encoding", "Accept-Encoding", "User-Agent, Accept-Encoding", " * "] {
+            let mut headers = HeaderMap::new();
+            headers.append(header::VARY, HeaderValue::from_static("origin"));
+            headers.append(header::VARY, HeaderValue::from_static(line));
+            let original = headers.clone();
+            vary(&mut headers);
+            assert_eq!(headers, original);
         }
     }
 

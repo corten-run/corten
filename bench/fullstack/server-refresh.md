@@ -234,6 +234,18 @@ Phoenix's Jason setting, other lock entries and the separate Live Phoenix app
 stay unchanged. This changes an input for new builds, not saved results; it does
 not imply a speedup.
 
+### Phoenix number and HTML test patches (2026-12-07)
+
+The Fullstack Phoenix lock advances [`ex_cldr_numbers` to 2.38.5](https://hex.pm/api/packages/ex_cldr_numbers/releases/2.38.5)
+and takes [`cldr_utils` 2.29.8](https://hex.pm/api/packages/cldr_utils/releases/2.29.8),
+its new minimum. The [number formatter patch](https://github.com/elixir-cldr/cldr_numbers/blob/v2.38.5/CHANGELOG.md)
+corrects implicit negative signs; the app still supplies its explicit negative
+currency pattern. [`lazy_html` 0.1.16](https://hex.pm/api/packages/lazy_html/releases/0.1.16)
+is test-only and is not installed by the production release. The app's
+dependency ranges, transport pins and the separate Live Phoenix lock stay
+unchanged. The two CLDR entries are changed inputs for future Phoenix builds;
+they do not change older results or establish a performance difference.
+
 ## Python adapter refresh (2026-11-30)
 
 This slice of [#1384 bench/fullstack's apps are a patch or minor behind their frameworks' current releases, and its Corten apps use reqwest 0.12 while axum + Maud uses 0.13](https://github.com/corten-run/corten/issues/1384)
@@ -437,10 +449,36 @@ builds install the gem, but only Fullstack Rails loads it at boot. This refresh
 does not measure build or boot time. Existing results and reservations retain
 their original inputs.
 
-## FastAPI framework patch (2026-12-04)
+## FastAPI framework patches (2026-12-04 and 2026-12-06)
 
 The FastAPI benchmark app takes [FastAPI 0.165.1](https://github.com/fastapi/fastapi/releases/tag/0.165.1),
 which fixes multiple upload pickers in Swagger UI and updates translations.
 The app retains Uvicorn, OpenTelemetry and the Python image pins. The FastAPI
 patch changes a future build input, not a saved result or pinned reservation.
 No performance effect was measured.
+
+The FastAPI benchmark app then takes [FastAPI 0.165.2](https://github.com/fastapi/fastapi/releases/tag/0.165.2),
+which supports the public OpenTelemetry 1.46 logging API. OpenTelemetry 1.46.1,
+Uvicorn, the Python image, and the production command keep their existing pins
+or settings. This changes future FastAPI builds, not saved results or pinned
+reservations. No performance effect was measured.
+
+## Gin catalog and marketplace Go modules (2026-12-05)
+
+The Fullstack Gin app moves to [currency 1.5.1](https://github.com/bojanz/currency/releases/tag/v1.5.1)
+and [x/net 0.63.0](https://proxy.golang.org/golang.org/x/net/@v/v0.63.0.mod).
+Currency brings CLDR 49 and requires apd 3.2.3. The Gin, templ, Go image and Live Gin
+pins stay unchanged. This changes future build inputs, including locale data, without
+changing the workload contract. Saved runs retain their measured source and images;
+this refresh does not establish a timing change.
+
+## Matched Django Granian patch (2026-12-06)
+
+The matched WSGI and ASGI images take
+[Granian 2.8.10](https://github.com/emmett-framework/granian/releases/tag/v2.8.10),
+which fixes TLS key loading and updates Prometheus handling and dependencies.
+The default Gunicorn and Live Uvicorn dependency pins and commands stay unchanged,
+as do both matched profiles' launch settings. Fresh default builds still copy the
+changed source files into their image, but do not install Granian. Saved results
+and pinned reservations retain their original inputs. No performance effect was
+measured.

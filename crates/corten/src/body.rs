@@ -11,6 +11,8 @@ use bytes::Bytes;
 use futures_util::{Stream, TryStream};
 use http_body::{Frame, SizeHint};
 
+use crate::assets::PendingMatch;
+
 /// Why a body could not be read or sent: the connection broke, or the stream it came from failed.
 pub(crate) type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -34,12 +36,16 @@ trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send + 'static {
     fn held(&self) -> Option<&Bytes> {
         None
     }
+
+    fn take_asset_match(self: Pin<&mut Self>) -> Option<Box<PendingMatch>> {
+        None
+    }
 }
 
 /// The whole body, sent as one piece.
-struct Whole<const RECEIVED: bool>(Bytes);
+struct Whole<const RECEIVED: bool, M = ()>(Bytes, M);
 
-impl<const RECEIVED: bool> http_body::Body for Whole<RECEIVED> {
+impl<const RECEIVED: bool, M: Unpin> http_body::Body for Whole<RECEIVED, M> {
     type Data = Bytes;
     type Error = BoxError;
 
@@ -70,6 +76,20 @@ impl<const RECEIVED: bool> Piece for Whole<RECEIVED> {
     }
 }
 
+impl Piece for Whole<false, Option<Box<PendingMatch>>> {
+    fn whole_mut(self: Pin<&mut Self>, _include_received: bool) -> Option<&mut Bytes> {
+        Some(&mut self.get_mut().0)
+    }
+
+    fn held(&self) -> Option<&Bytes> {
+        Some(&self.0)
+    }
+
+    fn take_asset_match(self: Pin<&mut Self>) -> Option<Box<PendingMatch>> {
+        self.get_mut().1.take()
+    }
+}
+
 impl Body {
     /// A body read from `body`, as it comes.
     pub fn new<B>(body: B) -> Self
@@ -88,7 +108,7 @@ impl Body {
     /// A complete incoming frame. If the app returns it as its answer, it is still a received
     /// stream, not an app-created whole answer for `held` or `held_mut`.
     pub(crate) fn received(bytes: Bytes) -> Self {
-        Body(Some(Box::pin(Whole::<true>(bytes))))
+        Body(Some(Box::pin(Whole::<true>(bytes, ()))))
     }
 
     /// Take bytes already in memory, including a complete incoming frame. A streamed body is left untouched.
@@ -97,6 +117,16 @@ impl Body {
             None => Some(Bytes::new()),
             Some(body) => body.as_mut().whole_mut(true).map(std::mem::take),
         }
+    }
+
+    /// An asset still awaiting its conditional check. The route wrapper takes the check
+    /// before returning the original bytes to middleware.
+    pub(crate) fn conditional_asset(bytes: Bytes, pending: Box<PendingMatch>) -> Self {
+        Body(Some(Box::pin(Whole::<false, _>(bytes, Some(pending)))))
+    }
+
+    pub(crate) fn take_asset_match(&mut self) -> Option<Box<PendingMatch>> {
+        self.0.as_mut()?.as_mut().take_asset_match()
     }
 
     /// A body with nothing in it.
@@ -212,7 +242,7 @@ macro_rules! whole {
         impl From<$ty> for Body {
             fn from(bytes: $ty) -> Self {
                 let bytes = Bytes::from(bytes);
-                if bytes.is_empty() { Body::empty() } else { Body(Some(Box::pin(Whole::<false>(bytes)))) }
+                if bytes.is_empty() { Body::empty() } else { Body(Some(Box::pin(Whole::<false>(bytes, ())))) }
             }
         }
     )*};

@@ -297,6 +297,25 @@ test("standalone Fullstack build and droplet tooling keep Corten parity and the 
   assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/check-app.mjs"]), { apps: allApps, json: true });
 });
 
+test("a standalone Fullstack summary change keeps Corten parity, JSON and the evidence gates", () => {
+  const summary = "bench/fullstack/summarize.mjs";
+  const roundTest = "bench/fullstack/round.test.mjs";
+  const reportChange = [summary, roundTest, "bench/fullstack/README.md",
+    "changelog.d/branch-i1321-browser-heap-1.md"];
+  for (const paths of [[summary], reportChange]) {
+    assert.deepEqual(selectScope(allApps, paths), { apps: ["corten"], json: true });
+    assert.equal(selectEvidence(paths), true);
+    assert.equal(selectKernel(paths), true);
+    assert.equal(selectRequestCost(paths), false);
+  }
+  assert.ok(packageScripts.check.split(" ").includes(roundTest));
+  assert.deepEqual(selectScope(allApps, [...reportChange, "bench/fullstack/apps/astro/package-lock.json"]),
+    { apps: ["corten", "astro"], json: true });
+  assert.deepEqual(selectScope(allApps, [...reportChange, "bench/fullstack/check-app.mjs"]),
+    { apps: allApps, json: true });
+  assert.deepEqual(selectScope(allApps, [summary + ".bak"]), { apps: allApps, json: true });
+});
+
 test("the server refresh note keeps Corten, JSON and the affected apps without widening their scope", () => {
   const note = "bench/fullstack/server-refresh.md";
   assert.deepEqual(selectScope(allApps, [note]), { apps: ["corten"], json: true });
@@ -1474,13 +1493,21 @@ test("Rust CI reuses only a green exact main base for an audited prose diff", as
   }
 });
 
-test("Rust reuse for standalone Node adapters requires an audited app group and a verified base", async t => {
+test("Rust reuse for standalone adapter pins requires an audited app group and a verified base", async t => {
   const { cwd, git, write, commit, merge } = fixture(t);
   const astro = "bench/fullstack/apps/astro/";
   const nuxt = "bench/fullstack/apps/nuxt/";
   const svelte = "bench/fullstack/apps/sveltekit/";
   const react = "bench/fullstack/apps/react-router/";
   const tanstack = "bench/fullstack/apps/tanstack-start/";
+  const fastapi = "bench/fullstack/apps/fastapi/";
+  const django = "bench/fullstack/apps/django/";
+  const gin = "bench/fullstack/apps/gin/";
+  const python = [fastapi + "requirements.txt", django + "requirements.txt", django + "requirements-matched.txt"];
+  const go = [gin + "go.mod", gin + "go.sum"];
+  const fastapiReadme = fastapi + "README.md";
+  const djangoGuide = django + "production.md";
+  const liveGin = "bench/live/apps/gin/go.sum";
   const manifest = astro + "package.json";
   const lock = astro + "package-lock.json";
   const guide = "bench/fullstack/README.md";
@@ -1488,6 +1515,7 @@ test("Rust reuse for standalone Node adapters requires an audited app group and 
   const pair = [react + "package.json", react + "package-lock.json", tanstack + "package.json", tanstack + "package-lock.json"];
   const route = tanstack + "src/routes/index.tsx";
   for (const app of [astro, nuxt, svelte, react, tanstack]) for (const name of ["package.json", "package-lock.json"]) write(app + name);
+  for (const path of [...python, ...go, fastapiReadme, djangoGuide, liveGin]) write(path);
   for (const path of [guide, refresh, route, "package.json", "package-lock.json", "bench/package-lock.json", "Cargo.lock", ".node-version"]) write(path);
   const base = commit();
   const plan = (paths, applyMode, branch = "codex/bench-input-fixture") => {
@@ -1516,15 +1544,27 @@ test("Rust reuse for standalone Node adapters requires an audited app group and 
   for (const paths of [[manifest, lock, refresh, "changelog.d/pr-123-1.md"], [nuxt + "package-lock.json", refresh],
     [svelte + "package.json", svelte + "package-lock.json", guide],
     [react + "package-lock.json", refresh], [tanstack + "package.json", refresh],
-    [...pair, refresh, "changelog.d/pr-123-1.md"]]) {
+    [...pair, refresh, "changelog.d/pr-123-1.md"],
+    [python[0], fastapiReadme, refresh, "changelog.d/pr-123-1.md"],
+    [python[1]], [python[2], djangoGuide, refresh, "changelog.d/pr-123-1.md"], python.slice(1),
+    [go[0]], [...go, refresh, "changelog.d/pr-123-1.md"]]) {
     assert.equal(await canReuseRust(plan(paths), cwd, green), true, paths.join(", "));
   }
   const pure = plan(pair);
   assert.equal(await canReuseRust(pure, cwd, async () => Response.json({ workflow_runs: [] })), false);
+  const pythonOnly = plan([python[0], fastapiReadme, refresh]);
+  assert.equal(await canReuseRust(pythonOnly, cwd, async () => Response.json({
+    workflow_runs: [{ ...verified, head_sha: "a".repeat(40) }],
+  })), false);
   for (const [paths, change, branch] of [
     [[manifest, nuxt + "package-lock.json"]], [[refresh]], [[manifest, "bench/fullstack/other.md"]],
     [[manifest, "bench/workloads/multicore/README.md"]], [[manifest, astro + "src/App.astro"]], [[manifest, guide]],
     [[manifest, "bench/fullstack/apps/nextjs/package.json"]],
+    [[python[0], python[2]]], [[python[2], go[0]]], [[go[1], manifest]], [[...pair, python[0]]],
+    [[fastapiReadme, refresh]], [[djangoGuide]], [[python[0], djangoGuide]], [[python[2], fastapiReadme]],
+    [[python[0], guide]], [[go[0], djangoGuide]], [[liveGin]], [[go[1], liveGin]],
+    [[python[0], fastapi + "app/main.py"]], [[python[2], django + "Dockerfile"]],
+    [[...go, gin + "unused/go.sum"]], [[go[0]], () => makeExecutable(go[0])],
     [[...pair, manifest]], [[...pair, guide]], [[...pair, route]],
     [[...pair, ".node-version"]],
     [pair, () => makeExecutable(react + "package-lock.json")],
@@ -1546,6 +1586,29 @@ test("Rust reuse for standalone Node adapters requires an audited app group and 
     let called = false;
     assert.equal(await canReuseRust(env, cwd, async url => { called = true; return green(url); }), false, paths.join(", "));
     assert.equal(called, false, paths.join(", "));
+  }
+});
+
+test("standalone Python and Gin pins retain their own Catalog parity and Evidence", () => {
+  const notes = ["bench/fullstack/server-refresh.md", "changelog.d/pr-123-1.md"];
+  for (const [app, inputs, guide] of [
+    ["fastapi", ["requirements.txt"], "README.md"],
+    ["django", ["requirements.txt", "requirements-matched.txt"], "production.md"],
+    ["gin", ["go.mod", "go.sum"]],
+  ]) {
+    const prefix = `bench/fullstack/apps/${app}/`;
+    const pins = inputs.map(file => prefix + file);
+    assert.ok(allApps.includes(app));
+    for (const pin of pins) {
+      assert.deepEqual(selectScope(allApps, [pin]), { apps: [app], json: false }, pin);
+      assert.equal(selectEvidence([pin]), true, pin);
+      assert.equal(selectKernel([pin]), true, pin);
+    }
+    const paths = [...pins, ...(guide ? [prefix + guide] : []), ...notes];
+    assert.deepEqual(selectScope(allApps, paths),
+      { apps: allApps.filter(name => name === "corten" || name === app), json: true });
+    assert.equal(selectEvidence(paths), true);
+    assert.equal(selectKernel(paths), true);
   }
 });
 

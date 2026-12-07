@@ -337,9 +337,15 @@ answers any other ([below](#host-names)). What differs:
    reads nothing is read and handled while the answers ahead of it wait (as many `POST`s as
    `GET`s in the same measurement). A non-pipelining proxy limits that run-ahead, but even
    a single request can run after its client leaves with a clean FIN (item 8). HTTP promises
-   a client nothing about a request it got no answer to. An app whose handlers are costly, or
-   change something, should turn the switch off or bound that work itself (for each client, or
-   by how much runs at once).
+   a client nothing about a request it got no answer to. Bound costly or state-changing work for
+   each client or by how much can run at once. With `App::strict_pipelining(true)`, Corten will not
+   start the next request until the previous final answer is written in full and the transport flush
+   succeeds, including when `serve_wrapped` supplies a TLS transport. The same read-ahead limits still
+   apply. This matched hyper's ordering on bodyless pipelines in tests, but is stronger when a
+   request's upload ends with its answer's flush still pending: Corten still waits for the flush.
+   This trades batching for ordering, not a limit on how much work a client can request. It does
+   not wait for the client to read the answer or guarantee that a retried request runs only once.
+   The setting is off by default and has no effect on hyper's connection.
 2. An answer's trailers are not sent, nor a `Trailer` line with them, and a status's reason
    phrase is always its own.
 3. A head that reaches `max_request_head` unfinished and is malformed further on is refused by
@@ -1935,12 +1941,20 @@ instead, whatever its methods: one written as that path, or one with a parameter
 `If-None-Match` is (weakly, a list or `*`), so a proxy that marks it weak still gets a 304.
 The fixed icon uses a weak content tag that stays the same when its background-compressed
 forms become ready. A versioned file's stored Brotli or gzip tag hashes the encoded bytes.
+When Corten selects the validator, a static `304` carries the same tag as the whole `200`,
+including the weak tag of a file compressed as it is sent. Corten can settle revalidation
+after middleware returns, so middleware can see a provisional `200` that is sent as a `304`.
+Middleware that changes the tag depending on the response status must keep its own `200`
+and `304` validators consistent.
 `If-Match` is checked first, before `If-None-Match` or a range: `*` matches an existing file,
 and a list must include the strong tag of the whole representation selected for that request.
 A mismatch is a bare `412` with the
 selected ETag and `Cache-Control: private, no-store`, not the app's error page. The fixed icon
 and a whole file compressed as it is sent have weak tags, so only `*` can satisfy their
 `If-Match`. A range sent unencoded still compares against the unencoded file's strong tag.
+Corten can settle these conditions in the file handler when it already knows the coding,
+for example for a small identity file or stored gzip. If response middleware changes the
+validator on an already-settled answer, it is responsible for preserving those conditions.
 
 A file is sent with the type its extension names: scripts, styles, HTML, JSON and source maps,
 web manifests, images, fonts, `wasm`, video (`mp4`, `webm`), captions (`vtt`), text

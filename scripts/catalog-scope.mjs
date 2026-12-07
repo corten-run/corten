@@ -9,7 +9,7 @@ const workloadFilesForCortenOnly = new Set(["README.md", "docs.mjs", "plan.mjs",
   "cloud-production.test.mjs", "cloud-provider-worker.test.mjs", "cloud-public-errors.test.mjs", "cloud-recovery.test.mjs",
   "cloud-setup-recovery.test.mjs"].map(name => "bench/workloads/" + name));
 const fullstackStandaloneFiles = new Set(["README.md", "build.mjs", "droplet.mjs", "count-pairs.mjs", "count-perf.mjs",
-  "count-pairs.test.mjs", "round.test.mjs"].map(name => "bench/fullstack/" + name));
+  "count-pairs.test.mjs", "round.test.mjs", "summarize.mjs"].map(name => "bench/fullstack/" + name));
 // These tests are not Catalog driver inputs. Keep checks that build from the root context.
 const liveTestsForCortenOnly = new Set([
   "bench/live/review.test.mjs", "bench/workloads/isolated/adapters/live-delivery.test.mjs",
