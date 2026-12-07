@@ -267,6 +267,8 @@ export const failedExitOneAttempts = Object.freeze([
     policy: "r78-client-heavy-sealed-exit-one-retirement-only" }),
   Object.freeze({ round: "r175", group: "fullstack-browser", commit: "c610af4f6090bad7ba3b38aa206f15ff0ef9bd57",
     policy: "r175-fullstack-browser-sealed-exit-one-retirement-only" }),
+  Object.freeze({ round: "r191", group: "fullstack-browser", commit: "b89c0b7d9d480ff69c54859276441c42c110bf3b",
+    policy: "r191-fullstack-browser-sealed-exit-one-retirement-only" }),
 ]);
 export const isFailedExitOnePolicy = (policy) => failedExitOneAttempts.some((attempt) => attempt.policy === policy);
 export function failedExitOneScope(s) {
@@ -371,7 +373,7 @@ function exitOneLifetime(directory, state, grouped, campaign, binding, pid, comm
         }
       }
       assert.ok(members.size === 0);
-    }, state.round === "r175" ? hostObservationBytes : undefined);
+    }, state.group === "fullstack-browser" ? hostObservationBytes : undefined);
     assert.ok(count === terminal.samples && observed);
   } catch {
     throw new Error("sealed command lifetime identity or terminal membership differs");
@@ -440,7 +442,7 @@ function exitOneCampaign(state, grouped, { extracted, folder, subtrees }, campai
       && Number.isInteger(command.code) && command.code >= 0 && command.code <= 255
       && command.signal === null && command.error === null, "normal observed command exit required");
     assert.equal(command.success, command.code === 0, "command success contradicts exit code");
-    if (state.round === "r175") assert.equal(command.code, 1, "r175 requires the observed Browser exit one");
+    if (state.group === "fullstack-browser") assert.equal(command.code, 1, "the pinned Browser attempt requires an observed command exit one");
     for (const event of [reserved, sealed]) {
       for (const [key, value] of Object.entries(phaseBinding)) assert.equal(event[key], value);
       assert.equal(event.transferDestination, undefined);
