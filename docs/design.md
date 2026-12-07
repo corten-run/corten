@@ -13546,9 +13546,9 @@ rules something out.
     or empty field. All other tokens, headers, status and body bytes must match. This leaves
     different responses, missing body bytes from a declared length, and changed closure
     timing unlisted (`closing_http10_lists_only_the_final_keep_alive_token_difference`).
-    The 257,818-stream release runs on Linux listed 248 such differences in each feature
-    set, with zero failed streams and all prior class and replay counts unchanged. The
-    overall listed counts are 1,972 with compression and 1,934 without it.
+    The [pre-composition branch record](https://github.com/corten-run/corten/commit/5660c66f22256bf82dbececa3f876fb27dfd8763)
+    reports 248 such differences in each 257,818-stream Linux release run, with no failed
+    streams. Those totals do not cover the later response-header joining changes.
     (Two reviews found the gate had
     compared the whole stream's length, which let a short head's refusal through behind requests
     that were long together, and had compared text read leniently, which lets bytes that only
