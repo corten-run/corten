@@ -288,13 +288,28 @@ impl Visit for Fields<'_> {
 /// control. The text between them is copied as it is, a run at a time.
 struct Escaped<'a, W>(&'a mut W);
 
+/// True only when all eight bytes are printable ASCII. After excluding the high bits, neither
+/// addition carries between bytes: adding 0x60 sets each byte's high bit at 0x20 and above, and
+/// adding 1 sets it only at 0x7f.
+#[inline]
+fn printable_chunk(bytes: [u8; 8]) -> bool {
+    const HIGH: u64 = u64::from_ne_bytes([0x80; 8]);
+    let word = u64::from_ne_bytes(bytes);
+    word & HIGH == 0
+        && (!word.wrapping_add(u64::from_ne_bytes([0x60; 8])) | word.wrapping_add(u64::from_ne_bytes([1; 8]))) & HIGH == 0
+}
+
 impl<W: fmt::Write> fmt::Write for Escaped<'_, W> {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         let bytes = s.as_bytes();
         let (mut run, mut at) = (0, 0);
         while at < bytes.len() {
-            // Each control is one byte, or a C1 control's two (`0xc2` then `0x80..=0x9f`), so
-            // `at` is always where a character starts.
+            if let Some(chunk) = bytes[at..].first_chunk().filter(|chunk| printable_chunk(**chunk)) {
+                at += chunk.len();
+                continue;
+            }
+            // Each control is ASCII or a C1 control's two bytes (`0xc2` then `0x80..=0x9f`).
+            // Either can be identified at a UTF-8 character boundary from its leading byte.
             let len = match bytes[at] {
                 b'\t' => 0,
                 0..=0x1f | 0x7f => 1,
@@ -492,6 +507,18 @@ mod tests {
         assert_eq!(escape("plain é € 😀"), "plain é € 😀");
         assert_eq!(escape("\0a\x7f\x1f\t\u{80}\u{9f}\u{a0}ÿ\n"), "\\x00a\\x7f\\x1f\t\\u{80}\\u{9f}\u{a0}ÿ\\n");
         assert_eq!(escape("\r\r\u{85}é\u{9b}"), "\\r\\r\\u{85}é\\u{9b}");
+        assert_eq!(escape("1234567\u{9b}abcdefghi\n9876543210"), "1234567\\u{9b}abcdefghi\\n9876543210");
+    }
+
+    #[test]
+    fn the_printable_fast_path_accepts_only_printable_ascii_in_every_lane() {
+        for lane in 0..8 {
+            for byte in 0..=255 {
+                let mut word = [b'~'; 8];
+                word[lane] = byte;
+                assert_eq!(printable_chunk(word), (b' '..=b'~').contains(&byte), "lane {lane}, byte {byte}");
+            }
+        }
     }
 
     #[crate::routes]
