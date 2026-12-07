@@ -482,3 +482,12 @@ as do both matched profiles' launch settings. Fresh default builds still copy th
 changed source files into their image, but do not install Granian. Saved results
 and pinned reservations retain their original inputs. No performance effect was
 measured.
+
+## Fullstack Gin x/crypto refresh (2026-12-07)
+
+The Fullstack Gin app moves from x/crypto 0.59.0 to
+[0.60.0](https://proxy.golang.org/golang.org/x/crypto/@v/v0.60.0.mod),
+whose x/net requirement matches the app's existing 0.63.0 pin. The Live Gin
+lock, Go image, and workload are unchanged. This changes a dependency input for
+future builds, not the measured inputs of saved results. No performance effect
+was measured.
