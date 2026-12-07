@@ -753,6 +753,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn changing_a_stored_row_id_cannot_publish_a_patch_or_snapshot() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let feed = feed();
+        let _ = body_text(feed.snapshot()).await;
+        let mut live = feed.live(cursor(&feed, 0)).into_body();
+        let write = catch_unwind(AssertUnwindSafe(|| {
+            feed.write(|tx| tx.get_mut("i2").unwrap().id = "moved".into());
+        }));
+        assert!(write.is_err(), "an in-place id change must be refused");
+        assert!(catch_unwind(AssertUnwindSafe(|| feed.snapshot())).is_err());
+        assert!(catch_unwind(AssertUnwindSafe(|| feed.live(cursor(&feed, 0)))).is_err());
+
+        feed.reset(0, [Item { id: "restored".into(), n: 2 }]);
+        let events = read_events(&mut live, 1).await;
+        assert!(events.contains("event: sync"), "{events}");
+        assert!(!events.contains("event: patch"), "{events}");
+        assert_eq!(snapshot_of(&feed).await, (0, vec![Item { id: "restored".into(), n: 2 }]));
+        feed.write(|tx| tx.get_mut("restored").unwrap().n = 3);
+        assert_eq!(snapshot_of(&feed).await, (1, vec![Item { id: "restored".into(), n: 3 }]));
+    }
+
+    #[test]
+    fn changing_an_id_before_unwinding_still_refuses_to_serve_the_split_row() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let feed = feed();
+        let write = catch_unwind(AssertUnwindSafe(|| {
+            feed.write(|tx| {
+                tx.get_mut("i2").unwrap().id = "moved".into();
+                panic!("mid-write");
+            })
+        }));
+        assert!(write.is_err());
+        assert!(catch_unwind(AssertUnwindSafe(|| feed.read(|rows| rows.len()))).is_err());
+    }
+
+    #[tokio::test]
     async fn a_follower_s_snapshot_follows_apply_and_reset() {
         let (feed, _) = followers();
         assert_eq!(snapshot_of(&feed).await.0, 10);
