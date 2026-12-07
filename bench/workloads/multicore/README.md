@@ -145,6 +145,35 @@ thread affinity, and the actual JVM and Tomcat thread topology before
 qualification. Leave the startup diagnostics out of timing. Do not use the
 ordinary default launch as the one-vCPU point for this series.
 
+## ASP.NET Core with fixed workstation GC
+
+For a separate Catalog page and `catalog-v1` JSON API candidate, use the checked-in
+[ASP.NET Core image](../../fullstack/apps/aspnet/Dockerfile) and its normal
+`dotnet ItemPage.dll` command. Keep one JIT/Kestrel process and one aggregate 1 GiB app
+memory limit at every point. At N = 1, 2, 4 or 8 app vCPUs, set
+`DOTNET_PROCESSOR_COUNT=N` and `DOTNET_gcServer=0`. Set the app CPU quota and affinity
+separately to match N. Use `PROFILE=catalog-lean` for Catalog page and the ordinary
+empty profile for JSON API. Keep the fixture and HTTP upstream settings, and account for the
+upstream under its own CPU and memory limits.
+
+Microsoft documents the [processor-count override](https://learn.microsoft.com/en-us/dotnet/core/compatibility/core-libraries/6.0/environment-processorcount-on-windows)
+and [workstation and server GC settings](https://learn.microsoft.com/en-us/dotnet/core/runtime-config/garbage-collector)
+(checked 2026-12-07). The processor count the runtime sees is not a kernel resource bound.
+In a two-vCPU control with default GC and CPUs 0-1, a server-GC thread was pinned to CPU 0.
+That stayed inside the budget but did not satisfy the existing full-affinity-mask check.
+The separate workstation-GC candidate passed that predicate at both local samples in all
+16 allocation, workload and source combinations. An untimed startup diagnostic observed
+.NET 11.0.0, the requested runtime processor count and workstation GC at all four allocations.
+See the control receipt on
+[#1445 Benchmark: qualify fair multicore worker deployments across frameworks](https://github.com/corten-run/corten/issues/1445#issuecomment-7474162822)
+for quotas, thread counts and representative native read checks.
+
+Use this configuration only as its own series, including its one-vCPU reference. Do not
+replace the ordinary ASP.NET deployment, treat workstation GC as the best production setting
+or apply this result to the separate Native AOT adapter. The local observations do not prove
+core use, native parity, full host-topology admission or scaling. Leave the diagnostic out
+of timing and pass the normal host, companion-service and parity gates before comparison.
+
 ## FastAPI worker topology is not yet comparable
 
 The [documented Uvicorn worker command](https://fastapi.tiangolo.com/deployment/server-workers/)
