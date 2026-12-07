@@ -2776,7 +2776,7 @@ async fn check_shutdown_reaches_waiting_connections(per_core: bool, connections:
             move || {
                 let (entered, release) = (entered.clone(), release.clone());
                 async move {
-                    let _ = entered.send(super::server::on_per_core_worker()).await;
+                    let _ = entered.send((super::server::on_per_core_worker(), tokio::task::id())).await;
                     release.notified().await;
                     "late"
                 }
@@ -2795,9 +2795,9 @@ async fn check_shutdown_reaches_waiting_connections(per_core: bool, connections:
                 assert_eq!(statuses(&one(client).await), [200]);
             }
         }
-        // A request behind the one being answered when shutdown begins is not answered.
+        // Once this connection sees shutdown, it finishes /slow but doesn't start the request behind it.
         busy.write_all(format!("GET /slow HTTP/1.1\r\n{HOST}\r\n{GET}").as_bytes()).await.unwrap();
-        let on_worker = tokio::time::timeout(SOON, running.recv()).await.expect("the handler is reached").unwrap();
+        let (on_worker, busy_task) = tokio::time::timeout(SOON, running.recv()).await.expect("the handler is reached").unwrap();
         assert_eq!(on_worker, per_core, "the handler runs on the selected runtime");
         if gone {
             // The server's future is dropped where it waits, and the word of shutdown with it.
@@ -2807,10 +2807,14 @@ async fn check_shutdown_reaches_waiting_connections(per_core: bool, connections:
             }
             continue;
         }
+        // Closing other connections does not tell us when this one has seen the notice.
+        let (began, draining) = tokio::sync::oneshot::channel();
+        crate::app::DRAIN_WAITERS.lock().unwrap().push((busy_task, began));
         stop.send(()).unwrap();
         for client in [&mut idle, &mut silent] {
             assert_eq!(read(client, SOON).await, (String::new(), true), "own: {own}");
         }
+        tokio::time::timeout(SOON, draining).await.expect("the busy connection sees shutdown").unwrap();
         assert!(!server.is_finished(), "own: {own}: a request is still being answered");
         release.notify_one();
         let (got, closed) = read(&mut busy, SOON).await;

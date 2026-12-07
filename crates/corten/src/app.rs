@@ -2616,10 +2616,22 @@ pub(crate) struct Closing {
     pub(crate) drain: Drain,
 }
 
+/// Tests can wait for a particular connection task to enter its graceful drain.
+#[cfg(test)]
+pub(crate) static DRAIN_WAITERS: std::sync::Mutex<Vec<(tokio::task::Id, tokio::sync::oneshot::Sender<()>)>> =
+    std::sync::Mutex::new(Vec::new());
+
 impl Closing {
     /// When a connection, with its request's deadline where it keeps one, is to close
     /// ([`Bound::drain`]).
     fn until(&self, bound: Option<&Bound>, settled: bool) -> tokio::time::Instant {
+        #[cfg(test)]
+        if !settled {
+            let mut waiting = DRAIN_WAITERS.lock().unwrap();
+            if let Some(i) = waiting.iter().position(|(task, _)| Some(*task) == tokio::task::try_id()) {
+                let _ = waiting.swap_remove(i).1.send(());
+            }
+        }
         let drain = bound.map_or(self.drain.most, |bound| bound.drain(self.drain, settled));
         // A deadline too long to add is none: tokio's own far future, 30 years.
         self.began.checked_add(drain).unwrap_or_else(|| self.began + Duration::from_secs(86400 * 365 * 30))
