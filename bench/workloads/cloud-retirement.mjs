@@ -1230,6 +1230,7 @@ function verifyFailedNativeCustodyEvidence(local, state, capture, grouped, requi
   assert.equal(digest(original), capture.reservationSha256);
   verifyFailedNativeReservation(state, JSON.parse(original), grouped);
   assert.match(capture.evidence, /^custody-[A-Za-z0-9]+$/);
+  assert.match(capture.evidenceSha256, /^[a-f0-9]{64}$/, "custody extraction digest required");
   const observation = failedNativeObservation(JSON.stringify(capture.observation), state, capture.startedAtMs, capture.finishedAtMs, grouped);
   assert.equal(capture.scriptSha256, digest(failedNativeScript(state, null, null, grouped)));
   if (recordsOnly) {

@@ -1070,20 +1070,36 @@ export function settledExitOneRetirementReceipt(local, state) {
   return record;
 }
 
+function scopedRetirementSlot(root, row) {
+  assert.equal(dirname(row.root), root);
+  const fleet = readFleet(row.root, row.round, { priorSelection: true });
+  assert.equal(fleet.manifestSha256, row.manifestSha256);
+  assert.equal(readLaunchIntent(fleet).sha256, row.launch);
+  const saved = readGroup(fleet, row.group), { state } = saved;
+  assert.ok(saved.outcome === "available" && saved.stateSha256 === row.stateSha256
+    && failedExitOneScope(state) && state.status === "retired" && state.destroyedAt && state.retirement.kind === "native-failed");
+  assert.equal(state.provider.accountId, row.accountId);
+  assert.equal(state.id, row.id);
+  assert.equal(state.retirement.evidenceSha256, row.receiptSha256);
+  return saved;
+}
+
+export function recheckOrdinaryScopedRetirement(root, row) {
+  try {
+    const { state, local } = scopedRetirementSlot(root, row);
+    assert.ok(!settledExitOneRetirementReceipt(local, state), "ordinary retirement receipt required");
+    verifySettledNativeRetirement(local, state);
+    exitOneReadLocks(local);
+  } catch (cause) {
+    throw new Error("prior scoped native retirement changed or holds custody; do not create", { cause });
+  }
+}
+
 // Other groups need only the exact retirement binding and account census.
 // A same-group retry also rechecks the metadata of the evidence replayed at admission.
 export function recheckExitOneRetirement(root, row, { evidence = true } = {}) {
   try {
-    assert.equal(dirname(row.root), root);
-    const fleet = readFleet(row.root, row.round, { priorSelection: true });
-    assert.equal(fleet.manifestSha256, row.manifestSha256);
-    assert.equal(readLaunchIntent(fleet).sha256, row.launch);
-    const saved = readGroup(fleet, row.group), { state, local } = saved;
-    assert.ok(saved.outcome === "available" && saved.stateSha256 === row.stateSha256
-      && failedExitOneScope(state) && state.status === "retired" && state.destroyedAt && state.retirement.kind === "native-failed");
-    assert.equal(state.provider.accountId, row.accountId);
-    assert.equal(state.id, row.id);
-    assert.equal(state.retirement.evidenceSha256, row.receiptSha256);
+    const { state, local } = scopedRetirementSlot(root, row);
     const record = evidence ? settledExitOneRetirementReceipt(local, state)
       : verifyFailedExitOneRetirement(local, state, row.receiptSha256, false, true).record;
     assert.ok(record, "exit-one retirement receipt required");

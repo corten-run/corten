@@ -2231,9 +2231,10 @@ absence. A successor approval binds the retired attempt's exact state, launch
 intent and retirement receipt. The state-bound receipt, not the extracted exit
 marker, distinguishes exit-one retirement from ordinary retirement. For a
 different group, admission and dispatch check those records, the original
-reservation, and the custody locks without
-opening the archive or walking the extraction. The saved ID must still be
-absent from the same-account census. A retry of the same group still replays
+reservation, and the custody locks without opening the archive or walking the
+extraction. An ordinary retirement in one of these slots still binds its locks
+and exact ID. The saved ID must still be absent from the same-account census.
+A same-group retry after exit-one retirement still replays
 the retirement evidence at admission, and its child rechecks the archive and
 extraction fingerprint; keep those files in place for that retry. Result
 verification still reads the evidence. No timings or result are accepted by

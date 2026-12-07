@@ -14,7 +14,7 @@ import { createContradiction, createErroredCustody, createErroredReceipt, create
   verifyUnusedEvidence } from "./cloud-retirement.mjs";
 import { assertContinuationPeerGroups, continuationIndex, continuationIndexSha256, continuationPeer, differsCatalogRoster, fleetBatchLock, fleetLockSnapshot, fleetRoot, historicalChildLocks, notCreated, outside, present, readCreateQuarantine, readFleet, readGroup,
   manifestOnly, postedContradiction, readExternalFailedHost, readLaunchIntent, readRemainingIntent, recheckCollectedGroup, recheckExternalFailedHost, recheckIndexedLaunchCustody, recheckSetupAttempt, reportBatch, sameReportBatch,
-  recheckExitOneRetirement, recheckRetainedRetryHistory, replacementQuarantine, readRetiredDownload, retainedDownloadPeer, retainedReplacementIntent, settledRetainedReplacement,
+  recheckExitOneRetirement, recheckOrdinaryScopedRetirement, recheckRetainedRetryHistory, replacementQuarantine, readRetiredDownload, retainedDownloadPeer, retainedReplacementIntent, settledRetainedReplacement,
   settledExitOneRetirementReceipt, verifyCollectedGroup, verifyFleet, verifySetupRetry } from "./fleet-verify.mjs";
 
 export const continuationLock = ".continuation-operation.lock";
@@ -159,6 +159,7 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
   // provider-errored attempt's posted droplet in any group, settled or contradicted
   // (also after its retirement), refuses a create on its account while it is listed.
   const createFailures = [], postedCreates = [], setupRetirements = [], exitOneRetirements = [], quarantinedCreates = [];
+  const ordinaryScopedRetirements = [];
   const retainedLocks = [];
   const settledReplacements = new Map();
   const retiredDownloads = new Map();
@@ -283,22 +284,27 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
         if (state.status === "retired") {
           if (selected || exitOneScope) {
             try {
-              const retirement = exitOne && !selected ? {
-                reservationSha256: exitOne.reservationSha256,
-                receiptSha256: state.retirement.evidenceSha256,
-              } : verifyRetryRetirement(saved, processStart, retainedLocks, exitOne);
-              if (retirement) {
+              if (exitOneScope && state.retirement.kind === "native-failed") {
                 assert.equal(dirname(fleet.root), root, "exit-one retirement must stay in its original continuation slot");
                 assert.ok(launch, "no original exit-one launch intent");
                 const binding = { root: fleet.root, round, group, manifestSha256, stateSha256, launch,
-                  accountId: manifest.provider.accountId, id: state.id, ...retirement };
-                if (!selected) {
-                  const check = () => recheckExitOneRetirement(root, binding, { evidence: false });
+                  accountId: manifest.provider.accountId, id: state.id, receiptSha256: state.retirement.evidenceSha256 };
+                if (exitOne) {
+                  const exact = { ...binding, reservationSha256: exitOne.reservationSha256 };
+                  if (selected) verifyRetryRetirement(saved, processStart, retainedLocks, exitOne);
+                  else {
+                    const check = () => recheckExitOneRetirement(root, exact, { evidence: false });
+                    check();
+                    retainedLocks.push(check);
+                  }
+                  exitOneRetirements.push(exact);
+                } else {
+                  const check = () => recheckOrdinaryScopedRetirement(root, binding);
                   check();
                   retainedLocks.push(check);
+                  ordinaryScopedRetirements.push(binding);
                 }
-                exitOneRetirements.push(binding);
-              }
+              } else verifyRetryRetirement(saved, processStart, retainedLocks, false);
             }
             catch (cause) { refuseAdmission("custody-replay", new Error("unresolved custody: selected group retirement is not verified", { cause })); }
             receipt = retirementFile(state.retirement.kind);
@@ -629,6 +635,7 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
       ...(quarantinedCreates.length ? { quarantinedCreates } : {}),
       ...(setupRetirements.length ? { setupRetirements } : {}),
       ...(exitOneRetirements.length ? { exitOneRetirements } : {}),
+      ...(ordinaryScopedRetirements.length ? { ordinaryScopedRetirements } : {}),
       ...(higher ? { settledRetainedReplacement: settledReplacement } : {}),
       ...(peers.length ? { peers: peers.map(({ proof }) => proof) } : {}) } };
   const subject = { indexSha256, verified: proofs.map(({ fleet, snapshot }) => ({ root: fleet.root, round: fleet.manifest.round,

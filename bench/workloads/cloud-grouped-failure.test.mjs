@@ -1076,6 +1076,8 @@ test("an ordinary Browser retirement in an exit-one-capable slot is not an exit-
   for (const path of [join(h.local, "results.tgz"), join(h.local, saved.evidence)]) renameSync(path, path + ".offline");
   const mixed = await continuationAdmission(dirname(f.root), "mixed-production", deps);
   assert.equal(mixed.subject.exitOneRetirements, undefined);
+  assert.equal(mixed.subject.ordinaryScopedRetirements.length, 1);
+  assert.equal(mixed.subject.ordinaryScopedRetirements[0].id, saved.id);
   mixed.recheck();
 });
 
@@ -1405,9 +1407,12 @@ test("the production child refuses changed exit-one custody after the successor 
   const r78Cases = ["receipt", "retained lock", "receipt after child intent", "archive after child intent",
     "extraction after child intent", "missing binding", "none"];
   for (const [browserExitOne, cases] of [[false, r78Cases], [true, ["archive after child intent", "missing binding", "restore unresolved slot after child intent", "none",
-    "unrelated payload offline", "unrelated ordinary payload offline", "unrelated receipt after child intent"]]])
+    "unrelated payload offline", "unrelated ordinary payload offline", "unrelated ordinary renamed host",
+    "unrelated ordinary operation lock after child intent", "unrelated receipt after child intent"]]])
     for (const changed of cases) await t.test(`${browserExitOne ? "r175" : "r78"}: ${changed}`, async (t) => {
-    const ordinary = changed === "unrelated ordinary payload offline";
+    const ordinary = changed.startsWith("unrelated ordinary ");
+    const renamed = changed === "unrelated ordinary renamed host";
+    const operationLock = changed === "unrelated ordinary operation lock after child intent";
     const { f, preview, retire, deps } = await handoffFixture(t, {
       exitOne: !ordinary, browserExitOne, ...(browserExitOne && !ordinary ? { measuredSource: browserMeasuredSource } : {}),
     });
@@ -1449,6 +1454,7 @@ test("the production child refuses changed exit-one custody after the successor 
           && JSON.parse(readFileSync(statePath)).createIntentAt) {
         changedAfterIntent = true;
         if (restoreSlot) renameSync(hidden, f.root);
+        else if (operationLock) writeFileSync(join(h.local, "operation.lock"), JSON.stringify({ pid: process.pid }));
         else {
           const path = changed.includes("receipt") ? "failed-native-host.json"
             : changed.startsWith("archive") ? "results.tgz" : join(h.saved().evidence, "run.log");
@@ -1467,7 +1473,8 @@ test("the production child refuses changed exit-one custody after the successor 
         }
         return { status: 0, stdout: JSON.stringify({ uuid: userId, droplet_limit: 20 }) };
       }
-      if (argv[2] === "list") return { status: 0, stdout: "[]" };
+      if (argv[2] === "list") return { status: 0, stdout: renamed
+        ? JSON.stringify([{ id: Number(h.saved().id), name: "renamed-untagged", tags: [] }]) : "[]" };
       if (argv[1] === "placement") { afterCatalog = 1; return { status: 0, stdout: JSON.stringify(syntheticPlacement()) }; }
       assert.equal(argv[2], "create");
       creates++; throw new Error("synthetic POST reached");
@@ -1475,15 +1482,16 @@ test("the production child refuses changed exit-one custody after the successor 
     await assert.rejects(productionMain([round, "--state-dir", options.stateDir, "--detach", "--commit", repairCommit,
       "--ssh-key", "42", "--account-id", accountId, "--context", context, "--group", group, "--fleet", fleet.path,
       "--approve-reviewed-merged-ready", plan.approvalSha256], { ...deps, ...integrations, interrupted, providerFactory }),
-    changed === "none" || payloadOffline ? /synthetic POST reached/ : restoreSlot ? /local custody or cancellation refused create before dispatch/
+    renamed ? /historical host not proved absent/ : restoreSlot || operationLock ? /local custody or cancellation refused create before dispatch/
+      : changed === "none" || payloadOffline ? /synthetic POST reached/
       : /exit-one retirement.*(?:changed or holds custody|not bound)/);
-    assert.ok(afterCatalog >= 3, JSON.stringify(calls));
-    const canCreate = changed === "none" || payloadOffline;
+    if (!renamed) assert.ok(afterCatalog >= 3, JSON.stringify(calls));
+    const canCreate = changed === "none" || payloadOffline && !renamed && !operationLock;
     assert.equal(creates, Number(canCreate));
     assert.equal(changedAfterIntent, changed.endsWith("after child intent"));
     const state = JSON.parse(readFileSync(statePath));
-    assert.equal(!!state.createIntentAt, canCreate || (!restoreSlot && changed.endsWith("after child intent")));
-    if (restoreSlot) assert.equal(state.status, "reserved");
+    assert.equal(!!state.createIntentAt, canCreate || (!restoreSlot && !operationLock && changed.endsWith("after child intent")));
+    if (restoreSlot || operationLock) assert.equal(state.status, "reserved");
   });
 });
 
@@ -2179,6 +2187,13 @@ test("fleet verification reads retired custody behind settled root and child loc
       await assert.rejects(admit(), /retirement is not verified/);
       assert.throws(() => admission.recheck(), /retirement changed/);
     } finally { writeFileSync(receipt, original); }
+    const incomplete = JSON.parse(original);
+    delete incomplete.capture.evidenceSha256;
+    const rebound = JSON.stringify(incomplete), savedBytes = readFileSync(f.h.statePath);
+    writeFileSync(receipt, rebound);
+    f.h.change(s => { s.retirement.evidenceSha256 = digest(rebound); });
+    try { await assert.rejects(admit(), /retirement is not verified/); }
+    finally { writeFileSync(receipt, original); writeFileSync(f.h.statePath, savedBytes); }
   } finally {
     for (const path of payloads) renameSync(path + ".offline", path);
   }

@@ -20,8 +20,7 @@ import { inspectCampaign } from "./cloud-validation.mjs";
 import { loadSealedCollectionMonitor, ownedR21, r21Validator } from "./cloud-sealed-collection.mjs";
 import { checkQuarantineCensus, continuationIndexSha256, outside, readFleet, readGroup, readLaunchIntent, readRemainingIntent,
   recheckContinuationPeers, recheckCreateErroredAttempt, recheckCreateQuarantine, recheckExitOneRetirement, recheckIndexedLaunchCustody, recheckPostedCreate, recheckRetainedRetryHistory,
-  recheckExternalFailedHost, recheckSetupAttempt, recheckSetupRetirement, replacementQuarantine,
-  settledExitOneRetirementReceipt } from "./fleet-verify.mjs";
+  recheckExternalFailedHost, recheckOrdinaryScopedRetirement, recheckSetupAttempt, recheckSetupRetirement, replacementQuarantine } from "./fleet-verify.mjs";
 
 const checkout = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 export const controllerPaths = ["droplet.mjs", "cloud-contract.mjs", "cloud-options.mjs", "cloud-local.mjs", "cloud-audit.mjs", "cloud-cancellation.mjs", "cloud-validation.mjs", "cloud-validation-worker.mjs", "cloud-validation-snapshot.mjs", "cloud-transport.mjs", "cloud-provider.mjs", "cloud-provider-engine.mjs", "cloud-provider-worker.mjs", "cloud-remote.mjs", "cloud-retirement.mjs", "cloud-production.mjs", "fleet.mjs", "fleet-verify.mjs", "fleet-worker.mjs",
@@ -439,13 +438,14 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
     && (row.group !== options.group || row === replacement && Number(row.round.slice(1)) < Number(options.round.slice(1)))),
     "create quarantine permits only other groups or its exact replacement in the saved account");
   const exitOneRetirements = continuation?.exitOneRetirements ?? [];
+  const ordinaryScopedRetirements = continuation?.ordinaryScopedRetirements ?? [];
   const setupRetirements = continuation?.setupRetirements ?? [];
   const retainedDownload = continuation?.peers?.some((row) => row.kind === "retained-download");
   const settledReplacement = continuation?.settledRetainedReplacement;
   const indexedCatalog = continuation?.indexedCustody?.find((row) => row.catalogResult)?.catalogResult;
   if (indexedCatalog) assert.ok(options.group === "catalog-page" && !manifest.single.offlineHandoff
     && Number(options.round.slice(1)) > Number(indexedCatalog.round.slice(1)), "historical Catalog pin requires a higher monitored Catalog round");
-  const historicalIds = new Set([...unconfirmed, ...exitOneRetirements, ...[indexedCatalog, settledReplacement].filter(Boolean),
+  const historicalIds = new Set([...unconfirmed, ...exitOneRetirements, ...ordinaryScopedRetirements, ...[indexedCatalog, settledReplacement].filter(Boolean),
     ...posted.map(({ accountId, dropletId }) => ({ accountId, id: dropletId }))].map(({ accountId, id }) => {
     assert.equal(accountId, manifest.provider.accountId, "historical custody requires the same provider account");
     return full(id, /[1-9]\d*/, "historical custody requires a bound host ID");
@@ -470,12 +470,10 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
     for (const { round, group } of failedExitOneAttempts)
       for (const slot of [group, `${group}--${round}`]) {
         const prior = join(root, slot);
-        if (prior === fleetRoot || exitOneRetirements.some((row) => row.root === prior)
+        if (prior === fleetRoot || exitOneRetirements.some((row) => row.root === prior) || ordinaryScopedRetirements.some((row) => row.root === prior)
             || !lstatSync(join(prior, `fleet-${round}.json`), { throwIfNoEntry: false })) continue;
-        const { local, state } = readGroup(readFleet(prior, round, { priorSelection: true }), group);
-        if (!failedExitOneScope(state) || !state.archiveSha256) continue;
-        assert.ok(state.status === "retired" && state.destroyedAt && state.retirement.kind === "native-failed"
-          && !settledExitOneRetirementReceipt(local, state), "prior exit-one retirement custody is not bound; do not create");
+        const { state } = readGroup(readFleet(prior, round, { priorSelection: true }), group);
+        assert.ok(!failedExitOneScope(state) || !state.archiveSha256, "prior exit-one retirement scope custody is not bound; do not create");
       }
   };
   const checkFleetAdmission = admission && ((beforeCreate = false) => {
@@ -537,6 +535,7 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
         const setupIdleChecks = checkCustody(() => setupRetirements.map((row) => recheckSetupRetirement(root, row, indexedCustody)));
         for (const row of exitOneRetirements)
           recheckExitOneRetirement(root, row, { evidence: row.group === options.group });
+        for (const row of ordinaryScopedRetirements) checkCustody(() => recheckOrdinaryScopedRetirement(root, row));
         checkCustody(() => checkUnboundExitOne(current.fleetRoot));
         if (beforeCreate === "dispatch" && setupIdleChecks.length) {
           checkCustody(() => {
@@ -557,7 +556,7 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
       return currentPeers;
     }
   });
-  if (exitOneRetirements.length || externalFailures.length || setupRetirements.length || quarantined.length || retainedDownload || indexedCatalog) {
+  if (exitOneRetirements.length || ordinaryScopedRetirements.length || externalFailures.length || setupRetirements.length || quarantined.length || retainedDownload || indexedCatalog) {
     checkHistoricalDispatch = () => {
       try { return checkFleetAdmission("dispatch"); } catch (error) {
         // A local admission refusal here is positively before provider dispatch.
