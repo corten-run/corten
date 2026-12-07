@@ -83,6 +83,8 @@ won't arrive. Declarative plans still do not support 1xx, 204 or 205, or chunked
 responses.
 The one-reply 304 capture rejects surplus bytes already received with the headers. It closes
 at the message boundary and does not assert that a kept connection would never send later bytes.
+For an exact 304, replay verifies the three captured header blocks against the comparison's
+seal and re-derives the counted CSV from the raw turns.
 The whole batch has 10 seconds and a 16 MiB receive limit. Every reply must have the plan's
 status; comparison and the mask checks run at each reply position. For a batch, the kept
 response files are numbered in order. The header diff labels each block `reply N:` and

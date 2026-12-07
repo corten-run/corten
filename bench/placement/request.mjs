@@ -6,6 +6,7 @@ import net from "node:net";
 import { Answers, chunkedBody } from "../request-cost/requests.mjs";
 
 const MAX_BATCH = 256, MAX_REQUEST = 1024 * 1024, MAX_ANSWERS = 16 * 1024 * 1024;
+const MAX_304_HEADERS = 64 * 1024;
 const FRAMING = /^(?:content-length|transfer-encoding|connection|upgrade|expect):/i;
 const getScript = new URL("./get.lua", import.meta.url);
 const exact304 = (r) => r.countStatus === 304 && r.method === "GET" && r.body === undefined && r.chunked === undefined;
@@ -118,6 +119,21 @@ export function checkScript(r, script) {
   return wireProof(r);
 }
 
+/** The same header-ended 304 check is used at capture and when reading the sealed headers. */
+export function notModifiedLine(raw) {
+  if (raw.length > MAX_304_HEADERS) throw new Error("304 headers exceed 64 KiB");
+  const at = raw.indexOf("\r\n\r\n");
+  if (at < 0) throw new Error("incomplete 304 headers");
+  const [line, ...fields] = raw.toString("latin1", 0, at).split("\r\n");
+  if (!/^HTTP\/1\.[01] 304(?: |$)/.test(line)) throw new Error("expected HTTP/1.x 304");
+  if (at + 4 !== raw.length) throw new Error("received more bytes than the declared 304 headers");
+  const lengths = fields.filter(h => /^content-length:/i.test(h));
+  // wrk can wait for a nonzero representation length even though 304 has no content.
+  if (lengths.length > 1 || lengths.some(h => !/^content-length:[ \t]*0[ \t]*$/i.test(h))
+    || fields.some(h => /^transfer-encoding:/i.test(h))) throw new Error("the 304 workload requires no transfer coding or nonzero representation length");
+  return line;
+}
+
 /** One socket, one write, and exactly one declared batch (or a single header-ended 304). */
 export function readBatch(port, r, bound = 10_000) {
   return new Promise((resolve, reject) => {
@@ -140,18 +156,12 @@ export function readBatch(port, r, bound = 10_000) {
       received += chunk.length;
       if (received > MAX_ANSWERS) return end("replies exceed 16 MiB");
       if (exact304(r)) {
-        if (received > 64 * 1024) return end("304 headers exceed 64 KiB");
+        if (received > MAX_304_HEADERS) return end("304 headers exceed 64 KiB");
         const from = Math.max(0, head.length - 3);
         head = Buffer.concat([head, chunk], received);
-        const at = head.indexOf("\r\n\r\n", from);
-        if (at < 0) return;
-        const [line, ...fields] = head.toString("latin1", 0, at).split("\r\n");
-        if (!/^HTTP\/1\.[01] 304(?: |$)/.test(line)) return end("expected HTTP/1.x 304");
-        if (at + 4 !== received) return end("received more bytes than the declared 304 headers");
-        const lengths = fields.filter(h => /^content-length:/i.test(h));
-        // wrk can wait for a nonzero representation length even though 304 has no content.
-        if (lengths.length > 1 || lengths.some(h => !/^content-length:[ \t]*0[ \t]*$/i.test(h))
-          || fields.some(h => /^transfer-encoding:/i.test(h))) return end("the 304 workload requires no transfer coding or nonzero representation length");
+        if (head.indexOf("\r\n\r\n", from) < 0) return;
+        let line;
+        try { line = notModifiedLine(head); } catch (e) { return end(e.message); }
         replies.push({ raw: head, body: head.subarray(received), status: "304", line });
         return end();
       }

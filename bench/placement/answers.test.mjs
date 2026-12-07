@@ -585,15 +585,25 @@ test("the 304 wire capture ends at the complete headers and refuses inputs wrk c
   await assert.rejects(readBatch(length.port, REVALIDATE, 1500), /nonzero representation length/);
 });
 
-test("304 saved comparison replay requires two empty bodies even if the receipt hashes agree", () => {
+test("304 saved comparison replay requires empty bodies and three actual 304 header blocks", () => {
   const wire = wireProof(REVALIDATE), empty = sha256("").slice(0, 16);
-  for (const bytes of [0, 4]) {
+  const good = "HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\n\r\n";
+  const other = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+  for (const { bytes, head, proof, error } of [
+    { bytes: 0, head: good, proof: good },
+    { bytes: 4, head: good, proof: good, error: /did not seal two empty bodies/ },
+    { bytes: 0, head: good, error: /did not seal all three 304 headers/ },
+    { bytes: 0, head: other, proof: good, error: /B's headers do not match the 304 seal/ },
+    { bytes: 0, head: other, proof: other, error: /B: expected HTTP\/1\.x 304/ },
+  ]) {
     const body = bytes ? sha256("body").slice(0, 16) : empty;
+    const headers304 = proof === undefined ? undefined : [sha256(good), sha256(good), sha256(proof)];
     const s = sealed({ bodies: `body ${bytes} bytes as received, sha256 ${body} A and ${body} B\n`,
-      form: h => `${JSON.stringify({ ...h, wire })}\n` });
+      form: h => `${JSON.stringify({ ...h, wire, headers304 })}\n` });
+    for (const name of ["A", "A-again", "B"]) writeFileSync(join(s.dir, `${name}.raw-headers`), name === "B" ? head : good);
     writeFileSync(join(s.dir, "verdict.txt"), "answers: same\n");
     const verify = () => checkedVerdict(s.dir, s.log, "turns: plain", ["same"], wire, 304);
-    if (bytes) assert.throws(verify, /did not seal two empty bodies/);
+    if (error) assert.throws(verify, error);
     else assert.equal(verify().bodies.bytes, 0);
   }
 });
