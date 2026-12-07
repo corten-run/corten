@@ -15696,8 +15696,9 @@ rules something out.
     as a supervisor's or a replacement server's. To stop supplied sockets too would require
     documenting exclusive ownership and ruling out those shared-listener deployments. The caller
     allows the accept loops the longer of the server's grace and longest deadline, plus 100 ms
-    to collect the final close counts without extending connection deadlines. The caller's timer
-    is independent of both the caller and workers. If its thread cannot start, the caller waits
+    to collect the workers' close counts without extending connection deadlines. A slow or
+    blocked worker may not report its count before that limit; the warning says the count may
+    be incomplete. The caller's timer is independent of both the caller and workers. If its thread cannot start, the caller waits
     without the outer limit. A blocked worker may hold accepted connections past their limits.
     Detached handler tasks
     can outlive `serve` and the caller's runtime; `Signal` and `App::task` are the same lifecycle

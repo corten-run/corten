@@ -1354,9 +1354,10 @@ a blocked worker can keep it listening even after `serve` returns. For listeners
 Corten only drops its own descriptors, so a supervisor can keep using its copy. A blocked worker
 can leave its copy listening and the accept queue open until it yields. The caller waits for
 workers until the greater of the server's own shutdown grace and longest request deadline, plus
-100 ms to collect the final close counts. This does not extend the connections' deadlines. If the
-thread that enforces the caller's limit cannot start, Corten logs a warning and waits for the
-workers without the outer limit. Connections and tasks on a blocked worker can outlive their
+100 ms to collect the workers' close counts. This does not extend the connections' deadlines.
+If the caller stops waiting before all workers finish, the warning notes that the count may
+be incomplete. If the thread that enforces the caller's limit cannot start, Corten logs a
+warning and waits for the workers without the outer limit. Connections and tasks on a blocked worker can outlive their
 limits; an async timer cannot interrupt synchronous code.
 
 `tokio::task::block_in_place` panics on these runtimes, including when a dependency calls it.

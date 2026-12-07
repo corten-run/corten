@@ -460,6 +460,36 @@ async fn per_core_public_serve_stops_its_own_socket_before_a_blocked_worker_retu
     release.send(()).expect("the worker had not returned when the socket stopped listening");
 }
 
+#[cfg(all(target_os = "linux", any(feature = "log", feature = "agent", not(debug_assertions))))]
+#[tokio::test]
+async fn per_core_does_not_log_an_accept_error_from_stopping_its_socket() {
+    use std::{
+        future::Future,
+        task::{Context, Waker},
+    };
+
+    let logs = Lines(Arc::default());
+    let _logging = log_to(&logs);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    // Force the interleaving: the accept loop checked stop, then the caller stopped the socket.
+    assert!(!*stopped.borrow());
+    stop.send(true).unwrap();
+    socket2::SockRef::from(&listener).shutdown(std::net::Shutdown::Both).unwrap();
+    let error = tokio::time::timeout(PER_CORE_WAIT, listener.accept()).await.unwrap().unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    let errno = error.raw_os_error().unwrap();
+    let silent = std::pin::pin!(crate::listener::retry_tcp_accept(error, || *stopped.borrow()));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(silent.poll(&mut cx).is_pending());
+    assert!(logs.0.lock().unwrap().is_empty());
+
+    let unexpected = std::pin::pin!(crate::listener::retry_tcp_accept(std::io::Error::from_raw_os_error(errno), || false));
+    assert!(unexpected.poll(&mut cx).is_pending());
+    let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    assert!(logs.contains("accepting a connection failed"), "{logs}");
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn per_core_leaves_an_independently_held_listener_copy_usable() {

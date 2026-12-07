@@ -35,22 +35,38 @@ impl Listener for tokio::net::TcpListener {
     /// (`docs/design.md#choice-tcp-nodelay`). A connection the option cannot be set on is served
     /// as it is.
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
-        loop {
-            // This listener has one pending accept. Register its task's waker directly rather
-            // than constructing a readiness future for each connection.
-            match std::future::poll_fn(|cx| self.poll_accept(cx)).await {
-                Ok((stream, addr)) => {
-                    let _ = stream.set_nodelay(true);
-                    return (stream, addr);
-                }
-                Err(error) => failed(error).await,
-            }
-        }
+        accept_tcp(self, || false).await
     }
 
     fn local_addr(&self) -> io::Result<Self::Addr> {
         tokio::net::TcpListener::local_addr(self)
     }
+}
+
+pub(crate) async fn accept_tcp(
+    socket: &tokio::net::TcpListener,
+    stopping: impl Fn() -> bool,
+) -> (tokio::net::TcpStream, std::net::SocketAddr) {
+    loop {
+        // This listener has one pending accept. Register its task's waker directly rather
+        // than constructing a readiness future for each connection.
+        match std::future::poll_fn(|cx| socket.poll_accept(cx)).await {
+            Ok((stream, addr)) => {
+                let _ = stream.set_nodelay(true);
+                return (stream, addr);
+            }
+            Err(error) => retry_tcp_accept(error, &stopping).await,
+        }
+    }
+}
+
+pub(crate) async fn retry_tcp_accept(error: io::Error, stopping: impl FnOnce() -> bool) {
+    if stopping() {
+        // `serve` notified the worker before stopping its socket. Let that notification end
+        // the accept loop, even if it arrived after the worker's first stop poll.
+        std::future::pending::<()>().await;
+    }
+    failed(error).await;
 }
 
 #[cfg(unix)]

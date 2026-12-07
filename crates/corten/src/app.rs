@@ -2179,9 +2179,10 @@ async fn serve_workers<L, W, F, Io, E, D>(
     // ready, and an accept of a custom listener is not cancelled when another wins.
     let (ready, sockets): (Vec<_>, _) = if let Some(local) = worker_sockets(&listeners, workers) {
         let sockets = connections.stop_sockets.then_some(listeners);
-        (local.into_iter().map(|sockets| WorkerListener::Local(accepts(sockets))).collect(), sockets)
+        let owned = sockets.as_ref().map(|_| watch.clone());
+        (local.into_iter().map(|sockets| WorkerListener::Local(accepts(sockets, owned.as_ref()))).collect(), sockets)
     } else {
-        let shared = Arc::new(tokio::sync::Mutex::new(accepts(listeners)));
+        let shared = Arc::new(tokio::sync::Mutex::new(accepts(listeners, None)));
         (workers.iter().map(|_| WorkerListener::Shared(shared.clone())).collect(), None)
     };
     let mut loops = tokio::task::JoinSet::new();
@@ -2222,7 +2223,7 @@ async fn serve_workers<L, W, F, Io, E, D>(
             biased;
             () = serving => {}
             () = worker_drain_timeout(collect_until, std::thread::Builder::spawn) => {
-                tracing::warn!("corten: stopped waiting for per-core workers to finish draining");
+                tracing::warn!("corten: stopped waiting for per-core workers to finish draining; the connection close count may be incomplete");
             }
         }
     }
@@ -2352,9 +2353,27 @@ impl Drop for WorkerPool {
 
 type Accepts<I, A> = stream::SelectAll<stream::BoxStream<'static, (I, A)>>;
 
-fn accepts<L: Listener>(listeners: Vec<L>) -> Accepts<L::Io, L::Addr> {
+fn accepts<L: Listener>(
+    listeners: Vec<L>,
+    owned: Option<&tokio::sync::watch::Receiver<Option<Closing>>>,
+) -> Accepts<L::Io, L::Addr>
+where
+    L::Addr: 'static,
+{
     stream::select_all(listeners.into_iter().map(|listener| {
-        stream::unfold(listener, |mut listener| async move { Some((listener.accept().await, listener)) }).boxed()
+        if let Some(stop) = owned {
+            // Only the duplicated Tokio TCP sockets `serve` owns can be stopped concurrently.
+            use std::any::Any;
+            stream::unfold((listener, stop.clone()), |(mut listener, stop)| async move {
+                let socket = (&mut listener as &mut dyn Any).downcast_mut::<tokio::net::TcpListener>().unwrap();
+                let mut accepted = Some(crate::listener::accept_tcp(socket, || stop.borrow().is_some()).await);
+                let accepted = (&mut accepted as &mut dyn Any).downcast_mut::<Option<(L::Io, L::Addr)>>().unwrap();
+                Some((accepted.take().unwrap(), (listener, stop)))
+            })
+            .boxed()
+        } else {
+            stream::unfold(listener, |mut listener| async move { Some((listener.accept().await, listener)) }).boxed()
+        }
     }))
 }
 
