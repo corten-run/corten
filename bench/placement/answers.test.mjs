@@ -555,6 +555,12 @@ test("a new 304 workload binds an exact, bodyless single GET without invalidatin
     w.request = { ...REVALIDATE, ...patch };
     assert(problems(plan).length);
   }
+  for (const headers of [[], ['If-Match: "v1"']]) {
+    w.request = { ...REVALIDATE, headers };
+    assert(problems(plan).some(x => x.includes("requires If-None-Match or If-Modified-Since")));
+  }
+  w.request = { ...REVALIDATE, headers: ["If-Modified-Since: Tue, 01 Dec 2026 00:00:00 GMT"] };
+  assert.deepEqual(problems(plan), []);
   w.request = REVALIDATE;
   w.status = 200;
   assert(problems(plan).some(x => x.includes("must match")));
@@ -607,11 +613,15 @@ test("wrk counts only 304 replies in an exact revalidation workload", {
 }, async () => {
   const dir = fresh(), script = join(dir, "request.lua");
   writeFileSync(script, requestScript(REVALIDATE));
-  for (const other of [304, 200, 404]) {
+  for (const other of [304, 200, 404, "transfer-encoding"]) {
     let n = 0;
     const s = await serving((_, res) => {
-      const status = ++n === 5 ? other : 304;
-      res.writeHead(status, status === 304 ? {} : { "Content-Length": "1" });
+      ++n;
+      const status = n === 5 && typeof other === "number" ? other : 304;
+      const fields = status !== 304 ? { "Content-Length": "1" }
+        : n === 5 && other === "transfer-encoding" ? { "Transfer-Encoding": "chunked" }
+        : n % 2 === 0 ? { "Content-Length": "0" } : {};
+      res.writeHead(status, fields);
       res.end(status === 304 ? undefined : "x");
     });
     try {

@@ -57,7 +57,7 @@ that is not in this table is refused, so a misspelled field is not read as one l
 With no method, body, chunk sizes or batch specified, the single GET still uses curl for its
 answer check. Timed turns use [`get.lua`](get.lua) unless the plan counts an exact refusal
 with [`refusal.lua`](refusal.lua). To time a 304, set `status` and `request.countStatus` both to
-304, declare `request.method: "GET"` and the precondition header, and omit the request body.
+304, declare `request.method: "GET"` and `If-None-Match` or `If-Modified-Since`, and omit the request body.
 [`not-modified.lua`](not-modified.lua) then counts each 304 and refuses a different status or
 incomplete accounting. Historical uncounted 304 plans are still readable as saved, but do not
 establish the status of each timed reply. To read a POST, for
@@ -81,6 +81,8 @@ and the comparison seals two empty bodies. A 304 can carry a representation leng
 this workload refuses a nonzero length or transfer coding because `wrk` can wait for content that
 won't arrive. Declarative plans still do not support 1xx, 204 or 205, or chunked and close-delimited
 responses.
+The one-reply 304 capture rejects surplus bytes already received with the headers. It closes
+at the message boundary and does not assert that a kept connection would never send later bytes.
 The whole batch has 10 seconds and a 16 MiB receive limit. Every reply must have the plan's
 status; comparison and the mask checks run at each reply position. For a batch, the kept
 response files are numbered in order. The header diff labels each block `reply N:` and

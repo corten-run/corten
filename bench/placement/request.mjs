@@ -27,6 +27,9 @@ export const wireStatusProblem = (r, status, timed = false) => timed && status =
 function countedStatusProblem(r) {
   if (r.countStatus === undefined) return null;
   if (r.countStatus === 304 && !exact304(r)) return "an exact 304 requires an explicit GET without a request body";
+  if (r.countStatus === 304 && (!Array.isArray(r.headers) ||
+    !r.headers.some(h => typeof h === "string" && /^(?:if-none-match|if-modified-since): *\S/i.test(h))))
+    return "an exact 304 requires If-None-Match or If-Modified-Since";
   if (r.countStatus !== 304 && (!Number.isInteger(r.countStatus) || r.countStatus < 400 || r.countStatus > 599))
     return "invalid request.countStatus: expected 304 or an integer from 400 to 599";
   // wrk reconnects on Connection: close without counting the remaining pipelined requests as errors.
