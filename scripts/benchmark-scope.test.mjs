@@ -297,6 +297,25 @@ test("standalone Fullstack build and droplet tooling keep Corten parity and the 
   assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/check-app.mjs"]), { apps: allApps, json: true });
 });
 
+test("a standalone Fullstack summary change keeps Corten parity, JSON and the evidence gates", () => {
+  const summary = "bench/fullstack/summarize.mjs";
+  const roundTest = "bench/fullstack/round.test.mjs";
+  const reportChange = [summary, roundTest, "bench/fullstack/README.md",
+    "changelog.d/branch-i1321-browser-heap-1.md"];
+  for (const paths of [[summary], reportChange]) {
+    assert.deepEqual(selectScope(allApps, paths), { apps: ["corten"], json: true });
+    assert.equal(selectEvidence(paths), true);
+    assert.equal(selectKernel(paths), true);
+    assert.equal(selectRequestCost(paths), false);
+  }
+  assert.ok(packageScripts.check.split(" ").includes(roundTest));
+  assert.deepEqual(selectScope(allApps, [...reportChange, "bench/fullstack/apps/astro/package-lock.json"]),
+    { apps: ["corten", "astro"], json: true });
+  assert.deepEqual(selectScope(allApps, [...reportChange, "bench/fullstack/check-app.mjs"]),
+    { apps: allApps, json: true });
+  assert.deepEqual(selectScope(allApps, [summary + ".bak"]), { apps: allApps, json: true });
+});
+
 test("the server refresh note keeps Corten, JSON and the affected apps without widening their scope", () => {
   const note = "bench/fullstack/server-refresh.md";
   assert.deepEqual(selectScope(allApps, [note]), { apps: ["corten"], json: true });
