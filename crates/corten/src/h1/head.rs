@@ -435,12 +435,12 @@ fn switch_request(switch: &mut Option<super::SwitchRequest>, parts: &mut http::r
         parts.extensions.insert(crate::access::WireConnect);
         if tunnels && parts.version == Version::HTTP_11 && parts.uri.authority().is_some() && parts.uri.scheme().is_none() {
             let refusal = crate::upgrade::tunnel_framing(&parts.headers);
-            Some(super::SwitchRequest::Tunnel(crate::upgrade::Offered::for_tunnel(&mut parts.extensions, refusal)))
+            Some(super::SwitchRequest::Offered(crate::upgrade::Offered::for_tunnel(&mut parts.extensions, refusal)))
         } else {
             Some(super::SwitchRequest::Connect)
         }
     } else if parts.method == Method::GET && parts.version == Version::HTTP_11 {
-        crate::upgrade::Offered::from_upgrade(&parts.headers, &mut parts.extensions, expects).map(super::SwitchRequest::Upgrade)
+        crate::upgrade::Offered::from_upgrade(&parts.headers, &mut parts.extensions, expects).map(super::SwitchRequest::Offered)
     } else {
         None
     };
@@ -1027,7 +1027,7 @@ mod tests {
             let mut switch = None;
             build(&bytes, scanned, &indices, &mut None, &mut None, &mut switch, tunnels).unwrap();
             assert!(if tunnels {
-                matches!(switch, Some(super::super::SwitchRequest::Tunnel(_)))
+                matches!(switch, Some(super::super::SwitchRequest::Offered(offer)) if offer.tunnel)
             } else {
                 matches!(switch, Some(super::super::SwitchRequest::Connect))
             });
@@ -1045,9 +1045,13 @@ mod tests {
                     let mut switch = None;
                     build(&sent, scanned, &indices, &mut None, &mut None, &mut switch, true).unwrap();
                     let offers = method == "GET" && version == "HTTP/1.1" && name != "x-upgrade";
-                    assert_eq!(matches!(switch, Some(super::super::SwitchRequest::Upgrade(_))), offers, "{sent:?}");
                     assert_eq!(
-                        matches!(switch, Some(super::super::SwitchRequest::Connect | super::super::SwitchRequest::Tunnel(_))),
+                        matches!(&switch, Some(super::super::SwitchRequest::Offered(offer)) if !offer.tunnel),
+                        offers,
+                        "{sent:?}"
+                    );
+                    assert_eq!(
+                        switch.as_ref().is_some_and(super::super::SwitchRequest::connect),
                         method == "CONNECT",
                         "{sent:?}"
                     );

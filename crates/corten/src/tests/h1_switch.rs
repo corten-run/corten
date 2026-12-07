@@ -1450,14 +1450,19 @@ async fn a_tunnel_refusal_waits_for_a_stalled_writer() {
         let flush = Arc::new(Flush::default());
         let app = App::new(Routes::new()).connect(|_| async { (StatusCode::FORBIDDEN, "denied") });
         let server = Server::start(app, own, Some(flush.clone()));
-        let mut client = server.client();
-        flush.set(3);
-        client.write_all(b"CONNECT localhost:443 HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
-        tokio::time::timeout(WAIT, flush.tried.notified()).await.unwrap();
-        flush.set(0);
-        let answer = head(&mut client).await;
-        assert!(answer.starts_with("HTTP/1.1 403 ") && answer.contains("connection: close\r\n"), "own={own}: {answer}");
-        assert_eq!(tail(&mut client).await, b"denied");
+        for (rest, status, body) in [("\r\n", 403, &b"denied"[..]), ("Content-Length: 1\r\n\r\nx", 400, &b""[..])] {
+            let mut client = server.client();
+            flush.set(3);
+            client.write_all(format!("CONNECT localhost:443 HTTP/1.1\r\nHost: localhost\r\n{rest}").as_bytes()).await.unwrap();
+            tokio::time::timeout(WAIT, flush.tried.notified()).await.unwrap();
+            flush.set(0);
+            let answer = head(&mut client).await;
+            assert!(
+                answer.starts_with(&format!("HTTP/1.1 {status} ")) && answer.contains("connection: close\r\n"),
+                "own={own}: {answer}"
+            );
+            assert_eq!(tail(&mut client).await, body);
+        }
         server.stop().await;
     }
 }

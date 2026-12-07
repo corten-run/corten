@@ -582,6 +582,7 @@ enum Pending<W> {
 /// Drop cancels it, so a stale upgrade cannot register or start work later.
 pub(crate) struct Offered {
     native: Native,
+    pub(crate) tunnel: bool,
     /// The client is still waiting for the connection to send 100 Continue.
     pub(crate) expects: bool,
 }
@@ -590,7 +591,7 @@ impl Offered {
     pub(crate) fn for_tunnel(extensions: &mut http::Extensions, refusal: Option<TunnelRefusal>) -> Self {
         let native = Native(Arc::new(Offer::tunnel(refusal, None)));
         extensions.insert(TunnelNative(native.clone()));
-        Self { native, expects: false }
+        Self { native, expects: false, tunnel: true }
     }
 
     pub(crate) fn admitted(&self) -> bool {
@@ -604,7 +605,7 @@ impl Offered {
         }
         let native = Native(Arc::new(Offer::new(headers)));
         extensions.insert(native.clone());
-        Some(Self { native, expects })
+        Some(Self { native, expects, tunnel: false })
     }
 
     pub(crate) fn selects(&self, res: &http::Response<crate::watch::Answered>) -> bool {

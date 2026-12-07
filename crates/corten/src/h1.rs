@@ -554,8 +554,16 @@ struct Conn<I> {
 /// survives that check; an ordinary request leaves this absent.
 pub(crate) enum SwitchRequest {
     Connect,
-    Tunnel(Offered),
-    Upgrade(Offered),
+    Offered(Offered),
+}
+
+impl SwitchRequest {
+    fn connect(&self) -> bool {
+        match self {
+            Self::Connect => true,
+            Self::Offered(offer) => offer.tunnel,
+        }
+    }
 }
 
 /// What a client that waits to be told to send its body is told (`Expect: 100-continue`), as
@@ -1262,7 +1270,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 if std::mem::take(&mut feed.reading().expects) && tells {
                     self.lend();
                     self.out.extend_from_slice(GO_ON);
-                    if let Some(SwitchRequest::Upgrade(offer) | SwitchRequest::Tunnel(offer)) = &mut self.switch {
+                    if let Some(SwitchRequest::Offered(offer)) = &mut self.switch {
                         offer.expects = false;
                     }
                 }
@@ -1519,7 +1527,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 }
                 if self.switch.is_some() || answer.status() == StatusCode::SWITCHING_PROTOCOLS && asked.http11 {
                     self.final_switch(cx, &mut answer, &mut asked)?;
-                    if matches!(self.switch, Some(SwitchRequest::Tunnel(_))) {
+                    if matches!(&self.switch, Some(SwitchRequest::Offered(offer)) if offer.tunnel) {
                         answering.set(None);
                         return Poll::Ready(Ok(self.write_head::<true>(answer, asked, closing, turn)));
                     }
@@ -1631,7 +1639,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     fn final_switch(&mut self, cx: &mut Context<'_>, answer: &mut http::Response<Answered>, asked: &mut Asked) -> io::Result<()> {
         let status = answer.status();
         let switching = status == StatusCode::SWITCHING_PROTOCOLS;
-        let connect = matches!(self.switch, Some(SwitchRequest::Connect | SwitchRequest::Tunnel(_)));
+        let connect = self.switch.as_ref().is_some_and(SwitchRequest::connect);
         if !(switching || connect && status.is_success()) {
             self.switch = None;
             if connect {
@@ -1653,7 +1661,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             (response, warning)
         };
         // Only the admitted authority-form endpoint can open a tunnel, and only with 2xx.
-        let tunnel = status.is_success() && matches!(&self.switch, Some(SwitchRequest::Tunnel(offer)) if offer.admitted());
+        let tunnel = status.is_success()
+            && matches!(&self.switch, Some(SwitchRequest::Offered(offer)) if offer.tunnel && offer.admitted());
         let (failure, warning) = if connect && !tunnel {
             refuse(StatusCode::NOT_IMPLEMENTED, Some("CONNECT has no admitted tunnel on this connection"))
         } else {
@@ -1662,13 +1671,11 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             headers.remove(header::TRANSFER_ENCODING);
             const INVALID: Option<&str> = Some("a 101 did not carry a valid switch for its current request");
             match &self.switch {
-                Some(SwitchRequest::Upgrade(offer)) if !offer.selects(answer) => {
+                Some(SwitchRequest::Offered(offer)) if !offer.tunnel && !offer.selects(answer) => {
                     refuse(StatusCode::INTERNAL_SERVER_ERROR, INVALID)
                 }
-                Some(SwitchRequest::Upgrade(offer) | SwitchRequest::Tunnel(offer)) if offer.expects => {
-                    refuse(StatusCode::BAD_REQUEST, None)
-                }
-                Some(SwitchRequest::Upgrade(_) | SwitchRequest::Tunnel(_)) => {
+                Some(SwitchRequest::Offered(offer)) if offer.expects => refuse(StatusCode::BAD_REQUEST, None),
+                Some(SwitchRequest::Offered(_)) => {
                     if let Some(feed) = &self.feed {
                         if let Asks::Dropped { ready, took } = feed.looks(cx) {
                             self.pass(cx, ready, took)?;
@@ -2181,7 +2188,7 @@ where
                 // It is not counted in `ahead`: no head is parsed behind it, and the wait at the
                 // count came before its own head was parsed.
                 conn.send().await.ok()?;
-                let Some(SwitchRequest::Upgrade(offer) | SwitchRequest::Tunnel(offer)) = conn.switch.take() else { return None };
+                let Some(SwitchRequest::Offered(offer)) = conn.switch.take() else { return None };
                 break offer;
             }
             if coding != Coding::Length(0) {
