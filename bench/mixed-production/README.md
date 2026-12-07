@@ -233,9 +233,10 @@ socket for the whole capture, including cleanup. It never substitutes a
 tag, a configured version or a different image when the recorded image is no longer present.
 An unavailable probe is not a version result.
 
-The command creates `results/w2/runtime-observations.json` without changing the summary
-or replacing an existing receipt. Changing the summary during capture or failing to get
-a positive acknowledgement of probe-container removal prevents writing it.
+Keep the round directory stable until the command returns. It refuses a summary change
+detected at its final reread or a missing positive probe-container removal acknowledgement.
+It creates `results/w2/runtime-observations.json` without changing the summary or replacing
+an existing receipt. The final reread and the receipt write are not one atomic operation.
 `--verify` checks the receipt's fields and binding to the saved round and run ID without Docker.
 This is installed-runtime evidence, not a toolchain or qualification receipt, and is not
 read by the campaign or its saved-results verifier.
