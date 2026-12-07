@@ -11789,6 +11789,13 @@ rules something out.
     instead makes delivery depend on unread input. Corten reads the body on demand rather than
     keeping an unsolicited piece per connection.
 
+    Batching stays the default. [`App::strict_pipelining(true)`](guide/app.md#cortens-own-connection)
+    opts into one answer at a time: the next handler waits for the previous final answer to be
+    written in full and successfully flushed to the transport. The same read limits and EOF
+    look-ahead apply. This matched hyper 1.12's ordering on bodyless pipelines and is stronger
+    when an upload ends while its answer's flush is pending. It does not show that the client
+    read the answer, prevent retries, or change hyper's path.
+
     <a id="own-http1-half-close"></a>**A client that closes its side.** A clean FIN alone does
     not cancel a complete request (RFC 9112, section 9.6). The ordinary connection-ending rules
     still apply. Bound quiet work after EOF or an exhausted abandoned-upload discard, and treat
@@ -11863,7 +11870,7 @@ rules something out.
     [#2644 A new client waits longer under a flood of one-byte chunks on Corten's own connection](https://github.com/corten-run/corten/issues/2644)
     tracks that separate result.
 
-    [The full prior account at e962bc7b05](https://github.com/corten-run/corten/blob/e962bc7b059b3cf9b46e89329042adcae4494ecc/docs/design.md#L11739-L15712)
+    [The full prior account at 80983c78f4](https://github.com/corten-run/corten/blob/80983c78f41b264838286989045cc05d739066b5/docs/design.md#L11739-L15720)
     retains the historical measurements, exact gate classes and seed traces, framing and
     half-close analysis, the removed handoff and the former placement requirement. It is
     historical, not a second current connection specification.
@@ -11875,15 +11882,18 @@ rules something out.
     qualifying reading); measured (both pinned long differential runs at `3064be1fda`);
     measured (the interleaved HttpArena comparisons at `4614847263`: lower sampled process
     memory in the pipelining flood, higher peak container memory in that flood, and the separate
-    tiny-chunk-flood liveness result, as reported above); platform (RFC 9110 and RFC 9112
+    tiny-chunk-flood liveness result, as reported above); measured (handler dispatch counts show
+    strict pipelining waits for the complete write and transport flush); platform (RFC 9110 and RFC 9112
     for the differences from hyper); value (proven user performance, correctness and deliberate
     dependencies, with the direct `socket2` use already in Tokio's dependency tree).
 
     Revisit when: the weekly trend run or a later HttpArena run shows a throughput or latency
     regression attributable to the connection, or a condition for keeping the default is found
     not to hold (turn the default back off before release if the long gate fails at the merge to
-    `main`); a change to when this connection writes, or to how much it offers a
-    socket in one write, which takes the flood's reading again; a kernel is found to take a write past the send buffer
+    `main`); a change to when the default connection writes, or to how much it offers a
+    socket in one write, which takes the flood's reading again; strict pipelining is proposed
+    as the default, which requires both the flood and request-cost readings in that mode;
+    a kernel is found to take a write past the send buffer
     otherwise than the archived trace at `11c2397fa`; a request-cost or cycles reading shows the answer count changes
     the existing batching benefit; the gate meets a difference that is not on its list, which
     is fixed or argued here before the list grows;
@@ -11945,7 +11955,10 @@ rules something out.
     reset offer at `737e4ddfb6`: the canonical seed had no failures with either feature set,
     and nine additional all-feature seeds passed. These later checks attest to their own
     trees, not a new cycle reading or a test of the current tip. The full prior account
-    identifies their local and hosted evidence separately.
+    identifies their local and hosted evidence separately. 2026-12-06, the controlled transport
+    tests at `595d2d4704`: with ready, blocked, partial and failed writes and blocked and failed
+    flushes, the tests recorded 16 starts in default mode and one in strict mode or on hyper
+    before the first successful flush. This is an ordering check, not a flood or TLS measurement.
 
 ## Rules
 
