@@ -6,14 +6,16 @@ import { pathToFileURL } from "node:url";
 import { auditWaitMs, campaignRounds } from "./campaign-contract.mjs";
 import { alternateCampaignPlacements } from "./contract.mjs";
 import { catalogFleetPlacement, jsonFleetPlacementFor } from "../cloud-contract.mjs";
-import { groupNames } from "../registry.mjs";
+import { groupNames, liveGroup } from "../registry.mjs";
 import { digest, durable, physical, readRegular } from "./evidence.mjs";
 import { superviseControlStream } from "./control-stream-remote.mjs";
 
 export { auditWaitMs };
 export function parseCampaignArgs(args) {
   assert.ok(Array.isArray(args) && args.every((v) => typeof v === "string"));
-  assert.ok([5, 7, 9].includes(args.length), `usage: campaign-entry.mjs rN --commit SHA --state-dir /bench/campaign [--group GROUP [--load-layout c16-generator-v1|json-c16-generator-v1|json-c32-generator-v1 | --placement ${alternateCampaignPlacements.join("|")}]]`);
+  const runtimeObservations = args.at(-1) === "--runtime-observations";
+  if (runtimeObservations) args = args.slice(0, -1);
+  assert.ok([5, 7, 9].includes(args.length), `usage: campaign-entry.mjs rN --commit SHA --state-dir /bench/campaign [--group GROUP [--load-layout c16-generator-v1|json-c16-generator-v1|json-c32-generator-v1 | --placement ${alternateCampaignPlacements.join("|")}] [--runtime-observations]]`);
   const [round, commitFlag, commit, stateFlag, stateRoot, groupFlag, group, modeFlag, mode] = args;
   campaignRounds(round);
   assert.equal(commitFlag, "--commit"); assert.match(commit, /^[a-f0-9]{40}$/);
@@ -26,8 +28,10 @@ export function parseCampaignArgs(args) {
       || modeFlag === "--load-layout" && jsonFleetPlacementFor(group, mode)
       || modeFlag === "--placement" && group !== "catalog-page" && alternateCampaignPlacements.includes(mode), "unknown group placement");
   }
+  if (runtimeObservations) assert.ok(liveGroup(group), "runtime observations require one Live group");
   return Object.freeze({ round, commit, stateRoot, ...(group === undefined ? {} : { group }),
-    ...(modeFlag === "--load-layout" ? { loadLayout: mode } : modeFlag === "--placement" ? { placement: mode } : {}) });
+    ...(modeFlag === "--load-layout" ? { loadLayout: mode } : modeFlag === "--placement" ? { placement: mode } : {}),
+    ...(runtimeObservations ? { runtimeObservations: true } : {}) });
 }
 
 // The parent/operator controls delivery to this same-UID private inbox. JSON fields
@@ -65,14 +69,17 @@ export async function runCampaignEntry(args) {
   try {
     const { offlineHandoff, ...control } = bootstrapControl(input);
     if (offlineHandoff) assert.ok(input.group, "offline handoff requires one group");
+    if (input.runtimeObservations) assert.ok(!offlineHandoff, "runtime observations require a monitored Live group");
     const admission = await waitControlAdmission(control, "bootstrap", { signal: abort.signal, deadline: Date.now() + 45 * 60000 });
     if (offlineHandoff) assert.equal(admission.apparatus, undefined, "offline handoff has a stream apparatus");
     if (admission.apparatus) {
       stream = await superviseControlStream(control, admission, abort);
     }
+    if (input.runtimeObservations) assert.ok(stream, "runtime observations require a monitored Live group");
     controlOperation(control, "activate");
     const request = { round: input.round, commit: input.commit };
-    const plan = input.group === undefined ? bindCampaign(request) : bindGroupCampaign({ ...request, group: input.group }, input.loadLayout ?? input.placement);
+    const plan = input.group === undefined ? bindCampaign(request) : bindGroupCampaign({ ...request, group: input.group,
+      ...(input.runtimeObservations ? { runtimeObservations: true } : {}) }, input.loadLayout ?? input.placement);
     handle = await campaign.begin(plan, { stateRoot: input.stateRoot, signal: abort.signal,
       control: { binding: control, admission, stream, ...(offlineHandoff ? { offlineHandoff: true } : {}) } });
     let status = campaign.status(handle), deadline = null;

@@ -276,7 +276,7 @@ fn typed(body: Body, content_type: &'static str) -> Response {
 /// answer's before.
 pub(crate) const APP_HEADERS: usize = 12;
 
-const TEXT: &str = "text/plain; charset=utf-8";
+pub(crate) const TEXT: &str = "text/plain; charset=utf-8";
 const OCTETS: &str = "application/octet-stream";
 
 macro_rules! bodies {
