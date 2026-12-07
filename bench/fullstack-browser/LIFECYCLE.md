@@ -49,10 +49,12 @@ including unrelated resources or late upstream work, still blocks the cell.
   pathname, response status and native loading-finished/failed receipts. Worker networking
   is not included in that page session's coverage.
 - Browser `Target.targetCreated`, `targetInfoChanged`, `targetDestroyed`: target ID, type,
-  browser-context ID and opener ID when available. No auto-attach pause or target termination.
+  browser-context ID and opener ID when available. For Chromium's exact built-in omnibox
+  popup, record a fixed marker, not the internal URL. No auto-attach pause or target termination.
 - Successful `Target.setDiscoverTargets({discover:true})`: host command start/completion and
-  actual empty native result, before the initial inventory. A coverage flag or successful
-  inventory cannot supply this receipt; a failed command records an observation failure.
+  actual empty native result recorded before the initial inventory. A target filter can hide
+  workers from discovery and both inventories and cannot support the proof. A coverage flag
+  or successful inventory cannot supply this receipt; a failed command records an observation failure.
 
 ## What this proves
 
@@ -82,6 +84,14 @@ events. Coverage/session failures, missing unique identities, other same-context
 targets, child-frame contexts or any application-context dedicated/shared/service worker
 target make proof unknown. Unknown browser-context ownership is not assumed unrelated.
 Targets explicitly assigned to another browser context are not charged to this consumer.
+Chromium's own headless startup omnibox is not an application target in either platform
+retirement or worker-absence replay. It stays in the target ledger. The exception needs the
+same marked, opener-free target in the app context at discovery and both inventories, with
+creation recorded before the unfiltered discovery acknowledgement and no later change or
+destruction. An unmarked, late or changed browser UI target proves nothing.
+Both proofs reconcile discovery events with the initial and terminal inventories in journal order.
+An unmatched target transition, changed target identity, destruction of the application page, or
+uncovered child activity through the seal refuses. Later harness teardown is outside that proof.
 
 The realm association itself reads the actual observer realm using `uniqueContextId`, not
 a recyclable numeric context ID. A matched destruction/clear plus a different committed
