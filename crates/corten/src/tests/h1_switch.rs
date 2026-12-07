@@ -1554,6 +1554,97 @@ async fn a_connect_handler_sees_document_mode_and_a_get_action_still_redirects_o
     tokio::time::timeout(WAIT, server).await.unwrap().unwrap().unwrap();
 }
 
+/// Each redirect helper, called by a CONNECT handler that has already taken its tunnel future,
+/// whatever `corten` header the request carries: the target's host names the helper and the
+/// header its destination (on this site, on another site, a place on a page).
+fn connect_redirect(req: &Req, helper: &str, mode: &str) -> Response {
+    static ELSEWHERE: std::sync::LazyLock<::http::Uri> =
+        std::sync::LazyLock::new(|| ::http::Uri::from_static("https://login.example/sign-in"));
+    let place = Done.at(MsgId);
+    let to: &dyn crate::route::Href = match mode {
+        "action" => &Done,
+        "nav" => &*ELSEWHERE,
+        _ => &place,
+    };
+    match helper {
+        "sign-in" => crate::Refused::sign_in(to).into_response(),
+        "redirect" => req.redirect::<()>(to).into_response(),
+        // It takes only a page of this app, so its navigation case stays on this site.
+        "notice" if mode == "page" => req.redirect_with_notice(&place, "Saved.").into_response(),
+        "notice" => req.redirect_with_notice(&Done, "Saved.").into_response(),
+        "moved" => req.moved::<()>(to).into_response(),
+        other => unreachable!("{other}"),
+    }
+}
+
+/// A `2xx` to CONNECT commits the tunnel, so a redirect is never a runtime instruction there: over
+/// a real socket, the future the handler handed off fails, no byte the client sent behind the
+/// head reaches it, and the server closes.
+#[tokio::test]
+async fn a_redirecting_connect_handler_never_answers_2xx_or_opens_its_handed_off_tunnel() {
+    use crate::extract::FromRequestParts;
+    use tokio::net::{TcpListener, TcpStream};
+
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (ended, mut tunnels) = mpsc::unbounded_channel();
+    let app = routes(Table::new().route("/redirect", get(|req: Req| async move { req.redirect::<()>(&Done) }))).connect(
+        move |mut req| {
+            let ended = ended.clone();
+            async move {
+                let on = crate::upgrade::on(&mut req);
+                tokio::spawn(async move {
+                    let mut passed = Vec::new();
+                    let opened = match on.await {
+                        Ok(mut stream) => {
+                            let _ = tokio::time::timeout(Duration::from_millis(200), stream.read_to_end(&mut passed)).await;
+                            true
+                        }
+                        Err(_) => false,
+                    };
+                    let _ = ended.send((opened, passed));
+                });
+                let helper = req.uri().host().unwrap().trim_end_matches(".example").to_owned();
+                let mode = req.headers()["corten"].to_str().unwrap().to_owned();
+                let (mut parts, _) = req.into_parts();
+                let req = Req::from_request_parts(&mut parts, &()).await.unwrap();
+                connect_redirect(&req, &helper, &mode)
+            }
+        },
+    );
+    let (stop, stopped) = oneshot::channel::<()>();
+    let server = tokio::spawn(crate::app::run(vec![listener], crate::app::plain, app, async {
+        let _ = stopped.await;
+    }));
+    for helper in ["sign-in", "redirect", "notice", "moved"] {
+        for (mode, to) in [("action", "/done"), ("nav", "https://login.example/sign-in"), ("page", "/done#msg")] {
+            let to = if helper == "notice" && mode == "nav" { "/done" } else { to };
+            let status = if helper == "moved" { 301 } else { 303 };
+            let case = format!("{helper}, corten: {mode}");
+            let mut client = TcpStream::connect(addr).await.unwrap();
+            let request = format!("CONNECT {helper}.example:443 HTTP/1.1\r\nHost: {helper}.example\r\ncorten: {mode}\r\n\r\n");
+            client.write_all(format!("{request}tunnel bytes").as_bytes()).await.unwrap();
+            let answer = head(&mut client).await;
+            assert!(!answer.starts_with("HTTP/1.1 2"), "{case}: {answer}");
+            assert!(answer.starts_with(&format!("HTTP/1.1 {status} ")), "{case}: {answer}");
+            assert!(answer.lines().any(|line| line == format!("location: {to}")), "{case}: {answer}");
+            assert!(!answer.lines().any(|line| line.starts_with("corten-location:")), "{case}: {answer}");
+            let (opened, passed) = tokio::time::timeout(WAIT, tunnels.recv()).await.unwrap().unwrap();
+            assert!(!opened, "{case}: the handed-off future resolved");
+            assert!(passed.is_empty(), "{case}: {:?} reached the tunnel", String::from_utf8_lossy(&passed));
+            let mut rest = Vec::new();
+            tokio::time::timeout(WAIT, client.read_to_end(&mut rest)).await.expect("the server closes").unwrap();
+        }
+    }
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    client.write_all(b"GET /redirect HTTP/1.1\r\nHost: localhost\r\ncorten: action\r\nConnection: close\r\n\r\n").await.unwrap();
+    let answer = head(&mut client).await;
+    assert!(answer.starts_with("HTTP/1.1 204 "), "{answer}");
+    assert!(answer.lines().any(|line| line == "corten-location: /done"), "{answer}");
+    stop.send(()).unwrap();
+    tokio::time::timeout(WAIT, server).await.unwrap().unwrap().unwrap();
+}
+
 #[tokio::test]
 async fn a_tunnel_future_fails_if_a_layer_replaces_the_success() {
     for (own, status) in [false, true]
