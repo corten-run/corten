@@ -13538,6 +13538,17 @@ rules something out.
     is still going out, which the capture did not keep until it was fixed (below), so those
     streams are alike now, and the rule and its replay are gone
     (`a_narrow_pipe_refusal_at_the_limit_is_compared_by_both_431s`).
+    The closing HTTP/1.0 class compares the final answer to a whole HTTP/1.0 request that
+    both pipes accepted. Both connections must close before the probe and there must be a
+    reason to close independent of the token: the request does not permit persistence, the
+    response says close, or the body has no length and ends at EOF. The gate walks the
+    framing, and lists only the deletion of the exact `keep-alive` tokens and their separators
+    or empty field. All other tokens, headers, status and body bytes must match. This leaves
+    different responses, missing body bytes from a declared length, and changed closure
+    timing unlisted (`closing_http10_lists_only_the_final_keep_alive_token_difference`).
+    The 257,818-stream release runs on Linux listed 248 such differences in each feature
+    set, with zero failed streams and all prior class and replay counts unchanged. The
+    overall listed counts are 1,972 with compression and 1,934 without it.
     (Two reviews found the gate had
     compared the whole stream's length, which let a short head's refusal through behind requests
     that were long together, and had compared text read leniently, which lets bytes that only
