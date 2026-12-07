@@ -2216,9 +2216,7 @@ where
         if let Some(OwnHttp1 { head, clock }) = held.own {
             let own = OwnConnection { head, clock, watch, bound, permit, alive, stop };
             // Keep the task's timer for its requests' deadlines, as hyper's connection does.
-            tokio::spawn(async move {
-                crate::deadline::Keeps::new(own.serve(async move { wrap(io).await.ok() }, connection)).await;
-            });
+            tokio::spawn(crate::deadline::Keeps::new(own.serve(async move { wrap(io).await.ok() }, connection)));
             continue;
         }
         let http = http.clone();
