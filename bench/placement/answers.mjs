@@ -55,7 +55,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, closeSync, constants, fstatSync, lstatSync, openSync, readSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { finalBlock, finalLines, problems, starts, stated } from "./mask.mjs";
+import { finalBlock, finalLines, headerField, problems, starts, stated } from "./mask.mjs";
 import { answerProof, checkGetInputs, checkScript, headerBytes, notModifiedLine, readBatch, requestProblems, wireProof, wireStatusProblem } from "./request.mjs";
 
 /** A failure this module says as it is, with no stack. */
@@ -249,7 +249,7 @@ export function replayStarts(dir, w, wire, run) {
 
 /**
  * An answer's header lines as compared, from the bytes curl wrote: each line's own CR before its
- * LF taken off, every Date line left out, each line of a header the plan masks in the final
+ * LF taken off, every Date line left out, each well-formed line of a header the plan masks in the final
  * response's block (mask.mjs, finalBlock) "<name>: <masked>", and every other byte as it is (no
  * whitespace folded, every line kept, however many). An interim 1xx response's block is part of
  * them, and so are any chunked trailers curl wrote after the final block, with no header masked
@@ -266,9 +266,9 @@ export function masked(raw, mask) {
     let line = raw.subarray(at, stop);
     if (nl >= 0 && line.at(-1) === 0x0d) line = line.subarray(0, -1);
     // A header's name is ASCII: latin1 reads each byte as itself.
-    const name = /^([^:]*):/.exec(line.toString("latin1"))?.[1].toLowerCase();
-    const hidden = name !== undefined && names.has(name) && final !== null && i > final.at && i < final.end;
-    if (name !== "date") out.push(hidden ? Buffer.from(`${name}: <masked>`) : line, nl < 0 ? Buffer.alloc(0) : Buffer.from("\n"));
+    const field = headerField(line.toString("latin1"));
+    const hidden = field && field.value !== null && names.has(field.name) && final !== null && i > final.at && i < final.end;
+    if (field?.name !== "date") out.push(hidden ? Buffer.from(`${field.name}: <masked>`) : line, nl < 0 ? Buffer.alloc(0) : Buffer.from("\n"));
     at = stop + 1;
   }
   return Buffer.concat(out);
@@ -328,7 +328,7 @@ export async function compare({ dir, ports: [aport, bport], path, lines, request
         const slot = many ? ` reply ${i + 1}` : "";
         if (got !== String(status)) refuse(`${line} from ${name === "B" ? "B" : "A"}${slot} on ${port} (${at}${many ? `.${i + 1}` : ""}.raw-headers), not status ${status}`);
         const out = stated(mask, raw.toString("latin1"));
-        if (out.length) refuse(`a masked header is not within the range the plan states: ${name}${slot}: ${out.join("; ")}`);
+        if (out.length) refuse(`an answer fails the plan's header mask: ${name}${slot}: ${out.join("; ")}`);
         // Explicit boundaries keep a later reply or a different body split from comparing equal.
         if (many) {
           heads.push(Buffer.from(`reply ${i + 1}:\n`));
