@@ -1148,6 +1148,11 @@ async fn connection_close_ends_the_connection_after_its_answer() {
                     let mut serving = std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, None, true, 1, &ending));
                     let polled = poll_once(serving.as_mut()).await;
                     let got = several(&mut client, before + 1).await;
+                    let closing_answer = &got[got.rfind("HTTP/1.1 ").unwrap()..];
+                    assert!(
+                        closing_answer.ends_with("\r\n\r\nhi") && closing_answer.matches("\r\n\r\n").count() == 1,
+                        "the closing answer is the last byte written: {got:?}"
+                    );
                     assert_eq!(statuses(&got), vec![200; before + 1], "{got}");
                     assert_eq!(got.matches("connection: close\r\n").count(), 1, "{got}");
                     assert_eq!(starts.lock().unwrap().len(), before + 1, "no handler started behind the closing answer");
