@@ -175,7 +175,7 @@ export function read(dir) {
     if (!shas.has(b)) { refused.push(`${b}: not in sha256.txt`); continue; }
     if (verified.get(b) !== side) refused.push(`${b}: not verified to answer as its unpadded binary (verify/verdicts.txt)`);
     if (wire) try {
-      checkedVerdict(join(dir, "verify", b, "answers"), regularBytes(join(dir, "verify", `${b}.log`)).toString("utf8"), `turns: ${W}`, ["same"], wire);
+      checkedVerdict(join(dir, "verify", b, "answers"), regularBytes(join(dir, "verify", `${b}.log`)).toString("utf8"), `turns: ${W}`, ["same"], wire, workload.status);
     } catch (e) { refused.push(`${b}: ${e.message}`); }
     if (!check(join("layout", `${b}.txt`), { pad, second })) refused.push(`${b}: no passing layout check for a pad of ${pad} bytes (layout/${b}.txt)`);
     if (second && !(secondPads.get(b)?.pad === pad && check(join("layout", `${b}-map.txt`), { pad, second: secondPads.get(b).second }))) refused.push(`${b}: no second pad's line with a passing map check (second-pads.txt, layout/${b}-map.txt)`);
@@ -202,7 +202,7 @@ export function read(dir) {
       if (!wire && !/^answers: (same|differ only as the plan's expected difference says)\s*$/.test(readFileSync(join(p, "answers", "verdict.txt"), "utf8"))) { why.push(`${name}: its two binaries' answers were not compared and passed`); continue; }
       if (wire) try {
         const a = join(p, "answers"), want = c === `change-${W}` && expected;
-        const h = checkedVerdict(a, regularBytes(join(a, "confirmed.txt")).toString("utf8"), `turns: ${W}`, [want ? "expected" : "same"], wire);
+        const h = checkedVerdict(a, regularBytes(join(a, "confirmed.txt")).toString("utf8"), `turns: ${W}`, [want ? "expected" : "same"], wire, workload.status);
         if (want && !want.equals(h.diff)) throw new Error("its sealed difference is not the plan's expected difference");
       } catch (e) { why.push(`${name}: ${e.message}`); continue; }
       let pairs, csvHash;

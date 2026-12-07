@@ -379,9 +379,13 @@ export function handoff(dir, log, say, allowed, wire = null) {
 }
 
 /** A saved comparison must have the same verdict as its post-stop handoff. */
-export function checkedVerdict(dir, log, say, allowed, wire) {
+export function checkedVerdict(dir, log, say, allowed, wire, status) {
   const h = handoff(dir, log, say, allowed, wire);
   if (typeof h === "string") refuse(h);
+  if (wire && status === 304) {
+    const empty = sha256(Buffer.alloc(0)).slice(0, 16);
+    if (h.bodies.bytes !== 0 || h.bodies.a !== empty || h.bodies.b !== empty) refuse("the 304 comparison did not seal two empty bodies");
+  }
   if (!regularBytes(join(dir, "verdict.txt")).equals(Buffer.from(`${VERDICT[h.outcome]}\n`))) refuse(`${join(dir, "verdict.txt")} is not the verdict of the outcome turns.sh sealed, ${h.outcome}`);
   return h;
 }
@@ -478,8 +482,8 @@ async function main([mode, say, ...a]) {
       if (why.length) refuse(why.join("; "));
       process.stdout.write(`${startLine(mask)}\n`);
     } else if (mode === "verified" && (a.length === 3 || a.length === 6)) {
-      const [dir, log, turns, ...plan] = a, wire = plan.length ? planned(...plan).wire : null;
-      const h = checkedVerdict(dir, regularBytes(log).toString("utf8"), turns, ["same", "expected"], wire);
+      const [dir, log, turns, ...plan] = a, checked = plan.length ? planned(...plan) : null;
+      const h = checkedVerdict(dir, regularBytes(log).toString("utf8"), turns, ["same", "expected"], checked?.wire ?? null, checked?.w.status);
       process.stdout.write(`${VERDICT[h.outcome]}; ${h.bodies.line}\n`);
     } else if (mode === "turn" && a.length === 7) {
       const [perfFile, wrkFile, events, pair, version, raw, csv] = a, perf = regularBytes(perfFile), wrk = regularBytes(wrkFile);

@@ -75,9 +75,11 @@ test("the example plan is usable, and each field that is not is named", () => {
   bad((p) => { p.workloads[0].request.method = "HEAD"; }, "request.method");
   bad((p) => { p.workloads[0].request.body = ["ok"]; }, "request.body: UTF-8 text");
   bad((p) => { p.workloads[0].request.batch = 257; }, "request.batch");
-  for (const status of [103, 204, 205, 304])
+  for (const status of [103, 204, 205])
     bad((p) => { p.workloads[0].request.batch = 2; p.workloads[0].status = status; }, "status that allows content");
-  assert.deepEqual(problems(plan((p) => { p.workloads[0].status = 304; })), []);
+  const revalidates = (p) => { p.workloads[0].status = 304; };
+  bad(revalidates, "timed exact 304");
+  assert.deepEqual(problems(plan(revalidates), { historical: true }), []);
   bad((p) => { p.workloads[0].request.batch = 3; p.workloads[0].request.headers = ["Connection: close"]; }, "no framing or connection headers");
   bad((p) => { p.workloads[0].request.body = "b".repeat(4096); p.workloads[0].request.batch = 256; }, "exceeds 1 MiB");
   bad((p) => { p.workloads[0].mask = [{ header: "age", value: "3" }]; }, "age has a field other than header and range");
