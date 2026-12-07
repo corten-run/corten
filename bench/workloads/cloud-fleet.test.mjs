@@ -2030,6 +2030,63 @@ test("first official group waits for the bound common bootstrap marker, not nati
   assert.equal(h.calls.filter((c) => c[0] === "ssh" && c.at(-1).startsWith("if test ! -e /bench/bootstrap-ready.json")).length, 2);
 });
 
+test("an account read can stop Browser before a marker, and approved collection observes only the settled unit", async (t) => {
+  const group = "fullstack-browser", round = "r184";
+  const h = harness(t, { round, active: true }), values = input();
+  const fleet = contract.fleetPlan({ ...values, round, provider: { accountId, context }, tokens: { [group]: values.tokens[group] } }, at, "sfo3",
+    { stagedPlacement: true, single: { group, indexSha256: "1".repeat(64), checkout: h.repo } });
+  const path = join(h.temp, "browser-fleet.json");
+  writeFileSync(path, JSON.stringify(fleet));
+  let polls = 0, launching = true;
+  const run = (binary, argv, ...rest) => {
+    if (binary === "doctl" && argv[0] === "account" && launching && polls === 2) throw new Error("synthetic account read failure");
+    if (binary === "ssh" && argv.at(-1) === unitQuery(h.saved())) {
+      assert.ok(argv.includes("StrictHostKeyChecking=yes"));
+      polls++;
+    }
+    return h.run(binary, argv, ...rest);
+  };
+  await assert.rejects(h.task({ run, checkFleetAdmission: () => [] }, { collect: undefined, detach: true, commit,
+    sshKey: "42", accountId, context, group, fleet: path }).launch(), /synthetic account read failure/);
+  launching = false;
+  const original = h.saved(), bytes = readFileSync(h.statePath);
+  assert.equal(polls, 2);
+  assert.ok(original.control.ledger.every((row) => row.localTerminal && row.code === 0));
+  assert.equal(original.control.monitor.phase, "pending");
+  assert.equal(original.bootstrapReady, undefined);
+  assert.equal(existsSync(join(h.local, "operation.lock")), false);
+  await assert.rejects(h.task({ run }).collect(), /monitor absent or orphaned/);
+  assert.deepEqual(readFileSync(h.statePath), bytes);
+  const recover = () => h.task({ run, recoveryApproval: { policy: "failed-settled-bootstrap-only",
+    reservationSha256: digest(readFileSync(h.statePath)) } }, { recoverSettledBootstrap: true }).collect();
+  assert.equal(await recover(), 3);
+  assert.equal(polls, 3);
+  assert.equal(h.saved().preBootstrapTerminal, undefined);
+  assert.equal(h.saved().control.ledger.length, original.control.ledger.length + 1);
+  h.flags.active = false;
+  h.flags.wrongUnit = true; // A terminal-looking reply for another unit cannot retire this host.
+  await assert.rejects(recover(), /foreign\.service/);
+  assert.equal(h.saved().preBootstrapTerminal, undefined);
+  h.flags.wrongUnit = false;
+  // Stop at the first ordinary collection command to see what the positive
+  // observation committed, without supplying a failed-setup archive.
+  const terminalRun = (binary, argv, ...rest) => {
+    if (binary === "ssh" && argv.at(-1).includes("--property=Job")) throw new Error("synthetic collection stop");
+    return run(binary, argv, ...rest);
+  };
+  await assert.rejects(h.task({ run: terminalRun, recoveryApproval: { policy: "failed-settled-bootstrap-only",
+    reservationSha256: digest(readFileSync(h.statePath)) } }, { recoverSettledBootstrap: true }).collect(), /synthetic collection stop/);
+  const terminal = h.saved();
+  assert.equal(terminal.status, "starting");
+  const observation = terminal.control.ledger.find((row) => row.request.invocation.id === terminal.preBootstrapTerminal.invocation);
+  assert.equal(observation.request.epoch, "bootstrap");
+  assert.equal(observation.code, 0);
+  assert.equal(polls, 5);
+  assert.equal(h.creates, 1);
+  assert.equal(h.deletes, 0);
+  assert.equal(h.calls.filter((call) => call[0] === "ssh" && call.at(-1) === bootstrapReadScript).length, 0);
+});
+
 test("an approved collect reaches the pinned guest after an uncertain Browser marker read", async (t) => {
   const group = "fullstack-browser", round = "r184";
   const h = harness(t, { round, active: true }), values = input();

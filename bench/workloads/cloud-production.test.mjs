@@ -16,7 +16,7 @@ import { createProviderEngine } from "./cloud-engine-test-fixture.mjs";
 import { fleetPlan, preloginUserData, reservation, savedPlacement } from "./cloud-contract.mjs";
 import { groupNames } from "./registry.mjs";
 import { bootstrapReadScript, remoteFiles, sourceUrl } from "./cloud-remote.mjs";
-import { preloginUserDataFor, providerFailure } from "./cloud-options.mjs";
+import { preloginUserDataFor, providerFailure, unitQuery } from "./cloud-options.mjs";
 import { registration as streamRegistration } from "./test-fixtures/control-stream-fixture.mjs";
 import { controlRegistration, controlRequest, guardianSha256, guardianSource } from "./cloud-control-runtime.mjs";
 import { deploymentSha256 } from "./deployments.mjs";
@@ -1600,6 +1600,56 @@ test("Browser marker recovery binds a fresh descendant approval and does not dis
   assert.equal(markerReads, 1);
   assert.equal(h.deletes, 0);
   assert.deepEqual(readFileSync(h.statePath), state);
+});
+
+test("settled Browser bootstrap recovery is pinned to approved descendant and custody bytes", async (t) => {
+  const flags = { active: true }, g = groupProduction(t, flags, "fullstack-browser"), { h, deps, stdout } = g.p;
+  deps.compiler = () => true;
+  const launch = await g.approval(), spawn = deps.spawn, factory = deps.providerFactory;
+  let polls = 0, providerCalls = 0, launching = true;
+  deps.spawn = (binary, argv, options) => {
+    if (binary === "ssh" && options.input?.endsWith(unitQuery(h.saved()) + "\n")) {
+      assert.ok(argv.includes("StrictHostKeyChecking=yes") && argv.includes("GlobalKnownHostsFile=none"));
+      polls++;
+    }
+    return spawn(binary, argv, options);
+  };
+  deps.providerFactory = (options) => {
+    const run = factory(options);
+    return Object.assign((argv, ...rest) => {
+      providerCalls++;
+      if (launching && polls === 2 && argv[0] === "account") throw new Error("synthetic account stop");
+      return run(argv, ...rest);
+    }, { close: run.close });
+  };
+  await assert.rejects(productionMain(launch, deps), /synthetic account stop/);
+  launching = false;
+  const collect = [...g.p.args(), "--recover-settled-bootstrap"], count = providerCalls;
+  const preview = () => productionMain([...collect, "--print-approval"], deps);
+  await assert.rejects(preview(), /retained custody/);
+  assert.equal(existsSync(join(h.local, "operation.lock")), false);
+  const root = dirname(h.base);
+  unlinkSync(join(root, ".fleet-operation.lock"));
+  unlinkSync(join(dirname(root), continuationLock));
+  await assert.rejects(preview(), /merged repair controller required/);
+  flags.wrongHead = true;
+  deps.compiler = () => false; // Neither active nor terminal setup invokes native replay.
+  assert.equal(await preview(), 3);
+  const view = stdout.at(-1), bytes = readFileSync(h.statePath);
+  assert.equal(view.recovery.policy, "failed-settled-bootstrap-only");
+  assert.equal(view.recovery.measuredCommit, commit);
+  assert.equal(view.recovery.invocation, h.saved().control.ledger.at(-1).request.invocation.id);
+  assert.equal(view.reservationSha256, digest(bytes));
+  assert.equal(view.launchHostKeySha256, digest(readFileSync(join(h.local, "known_hosts"))));
+  assert.match(view.declaration, /local-process-tree-gone/);
+  await assert.rejects(productionMain([...collect, "--approve-reviewed-merged-ready", "d".repeat(64)], deps), /exact action required/);
+  assert.equal(providerCalls, count);
+  assert.deepEqual(readFileSync(h.statePath), bytes);
+  assert.equal(await productionMain([...collect, "--approve-reviewed-merged-ready", view.approvalSha256], deps), 3);
+  assert.equal(polls, 3);
+  assert.equal(h.saved().preBootstrapTerminal, undefined);
+  assert.equal(h.creates, 1);
+  assert.equal(h.deletes, 0);
 });
 
 async function absentBrowserLaunch(t) {

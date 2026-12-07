@@ -11,7 +11,8 @@ import { bootstrapMarker, bootstrapReadScript, remoteFiles } from "./cloud-remot
 import { archiveLimit, archiveMembers, digest, discardPublicationStage, durable, durableCopy, durableNew, evidenceFileIdentity, extractArchive, fileHash, finishLinkedPublication, physical, regular, resolveStateRoot, syncDirectory,
   pinEvidenceTree, treeHash, verifyArchiveTree, withReservedDownload, withVerifiedArchive } from "./cloud-local.mjs";
 import { absentCollectionCandidate, absentCollectionPolicy, absentLaunchOriginal, absentLaunchPolicy, bootstrapMarkerRecoveryPolicy, bootstrapMarkerRecoveryRow, campaignOutcome, controllerFailure, controllerState, erroredCreate, fleetCatalogResult, full,
-  bootstrapSshKeepalive, pendingCreate, providerAccount, providerFailure, sealedCollectionCandidate, sealedCollectionPolicy, unitQuery, unsentCreate, unsentDelete, validateOptions } from "./cloud-options.mjs";
+  bootstrapSshKeepalive, pendingCreate, providerAccount, providerFailure, sealedCollectionCandidate, sealedCollectionPolicy,
+  settledBootstrapRecoveryPolicy, settledBootstrapRecoveryRow, unitQuery, unsentCreate, unsentDelete, validateOptions } from "./cloud-options.mjs";
 import { auditDelivery, auditProtocol, auditScript } from "./cloud-audit.mjs";
 import { collectRefusal, inspectCampaign } from "./cloud-validation.mjs";
 import { captureValidation, validationTask } from "./cloud-validation-snapshot.mjs";
@@ -112,10 +113,13 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
   const absentLaunch = recoveryApproval?.policy === absentLaunchPolicy;
   const sealedRecovery = recoveryApproval?.policy === sealedCollectionPolicy;
   const markerRecovery = recoveryApproval?.policy === bootstrapMarkerRecoveryPolicy;
+  const settledRecovery = recoveryApproval?.policy === settledBootstrapRecoveryPolicy;
+  const startupRecoveryRow = settledRecovery ? settledBootstrapRecoveryRow : bootstrapMarkerRecoveryRow;
   assert.equal(options.absentMeasuredCheckout !== undefined, absenceOnly, "production absence approval required");
   assert.equal(options.absentLaunchArchive !== undefined, absentLaunch, "production absent launch approval required");
   assert.equal(options.sealedMeasuredCheckout !== undefined, sealedRecovery, "production sealed replay approval required");
   assert.equal(options.recoverBootstrapMarker !== undefined, markerRecovery, "production marker recovery approval required");
+  assert.equal(options.recoverSettledBootstrap !== undefined, settledRecovery, "production settled bootstrap recovery approval required");
   let state, preserveOperationLock = false, controlEpoch = "collection", sealing, monitor, verifyBootstrapPublication;
   let assertHandoffLock, assertHandoffCustody, handoffReceiptSha256, expectedHandoffState, afterSettle;
   // The lock this process's current locked() operation holds, while it holds it: its name
@@ -820,15 +824,18 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     assert.fail("SSH unavailable within readiness budget");
   }
   const unit = async () => terminalUnit((await ssh(unitQuery(state))).stdout, state);
-  const requireActiveStartup = async (message) => {
-    const { stdout } = await ssh(unitQuery(state));
-    if (!terminalUnit(stdout, state)) return;
-    if (state.fleet?.single?.offlineHandoff) assert.fail(message);
+  const saveTerminalStartup = (stdout) => {
     // An acknowledged start and positive terminal observation, not an SSH
     // failure or missing monitor. Keep the original output and its ledger row.
     state.preBootstrapTerminal = { hostId: state.id, ip: state.ip, monitorId: state.control.monitor.id,
       invocation: state.control.ledger.at(-1).request.invocation.id, stdout };
-    state.status = "starting"; save(); assert.fail(message);
+    state.status = "starting"; save();
+  };
+  const requireActiveStartup = async (message) => {
+    const { stdout } = await ssh(unitQuery(state));
+    if (!terminalUnit(stdout, state)) return;
+    if (!state.fleet?.single?.offlineHandoff) saveTerminalStartup(stdout);
+    assert.fail(message);
   };
   async function publishBootstrapSeal(remaining) {
     remaining();
@@ -2036,12 +2043,12 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
       const beforeRegistration = (s) => s.preBootstrapTerminal && s.control.ledger.every((row) => row.localTerminal)
         && !existsSync(join(base, ".groups-launch.lock")) && !readdirSync(local).some((name) => name.startsWith("monitor-"));
       let setupCandidate = !!observed.preBootstrapTerminal;
-      if (markerRecovery) {
-        assert.ok(bootstrapMarkerRecoveryRow(observed), "only an exact pre-registration Browser marker can use marker recovery");
+      if (markerRecovery || settledRecovery) {
+        assert.ok(startupRecoveryRow(observed), "exact pre-registration Browser custody required for bootstrap recovery");
         handoffLocks(local);
       }
       if (setupCandidate) assert.ok(beforeRegistration(observed), "ambiguous pre-bootstrap custody; preserve host");
-      if (observed.control?.monitor && !unusedCandidate && !setupCandidate && !markerRecovery) {
+      if (observed.control?.monitor && !unusedCandidate && !setupCandidate && !markerRecovery && !settledRecovery) {
         const { localStreamStatus, streamRecoveryReady } = await import("./cloud-control-stream.mjs");
         const status = localStreamStatus(local);
         if (["pending", "progress"].includes(status.kind)) {
@@ -2053,15 +2060,23 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
         if (failedMonitorRecovery) assert.equal(observed.control.monitor.phase, "invalid", "foreground monitor has not settled");
       }
       return locked(async () => {
-        if (markerRecovery) {
-          const row = bootstrapMarkerRecoveryRow(state);
+        if (markerRecovery || settledRecovery) {
+          const row = startupRecoveryRow(state);
           assert.ok(row && state.control.helperSha256 === guardianSha256, "marker recovery custody or guardian differs");
           const original = regular(statePath, 1024 * 1024);
           assert.equal(digest(original), recoveryApproval.reservationSha256, "marker recovery reservation changed");
           assert.equal(stateBytes(JSON.parse(original)), stateBytes(state), "locked marker reservation differs from loaded state");
           markerStateBytes = original; markerLock = heldLock;
           requireMarkerState();
-          if (!setupCandidate) {
+          if (settledRecovery && !setupCandidate) {
+            controlEpoch = "bootstrap";
+            let stdout;
+            try { ({ stdout } = await ssh(unitQuery(state), 30000)); }
+            finally { controlEpoch = "collection"; }
+            check(); requireMarkerState();
+            if (!terminalUnit(stdout, state)) return 3;
+            saveTerminalStartup(stdout); setupCandidate = true;
+          } else if (!setupCandidate) {
             await own(); check(); requireMarkerState();
             const script = bootstrapMarkerRecoveryScript(state, row);
             const result = await usingLaunchHostKey((hostOptions) =>
