@@ -1158,8 +1158,8 @@ async function validateNativeV2(input) {
       if (e.cleanup?.closeStartedAt !== undefined || e.cleanup?.closeCompletedAt !== undefined) {
         const { closeStartedAt, closeCompletedAt } = e.cleanup;
         if (!context || !finite(closeStartedAt) || !finite(closeCompletedAt) || closeStartedAt > closeCompletedAt
-          || Math.abs(epoch(closeStartedAt) - context.closeStartedAt) > 1
-          || Math.abs(epoch(closeCompletedAt) - context.closeCompletedAt) > 1) block("native-context-close-clock-unbound");
+          || Math.floor(epoch(closeStartedAt)) !== context.closeStartedAt
+          || Math.floor(epoch(closeCompletedAt)) !== context.closeCompletedAt) block("native-context-close-clock-unbound");
       }
       const lateHome = tail && cell.outcome === "unsupported" && context && windows.length === 1
         && epoch(tail.sealedAt) <= context.closeStartedAt + 1 && context.closeCompletedAt <= windows[0].endedAt

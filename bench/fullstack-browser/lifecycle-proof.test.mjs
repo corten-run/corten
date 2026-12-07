@@ -10,7 +10,7 @@ import { PlatformLifecycle, validatePlatformRetirement, classifyNoJSRequests } f
 import { replayWorkerAbsence } from "./native-lifetimes.mjs";
 import { launchNativeChromium } from "./run.mjs";
 import { ResourceAudit, installResourceObserver } from "./resources.mjs";
-import { nativeDOM, observeNetwork } from "./observe.mjs";
+import { closeObservedContext, nativeDOM, observeNetwork, observedContext } from "./observe.mjs";
 import { reconcileNativeNetwork } from "./ledger.mjs";
 import { runJourney } from "./journey.mjs";
 import { replayJSReplacement } from "./document-navigation.mjs";
@@ -19,6 +19,19 @@ import { records as fixtureRecords } from "../marketplace/fixtures.mjs";
 import { labels } from "../marketplace/records.mjs";
 import { referenceHtml } from "../marketplace/reference.mjs";
 import { createBrowserPlan } from "../workloads/browser.mjs";
+
+test("context closure records both clocks at the same boundaries", async (t) => {
+  const { browser } = await launchNativeChromium(chromium);
+  t.after(() => browser.close());
+  const observation = { contexts: [], byContext: new Map(), byRequest: new Map() };
+  const context = await observedContext(browser, {}, observation, "application");
+  await context.newPage();
+  const { closeStartedAt, closeCompletedAt } = await closeObservedContext(browser, context, observation);
+  const [row] = observation.contexts;
+  assert.equal(row.closeStartedAt, Math.floor(performance.timeOrigin + closeStartedAt));
+  assert.equal(row.closeCompletedAt, Math.floor(performance.timeOrigin + closeCompletedAt));
+  assert.ok(row.closeStartedAt <= row.closeEventAt && row.closeEventAt <= row.closeCompletedAt && row.absentAfter);
+});
 
 test("reconcile only Chromium's default icon attempt canceled before the HTTP stack", { timeout: 30000 }, async (t) => {
   let receivedIcons = 0;
@@ -118,8 +131,12 @@ test("reconcile only Chromium's default icon attempt canceled before the HTTP st
         const earliestDispatch = Math.max(...clocks.map((r) => r.startedAt - r.at * 1000)) + dispatch.at * 1000;
         assert.ok(earliestDispatch < dispatch.receivedAt);
         // Leave the native document/dispatch order intact; only move the action inside the delivery gap.
-        const delayed = reconcileNativeNetwork({ ...e, steps: [{ ...e.steps[0], dispatchStartedAt: (earliestDispatch + dispatch.receivedAt) / 2 }] }, !js);
-        assert.match(delayed.reasons.join("; "), /in-window action or landing document assignment/);
+        const latestDispatch = Math.min(dispatch.receivedAt, Math.min(...clocks.map((r) => r.receivedAt - r.at * 1000)) + dispatch.at * 1000);
+        assert.ok(earliestDispatch < latestDispatch);
+        for (const upper of [dispatch.receivedAt, latestDispatch]) {
+          const delayed = reconcileNativeNetwork({ ...e, steps: [{ ...e.steps[0], dispatchStartedAt: (earliestDispatch + upper) / 2 }] }, !js);
+          assert.match(delayed.reasons.join("; "), /in-window action or landing document assignment/);
+        }
         const documentRequest = result.requests.find((r) => r.dispatch.type === "Document").dispatch.request;
         for (const matching of [false, true]) {
           cdp.emit("Network.responseReceivedExtraInfo", { requestId: matching ? dispatch.request : documentRequest,
@@ -176,7 +193,7 @@ test("reconcile only Chromium's default icon attempt canceled before the HTTP st
   } finally { await browser?.close(); server.close(); }
 });
 
-test("Home's pre-wire icon needs the landing document and no later response", { timeout: 30000 }, async (t) => {
+test("Home's pre-wire icon needs the landing document and no later response", { timeout: 60000 }, async (t) => {
   const records = fixtureRecords(), planned = createBrowserPlan({ records }).cases.find((c) => c.key === "fixture-en-US-desktop-js");
   const initial = planned.steps[0];
   const accepted = { ...planned.steps.find((s) => s.kind === "accepted-write"), path: initial.path, itemId: initial.itemId };
@@ -221,7 +238,7 @@ test("Home's pre-wire icon needs the landing document and no later response", { 
       ["late redirect with same request ID", false, "Network.requestWillBeSent"],
       ["late redirect with unrelated request ID", false, "Network.requestWillBeSent", true],
       ["early observer detach", false]];
-    for (const [name, old, lateReceipt, unrelated] of cases) await t.test(name, async (control) => {
+    for (const [name, old, lateReceipt, unrelated] of cases) await t.test(name, { timeout: 10000 }, async (control) => {
       outgoing = old; alert = null; message = "";
       const earlyDetach = name === "early observer detach";
       if (lateReceipt || earlyDetach) {

@@ -228,9 +228,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     const beforeClose = performance.now();
     if (bindings) try { await bindings.close(); } catch (error) { evidence.failures.push(`Binding observer detach: ${error.message}`); }
     try {
-      const closeStartedAt = performance.now();
-      await closeObservedContext(browser, context, observation);
-      const closeCompletedAt = performance.now();
+      const { closeStartedAt, closeCompletedAt } = await closeObservedContext(browser, context, observation);
       evidence.cleanup = { contextClosed: !browser.contexts().includes(context), closeMs: closeCompletedAt - beforeClose,
         closeStartedAt, closeCompletedAt,
         nativePageScope: evidence.nativeCleanup ?? null };
