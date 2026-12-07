@@ -602,6 +602,7 @@ async fn streamed_static_revalidation_uses_the_whole_response_tag_without_pollin
     }
     impl crate::Middleware for Wrap {
         async fn call(&self, req: crate::http::Request, next: impl crate::Next) -> Response {
+            let conditional = req.headers().contains_key(header::IF_NONE_MATCH);
             let mut res = next.run(req).await;
             if res.status() == StatusCode::OK {
                 let polls = Arc::clone(&self.polls);
@@ -611,6 +612,9 @@ async fn streamed_static_revalidation_uses_the_whole_response_tag_without_pollin
                 let (parts, body) = crate::Media::stream("text/vtt", data).into_response().into_parts();
                 res.extensions_mut().extend(parts.extensions);
                 *res.body_mut() = body;
+                if conditional {
+                    res.headers_mut().insert(header::CONTENT_RANGE, "bytes 0-2047/2048".parse().unwrap());
+                }
                 if self.no_transform {
                     res.headers_mut().insert(header::CACHE_CONTROL, "no-cache, no-transform".parse().unwrap());
                 }
@@ -641,6 +645,7 @@ async fn streamed_static_revalidation_uses_the_whole_response_tag_without_pollin
         assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
         assert_eq!(res.headers()[header::ETAG], tag);
         assert!(!res.headers().contains_key(header::CONTENT_ENCODING));
+        assert!(!res.headers().contains_key(header::CONTENT_RANGE));
         assert!(res.into_body().collect().await.unwrap().to_bytes().is_empty());
         assert_eq!(polls.load(Ordering::Relaxed), 0);
     }

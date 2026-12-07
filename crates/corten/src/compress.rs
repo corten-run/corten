@@ -406,6 +406,8 @@ fn stream(mut res: Response, coding: Option<Coding>, pending: Option<&PendingMat
     // Budget refusal leaves the stream unencoded. Once a coder is available, settle the
     // condition with that selection before wrapping or pulling the body.
     if pending.is_some_and(|pending| crate::assets::finish_match(pending, &mut res, true)) {
+        // Unlike buffered coding, the stream path did not reject a middleware-added range.
+        res.headers_mut().remove(header::CONTENT_RANGE);
         return res;
     }
     let (mut parts, body) = res.into_parts();
