@@ -137,6 +137,25 @@ async fn a_range_through_the_app_is_answered_as_the_file_server_answers_it() {
 }
 
 #[tokio::test]
+async fn a_versioned_asset_resolves_plain_and_percent_encoded_parameters_the_same_way() {
+    let router = App::new(Routes::new()).assets(RefusedStatic).router();
+    let mut tag = None;
+    for path in ["/assets/000000000000/style.css", "/assets/%3000000000000/%73tyle.css?ignored=1"] {
+        let res = router.clone().oneshot(Request::get(path).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "{path}");
+        assert_eq!(res.headers()[header::CACHE_CONTROL], "no-cache");
+        let etag = res.headers()[header::ETAG].clone();
+        assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), &include_bytes!("../assets/fixture/style.css")[..]);
+        if let Some(previous) = &tag {
+            assert_eq!(previous, &etag);
+        }
+        tag = Some(etag);
+    }
+    let bad = router.oneshot(Request::get("/assets/000000000000/%FF.css").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn asset_head_and_preconditions_on_a_kept_connection() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

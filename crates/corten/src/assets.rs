@@ -79,7 +79,7 @@ use http::HeaderValue;
 use http::Method;
 use http::StatusCode;
 
-use crate::router::{get, Table};
+use crate::router::{get, MatchedPath, Table};
 
 use crate::{fnv, Component};
 
@@ -867,16 +867,23 @@ impl Assets {
                     let (parts, _) = req.into_parts();
                     // A path that is not one is no file's answer, as a missing file's is not:
                     // the error page in its place may be about who is asking.
-                    let (version, path) = match crate::route::read_path::<(String, String)>(&parts) {
-                        Ok(read) => read,
-                        Err(rejection) => return crate::cache::unshared(rejection.into_response()),
+                    let decoded;
+                    let pair = parts.extensions.get::<MatchedPath>().and_then(MatchedPath::unescaped_pair);
+                    let (version, path) = if let Some(pair) = pair {
+                        pair
+                    } else {
+                        decoded = match crate::route::read_path::<(String, String)>(&parts) {
+                            Ok(read) => read,
+                            Err(rejection) => return crate::cache::unshared(rejection.into_response()),
+                        };
+                        (decoded.0.as_str(), decoded.1.as_str())
                     };
                     let (cache, url) = if version == assets.version {
                         (IMMUTABLE, Url::Current)
                     } else {
                         (HeaderValue::from_static("no-cache"), Url::Old)
                     };
-                    assets.serve(&path, (&parts.method, &parts.headers, Some(&parts.extensions)), cache, url, delivery)
+                    assets.serve(path, (&parts.method, &parts.headers, Some(&parts.extensions)), cache, url, delivery)
                 }
             }),
         )
