@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { checkMarkupScanner } from "../markup-scan.mjs";
 import { checkCssScanner } from "../css-scan.mjs";
-import { engine, check } from "./helpers.mjs";
+import { engine, check, reportChecksAfter, withPage } from "./helpers.mjs";
 
 /**
  * How the browser parses the shapes `html!`'s examples in `view.rs` hold, accepted and refused
@@ -11,11 +11,10 @@ import { engine, check } from "./helpers.mjs";
  * and one a browser takes out of foreign content lands outside it. The strings below are written
  * by hand as `html!` writes those shapes (it writes literal markup as given), not rendered by it:
  * this checks the browser's parsing that `html!`'s rules stand on, each shape as a page of its own.
- * @param {import("@playwright/test").Browser} browser
+ * @param {import("@playwright/test").Page} page
+ * @param {typeof check} record
  */
-async function parsesAsHtmlMeans(browser) {
-  const context = await browser.newContext();
-  const page = await context.newPage();
+async function parsesAsHtmlMeans(page, record) {
   const MATHML = "http://www.w3.org/1998/Math/MathML";
   const XHTML = "http://www.w3.org/1999/xhtml";
   /** @type {[string, string, (page: { MATHML: string, XHTML: string, markup: string }) => boolean][]} */
@@ -408,9 +407,8 @@ async function parsesAsHtmlMeans(browser) {
   ];
   for (const [name, markup, keeps] of shapes) {
     await page.setContent(`<!DOCTYPE html><html><head><title>Shapes</title></head><body>${markup}</body></html>`);
-    check(`html! markup: ${name}`, await page.evaluate(keeps, { MATHML, XHTML, markup }), markup);
+    record(`html! markup: ${name}`, await page.evaluate(keeps, { MATHML, XHTML, markup }), markup);
   }
-  await context.close();
 }
 
 /**
@@ -440,7 +438,9 @@ function refusedNesting() {
 }
 
 export async function patchParsing(browser) {
-  await parsesAsHtmlMeans(browser);
+  await reportChecksAfter((record) =>
+    withPage(browser, "HTML parsing fixture", (page) => parsesAsHtmlMeans(page, record)),
+  );
 }
 
 export async function patchFixtures(page, browser) {
