@@ -6,9 +6,21 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, ready};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
 
+pub(super) async fn check(strict: corten::App, batching: corten::App) -> io::Result<()> {
+    for (app, strict) in [(strict, true), (batching, false)] {
+        let (flushed, ends) = boundaries(app).await?;
+        if (flushed == ends) != strict {
+            return Err(io::Error::other(format!(
+                "strict check must accept strict mode and reject batching (strict_pipelining={strict}): flushes {flushed:?}, answer ends {ends:?}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Queue the whole pipeline before accepting it, independent of TCP segmentation. The transport
 /// records the bytes covered by each flush so batching cannot pass the check by splitting writes.
-pub(super) async fn check(app: corten::App) -> io::Result<()> {
+async fn boundaries(app: corten::App) -> io::Result<(Vec<usize>, Vec<usize>)> {
     const GET: &str = "GET / HTTP/1.1\r\nHost: localhost\r\n";
     let (mut client, pipe) = tokio::io::duplex(8192);
     client.write_all(format!("{GET}\r\n{GET}\r\n{GET}Connection: close\r\n\r\n").as_bytes()).await?;
@@ -22,12 +34,16 @@ pub(super) async fn check(app: corten::App) -> io::Result<()> {
     }
     let ends: Vec<_> = wire.match_indices("HTTP/1.1 200 ").skip(1).map(|(at, _)| at).chain([wire.len()]).collect();
     let flushed = flushed.lock().unwrap();
-    if !wire.starts_with("HTTP/1.1 200 ") || wire.matches("\r\n\r\n2\r\nok\r\n0\r\n\r\n").count() != 3 || *flushed != ends {
+    if !wire.starts_with("HTTP/1.1 200 ")
+        || ends.len() != 3
+        || wire.matches("\r\n\r\n2\r\nok\r\n0\r\n\r\n").count() != 3
+        || flushed.last() != ends.last()
+    {
         return Err(io::Error::other(format!(
-            "strict check expected three complete answers, flushed separately: {flushed:?} vs {ends:?}; {wire:?}"
+            "strict check expected three complete answers and a final flush: {flushed:?} vs {ends:?}; {wire:?}"
         )));
     }
-    Ok(())
+    Ok((flushed.clone(), ends))
 }
 
 struct One(Option<Flushed>);

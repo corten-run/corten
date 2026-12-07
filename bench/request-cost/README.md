@@ -397,8 +397,9 @@ sh bench/request-cost/build.sh <commit> <directory> --strict-pipelining
 node bench/request-cost/count.mjs <directory>/bin/<commit>-strict --cpu <cpu> --depth 16 --strict-pipelining
 ```
 
-The build checks that a queued pipeline is flushed once per complete answer in strict mode. The
-count flag selects only `get-own` and `pipeline-own`, and requires the running probe to acknowledge
+The build checks that a queued pipeline is flushed once per complete answer in strict mode and
+that the same check rejects the default connection's batching. The count flag selects only
+`get-own` and `pipeline-own`, and requires the running probe to acknowledge
 strict mode on its `READY` line. Compare answers before counting, with the same binary and distinct
 capture directories:
 

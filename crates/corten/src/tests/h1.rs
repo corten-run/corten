@@ -1116,7 +1116,7 @@ async fn http_1_0_upgrade_uses_the_native_answer_rules() {
 }
 
 /// `Connection: close` from the client, or from the handler, ends the connection after that
-/// answer, which says so; a request sent behind it is not answered.
+/// answer, which says so; a request sent behind it is not begun.
 #[tokio::test]
 async fn connection_close_ends_the_connection_after_its_answer() {
     for strict in [false, true] {
@@ -1124,9 +1124,32 @@ async fn connection_close_ends_the_connection_after_its_answer() {
         for closing in
             [format!("GET / HTTP/1.1\r\n{HOST}Connection: Close\r\n\r\n"), format!("GET /close HTTP/1.1\r\n{HOST}\r\n")]
         {
-            let got = own.closed(format!("{GET}{closing}{GET}")).await;
-            assert_eq!(statuses(&got), [200, 200], "strict: {strict}: {got}");
-            assert_eq!(got.matches("connection: close\r\n").count(), 1, "{got}");
+            for before in [0, 1] {
+                let got = own.closed(format!("{}{closing}{GET}", GET.repeat(before))).await;
+                assert_eq!(statuses(&got), vec![200; before + 1], "strict: {strict}: {got}");
+                assert_eq!(got.matches("connection: close\r\n").count(), 1, "{got}");
+            }
+            if strict {
+                let (io, mut client) = PipelineIo::new(0, usize::MAX).await;
+                let starts = std::sync::Mutex::new(Vec::new());
+                let writes = io.writes.clone();
+                let service = Does(|request: Request<Body>| {
+                    mark_handler_start(&writes, &starts);
+                    let mut response = Response::new(Body::from("hi"));
+                    if request.uri().path() == "/close" {
+                        response.headers_mut().insert(header::CONNECTION, "close".parse().unwrap());
+                    }
+                    response
+                });
+                let ending = AtomicBool::new(false);
+                client.write_all(format!("{GET}{GET}{closing}{GET}").as_bytes()).await.unwrap();
+                client.shutdown().await.unwrap();
+                let serving = crate::h1::serve(io, service, 32 * 1024, None, true, 1, &ending);
+                let (handed, got) = tokio::join!(serving, remaining_wire(&mut client));
+                assert!(handed.is_none(), "the connection ended natively");
+                assert_eq!(statuses(&got), [200; 3], "{got}");
+                assert_every_previous_answer_flushed(&starts.into_inner().unwrap(), &got);
+            }
         }
         // Without it an HTTP/1.1 connection is kept: both are answered, and it stays open.
         let (got, closed) = own.within(format!("{GET}{GET}"), Duration::from_millis(500)).await;
@@ -1690,10 +1713,16 @@ fn mark_handler_start(writes: &std::sync::Mutex<PipelineWrites>, starts: &std::s
 }
 
 fn assert_every_previous_answer_flushed(starts: &[usize], wire: &str) {
-    // All bodies in these pipelines are "ok". The next status line starts at exactly the
-    // byte count that includes every earlier head AND body, without depending on write sizes.
+    // The fixture bodies contain no status lines. Each next status line starts at the byte
+    // count that includes every earlier head AND body, regardless of write sizes.
     let boundaries: Vec<_> = wire.match_indices("HTTP/1.1 ").map(|(at, _)| at).collect();
     assert_eq!(starts, boundaries, "bytes successfully flushed when each handler began");
+}
+
+async fn remaining_wire(client: &mut tokio::io::DuplexStream) -> String {
+    let mut wire = String::new();
+    tokio::time::timeout(SOON, client.read_to_string(&mut wire)).await.unwrap().unwrap();
+    wire
 }
 
 #[tokio::test(start_paused = true)]
@@ -1873,10 +1902,186 @@ async fn poll_once<F: std::future::Future>(mut future: std::pin::Pin<&mut F>) ->
     std::future::poll_fn(|cx| std::task::Poll::Ready(future.as_mut().poll(cx))).await
 }
 
+#[tokio::test(start_paused = true)]
+async fn strict_pipelining_waits_for_the_final_flush_after_100_continue() {
+    const CONTINUE: &str = "HTTP/1.1 100 Continue\r\n\r\n";
+    let writes = Arc::new(std::sync::Mutex::new(PipelineWrites { flush_credit: 2, ..PipelineWrites::default() }));
+    let starts = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let answer = {
+        let (writes, starts) = (writes.clone(), starts.clone());
+        move || {
+            mark_handler_start(&writes, &starts);
+            async { "ok" }
+        }
+    };
+    let upload = {
+        let (writes, starts) = (writes.clone(), starts.clone());
+        move |request: Request<Body>| {
+            mark_handler_start(&writes, &starts);
+            async move {
+                assert_eq!(crate::body::to_bytes(request.into_body(), 5).await.unwrap(), "hello");
+                "hello"
+            }
+        }
+    };
+    let table = Table::new().route("/", get(answer).post(upload));
+    let app = App::new(Routes::from(table)).own_http1(true).strict_pipelining(true);
+    let (mut client, stop, server) = piped_pipeline(app, &writes);
+    client
+        .write_all(format!("{GET}POST / HTTP/1.1\r\n{HOST}content-length: 5\r\nexpect: 100-continue\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    let before_body = several(&mut client, 2).await;
+    let first = before_body.strip_suffix(CONTINUE).expect("the client gets 100 Continue before sending the body");
+    assert_eq!(statuses(first), [200]);
+    assert_eq!(*starts.lock().unwrap(), [0, first.len()], "the upload began after the first final answer flushed");
+    assert_eq!(writes.lock().unwrap().flushed_bytes(), before_body.len());
+
+    client.write_all(format!("helloGET / HTTP/1.1\r\n{HOST}connection: close\r\n\r\n").as_bytes()).await.unwrap();
+    let answer = several(&mut client, 1).await;
+    assert_eq!(*starts.lock().unwrap(), [0, first.len()], "the next handler waited for the final flush, not the 100");
+    assert_eq!(statuses(&answer), [200]);
+    assert!(answer.ends_with("\r\n\r\nhello"), "{answer}");
+    {
+        let mut io = writes.lock().unwrap();
+        assert_eq!(io.flushed_bytes(), before_body.len(), "only the first answer and the 100 have flushed");
+        io.resume();
+    }
+    assert_eq!(statuses(&remaining_wire(&mut client).await), [200]);
+    assert_eq!(*starts.lock().unwrap(), [0, first.len(), before_body.len() + answer.len()]);
+    stop.send(()).unwrap();
+    tokio::time::timeout(SOON, server).await.unwrap().unwrap().unwrap();
+}
+
+async fn assert_strict_order_around_body(
+    body: Response,
+    release: Option<tokio::sync::oneshot::Sender<()>>,
+    framing: &str,
+    expected: &str,
+) {
+    let (io, mut client) = PipelineIo::new(0, usize::MAX).await;
+    let writes = io.writes.clone();
+    let starts = std::sync::Mutex::new(Vec::new());
+    let mut body = Some(body);
+    let service = Does(|request: Request<Body>| {
+        mark_handler_start(&writes, &starts);
+        if request.uri().path() == "/body" {
+            body.take().unwrap()
+        } else {
+            Response::new(Body::from("ok"))
+        }
+    });
+    let ending = AtomicBool::new(false);
+    // The large body already forces delivery. Small answers on both sides distinguish the
+    // strict limit from batching, even if only the first answer respects the strict limit.
+    client.write_all(format!("{GET}GET /body HTTP/1.1\r\n{HOST}\r\n{GET}{GET}").as_bytes()).await.unwrap();
+    client.shutdown().await.unwrap();
+    let mut serving = std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, None, true, 1, &ending));
+    if let Some(release) = release {
+        assert!(poll_once(serving.as_mut()).await.is_pending());
+        let begun = starts.lock().unwrap();
+        assert_eq!(begun.len(), 2, "no handler starts while the stream waits");
+        assert!(writes.lock().unwrap().flushed_bytes() > begun[1], "part of the streamed answer reached the transport");
+        release.send(()).unwrap();
+    }
+    let (handed, wire) = tokio::join!(serving, remaining_wire(&mut client));
+    assert!(handed.is_none());
+    assert_eq!(statuses(&wire), [200; 4]);
+    let body = wire.split("HTTP/1.1 ").nth(2).unwrap();
+    let (head, data) = body.split_once("\r\n\r\n").unwrap();
+    assert!(head.lines().any(|line| line == framing), "{head}");
+    assert!(data == expected, "body bytes: got {}, expected {}", data.len(), expected.len());
+    assert_every_previous_answer_flushed(&starts.lock().unwrap(), &wire);
+}
+
+#[tokio::test(start_paused = true)]
+async fn strict_pipelining_orders_handlers_around_a_streamed_answer() {
+    let (release, wait) = tokio::sync::oneshot::channel();
+    let early = futures_util::stream::iter([Ok(Bytes::from_static(b"early"))]);
+    let later = futures_util::stream::once(async {
+        wait.await.unwrap();
+        Ok::<_, std::io::Error>(Bytes::from_static(b"later"))
+    });
+    let mut response = Response::new(Body::from_stream(futures_util::StreamExt::chain(early, later)));
+    response.headers_mut().insert(header::CONTENT_LENGTH, "10".parse().unwrap());
+    assert_strict_order_around_body(response, Some(release), "content-length: 10", "earlylater").await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn strict_pipelining_orders_handlers_around_a_chunked_answer() {
+    let pieces = futures_util::stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(b"ok"))]);
+    let response = Response::new(Body::from_stream(pieces));
+    assert_strict_order_around_body(response, None, "transfer-encoding: chunked", "2\r\nok\r\n0\r\n\r\n").await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn strict_pipelining_orders_handlers_around_a_large_answer() {
+    let response = Response::new(Body::from(Bytes::from_static(&X)));
+    assert_strict_order_around_body(response, None, "content-length: 20480", std::str::from_utf8(&X).unwrap()).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn strict_pipelining_stops_on_reset_while_a_later_flush_waits() {
+    use std::{
+        cell::Cell,
+        task::{Context, Poll},
+    };
+    use tower_service::Service;
+
+    struct WatchReady<'a, S>(S, &'a Cell<usize>);
+    impl<S: Service<Request<Body>>> Service<Request<Body>> for WatchReady<'_, S> {
+        type Response = S::Response;
+        type Error = S::Error;
+        type Future = S::Future;
+
+        fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            self.1.set(self.1.get() + 1);
+            self.0.poll_ready(cx)
+        }
+
+        fn call(&mut self, request: Request<Body>) -> Self::Future {
+            self.0.call(request)
+        }
+    }
+
+    let (io, mut client) = PipelineIo::new(2, 1).await;
+    let writes = io.writes.clone();
+    let starts = std::sync::Mutex::new(Vec::new());
+    let ready = Cell::new(0);
+    let service = WatchReady(
+        Does(|_: Request<Body>| {
+            mark_handler_start(&writes, &starts);
+            Response::new(Body::from("ok"))
+        }),
+        &ready,
+    );
+    let ending = AtomicBool::new(false);
+    let mut serving = std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, None, true, 1, &ending));
+    assert!(poll_once(serving.as_mut()).await.is_pending());
+    assert_eq!(ready.get(), 2, "reached the strict flush wait, not the wait for the next head");
+    let wire = several(&mut client, 2).await;
+    assert_eq!(statuses(&wire), [200; 2]);
+    assert_every_previous_answer_flushed(&starts.lock().unwrap(), &wire);
+    let first_end = wire.rfind("HTTP/1.1 ").unwrap();
+    // Queue the third head in the transport, not the server's inbox. The next read
+    // encounters the reset before it can take any of those bytes.
+    client.write_all(GET.as_bytes()).await.unwrap();
+    {
+        let mut io = writes.lock().unwrap();
+        assert_eq!(io.flushed_bytes(), first_end, "answer two reached the transport but has not flushed");
+        assert!(io.blocked.is_some(), "answer two's flush is pending");
+        io.reset = true;
+    }
+    assert!(matches!(poll_once(serving.as_mut()).await, Poll::Ready(None)));
+    assert_eq!(*starts.lock().unwrap(), [0, first_end], "the queued handler did not begin after the reset");
+    assert_eq!(writes.lock().unwrap().flushed_bytes(), first_end);
+    assert_eq!(remaining_wire(&mut client).await, "");
+}
+
 #[tokio::test]
 async fn a_reset_is_seen_before_resuming_a_handler_or_body() {
     use std::task::Poll;
-    for (streaming, max_ahead) in [false, true].into_iter().flat_map(|streaming| [AHEAD, 1].map(|limit| (streaming, limit))) {
+    for streaming in [false, true] {
         let (io, _client) = PipelineIo::new(1, usize::MAX).await;
         let writes = io.writes.clone();
         let ending = AtomicBool::new(false);
@@ -1899,7 +2104,7 @@ async fn a_reset_is_seen_before_resuming_a_handler_or_body() {
             crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
         });
         let mut serving =
-            std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, Some(Duration::from_secs(30)), true, max_ahead, &ending));
+            std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, Some(Duration::from_secs(30)), true, AHEAD, &ending));
         assert!(poll_once(serving.as_mut()).await.is_pending());
         assert_eq!(polls.load(SeqCst), 1, "application work has started and waited");
         writes.lock().unwrap().reset = true;

@@ -126,7 +126,7 @@ function of(kind, name) {
 
 /** Says that the probe could not run a case, which has no figure. @param {string} kind @param {string} name @param {Error} error */
 function unsupported(kind, name, error) {
-  console.log(values.json ? JSON.stringify({ ...of(kind, name), unsupported: error.message }) : `${name.padEnd(width)}not run: ${error.message}`);
+  console.log(values.json ? JSON.stringify({ ...of(kind, name), unsupported: error.message }) : `${label(name).padEnd(width)}not run: ${error.message}`);
 }
 
 async function allocations() {

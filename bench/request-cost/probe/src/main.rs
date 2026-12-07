@@ -286,8 +286,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = access_log(app)?;
     #[cfg(feature = "strict-pipelining")]
     if strict && args[2] == "check-mode" {
-        strict_check::check(app).await?;
-        eprintln!("connection check passed (strict_pipelining=on)");
+        strict_check::check(app, App::new(mode_check::router()).own_http1(true)).await?;
+        eprintln!("connection check passed (strict_pipelining=on; batching rejected by the strict check)");
         return Ok(());
     }
     #[cfg(feature = "own-http1")]

@@ -156,6 +156,15 @@ test("strict pipelining readings are distinct and require the probe to acknowled
   assert.equal(refused.stdout, "");
 });
 
+test("strict count refusals name the mode in text for both kinds of count", { skip }, async () => {
+  const options = ["--strict-pipelining", "--cases", "get-own"];
+  for (const args of [options, [...options, "--allocations"]]) {
+    const run = await running("count.mjs", args, { STAND_IN_NO_OWN: "1" }, { capability: "without" });
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stdout, /^get-own \(strict\) +not run: NO own_http1:/m);
+  }
+});
+
 test("strict captures and digests do not replace stock answers or refusals", { skip }, async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "request-cost-answers-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));

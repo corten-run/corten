@@ -336,10 +336,10 @@ answers any other ([below](#host-names)). What differs:
    reads nothing is read and handled while the answers ahead of it wait (as many `POST`s as
    `GET`s in the same measurement). A non-pipelining proxy limits that run-ahead, but even
    a single request can run after its client leaves with a clean FIN (item 8). HTTP promises
-   a client nothing about a request it got no answer to. An app whose handlers are costly, or
-   change something, can set `App::strict_pipelining(true)`. Corten will not start the next
-   request until the previous final answer is written in full and the transport flush succeeds,
-   including when `serve_wrapped` supplies a TLS transport. The same read-ahead limits still
+   a client nothing about a request it got no answer to. Bound costly or state-changing work for
+   each client or by how much can run at once. With `App::strict_pipelining(true)`, Corten will not
+   start the next request until the previous final answer is written in full and the transport flush
+   succeeds, including when `serve_wrapped` supplies a TLS transport. The same read-ahead limits still
    apply. This matched hyper's ordering on bodyless pipelines in tests, but is stronger when a
    request's upload ends with its answer's flush still pending: Corten still waits for the flush.
    This trades batching for ordering, not a limit on how much work a client can request. It does

@@ -99,6 +99,7 @@ rm "$directory/locked.txt"
 [ -z "$other" ] || { echo "build.sh: built with versions the commit's Cargo.lock does not have:" >&2; echo "$other" >&2; exit 1; }
 
 # Check the actual connection on each setting before publishing a capable probe for counting.
+# The strict check also requires its flush-boundary assertion to reject default batching.
 if [ "$capability" = with ]; then
     (
         unset HOSTS PROBE_ALLOCATOR PROBE_IDLE_MEMORY PROBE_OWN_HTTP1 PROBE_ACCESS_LOG
