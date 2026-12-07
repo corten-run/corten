@@ -531,10 +531,18 @@ pub(crate) struct Unsendable;
 
 impl Unsendable {
     #[cold]
-    fn warn(reason: &'static str) -> Self {
-        tracing::warn!(target: "corten::h1", "cannot send response head; closing connection: {reason}");
+    fn warn(message: std::fmt::Arguments<'_>) -> Self {
+        tracing::warn!(target: "corten::h1", message = message);
         Self
     }
+}
+
+// Assemble the fixed text at compile time, keeping one tracing callsite and a formatted
+// message field so both Corten's logger and an app's subscriber see the same event.
+macro_rules! unsendable {
+    ($reason:literal) => {
+        Unsendable::warn(format_args!(concat!("cannot send response head; closing connection: ", $reason)))
+    };
 }
 
 /// Adjusts the headers of an HTTP/1.0 reply and returns whether they permit reuse.
@@ -560,7 +568,7 @@ fn http10_headers(
     for value in headers.get_all(header::CONTENT_LENGTH) {
         let value = value.as_bytes();
         if value.is_empty() || !value.iter().all(u8::is_ascii_digit) {
-            return Err(Unsendable::warn("invalid Content-Length"));
+            return Err(unsendable!("invalid Content-Length"));
         }
     }
     if status == StatusCode::NO_CONTENT {
@@ -575,10 +583,10 @@ fn http10_headers(
     let mut lengths = headers.get_all(header::CONTENT_LENGTH).iter();
     let Some(first) = lengths.next().filter(|_| body != Known::Nothing || asked.head) else { return Ok(keep_alive) };
     if lengths.any(|other| significant(other.as_bytes()) != significant(first.as_bytes())) {
-        return Err(Unsendable::warn("conflicting Content-Length values"));
+        return Err(unsendable!("conflicting Content-Length values"));
     }
     if headers.contains_key(header::TRANSFER_ENCODING) {
-        return Err(Unsendable::warn("conflicting response framing fields"));
+        return Err(unsendable!("conflicting response framing fields"));
     }
     Ok(keep_alive)
 }
@@ -668,11 +676,11 @@ pub(crate) fn write(
                 if wrote_len && joined.is_none() {
                     headers.clear();
                     out.truncate(start);
-                    return Err(Unsendable::warn(if matches!(coding, Coding::Chunked) {
-                        "conflicting response framing fields"
+                    return Err(if matches!(coding, Coding::Chunked) {
+                        unsendable!("conflicting response framing fields")
                     } else {
-                        "more than one Content-Length"
-                    }));
+                        unsendable!("more than one Content-Length")
+                    });
                 }
                 match body {
                     Known::Exactly(known) => {
@@ -684,11 +692,11 @@ pub(crate) fn write(
                             if length != Some(known) {
                                 headers.clear();
                                 out.truncate(start);
-                                return Err(Unsendable::warn(if length.is_some() {
-                                    "Content-Length does not match the response body size"
+                                return Err(if length.is_some() {
+                                    unsendable!("Content-Length does not match the response body size")
                                 } else {
-                                    "invalid Content-Length"
-                                }));
+                                    unsendable!("invalid Content-Length")
+                                });
                             }
                         }
                         if joined.is_none() {
@@ -704,13 +712,13 @@ pub(crate) fn write(
                         let Some(length) = digits(value.as_bytes()) else {
                             headers.clear();
                             out.truncate(start);
-                            return Err(Unsendable::warn("invalid Content-Length"));
+                            return Err(unsendable!("invalid Content-Length"));
                         };
                         match first_length {
                             Some(first) if first != length => {
                                 headers.clear();
                                 out.truncate(start);
-                                return Err(Unsendable::warn("conflicting Content-Length values"));
+                                return Err(unsendable!("conflicting Content-Length values"));
                             }
                             Some(_) => {}
                             None => {
@@ -734,7 +742,7 @@ pub(crate) fn write(
                 if wrote_len && joined.is_none() {
                     headers.clear();
                     out.truncate(start);
-                    return Err(Unsendable::warn("conflicting response framing fields"));
+                    return Err(unsendable!("conflicting response framing fields"));
                 }
                 if !chunks {
                     continue;
