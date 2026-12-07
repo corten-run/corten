@@ -15337,7 +15337,13 @@ rules something out.
     a final `303` supplied by a layer failed the pending handoff and closed without tunnel bytes.
     At `045f11f5da` the same transport test also covered a final `301`. A separate loopback TCP
     control on hyper observed document mode in an endpoint returning `403` and `204` with
-    `corten-location` for a GET action on the same listener.
+    `corten-location` for a GET action on the same listener. At `34e81b5b06`, a loopback TCP test
+    on each connection sent CONNECT with `corten: action`, `nav` and `page` to an endpoint that
+    handed off its tunnel future, then called `Refused::sign_in`, `req.redirect`,
+    `redirect_with_notice` or `req.moved`: every answer was `303` or `301` with `Location` and no
+    `corten-location`, the future failed, no byte sent behind the head reached it, and the server
+    closed, while a GET action on that server still got `204` with `corten-location`. With CONNECT
+    left to the header decoder, the test failed on both connections at its first case, a `204`.
     2026-11-25, the rest of the HttpArena attack list on `f02d8511f`;
     2026-11-26, the counts and idle figures with `bench/request-cost` on `0e1d764fb` and on
     `568aa8d1a` with the switch off and on; 2026-11-26, the gate's long run and the suite on
