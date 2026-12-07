@@ -225,7 +225,7 @@ function parserURLs() {
   const audit = globalThis.__fullstackBrowserAudit?.checkpoint();
   const asset = (url) => ({ url, path: new URL(url).pathname, sameOrigin: new URL(url).origin === location.origin });
   return { realm: audit?.realm, scope: audit?.scope, path: location.pathname, url: location.href,
-    preloads: [...document.querySelectorAll("link[rel][href]")].map((el) => ({ rel: el.rel, as: el.as,
+    preloads: [...document.querySelectorAll('link:is([rel~="preload" i],[rel~="modulepreload" i],[rel~="prefetch" i])[href]')].map((el) => ({ rel: el.rel, as: el.as,
       ...(el.as === "fetch" ? { unconditional: !el.hasAttribute("media") } : {}), ...asset(el.href) })),
     assets: [...document.querySelectorAll('link[rel~="stylesheet"][href],img[src]')].map((el) => ({
       type: el.localName === "link" ? "Stylesheet" : "Image", ...asset(el.localName === "link" ? el.href : el.currentSrc || el.src) })) };

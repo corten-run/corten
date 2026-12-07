@@ -101,7 +101,9 @@ retired DOM, zero resources or a retired event probe.
 `classifyNoJSRequests(journal)` returns `native-no-js-request-proof/v1`, retaining every
 request and native failure. It binds actual script-disabled context configuration, native
 document/frame/loader, CDP parser initiator, DOM stylesheet/image/preload declarations and
-observed header/meta CSP facts. Parser assets require direct parser provenance, a known
+observed header/meta CSP facts. The preload inventory records only links declaring preload,
+modulepreload or prefetch. An inline icon is not a preload; this does not omit any HTTP
+requests or alter their provenance requirements. Parser assets require direct parser provenance, a known
 stylesheet initiator, or a stylesheet declared in the same Document's response Link header
 and live DOM. The header proof requires a successful CSS response, matching document dispatch
 and response URL digests, the same frame and loader, and response order. It retains no Link
