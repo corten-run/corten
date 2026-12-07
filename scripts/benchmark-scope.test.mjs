@@ -1893,13 +1893,87 @@ test("the workflow wires example omission only to the example jobs and accounts 
   assert.match(verdict.run, /firefox-feeds\) test "\$\(cat "\$RUNNER_TEMP\/ran"\)" = listings-resources ;;/);
 });
 
+test("Gin-only example smoke reuse requires every example step on the exact main base attempt", async t => {
+  const { cwd, env, git, write, commit, merge } = fixture(t, { cumulative: false });
+  const gin = "bench/fullstack/apps/gin/go.sum";
+  const note = "bench/fullstack/server-refresh.md";
+  const nuxt = "bench/fullstack/apps/nuxt/package-lock.json";
+  for (const path of [gin, note, nuxt]) write(path);
+  const base = commit();
+  const topic = () => git("switch", "--quiet", "--detach", base);
+  topic();
+  write(gin, "one new dependency\n");
+  write(note, "the dependency refresh\n");
+  write("changelog.d/branch-gin-refresh-1.md");
+  const head = commit();
+  const candidate = merge(head);
+  const event = {
+    ...env, ...prEvent(candidate), EXAMPLE_PR_BASE: base, EXAMPLE_PR_HEAD: head, EXAMPLE_PR_BASE_REF: "main",
+    GITHUB_HEAD_REF: "codex/bench-input-gin-refresh", GITHUB_API_URL: "https://api.example.invalid",
+    GITHUB_REPOSITORY: "corten-run/corten", GITHUB_TOKEN: "test-token",
+  };
+  const success = { status: "completed", conclusion: "success" };
+  const run = { ...success, id: 7, run_attempt: 2, event: "push", head_branch: "main", head_sha: base };
+  const job = (group, names) => ({
+    ...success, name: `smoke (${group})`, run_id: run.id, run_attempt: run.run_attempt, head_sha: base,
+    steps: [...names, "The group accounted for each of its parts"].map(name => ({ ...success, name })),
+  });
+  const jobs = [
+    job("chromium-examples", ["watchlist", "card-market", "seller-desk", "deck-builder"]),
+    job("firefox-feeds", ["watchlist", "auction-room", "listings-feed", "Listings Feed resource fixtures"]),
+    job("webkit-gallery", ["watchlist", "watchlist under corten dev", "ui-gallery", "corten-site"]),
+  ];
+  let calls = 0;
+  const api = ({ getRun = run, getJobs = jobs, count = getJobs.length } = {}) => async (url, options) => {
+    calls++;
+    assert.equal(options.redirect, "error");
+    if (url.pathname.endsWith("/workflows/ci.yml/runs")) {
+      assert.equal(url.searchParams.get("head_sha"), base);
+      return Response.json({ workflow_runs: [getRun] });
+    }
+    assert.match(url.pathname, /\/actions\/runs\/7\/attempts\/2\/jobs$/);
+    return Response.json({ jobs: getJobs, total_count: count });
+  };
+  assert.equal(await runExampleSmoke(event, cwd, api()), false);
+  assert.equal(calls, 2);
+  const [chromium, firefox, webkit] = jobs;
+  const missingStep = { ...firefox, steps: firefox.steps.slice(1) };
+  const skippedStep = { ...firefox,
+    steps: firefox.steps.map(step => step.name === "auction-room" ? { ...step, conclusion: "skipped" } : step) };
+  for (const proof of [
+    { getRun: { ...run, head_sha: head } },
+    { getJobs: [chromium, missingStep, webkit] },
+    { getJobs: [chromium, skippedStep, webkit] },
+    { getJobs: [chromium, firefox, { ...webkit, run_attempt: 1 }] },
+    { getJobs: [chromium, firefox, { ...webkit, head_sha: head }] },
+    { getJobs: [chromium, firefox, webkit, webkit] },
+    { count: 4 },
+  ]) assert.equal(await runExampleSmoke(event, cwd, api(proof)), true);
+  assert.equal(await runExampleSmoke(event, cwd, async () => Response.error()), true);
+  calls = 0;
+  for (const override of [{ EXAMPLE_PR_BASE_REF: "patch/0.3.1" }, { GITHUB_TOKEN: "" },
+    { GITHUB_HEAD_REF: "codex/gin-refresh" }, { EXAMPLE_PR_HEAD: base }]) {
+    assert.equal(await runExampleSmoke({ ...event, ...override }, cwd, api()), true);
+  }
+  for (const paths of [[nuxt], [gin, nuxt], [note], [gin, "scripts/smoke.mjs"]]) {
+    git("reset", "--keep", base); // The latest merge is in this test's private repository.
+    topic();
+    for (const path of paths) write(path, "different content\n");
+    const otherHead = commit();
+    assert.equal(await runExampleSmoke({
+      ...event, ...prEvent(merge(otherHead)), EXAMPLE_PR_HEAD: otherHead,
+    }, cwd, api()), true);
+  }
+  assert.equal(calls, 0, "out-of-scope candidates never ask for API proof");
+});
+
 test("the example scope step trusts only unchanged tooling and never omits another group", {
   skip: process.platform === "win32" && "requires Linux Bash",
 }, t => {
   const { cwd, env, git, write, commit, merge } = fixture(t, { cumulative: false });
   const { jobs } = parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8"));
   const { run } = jobs.smoke.steps.find(step => step.id === "example-scope");
-  const files = ["ci-example-scope.mjs", "benchmark-scope.mjs"];
+  const files = ["ci-example-scope.mjs", "benchmark-scope.mjs", "ci-rust-scope.mjs"];
   write("bench/placement/pilot.mjs");
   const noTooling = commit();
   for (const file of files) write(`scripts/${file}`, readFileSync(new URL(file, import.meta.url), "utf8"));
