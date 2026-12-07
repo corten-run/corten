@@ -1866,6 +1866,10 @@ test("the workflow wires example omission only to the example jobs and accounts 
   assert.equal(example.env.EXAMPLE_GROUP, "${{ matrix.group }}");
   assert.equal(example.env.EXAMPLE_PR_BASE, "${{ github.event.pull_request.base.sha }}");
   assert.equal(example.env.EXAMPLE_PR_HEAD, "${{ github.event.pull_request.head.sha }}");
+  assert.equal(example.env.EXAMPLE_PR_BASE_REF, "${{ github.event.pull_request.base.ref }}");
+  assert.equal(example.env.GITHUB_TOKEN, "${{ github.event_name == 'pull_request' && github.token || '' }}");
+  assert.deepEqual(jobs.smoke.permissions, { contents: "read", actions: "read" });
+  assert.match(example.run, /tooling=\(\.github\/workflows\/ci\.yml scripts\/ci-example-scope\.mjs scripts\/benchmark-scope\.mjs scripts\/ci-rust-scope\.mjs\)/);
   assert.match(example.run, /decision=\$\(node scripts\/ci-example-scope\.mjs\) \|\| decision=run/);
   const guarded = ["Playwright's image", "watchlist", "watchlist under corten dev",
     "card-market", "ui-gallery", "corten-site", "seller-desk", "deck-builder", "auction-room", "listings-feed"];
@@ -1894,7 +1898,7 @@ test("the workflow wires example omission only to the example jobs and accounts 
 });
 
 test("Gin-only example smoke reuse requires every example step on the exact main base attempt", async t => {
-  const { cwd, env, git, write, commit, merge } = fixture(t, { cumulative: false });
+  const { cwd, env, git, write, commit, rename, merge } = fixture(t, { cumulative: false });
   const gin = "bench/fullstack/apps/gin/go.sum";
   const note = "bench/fullstack/server-refresh.md";
   const nuxt = "bench/fullstack/apps/nuxt/package-lock.json";
@@ -1955,11 +1959,21 @@ test("Gin-only example smoke reuse requires every example step on the exact main
     { GITHUB_HEAD_REF: "codex/gin-refresh" }, { EXAMPLE_PR_HEAD: base }]) {
     assert.equal(await runExampleSmoke({ ...event, ...override }, cwd, api()), true);
   }
-  for (const paths of [[nuxt], [gin, nuxt], [note], [gin, "scripts/smoke.mjs"]]) {
-    git("reset", "--keep", base); // The latest merge is in this test's private repository.
+  for (const [paths, change] of [
+    [[nuxt]], [[gin, nuxt]], [[note]], [[gin, "scripts/smoke.mjs"]],
+    [[gin], () => git("update-index", "--chmod=+x", gin)],
+    [[gin], () => {
+      rename(gin, "bench/fullstack/apps/gin/go.mod");
+      git("add", ".");
+    }],
+  ]) {
     topic();
+    git("branch", "-f", "main", base);
     for (const path of paths) write(path, "different content\n");
-    const otherHead = commit();
+    git("add", ".");
+    change?.();
+    git("commit", "-qm", "out-of-scope input");
+    const otherHead = git("rev-parse", "HEAD");
     assert.equal(await runExampleSmoke({
       ...event, ...prEvent(merge(otherHead)), EXAMPLE_PR_HEAD: otherHead,
     }, cwd, api()), true);
