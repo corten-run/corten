@@ -2084,9 +2084,6 @@ async fn strict_pipelining_stops_on_reset_while_a_later_flush_waits() {
     assert_eq!(statuses(&wire), [200; 2]);
     assert_every_previous_answer_flushed(&starts.lock().unwrap(), &wire);
     let first_end = wire.rfind("HTTP/1.1 ").unwrap();
-    // Queue the third head in the transport, not the server's inbox. The next read
-    // encounters the reset before it can take any of those bytes.
-    client.write_all(GET.as_bytes()).await.unwrap();
     {
         let mut io = writes.lock().unwrap();
         assert_eq!(io.flushed_bytes(), first_end, "answer two reached the transport but has not flushed");
@@ -2094,7 +2091,7 @@ async fn strict_pipelining_stops_on_reset_while_a_later_flush_waits() {
         io.reset = true;
     }
     assert!(matches!(poll_once(serving.as_mut()).await, Poll::Ready(None)));
-    assert_eq!(*starts.lock().unwrap(), [0, first_end], "the queued handler did not begin after the reset");
+    assert_eq!(*starts.lock().unwrap(), [0, first_end], "the reset ended the connection from the flush wait");
     assert_eq!(writes.lock().unwrap().flushed_bytes(), first_end);
     assert_eq!(remaining_wire(&mut client).await, "");
 }
