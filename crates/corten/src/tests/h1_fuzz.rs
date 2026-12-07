@@ -7466,8 +7466,8 @@ async fn both_connections_tunnel_at_the_same_byte_and_close_a_refusal() {
     use crate::http::IntoResponse;
     const EARLY: &[u8] = b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n\0";
     let mut runs = Vec::new();
-    for own in [false, true] {
-        let app = app().connect(|mut req| async move {
+    for (own, strict) in [(false, false), (true, false), (true, true)] {
+        let app = app().strict_pipelining(strict).connect(|mut req| async move {
             if !req.headers().contains_key("proxy-authorization") {
                 return (StatusCode::PROXY_AUTHENTICATION_REQUIRED, "credentials needed").into_response();
             }
@@ -7520,6 +7520,7 @@ async fn both_connections_tunnel_at_the_same_byte_and_close_a_refusal() {
         runs.push(wire);
     }
     assert_eq!(runs[0], runs[1]);
+    assert_eq!(runs[0], runs[2]);
 }
 
 /// Compare a real upgrade in both modes, including an interactive continue and every split
