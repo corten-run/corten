@@ -1461,7 +1461,10 @@ struct PipelineWrites {
     reset: bool,
     reset_on_progress: bool,
     read_error: Option<std::io::ErrorKind>,
+    read_payload: Option<Arc<std::io::Error>>,
+    dropped_before_offer: std::sync::Weak<std::io::Error>,
     shut: bool,
+    shutdown_calls: usize,
     /// A shutdown never completes: over TLS, a `close_notify` its transport does not take.
     shutdown_waits: bool,
     drain_reads: usize,
@@ -1490,7 +1493,10 @@ impl AsyncRead for PipelineIo {
         buf: &mut tokio::io::ReadBuf<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
         {
-            let writes = self.writes.lock().unwrap();
+            let mut writes = self.writes.lock().unwrap();
+            if let Some(payload) = writes.read_payload.take() {
+                return std::task::Poll::Ready(Err(std::io::Error::other(payload)));
+            }
             if let Some(kind) = writes.read_error.or(writes.reset.then_some(std::io::ErrorKind::ConnectionReset)) {
                 return std::task::Poll::Ready(Err(kind.into()));
             }
@@ -1517,6 +1523,7 @@ impl AsyncWrite for PipelineIo {
     ) -> std::task::Poll<std::io::Result<usize>> {
         {
             let mut writes = self.writes.lock().unwrap();
+            assert!(writes.dropped_before_offer.upgrade().is_none(), "the failed head read's error still lives at the offer");
             writes.write_calls += 1;
             if std::mem::take(&mut writes.fails_once) {
                 return std::task::Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()));
@@ -1545,6 +1552,7 @@ impl AsyncWrite for PipelineIo {
     fn poll_shutdown(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
         let mut writes = self.writes.lock().unwrap();
         writes.shut = true;
+        writes.shutdown_calls += 1;
         if writes.shutdown_waits {
             return std::task::Poll::Pending;
         }
@@ -1751,12 +1759,45 @@ async fn a_read_error_behind_part_of_a_head_offers_the_answers_once() {
         writes.block_write = false;
         writes.waits_once = true;
         writes.write_calls = 0;
-        writes.read_error = Some(std::io::ErrorKind::ConnectionReset);
+        let payload = Arc::new(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
+        writes.dropped_before_offer = Arc::downgrade(&payload);
+        writes.read_payload = Some(payload);
     }
     assert!(matches!(poll_once(serving.as_mut()).await, std::task::Poll::Ready(None)));
     let writes = writes.lock().unwrap();
     assert_eq!(writes.write_calls, 1, "the writer is asked once after the read error");
     assert!(writes.writes.is_empty(), "an offer the writer did not take is not made again");
+}
+
+/// The same read error, where the writer takes the bytes when the offer is made: the waiting
+/// answer goes out whole in that poll, and the shutdown is tried once without being waited for.
+#[tokio::test]
+async fn a_read_error_behind_part_of_a_head_delivers_a_taken_offer_and_tries_the_shutdown_once() {
+    let (io, mut client) = PipelineIo::new(1, usize::MAX).await;
+    let writes = io.writes.clone();
+    writes.lock().unwrap().block_write = true;
+    client.write_all(b"GET /next HTTP/1.1\r\n").await.unwrap();
+    let ending = AtomicBool::new(false);
+    let mut serving =
+        std::pin::pin!(crate::h1::serve(io, Does(|_| Response::new(Body::from("first"))), 32 * 1024, None, true, &ending));
+    assert!(poll_once(serving.as_mut()).await.is_pending());
+    {
+        let mut writes = writes.lock().unwrap();
+        assert!(writes.write_waiting, "the first answer waits to go");
+        writes.block_write = false;
+        writes.shutdown_waits = true;
+        writes.read_error = Some(std::io::ErrorKind::ConnectionReset);
+    }
+    assert!(matches!(poll_once(serving.as_mut()).await, std::task::Poll::Ready(None)), "nothing is waited for");
+    {
+        let writes = writes.lock().unwrap();
+        assert!(!writes.writes.is_empty(), "the offer was taken");
+        assert_eq!(writes.shutdown_calls, 1, "the shutdown is tried once");
+    }
+    let mut sent = Vec::new();
+    tokio::time::timeout(SOON, client.read_to_end(&mut sent)).await.unwrap().unwrap();
+    let sent = String::from_utf8(sent).unwrap();
+    assert!(sent.starts_with("HTTP/1.1 200 OK\r\n") && sent.ends_with("\r\n\r\nfirst"), "the whole answer went: {sent:?}");
 }
 
 /// A send that fails while the connection waits for the next head, before the read or, where the
