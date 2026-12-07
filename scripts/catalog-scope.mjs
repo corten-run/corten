@@ -22,6 +22,7 @@ const browserDOMFiles = new Set([browserDOMVerifier, "bench/fullstack-browser/na
 // Evidence and kernel still see all of them.
 const notCatalogInputs = new Set([
   "bench/live/apps/leptos/Cargo.lock", "bench/live/apps/topcoat/Cargo.lock",
+  "bench/live/apps/phoenix/mix.exs", "bench/live/apps/phoenix/mix.lock",
   "bench/live/apps/rails/Gemfile.lock", "bench/live/apps/rails/README.md",
   "bench/live/apps/laravel/composer.lock", "bench/live/apps/laravel/Dockerfile", "bench/live/apps/laravel/README.md",
   "bench/live/apps/laravel/test/inputs.mjs", "bench/workloads/deployments.test.mjs",

@@ -753,7 +753,9 @@ and the bootstrap tests (`cloud-bootstrap.test.mjs` and
 The [server dependency refresh note](../fullstack/server-refresh.md), Fullstack guide,
 standalone summary (`summarize.mjs`), paired counter (`count-pairs.mjs`, `count-perf.mjs`),
 and the `count-pairs.test.mjs` and `round.test.mjs` suites have the same selection. Both suites still
-run in `npm run check`. The Catalog harness and Benchmark Evidence checks still run. A change to the benchmark's
+run in `npm run check`. The Catalog harness and Benchmark Evidence checks still run. The separate
+Live Phoenix `mix.exs` and `mix.lock` select Benchmark Evidence and its kernel check, not Catalog
+parity or JSON. Catalog Phoenix still uses its own Mix manifest and lock. A change to the benchmark's
 other shared inputs, to an app directory the matrix does not list yet, or to the workflow
 selects them all. Editing the Catalog policy (`scripts/catalog-scope.mjs`) or shared scope
 script selects every app. Request Cost does not load the Catalog policy; an edit confined
