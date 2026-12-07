@@ -77,7 +77,7 @@ impl Subscriber for Stdout {
     fn record_follows_from(&self, _: &Id, _: &Id) {}
 
     fn event(&self, event: &Event<'_>) {
-        let mut line = String::with_capacity(128);
+        let mut line = Line::default();
         let style = Style(self.color);
         style.paint(&mut line, DIM, |out| timestamp(out, SystemTime::now()));
         line.push(' ');
@@ -93,6 +93,58 @@ impl Subscriber for Stdout {
     fn exit(&self, _: &Id) {}
 }
 
+/// Keep a short line on the stack. Spill longer events without truncating them or splitting
+/// their output across writes.
+struct Line {
+    inline: [u8; 160],
+    len: usize,
+    spill: Option<Vec<u8>>,
+}
+
+impl Default for Line {
+    fn default() -> Self {
+        Self { inline: [0; 160], len: 0, spill: None }
+    }
+}
+
+impl Line {
+    fn as_bytes(&self) -> &[u8] {
+        self.spill.as_deref().unwrap_or(&self.inline[..self.len])
+    }
+
+    fn push(&mut self, ch: char) {
+        self.push_str(ch.encode_utf8(&mut [0; 4]));
+    }
+
+    fn push_str(&mut self, value: &str) {
+        let bytes = value.as_bytes();
+        if let Some(spill) = &mut self.spill {
+            spill.extend_from_slice(bytes);
+        } else if bytes.len() <= self.inline.len() - self.len {
+            let end = self.len + bytes.len();
+            self.inline[self.len..end].copy_from_slice(bytes);
+            self.len = end;
+        } else {
+            self.spill(bytes);
+        }
+    }
+
+    #[cold]
+    fn spill(&mut self, bytes: &[u8]) {
+        let mut spill = Vec::with_capacity((2 * self.inline.len()).max(self.len + bytes.len()));
+        spill.extend_from_slice(&self.inline[..self.len]);
+        spill.extend_from_slice(bytes);
+        self.spill = Some(spill);
+    }
+}
+
+impl fmt::Write for Line {
+    fn write_str(&mut self, value: &str) -> fmt::Result {
+        self.push_str(value);
+        Ok(())
+    }
+}
+
 const DIM: &str = "2";
 const ITALIC: &str = "3";
 
@@ -101,7 +153,7 @@ const ITALIC: &str = "3";
 struct Style(bool);
 
 impl Style {
-    fn paint(self, out: &mut String, code: &str, text: impl FnOnce(&mut String)) {
+    fn paint(self, out: &mut Line, code: &str, text: impl FnOnce(&mut Line)) {
         if self.0 {
             let _ = write!(out, "\x1b[{code}m");
         }
@@ -113,7 +165,7 @@ impl Style {
 }
 
 /// `2026-11-06T21:20:29.018154Z`: UTC, to the microsecond.
-fn timestamp(out: &mut String, at: SystemTime) {
+fn timestamp(out: &mut impl fmt::Write, at: SystemTime) {
     let since = at.duration_since(UNIX_EPOCH).unwrap_or_default();
     let seconds = since.as_secs() as i64;
     let (year, month, day) = crate::i18n::civil_from_days(seconds.div_euclid(86_400));
@@ -129,7 +181,7 @@ fn timestamp(out: &mut String, at: SystemTime) {
 }
 
 /// The level right-aligned in five columns, in its color.
-fn level(out: &mut String, level: &Level, style: Style) {
+fn level(out: &mut Line, level: &Level, style: Style) {
     let (text, code) = match *level {
         Level::ERROR => ("ERROR", "31"),
         Level::WARN => (" WARN", "33"),
@@ -143,7 +195,7 @@ fn level(out: &mut String, level: &Level, style: Style) {
 /// The message as it is written, then `name=value` for each other field: `Debug` (a `str`
 /// quoted), `Display` for `%value`, and an error's `Display` with the chain of its sources.
 struct Fields<'a> {
-    line: &'a mut String,
+    line: &'a mut Line,
     first: bool,
     style: Style,
 }
@@ -205,9 +257,9 @@ impl Visit for Fields<'_> {
 /// Text with every control character but a tab written as an escape: `\x1b` for the escape that
 /// starts a terminal's color or cursor command, `\n` and `\r` for a line break, `\u{9b}` for a C1
 /// control. The text between them is copied as it is, a run at a time.
-struct Escaped<'a>(&'a mut String);
+struct Escaped<'a, W>(&'a mut W);
 
-impl fmt::Write for Escaped<'_> {
+impl<W: fmt::Write> fmt::Write for Escaped<'_, W> {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         let bytes = s.as_bytes();
         let (mut run, mut at) = (0, 0);
@@ -224,10 +276,10 @@ impl fmt::Write for Escaped<'_> {
                 at += 1;
                 continue;
             }
-            self.0.push_str(&s[run..at]);
+            self.0.write_str(&s[run..at])?;
             match bytes[at] {
-                b'\n' => self.0.push_str("\\n"),
-                b'\r' => self.0.push_str("\\r"),
+                b'\n' => self.0.write_str("\\n")?,
+                b'\r' => self.0.write_str("\\r")?,
                 0xc2 => {
                     let _ = write!(self.0, "\\u{{{:x}}}", bytes[at + 1]);
                 }
@@ -238,8 +290,7 @@ impl fmt::Write for Escaped<'_> {
             at += len;
             run = at;
         }
-        self.0.push_str(&s[run..]);
-        Ok(())
+        self.0.write_str(&s[run..])
     }
 }
 
@@ -366,6 +417,37 @@ mod tests {
         assert_eq!(lines.len(), 1, "{lines:#?}");
         let escaped = "x\\r\\n2026-01-01T00:00:00.000000Z ERROR forged\\x0e\\x1b[2J\tend";
         assert_eq!(lines[0], format!("  WARN {escaped} host={escaped} quoted={:?}", forged));
+    }
+
+    #[test]
+    fn a_full_inline_line_spills_without_losing_utf8_or_the_prefix() {
+        let mut line = Line::default();
+        let prefix = "é".repeat(80);
+        line.push_str(&prefix);
+        assert!(line.spill.is_none());
+        assert_eq!(line.as_bytes(), prefix.as_bytes());
+
+        line.push_str("😀");
+        line.push('\n');
+        assert!(line.spill.is_some());
+        assert_eq!(line.as_bytes(), format!("{prefix}😀\n").as_bytes());
+    }
+
+    #[test]
+    fn a_long_escaped_event_goes_to_the_sink_in_one_write() {
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let captured = writes.clone();
+        let _logging = crate::tests::log_with(Stdout {
+            color: false,
+            write: Box::new(move |line| captured.lock().unwrap().push(line.to_vec())),
+        });
+        let message = "é".repeat(200);
+        tracing::warn!("{message}\n\x1bend");
+
+        let writes = writes.lock().unwrap();
+        assert_eq!(writes.len(), 1);
+        let line = std::str::from_utf8(&writes[0]).unwrap();
+        assert_eq!(line.split_once('Z').unwrap().1, format!("  WARN {message}\\n\\x1bend\n"));
     }
 
     /// Each control at either end of the text and beside another, and every other character,
