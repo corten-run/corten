@@ -13125,7 +13125,9 @@ rules something out.
     Only the admitted request's final `2xx` commits, without content or framing fields (RFC
     9110 9.3.6 and RFC 9112 6.3). Corten never treats CONNECT as a browser runtime request:
     both the stages and the handler see document mode, not a fetch, regardless of `corten`
-    or `Accept`. Redirects therefore use HTTP `Location`, not a `204` that would accept a tunnel.
+    or `Accept`. The rule follows the selected tunnel endpoint through admission, even if app
+    middleware changes the method the handler sees. Redirects therefore use HTTP `Location`,
+    not a `204` that would accept a tunnel.
     `upgrade::on` gives the handler a future for `Stream`: the own
     connection also proves the boundary and flushes the response before handing over the
     buffered suffix and watched socket; the alternate holds hyper's upgrade privately and
@@ -15349,6 +15351,9 @@ rules something out.
     `corten-location`, the future failed, no byte sent behind the head reached it, and the server
     closed, while a GET action on that server still got `204` with `corten-location`. With CONNECT
     left to the header decoder, the test failed on both connections at its first case, a `204`.
+    At `b27c951756`, an endpoint that always refused recorded `(GET, Data)` instead of
+    `(GET, Document)` on both connections after middleware changed the method; the mode check
+    distinguishes that endpoint from an ordinary request passing through the same middleware.
     2026-11-25, the rest of the HttpArena attack list on `f02d8511f`;
     2026-11-26, the counts and idle figures with `bench/request-cost` on `0e1d764fb` and on
     `568aa8d1a` with the switch off and on; 2026-11-26, the gate's long run and the suite on

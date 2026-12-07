@@ -3199,7 +3199,8 @@ fn proxy(upstream: SocketAddr, authorized: fn(&HeaderMap) -> bool) -> App {
 Take the future in the handler and await it **after returning** the answer. Once the endpoint has
 admitted the request, the final status decides: if app middleware replaces a handler refusal
 with `2xx`, the tunnel commits. Corten never answers CONNECT in the browser runtime's modes,
-regardless of `corten` or `Accept`. Sign-in and handler redirects send an HTTP redirect with
+regardless of `corten` or `Accept`, even if middleware changes the method before the tunnel
+handler runs. Sign-in and handler redirects send an HTTP redirect with
 `Location`, never `204` with `corten-location`.
 Without a taker the socket is dropped, not reused for HTTP.
 A successful response has no body, `Content-Length` or `Transfer-Encoding`; buffered bytes beyond the request arrive

@@ -9,14 +9,14 @@ use std::{
     io,
     pin::Pin,
     sync::{
-        Arc, Mutex,
         atomic::{AtomicU8, Ordering::SeqCst},
+        Arc, Mutex,
     },
-    task::{Context, Poll, ready},
+    task::{ready, Context, Poll},
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf},
-    sync::{Notify, mpsc, oneshot},
+    sync::{mpsc, oneshot, Notify},
 };
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -1833,7 +1833,11 @@ async fn connect_cannot_switch_with_101_or_with_a_success_before_the_endpoint() 
     struct ShortCircuit;
     impl crate::Middleware for ShortCircuit {
         async fn call(&self, req: Request<Body>, next: impl crate::Next) -> Response {
-            if req.headers().contains_key("x-short-circuit") { StatusCode::OK.into_response() } else { next.run(req).await }
+            if req.headers().contains_key("x-short-circuit") {
+                StatusCode::OK.into_response()
+            } else {
+                next.run(req).await
+            }
         }
     }
     for own in [false, true] {

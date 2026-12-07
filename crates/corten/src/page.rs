@@ -216,14 +216,23 @@ impl Mode {
     }
 
     /// CONNECT is not a browser fetch: a successful navigation instruction would accept a tunnel.
-    /// For other methods the stages omit the headers under an API, where they always format errors as JSON.
-    fn for_request(method: &http::Method, headers: Option<&HeaderMap>, check_html: bool) -> ((Mode, bool), bool) {
+    /// The selected endpoint stays a tunnel route if middleware changes the method before admission.
+    /// For other requests the stages omit the headers under an API, where they format errors as JSON.
+    fn for_request(
+        method: &http::Method,
+        extensions: &Extensions,
+        headers: Option<&HeaderMap>,
+        check_html: bool,
+    ) -> ((Mode, bool), bool) {
+        const DOCUMENT: ((Mode, bool), bool) = ((Mode::Document, false), false);
         if *method == http::Method::CONNECT {
-            ((Mode::Document, false), false)
-        } else if let Some(headers) = headers {
-            Self::read(headers, check_html)
+            return DOCUMENT;
+        }
+        let asked = headers.map_or(((Mode::Data, false), false), |headers| Self::read(headers, check_html));
+        if asked != DOCUMENT && extensions.get::<crate::upgrade::TunnelRoute>().is_some() {
+            DOCUMENT
         } else {
-            ((Mode::Data, false), false)
+            asked
         }
     }
 
@@ -1444,7 +1453,7 @@ impl RequestPage {
     /// `Req` reads the request itself), so neither header is looked up and the mode is set to a
     /// data client's (except on CONNECT), whatever the headers said.
     pub(crate) fn read(req: &Request, is_page: bool) -> Self {
-        let (mode, accepts_html) = Mode::for_request(req.method(), is_page.then_some(req.headers()), true);
+        let (mode, accepts_html) = Mode::for_request(req.method(), req.extensions(), is_page.then_some(req.headers()), true);
         RequestPage {
             mode,
             accepts_html,
@@ -2111,7 +2120,7 @@ impl Req {
         notice: bool,
     ) -> Self {
         // Middleware and earlier extractors may have changed either header since the stages.
-        let (mode, fetched) = Mode::for_request(method, Some(headers), false).0;
+        let (mode, fetched) = Mode::for_request(method, extensions, Some(headers), false).0;
         let signal = extensions.get::<crate::Signal>();
         let write = !matches!(*method, http::Method::GET | http::Method::HEAD);
         let whole_action =
@@ -5153,8 +5162,14 @@ mod carried_tests {
             let read = Mode::read(&headers, check_html);
             assert_eq!(Mode::asked(&headers), read.0);
             assert_eq!(Mode::of(&headers), read.0 .0);
-            assert_eq!(Mode::for_request(&http::Method::GET, Some(&headers), check_html), read);
-            assert_eq!(Mode::for_request(&http::Method::CONNECT, Some(&headers), check_html), ((Mode::Document, false), false));
+            let mut extensions = Extensions::new();
+            let plain = ((Mode::Document, false), false);
+            assert_eq!(Mode::for_request(&http::Method::GET, &extensions, Some(&headers), check_html), read);
+            assert_eq!(Mode::for_request(&http::Method::CONNECT, &extensions, Some(&headers), check_html), plain);
+            for route in [crate::upgrade::TunnelRoute::Selected, crate::upgrade::TunnelRoute::Admitted] {
+                extensions.insert(route);
+                assert_eq!(Mode::for_request(&http::Method::GET, &extensions, Some(&headers), check_html), plain);
+            }
             read
         };
         // The mode, whether the runtime sent the request, and whether a document was asked for by
