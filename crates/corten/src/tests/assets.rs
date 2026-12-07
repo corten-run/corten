@@ -421,38 +421,19 @@ async fn revalidation_keeps_a_small_or_incompressible_files_strong_tag() {
 #[cfg(feature = "compress")]
 #[tokio::test]
 async fn asset_revalidation_uses_the_offer_before_middleware() {
-    #[derive(Clone, Copy)]
-    enum Context {
-        Original,
-        WithoutSignal,
-        ForeignSignal,
-        PathOnly,
-    }
-
     struct RewriteOffer {
-        context: Context,
+        clear_extensions: bool,
     }
     impl crate::Middleware for RewriteOffer {
         async fn call(&self, mut req: crate::http::Request, next: impl crate::Next) -> Response {
             if req.headers_mut().remove(header::ACCEPT_ENCODING).is_none() {
                 req.headers_mut().insert(header::ACCEPT_ENCODING, ::http::HeaderValue::from_static("zstd"));
             }
-            match self.context {
-                Context::Original => {}
-                Context::WithoutSignal => {
-                    assert!(req.extensions_mut().remove::<crate::Signal>().is_some());
-                }
-                Context::ForeignSignal => {
-                    let foreign = crate::Signal::default();
-                    foreign.mark_asset_identity_offer();
-                    assert!(req.extensions_mut().insert(foreign).is_some());
-                }
-                Context::PathOnly => {
-                    // Forward the router's selected path, but not the App's request extensions.
-                    let matched = req.extensions_mut().remove::<crate::router::MatchedPath>().unwrap();
-                    req.extensions_mut().clear();
-                    req.extensions_mut().insert(matched);
-                }
+            if self.clear_extensions {
+                // Forward the router's selected path, but not the App's request extensions.
+                let matched = req.extensions_mut().remove::<crate::router::MatchedPath>().unwrap();
+                req.extensions_mut().clear();
+                req.extensions_mut().insert(matched);
             }
             let mut res = next.run(req).await;
             let seen = ::http::HeaderValue::from_static(match res.status() {
@@ -465,17 +446,9 @@ async fn asset_revalidation_uses_the_offer_before_middleware() {
         }
     }
 
-    let cases = [
-        (Context::Original, None),
-        (Context::Original, Some("zstd;q=0, br;q=0, gzip;q=0")),
-        (Context::Original, Some("zstd")),
-        (Context::WithoutSignal, None),
-        (Context::ForeignSignal, None),
-        (Context::ForeignSignal, Some("zstd")),
-        (Context::PathOnly, None),
-    ];
-    for (context, offer) in cases {
-        let app = App::new(Routes::new()).assets(Captions).middleware(RewriteOffer { context }).router();
+    let cases = [(false, None), (false, Some("zstd;q=0, br;q=0, gzip;q=0")), (false, Some("zstd")), (true, None)];
+    for (clear_extensions, offer) in cases {
+        let app = App::new(Routes::new()).assets(Captions).middleware(RewriteOffer { clear_extensions }).router();
         let offered = offer == Some("zstd");
         let ask = || {
             let req = Request::get(CAPTIONS_URL);
@@ -494,12 +467,42 @@ async fn asset_revalidation_uses_the_offer_before_middleware() {
         let res = app.clone().oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
         assert_eq!(&res.headers()[header::ETAG], tag);
-        assert_eq!(
-            res.headers()["x-test-asset-status"],
-            if offered || !matches!(context, Context::Original) { "200" } else { "304" }
-        );
+        assert_eq!(res.headers()["x-test-asset-status"], if offered || clear_extensions { "200" } else { "304" });
         assert!(res.into_body().collect().await.unwrap().to_bytes().is_empty());
     }
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn rebuilt_asset_request_can_replace_the_representation_before_revalidation() {
+    struct Replace;
+
+    impl crate::Middleware for Replace {
+        async fn call(&self, mut req: crate::http::Request, next: impl crate::Next) -> Response {
+            let matched = req.extensions_mut().remove::<crate::router::MatchedPath>().unwrap();
+            let signal = req.extensions_mut().remove::<crate::Signal>().unwrap();
+            req.extensions_mut().clear();
+            req.extensions_mut().insert(matched);
+            req.extensions_mut().insert(signal);
+            let res = next.run(req).await;
+            if res.status() == StatusCode::OK && res.headers().contains_key(header::ETAG) {
+                let mut replacement = crate::response::typed(Body::from("replacement"), "text/plain");
+                replacement.headers_mut().insert(header::ETAG, ::http::HeaderValue::from_static("\"replacement\""));
+                return replacement;
+            }
+            res
+        }
+    }
+
+    let upstream = App::new(Routes::new()).assets(Captions).router();
+    let clean = upstream.oneshot(Request::get(CAPTIONS_URL).body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(clean.status(), StatusCode::OK);
+    let req = Request::get(CAPTIONS_URL).header(header::IF_NONE_MATCH, &clean.headers()[header::ETAG]);
+    let app = App::new(Routes::new()).assets(Captions).middleware(Replace).router();
+    let res = app.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()[header::ETAG], "\"replacement\"");
+    assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), "replacement");
 }
 
 #[cfg(feature = "compress")]

@@ -1881,7 +1881,7 @@ forms become ready. A versioned file's stored Brotli or gzip tag hashes the enco
 When Corten selects the validator, a static `304` carries the same tag as the whole `200`,
 including the weak tag of a file compressed as it is sent. Corten can settle revalidation
 after middleware returns, so middleware can see a provisional `200` that is sent as a `304`.
-Forwarding a rebuilt request without the App's original signal can also defer revalidation.
+Forwarding a rebuilt request without all its original request extensions can also defer revalidation.
 Middleware that changes the tag depending on the response status must keep its own `200`
 and `304` validators consistent.
 `If-Match` is checked first, before `If-None-Match` or a range: `*` matches an existing file,

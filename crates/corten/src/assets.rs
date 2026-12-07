@@ -938,9 +938,7 @@ impl Assets {
                         Some(FileMatch::Any) => true,
                         None => {
                             matches!(delivery, Delivery::App)
-                                && !_extensions
-                                    .and_then(|ext| ext.get::<crate::router::MatchedPath>())
-                                    .is_some_and(crate::router::MatchedPath::asset_identity_offer)
+                                && _extensions.is_none_or(|ext| ext.get::<IdentityOffer>().is_none())
                         }
                         _ => false,
                     }));
@@ -1083,6 +1081,19 @@ fn match_list<'a>(first: &'a [u8], mut rest: impl Iterator<Item = &'a [u8]>, eta
         FileMatch::Strong
     } else {
         FileMatch::Miss
+    }
+}
+
+#[cfg(feature = "compress")]
+#[derive(Clone, Copy)]
+struct IdentityOffer;
+
+/// Remember the App's original identity offer for an asset conditional. If middleware adds
+/// a condition later or rebuilds the request without its extensions, resolve it at the end.
+#[cfg(feature = "compress")]
+pub(crate) fn mark_identity_offer(req: &mut crate::http::Request) {
+    if req.headers().contains_key(header::IF_NONE_MATCH) {
+        req.extensions_mut().insert(IdentityOffer);
     }
 }
 

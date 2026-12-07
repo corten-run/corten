@@ -1335,7 +1335,7 @@ pub struct MatchedPath {
 
 #[derive(Clone, Debug)]
 enum Ranges {
-    Few(u8, [(u32, u32); 4], #[cfg(feature = "compress")] bool),
+    Few(u8, [(u32, u32); 4]),
     Many(Box<[(u32, u32)]>),
 }
 
@@ -1363,12 +1363,7 @@ impl MatchedPath {
             for (slot, (_, value)) in few.iter_mut().zip(params.iter()) {
                 *slot = at(value);
             }
-            Ranges::Few(
-                params.len() as u8,
-                few,
-                #[cfg(feature = "compress")]
-                false,
-            )
+            Ranges::Few(params.len() as u8, few)
         } else {
             Ranges::Many(params.iter().map(|(_, value)| at(value)).collect())
         };
@@ -1377,22 +1372,9 @@ impl MatchedPath {
         MatchedPath { route: route.clone(), params, path }
     }
 
-    /// Only the asset handler reads the flag; the generated file route has two parameters.
-    #[cfg(feature = "compress")]
-    pub(crate) fn confirm_asset_identity_offer(&mut self) {
-        if let Ranges::Few(_, _, confirmed) = &mut self.params {
-            *confirmed = true;
-        }
-    }
-
-    #[cfg(feature = "compress")]
-    pub(crate) fn asset_identity_offer(&self) -> bool {
-        matches!(self.params, Ranges::Few(_, _, true))
-    }
-
     fn ranges(&self) -> &[(u32, u32)] {
         match &self.params {
-            Ranges::Few(len, few, ..) => &few[..*len as usize],
+            Ranges::Few(len, few) => &few[..*len as usize],
             Ranges::Many(many) => many,
         }
     }

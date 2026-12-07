@@ -3051,12 +3051,8 @@ impl<S: Steps> Layer<S> {
         let watch = Watch(self.signal(&credentials, body_limit));
         let cors = cors.cloned();
         #[cfg(feature = "compress")]
-        if own
-            && !accepts_coding
-            && S::has_middleware(&self.steps.scope(scope))
-            && req.headers().contains_key(header::IF_NONE_MATCH)
-        {
-            watch.0.mark_asset_identity_offer();
+        if own && !accepts_coding && S::has_middleware(&self.steps.scope(scope)) {
+            crate::assets::mark_identity_offer(req);
         }
         if let Some(nonce) = &nonce {
             req.extensions_mut().insert(nonce.clone());
