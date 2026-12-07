@@ -1525,6 +1525,9 @@ struct PipelineWrites {
     writes: Vec<usize>,
     flush_calls: usize,
     flush_credit: usize,
+    flushed_writes: usize,
+    fail_flush: bool,
+    write_budget: Option<usize>,
     blocked: Option<std::task::Waker>,
     block_write: bool,
     /// The next write waits once, and the writer takes bytes from then on.
@@ -1597,31 +1600,43 @@ impl AsyncWrite for PipelineIo {
         cx: &mut std::task::Context<'_>,
         buf: &[u8],
     ) -> std::task::Poll<std::io::Result<usize>> {
-        {
+        let count = {
             let mut writes = self.writes.lock().unwrap();
             assert!(writes.dropped_before_offer.upgrade().is_none(), "the failed head read's error still lives at the offer");
             writes.write_calls += 1;
             if std::mem::take(&mut writes.fails_once) {
                 return std::task::Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()));
             }
-            if writes.block_write || std::mem::take(&mut writes.waits_once) {
+            if writes.write_budget == Some(0) {
+                writes.blocked = Some(cx.waker().clone());
+            }
+            if writes.block_write || std::mem::take(&mut writes.waits_once) || writes.write_budget == Some(0) {
                 writes.write_waiting = true;
                 return std::task::Poll::Pending;
             }
+            buf.len().min(writes.write_budget.unwrap_or(usize::MAX))
+        };
+        let wrote = std::task::ready!(std::pin::Pin::new(&mut self.pipe).poll_write(cx, &buf[..count]))?;
+        let mut writes = self.writes.lock().unwrap();
+        if let Some(budget) = &mut writes.write_budget {
+            *budget -= wrote;
         }
-        let wrote = std::task::ready!(std::pin::Pin::new(&mut self.pipe).poll_write(cx, buf))?;
-        self.writes.lock().unwrap().writes.push(wrote);
+        writes.writes.push(wrote);
         std::task::Poll::Ready(Ok(wrote))
     }
 
     fn poll_flush(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
         let mut writes = self.writes.lock().unwrap();
         writes.flush_calls += 1;
+        if writes.fail_flush && !writes.writes.is_empty() {
+            return std::task::Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()));
+        }
         if writes.flush_credit == 0 {
             writes.blocked = Some(cx.waker().clone());
             return std::task::Poll::Pending;
         }
         writes.flush_credit -= 1;
+        writes.flushed_writes = writes.writes.len();
         std::task::Poll::Ready(Ok(()))
     }
 
@@ -1633,6 +1648,100 @@ impl AsyncWrite for PipelineIo {
             return std::task::Poll::Pending;
         }
         std::task::Poll::Ready(Ok(()))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn pipelined_handlers_started_before_the_first_flush() {
+    #[derive(Debug, Clone, Copy)]
+    enum Output {
+        Ready,
+        BlockedWrite,
+        PartialWrite,
+        FailedWrite,
+        BlockedFlush,
+        FailedFlush,
+    }
+    use Output::*;
+    const REQUESTS: usize = 17;
+    for own in BOTH {
+        for output in [Ready, BlockedWrite, PartialWrite, FailedWrite, BlockedFlush, FailedFlush] {
+            let (PipelineIo { pipe, writes }, mut client) = PipelineIo::new(0, usize::MAX).await;
+            client.write_all((GET.repeat(REQUESTS - 1) + &last()).as_bytes()).await.unwrap();
+            {
+                let mut io = writes.lock().unwrap();
+                io.write_budget = match output {
+                    BlockedWrite => Some(0),
+                    PartialWrite => Some(7),
+                    _ => None,
+                };
+                io.fails_once = matches!(output, FailedWrite);
+                io.fail_flush = matches!(output, FailedFlush);
+                if matches!(output, BlockedFlush) {
+                    io.flush_credit = 0;
+                }
+            }
+            let before = Arc::new(AtomicUsize::new(0));
+            let total = Arc::new(AtomicUsize::new(0));
+            let answer = {
+                let (writes, before, total) = (writes.clone(), before.clone(), total.clone());
+                move || {
+                    let (writes, before, total) = (writes.clone(), before.clone(), total.clone());
+                    async move {
+                        total.fetch_add(1, SeqCst);
+                        if writes.lock().unwrap().flushed_writes == 0 {
+                            before.fetch_add(1, SeqCst);
+                        }
+                        "ok"
+                    }
+                }
+            };
+            let app = App::new(Routes::from(Table::new().route("/", get(answer).unstaged()))).own_http1(own);
+            let (connect, accept) = tokio::sync::mpsc::unbounded_channel();
+            connect.send(pipe).unwrap();
+            let wrap = {
+                let writes = writes.clone();
+                move |pipe| {
+                    std::future::ready(Ok::<_, std::convert::Infallible>((PipelineIo { pipe, writes: writes.clone() }, ())))
+                }
+            };
+            let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+            let server = tokio::spawn(crate::app::run(vec![super::h1_fuzz::Piped(accept)], wrap, app, async {
+                let _ = stopped.await;
+            }));
+            // On the paused, single-thread runtime, the connection runs until it finishes or parks.
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            let count = if own { 16 } else { 1 };
+            assert_eq!(before.load(SeqCst), count, "own: {own}, {output:?}");
+            {
+                let mut io = writes.lock().unwrap();
+                assert!(io.write_calls > 0, "own: {own}, {output:?}: reached the writer");
+                match output {
+                    Ready => assert!(io.flushed_writes > 0),
+                    BlockedWrite | FailedWrite => assert!(io.writes.is_empty() && io.flush_calls == 0),
+                    PartialWrite => assert_eq!((io.writes.as_slice(), io.flush_calls), (&[7][..], 0)),
+                    BlockedFlush | FailedFlush => assert!(!io.writes.is_empty() && io.flush_calls > 0 && io.flushed_writes == 0),
+                }
+                if matches!(output, BlockedWrite | PartialWrite | BlockedFlush) {
+                    assert_eq!(total.load(SeqCst), count, "the next handler stays parked");
+                    io.write_budget = None;
+                    io.flush_credit = usize::MAX;
+                    io.blocked.take().expect("registered a wake").wake();
+                }
+            }
+            if matches!(output, FailedWrite | FailedFlush) {
+                let mut discarded = Vec::new();
+                tokio::time::timeout(SOON, client.read_to_end(&mut discarded)).await.unwrap().unwrap();
+                assert_eq!(total.load(SeqCst), count, "a failed send never starts another handler");
+            } else {
+                assert_eq!(statuses(&several(&mut client, REQUESTS).await), vec![200; REQUESTS]);
+                assert_eq!(total.load(SeqCst), REQUESTS);
+                assert_eq!(before.load(SeqCst), count, "resumed only after a successful flush");
+            }
+            drop(client);
+            stop.send(()).unwrap();
+            tokio::time::timeout(SOON, server).await.unwrap().unwrap().unwrap();
+        }
     }
 }
 
