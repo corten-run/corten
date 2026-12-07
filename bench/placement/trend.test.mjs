@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
+import { appendFileSync, closeSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve as path, sep } from "node:path";
@@ -306,9 +306,17 @@ test("past the threshold: a draft of an issue, with the row, the pull requests a
 const DIGEST = { base: "1111111111111111", head: "2222222222222222", third: "3333333333333333" };
 const BODY = (a, b) => `body 6124 bytes as received, sha256 ${a} A and ${b} B\n`;
 
-function sealPlacement(dir, workload, bodies, diff = "", verification, placement, wire) {
+function headers304(dir, status) {
+  if (status !== 304) return undefined;
+  const headers = 'HTTP/1.1 304 Not Modified\r\nETag: "v1"\r\n\r\n';
+  for (const name of ["A", "A-again", "B"]) writeFileSync(join(dir, `${name}.raw-headers`), headers);
+  return Array(3).fill(sha256(headers));
+}
+
+function sealPlacement(dir, workload, bodies, diff = "", verification, placement, wire, status) {
   mkdirSync(dir, { recursive: true });
-  const seal = `${JSON.stringify({ outcome: diff ? "expected" : "same", diff: sha256(diff), bodies: sha256(bodies), wire, verification, placement })}\n`;
+  const seal = `${JSON.stringify({ outcome: diff ? "expected" : "same", diff: sha256(diff), bodies: sha256(bodies),
+    wire, headers304: headers304(dir, status), verification, placement })}\n`;
   writeFileSync(join(dir, "handoff.json"), seal);
   writeFileSync(join(dir, "confirmed.txt"), `turns: ${workload}: handoff sha256 ${sha256(seal)}\n`);
   writeFileSync(join(dir, "verdict.txt"), diff ? "answers: differ only as the plan's expected difference says\n" : "answers: same\n");
@@ -394,9 +402,17 @@ function git(args, { tags = TAGS, shallow = { status: 0, text: "false\n" }, prom
 const DIFF = `5c5\n< corten-shell: 618f77240fa962cf\n---\n> corten-shell: c21cf50c33ce3fc2\nbodies differ: 6124 and 6124 bytes, sha256 ${DIGEST.base.repeat(4)} and ${DIGEST.head.repeat(4)}\n`;
 const DIFFERS = (w) => `turns: ${w}: A and B answer differently; both servers ended and nothing accepted on either port when checked\n`;
 let made = 0;
-function command({ reports = {}, differ = ["plain"], real = false, silent = {}, late = [], differed = {}, build = {}, sizes = {}, ended = {}, written = {}, placed = {}, short = [], undiffed = {}, piped = {}, swapped = {}, forms = {}, diffs = {}, before = null, dry = false, date = "2026-12-02", afterRun = () => {}, recompute, ...asked } = {}) {
+function command({ reports = {}, differ = ["plain"], real = false, silent = {}, late = [], differed = {}, build = {}, sizes = {}, ended = {}, written = {}, placed = {}, short = [], undiffed = {}, piped = {}, swapped = {}, forms = {}, diffs = {}, before = null, dry = false, date = "2026-12-02", afterRun = () => {}, recompute, trendPlan, ...asked } = {}) {
   const dir = join(tmp, `run-${++made}`), page = join(tmp, `page-${made}.md`), calls = [], said = [];
   const reportDigests = new Map();
+  const plan = trendPlan ? join(tmp, `plan-${made}.json`) : PLAN;
+  if (trendPlan) {
+    const fixture = structuredClone(trendPlan);
+    const probe = `probe-${made}`;
+    cpSync(path(dirname(PLAN), fixture.plan.probe.dir), join(tmp, probe), { recursive: true });
+    fixture.plan.probe.dir = probe;
+    writeFileSync(plan, JSON.stringify(fixture));
+  }
   writeFileSync(page, before ? insert(BLANK, before) : BLANK);
   const env = { ...process.env, ...(dry ? { DRYRUN: "1" } : {}) };
   if (!dry) delete env.DRYRUN;
@@ -429,6 +445,10 @@ function command({ reports = {}, differ = ["plain"], real = false, silent = {}, 
       return out(b.status, b.text);
     }
     const mine = differ.includes(w) ? DIGEST.head : DIGEST.base;
+    const workload = (trendPlan ?? TREND).plan.workloads.find(x => x.name === w);
+    const empty = sha256("").slice(0, 16);
+    const answerBody = (digest) => workload?.status === 304
+      ? `body 0 bytes as received, sha256 ${empty} A and ${empty} B\n` : BODY(DIGEST.base, digest);
     if (script === "answers") {
       // The check is bounded as a placement is, and timeout's status is the step's.
       assert.ok(args[1].includes(' exec timeout -k 30 "$PLACEMENT_SECONDS" taskset -c "$CPU_DRIVER" sh "$KIT/turns.sh" '));
@@ -439,12 +459,13 @@ function command({ reports = {}, differ = ["plain"], real = false, silent = {}, 
       const given = join(work, /turns\.sh" "\$1\/([a-z]+)" "\$W" 0 /.exec(args[1])[1], "answers");
       mkdirSync(given, { recursive: true });
       const found = diffs[w] ?? (differ.includes(w) ? DIFF : "");
-      writeFileSync(join(given, "bodies.txt"), BODY(DIGEST.base, mine));
+      const body = answerBody(mine);
+      writeFileSync(join(given, "bodies.txt"), body);
       // The same answers leave an empty diff.txt (undiffed: none, or with "dir" one that cannot be read).
       if (undiffed[w] === "dir") mkdirSync(join(given, "diff.txt")); else if (!undiffed[w]) writeFileSync(join(given, "diff.txt"), found);
       // As answers.mjs seals the comparison, and turns.sh then names the seal after its stop.
-      const sealing = { outcome: swapped[w]?.outcome ?? (found.length ? "differ" : "same"), diff: sha256(found), bodies: sha256(BODY(DIGEST.base, mine)),
-        wire: answerProof(TREND.plan.workloads.find((x) => x.name === w)) };
+      const sealing = { outcome: swapped[w]?.outcome ?? (found.length ? "differ" : "same"), diff: sha256(found), bodies: sha256(body),
+        wire: answerProof(workload), headers304: headers304(given, workload.status) };
       const handoff = forms[w] ? forms[w](sealing) : `${JSON.stringify(sealing)}\n`;
       writeFileSync(join(given, "handoff.json"), handoff);
       if (swapped[w]?.at) writeFileSync(join(given, swapped[w].at), swapped[w].text);
@@ -479,7 +500,7 @@ function command({ reports = {}, differ = ["plain"], real = false, silent = {}, 
     for (const b of used) {
       const side = b.replace(/-p\d+$/, "");
       const out = join(res, "verify", b, "answers");
-      const sealed = sealPlacement(out, w, BODY(DIGEST.base, DIGEST.base), "", `${runId} ${digest(side)} ${b} ${digest(b)}`, undefined, proof);
+      const sealed = sealPlacement(out, w, answerBody(DIGEST.base), "", `${runId} ${digest(side)} ${b} ${digest(b)}`, undefined, proof, workload.status);
       writeFileSync(join(res, "verify", `${b}.log`), `turns: ${w}: handoff sha256 ${sealed}\n`);
     }
     const instant = (seconds) => new Date(Date.UTC(2026, 11, 2, 12, 0, seconds)).toISOString().replace(".000Z", "Z");
@@ -490,7 +511,8 @@ function command({ reports = {}, differ = ["plain"], real = false, silent = {}, 
       const [A, B] = sides(c, i, P, Q, balancedPhase);
       const scope = [`comparison ${c} placement ${i} workload ${w}`, `A ${A} ${digest(A)}`, `B ${B} ${digest(B)}`, `run ${runId}`, `plan ${sha256(bytes)}`, `seq ${seq}`, ""].join("\n");
       const placement = sha256(scope);
-      const seal = sealPlacement(at, w, i === 2 && c !== `aa-${w}` && placed[key] ? placed[key] : BODY(DIGEST.base, change ? mine : DIGEST.base), change ? (diffs[w] ?? DIFF) : "", undefined, placement, proof);
+      const seal = sealPlacement(at, w, i === 2 && c !== `aa-${w}` && placed[key] ? placed[key] : answerBody(change ? mine : DIGEST.base),
+        change ? (diffs[w] ?? DIFF) : "", undefined, placement, proof, workload.status);
       const csv = "pair,version,requests,cycles_u,cycles_k,instructions_u,L1_icache_load_misses_u\n1,base,10,20,10,10,1\n1,head,10,20,10,10,1\n";
       const counts = sha256(`placement-counts/v1\n${placement}\n${seal}\n${sha256(csv)}\n`);
       writeFileSync(join(at, "..", `counts-${w}.csv`), csv);
@@ -503,7 +525,7 @@ function command({ reports = {}, differ = ["plain"], real = false, silent = {}, 
     afterRun(key, work, res);
     return out(0, "RUN-ENDED complete: every comparison complete; results/report.md\nALL-DONE\n");
   };
-  const result = run({ dir, page, date, env, exec, say: (l) => said.push(l) });
+  const result = run({ dir, plan, page, date, env, exec, say: (l) => said.push(l) });
   return { ...result, dir, page: readFileSync(page, "utf8"), calls, said: said.join("\n"), file: (f) => readFileSync(join(dir, f), "utf8") };
 }
 const PASS = { plain: report("plain", 0.004, 0.011), unstaged: report("unstaged", -0.002, 0.003, { K: 91 }) };
@@ -843,6 +865,20 @@ test("what the check before any turn left is read as its handoff sealed it: a re
     const r = command({ reports: PASS, differ });
     assert.ok(r.line.includes(differ.length ? `${PLAIN}, answers differ as recorded;` : `${PLAIN};`), r.line);
   }
+});
+
+test("the trend admits a planned 304 only with the sealed comparison headers", () => {
+  const trendPlan = trend(t => Object.assign(t.plan.workloads[0], {
+    status: 304, request: { method: "GET", path: "/asset", headers: ['If-None-Match: "v1"'], countStatus: 304 },
+  }));
+  const options = { trendPlan, reports: PASS, differ: [], real: true };
+  const accepted = command(options);
+  assert.equal(accepted.exit, 0, accepted.line);
+  assert.deepEqual(accepted.calls, [...CHECKS("plain"), ...CHECKS("unstaged"), ...PARTS("plain"), ...PARTS("unstaged")]);
+  const refused = command({ ...options, swapped: { plain: { at: "B.raw-headers", text: "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n" } } });
+  assert.equal(refused.exit, 3, refused.line);
+  assert.match(refused.line, /B's headers do not match the 304 seal/);
+  assert.deepEqual(refused.calls, [...CHECKS("plain"), ...CHECKS("unstaged"), ...PARTS("unstaged")]);
 });
 
 test("a handoff in another form than the kit writes, a key given twice say, leaves the workload not read, though its line names its bytes", () => {

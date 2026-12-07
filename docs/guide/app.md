@@ -234,8 +234,11 @@ not open `CONNECT` tunnels.
 On Corten's connection, a reply that sends a body of exact size can carry no `Content-Length`
 but that size: one that says another, or is not a number, is refused with none of the reply
 sent and the connection closed, where hyper writes it as given and the bytes after the body
-would be read as the next answer. A `204` is sent without a `Content-Length`, which hyper
-writes if the reply has one.
+would be read as the next answer. When Corten's encoder refuses a reply's head, it logs one
+warning before closing: `cannot send response head; closing connection`, followed by the reason.
+Use the `corten::h1` target to filter the warning in a subscriber; Corten's default subscriber
+omits the target from the line. The warning does not include header values or app-supplied header
+names. A `204` is sent without a `Content-Length`, which hyper writes if the reply has one.
 
 An HTTP/1.0 client receives HTTP/1.0 answers. Its connection closes by default; an exact
 `keep-alive` token in any `Connection` line opts in, unless any line says `close`. A reply
@@ -398,11 +401,14 @@ answers any other ([below](#host-names)). What differs:
    is given the error first, but nothing it answers after that is written; answers already
    made go out first if the transport takes them without waiting. Over TLS this policy holds
    only for clients that send `close_notify` before their FIN: a TCP FIN without it is a read
-   error. The header timeout is not a read error: an upload a task still reads after its
-   answer has gone fails at it, and the connection closes as after a clean FIN, waiting for
-   its shutdown under `send_timeout`. A clean FIN does not cancel waiting work. Once the
-   server has read it and flushed its output, `send_timeout` (60 s by default, and 60 s when set to `None`) bounds a wait in
-   which nothing is written, even with `deadline(None)`. On a runtime with no clock (built
+   error. The header timeout is not a transport error: after its answer has gone, an upload
+   fails when its next transport read notices expiry. The connection closes as after a clean
+   FIN, waiting for the transport's shutdown under `send_timeout`. With `send_timeout(None)`
+   that wait has no timeout: plain TCP shuts down without waiting, but TLS can wait to send
+   `close_notify` and still holds its place under `max_connections`. A clean FIN does not cancel
+   waiting work. Once the server has read it and flushed its output, `send_timeout` (60 s by
+   default) bounds a wait in which nothing is written, even with `deadline(None)`. With
+   `send_timeout(None)`, the 60 s bound is only for this quiet wait. On a runtime with no clock (built
    with tokio's `enable_io()` alone), which the server finds out once as it starts, there is
    no such bound: a waiting handler holds its connection until it answers, and the connection
    closes without the brief drain below, so input left unread can turn the close into a
@@ -1872,12 +1878,20 @@ instead, whatever its methods: one written as that path, or one with a parameter
 `If-None-Match` is (weakly, a list or `*`), so a proxy that marks it weak still gets a 304.
 The fixed icon uses a weak content tag that stays the same when its background-compressed
 forms become ready. A versioned file's stored Brotli or gzip tag hashes the encoded bytes.
+When Corten selects the validator, a static `304` carries the same tag as the whole `200`,
+including the weak tag of a file compressed as it is sent. Corten can settle revalidation
+after middleware returns, so middleware can see a provisional `200` that is sent as a `304`.
+Middleware that changes the tag depending on the response status must keep its own `200`
+and `304` validators consistent.
 `If-Match` is checked first, before `If-None-Match` or a range: `*` matches an existing file,
 and a list must include the strong tag of the whole representation selected for that request.
 A mismatch is a bare `412` with the
 selected ETag and `Cache-Control: private, no-store`, not the app's error page. The fixed icon
 and a whole file compressed as it is sent have weak tags, so only `*` can satisfy their
 `If-Match`. A range sent unencoded still compares against the unencoded file's strong tag.
+Corten can settle these conditions in the file handler when it already knows the coding,
+for example for a small identity file or stored gzip. If response middleware changes the
+validator on an already-settled answer, it is responsible for preserving those conditions.
 
 A file is sent with the type its extension names: scripts, styles, HTML, JSON and source maps,
 web manifests, images, fonts, `wasm`, video (`mp4`, `webm`), captions (`vtt`), text

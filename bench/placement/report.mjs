@@ -40,7 +40,7 @@ import { createHash } from "node:crypto";
 import { existsSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkedPlacement, regularBytes, replayStarts } from "./answers.mjs";
+import { checkedPlacement, regularBytes, replayStarts, turn } from "./answers.mjs";
 import { mapText, readMap, record, refusals } from "./map.mjs";
 import { LINE_PHASES } from "./pads.mjs";
 import { DRAWS, eligibility, failing, LIMIT, SEED, sizeByRule } from "./pilot.mjs";
@@ -87,6 +87,27 @@ function readPairs(bytes) {
 }
 
 const runIdPattern = /^(?:sealed-v1-)?[0-9a-f-]{36}$/;
+
+// New exact-304 measurements retain the same raw log and CSV as other turns.
+// Re-derive the CSV from the expected one warm pair and every counted turn.
+export function replay304Counts(raw, csv, R) {
+  const [prefix, ...blocks] = raw.toString("latin1").split(/^## pair /m);
+  if (prefix !== "" || blocks.length !== 2 * (R + 1)) throw new Error("the 304 raw log is missing its exact set of turns");
+  const rows = [COLUMNS];
+  for (const [i, block] of blocks.entries()) {
+    const pair = Math.floor(i / 2), kept = pair !== 0;
+    const baseFirst = !kept || pair % 2 === 1;
+    const version = (i % 2 === 0) === baseFirst ? "base" : "head";
+    const label = `${kept ? pair : "w1"} ${version}`;
+    if (!block.startsWith(`${label}\n`)) throw new Error("the 304 raw log has a turn out of order");
+    const bytes = Buffer.from(block.slice(label.length + 1), "latin1");
+    // The log joins the tools' bytes; turn reads the RESULT and counter lines
+    // separately and checks full reply accounting and counter running time.
+    const check = turn(bytes, bytes, EVENTS, `saved 304 turn ${label}`);
+    if (kept) rows.push(`${pair},${version},${check.requests},${check.values.join(",")}`);
+  }
+  if (!csv.equals(Buffer.from(`${rows.join("\n")}\n`))) throw new Error("the 304 raw turns do not reproduce the saved counts CSV");
+}
 
 /** A results directory as run.sh left it: { refused: [why] } or the run with its placements. */
 export function read(dir) {
@@ -182,7 +203,7 @@ export function read(dir) {
     if (!shas.has(b)) { refused.push(`${b}: not in sha256.txt`); continue; }
     if (verified.get(b) !== side) refused.push(`${b}: not verified to answer as its unpadded binary (verify/verdicts.txt)`);
     if (sealedAnswers) try {
-      verificationRecord(dir, b, W, proof, shas, markedAnswers ? runId : null);
+      verificationRecord(dir, b, W, proof, shas, markedAnswers ? runId : null, workload.status);
     } catch (e) { refused.push(`${b}: ${e.message}`); }
     if (!check(join("layout", `${b}.txt`), { pad, second })) refused.push(`${b}: no passing layout check for a pad of ${pad} bytes (layout/${b}.txt)`);
     if (second && !(secondPads.get(b)?.pad === pad && check(join("layout", `${b}-map.txt`), { pad, second: secondPads.get(b).second }))) refused.push(`${b}: no second pad's line with a passing map check (second-pads.txt, layout/${b}-map.txt)`);
@@ -204,13 +225,14 @@ export function read(dir) {
       const { A, B, bytes: recordBytes, started } = receipt;
       if (!sealedAnswers && !/^answers: (same|differ only as the plan's expected difference says)\s*$/.test(regularBytes(join(p, "answers", "verdict.txt")).toString("utf8"))) { why.push(`${name}: its two binaries' answers were not compared and passed`); continue; }
       if (sealedAnswers) try {
-        checkedPlacement(join(p, "answers"), W, proof, c === `change-${W}` ? expected : null, receipt);
+        checkedPlacement(join(p, "answers"), W, proof, c === `change-${W}` ? expected : null, receipt, workload.status);
       } catch (e) { why.push(`${name}: ${e.message}`); continue; }
       let pairs, csvHash;
       const capture = part === "pilot" && !balancedPhase;
       try {
         const file = join(p, `counts-${W}.csv`), csv = markedAnswers ? checkedCounts(file, receipt) : regularBytes(file);
         pairs = readPairs(csv);
+        if (wire && workload.status === 304) replay304Counts(regularBytes(join(p, `raw-${W}.log`)), csv, R);
         if (capture) csvHash = hash(csv);
       } catch (e) { why.push(`${name}: ${e.message}`); continue; }
       if (pairs.length !== R || pairs.some((x, j) => x.pair !== String(j + 1))) { why.push(`${name}: pairs ${pairs.map((x) => x.pair).join(",") || "none"}, not 1..${R}`); continue; }

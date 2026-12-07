@@ -24,14 +24,14 @@ const shaPattern = /^[0-9a-f]{64}$/;
 const utcSecond = (text) => /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(text) &&
   Number.isFinite(Date.parse(text)) && new Date(text).toISOString() === text.replace(/Z$/, ".000Z");
 
-export function verificationRecord(dir, binary, workload, wire, shas, run = null) {
+export function verificationRecord(dir, binary, workload, wire, shas, run = null, status) {
   const side = binary.replace(/-p\d+$/, "");
   const a = shas.get(side), b = shas.get(binary);
   if (run && (!shaPattern.test(a ?? "") || !shaPattern.test(b ?? ""))) throw new Error("no SHA-256 in sha256.txt for the verification pair");
   const verification = run ? `${run} ${a} ${binary} ${b}` : null;
   return checkedVerdict(join(dir, "verify", binary, "answers"),
     regularBytes(join(dir, "verify", `${binary}.log`)).toString("utf8"),
-    `turns: ${workload}`, ["same"], wire, { verification });
+    `turns: ${workload}`, ["same"], wire, { verification, status });
 }
 
 export function placementRecord(dir, { comparison: c, i, seq }, resolved, { run, plan, shas, sealed }) {

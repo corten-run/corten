@@ -6,25 +6,33 @@ import net from "node:net";
 import { Answers, chunkedBody } from "../request-cost/requests.mjs";
 
 const MAX_BATCH = 256, MAX_REQUEST = 1024 * 1024, MAX_ANSWERS = 16 * 1024 * 1024;
+const MAX_304_HEADERS = 64 * 1024;
 const FRAMING = /^(?:content-length|transfer-encoding|connection|upgrade|expect):/i;
 const getScript = new URL("./get.lua", import.meta.url);
+const exact304 = (r) => r.countStatus === 304 && r.method === "GET" && r.body === undefined && r.chunked === undefined;
 
 /** Explicit method, body, chunk sizes or batch opts into the shared wire definition. */
 export const declarative = (r) => r.method !== undefined || r.body !== undefined || r.chunked !== undefined || r.batch !== undefined;
 
 const finalWithBody = (status) => Number.isInteger(status) && status >= 200 && status <= 599 && ![204, 205, 304].includes(status);
-export const wireStatusProblem = (r, status, timed = false) => timed && status >= 400 && status <= 599 && r.countStatus === undefined
+export const wireStatusProblem = (r, status, timed = false) => timed && status === 304 && !exact304(r)
+  ? "a timed exact 304 needs an explicit GET, no body and request.countStatus set to 304"
+  : timed && status >= 400 && status <= 599 && r.countStatus === undefined
   ? "a timed refusal needs request.countStatus set to its exact status"
   : r.countStatus !== undefined && r.countStatus !== status
   ? "request.countStatus must match the workload status"
-  : declarative(r) && !finalWithBody(status)
-  ? "a declarative request needs a final status that allows content; 1xx, 204, 205 and 304 are unsupported"
+  : declarative(r) && !finalWithBody(status) && !(status === 304 && exact304(r))
+  ? "a declarative request needs a final status that allows content or an exact 304"
   : null;
 
 function countedStatusProblem(r) {
   if (r.countStatus === undefined) return null;
-  if (!Number.isInteger(r.countStatus) || r.countStatus < 400 || r.countStatus > 599)
-    return "invalid request.countStatus: expected an integer from 400 to 599";
+  if (r.countStatus === 304 && !exact304(r)) return "an exact 304 requires an explicit GET without a request body";
+  if (r.countStatus === 304 && (!Array.isArray(r.headers) ||
+    !r.headers.some(h => typeof h === "string" && /^(?:if-none-match|if-modified-since): *\S/i.test(h))))
+    return "an exact 304 requires If-None-Match or If-Modified-Since";
+  if (r.countStatus !== 304 && (!Number.isInteger(r.countStatus) || r.countStatus < 400 || r.countStatus > 599))
+    return "invalid request.countStatus: expected 304 or an integer from 400 to 599";
   // wrk reconnects on Connection: close without counting the remaining pipelined requests as errors.
   return r.batch === undefined || r.batch === 1 ? null : "request.countStatus requires one request per write";
 }
@@ -87,7 +95,8 @@ export function requestScript(r) {
   else {
     const counted = countedStatusProblem(r);
     if (counted) throw new Error(counted);
-    get = Buffer.from(readFileSync(new URL("./refusal.lua", import.meta.url), "utf8").replace("EXPECTED_STATUS", String(r.countStatus)));
+    get = exact304(r) ? readFileSync(new URL("./not-modified.lua", import.meta.url))
+      : Buffer.from(readFileSync(new URL("./refusal.lua", import.meta.url), "utf8").replace("EXPECTED_STATUS", String(r.countStatus)));
   }
   if (!declarative(r)) return get;
   const { before, after, port, count } = template(r);
@@ -130,12 +139,27 @@ export function checkScript(r, script) {
   return wireProof(r);
 }
 
-/** One socket, one write, and exactly one ordered batch of complete length-framed replies. */
+/** The same header-ended 304 check is used at capture and when reading the sealed headers. */
+export function notModifiedLine(raw) {
+  if (raw.length > MAX_304_HEADERS) throw new Error("304 headers exceed 64 KiB");
+  const at = raw.indexOf("\r\n\r\n");
+  if (at < 0) throw new Error("incomplete 304 headers");
+  const [line, ...fields] = raw.toString("latin1", 0, at).split("\r\n");
+  if (!/^HTTP\/1\.[01] 304(?: |$)/.test(line)) throw new Error("expected HTTP/1.x 304");
+  if (at + 4 !== raw.length) throw new Error("received more bytes than the declared 304 headers");
+  const lengths = fields.filter(h => /^content-length:/i.test(h));
+  // wrk can wait for a nonzero representation length even though 304 has no content.
+  if (lengths.length > 1 || lengths.some(h => !/^content-length:[ \t]*0[ \t]*$/i.test(h))
+    || fields.some(h => /^transfer-encoding:/i.test(h))) throw new Error("the 304 workload requires no transfer coding or nonzero representation length");
+  return line;
+}
+
+/** One socket, one write, and exactly one declared batch (or a single header-ended 304). */
 export function readBatch(port, r, bound = 10_000) {
   return new Promise((resolve, reject) => {
     const socket = net.createConnection({ host: "127.0.0.1", port, noDelay: true });
     const parser = new Answers(), replies = [], wanted = r.batch ?? 1;
-    let received = 0, complete = 0, settled = false;
+    let received = 0, complete = 0, settled = false, head = Buffer.alloc(0);
     const end = (error) => {
       if (settled) return;
       settled = true;
@@ -151,6 +175,16 @@ export function readBatch(port, r, bound = 10_000) {
     socket.on("data", (chunk) => {
       received += chunk.length;
       if (received > MAX_ANSWERS) return end("replies exceed 16 MiB");
+      if (exact304(r)) {
+        if (received > MAX_304_HEADERS) return end("304 headers exceed 64 KiB");
+        const from = Math.max(0, head.length - 3);
+        head = Buffer.concat([head, chunk], received);
+        if (head.indexOf("\r\n\r\n", from) < 0) return;
+        let line;
+        try { line = notModifiedLine(head); } catch (e) { return end(e.message); }
+        replies.push({ raw: head, body: head.subarray(received), status: "304", line });
+        return end();
+      }
       let frames;
       try { frames = parser.push(chunk); } catch { return end("each reply must have Content-Length framing"); }
       for (const frame of frames) {

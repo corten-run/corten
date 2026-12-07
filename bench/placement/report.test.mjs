@@ -14,8 +14,8 @@ import { finalBlock, problems as maskProblems, starts, stated, values } from "./
 import { gauss, rng } from "./model.mjs";
 import { pads } from "./pads.mjs";
 import { LIMIT } from "./pilot.mjs";
-import { declaration, inputs, problems, resolve } from "./plan.mjs";
-import { phaseDiagnostic, report, sizing } from "./report.mjs";
+import { declaration, EVENTS, inputs, problems, resolve } from "./plan.mjs";
+import { phaseDiagnostic, replay304Counts, report, sizing } from "./report.mjs";
 import { answerProof, wireProof } from "./request.mjs";
 import { schedule, shuffled, sides } from "./schedule.mjs";
 import { reading } from "./trend.mjs";
@@ -26,6 +26,21 @@ const plan = (change = () => {}) => { const p = structuredClone(EXAMPLE); change
 const tmp = mkdtempSync(join(tmpdir(), "placement-report-"));
 after(() => rmSync(tmp, { recursive: true, force: true }));
 const has = (why, word) => assert.ok(why.some((w) => w.includes(word)), `no "${word}" in: ${why.join(" | ") || "nothing"}`);
+
+test("304 replay reconstructs the counted rows from its exact sequence of raw turns", () => {
+  const perf = "11,,cycles:u,1000,100.00,,\n22,,cycles:k,1000,100.00,,\n33,,instructions:u,1000,100.00,,\n44,,L1-icache-load-misses,1000,100.00,,\n";
+  const order = ["w1 base", "w1 head", "1 base", "1 head", "2 head", "2 base"];
+  const raw = order.map((h, i) => `## pair ${h}\n${perf}RESULT ${100 + i} 0 0 0 0 0\n`).join("");
+  const csv = Buffer.from("pair,version,requests,cycles_u,cycles_k,instructions_u,L1_icache_load_misses_u\n"
+    + "1,base,102,11,22,33,44\n1,head,103,11,22,33,44\n2,head,104,11,22,33,44\n2,base,105,11,22,33,44\n");
+  const run = (log, rows = csv) => replay304Counts(Buffer.from(log), rows, 2);
+  assert.doesNotThrow(() => run(raw));
+  assert.throws(() => run(raw.replace("RESULT 103 0 0 0 0 0", "RESULT 103 0 0 0 1 0")), /status 1/);
+  assert.throws(() => run(raw.replace("RESULT 103", "RESULT 113")), /do not reproduce/);
+  assert.throws(() => run(raw.replace("## pair 2 head", "## pair 2 base")), /out of order/);
+  assert.throws(() => run(raw.slice(0, raw.lastIndexOf("## pair"))), /missing its exact set of turns/);
+  assert.throws(() => run(raw, Buffer.from(csv.toString().replace("1,head,103", "1,head,113"))), /do not reproduce/);
+});
 
 test("the example plan is usable, and each field that is not is named", () => {
   assert.deepEqual(problems(EXAMPLE), []);
@@ -75,9 +90,11 @@ test("the example plan is usable, and each field that is not is named", () => {
   bad((p) => { p.workloads[0].request.method = "HEAD"; }, "request.method");
   bad((p) => { p.workloads[0].request.body = ["ok"]; }, "request.body: UTF-8 text");
   bad((p) => { p.workloads[0].request.batch = 257; }, "request.batch");
-  for (const status of [103, 204, 205, 304])
+  for (const status of [103, 204, 205])
     bad((p) => { p.workloads[0].request.batch = 2; p.workloads[0].status = status; }, "status that allows content");
-  assert.deepEqual(problems(plan((p) => { p.workloads[0].status = 304; })), []);
+  const revalidates = (p) => { p.workloads[0].status = 304; };
+  bad(revalidates, "timed exact 304");
+  assert.deepEqual(problems(plan(revalidates), { historical: true }), []);
   bad((p) => { p.workloads[0].request.batch = 3; p.workloads[0].request.headers = ["Connection: close"]; }, "no framing or connection headers");
   bad((p) => { p.workloads[0].request.body = "b".repeat(4096); p.workloads[0].request.batch = 256; }, "exceeds 1 MiB");
   bad((p) => { p.workloads[0].mask = [{ header: "age", value: "3" }]; }, "age has a field other than header and range");
@@ -606,6 +623,67 @@ test("declarative replay checks the generated script and sealed batch count for 
   const old = report(dir("old"));
   assert.equal(old.exit, 2);
   has(old.json.refused, "did not seal the declared wire request and reply count");
+});
+
+for (const marked of [false, true]) test(`an exact 304 report with ${marked ? "placement" : "legacy"} seals requires original headers and successful raw turns`, () => {
+  const request = { method: "GET", path: "/asset", headers: ['If-None-Match: "v1"'], countStatus: 304 };
+  const sha = b => createHash("sha256").update(b).digest("hex");
+  const rawHeaders = "HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\n\r\n";
+  const empty = sha("").slice(0, 16), bodies = `body 0 bytes as received, sha256 ${empty} A and ${empty} B\n`;
+  const runId = marked ? `sealed-v1-${RUN}` : RUN;
+  const digest = name => Buffer.from(name.padEnd(32, ".")).toString("hex");
+  const wire = marked ? answerProof({ request, status: 304, mask: [] }) : wireProof(request);
+  const evidence = (put, a, { verification, placement } = {}) => {
+    const seal = JSON.stringify({ outcome: "same", diff: sha(""), bodies: sha(bodies),
+      wire, headers304: Array(3).fill(sha(rawHeaders)), verification, placement }) + "\n";
+    for (const name of ["A", "A-again", "B"]) put(join(a, `${name}.raw-headers`), rawHeaders);
+    for (const [file, text] of [["bodies.txt", bodies], ["diff.txt", ""], ["handoff.json", seal], ["verdict.txt", "answers: same\n"]]) put(join(a, file), text);
+    return sha(seal);
+  };
+  const dir = results({ runId,
+    edit: p => { Object.assign(p.workloads[0], { request, status: 304 }); },
+    touch: (res, put, r) => {
+      const bins = new Set();
+      for (const { comparison, i } of r.schedule) {
+        for (const b of sides(comparison, i, r.P, r.Q)) bins.add(b);
+        const p = join(comparison, `p${String(i).padStart(3, "0")}`), a = join(p, "answers");
+        const file = join(p, "placement.txt"), record = readFileSync(join(res, file), "utf8");
+        const placement = marked ? sha(record.split("\n").slice(0, 6).join("\n") + "\n") : undefined;
+        const answer = evidence(put, a, { placement });
+        put(join(a, "confirmed.txt"), `turns: plain: handoff sha256 ${answer}\n`);
+        const csv = readFileSync(join(res, p, "counts-plain.csv"));
+        if (marked) {
+          const counts = sha(`placement-counts/v1\n${placement}\n${answer}\n${sha(csv)}\n`);
+          put(file, record.replace(/^ended /m, `answers sha256 ${answer}\ncounts sha256 ${counts}\nended `));
+        }
+        const rows = csv.toString("utf8").trimEnd().split("\n").slice(1);
+        const raw = [rows[0].replace(/^1,/, "w1,"), rows[1].replace(/^1,/, "w1,"), ...rows].map(row => {
+          const [pair, version, requests, ...counts] = row.split(",");
+          const perf = EVENTS.split(",").map((event, j) => `${counts[j]},,${event},1000,100.00,,\n`).join("");
+          return `## pair ${pair} ${version}\n${perf}RESULT ${requests} 0 0 0 0 0\n`;
+        }).join("");
+        put(join(p, "raw-plain.log"), raw);
+      }
+      for (const b of bins) {
+        const side = b.replace(/-p\d+$/, "");
+        const verification = marked ? `${runId} ${digest(side)} ${b} ${digest(b)}` : undefined;
+        const seal = evidence(put, join("verify", b, "answers"), { verification });
+        put(join("verify", `${b}.log`), `turns: plain: handoff sha256 ${seal}\n`);
+      }
+    },
+  });
+  const good = report(dir);
+  assert.equal(good.exit, 0, good.md);
+  const p = join(dir, "change-plain", "p001"), header = join(p, "answers", "B.raw-headers"), raw = join(p, "raw-plain.log");
+  writeFileSync(header, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+  const changed = report(dir);
+  assert.equal(changed.exit, 1);
+  has(changed.json.problems["change-plain"], "headers do not match the 304 seal");
+  writeFileSync(header, rawHeaders);
+  writeFileSync(raw, readFileSync(raw, "utf8").replace("RESULT 100000 0 0 0 0 0", "RESULT 100000 0 0 0 1 0"));
+  const failed = report(dir);
+  assert.equal(failed.exit, 1);
+  has(failed.json.problems["change-plain"], "status 1");
 });
 
 test("masked declarative replay requires the two original captures and checks their last slot", () => {

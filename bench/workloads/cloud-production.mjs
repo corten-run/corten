@@ -5,7 +5,7 @@ import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { benchPackagePaths, controller, publicError, sealedWithdrawal } from "./droplet.mjs";
 import { digest, regular, resolveStateRoot } from "./cloud-local.mjs";
-import { absentCollectionCandidate, absentCollectionPolicy, bootstrapMarkerRecoveryPolicy, bootstrapMarkerRecoveryRow, bootstrapProviderMode, controllerFailure, controllerState, full, parseDropletArgs, providerFailure, routeStages,
+import { absentCollectionCandidate, absentCollectionPolicy, absentLaunchOriginal, absentLaunchPolicy, bootstrapMarkerRecoveryPolicy, bootstrapMarkerRecoveryRow, bootstrapProviderMode, controllerFailure, controllerState, full, parseDropletArgs, providerFailure, routeStages,
   sealedCollectionCandidate, sealedCollectionPolicy, unsentCreate, unsentDelete } from "./cloud-options.mjs";
 import { controlCheckpoint, shellTransport } from "./cloud-transport.mjs";
 import { sourceUrl } from "./cloud-remote.mjs";
@@ -13,7 +13,7 @@ import { fleetCreateMode, requireStagedFleet, stagedFleet } from "./cloud-contra
 import { providerFiles, providerTransport } from "./cloud-provider.mjs";
 import { failedNativePolicy, failedNativeRoots, groupedPreplanFailure, handoffCapture, handoffLocks, handoffRetirementPolicy,
   failedExitOneAttempts, failedExitOneCandidate, failedExitOneScope, isFailedExitOnePolicy, verifyFailedExitOneCustody, verifyFailedExitOneRetirement, interruptedFirstUpload,
-  launchHostKey, offlineNeverStarted, settledBootstrap, unusedBootstrap } from "./cloud-retirement.mjs";
+  absentLaunchLocks, launchHostKey, offlineNeverStarted, readAbsentLaunchArchive, settledBootstrap, unusedBootstrap } from "./cloud-retirement.mjs";
 import { mixedWait, ownedMixedWait, verifyMixedSignal } from "./cloud-cancellation.mjs";
 import { captureValidation, localCompiler, localCompilerMissing } from "./cloud-validation-snapshot.mjs";
 import { inspectCampaign } from "./cloud-validation.mjs";
@@ -57,6 +57,17 @@ function r175RegistryCompatible(measured, loaded) {
   return loaded === measured;
 }
 
+// Only the opt-in Live runtime receipt changed these sources between measured
+// r191 and b03bd8e3b. The unmarked r191 job, packer and unit are byte-identical.
+const r191RemoteSourceHashes = {
+  "bench/workloads/registry.mjs": ["b266f1d4d771246dd9842eec28d8c42565227ee6525ca2859833bb74a247dce6",
+    "899832481fc38747c74fc7695cb50c6c2f232b5adbd9d81f1f8a821015e943a2"],
+  "bench/workloads/cloud-contract.mjs": ["31733f76202fb26451f2fe36c69b5ecb878b7f2b50827bef01f8709a59489f6c",
+    "3d8adf4aafe49eb039c30849285a122f1e648566fa9147b49667aad4b21ea08a"],
+  "bench/workloads/cloud-remote.mjs": ["7c6ae5bfaed446b3bc299db7994285586d4d41bddca22dcbb297b1822a5fbf4f",
+    "c9e0691afbf0ebffcf9107ec35328c387fb33e88b7ca3a3458621823f73ddf7e"],
+};
+
 export function parseProductionArgs(args) {
   let approval, preview = false; const core = [];
   for (let i = 0; i < args.length; i++) {
@@ -69,8 +80,9 @@ export function parseProductionArgs(args) {
   return { options: parseDropletArgs(core), approval, preview };
 }
 
-async function launchRoles({ round, commit, group, mode }, interrupted) {
-  return inspectCampaign({ action: "actor-role-preflight", round, commit, group: group ?? null, mode: mode ?? null }, { interrupted });
+async function launchRoles({ round, commit, group, mode, runtimeObservations }, interrupted) {
+  return inspectCampaign({ action: "actor-role-preflight", round, commit, group: group ?? null, mode: mode ?? null,
+    ...(runtimeObservations ? { runtimeObservations: true } : {}) }, { interrupted });
 }
 
 // compiler, roleCheck and captureReplay are synthetic TEST seams, never CLI options.
@@ -98,8 +110,9 @@ export async function productionPlan(options, { repo = checkout, run, compiler =
     if ((await run("git", ["cat-file", "-e", `${head}:${path}`], 60000, true)).status !== 0) missing.push(path);
   // Native replay (ordinary collection, and so a launch's) reads this checkout's bench compiler.
   if ((options.detach || options.collect && options.unusedBootstrapKnownHosts === undefined && !options.r21MeasuredCheckout
-    && options.absentMeasuredCheckout === undefined && options.sealedMeasuredCheckout === undefined && !options.recoverBootstrapMarker) && !compiler()) missing.push(localCompilerMissing);
-  let reservationSha256 = null, deliverySha256 = null, fleetSha256, recovery, launchHostKeySha256;
+    && options.absentMeasuredCheckout === undefined && options.sealedMeasuredCheckout === undefined && !options.recoverBootstrapMarker
+    && !options.absentLaunchArchive) && !compiler()) missing.push(localCompilerMissing);
+  let reservationSha256 = null, deliverySha256 = null, fleetSha256, recovery, launchHostKeySha256, runtimeObservations;
   if (options.group !== undefined) {
     const bytes = regular(resolve(options.fleet), 1024 * 1024), fleet = requireStagedFleet(JSON.parse(bytes));
     assert.equal(fleet.round, options.round); assert.equal(fleet.commit, head); assert.equal(fleet.sshKey, options.sshKey);
@@ -112,10 +125,12 @@ export async function productionPlan(options, { repo = checkout, run, compiler =
     assert.equal(physicalRequest, join(root, options.group));
     assert.equal(current.manifestSha256, fleetSha256);
     mode = fleetCreateMode(options.group, fleet, remainingPlacement?.region);
+    runtimeObservations = fleet.single?.runtimeObservations;
   }
   if (options.detach) {
     assert.equal(options.commit, head, "launch must measure the approved controller source");
-    if (!missing.length) missing.push(...await roleCheck({ round: options.round, commit: head, group: options.group, mode }, interrupted));
+    if (!missing.length) missing.push(...await roleCheck({ round: options.round, commit: head, group: options.group, mode,
+      ...(runtimeObservations ? { runtimeObservations: true } : {}) }, interrupted));
   }
   else {
     const bytes = regular(join(physicalRequest, `groups-${options.round}`, "state.json"), 1024 * 1024);
@@ -152,6 +167,18 @@ export async function productionPlan(options, { repo = checkout, run, compiler =
         policy: interrupted ? "unacknowledged-first-upload-never-written-only" : settled ? "settled-uploads-unused-only-no-qualification"
           : saved.createContradicted ? "contradicted-create-posted-droplet-unused-only-no-qualification"
           : offlineNeverStarted(saved) ? "offline-never-started-posted-create-unused-only-no-qualification" : "first-ssh-unused-only-no-qualification" };
+    } else if (options.absentLaunchArchive) {
+      const local = join(physicalRequest, `groups-${options.round}`);
+      assert.ok(absentLaunchOriginal(saved), "unregistered failed Browser launch required");
+      assert.ok(saved.id === options.absentLaunchId, "exact saved droplet ID required");
+      assert.ok(!saved.pendingRetirement || saved.archiveSha256 === options.absentLaunchSha256, "pending guest archive differs");
+      absentLaunchLocks(local, holdingOperationLock);
+      assert.notEqual(saved.commit, head, "merged repair controller required");
+      await run("git", ["merge-base", "--is-ancestor", saved.commit, head]);
+      readAbsentLaunchArchive(options);
+      const { stagedChildIntent } = await import("./fleet.mjs");
+      recovery = { policy: absentLaunchPolicy, hostId: saved.id, archiveSha256: options.absentLaunchSha256,
+        launch: stagedChildIntent(physicalRequest, saved).launch };
     } else if (options.recoverBootstrapMarker) {
       const local = join(physicalRequest, `groups-${options.round}`), row = bootstrapMarkerRecoveryRow(saved);
       assert.ok(row, "only an exact pre-registration Browser marker can use marker recovery");
@@ -182,8 +209,11 @@ export async function productionPlan(options, { repo = checkout, run, compiler =
         const exitOne = failedExitOneCandidate(local, saved) ? failedExitOneScope(saved) : undefined;
         for (const path of ["bench/workloads/registry.mjs", "bench/workloads/cloud-contract.mjs", "bench/workloads/cloud-remote.mjs"]) {
           const measured = (await run("git", ["show", `${saved.commit}:${path}`])).stdout, loaded = loadedSources.get(path);
-          assert.ok(measured === loaded || exitOne?.round === "r175" && path === "bench/workloads/registry.mjs"
-            && r175RegistryCompatible(measured, loaded), "measured group layout or remote job differs");
+          const [r191Measured, r191Loaded] = r191RemoteSourceHashes[path];
+          assert.ok(measured === loaded
+            || exitOne?.round === "r175" && path === "bench/workloads/registry.mjs" && r175RegistryCompatible(measured, loaded)
+            || exitOne?.round === "r191" && digest(measured) === r191Measured && digest(loaded) === r191Loaded,
+          "measured group layout or remote job differs");
         }
         assert.ok(saved.fullGroupQualified === false && !saved.collectedAt && !saved.validation && !saved.evidenceOutcome,
           "only unqualified failure evidence can retire");
@@ -277,6 +307,7 @@ export async function productionPlan(options, { repo = checkout, run, compiler =
     declaration: options.unusedBootstrapKnownHosts !== undefined
       ? "operator-confirmed-original-local-process-tree-gone-and-exact-host-key-verified-for-unused-bootstrap-retirement-only"
       : options.recoverBootstrapMarker ? "operator-confirmed-original-local-process-tree-gone-for-failed-bootstrap-marker-recovery-only"
+      : options.absentLaunchArchive ? "operator-approved-preserved-guest-archive-and-exact-absence-only-no-delete"
       : options.cancelMixedWait ? "operator-approved-after-merged-independent-review-for-one-owned-mixed-wait-cancellation-not-audit-or-delete"
       : options.r21MeasuredCheckout ? "operator-approved-after-merged-independent-review-for-one-sealed-child-collection"
       : recovery?.policy === absentCollectionPolicy ? "operator-approved-for-read-only-absence-and-measured-replay-only"
@@ -481,6 +512,10 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
           }
         };
         for (const row of externalFailures) {
+          if (row.retiredDownload) {
+            checkCustody(() => recheckExternalFailedHost(root, row, manifest));
+            continue;
+          }
           if (!row.stoppedAuditWait) {
             recheckExternalFailedHost(root, row, manifest);
             continue;
@@ -560,7 +595,7 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
       createMode: bootstrapProviderMode(fleetCreateMode(options.group, fleet, admission?.placement?.region), fleet) });
   }
   let entered = false;
-  const absenceOnly = plan.subject.recovery?.policy === absentCollectionPolicy ? plan.subject.recovery : undefined;
+  const absenceOnly = [absentCollectionPolicy, absentLaunchPolicy].includes(plan.subject.recovery?.policy) ? plan.subject.recovery : undefined;
   const sealedRecovery = plan.subject.recovery?.policy === sealedCollectionPolicy;
   const authorizeLocked = async () => {
     assert.ok(!interrupted(), "cancelled before provider access");

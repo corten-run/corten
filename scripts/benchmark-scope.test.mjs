@@ -227,15 +227,21 @@ test("the workload guide, generator and read-only planner keep Corten and JSON c
   }
 });
 
-test("the multicore guide keeps Corten and JSON parity without rebuilding unrelated apps", () => {
+test("the multicore guide and standalone checker keep Corten and JSON parity without rebuilding unrelated apps", () => {
   const guide = "bench/workloads/multicore/README.md";
-  const paths = [guide, "changelog.d/branch-i1445-native-topology-1.md"];
-  assert.deepEqual(selectScope(allApps, paths), { apps: ["corten"], json: true });
-  assert.equal(selectEvidence(paths), true);
-  assert.equal(selectKernel(paths), true);
+  const checker = "bench/workloads/multicore/topology.mjs";
+  const checkerTest = "bench/workloads/multicore-topology.test.mjs";
+  const paths = [guide, checker, checkerTest, "changelog.d/branch-i2775-topology-scope-1.md"];
+  for (const change of [[guide], [checker], [checkerTest], paths]) {
+    assert.deepEqual(selectScope(allApps, change), { apps: ["corten"], json: true });
+    assert.equal(selectEvidence(change), true);
+    assert.equal(selectKernel(change), true);
+    assert.equal(selectRequestCost(change), false);
+  }
+  assert.match(packageScripts["check:workloads"], /(?:^| )bench\/workloads\/\*\.test\.mjs(?: |$)/);
   assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/apps/gin/Dockerfile"]),
     { apps: ["corten", "gin"], json: true });
-  for (const shared of ["bench/workloads/multicore/express.mjs", guide + ".bak"]) {
+  for (const shared of ["bench/workloads/multicore/express.mjs", guide + ".bak", checker + ".bak", checkerTest + ".bak"]) {
     assert.deepEqual(selectScope(allApps, [shared]), { apps: allApps, json: true });
     assert.deepEqual(selectScope(allApps, [...paths, shared]), { apps: allApps, json: true });
   }
@@ -289,6 +295,25 @@ test("standalone Fullstack build and droplet tooling keep Corten parity and the 
   assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/apps/astro/package-lock.json"]),
     { apps: ["corten", "astro"], json: true });
   assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/check-app.mjs"]), { apps: allApps, json: true });
+});
+
+test("a standalone Fullstack summary change keeps Corten parity, JSON and the evidence gates", () => {
+  const summary = "bench/fullstack/summarize.mjs";
+  const roundTest = "bench/fullstack/round.test.mjs";
+  const reportChange = [summary, roundTest, "bench/fullstack/README.md",
+    "changelog.d/branch-i1321-browser-heap-1.md"];
+  for (const paths of [[summary], reportChange]) {
+    assert.deepEqual(selectScope(allApps, paths), { apps: ["corten"], json: true });
+    assert.equal(selectEvidence(paths), true);
+    assert.equal(selectKernel(paths), true);
+    assert.equal(selectRequestCost(paths), false);
+  }
+  assert.ok(packageScripts.check.split(" ").includes(roundTest));
+  assert.deepEqual(selectScope(allApps, [...reportChange, "bench/fullstack/apps/astro/package-lock.json"]),
+    { apps: ["corten", "astro"], json: true });
+  assert.deepEqual(selectScope(allApps, [...reportChange, "bench/fullstack/check-app.mjs"]),
+    { apps: allApps, json: true });
+  assert.deepEqual(selectScope(allApps, [summary + ".bak"]), { apps: allApps, json: true });
 });
 
 test("the server refresh note keeps Corten, JSON and the affected apps without widening their scope", () => {
@@ -354,6 +379,32 @@ test("the Live Rails lock and guide do not select Catalog builds", () => {
   // The complete Catalog selection for the Puma refresh.
   const refresh = [...live, catalogLock, "bench/fullstack/server-refresh.md", "changelog.d/branch-bench-puma-refresh-1.md"];
   assert.deepEqual(selectScope(allApps, refresh), { apps: ["corten", "rails"], json: true });
+});
+
+test("Live-only review and campaign tests keep Corten and JSON parity without rebuilding other Catalog adapters", () => {
+  const review = "bench/live/review.test.mjs";
+  const adapterTest = "bench/workloads/isolated/adapters/live-delivery.test.mjs";
+  const fixture = "bench/workloads/isolated/test-fixtures/live-campaign.mjs";
+  const paths = [review, adapterTest, fixture];
+  const expected = { apps: ["corten"], json: true };
+  for (const path of paths) {
+    assert.equal(globSync(path, { cwd: fileURLToPath(root) }).length, 1, path);
+    assert.deepEqual(selectScope(allApps, [path]), expected, path);
+    assert.equal(selectEvidence([path]), true, path);
+    assert.equal(selectKernel([path]), true, path);
+    assert.deepEqual(selectScope(allApps, [path + ".bak"]), { apps: allApps, json: true }, path);
+  }
+  assert.ok(packageScripts["check:groups:host"].split(" ").includes(review));
+  const core = packageScripts["check:groups:evidence:core"].split(" ");
+  assert.ok(core.includes("bench/workloads/isolated/adapters/*.test.mjs"));
+  assert.ok(core.includes("bench/workloads/isolated/campaign.test.mjs"));
+  assert.deepEqual(selectScope(allApps, paths), expected);
+  assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/apps/rails/Gemfile.lock"]),
+    { apps: ["corten", "rails"], json: true });
+  for (const shared of ["bench/live/parity.mjs", "bench/workloads/isolated/adapters/live-delivery.mjs",
+    "bench/workloads/registry.mjs"]) {
+    assert.deepEqual(selectScope(allApps, [...paths, shared]), { apps: allApps, json: true }, shared);
+  }
 });
 
 test("cloud-account settlement tests keep workload coverage without selecting Catalog builds", () => {
@@ -619,7 +670,7 @@ function rustWorkflow() {
   return parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8")).jobs;
 }
 
-test("required rust includes the long release gate unless verified scope omits both lanes", () => {
+test("required rust includes the long release gate unless verified scope accounts for it", () => {
   const { rust, "rust-release": release } = rustWorkflow();
   assert.ok(rust.needs.includes("rust-release"));
   assert.ok(rust.needs.includes("rust-pr-scope"));
@@ -628,7 +679,8 @@ test("required rust includes the long release gate unless verified scope omits b
   assert.equal(rust.steps[0].env.DECISION, "${{ needs.rust-pr-scope.outputs.rust }}");
   const jobs = rustWorkflow();
   assert.equal(jobs["rust-pr-scope"].if, "github.event_name == 'pull_request' && " +
-    "(startsWith(github.head_ref, 'codex/prose-') || startsWith(github.head_ref, 'codex/bench-input-')) && " +
+    "(startsWith(github.head_ref, 'codex/prose-') || startsWith(github.head_ref, 'codex/bench-input-') " +
+    "|| startsWith(github.head_ref, 'codex/request-cost-')) && " +
     "github.workflow_ref == format('{0}/.github/workflows/ci.yml@{1}', github.repository, github.ref)");
   const scope = jobs["rust-pr-scope"].steps;
   assert.equal(scope[2].if, "steps.base.outputs.ready == 'true'");
@@ -637,8 +689,11 @@ test("required rust includes the long release gate unless verified scope omits b
   assert.match(scope[3].run, /node "\$RUNNER_TEMP\/corten-rust-scope\.mjs"/);
   for (const lane of [jobs["rust-checks"], release]) {
     assert.ok(lane.needs.includes("rust-pr-scope"));
-    assert.match(lane.if, /!\(github.event_name == 'pull_request' && needs.rust-pr-scope.result == 'success' && \(needs.rust-pr-scope.outputs.rust == 'prose-only' \|\| needs.rust-pr-scope.outputs.rust == 'bench-inputs-only'\)\)/);
+    assert.match(lane.if, /!\(github.event_name == 'pull_request' && needs.rust-pr-scope.result == 'success' && \(needs.rust-pr-scope.outputs.rust == 'prose-only' \|\| needs.rust-pr-scope.outputs.rust == 'bench-inputs-only'/);
   }
+  assert.match(scope[3].run, /request-cost-only\)\s+echo "rust=\$decision" >> "\$GITHUB_OUTPUT"/);
+  assert.match(release.if, /\|\| needs\.rust-pr-scope\.outputs\.rust == 'request-cost-only'\)\)$/);
+  assert.doesNotMatch(jobs["rust-checks"].if, /request-cost-only/);
   assert.equal(release["continue-on-error"], undefined);
   const index = release.steps.findIndex(step => step.name === longGateName);
   assert.ok(index > 0);
@@ -652,7 +707,7 @@ test("required rust includes the long release gate unless verified scope omits b
   }
 });
 
-test("the required Rust check accepts two skipped lanes only with verified PR reuse", {
+test("the required Rust check accepts only the skipped lanes accounted for by verified PR reuse", {
   skip: process.platform === "win32" && "requires Linux Bash",
 }, () => {
   const { rust } = rustWorkflow();
@@ -665,6 +720,13 @@ test("the required Rust check accepts two skipped lanes only with verified PR re
     ["pull_request", "success", "run", "skipped", "skipped", 1],
     ["pull_request", "success", "run", "success", "success", 0],
     ["push", "success", "bench-inputs-only", "skipped", "skipped", 1],
+    ["pull_request", "success", "request-cost-only", "success", "skipped", 0],
+    ["pull_request", "success", "request-cost-only", "skipped", "skipped", 1],
+    ["pull_request", "success", "request-cost-only", "success", "failure", 1],
+    ["pull_request", "success", "request-cost-only", "success", "cancelled", 1],
+    ["pull_request", "failure", "request-cost-only", "success", "skipped", 1],
+    ["push", "success", "request-cost-only", "success", "skipped", 1],
+    ["workflow_dispatch", "success", "request-cost-only", "success", "skipped", 1],
   ]) {
     const run = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", rust.steps[0].run], {
       env: { ...process.env, EVENT, SCOPE, DECISION, CHECKS, RELEASE }, encoding: "utf8", timeout: 10_000,
@@ -1027,6 +1089,8 @@ test("every local module used by the Catalog harness starts the harness", async 
   const patterns = workflow.jobs.harness.steps.flatMap(({ name, run }) => {
     // Playwright's image takes its tag from package.json, which is shared tooling.
     if (!run || name === "Playwright's image" || run.startsWith("npm ci ") || run.startsWith("npm --prefix bench ci ")) return [];
+    // The mirror shell entry and its sudo environment are checked below; trace its Node module.
+    if (run.includes("scripts/ci-docker-hub-mirror.sh")) return ["scripts/ci-docker-hub-mirror.mjs"];
     // A browser check runs the same command in that image.
     const local = run.replace(/^\$\{PLAYWRIGHT(?:_WITH_DOCKER)?:\?\} /, "");
     const command = local === "npm run check:marketplace" ? packageScripts["check:marketplace"] : local;
@@ -1038,6 +1102,26 @@ test("every local module used by the Catalog harness starts the harness", async 
     assert.ok(apps.length > 0 || json, "harness input not selected: " + input);
   }
   assert.ok(selectScope(allApps, ["package.json"]).apps.length > 0, "Playwright's image tag input not selected");
+});
+
+test("Catalog configures its hosted Docker Hub mirror before the browser container uses the runner daemon", () => {
+  const { harness } = workflow.jobs;
+  const shell = "scripts/ci-docker-hub-mirror.sh";
+  const setups = harness.steps.filter(({ run }) => run?.includes(shell));
+  assert.equal(setups.length, 1, "the harness needs one mirror setup");
+  const [setup] = setups;
+  assert.equal(setup.run, `sudo env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" CI="$CI" /bin/bash ${shell} "$(command -v node)"`);
+  assert.equal(setup["continue-on-error"], undefined);
+  assert.equal(setup.if, undefined);
+  const steps = harness.steps;
+  const node = steps.findIndex(({ uses }) => uses?.startsWith("actions/setup-node@"));
+  const image = steps.findIndex(({ name }) => name === "Playwright's image");
+  assert.ok(node >= 0 && node < steps.indexOf(setup) && steps.indexOf(setup) < image);
+  assert.match(steps[image].run, /(?:^|\s)-v \/var\/run\/docker\.sock:\/var\/run\/docker\.sock(?:\s|$)/);
+  for (const path of [shell, "scripts/ci-docker-hub-mirror.mjs"]) {
+    assert.deepEqual(selectScope(allApps, [path]), { apps: ["corten"], json: false }, path);
+    assert.equal(selectKernel([path]), true, path);
+  }
 });
 
 test("Catalog jobs whose replay parses bindings install the bench package's classic compiler", () => {
@@ -1409,13 +1493,21 @@ test("Rust CI reuses only a green exact main base for an audited prose diff", as
   }
 });
 
-test("Rust reuse for standalone Node adapters requires an audited app group and a verified base", async t => {
+test("Rust reuse for standalone adapter pins requires an audited app group and a verified base", async t => {
   const { cwd, git, write, commit, merge } = fixture(t);
   const astro = "bench/fullstack/apps/astro/";
   const nuxt = "bench/fullstack/apps/nuxt/";
   const svelte = "bench/fullstack/apps/sveltekit/";
   const react = "bench/fullstack/apps/react-router/";
   const tanstack = "bench/fullstack/apps/tanstack-start/";
+  const fastapi = "bench/fullstack/apps/fastapi/";
+  const django = "bench/fullstack/apps/django/";
+  const gin = "bench/fullstack/apps/gin/";
+  const python = [fastapi + "requirements.txt", django + "requirements.txt", django + "requirements-matched.txt"];
+  const go = [gin + "go.mod", gin + "go.sum"];
+  const fastapiReadme = fastapi + "README.md";
+  const djangoGuide = django + "production.md";
+  const liveGin = "bench/live/apps/gin/go.sum";
   const manifest = astro + "package.json";
   const lock = astro + "package-lock.json";
   const guide = "bench/fullstack/README.md";
@@ -1423,6 +1515,7 @@ test("Rust reuse for standalone Node adapters requires an audited app group and 
   const pair = [react + "package.json", react + "package-lock.json", tanstack + "package.json", tanstack + "package-lock.json"];
   const route = tanstack + "src/routes/index.tsx";
   for (const app of [astro, nuxt, svelte, react, tanstack]) for (const name of ["package.json", "package-lock.json"]) write(app + name);
+  for (const path of [...python, ...go, fastapiReadme, djangoGuide, liveGin]) write(path);
   for (const path of [guide, refresh, route, "package.json", "package-lock.json", "bench/package-lock.json", "Cargo.lock", ".node-version"]) write(path);
   const base = commit();
   const plan = (paths, applyMode, branch = "codex/bench-input-fixture") => {
@@ -1451,15 +1544,27 @@ test("Rust reuse for standalone Node adapters requires an audited app group and 
   for (const paths of [[manifest, lock, refresh, "changelog.d/pr-123-1.md"], [nuxt + "package-lock.json", refresh],
     [svelte + "package.json", svelte + "package-lock.json", guide],
     [react + "package-lock.json", refresh], [tanstack + "package.json", refresh],
-    [...pair, refresh, "changelog.d/pr-123-1.md"]]) {
+    [...pair, refresh, "changelog.d/pr-123-1.md"],
+    [python[0], fastapiReadme, refresh, "changelog.d/pr-123-1.md"],
+    [python[1]], [python[2], djangoGuide, refresh, "changelog.d/pr-123-1.md"], python.slice(1),
+    [go[0]], [...go, refresh, "changelog.d/pr-123-1.md"]]) {
     assert.equal(await canReuseRust(plan(paths), cwd, green), true, paths.join(", "));
   }
   const pure = plan(pair);
   assert.equal(await canReuseRust(pure, cwd, async () => Response.json({ workflow_runs: [] })), false);
+  const pythonOnly = plan([python[0], fastapiReadme, refresh]);
+  assert.equal(await canReuseRust(pythonOnly, cwd, async () => Response.json({
+    workflow_runs: [{ ...verified, head_sha: "a".repeat(40) }],
+  })), false);
   for (const [paths, change, branch] of [
     [[manifest, nuxt + "package-lock.json"]], [[refresh]], [[manifest, "bench/fullstack/other.md"]],
     [[manifest, "bench/workloads/multicore/README.md"]], [[manifest, astro + "src/App.astro"]], [[manifest, guide]],
     [[manifest, "bench/fullstack/apps/nextjs/package.json"]],
+    [[python[0], python[2]]], [[python[2], go[0]]], [[go[1], manifest]], [[...pair, python[0]]],
+    [[fastapiReadme, refresh]], [[djangoGuide]], [[python[0], djangoGuide]], [[python[2], fastapiReadme]],
+    [[python[0], guide]], [[go[0], djangoGuide]], [[liveGin]], [[go[1], liveGin]],
+    [[python[0], fastapi + "app/main.py"]], [[python[2], django + "Dockerfile"]],
+    [[...go, gin + "unused/go.sum"]], [[go[0]], () => makeExecutable(go[0])],
     [[...pair, manifest]], [[...pair, guide]], [[...pair, route]],
     [[...pair, ".node-version"]],
     [pair, () => makeExecutable(react + "package-lock.json")],
@@ -1484,6 +1589,29 @@ test("Rust reuse for standalone Node adapters requires an audited app group and 
   }
 });
 
+test("standalone Python and Gin pins retain their own Catalog parity and Evidence", () => {
+  const notes = ["bench/fullstack/server-refresh.md", "changelog.d/pr-123-1.md"];
+  for (const [app, inputs, guide] of [
+    ["fastapi", ["requirements.txt"], "README.md"],
+    ["django", ["requirements.txt", "requirements-matched.txt"], "production.md"],
+    ["gin", ["go.mod", "go.sum"]],
+  ]) {
+    const prefix = `bench/fullstack/apps/${app}/`;
+    const pins = inputs.map(file => prefix + file);
+    assert.ok(allApps.includes(app));
+    for (const pin of pins) {
+      assert.deepEqual(selectScope(allApps, [pin]), { apps: [app], json: false }, pin);
+      assert.equal(selectEvidence([pin]), true, pin);
+      assert.equal(selectKernel([pin]), true, pin);
+    }
+    const paths = [...pins, ...(guide ? [prefix + guide] : []), ...notes];
+    assert.deepEqual(selectScope(allApps, paths),
+      { apps: allApps.filter(name => name === "corten" || name === app), json: true });
+    assert.equal(selectEvidence(paths), true);
+    assert.equal(selectKernel(paths), true);
+  }
+});
+
 test("React Router and TanStack package edits retain their own Catalog parity and Evidence", () => {
   const react = "bench/fullstack/apps/react-router/package-lock.json";
   const tanstack = "bench/fullstack/apps/tanstack-start/package-lock.json";
@@ -1496,6 +1624,61 @@ test("React Router and TanStack package edits retain their own Catalog parity an
       { apps: allApps.filter(app => app === "corten" || expected.includes(app)), json: true });
     assert.equal(selectEvidence(inputs), true);
     assert.equal(selectKernel(inputs), true);
+  }
+});
+
+test("Request Cost reuse needs an audited collector diff and the exact base's completed release steps", async t => {
+  const { cwd, git, write, commit } = fixture(t);
+  const files = ["allocations.mjs", "allocations.test.mjs", "compare.mjs", "compare.test.mjs",
+    "count.mjs", "probe.mjs", "probe.test.mjs", "requests.mjs", "requests.test.mjs", "run.test.mjs",
+    "test-answer.mjs"].map(name => `bench/request-cost/${name}`);
+  for (const p of files) write(p);
+  const base = commit();
+  const plan = (paths, edit = () => {}) => {
+    git("switch", "--quiet", "--detach", base);
+    for (const p of paths) write(p, "changed\n");
+    edit();
+    const head = commit();
+    const merged = git("commit-tree", `${head}^{tree}`, "-p", base, "-p", head, "-m", "fixture merge");
+    git("switch", "--quiet", "--detach", merged);
+    return fixtureGitEnv({ ...prEvent(merged), GITHUB_HEAD_REF: "codex/request-cost-fixture",
+      PR_BASE: base, PR_HEAD: head, PR_BASE_REF: "main", GITHUB_API_URL: "https://api.example.invalid",
+      GITHUB_REPOSITORY: "example/project", GITHUB_TOKEN: "fixture-token" });
+  };
+  const passed = { status: "completed", conclusion: "success" };
+  const run = { ...passed, id: 123, run_attempt: 2, head_sha: base, head_branch: "main", event: "push" };
+  const steps = ["Run cargo test --locked --release --workspace --all-features", longGateName, seedsGateName]
+    .map(name => ({ ...passed, name }));
+  const job = { ...passed, name: "rust-release", head_sha: base, run_id: 123, run_attempt: 2, steps };
+  const note = "changelog.d/pr-123-1.md";
+  const candidate = plan([...files, note]);
+  const jobs = (entries = [job], total_count = entries.length, recorded = run) => async (/** @type {URL} */ url) => {
+    if (url.pathname.endsWith("/workflows/ci.yml/runs")) {
+      assert.equal(url.searchParams.get("head_sha"), base);
+      return Response.json({ workflow_runs: [recorded] });
+    }
+    assert.equal(url.pathname, "/repos/example/project/actions/runs/123/attempts/2/jobs");
+    assert.equal(url.searchParams.get("per_page"), "100");
+    return Response.json({ total_count, jobs: entries });
+  };
+  assert.ok(files.every(path => selectRequestCost([path])));
+  assert.equal(await canReuseRust(candidate, cwd, jobs()), true);
+  for (const unproved of [jobs([]), jobs([job], 101), jobs([job, job]), jobs([job], 1, { ...run, id: "123" }),
+    jobs([{ ...job, run_attempt: 1 }]), jobs([{ ...job, conclusion: "skipped" }]),
+    jobs([{ ...job, head_sha: candidate.PR_HEAD }]), jobs([{ ...job, steps: steps.slice(1) }]),
+    jobs([{ ...job, steps: [steps[0], { ...steps[1], conclusion: "skipped" }, steps[2]] }])]) {
+    assert.equal(await canReuseRust(candidate, cwd, unproved), false);
+  }
+  for (const env of [{ ...candidate, GITHUB_EVENT_NAME: "push" },
+    { ...candidate, GITHUB_EVENT_NAME: "workflow_dispatch" }, { ...candidate, GITHUB_HEAD_REF: "codex/ordinary" },
+    plan([note]), ...["docs/design.md", "bench/request-cost/README.md", "bench/request-cost/unknown.mjs",
+      "bench/request-cost/probe/src/main.rs", "bench/request-cost/job.sh", "Cargo.lock", ".github/workflows/ci.yml",
+      "crates/corten/src/lib.rs"].map(path => plan([files[0], path])),
+    plan([files[0]], () => renameSync(join(cwd, files[1]), join(cwd, "bench/request-cost/moved.mjs")))]) {
+    git("switch", "--quiet", "--detach", env.GITHUB_SHA);
+    let called = false;
+    assert.equal(await canReuseRust(env, cwd, async () => { called = true; return Response.json({}); }), false);
+    assert.equal(called, false);
   }
 });
 
@@ -1619,7 +1802,9 @@ test("Browser CI scopes the workload suite, retaining its Python requirement and
 
 test("example browser groups omit only audited placement changes in the verified PR merge", async t => {
   const { cwd, env, git, write, commit, rename, merge } = fixture(t);
-  const audited = ["bench/placement/model.mjs", "bench/placement/pilot.mjs", "bench/placement/stats.test.mjs", "bench/placement/README.md"];
+  const audited = ["bench/placement/model.mjs", "bench/placement/pilot.mjs", "bench/placement/stats.test.mjs", "bench/placement/README.md",
+    "bench/placement/run.sh", "bench/placement/trend.test.mjs", "bench/placement/turn-tools.mjs", "bench/placement/turns.sh",
+    "bench/placement/verify.test.mjs"];
   const note = "changelog.d/branch-placement-1.md";
   const current = () => ({ ...env, ...prEvent(git("rev-parse", "HEAD")),
     EXAMPLE_PR_BASE: git("rev-parse", "HEAD^1"), EXAMPLE_PR_HEAD: git("rev-parse", "HEAD^2") });
@@ -1649,17 +1834,18 @@ test("example browser groups omit only audited placement changes in the verified
   ]) assert.equal(await runExampleSmoke({ ...event, ...overrides }, cwd), true);
 
   git("switch", "--quiet", "--detach", "main");
-  rename(audited[0], "scripts/smoke/placement.mjs");
+  rename("bench/placement/turn-tools.mjs", "scripts/smoke/placement.mjs");
   merge(commit());
   assert.equal(await runExampleSmoke(current(), cwd), true, "rename out of the allowlist");
 
   git("switch", "--quiet", "--detach", "main");
-  rename("scripts/smoke/placement.mjs", audited[0]);
+  rename("scripts/smoke/placement.mjs", "bench/placement/turn-tools.mjs");
   merge(commit());
   assert.equal(await runExampleSmoke(current(), cwd), true, "rename into the allowlist still removes a shared path");
 
   for (const path of ["examples/watchlist/src/main.rs", "scripts/smoke.mjs", "crates/corten/src/lib.rs",
-    ".github/workflows/ci.yml", ".node-version", "package-lock.json", "bench/placement/serve.mjs", "changelog.d/not-a-fragment.md"]) {
+    ".github/workflows/ci.yml", ".node-version", "package-lock.json", "bench/placement/serve.mjs", "bench/placement/turn-tools.mjs.bak",
+    "changelog.d/not-a-fragment.md"]) {
     git("switch", "--quiet", "--detach", "main");
     write(path, "mixed change\n");
     write(audited[0], "audited change\n");
@@ -1738,7 +1924,10 @@ test("the example scope step trusts only unchanged tooling and never omits anoth
   };
 
   topic();
-  write("bench/placement/pilot.mjs", "placement-only\n");
+  for (const file of ["README.md", "run.sh", "trend.test.mjs", "turn-tools.mjs", "turns.sh", "verify.test.mjs"]) {
+    write(`bench/placement/${file}`, "placement-only\n");
+  }
+  write("changelog.d/branch-turn-deadlines-1.md", "- Reviewed standalone placement change.\n");
   const positive = commit();
   merge(positive);
   for (const group of ["chromium-examples", "firefox-feeds", "webkit-gallery"]) {
@@ -2313,36 +2502,122 @@ test("Request Cost does not load the Catalog policy module", t => {
   assert.match(catalog.stderr, /Catalog module must not load here/);
 });
 
-test("Request Cost runs for pull requests alone, in one job that always scopes, counts only what the scope selects and asks nothing of the token", () => {
+test("Request Cost pairs two disjoint reads and requires one verdict, even when a prerequisite fails", (t) => {
   const source = readFileSync(new URL(".github/workflows/request-cost.yml", root), "utf8");
   const requestCost = parse(source);
   assert.deepEqual(requestCost.on, { pull_request: null });
   assert.deepEqual(requestCost.permissions, { contents: "read" });
-  assert.deepEqual(Object.keys(requestCost.jobs), ["request-cost"]);
-  const { if: when, permissions, steps } = requestCost.jobs["request-cost"];
-  assert.deepEqual([when, permissions], [undefined, undefined]);
-  // The readings' end is set in the job's first step, so what comes before them is in its time.
-  assert.match(steps[0].run, /^echo "STOP_AT=\$\(\(\$\(date \+%s\) \+ \d+\)\)" >> "\$GITHUB_ENV"$/);
-  // The merge base is found in the history, and the token is not left in the checkout.
-  assert.deepEqual(steps[1].with, { "fetch-depth": 0, "persist-credentials": false });
-  // The scope's step runs for every pull request, and every step after it by what it said: a
-  // scope that said neither true nor false fails the job, and is not a skip.
-  const scope = steps.findIndex(step => step.run === "node scripts/benchmark-scope.mjs request-cost");
-  assert.deepEqual(steps.slice(1, scope + 1).map(step => [step.uses?.split("@")[0] ?? step.id, step.if]), [["actions/checkout", undefined], ["actions/setup-node", undefined], ["scope", undefined]]);
-  assert.deepEqual(steps.slice(scope + 1).map(step => step.if), ["steps.scope.outputs.run == 'false'",
-    "steps.scope.outputs.run != 'true' && steps.scope.outputs.run != 'false'", ...Array(4).fill("steps.scope.outputs.run == 'true'")]);
-  assert.match(steps[scope + 1].run, /^echo "Not counted, .*" >> "\$GITHUB_STEP_SUMMARY"$/);
-  assert.match(steps[scope + 2].run, /\nexit 1\n$/);
-  // The builds and the readings are the kit's controller's, which job.test.mjs runs.
-  assert.deepEqual(steps.slice(scope + 4, scope + 6).map(step => step.run.match(/^bash bench\/request-cost\/job\.sh .*$/m)?.[0]),
-    ['bash bench/request-cost/job.sh build "$RUNNER_TEMP/request-cost"', 'bash bench/request-cost/job.sh read "$RUNNER_TEMP/request-cost" "$cpu" --reuse-identical']);
-  const report = steps.at(-1).run;
-  assert.match(report, /^node bench\/request-cost\/compare\.mjs .* --collection "\$builds\/collection" >/m);
-  // A fork's run has a token that reads and no secrets, and a description is whatever its author
-  // typed: it is read from the event's file, never written into a script.
+  assert.deepEqual(Object.keys(requestCost.jobs), ["prepare", "read", "request-cost"]);
+  const { prepare, read, "request-cost": verdict } = requestCost.jobs;
+  for (const job of [prepare, read, verdict]) {
+    assert.equal(job.permissions, undefined);
+    const checkout = job.steps.find(step => step.uses?.startsWith("actions/checkout@"));
+    assert.deepEqual(checkout.with, { "fetch-depth": 0, "persist-credentials": false });
+    for (const step of job.steps) for (const value of Object.values(step.env ?? {})) {
+      // GitHub admits status functions in `if`, not in `env`.
+      assert.doesNotMatch(value, /\b(?:always|cancelled|failure|success)\s*\(/);
+    }
+  }
+  assert.deepEqual(prepare.outputs, { run: "${{ steps.scope.outputs.run }}", rustc: "${{ steps.build.outputs.rustc }}" });
+  const scope = prepare.steps.findIndex(step => step.run === "node scripts/benchmark-scope.mjs request-cost");
+  assert.deepEqual(prepare.steps.slice(0, scope + 1).map(step => [step.uses?.split("@")[0] ?? step.id, step.if]),
+    [["actions/checkout", undefined], ["actions/setup-node", undefined], ["scope", undefined]]);
+  assert.deepEqual(prepare.steps.slice(scope + 1).map(step => step.if), [
+    "steps.scope.outputs.run != 'true' && steps.scope.outputs.run != 'false'", ...Array(3).fill("steps.scope.outputs.run == 'true'"),
+  ]);
+  assert.match(prepare.steps[scope + 1].run, /\nexit 1\n$/);
+  const buildStep = prepare.steps.at(-2);
+  assert.equal(buildStep.id, "build");
+  assert.match(buildStep.run, /^version=\$\(rustc \+stable --version\)$/m);
+  assert.match(buildStep.run, /^node bench\/request-cost\/shards\.mjs compiler "\$version" > \/dev\/null$/m);
+  assert.match(buildStep.run, /^printf 'rustc=%s\\n' "\$version" >> "\$GITHUB_OUTPUT"$/m);
+  assert.match(buildStep.run, /^bash bench\/request-cost\/job\.sh build "\$RUNNER_TEMP\/request-cost"$/m);
+  assert.deepEqual([read.needs, read.if, read.strategy],
+    ["prepare", "needs.prepare.outputs.run == 'true'", { "fail-fast": false, matrix: { part: ["kept", "turnover"] } }]);
+  assert.match(read.steps[0].run, /^echo "STOP_AT=\$\(\(\$\(date \+%s\) \+ 2160\)\)" >> "\$GITHUB_ENV"$/);
+  assert.deepEqual(read.steps.at(-2).env, { PART: "${{ matrix.part }}" });
+  const collect = read.steps.at(-2).run;
+  assert.match(collect, /^node bench\/request-cost\/shards\.mjs restore "\$builds"$/m);
+  assert.match(collect, /^bash bench\/request-cost\/job\.sh read "\$builds" "\$cpu" --reuse-identical --part "\$PART"$/m);
+  assert.match(collect, /^node bench\/request-cost\/shards\.mjs seal "\$builds" "\$PART" /m);
+  assert.deepEqual([verdict.needs, verdict.if, verdict.steps[0].if], [["prepare", "read"], "${{ always() }}", "${{ !cancelled() }}"]);
+  assert.deepEqual(verdict.steps[0].env, {
+    PREPARE_RESULT: "${{ needs.prepare.result }}", PLAN_RUN: "${{ needs.prepare.outputs.run }}", READ_RESULT: "${{ needs.read.result }}",
+  });
+  assert.equal(verdict.steps[0].id, "prerequisites");
+  assert.ok(verdict.steps.slice(1, -2).every(step => step.if === "${{ success() && !cancelled() && needs.prepare.outputs.run == 'true' }}"));
+  const attempt = "${{ github.run_id }}-${{ github.run_attempt }}";
+  const upload = job => job.steps.find(step => step.uses?.startsWith("actions/upload-artifact@"));
+  const download = job => job.steps.filter(step => step.uses?.startsWith("actions/download-artifact@"));
+  const build = `request-cost-build-${attempt}`;
+  assert.equal(upload(prepare).with.name, build);
+  assert.equal(download(read)[0].with.name, build);
+  assert.equal(upload(read).with.name, `request-cost-evidence-${attempt}-` + "${{ matrix.part }}");
+  assert.deepEqual(download(verdict).map(step => step.with.name),
+    [build, `request-cost-evidence-${attempt}-kept`, `request-cost-evidence-${attempt}-turnover`]);
+  assert.ok([...download(read), ...download(verdict)].every(step =>
+    step.uses === "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333"
+    && !("run-id" in step.with) && !("merge-multiple" in step.with)));
+  const compare = verdict.steps.at(-3);
+  const report = compare.run;
+  assert.equal(compare.id, "compare");
+  assert.deepEqual(compare.env, { BUILD_RUSTC: "${{ needs.prepare.outputs.rustc }}" });
+  assert.match(report, /^node bench\/request-cost\/shards\.mjs compiler "\$BUILD_RUSTC" > \/dev\/null$/m);
+  assert.match(report, /^build_seconds=\$\(node bench\/request-cost\/shards\.mjs build-seconds "\$builds"\)$/m);
+  assert.ok(report.indexOf("shards.mjs build-seconds") < report.indexOf("shards.mjs assemble"));
+  assert.ok(report.indexOf("shards.mjs assemble") < report.indexOf("compare.mjs"));
+  assert.match(report, /^node bench\/request-cost\/compare\.mjs .* --collection "\$joined\/collection" >/m);
+  assert.match(report, /^ +echo "Run \$GITHUB_RUN_ID, attempt \$GITHUB_RUN_ATTEMPT, on /m);
+  assert.match(report, /Build seconds: \$build_seconds\./);
+  assert.match(report, /^ +printf 'Compiler: %s\.\\n' "\$BUILD_RUSTC"$/m);
+  assert.match(report, /^echo "Request Cost SHA-256: /m);
   assert.doesNotMatch(source, /secrets\.|github\.token|GITHUB_TOKEN/);
-  assert.deepEqual(source.match(/\$\{\{[^}]*\}\}/g).filter(expression => !/^\$\{\{ (github\.workflow|github\.ref) \}\}$/.test(expression)), []);
   assert.ok(report.includes(`jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH"`));
+  const complete = verdict.steps.at(-2);
+  assert.equal(complete.if, "${{ always() }}");
+  assert.deepEqual(complete.env, {
+    PREREQUISITES_RESULT: "${{ steps.prerequisites.outcome }}",
+    PLAN_RUN: "${{ needs.prepare.outputs.run }}", COMPARE_RESULT: "${{ steps.compare.outcome }}",
+  });
+  const cancelled = verdict.steps.at(-1);
+  assert.equal(cancelled.if, "${{ cancelled() }}");
+  assert.match(cancelled.run, /\nexit 1\n$/);
+
+  // Run the actual prerequisite script, including the two passing outcomes and false
+  // scope combined with failed preparation. No GitHub, runner toolchain or artifacts needed.
+  if (process.platform === "linux") {
+    const dir = mkdtempSync(join(tmpdir(), "corten-request-cost-verdict-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const summary = join(dir, "summary");
+    for (const [prep, plan, result, status] of [
+      ["success", "true", "success", 0], ["success", "false", "skipped", 0],
+      ["failure", "false", "skipped", 1], ["success", "true", "failure", 1],
+      ["success", "true", "skipped", 1], ["success", "true", "cancelled", 1],
+      ["success", "false", "success", 1], ["success", "", "skipped", 1],
+    ]) {
+      writeFileSync(summary, "");
+      const run = spawnSync("bash", ["-eu", "-c", verdict.steps[0].run], {
+        encoding: "utf8", timeout: 5_000,
+        env: { ...process.env, PREPARE_RESULT: prep, PLAN_RUN: plan, READ_RESULT: result, GITHUB_STEP_SUMMARY: summary },
+      });
+      assert.equal(run.status, status, `${prep}:${plan}:${result}`);
+      assert.equal(readFileSync(summary, "utf8").startsWith("Not counted"), status === 0 && plan === "false");
+    }
+    for (const [prep, plan, compare, status] of [
+      ["success", "false", "skipped", 0], ["success", "true", "success", 0],
+      ["success", "true", "skipped", 1], ["success", "true", "cancelled", 1],
+      ["success", "true", "failure", 1], ["failure", "false", "skipped", 1],
+      ["skipped", "false", "skipped", 1], ["skipped", "true", "skipped", 1],
+      ["cancelled", "true", "skipped", 1], ["", "true", "success", 1],
+    ]) {
+      const run = spawnSync("bash", ["-eu", "-c", complete.run], {
+        encoding: "utf8", timeout: 5_000,
+        env: { ...process.env, PREREQUISITES_RESULT: prep, PLAN_RUN: plan, COMPARE_RESULT: compare },
+      });
+      assert.equal(run.status, status, `${prep}:${plan}:${compare}`);
+    }
+    assert.equal(spawnSync("bash", ["-eu", "-c", cancelled.run], { encoding: "utf8", timeout: 5_000 }).status, 1);
+  }
 });
 
 function pushEvent(GITHUB_SHA, file, PUSH_BEFORE) {
@@ -2685,7 +2960,7 @@ test("PR and multi-commit push diffs see inputs beyond the hosted path-filter li
 const toolchainJobs = {
   "catalog.yml": { node: ["scope", "harness", "parity", "json-harness", "json-aot"], upload: ["parity", "json-aot"] },
   "benchmark-evidence.yml": { node: ["scope", "evidence-tools", "evidence", "kernel"], upload: ["evidence-tools"] },
-  "request-cost.yml": { node: ["request-cost"], upload: [] },
+  "request-cost.yml": { node: ["prepare", "read", "request-cost"], upload: ["prepare", "read"] },
 };
 
 test("Benchmark Evidence names its Git artifact by build inputs and attempt, and reuses it by immutable ID", () => {

@@ -12,10 +12,10 @@ import { controllerFailure, fleetCatalogResult, full, providerAccount, providerF
 import { controllerPaths, productionPlan, productionSignals } from "./cloud-production.mjs";
 import { providerFiles, providerTransport } from "./cloud-provider.mjs";
 import { controlCheckpoint, shellTransport } from "./cloud-transport.mjs";
-import { continuationPeer, fleetChildOptions as childOptions, fleetRoot, present, readFleet, readGroup, readLaunchIntent, readRemainingIntent,
+import { continuationPeer, fleetChildOptions as childOptions, fleetRoot, manifestOnly, present, readFleet, readGroup, readLaunchIntent, readRemainingIntent,
   recheckCollectedGroup, replacementQuarantine, supervisedHost, verifyCollectedGroup } from "./fleet-verify.mjs";
 import { localCompiler, localCompilerMissing } from "./cloud-validation-snapshot.mjs";
-import { groupNames } from "./registry.mjs";
+import { groupNames, liveGroup } from "./registry.mjs";
 import { acknowledgedBootstrapSeal } from "./cloud-control-runtime.mjs";
 
 const checkout = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -39,7 +39,7 @@ export function parseFleetArgs(args) {
     "--load-layout": "loadLayout", "--replace-quarantined-create": "replacesQuarantineSha256" };
   for (let i = 1; i < args.length; i++) {
     const flag = args[i]; assert.ok(!seen.has(flag), "fleet-option"); seen.add(flag);
-    if (["--prepare", "--detach", "--admit-remaining", "--collect", "--print-approval", "--offline-handoff"].includes(flag)) o[flag.slice(2)] = true;
+    if (["--prepare", "--detach", "--admit-remaining", "--collect", "--print-approval", "--offline-handoff", "--runtime-observations"].includes(flag)) o[flag.slice(2)] = true;
     else {
       assert.ok(Object.hasOwn(values, flag), "fleet-option");
       const value = args[++i]; assert.ok(value && !value.startsWith("--"), "fleet-option"); o[values[flag]] = value;
@@ -54,6 +54,8 @@ export function parseFleetArgs(args) {
   } else assert.equal(o.group, undefined, "group requires a continuation root");
   fleetRoot(o.root);
   if (o["offline-handoff"]) assert.ok(o.prepare && o.continuationRoot, "offline handoff must be selected at single-group preparation");
+  if (o["runtime-observations"]) assert.ok(o.prepare && o.continuationRoot && liveGroup(o.group) && !o["offline-handoff"],
+    "runtime observations require monitored Live single-group preparation");
   // The opted-in layout is saved in the fleet at preparation; nothing later selects it.
   if (o.loadLayout !== undefined) assert.ok(o.prepare && o.continuationRoot
     && jsonFleetPlacementFor(o.group, o.loadLayout), "fleet-load-layout");
@@ -457,6 +459,7 @@ async function runFleet(options, { repo = checkout, spawn, providerFactory, insp
       const provider = { accountId: options.accountId, context: options.context };
       const single = continuation && { group: options.group, indexSha256: continuation.indexSha256, checkout: repo,
         ...(options["offline-handoff"] ? { offlineHandoff: true } : {}), ...(options.loadLayout ? { loadLayout: options.loadLayout } : {}),
+        ...(options["runtime-observations"] ? { runtimeObservations: true } : {}),
         ...(options.replacesQuarantineSha256 ? { replacesQuarantineSha256: options.replacesQuarantineSha256 } : {}) };
       const region = await readPlacement(provider, placement, undefined, { staged: true, group: single?.group,
         ...(single?.loadLayout ? { loadLayout: single.loadLayout } : {}) });
@@ -486,35 +489,56 @@ async function runFleet(options, { repo = checkout, spawn, providerFactory, insp
   }
   const deps = { repo, run, plan, verify, inspect, interrupted, compiler, catalogProvider, continuation };
   const lock = join(root, ".fleet-operation.lock"), owner = json({ pid: process.pid, approvalSha256: options.approval });
+  // Independent detach already holds the outer custody lock. Rebuild its
+  // reviewed action only under the attempt lock, before checking placement.
+  const approvedIndependentDetach = continuation && options.detach && options.approval;
+  const requireApproval = (action) => {
+    assert.equal(options.approval, action.approvalSha256, "fleet-exact-approval-required");
+    assert.ok(action.subject.jobs.every((j) => !j.missing?.length), "fleet-integration-missing");
+  };
+  const recheckLockedAttempt = (fleet) => {
+    // Continuation custody skips the operating root's pristine check to allow our lock.
+    assert.equal(digest(regular(fleet.path, 1024 * 1024)), fleet.manifestSha256, "fleet-manifest-changed");
+    assert.ok(manifestOnly(fleet, readdirSync(root).filter((name) => name !== ".fleet-operation.lock")), "unlaunched attempt changed");
+    assert.equal(regular(lock, 1024 * 1024).toString(), owner, "fleet-lock-changed");
+  };
   let uncertain = false, ownsLock = false;
   let preIntentStage = continuation ? "initial-plan" : undefined;
   try {
-    const preview = await fleetOperationPlan(options, deps);
-    if (options.detach && options["print-approval"]) {
-      const { manifest } = preview.fleet;
-      const layout = jsonFleetPlacementFor(manifest.single?.group, manifest.single?.loadLayout);
-      if (layout?.host.size === "c-32") {
-        await readPlacement(manifest.provider, placement, manifest.host.region,
-          { staged: true, group: manifest.single.group, loadLayout: layout.loadLayout });
-        assert.equal(readFleet(root, options.round).manifestSha256, preview.fleet.manifestSha256, "fleet-manifest-changed");
-        assert.deepEqual(rootRecords(preview.fleet), preview.subject.records, "fleet-records-changed");
+    let preview;
+    if (!approvedIndependentDetach) {
+      preview = await fleetOperationPlan(options, deps);
+      if (options.detach && options["print-approval"]) {
+        const { manifest } = preview.fleet;
+        const layout = jsonFleetPlacementFor(manifest.single?.group, manifest.single?.loadLayout);
+        if (layout?.host.size === "c-32") {
+          await readPlacement(manifest.provider, placement, manifest.host.region,
+            { staged: true, group: manifest.single.group, loadLayout: layout.loadLayout });
+          assert.equal(readFleet(root, options.round).manifestSha256, preview.fleet.manifestSha256, "fleet-manifest-changed");
+          assert.deepEqual(rootRecords(preview.fleet), preview.subject.records, "fleet-records-changed");
+        }
       }
+      continuation?.recheck();
+      if (options["print-approval"]) {
+        preIntentStage = undefined;
+        write(JSON.stringify({ subject: preview.subject, approvalSha256: preview.approvalSha256, fullGroupQualified: false }));
+        return preview.subject.jobs.some((j) => j.missing?.length) ? 2 : 3;
+      }
+      requireApproval(preview);
     }
-    continuation?.recheck();
-    if (options["print-approval"]) {
-      preIntentStage = undefined;
-      write(JSON.stringify({ subject: preview.subject, approvalSha256: preview.approvalSha256, fullGroupQualified: false }));
-      return preview.subject.jobs.some((j) => j.missing?.length) ? 2 : 3;
-    }
-    assert.equal(options.approval, preview.approvalSha256, "fleet-exact-approval-required");
-    assert.ok(preview.subject.jobs.every((j) => !j.missing?.length), "fleet-integration-missing");
     await controlCheckpoint(interrupted);
     preIntentStage = continuation && options.detach ? "attempt-lock" : undefined;
     takeLock(lock, owner);
     ownsLock = true;
     if (continuation) preIntentStage = "locked-plan";
-    const repeated = await fleetOperationPlan(options, { ...deps, reservedRegion: preview.subject.remainingRegion });
-    assert.equal(repeated.approvalSha256, options.approval, "fleet-action-changed");
+    const repeated = await fleetOperationPlan(options, preview ? { ...deps, reservedRegion: preview.subject.remainingRegion } : deps);
+    if (approvedIndependentDetach) {
+      preIntentStage = "initial-plan"; // Preserve the exact-approval refusal diagnostic.
+      requireApproval(repeated);
+      continuation.recheck(root);
+      recheckLockedAttempt(repeated.fleet);
+      preview = repeated;
+    } else assert.equal(repeated.approvalSha256, options.approval, "fleet-action-changed");
     if (continuation) preIntentStage = "final-pre-intent-recheck";
     if (options.detach || options["admit-remaining"]) {
       const { manifest } = repeated.fleet;
@@ -528,6 +552,7 @@ async function runFleet(options, { repo = checkout, spawn, providerFactory, insp
     }
     await controlCheckpoint(interrupted);
     continuation?.recheck(root);
+    if (approvedIndependentDetach) recheckLockedAttempt(repeated.fleet);
     preIntentStage = undefined; // The intent write can partially succeed; do not label it a pre-intent refusal.
     if (options.detach) durable(join(root, "launch-intent.json"), json({ schema: "benchmark-group-fleet-staged-launch-intent/v1",
       approvalSha256: options.approval, subject: preview.subject }));

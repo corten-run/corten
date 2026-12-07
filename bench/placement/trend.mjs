@@ -340,7 +340,7 @@ export function bodies(file) {
  * check kept, or null:
  * the release's on both sides of an A/A, the release's and main's in the change.
  */
-export function stray(results, schedule, w, kept, wire = null, expected = null, identity = null) {
+export function stray(results, schedule, w, kept, wire = null, expected = null, identity = null, status) {
   const times = [];
   if (identity) {
     for (const c of identity.resolved.comparisons) {
@@ -359,7 +359,7 @@ export function stray(results, schedule, w, kept, wire = null, expected = null, 
         receipt = placementRecord(p, row, identity.resolved, identity);
         times.push(receipt);
       }
-      got = checkedPlacement(join(p, "answers"), w, wire, c === `change-${w}` ? expected : null, receipt).bodies;
+      got = checkedPlacement(join(p, "answers"), w, wire, c === `change-${w}` ? expected : null, receipt, status).bodies;
       if (receipt?.counts) checkedCounts(join(p, `counts-${w}.csv`), receipt);
     } catch (e) {
       return `${c} ${d}: ${e.code === "ENOENT" ? "missing placement answer handoff evidence" : e.message}`;
@@ -500,7 +500,8 @@ export function run({ dir, plan = PLAN, page = PAGE, date = new Date().toISOStri
     // What the check left is read as its handoff binds it, after the stop: the outcome turns.sh's
     // status says (the same for 0, a difference for 4), diff.txt and bodies.txt by the SHA-256s it
     // sealed, each read once, as a regular file of its own. Anything else leaves the workload not read.
-    const sealed = handoff(join(work, "compare", "answers"), log, `turns: ${w}`, [failed ? "differ" : "same"], answerProof(t.plan.workloads.find((x) => x.name === w)));
+    const workload = t.plan.workloads.find((x) => x.name === w);
+    const sealed = handoff(join(work, "compare", "answers"), log, `turns: ${w}`, [failed ? "differ" : "same"], answerProof(workload), { status: workload.status });
     if (typeof sealed === "string") { why[w] = `the two sides' answers were compared, and what the check left is not what it sealed: ${clean(sealed)}`; continue; }
     // diff.txt's bytes are kept as the sealed bytes, never through text, and made text only to say them.
     const diff = sealed.diff, shown = diff.toString("utf8"), b = sealed.bodies, differs = Boolean(failed);
@@ -549,12 +550,12 @@ export function run({ dir, plan = PLAN, page = PAGE, date = new Date().toISOStri
       if (report.K !== resolved.K) return `the ${name} part's report has another placement count than the plan`;
       if (regular(join(results, "schedule.txt")) !== scheduleLines(resolved.schedule)) return `the ${name} part did not save the seeded schedule`;
       const identity = { run, plan: sha, shas: binaryDigests(results), sealed: true, resolved };
-      const wire = answerProof(t.plan.workloads.find((x) => x.name === w));
+      const workload = t.plan.workloads.find((x) => x.name === w), wire = answerProof(workload);
       const { P, Q, balancedPhase, schedule } = resolved;
       const used = new Set(schedule.flatMap(({ comparison, i }) => sides(comparison, i, P, Q, balancedPhase)));
-      for (const binary of used) try { verificationRecord(results, binary, w, wire, identity.shas, run); }
+      for (const binary of used) try { verificationRecord(results, binary, w, wire, identity.shas, run, workload.status); }
       catch (e) { return `the ${name} part: ${binary}: ${clean(e.message)}`; }
-      const other = stray(results, schedule, w, kept[w], wire, kept[w].diff, identity);
+      const other = stray(results, schedule, w, kept[w], wire, kept[w].diff, identity, workload.status);
       if (other) return `the ${name} part: ${clean(other)}`;
       const replay = exec(process.execPath, [kit("report.mjs"), "--recompute-digest", results], { env, timeout: 120_000 });
       if (replay.status !== 0 || String(replay.stdout).trimEnd() !== digest) return `the ${name} part's report does not match its recomputed evidence`;

@@ -15,7 +15,7 @@ import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { cases } from "../request-cost/requests.mjs";
-import { capture, compare, create, handoff, masked, Refusal, sha256, turn } from "./answers.mjs";
+import { capture, checkedVerdict, compare, create, handoff, masked, Refusal, sha256, turn } from "./answers.mjs";
 import { starts } from "./mask.mjs";
 import { problems } from "./plan.mjs";
 import { checkScript, headerBytes, maskBytes, readBatch, requestScript, wireBytes, wireProof } from "./request.mjs";
@@ -569,6 +569,120 @@ test("a handoff binds the outcome, diff.txt and bodies.txt: a regular file put i
 });
 
 const RESULT = "RESULT 100 0 0 0 0 0\n", PERF = "12345,,cycles:u,1000,100.00,,\n";
+const REVALIDATE = { method: "GET", path: "/asset", headers: ['If-None-Match: "v1"'], countStatus: 304 };
+
+test("a new 304 workload binds an exact, bodyless single GET without invalidating historical plans", () => {
+  const plan = JSON.parse(readFileSync(join(here, "example/plan.json")));
+  const w = plan.workloads[0];
+  w.status = 304;
+  assert.deepEqual(problems(plan, { historical: true }), []);
+  assert(problems(plan).some(x => x.includes("exact 304")));
+  w.request = REVALIDATE;
+  assert.deepEqual(problems(plan), []);
+  assert.equal(checkScript(REVALIDATE, requestScript(REVALIDATE)).replies, 1);
+  for (const patch of [{ method: undefined }, { method: "POST" }, { body: "" }, { batch: 2 }]) {
+    w.request = { ...REVALIDATE, ...patch };
+    assert(problems(plan).length);
+  }
+  for (const headers of [[], ['If-Match: "v1"']]) {
+    w.request = { ...REVALIDATE, headers };
+    assert(problems(plan).some(x => x.includes("requires If-None-Match or If-Modified-Since")));
+  }
+  w.request = { ...REVALIDATE, headers: ["If-Modified-Since: Tue, 01 Dec 2026 00:00:00 GMT"] };
+  assert.deepEqual(problems(plan), []);
+  w.request = REVALIDATE;
+  w.status = 200;
+  assert(problems(plan).some(x => x.includes("must match")));
+});
+
+test("the 304 wire capture ends at the complete headers and refuses inputs wrk cannot count", async t => {
+  const head = "HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\n\r\n";
+  const s = await batchServer(t, socket => {
+    socket.write(head.slice(0, -2));
+    socket.end(head.slice(-2));
+  }, REVALIDATE);
+  const [reply] = await readBatch(s.port, REVALIDATE, 1500);
+  assert.equal(reply.status, "304");
+  assert.equal(reply.raw.toString(), head);
+  assert.equal(reply.body.length, 0);
+  assert.deepEqual(s.requests, [wireBytes(REVALIDATE, s.port)]);
+  const other = await batchServer(t, socket => socket.end(frame("200 body")), REVALIDATE);
+  await assert.rejects(readBatch(other.port, REVALIDATE, 1500), /expected HTTP\/1\.x 304/);
+  const short = await batchServer(t, socket => socket.end(head.slice(0, -2)), REVALIDATE);
+  await assert.rejects(readBatch(short.port, REVALIDATE, 1500), /connection closed after 0 of 1 whole replies/);
+  const length = await batchServer(t, socket => socket.end(head.replace("ETag:", "Content-Length: 4096\r\nETag:")), REVALIDATE);
+  await assert.rejects(readBatch(length.port, REVALIDATE, 1500), /nonzero representation length/);
+});
+
+test("304 saved comparison replay requires empty bodies and three actual 304 header blocks", () => {
+  const wire = wireProof(REVALIDATE), empty = sha256("").slice(0, 16);
+  const good = "HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\n\r\n";
+  const other = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+  for (const { bytes, head, proof, error } of [
+    { bytes: 0, head: good, proof: good },
+    { bytes: 4, head: good, proof: good, error: /did not seal two empty bodies/ },
+    { bytes: 0, head: good, error: /did not seal all three 304 headers/ },
+    { bytes: 0, head: other, proof: good, error: /B's headers do not match the 304 seal/ },
+    { bytes: 0, head: other, proof: other, error: /B: expected HTTP\/1\.x 304/ },
+  ]) {
+    const body = bytes ? sha256("body").slice(0, 16) : empty;
+    const headers304 = proof === undefined ? undefined : [sha256(good), sha256(good), sha256(proof)];
+    const s = sealed({ bodies: `body ${bytes} bytes as received, sha256 ${body} A and ${body} B\n`,
+      form: h => `${JSON.stringify({ ...h, wire, headers304 })}\n` });
+    for (const name of ["A", "A-again", "B"]) writeFileSync(join(s.dir, `${name}.raw-headers`), name === "B" ? head : good);
+    writeFileSync(join(s.dir, "verdict.txt"), "answers: same\n");
+    const verify = () => checkedVerdict(s.dir, s.log, "turns: plain", ["same"], wire, { status: 304 });
+    if (error) assert.throws(verify, error);
+    else assert.equal(verify().bodies.bytes, 0);
+  }
+});
+
+test("a compared 304 workload's own capture produces a replayable empty-body seal", LINUX, async t => {
+  const s = await batchServer(t, socket => socket.end("HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\n\r\n"), REVALIDATE);
+  const dir = fresh(), ports = [s.port, s.port];
+  const result = await compare({ dir, ports, request: REVALIDATE, status: 304, mask: [], say: () => {} });
+  writeFileSync(join(dir, "verdict.txt"), "answers: same\n");
+  const h = checkedVerdict(dir, `turns: plain: handoff sha256 ${result.seal}\n`, "turns: plain", ["same"], wireProof(REVALIDATE), { status: 304 });
+  assert.equal(h.bodies.bytes, 0);
+  assert.deepEqual(s.requests, Array(3).fill(wireBytes(REVALIDATE, s.port)));
+});
+
+test("wrk counts only 304 replies in an exact revalidation workload", {
+  skip: process.env.CORTEN_TEST_WRK !== "1" && "set CORTEN_TEST_WRK=1 on a host with wrk",
+}, async () => {
+  const dir = fresh(), script = join(dir, "request.lua");
+  for (const other of [304, 200, 404, "transfer-encoding"]) {
+    // Exercise Lua's header gate on a delivered callback, not wrk's HTTP parser on the wire.
+    const callback = other === "transfer-encoding" ? `
+local ordinary_response = response
+function response(status, headers, body)
+    headers["Transfer-Encoding"] = "chunked"
+    ordinary_response(status, headers, body)
+end
+` : "";
+    writeFileSync(script, requestScript(REVALIDATE) + callback);
+    let n = 0;
+    const s = await serving((_, res) => {
+      ++n;
+      const status = n === 5 && typeof other === "number" ? other : 304;
+      const fields = status !== 304 || n % 2 === 0 ? { "Content-Length": "0" } : {};
+      res.writeHead(status, fields);
+      res.end();
+    });
+    try {
+      const output = await new Promise((resolve, reject) => execFile("wrk",
+        ["-t2", "-c4", "-d1s", "-s", script, `http://127.0.0.1:${s.port}/asset`],
+        { timeout: 10000, env: { ...process.env, PLACEMENT_REQUEST_PORT: String(s.port) } },
+        (err, stdout) => err ? reject(err) : resolve(Buffer.from(stdout))));
+      assert(n > 5);
+      assert(s.asked.every(q => q.url === "/asset" && q.names.includes("If-None-Match")));
+      if (other === 304) assert(Number(turn(Buffer.from(PERF), output, "cycles:u", "loopback").requests) > 5);
+      else assert.throws(() => turn(Buffer.from(PERF), output, "cycles:u", "loopback"),
+        /errors in loopback: requests [1-9]\d*, connect 0, read 0, write 0, status [1-9]\d*, timeout 0$/);
+    } finally { await s.close(); }
+  }
+});
+
 test("an error workload must bind its exact timed status; ordinary GET scripts stay byte-identical", () => {
   const plan = JSON.parse(readFileSync(join(here, "example/plan.json")));
   const w = plan.workloads[0], r = w.request, original = readFileSync(join(here, "get.lua"));
