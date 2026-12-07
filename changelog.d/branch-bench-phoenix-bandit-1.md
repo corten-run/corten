@@ -1,2 +1,3 @@
 - Update both Phoenix benchmark apps to [Bandit 1.15.0](https://hex.pm/packages/bandit/1.15.0).
-  Previously measured runs keep their original inputs.
+  Update the item-page app to [DNSCluster 0.3.1](https://hex.pm/packages/dns_cluster/0.3.1)
+  to remove an Elixir compiler warning. Previously measured runs keep their original inputs.

@@ -5,13 +5,16 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
-## Phoenix HTTP-server refresh, 2026-12-07
+## Phoenix server dependency refresh, 2026-12-07
 
 Both the item-page and LiveView applications move Bandit from 1.14.1 to
-[1.15.0](https://hex.pm/packages/bandit/1.15.0). The versions of the other
-locked packages, the Elixir and OTP images, and the workloads stay the same.
-This changes a dependency input for future builds, not the results of any
-previously measured run, and implies no speed change.
+[1.15.0](https://hex.pm/packages/bandit/1.15.0). The item-page app also moves
+[DNSCluster](https://hex.pm/packages/dns_cluster/0.3.1) from 0.2.0 to 0.3.1,
+which removes a type warning when building with the pinned Elixir toolchain.
+The app still disables DNS discovery when no query is configured, and does not
+enable SRV lookup. No other package versions, Elixir and OTP images, or
+workloads change. These are inputs for future builds, not changes to the
+results of any previously measured run, and imply no speed change.
 
 ## Base image re-pin, 2026-12-05
 
