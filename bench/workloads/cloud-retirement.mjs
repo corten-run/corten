@@ -1824,6 +1824,23 @@ export function setupWatcherFailures(state, local) {
   return failures.sort((a, b) => a.sequence - b.sequence).map(({ id, failureSha256 }) => ({ id, failureSha256 }));
 }
 
+// Preview may classify the last command from the saved marker and watcher
+// records. Only collect verifies the archive and uses a fresh proof to retire.
+export function setupProofRefused(state, local, exit, failures) {
+  const rows = state.control.ledger, last = rows.at(-1);
+  if (last?.setupProofRejected) return true;
+  if (!(last?.localTerminal && last.code > 0 && last.code < 255 && last.request.epoch === "collection"
+    && last.request.invocation.channel === "ssh" && state.evidence)) return false;
+  if (exit === undefined) {
+    const extracted = join(local, state.evidence); physical(extracted);
+    const marker = regular(join(extracted, "exit-code"), 16).toString("utf8");
+    exit = Number(marker.trim());
+    assert.ok(Number.isInteger(exit) && exit >= 1 && exit <= 255 && marker === `${exit}\n`, "nonzero setup exit required");
+    failures = setupWatcherFailures(state, local);
+  }
+  return last.request.invocation.requestSha256 === digest(`set -euo pipefail\n${terminalSetupScript(state, exit, rows.length - 1, failures)}\n`);
+}
+
 // The common tooling marker does not prove native entry. Retirement still
 // requires an absent or empty campaign, not a native benchmark result.
 function setupControlExpected(state, exitCode, sequence, failures = []) {
