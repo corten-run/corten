@@ -10,7 +10,66 @@ function address(value) {
   catch { return { scheme: null, path: null }; }
 }
 const targetInfo = (t) => ({ target: t.targetId, context: t.browserContextId ?? null, type: t.type,
-  opener: t.openerId ?? null, openerFrame: t.openerFrameId ?? null, ...address(t.url) });
+  opener: t.openerId ?? null, openerFrame: t.openerFrameId ?? null, ...address(t.url),
+  ...(t.type === "browser_ui" && t.url === "chrome://omnibox-popup.top-chrome/" && t.canAccessOpener === false
+    && t.attached === false && t.openerId === undefined && t.openerFrameId === undefined ? { startupOmnibox: true } : {}) });
+
+export function unfilteredTargetDiscovery(events, initial) {
+  const rows = events.filter((e) => e.event === "Target.setDiscoverTargets"), [ack] = rows;
+  if (rows.length !== 1 || !isDeepStrictEqual(ack.params, { discover: true }) || !isDeepStrictEqual(ack.result, {})
+    || !Number.isFinite(ack.startedAt) || !Number.isFinite(ack.receivedAt) || !Number.isFinite(initial?.startedAt)
+    || !(0 <= ack.startedAt && ack.startedAt <= ack.receivedAt && ack.receivedAt <= initial.startedAt)
+    || events.indexOf(ack) >= events.indexOf(initial)) return null;
+  return ack;
+}
+
+export function targetsContinuousThroughSeal(journal, discovery, initial, terminal) {
+  const { events, target } = journal, endedAt = journal.boundaries?.endedAt;
+  if (!discovery || !Number.isFinite(endedAt) || events.indexOf(initial) >= events.indexOf(terminal)) return false;
+  const live = new Map();
+  const sameIdentity = (a, b) => a && a.type === b.type && a.context === b.context;
+  // Chromium emits the existing targets before acknowledging discovery.
+  // Array order also distinguishes a transition tied with either census.
+  for (const e of events) {
+    if (e.receivedAt > endedAt) break;
+    if (e === initial || e === terminal) {
+      if (new Set(e.targets.map((t) => t?.target)).size !== live.size || e.targets.length !== live.size
+        || e.targets.some((t) => !t || !sameIdentity(live.get(t.target), t))) return false;
+      continue;
+    }
+    if (!["Target.targetCreated", "Target.targetInfoChanged", "Target.targetDestroyed"].includes(e.event)) continue;
+    if (e.receivedAt < discovery.startedAt || typeof e.target !== "string" || !e.target) return false;
+    if (e.event === "Target.targetDestroyed") {
+      if (e.target === target?.target || !live.delete(e.target)) return false;
+    } else if (e.event === "Target.targetCreated") {
+      if (live.has(e.target)) return false;
+      live.set(e.target, e);
+    } else {
+      if (!sameIdentity(live.get(e.target), e)) return false;
+    }
+  }
+  return true;
+}
+
+// Keep Chromium's built-in UI in the ledger, but do not treat it as an app page.
+export function startupOmniboxTarget(journal, initial, terminal, discovery) {
+  const page = journal.target;
+  if (!page?.context || !discovery) return null;
+  const isOmnibox = (t) => t?.startupOmnibox === true && t.context === page.context && t.type === "browser_ui"
+    && t.scheme === "chrome:" && t.path === null && t.opener === null && t.openerFrame === null;
+  const matches = initial.targets.filter(isOmnibox);
+  if (matches.length !== 1) return null;
+  const { target } = matches[0];
+  if (typeof target !== "string" || !target || target === page.target) return null;
+  const final = terminal.targets.filter((t) => t?.target === target);
+  if (final.length !== 1 || !isOmnibox(final[0])) return null;
+  const changes = journal.events.filter((e) => e.target === target
+    && ["Target.targetCreated", "Target.targetInfoChanged", "Target.targetDestroyed"].includes(e.event));
+  if (changes.length !== 1 || changes[0].event !== "Target.targetCreated" || !isOmnibox(changes[0])
+    || journal.events.indexOf(changes[0]) >= journal.events.indexOf(discovery)
+    || !(discovery.startedAt <= changes[0].receivedAt && changes[0].receivedAt <= discovery.receivedAt)) return null;
+  return target;
+}
 const notFound = (message) => /Protocol error \(Runtime\.evaluate\): (?:uniqueContextId not found|Cannot find context with specified (?:unique )?id)$/.test(message ?? "");
 const sameOrigin = (a, b) => { try { return new URL(a).origin === new URL(b).origin; } catch { return false; } };
 const urlHash = (value) => typeof value === "string" ? createHash("sha256").update(value).digest("hex") : null;
@@ -1112,22 +1171,28 @@ export function validatePlatformRetirement(journal, { realm, retiredAt, observat
   }
   if (JSON.stringify([...contexts.values()].map(contextKey).sort()) !== JSON.stringify(terminal[0].observedContexts.map(contextKey).sort())) unknown("Continuous execution-context ledger differs from terminal inventory");
   const live = new Map(initial[0].targets.map((t) => [t.target, t]));
+  const discovery = unfilteredTargetDiscovery(events, initial[0]);
+  if (!discovery) unknown("Unfiltered target discovery acknowledgement absent or out of order");
+  const omnibox = startupOmniboxTarget(journal, initial[0], terminal[0], discovery);
   if (live.size !== initial[0].targets.length || new Set(terminal[0].targets.map((t) => t.target)).size !== terminal[0].targets.length) unknown("Duplicate inventory target identities");
   const inspectTarget = (t) => {
+    if (typeof t.target !== "string" || !t.target || typeof t.type !== "string" || !t.type) {
+      unknown("Missing native target identity"); return;
+    }
     if (!t.context && t.type !== "browser") unknown(`Target ${t.target} has unknown browser-context ownership`);
-    if (t.context === target?.context && (t.target !== target.target || t.type !== "page")) unknown(`Application-context target ${t.target} (${t.type}) lacks complete owned page coverage`);
+    if (t.context === target?.context && t.target !== omnibox && (t.target !== target.target || t.type !== "page")) unknown(`Application-context target ${t.target} (${t.type}) lacks complete owned page coverage`);
     if (t.target === target?.target && t.context !== target.context) unknown("Owned target changed browser-context identity");
   };
   initial[0].targets.forEach(inspectTarget); terminal[0].targets.forEach(inspectTarget);
   if (!initial[0].targets.some((t) => t.target === target?.target && t.context === target.context)
     || !terminal[0].targets.some((t) => t.target === target?.target && t.context === target.context)) unknown("Owned page target absent from boundary inventory");
-  for (const e of events.filter((e) => e.receivedAt > initial[0].receivedAt && e.receivedAt <= terminal[0].receivedAt)) {
-    if (["Target.targetCreated", "Target.targetInfoChanged"].includes(e.event)) { inspectTarget(e); live.set(e.target, e); }
-    if (e.event === "Target.targetDestroyed") { if (!live.has(e.target)) unknown("Unmatched target destruction"); live.delete(e.target); }
+  if (!targetsContinuousThroughSeal(journal, discovery, initial[0], terminal[0])) unknown("Native target discovery interrupted before journal seal");
+  for (const e of events) {
+    if (e.receivedAt > b.endedAt) break;
+    if (["Target.targetCreated", "Target.targetInfoChanged"].includes(e.event)) inspectTarget(e);
+    if (e.event === "Page.frameNavigated" && e.frame !== target?.target) unknown("Child-frame navigation requires additional ownership coverage");
+    if (e.event === "Runtime.executionContextCreated" && e.frame && e.frame !== target?.target) unknown("Child execution context requires additional ownership coverage");
   }
-  const expected = terminal[0].targets.filter((t) => t.context === target?.context).map((t) => t.target).sort();
-  const actual = [...live.values()].filter((t) => t.context === target?.context).map((t) => t.target).sort();
-  if (JSON.stringify(actual) !== JSON.stringify(expected)) unknown("Discovery events do not reconcile with terminal app-context inventory");
   const bindings = journal.realms.filter((r) => r.realm === realm);
   if (bindings.length !== 1) { unknown("Retired realm has no unique observed native binding"); return finish(); }
   const old = bindings[0]; result.binding = old;
