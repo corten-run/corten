@@ -771,6 +771,24 @@ The old attempt remains `retained-download`, not retired or a result. Nothing
 here authorizes collecting, repacking or deleting it, or running offline. Only
 the new round's own collected and verified evidence can qualify the group.
 
+If separate operator cleanup has already removed the exact original allocation
+after the named replacement launched, an independent review can record that
+absence without modifying the retained records. The review binds the old
+reservation, stopped collector tree, original guest and terminal archive hash,
+the unchanged replacement launch, and an exact-ID 404 plus a complete
+same-account inventory. Keep the reviewed operator proof and raw archive
+outside Git and the attempt. While dispatch is stopped, publish an exclusive
+`receipts/retained-download-retired.json` in the original slot:
+`{ schema: "benchmark-retained-download-retired/v1", retainedReceiptSha256,
+abandonmentSha256, replacementLaunchSha256, archiveSha256, operatorProofSha256 }`.
+Use the new review's proof hash, not either earlier review's. If the original
+collector saved an archive hash, the new record must match it.
+This is only an allocation-custody record. It grants no collect, DELETE,
+same-group retry, publication or qualification. The original stays in the
+history, but does not count as a live peer. Before a later allocation the
+controller rechecks this record and its original bindings and requires a fresh
+complete same-account census without the old ID, name or owner tag.
+
 If the exact named replacement consumed that unchanged proof and was
 subsequently retired with verified native-failure evidence and confirmed
 destruction, a still-unqualified group can prepare a normal higher monitored
@@ -969,6 +987,26 @@ probes stopped throughout the fenced phase, not just during measurement.
 This does not change the measured workload window or qualify older evidence:
 replay uses the measured checkout, and r68 does not contain the terminal and
 executable proof needed for a settle.
+
+### Live Runtime Observations (Opt-In)
+
+For a new single-group continuation of `live-delivery` or `recoverable-live`,
+add `--runtime-observations` at `--prepare`. Do not add it at detach or combine
+it with `--offline-handoff`. The manifest saves `single.runtimeObservations: true`
+for approval and preflight. The bootstrap marker, native entry, measured recipe,
+and collected inspection must agree with that opt-in. Jobs without it keep their
+existing command and receipt schema, including when replaying earlier attempts.
+
+The probe runs on the owned application container after each app's workload
+windows. Live Delivery samples its workload end before the last probe, then
+publishes the marker only with a complete workload. It does not change the
+window placement or qualification rules.
+It does add post-window work under the host observer, so it does not establish
+unchanged total wall time. Do not retrofit or rerun saved groups for this option.
+Successor replay reads the approved measured commit. It adds the two modules
+only when that commit's sealed worker admits them. A worker that admits Live
+receipts requires both; an older worker keeps its original source budget, and
+an import outside the captured closure still refuses replay.
 
 ### Offline handoff
 

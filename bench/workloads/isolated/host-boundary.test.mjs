@@ -153,7 +153,8 @@ test("without a live workload end only JSON preparation can settle a worker born
   assert.equal(udevSettleCandidates(baseline, first, terminal, preparation), null);
 });
 
-test("an early Live Delivery cohort requires the bound same-boot workload end and successful measured windows", (test) => {
+for (const observeRuntime of [false, true]) test(
+  `an early Live Delivery cohort requires the bound same-boot workload end (${observeRuntime ? "with" : "without"} runtime observations)`, (test) => {
   const folder = fs.mkdtempSync(join(os.tmpdir(), "corten-live-end-"));
   test.after(() => fs.rmSync(folder, { force: true, recursive: true }));
   const { baseline, first, settled, terminal } = udevBoundaries();
@@ -168,6 +169,7 @@ test("an early Live Delivery cohort requires the bound same-boot workload end an
   first.processes.splice(1, 1, worker(62274, "209306"), worker(62275, "209308"));
   const round = "r111", commit = "a".repeat(40), { entry, selection } = runnerFor("live-delivery");
   const invocation = { executable: "node", argv: [entry, round, ...selection, "--build", "--isolated", "--profile", "native-feed", "--measure"] };
+  if (observeRuntime) invocation.argv.push("--runtime-observations");
   const binding = { request: { group: "live-delivery", round, commit },
     execution: { invocation, effectiveOptions: { isolated: true, measure: true, build: true } } };
   const result = { terminal: true, success: true, code: 0, signal: null, cancelled: false, forced: false, error: null, pid: 3000 };
@@ -193,6 +195,11 @@ test("an early Live Delivery cohort requires the bound same-boot workload end an
   assert.throws(replay, /differs from native invocation/, "mono-only actor evidence cannot use the early cutoff");
   save(record);
   assert.deepEqual(replay().settledUdevWorkers, [{ pid: 62274, startTicks: "209306" }, { pid: 62275, startTicks: "209308" }]);
+  if (observeRuntime) {
+    // Both workers arrived after workload end but before this later probe clock.
+    save({ ...record, clock: { ...clock, uptime: "2093.10 10200.00\n", monoNs: "2093100000000" } });
+    assert.throws(replay, /not eligible/, "a later receipt-probe clock cannot replace the workload-end clock");
+  }
   save({ ...record, clock: { ...clock, uptime: "2080.01 10100.00\n" } });
   assert.throws(replay, /measured actor window outside/, "an early uptime cannot borrow a later monotonic timestamp");
   for (const changed of [{ ...record, pid: 3001 }, { ...record, round: "r112" }, { ...record, commit: "b".repeat(40) }]) {

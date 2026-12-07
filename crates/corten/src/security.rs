@@ -1676,7 +1676,8 @@ impl<'a> Origin<'a> {
     }
 
     fn site(&mut self) -> Option<&'a HeaderValue> {
-        *self.site.get_or_insert_with(|| self.headers.get("sec-fetch-site"))
+        const SITE: HeaderName = HeaderName::from_static("sec-fetch-site");
+        *self.site.get_or_insert_with(|| self.headers.get(&SITE))
     }
 
     pub(crate) fn host(&mut self) -> Option<&'a HeaderValue> {
@@ -1695,9 +1696,9 @@ impl<'a> Origin<'a> {
     }
 
     fn permits(&mut self, allowed: &[String], https_only: bool, uri: &http::Uri) -> bool {
-        let origin = self.value().and_then(|v| v.to_str().ok()).map(|o| o.trim_end_matches('/').to_ascii_lowercase());
-        if let Some(origin) = &origin {
-            if allowed.iter().any(|allowed| allowed == origin) {
+        let origin = self.value().and_then(|v| v.to_str().ok()).map(|o| o.trim_end_matches('/'));
+        if let Some(origin) = origin {
+            if allowed.iter().any(|allowed| allowed.eq_ignore_ascii_case(origin)) {
                 return true;
             }
         }
@@ -1709,8 +1710,8 @@ impl<'a> Origin<'a> {
         }
         match origin {
             None => true,
-            Some(origin) if origin == "null" => false,
-            Some(origin) => origin_of_host(&origin, https_only, request_host(uri, || self.host())),
+            Some(origin) if origin.eq_ignore_ascii_case("null") => false,
+            Some(origin) => origin_of_host(origin, https_only, request_host(uri, || self.host())),
         }
     }
 }
@@ -4059,14 +4060,10 @@ mod tests {
             https_only.same_origin(&post, &uri, &headers(&[("sec-fetch-site", "same-origin"), ("origin", "http://app.example")])),
             "Sec-Fetch-Site still decides when it is sent"
         );
-        assert!(
-            Policy::new().hsts().allow_origin("http://legacy.example").same_origin(
-                &post,
-                &uri,
-                &headers(&[("origin", "http://legacy.example"), ("host", "app.example")])
-            ),
-            "an origin the app allows is its own choice"
-        );
+        let allows = Policy::new().hsts().allow_origin("http://legacy.example");
+        for origin in ["http://legacy.example", "HTTP://Legacy.Example/"] {
+            assert!(write(&allows, origin, "app.example"), "an origin the app allows is its own choice");
+        }
 
         // Default ports: http 80, https 443.
         for policy in [&https_only, &either] {

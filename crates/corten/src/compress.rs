@@ -168,6 +168,15 @@ fn each_listed(header: &[u8], mut f: impl FnMut(u16, Coding)) {
     }
 }
 
+/// Read the type once. A text answer's own line needs neither an ASCII scan nor a search for its parameters.
+fn response_type(value: &HeaderValue) -> &str {
+    if value.as_bytes() == crate::response::TEXT.as_bytes() {
+        "text/plain"
+    } else {
+        value.to_str().map_or("", crate::api::media_type)
+    }
+}
+
 /// Whether a media type (`essence`, without its parameters) is worth compressing.
 fn compressible(essence: &str) -> bool {
     (essence.starts_with("text/") && essence != "text/event-stream")
@@ -296,9 +305,7 @@ pub(crate) async fn finish(mut res: Response, accepts: Accepts, pending: Option<
         return res;
     }
     let headers = res.headers();
-    let content_type = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("");
-    // Read once: every answer passes here, and the checks below ask about the same type.
-    let essence = crate::api::media_type(content_type);
+    let essence = headers.get(header::CONTENT_TYPE).map_or("", response_type);
     if essence == "text/event-stream" {
         return stream(res, accepts.streamed());
     }
@@ -570,18 +577,32 @@ fn no_transform(line: &HeaderValue) -> bool {
 /// (`page::VARY`, `page::VARY_LANGUAGE`) does not name it, and every page has one: a line is
 /// compared with those before it is split, and a test holds the two to what splitting them finds.
 pub(crate) fn vary(headers: &mut HeaderMap) {
-    let page = |line: &&HeaderValue| {
-        let line = line.as_bytes();
-        line == crate::page::VARY.as_bytes() || line == crate::page::VARY_LANGUAGE.as_bytes()
-    };
-    let already = headers
-        .get_all(header::VARY)
-        .iter()
-        .filter(|line| !page(line))
-        .filter_map(|v| v.to_str().ok())
-        .any(|v| v.split(',').map(str::trim_ascii).any(|f| f.eq_ignore_ascii_case("accept-encoding") || f == "*"));
-    if !already {
-        headers.append(header::VARY, HeaderValue::from_static("accept-encoding"));
+    fn covers(line: &HeaderValue) -> bool {
+        let bytes = line.as_bytes();
+        bytes != crate::page::VARY.as_bytes()
+            && bytes != crate::page::VARY_LANGUAGE.as_bytes()
+            && line
+                .to_str()
+                .is_ok_and(|v| v.split(',').map(str::trim_ascii).any(|f| f.eq_ignore_ascii_case("accept-encoding") || f == "*"))
+    }
+    const ENCODING: HeaderValue = HeaderValue::from_static("accept-encoding");
+    // An entry reserves even for an occupied key. Use it for an ordinary answer with a spare slot;
+    // on a full or large map (whose growth may hit the size limit), read existing lines first.
+    if headers.keys_len() == headers.capacity() || headers.keys_len() > crate::response::APP_HEADERS {
+        if !headers.get_all(header::VARY).iter().any(covers) {
+            headers.append(header::VARY, ENCODING);
+        }
+        return;
+    }
+    match headers.entry(header::VARY) {
+        header::Entry::Vacant(entry) => {
+            entry.insert(ENCODING);
+        }
+        header::Entry::Occupied(mut entry) => {
+            if !entry.iter().any(covers) {
+                entry.append(ENCODING);
+            }
+        }
     }
 }
 
@@ -820,22 +841,56 @@ mod tests {
         }
     }
 
-    /// The lines the stages compare whole before they search one ([`no_transform`], [`vary`]) say
-    /// what the search finds in them, so comparing them changes no answer.
+    /// The lines the stages compare whole say what the search finds in them, so comparing them
+    /// changes no answer.
     #[test]
     fn the_lines_compared_whole_say_what_a_search_of_them_finds() {
+        let text = HeaderValue::from_static(crate::response::TEXT);
+        assert_eq!(response_type(&text), crate::api::media_type(text.to_str().unwrap()));
         let default = crate::cache::PRIVATE;
         assert!(!default.to_str().unwrap().contains("no-transform"));
         assert!(!no_transform(&default));
         assert!(no_transform(&HeaderValue::from_static("private, no-cache, no-transform")));
-        for line in [crate::page::VARY, crate::page::VARY_LANGUAGE] {
-            // The same line in another case is not compared whole: it is split.
-            for line in [line.to_string(), line.to_uppercase()] {
-                let mut headers = HeaderMap::new();
-                headers.insert(header::VARY, HeaderValue::from_str(&line).unwrap());
+    }
+
+    #[test]
+    fn vary_preserves_order_and_reads_all_lines_on_both_paths() {
+        use crate::page::{VARY, VARY_LANGUAGE};
+        let upper_page = VARY.to_uppercase();
+        let upper_language = VARY_LANGUAGE.to_uppercase();
+        // The uppercase page lines bypass the whole-line comparison but still do not cover encoding.
+        let cases: &[(&[&str], &[&str])] = &[
+            (&[], &["accept-encoding"]),
+            (&["accept"], &["accept", "accept-encoding"]),
+            (&["accept", "origin, ACCEPT-ENCODING"], &["accept", "origin, ACCEPT-ENCODING"]),
+            (&["accept", "*"], &["accept", "*"]),
+            (&[VARY], &[VARY, "accept-encoding"]),
+            (&[VARY_LANGUAGE], &[VARY_LANGUAGE, "accept-encoding"]),
+            (&[&upper_page], &[&upper_page, "accept-encoding"]),
+            (&[&upper_language], &[&upper_language, "accept-encoding"]),
+        ];
+        for full in [true, false] {
+            for &(before, expected) in cases {
+                let mut headers = HeaderMap::with_capacity(4);
+                for line in before {
+                    headers.append(header::VARY, HeaderValue::from_str(line).unwrap());
+                }
+                let capacity = headers.capacity();
+                if full {
+                    for n in headers.keys_len()..capacity {
+                        headers.insert(header::HeaderName::try_from(format!("x-{n}")).unwrap(), HeaderValue::from_static(""));
+                    }
+                    assert_eq!(headers.keys_len(), capacity);
+                } else {
+                    assert!(headers.keys_len() < capacity && headers.keys_len() <= crate::response::APP_HEADERS);
+                }
                 vary(&mut headers);
                 let lines: Vec<_> = headers.get_all(header::VARY).iter().map(|v| v.to_str().unwrap()).collect();
-                assert_eq!(lines, [line.as_str(), "accept-encoding"]);
+                assert_eq!(lines, expected, "full={full}, before={before:?}");
+                // A map-level append reserves room even when the key already exists.
+                if !full || before == expected {
+                    assert_eq!(headers.capacity(), capacity, "full={full}, before={before:?}");
+                }
             }
         }
     }

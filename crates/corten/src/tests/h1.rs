@@ -7,8 +7,8 @@
 
 use super::*;
 use bytes::Bytes;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -947,7 +947,7 @@ async fn http_1_0_discards_a_malformed_length_on_an_informational_answer() {
 
 #[test]
 fn http_1_0_does_not_advertise_a_length_it_cannot_send() {
-    use crate::h1::head::{write, Asked, Coding, Known};
+    use crate::h1::head::{Asked, Coding, Known, write};
     let asked = Asked { head: false, http11: false, keep_alive: true };
     let encode = |status| {
         let mut wire = Vec::new();
@@ -965,7 +965,7 @@ fn http_1_0_does_not_advertise_a_length_it_cannot_send() {
 
 #[test]
 fn http_1_0_length_metadata_is_decimal_without_counting_absent_content() {
-    use crate::h1::head::{write, Asked, Coding, Known};
+    use crate::h1::head::{Asked, Coding, Known, write};
     for (head, status) in [(true, StatusCode::OK), (false, StatusCode::NOT_MODIFIED)] {
         for http11 in BOTH {
             let asked = Asked { head, http11, keep_alive: true };
@@ -1160,7 +1160,7 @@ async fn a_whole_request_is_answered_before_what_is_behind_it_arrives() {
 }
 
 fn held_stream(release: Arc<tokio::sync::Notify>, tail: Option<&'static [u8]>) -> Body {
-    use futures_util::{stream, StreamExt};
+    use futures_util::{StreamExt, stream};
     let early = stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(b"early"))]);
     let later = stream::once(async move {
         release.notified().await;
@@ -1376,11 +1376,7 @@ async fn a_pipeline_is_bounded_by_answers_and_bytes() {
             Poll::Ready(Ok(wrote))
         }
         fn poll_flush(self: std::pin::Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-            if self.flushes {
-                Poll::Ready(Ok(()))
-            } else {
-                Poll::Pending
-            }
+            if self.flushes { Poll::Ready(Ok(())) } else { Poll::Pending }
         }
         fn poll_shutdown(self: std::pin::Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
             Poll::Ready(Ok(()))
@@ -1461,7 +1457,10 @@ struct PipelineWrites {
     reset: bool,
     reset_on_progress: bool,
     read_error: Option<std::io::ErrorKind>,
+    read_payload: Option<Arc<std::io::Error>>,
+    dropped_before_offer: std::sync::Weak<std::io::Error>,
     shut: bool,
+    shutdown_calls: usize,
     /// A shutdown never completes: over TLS, a `close_notify` its transport does not take.
     shutdown_waits: bool,
     drain_reads: usize,
@@ -1490,7 +1489,10 @@ impl AsyncRead for PipelineIo {
         buf: &mut tokio::io::ReadBuf<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
         {
-            let writes = self.writes.lock().unwrap();
+            let mut writes = self.writes.lock().unwrap();
+            if let Some(payload) = writes.read_payload.take() {
+                return std::task::Poll::Ready(Err(std::io::Error::other(payload)));
+            }
             if let Some(kind) = writes.read_error.or(writes.reset.then_some(std::io::ErrorKind::ConnectionReset)) {
                 return std::task::Poll::Ready(Err(kind.into()));
             }
@@ -1517,6 +1519,7 @@ impl AsyncWrite for PipelineIo {
     ) -> std::task::Poll<std::io::Result<usize>> {
         {
             let mut writes = self.writes.lock().unwrap();
+            assert!(writes.dropped_before_offer.upgrade().is_none(), "the failed head read's error still lives at the offer");
             writes.write_calls += 1;
             if std::mem::take(&mut writes.fails_once) {
                 return std::task::Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()));
@@ -1545,6 +1548,7 @@ impl AsyncWrite for PipelineIo {
     fn poll_shutdown(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
         let mut writes = self.writes.lock().unwrap();
         writes.shut = true;
+        writes.shutdown_calls += 1;
         if writes.shutdown_waits {
             return std::task::Poll::Pending;
         }
@@ -1752,12 +1756,45 @@ async fn a_read_error_behind_part_of_a_head_offers_the_answers_once() {
         writes.block_write = false;
         writes.waits_once = true;
         writes.write_calls = 0;
-        writes.read_error = Some(std::io::ErrorKind::ConnectionReset);
+        let payload = Arc::new(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
+        writes.dropped_before_offer = Arc::downgrade(&payload);
+        writes.read_payload = Some(payload);
     }
     assert!(matches!(poll_once(serving.as_mut()).await, std::task::Poll::Ready(None)));
     let writes = writes.lock().unwrap();
     assert_eq!(writes.write_calls, 1, "the writer is asked once after the read error");
     assert!(writes.writes.is_empty(), "an offer the writer did not take is not made again");
+}
+
+/// The same read error, where the writer takes the bytes when the offer is made: the waiting
+/// answer goes out whole in that poll, and the shutdown is tried once without being waited for.
+#[tokio::test]
+async fn a_read_error_behind_part_of_a_head_delivers_a_taken_offer_and_tries_the_shutdown_once() {
+    let (io, mut client) = PipelineIo::new(1, usize::MAX).await;
+    let writes = io.writes.clone();
+    writes.lock().unwrap().block_write = true;
+    client.write_all(b"GET /next HTTP/1.1\r\n").await.unwrap();
+    let ending = AtomicBool::new(false);
+    let mut serving =
+        std::pin::pin!(crate::h1::serve(io, Does(|_| Response::new(Body::from("first"))), 32 * 1024, None, true, false, &ending));
+    assert!(poll_once(serving.as_mut()).await.is_pending());
+    {
+        let mut writes = writes.lock().unwrap();
+        assert!(writes.write_waiting, "the first answer waits to go");
+        writes.block_write = false;
+        writes.shutdown_waits = true;
+        writes.read_error = Some(std::io::ErrorKind::ConnectionReset);
+    }
+    assert!(matches!(poll_once(serving.as_mut()).await, std::task::Poll::Ready(None)), "nothing is waited for");
+    {
+        let writes = writes.lock().unwrap();
+        assert!(!writes.writes.is_empty(), "the offer was taken");
+        assert_eq!(writes.shutdown_calls, 1, "the shutdown is tried once");
+    }
+    let mut sent = Vec::new();
+    tokio::time::timeout(SOON, client.read_to_end(&mut sent)).await.unwrap().unwrap();
+    let sent = String::from_utf8(sent).unwrap();
+    assert!(sent.starts_with("HTTP/1.1 200 OK\r\n") && sent.ends_with("\r\n\r\nfirst"), "the whole answer went: {sent:?}");
 }
 
 /// A send that fails while the connection waits for the next head, before the read or, where the
@@ -2888,7 +2925,7 @@ async fn a_connection_that_waits_for_a_request_holds_buffers_of_a_bounded_room()
 /// buffer offers room, with each piece dropped as it is taken or held until the next is.
 #[tokio::test]
 async fn a_read_buffer_that_grew_is_not_kept_while_its_connection_waits() {
-    use crate::h1::{Inbox, FIRST, KEPT_READ};
+    use crate::h1::{FIRST, Inbox, KEPT_READ};
     let sent = vec![b'b'; 1_300_000];
     let (mut kept, mut grew) = (0, 0);
     for holds in [false, true] {
@@ -2918,7 +2955,7 @@ async fn a_read_buffer_that_grew_is_not_kept_while_its_connection_waits() {
 /// line is held 32 KB at most before it is refused, as hyper holds it.
 #[tokio::test]
 async fn a_head_that_does_not_end_is_read_in_a_buffer_no_larger_than_the_limit() {
-    use crate::h1::{Inbox, HELD};
+    use crate::h1::{HELD, Inbox};
     let sent = vec![b'h'; 2_000_000];
     for limit in [1usize, 300, 2_048, 5_000, 8_192, 32 * 1024, 40_000, 512 * 1024] {
         let (mut inbox, mut from, mut reads) = (Inbox::new(), &sent[..], 0);
@@ -3358,7 +3395,7 @@ async fn a_head_that_is_wrong_is_refused_before_its_end_comes() {
 /// client asks to close, so the refusal itself must close the connection, on both connections.
 #[tokio::test(start_paused = true)]
 async fn a_head_refused_when_a_later_get_ends_it_closes_by_itself() {
-    use super::h1_fuzz::{serve_app, WIDE};
+    use super::h1_fuzz::{WIDE, serve_app};
 
     let prefix = format!("GET / HTTP/1.1\r\n{HOST}x-long: {}\r\n", "v".repeat(3_000));
     let (start, rest) = prefix.split_at(crate::h1::FIRST);
@@ -4359,9 +4396,11 @@ async fn a_live_upload_gets_a_visible_failure_at_the_discard_cap_but_can_wait_ju
             crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
         });
         let server = tokio::spawn(async move {
-            assert!(crate::h1::serve(io, service, 32 * 1024, Some(Duration::from_secs(1)), true, false, &AtomicBool::new(false))
-                .await
-                .is_none());
+            assert!(
+                crate::h1::serve(io, service, 32 * 1024, Some(Duration::from_secs(1)), true, false, &AtomicBool::new(false))
+                    .await
+                    .is_none()
+            );
         });
         client.write_all(format!("POST / HTTP/1.1\r\n{HOST}content-length: 32768\r\n\r\n").as_bytes()).await.unwrap();
         tokio::time::timeout(SOON, observed).await.unwrap().unwrap();
@@ -4398,11 +4437,7 @@ async fn a_live_pipeline_keeps_its_slow_work(streaming: bool) {
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 Ok::<_, std::io::Error>(Bytes::from_static(b"slow"))
             };
-            if streaming {
-                Body::from_stream(futures_util::stream::once(wait))
-            } else {
-                Body::from(wait.await.unwrap())
-            }
+            if streaming { Body::from_stream(futures_util::stream::once(wait)) } else { Body::from(wait.await.unwrap()) }
         }
     };
     let table = Table::new().route("/", get(|| async { "hi" })).route("/slow", get(handler));
@@ -4827,7 +4862,7 @@ async fn header_name_spellings_reach_the_app_in_order_on_both_connections() {
 /// as `scan` gives them, so the refusal read is `build`'s own.
 #[test]
 fn a_header_name_http_refuses_is_refused() {
-    use crate::h1::head::{build, Refusal, Scanned};
+    use crate::h1::head::{Refusal, Scanned, build};
     let refused = [
         "",
         "x a",

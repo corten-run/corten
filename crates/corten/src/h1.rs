@@ -1107,8 +1107,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// and if all of it went, the write side is shut, once and without waiting (over TLS, its
     /// `close_notify`). The socket is then dropped: a writer that takes neither does not hold the
     /// connection, and no closing drain follows. Every way a read error ends the connection comes
-    /// here: a delivery's look that finds it ([`Conn::poll_deliver`]), and a close after it
-    /// ([`Conn::close`]). It hands back `error`, which ends what called it.
+    /// here: the read for a head, a delivery's look that finds it ([`Conn::poll_deliver`]), or
+    /// a close after a failed read ([`Conn::close`]). It hands back `error` to its caller.
     #[cold]
     #[inline(never)]
     fn offer(&mut self, cx: &mut Context<'_>, error: io::Error) -> io::Error {
@@ -2117,28 +2117,22 @@ where
                         return None;
                     }
                 }
-                let read = poll_fn(|cx| {
+                let ended = poll_fn(|cx| {
                     let read = conn.poll_head(cx, closing, first);
                     conn.waited |= read.is_pending();
-                    read
-                });
-                // Nothing the match binds is held across the waits below it, which every connection
-                // would then have room for.
-                let ended = match read.await {
-                    Ok(count) => count == 0,
-                    // A read that failed is the connection's end, behind unread bytes too (part of
-                    // the next head): the answers made are offered once, in the first poll of the
-                    // close, and nothing waits for more. The header timeout is the server's own
-                    // limit, not a failed read, and ends the connection as below.
-                    Err(error) => {
-                        if !crate::watch::header_timed_out(&error) {
-                            conn.fail_read(error);
-                            conn.end_with(End::Failed).await;
-                            return None;
+                    read.map(|read| match read {
+                        Ok(count) => Some(count == 0),
+                        Err(error) if crate::watch::header_timed_out(&error) => Some(true),
+                        // Even behind part of a head, offer the answers once. Nothing may wait
+                        // after this read failed, so the offer needs no separate closing future.
+                        Err(error) => {
+                            drop(conn.fail_read(error));
+                            conn.offer(cx, io::ErrorKind::ConnectionAborted.into());
+                            None
                         }
-                        true
-                    }
-                };
+                    })
+                })
+                .await?;
                 // The client is done, the header timeout has passed, a send failed, or the server
                 // is shutting down. The complete answers still go out, and the close waits for
                 // them and for its shutdown under the send timeout. If delivery waits, keep
