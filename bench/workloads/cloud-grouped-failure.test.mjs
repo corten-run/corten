@@ -1066,13 +1066,15 @@ test("r191 production preview checks the exact audited Live source delta", async
   if (git("rev-parse", "--is-shallow-repository").trim() === "true") return t.skip("requires full benchmark history");
   const paths = ["registry.mjs", "cloud-contract.mjs", "cloud-remote.mjs"].map(name => `bench/workloads/${name}`);
   const original = new Map(paths.map(path => [path, git("show", `${browserR191Commit}:${path}`)]));
-  const audited = "b03bd8e3bf80291c4869f72d6a9493d0476eedf5";
-  const exactAuditedSource = paths.every(path => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8").replaceAll("\r\n", "\n")
-    === git("show", `${audited}:${path}`));
-  for (const path of paths) assert.notEqual(original.get(path), git("show", `${audited}:${path}`));
+  const audited = new Map(paths.map(path => [path, git("show", `b03bd8e3bf80291c4869f72d6a9493d0476eedf5:${path}`)]));
+  for (const path of paths) assert.notEqual(original.get(path), audited.get(path));
+  const compatible = paths.every(path => {
+    const loaded = readFileSync(new URL(`../../${path}`, import.meta.url), "utf8").replaceAll("\r\n", "\n");
+    return loaded === original.get(path) || loaded === audited.get(path);
+  });
   const { f, preview, launched, knobs } = await handoffFixture(t, { exitOne: true, browserExitOne: true, r191ExitOne: true,
     measuredSource: (path, current) => original.get(path) ?? current });
-  if (exactAuditedSource) {
+  if (compatible) {
     assert.equal((await preview()).recovery.operation, "observe-terminal-and-retire");
     knobs.sourceDrift = true;
   }
