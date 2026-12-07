@@ -283,9 +283,9 @@ test("marked early boot checks the actual SSH config before the service or socke
   mkdirSync(directory);
   const marked = preloginUserDataFor(true);
   assert.ok(marked.startsWith(preloginUserData));
-  const script = preloginBootCommand(marked).replaceAll("/run/systemd/system", join(root, "run/systemd/system"))
+  const bootScript = (policy) => preloginBootCommand(preloginUserDataFor(policy)).replaceAll("/run/systemd/system", join(root, "run/systemd/system"))
     .replaceAll("/etc/ssh/sshd_config.d", directory).replaceAll("/etc/ssh/sshd_config", base).replaceAll("/usr/sbin/sshd", "sshd");
-  function run({ service = "inactive", socket = "inactive", status = 0, check = 0, interval = 10, count = 2, config = include } = {}) {
+  function run({ service = "inactive", socket = "inactive", status = 0, check = 0, interval = 10, count = 2, config = include } = {}, policy = true) {
     writeFileSync(base, config);
     return spawnSync("/bin/sh", [], { input: `timeout() {
       test "$1 $2 $3" = '-k 2s 5s' || return 125
@@ -312,7 +312,7 @@ test("marked early boot checks the actual SSH config before the service or socke
       printf 'clientaliveinterval %s\\nclientalivecountmax %s\\n' ${interval} ${count}
       return ${check}
     }
-    ${script}`, encoding: "utf8", timeout: 3000 });
+    ${bootScript(policy)}`, encoding: "utf8", timeout: 3000 });
   }
   const inactive = run();
   assert.equal(inactive.status, 0, inactive.stderr);
@@ -369,6 +369,17 @@ test("marked early boot checks the actual SSH config before the service or socke
   assert.match(order.stderr, /Optional benchmark SSH keepalive was not confirmed/);
   assert.deepEqual(readdirSync(directory), ["00-before.conf"]);
   assert.equal(readFileSync(earlier, "utf8"), "ClientAliveCountMax 1\n");
+  rmSync(earlier);
+  removeVolatile();
+  const legacyEffective = run({}, "browser-5s");
+  assert.equal(legacyEffective.status, 0, legacyEffective.stderr);
+  assert.match(legacyEffective.stderr, /Optional benchmark SSH keepalive was not confirmed/);
+  assert.equal(existsSync(dropIn), false);
+  removeVolatile();
+  const browserEffective = run({ interval: 5 }, "browser-5s");
+  assert.equal(browserEffective.status, 0, browserEffective.stderr);
+  assert.doesNotMatch(browserEffective.stderr, /Optional benchmark SSH keepalive was not confirmed/);
+  assert.equal(readFileSync(dropIn, "utf8"), "ClientAliveInterval 5\nClientAliveCountMax 2\n");
 });
 
 function executeRootManager(t, script, { mode = "drain", marker = true, prior, quiet } = {}) {

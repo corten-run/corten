@@ -42,7 +42,7 @@ that is not in this table is refused, so a misspelled field is not read as one l
 | `workloads[].name` | Lowercase letters. A work directory runs one workload. |
 | `workloads[].declared` | What the plan says of the workload; the report prints it. |
 | `workloads[].request` | `path`, `headers` (each `"Name: value"`) and optionally `method` (default `GET`), `body` (UTF-8 text, absent by default), `chunked` (positive chunk sizes in bytes, with a body), and `batch` (identical requests per write, 1 to 256, default 1). The path starts with `/`, is printable ASCII and holds no quote, backslash or `#`. It is sent as written, including `/./` or `/../`. Opaque `script` entries are refused. |
-| `workloads[].status` | The status every compared answer must have. For a timed 4xx or 5xx, also set `request.countStatus` to the same integer. The load client then checks each response's status, not just its total number of HTTP errors. A different status, incomplete accounting or transport error still refuses the turn. This adds work on the load client, not the measured server. Compare builds within the same workload; do not infer identical load throughput to the default GET. |
+| `workloads[].status` | The status every compared answer must have. For a timed 4xx or 5xx, also set `request.countStatus` to the same integer. For a 2xx that allows content, set it to require that exact status at load time too, for example 206 rather than 200. A different status, incomplete accounting or transport error still refuses a counted turn. Counting adds work on the load client, not the measured server. Compare builds within the same workload; do not infer identical load throughput to the default GET. |
 | `workloads[].mask` | The header values masked when two answers are compared: `{ "header": name }`, with `"range": [low, high]` for one the workload's cost depends on. `[]` when none. Every masked header must differ between two starts of the base, and one with a range (`low` under `high`) must also be within it in every answer; a single stated value could not do both, so the kit takes a range alone. A header with a range that the two starts send alike stops the run at `verify.sh`: see [what it does not do](#what-it-does-not-do), item 12. |
 | `workloads[].K` | `"pilot"`, the smallest K the sizing check passes from this plan's pilot, or a number from 5 to 254. |
 | `workloads[].sizedFrom` | With a number for K, and only then: which eligible A/A the number was sized from, in words a reader can follow to it (where it is kept, its run, its comparison). The declaration and the report print it. |
@@ -55,8 +55,11 @@ that is not in this table is refused, so a misspelled field is not read as one l
 | `workloads[].expect` | Optional: the exact contents of `answers/diff.txt` when base and head differ by design. This is the system `diff` of the masked headers (empty when identical), then one line: `bodies differ: <A> and <B> bytes, sha256 <A's> and <B's>` or `bodies same: <N> bytes, sha256 <its>`, with each SHA-256 in full. The check compares these files byte for byte, binding the header changes and both bodies. A `bodies same` line requires a header difference. Without `expect` the answers must match and `diff.txt` is empty. The kit creates that file once, refusing anything already at its path, and preserves header bytes that are not UTF-8. |
 
 With no method, body, chunk sizes or batch specified, the single GET still uses curl for its
-answer check. Timed turns use [`get.lua`](get.lua) unless the plan counts an exact refusal
-with [`refusal.lua`](refusal.lua). To time a 304, set `status` and `request.countStatus` both to
+answer check unless the plan opts into an exact 2xx. Timed turns use [`get.lua`](get.lua) unless
+the plan counts an exact refusal with [`refusal.lua`](refusal.lua) or an exact 2xx with
+[`success-status.lua`](success-status.lua). An exact 2xx uses the shared wire request below,
+including when the plan omits the method (default GET).
+To time a 304, set `status` and `request.countStatus` both to
 304, declare `request.method: "GET"` and `If-None-Match` or `If-Modified-Since`, and omit the request body.
 [`not-modified.lua`](not-modified.lua) then counts each 304 and refuses a different status or
 incomplete accounting. Historical uncounted 304 plans are still readable as saved, but do not
@@ -360,8 +363,10 @@ one of the commands above with its output under `<run dir>/log`:
    answer with early hints differs from one without. The mask's checks (every masked header sent
    once, different in two starts, and within its stated range) read the final response's header
    block alone, from its status line to the blank line that ends it, so a masked header only an
-   interim response or a chunked trailer sends is sent 0 times. The comparison masks a header in
-   that final block alone, so an interim block and any trailers are compared with no header
+   interim response or a chunked trailer sends is sent 0 times. A value with a control byte
+   other than horizontal tab stops the check for any final header named in the mask, even without
+   a stated range and even if another line gives a valid value. The comparison masks well-formed values
+   in that final block alone, so an interim block and any trailers are compared with no header
    masked (every block, the final one included, is compared with each line's CR before its LF
    taken off and every `Date` line left out): two answers whose early hints preload different files differ, even when the plan masks
    `Link`, because nothing shows an interim block's value may differ between starts. Both scripts run `answers.mjs` with an
@@ -582,8 +587,8 @@ side's aligned sections, its list and the second pads' lines.
     sends that value; whether a range may stand on the plan's word when two starts agree is a
     question for the rule, which the kit does not answer.
 13. `report.mjs` takes each recorded turn's counters and `wrk` result from the counts `turns.sh`
-    wrote after checking them. For exact 304 workloads it also derives those counts from the raw
-    turn logs and requires the counts and order to match the CSV; it does not reread raw turn
+    wrote after checking them. For exact 2xx and 304 workloads it also derives those counts from the
+    raw turn logs and requires the counts and order to match the CSV; it does not reread raw turn
     logs for other workloads.
 14. It neither declares nor takes the counts of the catalog's `page` and `json` that item 2 asks
     of a plan that reads a probe across placements. The plan file has no field for them, so they

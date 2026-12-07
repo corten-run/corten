@@ -16,7 +16,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { cases } from "../request-cost/requests.mjs";
 import { capture, checkedVerdict, compare, create, handoff, masked, Refusal, sha256, turn } from "./answers.mjs";
-import { starts } from "./mask.mjs";
+import { starts, stated } from "./mask.mjs";
 import { problems } from "./plan.mjs";
 import { checkScript, headerBytes, maskBytes, readBatch, requestScript, wireBytes, wireProof } from "./request.mjs";
 
@@ -74,6 +74,28 @@ const refused = (p, word) => p.then(() => assert.fail(`not refused (${word})`), 
 const compared = (ports, more = {}) => compare({ dir: fresh(), ports, path: "/page", lines: [], status: 200, mask: [], say: () => {}, ...more });
 
 const POST = { method: "POST", path: "/root/../page?x=1", headers: ["Content-Type: text/plain"], body: "é\0", batch: 3 };
+
+test("only a well-formed final header value can be hidden by the mask", () => {
+  const head = (age, extra = "") => `HTTP/1.1 200 OK\r\nAge:\t${age} \r\n${extra}\r\n`;
+  const one = head(1), two = head(2);
+  const plain = [{ header: "age" }], ranged = [{ header: "age", range: [0, 3] }];
+  for (const mask of [plain, ranged]) {
+    const hide = (raw) => masked(Buffer.from(raw, "latin1"), mask);
+    assert.deepEqual(starts(mask, one, two), []);
+    assert.deepEqual(stated(mask, one), []);
+    assert.deepEqual(hide(one), hide(two));
+    for (const byte of ["\r", "\x00", "\x7f"]) {
+      const malformed = head(2, `aGe: a${byte}b\r\n`);
+      assert.deepEqual(starts(mask, one, malformed), ["age: malformed value in the final response"]);
+      assert.deepEqual(stated(mask, malformed), ["age: malformed value in the final response"]);
+      assert.ok(hide(malformed).includes(`aGe: a${byte}b\n`));
+    }
+    const elsewhere = `HTTP/1.1 103 Early Hints\r\nAge: a\rb\r\n\r\n${one}Age: c\rd\r\n`;
+    assert.deepEqual(stated(mask, elsewhere), []);
+    assert.ok(hide(elsewhere).includes("Age: a\rb\n"));
+    assert.ok(hide(elsewhere).includes("Age: c\rd\n"));
+  }
+});
 const CHUNKED = { ...POST, chunked: [1, 2] };
 const frame = (body, { status = "200 OK", age = 2 } = {}) =>
   Buffer.concat([Buffer.from(`HTTP/1.1 ${status}\r\nContent-Length: ${Buffer.byteLength(body)}\r\nAge: ${age}\r\n\r\n`), Buffer.from(body)]);
@@ -263,7 +285,7 @@ test("a masked header's stated range is held by the final response's header line
   // Age in the 103 alone: the final 200 sends none, which is not once.
   const hinted = await raw("HTTP/1.1 103 Early Hints\r\nAge: 1\r\n\r\nHTTP/1.1 200 OK\r\n");
   t.after(hinted.close);
-  await refused(compare({ dir: fresh(), ports: [hinted.port, hinted.port], path: "/page", lines: [], status: 200, mask, say: () => {} }), "a masked header is not within the range the plan states: A: age: sent 0 times, not once");
+  await refused(compare({ dir: fresh(), ports: [hinted.port, hinted.port], path: "/page", lines: [], status: 200, mask, say: () => {} }), "an answer fails the plan's header mask: A: age: sent 0 times, not once");
   // Age in the final 200, within the range, and an interim 103 that sends one out of it: the
   // final one is held to the range, and the interim block stays in the headers compared, its Age
   // unmasked: only the final block's is shown to differ between starts.
@@ -281,7 +303,7 @@ test("the final response is its block alone: a line inside it that reads like a 
   const embedded = await raw("HTTP/1.1 200 OK\r\nAge: 99\r\nHTTP/1.1 200 : x\r\nAge: 2\r\n");
   t.after(embedded.close);
   assert.equal((await capture(embedded.port, "/page", [], join(fresh(), "x"))).line, "HTTP/1.1 200 OK");
-  await refused(compare({ dir: fresh(), ports: [embedded.port, embedded.port], path: "/page", lines: [], status: 200, mask, say: () => {} }), "a masked header is not within the range the plan states: A: age: sent 2 times, not once");
+  await refused(compare({ dir: fresh(), ports: [embedded.port, embedded.port], path: "/page", lines: [], status: 200, mask, say: () => {} }), "an answer fails the plan's header mask: A: age: sent 2 times, not once");
   // A chunked answer whose trailers curl writes after the final block's blank line, kept in the
   // headers compared and read by neither mask check, even a trailer that reads like a status line.
   const chunked = async (head, trailers) => {
@@ -292,7 +314,7 @@ test("the final response is its block alone: a line inside it that reads like a 
   };
   for (const trailers of ["Age: 2\r\n", "HTTP/1.1 200 : x\r\nAge: 2\r\n"]) {
     const port = await chunked("", trailers), dir = fresh();
-    await refused(compare({ dir, ports: [port, port], path: "/page", lines: [], status: 200, mask, say: () => {} }), "a masked header is not within the range the plan states: A: age: sent 0 times, not once");
+    await refused(compare({ dir, ports: [port, port], path: "/page", lines: [], status: 200, mask, say: () => {} }), "an answer fails the plan's header mask: A: age: sent 0 times, not once");
     assert.ok(readFileSync(join(dir, "A.raw-headers"), "latin1").endsWith(`\r\n\r\n${trailers}`), trailers);
   }
   const port = await chunked("Age: 2\r\n", "Age: 9\r\n"), dir = fresh();
@@ -718,11 +740,44 @@ test("an error workload must bind its exact timed status; ordinary GET scripts s
   r.countStatus = 500;
   assert(problems(plan).some(x => x.includes("must match")));
   assert.throws(() => checkScript(r, exact), /not the kit's script/);
-  for (const invalid of [200, 600, 404.5, "404", null]) {
+  for (const invalid of [199, 204, 205, 301, 399, 600, 404.5, "404", null]) {
     r.countStatus = invalid;
     assert(problems(plan).length);
     assert.throws(() => requestScript(r), /invalid request.countStatus/);
   }
+});
+
+test("an exact successful workload seals its script and requires the declared status", () => {
+  const plan = JSON.parse(readFileSync(join(here, "example/plan.json")));
+  const w = plan.workloads[0], r = w.request;
+  const get = requestScript(r);
+  const refusal = requestScript({ ...r, countStatus: 404 });
+  assert.deepEqual(get, readFileSync(join(here, "get.lua")));
+  assert.deepEqual(refusal, Buffer.from(readFileSync(join(here, "refusal.lua"), "utf8").replace("EXPECTED_STATUS", "404")));
+  w.status = 206;
+  r.countStatus = 206;
+  assert.deepEqual(problems(plan), []);
+  const exact = requestScript(r);
+  assert.match(exact.toString(), /status == 206/);
+  assert.throws(() => checkScript(r, get), /not the kit's script/);
+  assert.throws(() => checkScript(r, refusal), /not the kit's script/);
+  assert.deepEqual(checkScript(r, exact), { script: sha256(exact), replies: 1 });
+  const dir = fresh(), saved = join(dir, "plan.json"), lua = join(dir, "request.lua");
+  writeFileSync(saved, JSON.stringify(plan));
+  writeFileSync(lua, exact);
+  const admit = status => spawnSync(process.execPath,
+    [join(here, "answers.mjs"), "wire", "start", saved, w.name, lua, status,
+      r.path, join(dir, "headers.txt"), join(dir, "mask.json")], { encoding: "utf8" });
+  const accepted = admit("206"), refused = admit("200");
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.match(accepted.stdout, /^yes\s*$/);
+  assert.equal(refused.status, 1, refused.stderr);
+  assert.match(refused.stderr, /effective status differs/);
+  r.countStatus = 200;
+  assert(problems(plan).some(x => x.includes("must match")));
+  r.countStatus = 206;
+  r.batch = 2;
+  assert(problems(plan).some(x => x.includes("one request per write")));
 });
 
 test("a closing refusal is only one reply to a two-request batch", async (t) => {
@@ -734,24 +789,29 @@ test("a closing refusal is only one reply to a two-request batch", async (t) => 
   assert.throws(() => requestScript({ ...r, countStatus: 404 }), /one request per write/);
 });
 
-test("wrk distinguishes the expected refusal from another error or an unexpected success", {
+test("wrk counts an exact status, not just the aggregate status class", {
   skip: process.env.CORTEN_TEST_WRK !== "1" && "set CORTEN_TEST_WRK=1 on a host with wrk",
 }, async () => {
   const dir = fresh(), script = join(dir, "request.lua");
-  writeFileSync(script, requestScript({ path: "/", headers: [], countStatus: 404 }));
-  for (const other of [404, 500, 200]) {
+  for (const [expected, other] of [[404, 404], [404, 500], [404, 200], [206, 206], [206, 200], [206, 500], [200, 200], [200, 206]]) {
+    const range = expected === 206;
+    writeFileSync(script, requestScript({ path: "/asset", headers: range ? ["Range: bytes=0-0"] : [], countStatus: expected }));
     let n = 0;
     const s = await serving((_, res) => {
-      res.writeHead(++n === 5 ? other : 404, { "Content-Length": "1" });
+      const status = ++n === 5 ? other : expected;
+      res.writeHead(status, { "Content-Length": "1", ...(status === 206 ? { "Content-Range": "bytes 0-0/2" } : {}) });
       res.end("3");
     });
     try {
       const output = await new Promise((resolve, reject) => execFile("wrk",
-        ["-t2", "-c4", "-d1s", "-s", script, `http://127.0.0.1:${s.port}/`], { timeout: 10000 },
+        ["-t2", "-c4", "-d1s", "-s", script, `http://127.0.0.1:${s.port}/asset`],
+        { timeout: 10000, env: { ...process.env, PLACEMENT_REQUEST_PORT: String(s.port) } },
         (err, stdout) => err ? reject(err) : resolve(Buffer.from(stdout))));
       assert(n > 5);
-      if (other === 404) assert(Number(turn(Buffer.from(PERF), output, "cycles:u", "loopback").requests) > 5);
-      else assert.throws(() => turn(Buffer.from(PERF), output, "cycles:u", "loopback"), /errors in loopback/);
+      assert(s.asked.every(q => q.url === "/asset" && q.names.includes("Range") === range));
+      if (other === expected) assert(Number(turn(Buffer.from(PERF), output, "cycles:u", "loopback").requests) > 5);
+      else assert.throws(() => turn(Buffer.from(PERF), output, "cycles:u", "loopback"),
+        /errors in loopback: requests [1-9]\d*, connect 0, read 0, write 0, status 1, timeout 0$/);
     } finally { await s.close(); }
   }
 });
