@@ -1565,7 +1565,9 @@ async fn an_idempotency_key_commits_once_even_when_retries_race() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_mismatched_upsert_rolls_back_rows_sequence_outbox_and_idempotency() {
-    let Some((db, _)) = urls() else { return eprintln!("skipped: set CORTEN_TEST_DATABASE_URL and CORTEN_TEST_NATS_URL") };
+    let Ok(db) = std::env::var("CORTEN_TEST_DATABASE_URL") else {
+        return eprintln!("skipped: set CORTEN_TEST_DATABASE_URL");
+    };
     let pool = pool(&db).await;
     let (feed, idem) = (key("differentupsert"), key("differentupsertkey"));
     new_feed(&pool, &feed).await;

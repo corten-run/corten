@@ -775,6 +775,7 @@ mod tests {
         let feed = feed();
         let _ = body_text(feed.snapshot()).await;
         let mut live = feed.live(cursor(&feed, 0)).into_body();
+        assert_eq!(read_events(&mut live, 1).await, "retry: 1000\n\n");
         let write = catch_unwind(AssertUnwindSafe(|| {
             feed.write(|tx| tx.get_mut("i2").unwrap().id = "moved".into());
         }));
@@ -810,6 +811,7 @@ mod tests {
     async fn removing_and_inserting_under_a_new_id_publishes_both_in_one_patch() {
         let feed = feed();
         let mut live = feed.live(cursor(&feed, 0)).into_body();
+        assert_eq!(read_events(&mut live, 1).await, "retry: 1000\n\n");
         feed.write(|tx| {
             let mut row = tx.remove("i2").unwrap();
             row.id = "moved".into();
