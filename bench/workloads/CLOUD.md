@@ -2255,9 +2255,9 @@ monitor bindings before using its exact approval hash. The sealed
 `00-fullstack-browser-timing` journal must show an observed command exit 1 as
 well as a wrapper exit 1. The proof accounts for the exact `w175` work root;
 any other work roots, missing evidence or current activity refuse.
-For r175 only, the reader streams the larger host sample journal within the
-existing lifetime budget for samples and process records. The r78 file bound
-and the identity and empty-boundary checks are unchanged.
+For pinned Browser attempts the reader streams the larger host sample journal
+within the existing lifetime budget for samples and process records. The r78
+file bound and the identity and empty-boundary checks are unchanged.
 
 The cloud contract and remote generator must still match the measured source
 byte for byte. Only this r175 exit-one action accepts the exact registry delta
@@ -2271,6 +2271,15 @@ Until absence is recorded, continuation refuses; after that it may use the
 retirement receipt, not r175 as a qualified result. A pinned slot restored after
 admission also refuses a successor at dispatch, before its create request is
 sent. No repack, native validation or publication is authorized.
+
+The same path admits only the dedicated monitored Browser r191 at
+`b89c0b7d9d480ff69c54859276441c42c110bf3b`. Use r191 in the preview command and
+require policy `r191-fullstack-browser-sealed-exit-one-retirement-only` and the
+exact `w191` root. Its measured and successor registry and job-source bytes
+must either match or both match the pinned source digests for the opt-in Live
+runtime receipt change. The unmarked r191 job, packer and unit are identical
+across that change. All archive, launch, monitor and retirement checks still
+apply; this does not make r191 a result.
 
 ### Earlier Failed Native Migrations
 
