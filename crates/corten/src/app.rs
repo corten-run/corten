@@ -2450,7 +2450,17 @@ pub(crate) fn prepare_owned_tcp(
     workers: &[tokio::runtime::Handle],
     watch: ClosingWatch,
 ) -> WorkerPlan<tokio::net::TcpStream, std::net::SocketAddr> {
-    let Some(local) = duplicate_tcp(listeners.iter(), workers) else {
+    prepare_owned_tcp_with(listeners, workers, watch, |sockets, workers| duplicate_tcp(sockets.iter(), workers))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn prepare_owned_tcp_with(
+    listeners: Vec<tokio::net::TcpListener>,
+    workers: &[tokio::runtime::Handle],
+    watch: ClosingWatch,
+    duplicate: impl FnOnce(&[tokio::net::TcpListener], &[tokio::runtime::Handle]) -> Option<Vec<Vec<tokio::net::TcpListener>>>,
+) -> WorkerPlan<tokio::net::TcpStream, std::net::SocketAddr> {
+    let Some(local) = duplicate(&listeners, workers) else {
         return shared_accepts(listeners, workers.len(), watch);
     };
     let ready = local.into_iter().map(|sockets| {
@@ -2514,6 +2524,7 @@ pub(crate) fn stop_worker_sockets(listeners: &[tokio::net::TcpListener]) {
 }
 
 pub(crate) enum WorkerListener<I, A> {
+    #[cfg(target_os = "linux")]
     Local(Accepts<I, A>),
     Shared(Arc<tokio::sync::Mutex<Accepts<I, A>>>),
 }
@@ -2528,6 +2539,7 @@ where
 
     async fn accept(&mut self) -> (I, A) {
         match self {
+            #[cfg(target_os = "linux")]
             Self::Local(accepts) => accepts.next().await,
             Self::Shared(accepts) => accepts.lock().await.next().await,
         }
