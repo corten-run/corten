@@ -4764,7 +4764,7 @@ fn built_with_body(
     let mut indices = Vec::new();
     let scanned = crate::h1::head::scan(&bytes, limit, &mut indices)?.expect("a whole head");
     assert_eq!(scanned.len, bytes.len(), "{head:?} is one head");
-    crate::h1::head::build(&bytes, scanned, &indices, &mut None, body, &mut None, false)
+    crate::h1::head::build(&bytes, scanned, &indices, &mut None, body)
 }
 
 /// A head's lines as a request's map holds them: each name's text and each value, in the map's
@@ -5032,7 +5032,7 @@ fn the_names_that_frame_a_request_or_its_connection_are_read_in_any_spelling() {
         let mut indices = Vec::new();
         let scanned = crate::h1::head::scan(&bytes, 64 * 1024, &mut indices).ok().flatten().expect(&name);
         let mut offered = None;
-        crate::h1::head::build(&bytes, scanned, &indices, &mut None, &mut None, &mut offered, true).expect(&name);
+        crate::h1::head::build(&bytes, scanned, &indices, &mut None, &mut None).expect(&name).offer(&mut offered, true);
         assert!(offered.is_some(), "{name}");
     }
     for name in ["connection", "Connection", "CONNECTION", "cOnNeCtIoN"] {

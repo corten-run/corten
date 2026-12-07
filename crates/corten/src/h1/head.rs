@@ -169,7 +169,7 @@ pub(crate) struct Head {
 
 impl Head {
     #[inline]
-    pub(super) fn offer(&mut self, switch: &mut Option<super::SwitchRequest>, tunnels: bool) {
+    pub(crate) fn offer(&mut self, switch: &mut Option<super::SwitchRequest>, tunnels: bool) {
         if let Some(expects) = self.offer {
             switch_request(switch, &mut self.parts, expects, tunnels);
         }
