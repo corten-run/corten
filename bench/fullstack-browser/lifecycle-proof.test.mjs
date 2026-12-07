@@ -201,7 +201,7 @@ test("real no-JS document replacement proves only platform retirement and journa
     else {
       res.setHeader("content-type", "text/html");
       if (req.url.startsWith("/before?")) res.setHeader("Link", "</site.css>; rel=preload; as=style; nopush, </alternate?token=HEADER-CANARY>; rel=alternate");
-      res.end('<!doctype html><html lang="en-US"><head><link rel="stylesheet" href="/site.css"><link rel="modulepreload" href="/module.js"><link rel="preload" as="fetch" type="application/wasm" href="/page.wasm?secret=WASM-CANARY" crossorigin></head><body>Actual native document</body></html>');
+      res.end('<!doctype html><html lang="en-US"><head><link rel="icon" href="data:,"><link rel="stylesheet" href="/site.css"><link rel="modulepreload" href="/module.js"><link rel="preload" as="fetch" type="application/wasm" href="/page.wasm?secret=WASM-CANARY" crossorigin></head><body>Actual native document</body></html>');
     }
   });
   server.listen(0, "127.0.0.1"); await once(server, "listening");
@@ -224,6 +224,11 @@ test("real no-JS document replacement proves only platform retirement and journa
       await page.goto(base + "/after"); await observe();
       await journal.finishObservation({ observationMs: 25, realms: [before.realm] });
       const snapshot = journal.snapshot(), options = { realm: before.realm, retiredAt, observationMs: 25 }, original = JSON.stringify(snapshot);
+      for (const doc of snapshot.documents) {
+        assert.deepEqual(doc.preloads.map((p) => p.path), ["/module.js", "/page.wasm"]);
+        assert.ok(doc.assets.some((a) => a.type === "Stylesheet" && a.path === "/site.css"));
+      }
+      assert.ok(!snapshot.events.some((e) => e.event === "Network.requestWillBeSent" && e.path === "/favicon.ico"));
       const proof = validatePlatformRetirement(snapshot, options);
       assert.equal(proof.outcome, "proved", JSON.stringify(proof.reasons));
       assert.ok(snapshot.events.every((row) => row.startupOmnibox !== true && !row.targets?.some((target) => target.startupOmnibox === true)));
