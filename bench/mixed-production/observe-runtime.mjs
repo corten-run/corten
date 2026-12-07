@@ -38,11 +38,16 @@ export async function captureLocalRuntime(summary, docker, { clock = () => runCl
         || info.Config.Labels["run.corten.marketplace.dirty"] !== "false") throw unbound();
 
     const runId = `mixed-version-${randomBytes(12).toString("hex")}`;
+    const removed = new Set();
     const resources = ownedResources({
       owner, runId, clock: clock(), timeout: commandBound,
       labels: ["--label", "agent.owner=codex", "--label", `agent.task=${runId}`],
       describe: () => "Docker operation failed",
-      docker: (command, opts) => docker(command, command[0] === "start" ? { ...opts, maxStdoutBytes } : opts),
+      docker: async (command, opts) => {
+        const output = await docker(command, command[0] === "start" ? { ...opts, maxStdoutBytes } : opts);
+        if (command[0] === "rm" && command[3] === output) removed.add(output);
+        return output;
+      },
     });
     try {
       const id = await resources.container([
@@ -60,7 +65,11 @@ export async function captureLocalRuntime(summary, docker, { clock = () => runCl
     } finally {
       try {
         const record = await resources.teardown();
-        if (!record.complete || record.remaining?.containers !== 0 || record.remaining.networks !== 0) throw unbound();
+        // Empty listings cannot prove deletion: the same local socket can
+        // now reach a replacement daemon. This probe never uses --rm.
+        if (!record.complete || record.remaining?.containers !== 0 || record.remaining.networks !== 0
+            || [...record.created, ...record.recovered].some(({ id }) => !removed.has(id))
+            || record.unacknowledged.length && removed.size === 0) throw unbound();
       } catch {
         cleanupFailure = new CleanupUnconfirmed(runId);
         throw unbound();
@@ -76,7 +85,8 @@ export async function runtimeObservationCli(args, { folderRoot = root, io } = {}
   assert.ok(typeof round === "string" && /^w[1-9]\d*$/.exec(round)?.[0] === round
     && (args.length === 1 || args.length === 2 && mode === "--verify"), "use a local wN round, optionally with --verify");
   const folder = join(folderRoot, round);
-  const summary = JSON.parse(readFileSync(join(folder, "summary.json"), "utf8"));
+  const summaryPath = join(folder, "summary.json");
+  const source = readFileSync(summaryPath, "utf8"), summary = JSON.parse(source);
   assert.ok(summary?.round === round, "Mixed runtime observation round differs from the local path");
   const path = join(folder, file);
   if (mode === "--verify") {
@@ -102,6 +112,7 @@ export async function runtimeObservationCli(args, { folderRoot = root, io } = {}
       }
     });
     assert.ok(!local.interrupted, "Mixed runtime observation interrupted");
+    assert.ok(readFileSync(summaryPath, "utf8") === source, "Mixed runtime observation summary changed during capture");
     writeFileSync(path, JSON.stringify(receipt, null, 2) + "\n", { flag: "wx" });
   } finally {
     if (!io) local.dispose();

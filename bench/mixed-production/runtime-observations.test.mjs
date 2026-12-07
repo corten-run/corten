@@ -180,6 +180,18 @@ test("local capture reconciles a late owned create but refuses to start or delet
   assert.ok(!foreign.calls.some(([argv]) => argv[0] === "start" || argv[0] === "rm"));
 });
 
+test("absence on a replacement daemon at the same address cannot confirm probe removal", async () => {
+  const original = dockerFixture(), cleanup = [];
+  await assert.rejects(captureLocalRuntime(round(), (argv, opts) => {
+    if (!opts.cleanup) return original.docker(argv, opts);
+    cleanup.push(argv);
+    assert.ok(argv[0] === "ps" || argv[0] === "network" && argv[1] === "ls");
+    return "";
+  }), /cleanup unconfirmed/);
+  assert.ok(cleanup.length > 0);
+  assert.equal(original.present, true);
+});
+
 test("the standalone CLI saves one sidecar, verifies without Docker, and does not overwrite", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "mixed-runtime-test-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -207,6 +219,16 @@ test("the standalone CLI saves one sidecar, verifies without Docker, and does no
   await assert.rejects(runtimeObservationCli(["w7"], { folderRoot: dir, io: signal }), /interrupted/);
   assert.equal(interrupted.present, false);
   assert.equal(existsSync(receipt), false);
+  const changed = dockerFixture(), replacement = JSON.stringify({ ...round(), runId: "mixed-w7-87654321" });
+  const readChanged = io(changed);
+  await assert.rejects(runtimeObservationCli(["w7"], { folderRoot: dir, io: { command(binary, args, opts) {
+    if (args[2] === "start") writeFileSync(source, replacement);
+    return readChanged.command(binary, args, opts);
+  } } }), /summary changed during capture/);
+  assert.equal(changed.present, false);
+  assert.equal(readFileSync(source, "utf8"), replacement);
+  assert.equal(existsSync(receipt), false);
+  writeFileSync(source, summary);
   const fixture = dockerFixture();
   const extraDaemon = dockerFixture();
   let ambient = linuxSocket, resolutions = 0;
