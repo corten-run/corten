@@ -38,6 +38,10 @@ way is handed `provision.sh`, `nginx.conf` and the service file as it starts (cl
 runs them itself: the first one once the site's name reaches it, and one that replaces another
 with that one's certificate and release, before the address moves to it.
 
+The workflow pins one OpenTofu version for both checks and apply. The pull request check
+initializes with the backend disabled and the provider lock read-only; merging a workflow pin
+change into `main` still triggers the normal apply.
+
 1. In DigitalOcean, make an API token and a Spaces access key. The token makes and removes
    droplets, reserved addresses, firewalls, tags, and domains with their records; one with
    full access is the simple choice. A Spaces key with full access lets the workflow make the
