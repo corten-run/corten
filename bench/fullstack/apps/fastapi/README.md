@@ -14,12 +14,15 @@ Their implementation and error semantics are unchanged by the marketplace page l
 
 ## OpenTelemetry compatibility
 
-FastAPI 0.165.0 passes logger metadata positionally; OpenTelemetry 1.46.0 requires
-keywords, so the middleware returns HTTP 500 before the route runs. Keep telemetry
-enabled and pin `opentelemetry-api` to 1.45.3. The resolver brings the SDK and OTLP
-HTTP exporter back to 1.45.3 with it. FastAPI 0.165.1 still has the positional call.
-Revisit the pin when FastAPI supports the newer signature; check the production
-image with `pip check` and the Catalog and Marketplace fixture and API gates.
+FastAPI 0.165.1 passes logger metadata positionally. OpenTelemetry 1.46.0
+requires keywords, which makes the middleware return HTTP 500 before the route
+runs. [OpenTelemetry 1.46.1](https://github.com/open-telemetry/opentelemetry-python/releases/tag/v1.46.1)
+restores positional arguments. Keep telemetry enabled and pin `opentelemetry-api`
+to that fixed patch. Verify future updates in the production image with `pip check`
+and the Catalog and Marketplace fixture and API gates.
+
+The pin affects images built from this source. Earlier results and saved
+reservations keep their measured dependencies; no performance effect was measured.
 
 ## Marketplace page request lifetime
 

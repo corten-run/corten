@@ -1,7 +1,6 @@
-//! An HTTP/1.1 server connection of Corten's own, in the place of hyper's
-//! (`hyper::server::conn::http1`) on a server whose app asked for it
-//! ([`crate::App::own_http1`]). Why it is here, what would make it the default and what would take
-//! it out again: `docs/design.md#choice-own-http1`.
+//! Corten's default HTTP/1.1 server connection. An app can select hyper's instead
+//! ([`crate::App::own_http1`]). Why it is the default and what would take it out again:
+//! `docs/design.md#choice-own-http1`.
 //!
 //! [`serve`] is one connection: a loop that reads a request's head ([`head`]), calls the
 //! connection's service with it, reads the request's body as the app asks for it ([`body`]),
@@ -978,12 +977,14 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                             #[cfg(test)]
                             ENDS_SEEN.set(ENDS_SEEN.get() + usize::from(self.eof));
                         }
-                        // Never the header timeout's ([`Conn::end_read`]): the watch expires a
-                        // connection only while it is idle, from the flush of its last answer to
-                        // the next head, and a look is made only while a request is answered or
-                        // behind answers not yet flushed. Telling them apart here costs every
-                        // request (`close-own`, `docs/design.md#own-http1-half-close`).
-                        Err(error) => return Err(self.fail_read(error)),
+                        // The watch expires only while idle: from accept to the first head, or
+                        // from the last answer's flush to the next head. A look runs only while
+                        // a request is answered or behind unflushed answers. A release check here
+                        // raised the `close-own` instruction count (`docs/design.md#own-http1-half-close`).
+                        Err(error) => {
+                            debug_assert!(!crate::watch::header_timed_out(&error));
+                            return Err(self.fail_read(error));
+                        }
                     }
                 }
             }
@@ -999,10 +1000,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         error
     }
 
-    /// A look's read ended in `error`. The header timeout's ([`crate::watch::header_timed_out`])
-    /// is the server's own limit, not a read the transport failed: it ends the reading as a clean
-    /// end does, and the connection closes as it then does. Any other is a failed read
-    /// ([`Conn::fail_read`]).
+    /// A look past an abandoned upload failed. As a defense, treat a header timeout
+    /// ([`crate::watch::header_timed_out`]) as a clean end, though this look does not run while
+    /// idle. Any other error is a failed read ([`Conn::fail_read`]).
     #[cold]
     #[inline(never)]
     fn end_read(&mut self, error: io::Error) -> io::Result<()> {
@@ -1104,8 +1104,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// and if all of it went, the write side is shut, once and without waiting (over TLS, its
     /// `close_notify`). The socket is then dropped: a writer that takes neither does not hold the
     /// connection, and no closing drain follows. Every way a read error ends the connection comes
-    /// here: a delivery's look that finds it ([`Conn::poll_deliver`]), and a close after it
-    /// ([`Conn::close`]). It hands back `error`, which ends what called it.
+    /// here: the read for a head, a delivery's look that finds it ([`Conn::poll_deliver`]), or
+    /// a close after a failed read ([`Conn::close`]). It hands back `error` to its caller.
     #[cold]
     #[inline(never)]
     fn offer(&mut self, cx: &mut Context<'_>, error: io::Error) -> io::Error {
@@ -1608,6 +1608,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         self.begun = self.mark();
         let written = head::write(&mut self.out, parts.status, parts.version, &mut parts.headers, known, asked);
         if written.is_ok() {
+            // The next request's headers are built in this map: none of this answer's may remain.
+            debug_assert!(parts.headers.is_empty());
             self.cached = Some(parts.headers);
         }
         (body, written.ok())
@@ -2096,28 +2098,22 @@ where
                         return None;
                     }
                 }
-                let read = poll_fn(|cx| {
+                let ended = poll_fn(|cx| {
                     let read = conn.poll_head(cx, closing, first);
                     conn.waited |= read.is_pending();
-                    read
-                });
-                // Nothing the match binds is held across the waits below it, which every connection
-                // would then have room for.
-                let ended = match read.await {
-                    Ok(count) => count == 0,
-                    // A read that failed is the connection's end, behind unread bytes too (part of
-                    // the next head): the answers made are offered once, in the first poll of the
-                    // close, and nothing waits for more. The header timeout is the server's own
-                    // limit, not a failed read, and ends the connection as below.
-                    Err(error) => {
-                        if !crate::watch::header_timed_out(&error) {
-                            conn.fail_read(error);
-                            conn.end_with(End::Failed).await;
-                            return None;
+                    read.map(|read| match read {
+                        Ok(count) => Some(count == 0),
+                        Err(error) if crate::watch::header_timed_out(&error) => Some(true),
+                        // Even behind part of a head, offer the answers once. Nothing may wait
+                        // after this read failed, so the offer needs no separate closing future.
+                        Err(error) => {
+                            drop(conn.fail_read(error));
+                            conn.offer(cx, io::ErrorKind::ConnectionAborted.into());
+                            None
                         }
-                        true
-                    }
-                };
+                    })
+                })
+                .await?;
                 // The client is done, the header timeout has passed, a send failed, or the server
                 // is shutting down. The complete answers still go out, and the close waits for
                 // them and for its shutdown under the send timeout. If delivery waits, keep

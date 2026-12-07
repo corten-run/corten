@@ -771,6 +771,24 @@ The old attempt remains `retained-download`, not retired or a result. Nothing
 here authorizes collecting, repacking or deleting it, or running offline. Only
 the new round's own collected and verified evidence can qualify the group.
 
+If separate operator cleanup has already removed the exact original allocation
+after the named replacement launched, an independent review can record that
+absence without modifying the retained records. The review binds the old
+reservation, stopped collector tree, original guest and terminal archive hash,
+the unchanged replacement launch, and an exact-ID 404 plus a complete
+same-account inventory. Keep the reviewed operator proof and raw archive
+outside Git and the attempt. While dispatch is stopped, publish an exclusive
+`receipts/retained-download-retired.json` in the original slot:
+`{ schema: "benchmark-retained-download-retired/v1", retainedReceiptSha256,
+abandonmentSha256, replacementLaunchSha256, archiveSha256, operatorProofSha256 }`.
+Use the new review's proof hash, not either earlier review's. If the original
+collector saved an archive hash, the new record must match it.
+This is only an allocation-custody record. It grants no collect, DELETE,
+same-group retry, publication or qualification. The original stays in the
+history, but does not count as a live peer. Before a later allocation the
+controller rechecks this record and its original bindings and requires a fresh
+complete same-account census without the old ID, name or owner tag.
+
 If the exact named replacement consumed that unchanged proof and was
 subsequently retired with verified native-failure evidence and confirmed
 destruction, a still-unqualified group can prepare a normal higher monitored
@@ -970,6 +988,26 @@ This does not change the measured workload window or qualify older evidence:
 replay uses the measured checkout, and r68 does not contain the terminal and
 executable proof needed for a settle.
 
+### Live Runtime Observations (Opt-In)
+
+For a new single-group continuation of `live-delivery` or `recoverable-live`,
+add `--runtime-observations` at `--prepare`. Do not add it at detach or combine
+it with `--offline-handoff`. The manifest saves `single.runtimeObservations: true`
+for approval and preflight. The bootstrap marker, native entry, measured recipe,
+and collected inspection must agree with that opt-in. Jobs without it keep their
+existing command and receipt schema, including when replaying earlier attempts.
+
+The probe runs on the owned application container after each app's workload
+windows. Live Delivery samples its workload end before the last probe, then
+publishes the marker only with a complete workload. It does not change the
+window placement or qualification rules.
+It does add post-window work under the host observer, so it does not establish
+unchanged total wall time. Do not retrofit or rerun saved groups for this option.
+Successor replay reads the approved measured commit. It adds the two modules
+only when that commit's sealed worker admits them. A worker that admits Live
+receipts requires both; an older worker keeps its original source budget, and
+an import outside the captured closure still refuses replay.
+
 ### Offline handoff
 
 For a **new single-group continuation attempt**, add `--offline-handoff` to
@@ -1018,6 +1056,15 @@ it was not reproduced on a benchmark host. It is separate from the
 post-terminal failure in
 [#2051 Marketplace r65 completes timing but the post-terminal drain probe refuses](https://github.com/corten-run/corten/issues/2051).
 r62 remains an invalid attempt.
+
+The offline readback verifier also accepts the exact explicit OR form of the
+same TCP flag mask emitted by nftables 1.1.3 (Debian 13) and 1.1.6 (Ubuntu
+26.04). The recorded 1.0.9 readback and its replay are unchanged. This does
+not match arbitrary expressions or normalize differences between the start
+and end of a phase. The rule order, flags, actions, handles, metadata and
+counter checks remain in force. The hosted socket-stdin negative stays
+specific to 1.0.9; the real installation and policy checks are not skipped
+on the newer versions. This does not move any benchmark host to a newer OS.
 
 A fence refusal names only a fixed step and class, never host text: an `nft`
 call failure names its operation (`install`, `install readback`,
@@ -1557,6 +1604,42 @@ observations or a running unit preserves the host. Fleet output reports
 `setup-failed-retired`; repeat collection checks the same receipt and absence,
 without another DELETE. Native-started jobs use the separate collection and
 custody paths above. No retirement path can delete a running benchmark.
+
+### Record An Absent Failed Browser Launch
+
+If an operator has already removed the exact host after a failed bootstrap-marker
+read, use this separate collection only for an independent, monitored Fullstack
+Browser attempt with the original marker request still unacknowledged and no
+monitor registration. A marker already recovered through the separate marker collect
+cannot use this route. First account for the original local process tree as above.
+No retained locks are taken over. Supply the preserved guest `results.tgz` from
+that attempt and its independently verified SHA-256. From a clean, reviewed
+controller merged to main, preview and then approve the same command:
+
+```sh
+node bench/workloads/cloud-production.mjs ROUND --state-dir ABSOLUTE_CHILD_ROOT --collect --absent-launch-archive ABSOLUTE_RESULTS_TGZ --absent-launch-sha256 VERIFIED_SHA256 --absent-launch-id EXACT_DROPLET_ID --print-approval
+node bench/workloads/cloud-production.mjs ROUND --state-dir ABSOLUTE_CHILD_ROOT --collect --absent-launch-archive ABSOLUTE_RESULTS_TGZ --absent-launch-sha256 VERIFIED_SHA256 --absent-launch-id EXACT_DROPLET_ID --approve-reviewed-merged-ready REVIEWED_EXACT_HASH
+```
+
+The bounded archive must bind the reservation, match the measured commit in
+`host.txt`, and match the saved helper digest. Each earlier acknowledged command
+requires its request, registration and result, bound to the saved ledger.
+Registrations and receipts must name the saved invocation and host on one boot;
+the result must match the saved exit and any archived receipt. The archive must
+retain the final marker request and its watcher failure without a drain receipt,
+an empty campaign, and the final `native-entry` exit 2 at the source line from
+the acknowledged uploaded job.
+The apply checks the saved account before and after one exact-ID GET; only 404
+can record `destroyedAt`. It sends no SSH or DELETE and records no deletion
+intent, native result, or qualification. It keeps the original archive and
+extraction, records `failed-setup-host.json`, and exits 1 for the retired failure.
+Fleet and continuation verify that evidence as `setup-failed-retired`. State
+saves the receipt digest before publishing the receipt. After an interruption,
+account for any retained lock as above and preview again with the same archive.
+The retry requires a fresh 404 and accepts a published receipt only if it matches
+the saved digest. If the archive or receipt still has its publication stage, the
+retry removes the stage only when both names link to the same file and its bytes
+match the approved archive digest or saved receipt digest, respectively.
 
 For failure before monitor registration, an archived
 `control/watch-failure-<id>.json` is never a receipt. Only the exact record the
@@ -3101,6 +3184,14 @@ attempt or package installation. Unconfirmed settlement ends the job without
 a retry. Install commands and native timing are unchanged, and unmarked
 reservations regenerate their original job, packer and unit bytes. This bounds
 the setup failure seen in r154; the archived timeout did not identify a mirror.
+
+New controlled prelogin v5 reservations also save
+`suspendBootstrapNeedrestart: true`. The job exports `NEEDRESTART_SUSPEND=1`
+before its first APT command and unsets it after the last package setup step.
+This prevents needrestart from restarting services such as sshd during bootstrap
+and breaking the marker watcher's listener ancestry check. It does not change
+that check or set a host-wide policy. Earlier reservations without this marker
+regenerate their original job, packer and unit bytes.
 
 The EXIT handler retains the original failure and packages the terminal logs.
 The production adapter also names campaign-directory, source-cleanliness and

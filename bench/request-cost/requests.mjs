@@ -1,6 +1,38 @@
 // The requests the kit sends, the answer each must get, and how a connection's bytes are split
-// into answers.
+// into answers. Placement copies and hashes this one file, so it has no local imports.
 import zlib from "node:zlib";
+
+export const CONTINUE = "HTTP/1.1 100 Continue\r\n\r\n";
+export const OFFER_REPLIES = 16;
+const DISCARD_CAP = 24 * 1024;
+
+/** @param {number} port @param {boolean} atCap */
+export function abandonedUpload(port, atCap) {
+  const head = Buffer.from(`POST /discard HTTP/1.1\r\nHost: localhost:${port}\r\nContent-Length: 32768\r\nExpect: 100-continue\r\n\r\n`);
+  const first = Buffer.from("x");
+  const tail = Buffer.alloc(DISCARD_CAP - Number(!atCap), 0x79);
+  return { head, first, tail };
+}
+
+/** @param {number} port */
+export function resetUpload(port) {
+  const head = Buffer.from(`POST /baseline11?a=1&b=2 HTTP/1.1\r\nHost: localhost:${port}\r\nContent-Type: text/plain\r\nContent-Length: 400\r\nExpect: 100-continue\r\n\r\n`);
+  return { head, first: Buffer.from(" ") };
+}
+
+/** Queue more than the initial read brings in, but less than the bounded closing drain.
+ * @param {number} port */
+export function closingPipeline(port) {
+  const head = `GET /socket HTTP/1.1\r\nHost: localhost:${port}\r\nConnection: close\r\n\r\n`;
+  const tail = `GET /socket HTTP/1.1\r\nHost: localhost:${port}\r\n\r\n`.repeat(128);
+  return { head, tail };
+}
+
+/** @param {number} port */
+function offerRequests(port) {
+  return Buffer.from(Array.from({ length: OFFER_REPLIES }, (_, i) =>
+    `GET /unstaged11?a=${i + 1} HTTP/1.1\r\nHost: localhost:${port}\r\n\r\n`).join(""));
+}
 
 /** The header lines a browser sends with a navigation (Firefox 140's). */
 const BROWSER = [
@@ -87,7 +119,7 @@ const LISTING = /^<!DOCTYPE html><html\b[^>]*><head>.*<title>Listing<\/title>.*<
 const PREFILL_START = /^<!DOCTYPE html><html lang="[a-zA-Z0-9-]+"><head><meta charset="utf-8"><title>Number field prefill<\/title>/;
 const PREFILL_HEAD = /(?:(?:<meta|<link)(?: [a-z][a-z0-9-]*="[^"<>]*")+>|<script(?: [a-z][a-z0-9-]*="[^"<>]*")*>[^<]*<\/script>)*<\/head><body><main><label>Amount/;
 const PREFILL_END = /<\/label><\/main><\/body><\/html>$/;
-const prefill = (/** @type {RegExp} */ input) => new RegExp(PREFILL_START.source + PREFILL_HEAD.source + input.source + PREFILL_END.source);
+export const prefill = (/** @type {RegExp} */ input) => new RegExp(PREFILL_START.source + PREFILL_HEAD.source + input.source + PREFILL_END.source);
 
 /**
  * Each case: the probe's configuration that answers it, its request for a port, and the answer
@@ -96,13 +128,21 @@ const prefill = (/** @type {RegExp} */ input) => new RegExp(PREFILL_START.source
  * `status` overrides the ordinary 200; `allow` is the method list on the bodyless 204.
  * `hosts` is the `HOSTS` the probe is started with (`*`: it answers to any host); without it
  * the probe answers to its own, `localhost` and IP addresses. `own` starts the probe with
- * `App::own_http1(true)` (`PROBE_OWN_HTTP1=1`); without it the switch is off, as an app has it.
+ * `App::own_http1(true)` (`PROBE_OWN_HTTP1=1`); otherwise the probe selects hyper.
  * `before` names a request sent once and checked on the same connection before the case's requests.
- * `turnover` opens a connection per request and reads it through the server's EOF: ordinary close or a 101.
+ * `turnover` opens a connection per request. `reset` reads the answer then resets the socket;
+ * `bodyReset` resets during the upload; the remaining cases read through server EOF.
+ * `quiet` sends a FIN immediately after the request and expects the quiet bound's 503 at that HTTP version.
+ * `replyAfterFin` sends the same FIN but requires a successful reply and a syscall witness in the count.
+ * `discardUpload` checks the quiet 503 at the upload cap without sending FIN.
+ * `closingDrain` sends a closing request and a queued pipeline, then FIN; only the first reply is expected.
+ * `bodyReset` resets an incomplete upload after reading 100 Continue.
+ * `stalledOffer` sends a batch and FIN, then expects the ordered replies from the one offer.
  * `afterPost` requires the kept `post` answer before the closing answer, on each connection.
+ * `parkedFin` holds FIN after a standalone refusal until the server enters its reactor turn.
  * `keep10` sends one request at a time on a kept HTTP/1.0 connection and requires that mode in the answer.
  * `accessLog` enables `App::access_log` and the probe's access event sink (`PROBE_ACCESS_LOG=1`).
- * @typedef {{ configuration: "api" | "pages" | "public-page" | "screen" | "switch" | "answers" | "rebuilt" | "prefills" | "short-head", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch", afterPost?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string, status?: 204 | 400 | 431 | 501, allow?: string }} Case
+ * @typedef {{ configuration: "api" | "pages" | "public-page" | "screen" | "switch" | "answers" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "discard" | "stalled-offer", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string, status?: 204 | 400 | 431 | 501 | 503, allow?: string }} Case
  * @type {Record<string, Case>}
  */
 const off = {
@@ -234,12 +274,38 @@ const ownAnswer = {
   "post-long-method-byte": { status: 501, body: "" },
 };
 
+const parkedRefusals = new Set(["empty-leading-lines", "long-method-head", "short-method-head", "many-request-fields"]);
+
 /** Every case: switch-off first, then switch-on. @type {Record<string, Case>} */
 export const cases = {
   ...off,
-  ...Object.fromEntries(OWN.map((name) => [`${name}-own`, { .../** @type {Case} */ (off[name]), ...ownAnswer[name], own: /** @type {const} */ (true) }])),
+  ...Object.fromEntries(OWN.map((name) => [`${name}-own`, {
+    .../** @type {Case} */ (off[name]), ...ownAnswer[name], own: /** @type {const} */ (true),
+    ...(parkedRefusals.has(name) && { parkedFin: /** @type {const} */ (true) }),
+  }])),
   "get-handed-own": { .../** @type {Case} */ (off.get), own: true, before: "post" },
   "get-10-log-own": { .../** @type {Case} */ (off["get-10"]), own: true, accessLog: true },
+  "reset-own": { .../** @type {Case} */ (off.get), own: true, turnover: "reset" },
+  "unsendable-head-own": { configuration: "unsendable-head", own: true, turnover: "no-answer", request: get("/unsendable-head"), body: "" },
+  "quiet-timeout-own": { configuration: "quiet", own: true, turnover: "close", quiet: "1.1", request: get("/wait"), status: 503, body: "" },
+  "quiet-timeout-10-own": { configuration: "quiet", own: true, turnover: "close", quiet: "1.0", request: get("/wait", [], "1.0"), status: 503, body: "" },
+  "half-close-reply-own": { configuration: "fin-reply", own: true, turnover: "close", replyAfterFin: true, request: get("/wait"), type: "text/plain; charset=utf-8", body: "waited" },
+  "abandoned-upload-cap-own": {
+    configuration: "discard", own: true, turnover: "close", discardUpload: true, status: 503, body: "",
+    request: (port) => { const { head, first, tail } = abandonedUpload(port, true); return Buffer.concat([head, first, tail]); },
+  },
+  "closing-drain-own": {
+    configuration: "switch", own: true, turnover: "close", closingDrain: true, body: "ok",
+    request: (port) => { const { head, tail } = closingPipeline(port); return Buffer.from(head + tail); },
+  },
+  "body-reset-own": {
+    configuration: "api", own: true, turnover: "close", bodyReset: true, body: "",
+    request: (port) => { const { head, first } = resetUpload(port); return Buffer.concat([head, first]); },
+  },
+  "stalled-offer-own": {
+    configuration: "stalled-offer", own: true, turnover: "close", stalledOffer: true,
+    request: offerRequests, body: "", type: "text/plain; charset=utf-8",
+  },
 };
 
 /** At pipeline depth, omit incompatible defaults but refuse an explicitly named incompatible case.
@@ -293,13 +359,17 @@ const hasFraming = (head) => fieldValues(head, "content-length:").length > 0 || 
 /** @param {string} head */
 const hasValidFields = (head) => head.split("\r\n").slice(1).every((line) => /^[!#$%&'*+.^_`|~0-9A-Za-z-]+:/.test(line));
 
-/** @param {string} name @param {Pick<Case, "body" | "encoding" | "type" | "keep10" | "turnover" | "status" | "allow">} expected @param {Buffer} answer */
-function checkAnswer(name, { body, encoding, type, keep10, turnover, status = turnover === "switch" ? 101 : 200, allow }, answer, kept = false) {
+/** @param {string} name @param {Pick<Case, "body" | "encoding" | "type" | "keep10" | "turnover" | "quiet" | "replyAfterFin" | "closingDrain" | "discardUpload" | "allow"> & { status?: number }} expected @param {Buffer} answer */
+function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, replyAfterFin, closingDrain, discardUpload, status = turnover === "switch" ? 101 : 200, allow }, answer, kept = false) {
+  if (turnover === "no-answer") return answer.length === 0 ? null : "expected no answer bytes";
   const end = answer.indexOf("\r\n\r\n");
   if (end === -1) return "not a whole answer head";
   const head = answer.latin1Slice(0, end);
-  if (!head.startsWith(`HTTP/${keep10 ? "1.0" : "1.1"} ${status} `)) return `not a ${status}: ${head.split("\r\n")[0]}`;
-  if ((kept || (status !== 200 && status !== 101)) && !hasValidFields(head)) return "invalid response header field name";
+  const version = quiet ?? (keep10 ? "1.0" : "1.1");
+  if (!head.startsWith(`HTTP/${version} ${status} `)) return `not a ${status}: ${head.split("\r\n")[0]}`;
+  kept ||= turnover === "reset";
+  if ((kept || replyAfterFin || closingDrain || (status !== 200 && status !== 101)) && !hasValidFields(head)) return "invalid response header field name";
+  if ((replyAfterFin || closingDrain || discardUpload) && head.split("\r\n").some((line) => /[\x00-\x08\x0a-\x1f\x7f]/.test(line))) return "invalid response header byte";
   const one = (/** @type {string} */ field, /** @type {string} */ value, insensitive = false) => {
     const values = fieldValues(head, field);
     return values.length === 1 && (insensitive ? values[0]?.toLowerCase() : values[0]) === value;
@@ -316,7 +386,11 @@ function checkAnswer(name, { body, encoding, type, keep10, turnover, status = tu
     const methods = fieldValues(head, "allow:");
     if (methods.length !== 1 || methods[0]?.split(",").map((method) => method.trim()).join(",") !== allow) return `expected a single Allow with ${allow}`;
   } else if (kept || keep10 || turnover === "close" || status >= 400) {
-    if (keep10 || turnover === "close") {
+    if (quiet === "1.0") {
+      if (fieldValues(head, "connection:").length) return "unexpected Connection field on an HTTP/1.0 quiet timeout";
+    } else if (replyAfterFin) {
+      if (fieldValues(head, "connection:").length) return "unexpected Connection field on a half-closed reply";
+    } else if (keep10 || turnover === "close") {
       const connection = keep10 ? "keep-alive" : "close";
       if (!one("connection:", connection, true)) return `expected a single Connection: ${connection}`;
     } else if (fieldValues(head, "connection:").some((value) => value.split(",").some((token) => token.trim().toLowerCase() === "close"))) {
@@ -324,6 +398,7 @@ function checkAnswer(name, { body, encoding, type, keep10, turnover, status = tu
     }
     if (!one("content-length:", String(answer.length - end - 4)) || fieldValues(head, "transfer-encoding:").length) return "not one whole Content-Length answer and no more";
   }
+  if ((quiet || discardUpload) && !one("cache-control:", "private, no-store")) return "not the quiet timeout's Cache-Control";
   if (type !== undefined) {
     const types = fieldValues(head, "content-type:");
     if (types.length !== 1 || types[0] !== type) return `expected a single Content-Type of ${type}`;
@@ -389,25 +464,37 @@ export class Answers {
 }
 
 /** Verify an entire capture before masking each HTTP head independently.
- * @param {string} name @param {Buffer} bytes */
-export function recorded(name, bytes) {
-  const expected = cases[name];
+ * @param {string} name @param {Buffer} bytes
+ * @param {Omit<Case, "status"> & { status?: number }} [expected] The release-only reader may name a historical expectation. */
+export function recorded(name, bytes, expected = cases[name]) {
+  if (expected?.turnover === "no-answer") return { bytes, why: checkAnswer(name, expected, bytes) };
+  if (expected?.bodyReset) return { bytes, why: bytes.equals(Buffer.from(CONTINUE)) ? null : "not one exact 100 Continue before the reset" };
   if (expected?.turnover === "switch") {
     const why = unexpected(name, bytes);
     return { why, bytes: why ? bytes : masked(bytes) };
   }
+  const interim = expected?.discardUpload ? Buffer.from(CONTINUE) : undefined;
+  if (interim && !bytes.subarray(0, interim.length).equals(interim)) return { bytes, why: "not one exact 100 Continue before the final answer" };
   const reader = new Answers();
-  const frames = reader.push(bytes);
-  const count = expected?.afterPost ? 2 : 1;
+  const frames = reader.push(interim ? bytes.subarray(interim.length) : bytes);
+  const count = expected?.stalledOffer ? OFFER_REPLIES : expected?.afterPost ? 2 : 1;
   if (frames.length !== count || reader.pending) {
-    return { bytes, why: count === 2 ? "expected two complete answers and no more" : "not one whole answer and no more" };
+    return { bytes, why: expected?.stalledOffer ? `expected ${OFFER_REPLIES} complete answers and no more`
+      : count === 2 ? "expected two complete answers and no more" : "not one whole answer and no more" };
+  }
+  if (expected?.stalledOffer) {
+    for (const [i, frame] of frames.entries()) {
+      const why = checkAnswer(name, { ...expected, replyAfterFin: true, body: String(i + 1) }, frame);
+      if (why) return { bytes, why: `answer ${i + 1}: ${why}` };
+    }
+    return { bytes: Buffer.concat(frames.map(masked)), why: null };
   }
   if (expected?.afterPost) {
     const wrong = checkAnswer("post", /** @type {Case} */ (cases.post), /** @type {Buffer} */ (frames[0]), true);
     if (wrong) return { bytes, why: `the first answer: ${wrong}` };
   }
-  const why = unexpected(name, /** @type {Buffer} */ (frames[count - 1]));
-  return { why, bytes: why ? bytes : Buffer.concat(frames.map(masked)) };
+  const why = checkAnswer(name, expected, /** @type {Buffer} */ (frames[count - 1]));
+  return { why, bytes: why ? bytes : Buffer.concat([...(interim ? [interim] : []), ...frames.map(masked)]) };
 }
 
 /**

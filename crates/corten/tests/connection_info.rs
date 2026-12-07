@@ -1,5 +1,7 @@
 //! A handshake's value reaches each request, including caller identification, without headers
 //! being able to replace it. The byte before HTTP stands in for a verified client certificate.
+//! Each test that serves runs on hyper's connection (`App::own_http1(false)`) and on Corten's
+//! own, each selected explicitly, since the app default is Corten's.
 
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
@@ -104,61 +106,66 @@ async fn request(stream: &mut tokio::net::TcpStream, path: &str, ending: &str) -
 
 #[tokio::test]
 async fn a_handshakes_value_reaches_every_request_and_identify_on_its_own_connection() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handshakes = Arc::new(AtomicUsize::new(0));
-    let counted = handshakes.clone();
-    let server = tokio::spawn(corten::serve_wrapped_with(
-        vec![listener],
-        move |mut tcp| {
-            let counted = counted.clone();
-            async move {
-                let mut cert = [0; 1];
-                tcp.read_exact(&mut cert).await?;
-                counted.fetch_add(1, Ordering::Relaxed);
-                Ok::<_, std::io::Error>((tcp, Certificate(Arc::from(char::from(cert[0]).to_string()))))
+    for own in [false, true] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handshakes = Arc::new(AtomicUsize::new(0));
+        let counted = handshakes.clone();
+        let app = App::new(url::router()).middleware(PublicHeader).layer(tower::layer::layer_fn(Spawn)).max_connections(2);
+        let server = tokio::spawn(corten::serve_wrapped_with(
+            vec![listener],
+            move |mut tcp| {
+                let counted = counted.clone();
+                async move {
+                    let mut cert = [0; 1];
+                    tcp.read_exact(&mut cert).await?;
+                    counted.fetch_add(1, Ordering::Relaxed);
+                    Ok::<_, std::io::Error>((tcp, Certificate(Arc::from(char::from(cert[0]).to_string()))))
+                }
+            },
+            app.own_http1(own),
+        ));
+        let mut alice = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let mut bob = tokio::net::TcpStream::connect(addr).await.unwrap();
+        alice.write_all(b"A").await.unwrap();
+        bob.write_all(b"B").await.unwrap();
+        for _ in 0..2 {
+            for (stream, name) in [(&mut alice, "A"), (&mut bob, "B")] {
+                let answer = request(stream, "/direct", &format!("cert={name}")).await;
+                assert!(
+                    answer.contains("cache-control: private, no-cache\r\n"),
+                    "own_http1({own}): a read defeats a hand-written public header: {answer}"
+                );
+                let answer = request(stream, "/caller", &format!("caller={name}")).await;
+                assert!(answer.contains("cache-control: private, no-cache\r\n"), "own_http1({own}): {answer}");
+                request(stream, "/optional", &format!("optional={name}")).await;
             }
-        },
-        App::new(url::router()).middleware(PublicHeader).layer(tower::layer::layer_fn(Spawn)).max_connections(2),
-    ));
-    let mut alice = tokio::net::TcpStream::connect(addr).await.unwrap();
-    let mut bob = tokio::net::TcpStream::connect(addr).await.unwrap();
-    alice.write_all(b"A").await.unwrap();
-    bob.write_all(b"B").await.unwrap();
-    for _ in 0..2 {
-        for (stream, name) in [(&mut alice, "A"), (&mut bob, "B")] {
-            let answer = request(stream, "/direct", &format!("cert={name}")).await;
-            assert!(
-                answer.contains("cache-control: private, no-cache\r\n"),
-                "a read defeats a hand-written public header: {answer}"
-            );
-            let answer = request(stream, "/caller", &format!("caller={name}")).await;
-            assert!(answer.contains("cache-control: private, no-cache\r\n"), "{answer}");
-            request(stream, "/optional", &format!("optional={name}")).await;
         }
+        assert_eq!(handshakes.load(Ordering::Relaxed), 2, "own_http1({own}): one value learned per connection, not per request");
+        drop((alice, bob));
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
     }
-    assert_eq!(handshakes.load(Ordering::Relaxed), 2, "one value learned per connection, not per request");
-    drop((alice, bob));
-    server.abort();
-    assert!(server.await.unwrap_err().is_cancelled());
 }
 
 #[tokio::test]
 async fn a_plain_connection_has_no_connection_info() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(corten::serve_on(vec![listener], App::new(url::router())));
-    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
-    request(&mut stream, "/optional", "no-info").await;
-    drop(stream);
-    let mut missing = tokio::net::TcpStream::connect(addr).await.unwrap();
-    missing.write_all(b"GET /direct HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n").await.unwrap();
-    let mut answer = String::new();
-    tokio::time::timeout(std::time::Duration::from_secs(5), missing.read_to_string(&mut answer)).await.unwrap().unwrap();
-    assert!(answer.starts_with("HTTP/1.1 500"), "{answer}");
-    drop(missing);
-    server.abort();
-    assert!(server.await.unwrap_err().is_cancelled());
+    for own in [false, true] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(corten::serve_on(vec![listener], App::new(url::router()).own_http1(own)));
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        request(&mut stream, "/optional", "no-info").await;
+        drop(stream);
+        let mut missing = tokio::net::TcpStream::connect(addr).await.unwrap();
+        missing.write_all(b"GET /direct HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n").await.unwrap();
+        let mut answer = String::new();
+        tokio::time::timeout(std::time::Duration::from_secs(5), missing.read_to_string(&mut answer)).await.unwrap().unwrap();
+        assert!(answer.starts_with("HTTP/1.1 500"), "own_http1({own}): {answer}");
+        drop(missing);
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
+    }
 }
 
 #[tokio::test]
