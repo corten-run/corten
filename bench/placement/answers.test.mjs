@@ -785,7 +785,8 @@ test("wrk counts an exact status, not just the aggregate status class", {
       assert(n > 5);
       assert(s.asked.every(q => q.url === "/asset" && q.names.includes("Range") === range));
       if (other === expected) assert(Number(turn(Buffer.from(PERF), output, "cycles:u", "loopback").requests) > 5);
-      else assert.throws(() => turn(Buffer.from(PERF), output, "cycles:u", "loopback"), /errors in loopback/);
+      else assert.throws(() => turn(Buffer.from(PERF), output, "cycles:u", "loopback"),
+        /errors in loopback: requests [1-9]\d*, connect 0, read 0, write 0, status 1, timeout 0$/);
     } finally { await s.close(); }
   }
 });
