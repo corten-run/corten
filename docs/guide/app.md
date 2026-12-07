@@ -3142,7 +3142,9 @@ it a well-formed authority-form request gets `501`; an invalid `Host` or target 
 `Host` must occur once and have valid syntax, but neither it nor the target is checked against
 [the app's host names](#host-names). The handler can receive any syntactically valid target,
 including IP literals, loopback and link-local addresses. Put proxy authentication at app scope
-or in the handler, and authorize the exact destination **and port** before dialing. The
+or in the handler, and authorize the exact destination **and port** before dialing. A name can
+resolve to a loopback, link-local or metadata service address: check the resolved address you
+actually connect to, not just the authority text. The
 handler runs after the usual app checks and middleware. There is no path, so no area's or API's
 steps apply, even for an API mounted at `/`. A Tower layer can still authenticate; put the
 code that accepts the tunnel in the registered handler. The endpoint refuses a nonzero

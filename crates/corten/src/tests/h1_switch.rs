@@ -1490,7 +1490,9 @@ async fn an_authority_form_tunnel_is_not_under_a_root_api() {
         client.write_all(b"GET localhost:443 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await.unwrap();
         let answer = head(&mut client).await;
         assert!(answer.starts_with("HTTP/1.1 418 "), "own={own}: {answer}");
-        assert_eq!(tail(&mut client).await, b"root API");
+        let problem: serde_json::Value = serde_json::from_slice(&tail(&mut client).await).unwrap();
+        assert_eq!(problem["status"], 418);
+        assert_eq!(problem["detail"], "root API");
         server.stop().await;
     }
 }
@@ -1594,6 +1596,44 @@ async fn connect_cannot_switch_with_101_or_with_a_success_before_the_endpoint() 
             assert!(answer.starts_with("HTTP/1.1 501 ") && answer.contains("connection: close\r\n"), "own={own}: {answer}");
             assert!(tail(&mut client).await.is_empty());
         }
+        server.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn only_http11_authority_form_reaches_a_registered_tunnel_endpoint() {
+    for own in [false, true] {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = calls.clone();
+        let app = routes(Table::new()).connect(move |_| {
+            count.fetch_add(1, SeqCst);
+            async { StatusCode::NO_CONTENT }
+        });
+        let server = Server::start(app, own, None);
+        for (target, version, status) in [("localhost:443", "1.0", 501), ("http://localhost/missing", "1.1", 404)] {
+            let mut client = server.client();
+            client.write_all(format!("CONNECT {target} HTTP/{version}\r\nHost: localhost\r\n\r\n").as_bytes()).await.unwrap();
+            let answer = head(&mut client).await;
+            assert!(answer.starts_with(&format!("HTTP/{version} {status} ")), "own={own}, target={target}: {answer}");
+            tail(&mut client).await;
+        }
+        assert_eq!(calls.load(SeqCst), 0);
+        server.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn a_tower_layer_cannot_accept_a_tunnel_in_place_of_the_endpoint() {
+    for own in [false, true] {
+        let app = routes(Table::new()).connect(|_| async { StatusCode::NO_CONTENT }).layer(tower::layer::layer_fn(|_| {
+            tower::service_fn(|_: Request<Body>| async { Ok::<_, std::convert::Infallible>(StatusCode::OK) })
+        }));
+        let server = Server::start(app, own, None);
+        let mut client = server.client();
+        client.write_all(b"CONNECT localhost:443 HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
+        let answer = head(&mut client).await;
+        assert!(answer.starts_with("HTTP/1.1 501 ") && answer.contains("connection: close\r\n"), "own={own}: {answer}");
+        assert!(tail(&mut client).await.is_empty());
         server.stop().await;
     }
 }

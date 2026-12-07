@@ -336,7 +336,7 @@ pub(crate) enum TunnelRoute {
 struct TunnelNative(Native);
 
 #[derive(Clone)]
-struct TunnelHyper(HyperRequest, OnUpgrade);
+struct TunnelHyper(HyperRequest);
 
 #[derive(Clone, Copy)]
 pub(crate) enum TunnelRefusal {
@@ -404,24 +404,26 @@ pub fn on(req: &mut crate::http::Request) -> impl Future<Output = io::Result<Str
     if matches!(req.extensions().get::<TunnelRoute>(), Some(TunnelRoute::Admitted)) {
         if let Some(offer) = req.extensions_mut().remove::<TunnelNative>() {
             let mut pending = offer.0 .0.pending.lock().expect("never poisoned");
-            if matches!(*pending, Pending::Admitted) {
+            if matches!(*pending, Pending::Admitted(None)) {
                 let (send, take) = tokio::sync::oneshot::channel();
                 *pending = Pending::Work(Box::new(move |stream| {
                     let _ = send.send(stream);
                 }));
                 native = Some(take);
             }
-        } else if let Some(TunnelHyper(offer, on)) = req.extensions_mut().remove::<TunnelHyper>() {
-            // Hyper can fulfill its raw handle even for a refusal. Release it only for
-            // the matching request's final successful CONNECT response.
-            let (send, take) = tokio::sync::oneshot::channel();
-            if offer.0.register_tunnel((
-                on,
-                Box::new(|on| {
-                    let _ = send.send(on);
-                }),
-            )) {
-                hyper = Some(take);
+        } else if let Some(TunnelHyper(offer)) = req.extensions_mut().remove::<TunnelHyper>() {
+            let mut pending = offer.0.pending.lock().expect("never poisoned");
+            if let Pending::Admitted(handle) = &mut *pending {
+                if let Some(on) = handle.take() {
+                    let (send, take) = tokio::sync::oneshot::channel();
+                    *pending = Pending::Work((
+                        on,
+                        Box::new(|on| {
+                            let _ = send.send(on);
+                        }),
+                    ));
+                    hyper = Some(take);
+                }
             }
         }
     }
@@ -568,8 +570,10 @@ type StartHyper = Box<dyn FnOnce(OnUpgrade) + Send>;
 type HyperWork = (OnUpgrade, StartHyper);
 
 enum Pending<W> {
-    Open,
-    Admitted,
+    // Only a hyper tunnel carries a receiver here. The connection can release it by closing
+    // the offer even when the application keeps the request or clones its extensions.
+    Open(Option<OnUpgrade>),
+    Admitted(Option<OnUpgrade>),
     Work(W),
     Closed,
 }
@@ -584,13 +588,13 @@ pub(crate) struct Offered {
 
 impl Offered {
     pub(crate) fn for_tunnel(extensions: &mut http::Extensions, refusal: Option<TunnelRefusal>) -> Self {
-        let native = Native(Arc::new(Offer::tunnel(refusal)));
+        let native = Native(Arc::new(Offer::tunnel(refusal, None)));
         extensions.insert(TunnelNative(native.clone()));
         Self { native, expects: false }
     }
 
     pub(crate) fn admitted(&self) -> bool {
-        matches!(*self.native.0.pending.lock().expect("never poisoned"), Pending::Admitted | Pending::Work(_))
+        matches!(*self.native.0.pending.lock().expect("never poisoned"), Pending::Admitted(_) | Pending::Work(_))
     }
 
     #[cold]
@@ -655,20 +659,20 @@ impl HyperOffer {
         if !tunnels || req.version() != Version::HTTP_11 || req.uri().authority().is_none() || req.uri().scheme().is_some() {
             return None;
         }
-        let request = HyperRequest(Arc::new(Offer::tunnel(tunnel_framing(req.headers()))));
-        req.extensions_mut().insert(TunnelHyper(request.clone(), on));
+        let request = HyperRequest(Arc::new(Offer::tunnel(tunnel_framing(req.headers()), Some(on))));
+        req.extensions_mut().insert(TunnelHyper(request.clone()));
         Some(Self(request))
     }
 
     /// Commit only the offer admitted by the endpoint for this wire request.
     fn commit_tunnel(&self) -> bool {
         match self.0 .0.close() {
-            Pending::Admitted => true,
+            Pending::Admitted(_) => true,
             Pending::Work((on, start)) => {
                 start(on);
                 true
             }
-            Pending::Open | Pending::Closed => false,
+            Pending::Open(_) | Pending::Closed => false,
         }
     }
 
@@ -781,24 +785,21 @@ pub(crate) fn finish_hyper_connect(offer: Option<&HyperOffer>, request_version: 
 }
 
 impl<W> Offer<W> {
-    fn tunnel(tunnel_refusal: Option<TunnelRefusal>) -> Self {
-        Self { protocols: Selection::Lines(Vec::new()), websocket_key: None, tunnel_refusal, pending: Mutex::new(Pending::Open) }
-    }
-
-    fn admit(&self) {
-        let mut pending = self.pending.lock().expect("never poisoned");
-        if matches!(*pending, Pending::Open) && self.tunnel_refusal.is_none() {
-            *pending = Pending::Admitted;
+    fn tunnel(tunnel_refusal: Option<TunnelRefusal>, handle: Option<OnUpgrade>) -> Self {
+        Self {
+            protocols: Selection::Lines(Vec::new()),
+            websocket_key: None,
+            tunnel_refusal,
+            pending: Mutex::new(Pending::Open(handle)),
         }
     }
 
-    fn register_tunnel(&self, work: W) -> bool {
-        let mut pending = self.pending.lock().expect("never poisoned");
-        if matches!(*pending, Pending::Admitted) {
-            *pending = Pending::Work(work);
-            true
-        } else {
-            false
+    fn admit(&self) {
+        if self.tunnel_refusal.is_none() {
+            let mut pending = self.pending.lock().expect("never poisoned");
+            if let Pending::Open(handle) = &mut *pending {
+                *pending = Pending::Admitted(handle.take());
+            }
         }
     }
 
@@ -811,13 +812,13 @@ impl<W> Offer<W> {
                 subprotocols: headers.get_all(header::SEC_WEBSOCKET_PROTOCOL).iter().cloned().collect(),
             }),
             tunnel_refusal: None,
-            pending: Mutex::new(Pending::Open),
+            pending: Mutex::new(Pending::Open(None)),
         }
     }
 
     fn register(&self, work: W) -> bool {
         let mut pending = self.pending.lock().expect("never poisoned");
-        if matches!(*pending, Pending::Open) {
+        if matches!(*pending, Pending::Open(None)) {
             *pending = Pending::Work(work);
             true
         } else {
@@ -1233,6 +1234,25 @@ impl<I: AsyncWrite + Unpin> AsyncWrite for Switched<I> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retained_tunnel_extensions_hold_no_upgrade_receiver_after_the_connection_drops_its_offer() {
+        for admitted in [false, true] {
+            let mut req = http::Request::connect("localhost:443").body(crate::body::Body::empty()).unwrap();
+            let handle = hyper::upgrade::on(&mut req);
+            req.extensions_mut().insert(handle);
+            let offer = HyperOffer::for_request(&mut req, true).unwrap();
+            if admitted {
+                admit_tunnel(&mut req).unwrap_or_else(|_| panic!("empty tunnel request"));
+            }
+            let retained = req.extensions().clone();
+            drop(req);
+            drop(offer);
+            let request = &retained.get::<TunnelHyper>().unwrap().0;
+            assert!(retained.get::<OnUpgrade>().is_none());
+            assert!(matches!(*request.0.pending.lock().unwrap(), Pending::Closed));
+        }
+    }
 
     #[test]
     fn the_accept_key_is_the_rfcs() {
