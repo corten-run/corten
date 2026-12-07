@@ -339,17 +339,19 @@ test("group launch permits exact siblings but reserves only this group's complet
   await assert.rejects(h.task({}, options).launch()); assert.equal(h.creates, 1);
 });
 
-for (const mode of ["ordinary", "cancel", "recover-marker-pending", "recover-marker-ready", "recover-marker-changed", "recover-marker-lock", "recover-marker-download",
+for (const mode of ["ordinary", "cancel", "recover-settled", "recover-settled-wrong-proof", "recover-marker-pending", "recover-marker-ready", "recover-marker-changed", "recover-marker-lock", "recover-marker-download",
   "recover-marker-expired", "recover-marker-unsent"]) test(mode.startsWith("recover-marker")
   ? `a verified Browser marker drain enters ordinary failed-setup retirement, never native replay (${mode})`
+  : mode.startsWith("recover-settled") ? `Browser recovery binds the original archive and later terminal read (${mode})`
   : mode === "cancel"
   ? "cancellation at acknowledged valid setup proof preserves the host and lock"
   : "ingress verification failure stays outside admission and retires only with terminal custody", async (t) => {
-  const recoverMarker = mode.startsWith("recover-marker"), cancelAtProof = mode === "cancel";
+  const recoverMarker = mode.startsWith("recover-marker"), recoverSettled = mode.startsWith("recover-settled"),
+    browserRecovery = recoverMarker || recoverSettled, cancelAtProof = mode === "cancel";
   const markerCode = mode === "recover-marker-ready" ? 0 : 3;
   let { h, options, fleet } = configured(t);
-  const group = recoverMarker ? "fullstack-browser" : groupNames[1];
-  if (recoverMarker) {
+  const group = browserRecovery ? "fullstack-browser" : groupNames[1];
+  if (browserRecovery) {
     const values = input(), path = join(h.temp, "browser-fleet.json");
     fleet = contract.fleetPlan({ ...values, provider: { accountId, context }, tokens: { [group]: values.tokens[group] } }, at, "sfo3",
       { stagedPlacement: true, single: { group, indexSha256: "1".repeat(64), checkout: h.repo } });
@@ -384,11 +386,16 @@ for (const mode of ["ordinary", "cancel", "recover-marker-pending", "recover-mar
   });
   let originalMarker, observation = (value) => value, guestFault, replacement, offset = 0, preflightExpired = false,
     unsent = mode === "recover-marker-unsent", deleteExpiry;
+  let startupReads = 0, settledStop = false;
   if (mode === "recover-marker-expired") {
     const real = Date.now;
     t.mock.method(Date, "now", () => real() + offset);
   }
   const run = async (binary, args, timeout, allowFail, expiry, control) => {
+    if (recoverSettled && binary === "doctl" && args[0] === "account" && startupReads === 2 && !settledStop) {
+      settledStop = true; h.flags.active = false;
+      throw new Error("synthetic settled account stop");
+    }
     if (binary === "doctl" && args[0] === "account" && recoverMarker && originalMarker) {
       const saved = h.saved();
       if (mode === "recover-marker-changed" && !replacement && saved.preBootstrapTerminal) {
@@ -429,10 +436,13 @@ for (const mode of ["ordinary", "cancel", "recover-marker-pending", "recover-mar
     }
     if (!control) return h.run(binary, args, timeout, allowFail);
     const s = h.saved(), script = args.at(-1), request = control.request;
+    assert.ok(!recoverSettled || script !== bootstrapReadScript, "no marker was ever sent");
     const exitArchive = request.epoch === "bootstrap" && script === bootstrapReadScript;
+    const beforeMarker = recoverSettled && !settledStop && request.epoch === "bootstrap"
+      && script === unitQuery(s) && ++startupReads === 2;
     // Re-running pack.sh extends remote custody even though the exit archive
     // is immutable. A second pack here must fail the custody comparison.
-    const pack = exitArchive || script === "timeout 600 /bin/bash /bench/pack.sh";
+    const pack = exitArchive || beforeMarker || script === "timeout 600 /bin/bash /bench/pack.sh";
     const query = script.includes("<<'CORTEN_FAILED_SETUP_HOST'");
     const expected = query && { sequence: request.sequence, requests: s.control.ledger.slice(0, -1).map((r) => r.request),
       binding: { round: s.round, commit, token, helperSha256: guardianSha256 },
@@ -449,7 +459,7 @@ for (const mode of ["ordinary", "cancel", "recover-marker-pending", "recover-mar
       pack, code: result?.status ?? 0, captureReceipt: recoverMarker && exitArchive, ...(query ? { expected } : {}) }) + "\n");
     const line = await lines.next(); assert.equal(line.done, false, stderr);
     const reply = JSON.parse(line.value);
-    if (exitArchive) h.setArchive(archive([...metadata().slice(1),
+    if (exitArchive || beforeMarker) h.setArchive(archive([...metadata().slice(1),
       { name: "run.log", body: "benchmark job failed: stage=ssh-ingress-verification line=129 exit=1\n" }, { name: "control/" },
       ...Object.entries(reply.custody).map(([k, v]) => ({ name: "control/" + k, body: Buffer.from(v, "hex") }))]));
     if (recoverMarker && exitArchive) {
@@ -458,12 +468,47 @@ for (const mode of ["ordinary", "cancel", "recover-marker-pending", "recover-mar
     }
     if (query) {
       if (cancelAtProof) h.flags.cancelled = true;
+      if (mode === "recover-settled-wrong-proof") {
+        const bootstrapRow = reply.proof.requests.findLast((row) => row.epoch === "bootstrap");
+        bootstrapRow.invocation.requestSha256 = "b".repeat(64);
+      }
       return { status: 0, stdout: JSON.stringify({ schema: "benchmark-failed-setup-host/v2", hostId: s.id, unit: s.unit,
         setupFailed: true, exitCode: 1, observedAtMs: Date.now(), control: reply.proof }) };
     }
     return result;
   };
-  const launch = () => h.task({ run, ...(recoverMarker ? { checkFleetAdmission: () => [] } : {}) }, options).launch();
+  const launch = () => h.task({ run, ...(browserRecovery ? { checkFleetAdmission: () => [] } : {}) }, options).launch();
+  if (recoverSettled) {
+    await assert.rejects(launch(), /synthetic settled account stop/);
+    const original = h.saved();
+    assert.equal(startupReads, 2);
+    assert.equal(original.control.monitor.phase, "pending");
+    const collect = () => h.task({ run, recoveryApproval: { policy: "failed-settled-bootstrap-only",
+      reservationSha256: digest(readFileSync(h.statePath)) } }, { recoverSettledBootstrap: true }).collect();
+    if (mode === "recover-settled-wrong-proof") {
+      await assert.rejects(collect(), /setup-host-proof-refused/);
+      assert.equal(h.deletes, 0);
+      assert.equal(h.saved().deletionIntentAt, undefined);
+      return;
+    }
+    assert.equal(await collect(), 1);
+    const saved = h.saved(), result = JSON.parse(readFileSync(retirementPath));
+    const observation = result.observation.control.requests[original.control.ledger.length];
+    assert.equal(observation.invocation.id, saved.preBootstrapTerminal.invocation);
+    assert.ok(!result.observation.control.custody.some(({ name }) => name.includes(observation.invocation.id)),
+      "the original guest archive predates the recovery read");
+    verifyFailedSetupRetirement(h.local, saved);
+    const deletes = h.calls.filter((args) => args[0] === "doctl" && args[3] === "delete");
+    assert.equal(deletes.length, 1);
+    assert.equal(deletes[0][4], saved.id);
+    assert.ok(saved.destroyedAt);
+    assert.equal(saved.fullGroupQualified, false);
+    assert.equal(h.inspections, 0);
+    assert.equal(await collect(), 1);
+    assert.equal(h.creates, 1);
+    assert.equal(h.deletes, 1);
+    return;
+  }
   if (recoverMarker) {
     await assert.rejects(launch(), /synthetic marker timeout/);
     assert.equal(await h.task({ run }).collect(), 3);

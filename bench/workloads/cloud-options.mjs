@@ -325,8 +325,14 @@ export function settledBootstrapRecoveryRow(s) {
   } else if (s.status !== "running" || rows.length !== ledger.length || s.evidence || s.archiveSha256 || s.deletionIntentAt) return;
   const start = rows.findIndex((row) => acknowledgedSsh(row, `systemctl start ${s.unit}`));
   if (start < 0 || rows.length - start < 3 || rows.some((row, i) => row !== ledger[i]
-    || !row.localTerminal || row.code !== 0 || row.request.seal)) return;
-  if (!rows.slice(start + 1).every((row) => acknowledgedSsh(row, unitQuery(s)))) return;
+    || !row.localTerminal || row.request.seal)
+    || rows.slice(0, start).some((row) => row.code !== 0)) return;
+  const query = unitQuery(s);
+  if (!rows.slice(start + 1, start + 3).every((row) => acknowledgedSsh(row, query))) return;
+  // Only later, positively settled recovery reads may have a nonzero exit.
+  // A transport loss remains pending, never a reason to send another probe.
+  const sha256 = commandSha256(query);
+  if (rows.slice(start + 3).some((row) => row.code === 255 || row.request.invocation.deadlineMs !== 30000 || !matchesSsh(row, sha256))) return;
   return rows.at(-1);
 }
 

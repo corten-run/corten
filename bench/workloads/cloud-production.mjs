@@ -330,9 +330,11 @@ export function productionDispatch({ processRun, provider, interrupted, historic
   return async (...args) => {
     const fencedDelete = args[0] === "doctl" && args[1][2] === "delete" && args[3] && args[4] !== undefined;
     const creating = args[0] === "doctl" && args[1][0] === "compute" && args[1][1] === "droplet" && args[1][2] === "create";
+    const recoveryProbe = args[0] === "ssh" ? args[5]?.recoveryProbe : undefined;
     try { await controlCheckpoint(interrupted); } catch (error) {
       if (fencedDelete) return unsentDelete; // This invocation never reached the provider.
       if (creating) return unsentCreate;
+      recoveryProbe?.onUnsent();
       throw error;
     }
     const guardDispatch = args[6];
@@ -355,6 +357,7 @@ export function productionDispatch({ processRun, provider, interrupted, historic
     }
     // A supervised terminal archive transfer rechecks local custody after the last await before spawning SFTP.
     if (args[0] === "scp") args[5]?.beforeTransfer?.();
+    if (recoveryProbe) recoveryProbe.beforeDispatch();
     let result, failure;
     // An in-process provider engine awaits once more before its request, so it receives the
     // same guard and calls it after that await. The private provider worker is another

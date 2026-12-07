@@ -564,10 +564,13 @@ request was sent, use the same collect preview and exact approval with
 `--recover-settled-bootstrap` instead. It requires the original local process
 tree to be gone, the recorded bootstrap calls to have exited zero, and the
 exact launch key. It runs one deadline-bound, registered read of the same
-unit. If the unit is live, it returns without packing or deleting. If the unit
-is terminal, ordinary failed-setup collection still verifies the original
-archive, the exact unit, and fresh host proof before deleting. This option
-does not retry startup, read the marker or register a monitor.
+unit. A cancellation that prevented SSH from starting withdraws only that
+unsent read; an acknowledged nonzero exit is recorded, and an unacknowledged
+exit retains custody and cannot retry. If the unit is live, collect returns
+without packing or deleting. If the unit is terminal, ordinary failed-setup
+collection still verifies the original archive, the exact unit, and fresh host
+proof before deleting. This option does not retry startup, read the marker or
+register a monitor.
 
 For `offline-never-started` and `create-errored-contradicted` it adds fixed text
 naming the pinned route, `--collect --unused-bootstrap-known-hosts`; for

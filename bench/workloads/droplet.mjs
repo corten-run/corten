@@ -277,6 +277,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
       try { check(); }
       catch (error) {
         if (creating && argv[2] === "create") settleUnsentCreate();
+        registration?.recoveryProbe?.onUnsent();
         throw error;
       }
       const fresh = () => {
@@ -758,7 +759,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     launchHostKey(local, state);
     return result;
   }
-  const transport = async (binary, args, timeout, allowFail, deferCleanup, checkTransfer) => {
+  const transport = async (binary, args, timeout, allowFail, deferCleanup, checkTransfer, startupProbe = false) => {
     await own(); requireMarkerState(); assert.ok(state.id && state.ip, "bound host required");
     const mixedRecovery = state.group === "mixed-production" && (options.cancelMixedWait || options.retireFailedNative && !groupedPreplan);
     const pinnedKey = mixedRecovery ? mixedWait.knownHostsSha256 : options.r21MeasuredCheckout ? recoveryApproval.knownHostsSha256 : undefined;
@@ -775,6 +776,20 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
         const intent = controlRequest(state, binary, args, timeout ?? 60000, controlEpoch, sealing);
         state.control.ledger.push({ request: intent, localTerminal: false }); save();
         registration = controlRegistration(intent);
+        if (startupProbe) {
+          const fence = () => {
+            try {
+              requireMarkerState();
+              const row = state.control.ledger.at(-1);
+              assert.ok(row?.request === intent && row.localTerminal === false, "pending bootstrap observation changed");
+            } catch (error) { preserveOperationLock = true; throw error; }
+          };
+          registration = { ...registration, recoveryProbe: { beforeDispatch: fence, onUnsent: () => {
+            fence(); state.control.ledger.pop();
+            try { writeState(state, renameSync, "bootstrap-probe-unsent"); }
+            catch (error) { preserveOperationLock = true; throw error; }
+          } } };
+        }
         if (checkTransfer) {
           const pending = Buffer.from(stateBytes(state));
           const checkPending = (empty) => {
@@ -2070,12 +2085,13 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
           requireMarkerState();
           if (settledRecovery && !setupCandidate) {
             controlEpoch = "bootstrap";
-            let stdout;
-            try { ({ stdout } = await ssh(unitQuery(state), 30000)); }
+            let result;
+            try { result = await transport("ssh", [`root@${state.ip}`, unitQuery(state)], 30000, true, undefined, undefined, true); }
             finally { controlEpoch = "collection"; }
             check(); requireMarkerState();
-            if (!terminalUnit(stdout, state)) return 3;
-            saveTerminalStartup(stdout); setupCandidate = true;
+            assert.ok(result.status === 0 && !result.error, "settled bootstrap unit read failed; preserve host");
+            if (!terminalUnit(result.stdout, state)) return 3;
+            saveTerminalStartup(result.stdout); setupCandidate = true;
           } else if (!setupCandidate) {
             await own(); check(); requireMarkerState();
             const script = bootstrapMarkerRecoveryScript(state, row);
