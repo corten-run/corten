@@ -1,0 +1,1 @@
+- Corten crates that use `serde_json` now require 1.0.157 or newer within 1.x. Rebuild and redeploy apps with the updated lockfile to pick up the fixes for [RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649.html) and [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650.html).
