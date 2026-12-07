@@ -39,7 +39,8 @@ dotnet test tests/Marketplace.Tests.csproj -c Release
 
 These tests use VSTest with [xUnit v3 4.0.4](https://www.nuget.org/packages/xunit.v3.mtp-off/4.0.4)
 and [its Visual Studio runner 4.0.2](https://www.nuget.org/packages/xunit.runner.visualstudio/4.0.2).
-Both are test-project dependencies, not packages used by the published app.
+The tests parse rendered HTML with [AngleSharp 1.11.1](https://www.nuget.org/packages/AngleSharp/1.11.1).
+These are test-project dependencies, not packages used by the published app.
 
 ## Request lifetime
 
