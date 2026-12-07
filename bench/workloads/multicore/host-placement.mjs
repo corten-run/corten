@@ -31,6 +31,7 @@ export function checkCatalogPlacement(masks, read = path => readFileSync(path, "
       byCpu.set(cpu, role);
     }
   }
+  assert.equal(byCpu.get(0), "housekeeping", "CPU 0 belongs to housekeeping");
   const expectedOnline = [...byCpu.keys()].sort((a, b) => a - b);
   const online = () => cpuList(read(`${cpuRoot}/online`), "online");
   assert.deepEqual(online(), expectedOnline, "placement must cover the exact online CPU set");

@@ -48,6 +48,15 @@ test("a consistent sibling pair crossing roles refuses", () => {
   assert.throws(() => checkCatalogPlacement(masks, fixture({ group })), /sibling group spans placement roles/);
 });
 
+test("CPU 0 and its visible siblings cannot be assigned to a workload", () => {
+  const swapped = { ...masks, housekeeping: "2-3", upstream: "0-1" };
+  const group = cpu => cpu <= 1 ? "0-1" : String(cpu);
+  assert.throws(() => checkCatalogPlacement(swapped, fixture({ group })), /CPU 0 belongs to housekeeping/);
+  assert.throws(() => checkCatalogPlacement(masks, fixture({
+    group: cpu => cpu === 0 || cpu === 2 ? "0,2" : String(cpu),
+  })), /sibling group spans placement roles/);
+});
+
 test("an incomplete or directionally inconsistent sibling map refuses", () => {
   for (const [value, error] of [["25", /absent from its own/], ["24,25", /observations disagree/],
     ["24,32", /not in the observed online set/], ["24-1", /invalid thread sibling CPU list/]]) {

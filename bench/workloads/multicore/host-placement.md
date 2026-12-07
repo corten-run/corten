@@ -11,7 +11,8 @@ node bench/workloads/multicore/host-placement.mjs 0-1 2-3 4-23 24-31
 
 The arguments are the expected housekeeping/observer, upstream, load-generator
 and reserved application CPU lists. The probe requires respectively 2, 2, 20
-and 8 CPUs covering the exact observed online set, with no overlap. It reads
+and 8 CPUs covering the exact observed online set, with no overlap. CPU 0 must
+belong to housekeeping, where the control guardian runs. The probe reads
 each CPU's Linux `thread_siblings_list` twice and rejects a changed sample, a
 missing or inconsistent sibling group, or a group split across roles. At width
 1, 2, or 4 the remaining application CPUs stay reserved, not assigned to the
