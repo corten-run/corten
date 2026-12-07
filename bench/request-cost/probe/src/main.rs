@@ -239,13 +239,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     let usage = "usage: <port> <api|short-head|pages|public-page|answers|rebuilt|screen|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|discard|stalled-offer>";
     let port: u16 = args.get(1).ok_or(usage)?.parse()?;
+    let strict = match args.get(3).map(String::as_str) {
+        None => false,
+        Some("--strict-pipelining") if args[2] == "api" => true,
+        Some(_) => return Err("--strict-pipelining is supported only with the api configuration".into()),
+    };
     if args.get(2).is_some_and(|name| name == "rebuilt") {
         if own_http1()? {
             return Err("rebuilt is counted on hyper's connection alone".into());
         }
         // Select hyper before the middleware changes the app's type, as every other row does.
         let (app, own) = switched(App::new(rebuilt::router()), false)?;
-        let listener = listen(port, "rebuilt", own)?;
+        let listener = listen(port, "rebuilt", own, false)?;
         return Ok(corten::serve_on(vec![listener], app.middleware(Rebuild)).await?);
     }
     let app = match args.get(2).map(String::as_str) {
@@ -267,13 +272,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let requested = own_http1()?;
     let (app, own) = switched(app, requested)?;
+    if strict && !own {
+        return Err("--strict-pipelining requires Corten's own HTTP/1.1 connection".into());
+    }
+    #[cfg(feature = "strict-pipelining")]
+    let app = app.strict_pipelining(strict);
+    #[cfg(not(feature = "strict-pipelining"))]
+    if strict {
+        return Err("the probe was not built with strict pipelining".into());
+    }
     let app = access_log(app)?;
     #[cfg(feature = "own-http1")]
     if args[2] == "fin-reply" {
         if !own {
             return Err("fin-reply requires Corten's own HTTP/1.1 connection".into());
         }
-        let listener = listen(port, &args[2], own)?;
+        let listener = listen(port, &args[2], own, strict)?;
         let wrap = |stream| std::future::ready(Ok::<_, std::io::Error>(fin_reply::AfterFin::new(stream)));
         return Ok(corten::serve_wrapped_with(vec![listener], wrap, app).await?);
     }
@@ -281,11 +295,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         if !own {
             return Err("stalled-offer requires Corten's own HTTP/1.1 connection".into());
         }
-        let listener = listen(port, &args[2], own)?;
+        let listener = listen(port, &args[2], own, strict)?;
         let wrap = |stream| std::future::ready(Ok::<_, std::io::Error>(stalled_offer::StalledOffer::new(stream)));
         return Ok(corten::serve_wrapped(vec![listener], wrap, app).await?);
     }
-    let listener = listen(port, &args[2], own)?;
+    let listener = listen(port, &args[2], own, strict)?;
     let address = listener.local_addr()?;
     let serve = corten::serve_on(vec![listener], app);
     if args[2] == "check-mode" {
@@ -300,7 +314,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn listen(port: u16, configuration: &str, own: bool) -> Result<tokio::net::TcpListener, Box<dyn std::error::Error>> {
+fn listen(
+    port: u16,
+    configuration: &str,
+    own: bool,
+    strict: bool,
+) -> Result<tokio::net::TcpListener, Box<dyn std::error::Error>> {
     check_allocator()?;
     if std::env::var_os("PROBE_IDLE_MEMORY").is_some() {
         idle_memory::start()?;
@@ -312,7 +331,8 @@ fn listen(port: u16, configuration: &str, own: bool) -> Result<tokio::net::TcpLi
     socket.bind(([127, 0, 0, 1], port).into())?;
     let listener = socket.listen(4096)?;
     let mode = if own { "on" } else { "off" };
-    eprintln!("READY {configuration} on {port} own_http1={mode}");
+    let order = if strict { " strict_pipelining=on" } else { "" };
+    eprintln!("READY {configuration} on {port} own_http1={mode}{order}");
     Ok(listener)
 }
 

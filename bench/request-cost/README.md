@@ -387,6 +387,21 @@ counters still take the remaining cases before reporting the failure. A failed k
 the command. The hosted job counts one case an invocation. `idle.mjs` prints its line once the
 probe has stopped.
 
+### Strict pipelining
+
+To measure `App::strict_pipelining(true)` on a commit with that method, build a separate probe
+in the same build directory:
+
+```sh
+sh bench/request-cost/build.sh <commit> <directory> --strict-pipelining
+node bench/request-cost/count.mjs <directory>/bin/<commit>-strict --cpu <cpu> --depth 16 --strict-pipelining
+```
+
+The flag selects only `get-own` and `pipeline-own`, and requires the probe to acknowledge strict
+mode on its `READY` line. Compare answers first with `--answers` as usual. For an on/off comparison,
+run that same binary again without `--strict-pipelining`, selecting `--cases get-own,pipeline-own`.
+The hosted comparison uses the standard builds and does not select this mode.
+
 ### Allocator diagnostics
 
 To investigate what moves RSS, repeat the idle workload with `idle.mjs --allocator`.

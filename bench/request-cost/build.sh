@@ -13,7 +13,16 @@
 set -eu
 export LC_ALL=C
 
-[ $# -eq 2 ] || { echo "usage: sh build.sh <commit> <directory>" >&2; exit 2; }
+usage() { echo "usage: sh build.sh <commit> <directory> [--strict-pipelining]" >&2; exit 2; }
+features=own-http1
+suffix=
+case $# in
+    2) ;;
+    3) [ "$3" = --strict-pipelining ] || usage
+       features=strict-pipelining
+       suffix=-strict ;;
+    *) usage ;;
+esac
 here=$(cd "$(dirname "$0")" && pwd -P)
 root=$(cd "$(git -C "$here" rev-parse --show-toplevel)" && pwd -P)
 commit=$(git -C "$root" rev-parse --verify "$1^{commit}")
@@ -47,7 +56,7 @@ case "$root/" in "$directory"/work/* | "$directory"/probe/*) echo "build.sh: the
 mkdir -p "$directory/bin"
 
 # The binary of an earlier build of this commit goes too: a build that fails leaves none.
-rm -rf "$directory/work" "$directory/probe" "$directory/bin/$commit" "$directory/bin/$commit.own-http1"
+rm -rf "$directory/work" "$directory/probe" "$directory/bin/$commit$suffix" "$directory/bin/$commit$suffix.own-http1"
 mkdir "$directory/work"
 # -m: every file is as new as this build, so cargo builds the crates again; with the commit's
 # own times a commit older than the last one built here would be taken for already built.
@@ -58,13 +67,13 @@ cp "$directory/work/Cargo.lock" "$directory/probe/Cargo.lock"
 build() (cd "$directory/probe" && CARGO_TARGET_DIR="$directory/target" ZSTD_SYS_USE_PKG_CONFIG=1 cargo build --release "$@")
 # Only a compiler error at the probe's own call saying the method is absent permits a retry.
 status=0
-build --features own-http1 --message-format=json > "$directory/probe/build.json" || status=$?
+build --features "$features" --message-format=json > "$directory/probe/build.json" || status=$?
 diagnostic=0
 (cd "$directory/probe" && node "$here/build-output.mjs" build.json) || diagnostic=$?
 rm "$directory/probe/build.json"
 if [ "$status" = 0 ] && [ "$diagnostic" = 0 ]; then
     capability=with
-elif [ "$status" = 101 ] && [ "$diagnostic" = 10 ]; then
+elif [ -z "$suffix" ] && [ "$status" = 101 ] && [ "$diagnostic" = 10 ]; then
     echo "the commit's Corten has no App::own_http1: retrying without the probe's own-http1 feature"
     cp "$directory/work/Cargo.lock" "$directory/probe/Cargo.lock"
     build
@@ -94,9 +103,9 @@ if [ "$capability" = with ]; then
     )
 fi
 
-printf '%s\n' "$capability" > "$directory/bin/$commit.own-http1"
-cp "$directory/target/release/probe" "$directory/bin/$commit" || {
-    rm -f "$directory/bin/$commit" "$directory/bin/$commit.own-http1"
+printf '%s\n' "$capability" > "$directory/bin/$commit$suffix.own-http1"
+cp "$directory/target/release/probe" "$directory/bin/$commit$suffix" || {
+    rm -f "$directory/bin/$commit$suffix" "$directory/bin/$commit$suffix.own-http1"
     exit 1
 }
 echo "built $directory/bin/$commit ($capability own-http1)"

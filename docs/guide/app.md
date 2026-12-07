@@ -337,8 +337,12 @@ answers any other ([below](#host-names)). What differs:
    `GET`s in the same measurement). A non-pipelining proxy limits that run-ahead, but even
    a single request can run after its client leaves with a clean FIN (item 8). HTTP promises
    a client nothing about a request it got no answer to. An app whose handlers are costly, or
-   change something, should turn the switch off or bound that work itself (for each client, or
-   by how much runs at once).
+   change something, can set `App::strict_pipelining(true)`. Corten will not start the next
+   request until the previous final answer is written in full and the transport flush succeeds,
+   including when `serve_wrapped` supplies a TLS transport. The same read-ahead limits still
+   apply. This trades batching for ordering; it does not wait for the client to read the answer
+   or guarantee that a retried request runs only once. The setting is off by default and has
+   no effect on hyper's connection.
 2. An answer's trailers are not sent, nor a `Trailer` line with them, and a status's reason
    phrase is always its own.
 3. A head that reaches `max_request_head` unfinished and is malformed further on is refused by
