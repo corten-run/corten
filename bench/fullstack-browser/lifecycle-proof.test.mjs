@@ -245,16 +245,26 @@ test("real no-JS document replacement proves only platform retirement and journa
       assert.ok(proof.requests.some((r) => r.terminal.event === "Network.loadingFailed"));
       assert.equal(Object.hasOwn(proof, "owned"), false); assert.equal(Object.hasOwn(proof, "dom"), false);
       const classified = classifyNoJSRequests(snapshot);
-      assert.equal(classified.outcome, "classified", classified.reasons.join("; "));
+      if (classified.outcome !== "classified") {
+        assert.fail(`No-JS fixture did not classify; Wasm receipts: ${JSON.stringify(wasmFixtureReceipts(snapshot, classified))}`);
+      }
       const wasm = classified.requests.filter((r) => r.dispatch.path === "/page.wasm");
       assert.equal(wasm.length, 2);
       assert.ok(wasm.every((r) => r.dispatch.type === "Other" && r.dispatch.initiator.type === "parser"
         && r.classification === "parser-asset" && r.response.mime === "application/wasm" && r.proof.wasmPreload.path === "/page.wasm"));
+      const intactReceipts = wasmFixtureReceipts(snapshot, classified);
+      for (const receipt of intactReceipts) {
+        assert.ok(receipt.documentBinding && receipt.exactDeclaration && receipt.responseMimeWasm && receipt.responseStatus200
+          && receipt.extraInfoRows === 1 && receipt.nonSpeculativePurpose && receipt.responseClockAgrees
+          && receipt.extraInfoReceivedByTerminal && receipt.wasClassifiedAsWasm, JSON.stringify(receipt));
+      }
       const erasedWasm = structuredClone(snapshot), wasmId = wasm[0].dispatch.request;
       erasedWasm.events = erasedWasm.events.filter((event) => event.request !== wasmId);
       const erased = classifyNoJSRequests(erasedWasm);
       assert.equal(erased.outcome, "unknown");
       assert.ok(erased.reasons.includes("Observed Wasm preload lacks a matched non-speculative native request"));
+      const erasedReceipts = wasmFixtureReceipts(erasedWasm, erased);
+      assert.deepEqual(erasedReceipts.map((r) => r.dispatches).sort(), [0, 1]);
       const embellished = structuredClone(snapshot);
       const declared = embellished.documents.find((doc) => doc.loader === wasm[0].dispatch.loader).preloads.find((p) => p.urlSha256 === wasm[0].dispatch.urlSha256);
       declared.rel += " RELTOKENCANARY"; declared.unknown = "SAVEDKEYCANARY";
@@ -285,18 +295,28 @@ test("real no-JS document replacement proves only platform retirement and journa
         assert.equal(replay.outcome, "unknown", name);
         assert.notEqual(replay.requests.find((r) => r.dispatch.request === request.request)?.classification, "parser-asset", name);
       }
-      for (const alter of [
-        (j, i) => { j.events.splice(i, 1); },
-        (j, i) => { j.events[i].noSpeculativePurpose = false; },
-        (j, i) => { j.events[i].at -= 0.01; },
-        (j, i) => { j.events.splice(i, 0, { ...j.events[i] }); },
+      for (const [field, expected, alter] of [
+        ["extraInfoRows", 0, (j, i) => { j.events.splice(i, 1); }],
+        ["nonSpeculativePurpose", false, (j, i) => { j.events[i].noSpeculativePurpose = false; }],
+        ["responseClockAgrees", false, (j, i) => { j.events[i].at -= 0.01; }],
+        ["extraInfoRows", 2, (j, i) => { j.events.splice(i, 0, { ...j.events[i] }); }],
+        ["extraInfoReceivedByTerminal", false, (j, i, terminal) => { j.events[i].receivedAt = terminal.receivedAt + 1; }],
       ]) {
         const copy = structuredClone(snapshot);
         const i = copy.events.findIndex((r) => r.event === "Network.requestWillBeSentExtraInfo" && r.request === wasmId);
         assert.ok(i >= 0);
-        alter(copy, i);
-        assert.equal(classifyNoJSRequests(copy).requests.find((r) => r.dispatch.request === wasmId).classification, "unknown");
+        alter(copy, i, wasm[0].terminal);
+        const replay = classifyNoJSRequests(copy);
+        assert.equal(replay.requests.find((r) => r.dispatch.request === wasmId).classification, "unknown");
+        const receipts = wasmFixtureReceipts(copy, replay);
+        const affected = receipts.find((row) => `/${row.fixture}` === wasm[0].dispatch.document.path);
+        assert.equal(affected[field], expected, field);
       }
+      const privateMime = structuredClone(snapshot);
+      privateMime.events.find((r) => r.event === "Network.responseReceived" && r.request === wasmId).mime = "PRIVATE-MIME-CANARY";
+      const mimeReceipts = wasmFixtureReceipts(privateMime, classifyNoJSRequests(privateMime));
+      assert.equal(mimeReceipts.filter((row) => row.responseMimeWasm === false).length, 1);
+      assert.ok(!JSON.stringify(mimeReceipts).includes("PRIVATE-MIME-CANARY"), "diagnostic must never echo observed MIME");
       assert.deepEqual(classified.requests.filter((r) => r.terminal?.event === "native-redirect").map((r) => [r.dispatch.path, r.terminal.status]), [["/r1", 302], ["/r2", 307]]);
       const headerStyle = classified.requests.find((r) => r.dispatch.path === "/site.css" && r.dispatch.document.path === "/before");
       assert.equal(headerStyle?.dispatch.initiator.type, "other");
@@ -487,6 +507,43 @@ test("real no-JS document replacement proves only platform retirement and journa
     if (journal) await journal.close(); if (browser) await browser.close(); server.closeAllConnections(); await new Promise((resolve) => server.close(resolve));
   }
 });
+
+// A test log only: the production classifier owns the verdict. Report fixed
+// observations for the two loopback fixtures, never rows or their saved values.
+function wasmFixtureReceipts(snapshot, classified) {
+  return [["before", "/before"], ["after", "/after"]].map(([fixture, path]) => {
+    const docs = snapshot.documents.filter((doc) => doc.path === path);
+    const [doc] = docs;
+    const requests = classified.requests.filter(({ dispatch: r }) => r.path === "/page.wasm"
+      && (r.document?.path === path || doc && r.frame === doc.frame && r.loader === doc.loader));
+    const summary = { fixture, documentObservations: docs.length, dispatches: requests.length };
+    if (docs.length !== 1 || requests.length !== 1) return summary;
+    const [{ dispatch: r, response, terminal, proof }] = requests;
+    const relation = (p) => p.rel.toLowerCase().split(/[\t\n\f\r ]+/);
+    const links = doc.preloads.filter((p) => p.path === r.path && p.urlSha256 === r.urlSha256 && p.sameOrigin === true
+      && relation(p).some((token) => token === "preload" || token === "prefetch"));
+    const extra = snapshot.events.filter((event) => event.event === "Network.requestWillBeSentExtraInfo" && event.request === r.request);
+    const single = extra.length === 1 ? extra[0] : undefined;
+    return {
+      ...summary,
+      documentBinding: Boolean(proof && r.frame === doc.frame && r.loader === doc.loader
+        && r.document?.urlSha256 === doc.identityObservation?.documentSha256),
+      parserInitiator: r.initiator?.type === "parser" && r.initiator.sameDocumentOrigin === true
+        && r.initiator.path === doc.path && r.initiator.urlSha256 === doc.identityObservation?.documentSha256,
+      matchedLinks: links.length,
+      exactDeclaration: links.length === 1 && links[0].as === "fetch" && links[0].unconditional === true
+        && !relation(links[0]).includes("prefetch"),
+      responseMimeWasm: response?.mime === "application/wasm",
+      responseStatus200: response?.status === 200,
+      loadingFinished: terminal?.event === "Network.loadingFinished",
+      extraInfoRows: extra.length,
+      nonSpeculativePurpose: single?.noSpeculativePurpose === true,
+      responseClockAgrees: Number.isFinite(single?.at) && single.at === response?.timing?.requestTime,
+      extraInfoReceivedByTerminal: Number.isFinite(single?.receivedAt) && single.receivedAt <= terminal?.receivedAt,
+      wasClassifiedAsWasm: Boolean(proof?.wasmPreload),
+    };
+  });
+}
 
 test("same-URL redirect dispatches and query-distinct parser assets retain independent coverage", { timeout: 30000 }, async (t) => {
   let loops = 0, browser;

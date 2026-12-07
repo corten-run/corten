@@ -138,6 +138,10 @@ Asset classification cannot borrow an unverified document's CSP/ownership facts.
 Both validators reconcile every observed HTTP commit's frame/loader/path with its final
 native document request, response and loading-finished receipt, preserving redirect hops.
 Every successful asset needs its own ordered, identity-matched response and terminal receipt.
+If the real Chromium no-JavaScript loopback test cannot classify, it reports fixed boolean
+and count fields for the two Wasm fixtures: document binding, declaration, response and
+terminal, and the native ExtraInfo receipt, including its clock and arrival checks. This is
+diagnostic output only; no journal rows, IDs, URLs, or header values go in that message.
 Missing whole network streams, missing committed loaders and deleted asset responses are
 unknown coverage, not proof of no work. Page/Network enable receipts are required as well as
 the declared coverage flags. The Chromium apparatus tests exercise these deletions against
