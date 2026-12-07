@@ -10412,8 +10412,8 @@ rules something out.
     bet (below), which can send a change that costs nothing to the measured way or pass one
     that costs a few tens. It is half the +1% the measured way holds a request's cycles to. And
     0.5% of user instructions is the line the fourth placement run's plan drew, for another
-    purpose, under which a nearby commit compiles a path nearly as its base. Nothing in the
-    repository measures what a rise in a request's instructions costs it in cycles, so that a
+    purpose, under which a nearby commit compiles a path nearly as its base. The calibration
+    below does not establish the cost in cycles of a rise at that budget, so that a
     rise inside the budget costs under +1% is a bet too. Idle memory has a statistic of its
     own, since the kit prints one figure a run and its page records one binary at 2,641 to
     2,645 bytes a connection between runs: three runs a build, and a rise only when the median
@@ -10795,7 +10795,7 @@ rules something out.
     of values and requires an explicit decision. The controls do not prove that an unmeasured
     path is unaffected or that a cycle margin was met);
     bet (a change of none of the listed kinds whose count stays inside the budget
-    costs a request under +1% of its cycles, which nothing has measured, the figure being a
+    costs a request under +1% of its cycles, which is not established, the figure being a
     proposal; a difference between two commits inside the budget is the change's and not the
     build's, which the kit's page says is not known; the list names the ways a change costs
     cycles on the same instructions, and an author can say from the diff why a change is of
@@ -10828,6 +10828,30 @@ rules something out.
     allocation is only placement); bet, historical (the counts of individual changes to code
     that ran only with `App::own_http1` on, under the exception that ended with the default,
     may help find the cause of a later regression; the counts do not bound its cycle cost);
+    measured (the calibration compared changes in retired user instructions with changes in
+    user plus kernel cycles per request, by the published median of placement medians. On 16
+    held-out workload pairs from five historical comparisons, under `evidence/trend-2026-12-03`,
+    `evidence/own-http1-cycles` and `evidence/own-http1-on-off-2361`, the mean absolute error was
+    5.59 percentage points, 5 of 16 were within 0.3 points, and 1 of 9 whose cycles moved by
+    more than 1% had the wrong sign. Counts tracked cycles closely for the trend's `unstaged`
+    and the switch-on page, both within 0.01 points. On the measured connection and transport
+    changes in `evidence/own-http1-cycles`, the deep pipeline missed by 61.04 points, the largest
+    error; the long header read +8.08% instructions against -4.98% cycles; and the ordinary
+    pipeline missed by 3.01 points. There are few handler-side cases, and the other measured
+    kinds were not tested. In the four same-code A/A pilots under
+    `evidence/placement-noise-c9f3d7c90`, the standard deviation across placement medians was
+    0.0013% to 0.0039% for user instructions, against 1.38% to 2.15% for cycles and 2.83% to
+    3.43% for user L1 instruction-cache misses);
+    measured (exploratory Cachegrind replays, not new cycle readings: `unstaged` at `380ead3e1`
+    against `907da923b` and the long header, ordinary pipeline and page at `0bcb3138c` against
+    `2f8984ddc`, on a different toolchain, host and load from the archives. Against the archived
+    cycles, simulated instructions alone missed by 3.89 percentage points on average; a fixed
+    cache-and-branch score got the sign wrong on 2 of 4, with the simulated branch term flipping
+    the sign on the trend's `unstaged`. Controlling process entropy, wall-clock reads, address
+    randomization and allocator background work brought the `unstaged` instruction change's
+    simulated repeat spread to 0.00023 points, but the score still got the sign wrong. A pooled
+    cost per syscall did not explain the long-header miss: the trace read equal byte totals
+    and about three calls a request on each side);
     measured (the
     request-body placement run took 13 hours 33 minutes of a dedicated host; in its
     base-against-base pilots, under `evidence/own-http1-bodies-2277`, placement medians had a
@@ -10968,6 +10992,9 @@ rules something out.
     not chosen against); a job comes to tell the kinds a count cannot judge
     from a diff, so the line says nothing the job does not know and can be dropped; or a reading
     across placements comes to cost what a count does, so cycles can be asked of every change;
+    a proxy declared before its run meets predeclared bars for signed error and repeatability
+    on independent held-out pairs read across placements, with its error compared with the
+    error of the current placement reading;
     or a later reading finds a regression attributable to code counted under the former
     switch-on exception, when those counts can help trace the cause; or the request-cost kit
     stops exercising either connection in the cases that cover it, so changes on that connection
@@ -11094,7 +11121,10 @@ rules something out.
     of its A/A. The run was not repeated;
     2026-12-05, the former switch-on exception and the default reading at `3064be1fda` read
     against the maintainer's waiver in [Choice 78](#choice-own-http1). The exception stays
-    historical and the counted and measured rules still apply to both connections. No new run.
+    historical and the counted and measured rules still apply to both connections. No new run;
+    2026-12-07, the instruction-versus-cycle calibration above, using the archived medians at
+    `d970c2478`, `98c1618aa` and `4ef809bf6`, the A/A pilots at `115e9e7ca`, and the exploratory
+    Cachegrind replays and syscall traces on the cited builds.
 
 77. <a id="choice-deadline-timer"></a>**A connection keeps one timer for its requests' deadlines.**
     A request's deadline needs a timer once its handler waits
