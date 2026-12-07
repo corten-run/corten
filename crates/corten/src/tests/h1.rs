@@ -1035,7 +1035,7 @@ fn native_head_groups_interleaved_values_by_name() {
 }
 
 /// A head refused after some fields were written leaves the output as it was and the map empty,
-/// with its capacity kept for the next answer on the connection.
+/// with its capacity kept, as dropping a partly read `drain` did.
 #[test]
 fn refused_native_head_rolls_back_and_empties_the_map() {
     use crate::h1::head::{write, Asked, Known};
