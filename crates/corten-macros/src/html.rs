@@ -3548,10 +3548,8 @@ fn scope_in_markup(nodes: &[Node], names: &ScopeNames, gates: &[TokenStream], ne
                 }
                 scope_in_markup(children, names, gates, needs);
             }
-            Node::Component { children, .. } => {
-                if let Some(children) = children {
-                    scope_in_markup(children, names, gates, needs);
-                }
+            Node::Component { children: Some(children), .. } => {
+                scope_in_markup(children, names, gates, needs);
             }
             Node::Block { bodies, .. } => {
                 for body in bodies {
