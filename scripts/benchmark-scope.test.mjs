@@ -1572,13 +1572,20 @@ test("Rust reuse for standalone adapter pins requires an audited app group and a
 
 test("standalone Python and Gin pins retain their own Catalog parity and Evidence", () => {
   const notes = ["bench/fullstack/server-refresh.md", "changelog.d/pr-123-1.md"];
-  for (const [app, inputs] of [
-    ["fastapi", ["requirements.txt", "README.md"]],
-    ["django", ["requirements.txt", "requirements-matched.txt", "production.md"]],
+  for (const [app, inputs, guide] of [
+    ["fastapi", ["requirements.txt"], "README.md"],
+    ["django", ["requirements.txt", "requirements-matched.txt"], "production.md"],
     ["gin", ["go.mod", "go.sum"]],
   ]) {
-    const paths = [...inputs.map(file => `bench/fullstack/apps/${app}/${file}`), ...notes];
+    const prefix = `bench/fullstack/apps/${app}/`;
+    const pins = inputs.map(file => prefix + file);
     assert.ok(allApps.includes(app));
+    for (const pin of pins) {
+      assert.deepEqual(selectScope(allApps, [pin]), { apps: [app], json: false }, pin);
+      assert.equal(selectEvidence([pin]), true, pin);
+      assert.equal(selectKernel([pin]), true, pin);
+    }
+    const paths = [...pins, ...(guide ? [prefix + guide] : []), ...notes];
     assert.deepEqual(selectScope(allApps, paths),
       { apps: allApps.filter(name => name === "corten" || name === app), json: true });
     assert.equal(selectEvidence(paths), true);
