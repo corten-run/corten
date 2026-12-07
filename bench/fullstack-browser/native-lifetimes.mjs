@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { encodedSha256 } from "./json-records.mjs";
 import { reconciledRouteOrigins } from "./ledger.mjs";
-import { startupOmniboxTarget } from "./lifecycle.mjs";
+import { startupOmniboxTarget, unfilteredTargetDiscovery } from "./lifecycle.mjs";
 
 const finite = (v) => Number.isFinite(v) && v >= 0;
 const text = (v) => typeof v === "string" && v.length > 0;
@@ -18,18 +18,15 @@ function base(journal) {
   if (!Array.isArray(journal.observationFailures) || journal.observationFailures.length) block("native-observer-failure");
   const initial = events.filter((e) => e.event === "Target.getTargets" && e.phase === "initial");
   const terminal = events.filter((e) => e.event === "Target.getTargets" && e.phase === "terminal");
-  const discovery = events.filter((e) => e.event === "Target.setDiscoverTargets");
+  const discovery = unfilteredTargetDiscovery(events, initial[0]);
   if (initial.length !== 1 || terminal.length !== 1 || ![initial[0], terminal[0]].every((e) =>
     finite(e.startedAt) && e.startedAt <= e.receivedAt && Array.isArray(e.targets))
     || initial[0]?.receivedAt > b.startedAt || terminal[0]?.startedAt < b.terminalStartedAt || terminal[0]?.receivedAt > b.endedAt) block("native-target-inventories-incomplete");
-  if (discovery.length !== 1 || discovery[0].params?.discover !== true || !finite(discovery[0].startedAt)
-    || discovery[0].startedAt > discovery[0].receivedAt || !discovery[0].result || Array.isArray(discovery[0].result)
-    || typeof discovery[0].result !== "object" || Object.keys(discovery[0].result).length !== 0
-    || discovery[0].receivedAt > initial[0]?.startedAt) block("native-target-discovery-command-missing");
+  if (!discovery) block("native-target-discovery-command-missing");
   for (const domain of ["Runtime", "Page", "Network"]) if (!events.some((e) => e.event === "domain-enabled"
     && e.domain === domain && e.receivedAt <= initial[0]?.startedAt)) block("native-domain-enable-missing");
   if (events.some((e) => /Crashed|crashed|detached|session-closed/.test(e.event))) block("native-observer-interruption");
-  return { blocked, block, valid: blocked.length === 0, events, b, target, initial: initial[0], terminal: terminal[0] };
+  return { blocked, block, valid: blocked.length === 0, events, b, target, initial: initial[0], terminal: terminal[0], discovery };
 }
 function result(schema, journal, blocked, fields = {}) {
   return { schema, status: blocked.length ? "blocked" : "verified", blocked, journalSha256: encodedSha256(journal ?? null), ...fields };
@@ -39,7 +36,7 @@ export function replayWorkerAbsence(journal) {
   const s = base(journal), population = [];
   if (!s.valid) return result("native-browser-worker-absence/v2", journal, s.blocked, { population });
   const { events, initial, terminal, target, block } = s, live = new Map();
-  const omnibox = startupOmniboxTarget(journal, initial, terminal);
+  const omnibox = startupOmniboxTarget(journal, initial, terminal, s.discovery);
   function observe(t) {
     if (!text(t?.target) || !text(t?.type) || !(t.context === null || text(t.context))) { block("native-target-record-incomplete"); return; }
     const relevant = t.context === target.context || t.context === null || t.opener === target.target;

@@ -14,10 +14,19 @@ const targetInfo = (t) => ({ target: t.targetId, context: t.browserContextId ?? 
   ...(t.type === "browser_ui" && t.url === "chrome://omnibox-popup.top-chrome/" && t.canAccessOpener === false
     && t.attached === false && t.openerId === undefined && t.openerFrameId === undefined ? { startupOmnibox: true } : {}) });
 
+export function unfilteredTargetDiscovery(events, initial) {
+  const rows = events.filter((e) => e.event === "Target.setDiscoverTargets"), [ack] = rows;
+  if (rows.length !== 1 || !isDeepStrictEqual(ack.params, { discover: true }) || !isDeepStrictEqual(ack.result, {})
+    || !Number.isFinite(ack.startedAt) || !Number.isFinite(ack.receivedAt) || !Number.isFinite(initial?.startedAt)
+    || !(0 <= ack.startedAt && ack.startedAt <= ack.receivedAt && ack.receivedAt <= initial.startedAt)
+    || events.indexOf(ack) >= events.indexOf(initial)) return null;
+  return ack;
+}
+
 // Keep Chromium's built-in UI in the ledger, but do not treat it as an app page.
-export function startupOmniboxTarget(journal, initial, terminal) {
+export function startupOmniboxTarget(journal, initial, terminal, discovery) {
   const page = journal.target;
-  if (!page?.context) return null;
+  if (!page?.context || !discovery) return null;
   const isOmnibox = (t) => t?.startupOmnibox === true && t.context === page.context && t.type === "browser_ui"
     && t.scheme === "chrome:" && t.path === null && t.opener === null && t.openerFrame === null;
   const matches = initial.targets.filter(isOmnibox);
@@ -26,15 +35,11 @@ export function startupOmniboxTarget(journal, initial, terminal) {
   if (typeof target !== "string" || !target || target === page.target) return null;
   const final = terminal.targets.filter((t) => t?.target === target);
   if (final.length !== 1 || !isOmnibox(final[0])) return null;
-  const discovery = journal.events.filter((e) => e.event === "Target.setDiscoverTargets");
   const changes = journal.events.filter((e) => e.target === target
     && ["Target.targetCreated", "Target.targetInfoChanged", "Target.targetDestroyed"].includes(e.event));
-  if (discovery.length !== 1 || !isDeepStrictEqual(discovery[0].params, { discover: true }) || !isDeepStrictEqual(discovery[0].result, {})
-    || changes.length !== 1 || changes[0].event !== "Target.targetCreated" || !isOmnibox(changes[0])
-    || !Number.isFinite(discovery[0].startedAt)
-    || journal.events.indexOf(changes[0]) >= journal.events.indexOf(discovery[0])
-    || !(0 <= discovery[0].startedAt && discovery[0].startedAt <= changes[0].receivedAt
-      && changes[0].receivedAt <= discovery[0].receivedAt && discovery[0].receivedAt <= initial.startedAt)) return null;
+  if (changes.length !== 1 || changes[0].event !== "Target.targetCreated" || !isOmnibox(changes[0])
+    || journal.events.indexOf(changes[0]) >= journal.events.indexOf(discovery)
+    || !(discovery.startedAt <= changes[0].receivedAt && changes[0].receivedAt <= discovery.receivedAt)) return null;
   return target;
 }
 const notFound = (message) => /Protocol error \(Runtime\.evaluate\): (?:uniqueContextId not found|Cannot find context with specified (?:unique )?id)$/.test(message ?? "");
@@ -1138,7 +1143,9 @@ export function validatePlatformRetirement(journal, { realm, retiredAt, observat
   }
   if (JSON.stringify([...contexts.values()].map(contextKey).sort()) !== JSON.stringify(terminal[0].observedContexts.map(contextKey).sort())) unknown("Continuous execution-context ledger differs from terminal inventory");
   const live = new Map(initial[0].targets.map((t) => [t.target, t]));
-  const omnibox = startupOmniboxTarget(journal, initial[0], terminal[0]);
+  const discovery = unfilteredTargetDiscovery(events, initial[0]);
+  if (!discovery) unknown("Unfiltered target discovery acknowledgement absent or out of order");
+  const omnibox = startupOmniboxTarget(journal, initial[0], terminal[0], discovery);
   if (live.size !== initial[0].targets.length || new Set(terminal[0].targets.map((t) => t.target)).size !== terminal[0].targets.length) unknown("Duplicate inventory target identities");
   const inspectTarget = (t) => {
     if (!t.context && t.type !== "browser") unknown(`Target ${t.target} has unknown browser-context ownership`);

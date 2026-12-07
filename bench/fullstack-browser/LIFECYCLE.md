@@ -52,8 +52,9 @@ including unrelated resources or late upstream work, still blocks the cell.
   browser-context ID and opener ID when available. For Chromium's exact built-in omnibox
   popup, record a fixed marker, not the internal URL. No auto-attach pause or target termination.
 - Successful `Target.setDiscoverTargets({discover:true})`: host command start/completion and
-  actual empty native result, before the initial inventory. A coverage flag or successful
-  inventory cannot supply this receipt; a failed command records an observation failure.
+  actual empty native result recorded before the initial inventory. A target filter can hide
+  workers from discovery and both inventories and cannot support the proof. A coverage flag
+  or successful inventory cannot supply this receipt; a failed command records an observation failure.
 
 ## What this proves
 
