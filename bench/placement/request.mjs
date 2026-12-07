@@ -10,9 +10,12 @@ const MAX_304_HEADERS = 64 * 1024;
 const FRAMING = /^(?:content-length|transfer-encoding|connection|upgrade|expect):/i;
 const getScript = new URL("./get.lua", import.meta.url);
 const exact304 = (r) => r.countStatus === 304 && r.method === "GET" && r.body === undefined && r.chunked === undefined;
+export const countedSuccess = (r) => Number.isInteger(r.countStatus) && r.countStatus >= 200 &&
+  r.countStatus < 300 && r.countStatus !== 204 && r.countStatus !== 205;
 
-/** Explicit method, body, chunk sizes or batch opts into the shared wire definition. */
-export const declarative = (r) => r.method !== undefined || r.body !== undefined || r.chunked !== undefined || r.batch !== undefined;
+/** Explicit method, body, chunk sizes, batch or an exact success opts into the shared wire definition. */
+export const declarative = (r) => r.method !== undefined || r.body !== undefined || r.chunked !== undefined || r.batch !== undefined ||
+  countedSuccess(r);
 
 const finalWithBody = (status) => Number.isInteger(status) && status >= 200 && status <= 599 && ![204, 205, 304].includes(status);
 export const wireStatusProblem = (r, status, timed = false) => timed && status === 304 && !exact304(r)
@@ -31,8 +34,8 @@ function countedStatusProblem(r) {
   if (r.countStatus === 304 && (!Array.isArray(r.headers) ||
     !r.headers.some(h => typeof h === "string" && /^(?:if-none-match|if-modified-since): *\S/i.test(h))))
     return "an exact 304 requires If-None-Match or If-Modified-Since";
-  if (r.countStatus !== 304 && (!Number.isInteger(r.countStatus) || r.countStatus < 400 || r.countStatus > 599))
-    return "invalid request.countStatus: expected 304 or an integer from 400 to 599";
+  if (r.countStatus !== 304 && !countedSuccess(r) && (!Number.isInteger(r.countStatus) || r.countStatus < 400 || r.countStatus > 599))
+    return "invalid request.countStatus: expected a 2xx that allows content, 304, or an integer from 400 to 599";
   // wrk reconnects on Connection: close without counting the remaining pipelined requests as errors.
   return r.batch === undefined || r.batch === 1 ? null : "request.countStatus requires one request per write";
 }
@@ -95,8 +98,9 @@ export function requestScript(r) {
   else {
     const counted = countedStatusProblem(r);
     if (counted) throw new Error(counted);
+    const script = countedSuccess(r) ? "./success-status.lua" : "./refusal.lua";
     get = exact304(r) ? readFileSync(new URL("./not-modified.lua", import.meta.url))
-      : Buffer.from(readFileSync(new URL("./refusal.lua", import.meta.url), "utf8").replace("EXPECTED_STATUS", String(r.countStatus)));
+      : Buffer.from(readFileSync(new URL(script, import.meta.url), "utf8").replace("EXPECTED_STATUS", String(r.countStatus)));
   }
   if (!declarative(r)) return get;
   const { before, after, port, count } = template(r);

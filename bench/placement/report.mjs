@@ -46,7 +46,7 @@ import { LINE_PHASES } from "./pads.mjs";
 import { DRAWS, eligibility, failing, LIMIT, SEED, sizeByRule } from "./pilot.mjs";
 import { binaryDigests, checkedCounts, placementName, placementOrderError, placementRecord, unexpectedPlacements, verificationRecord } from "./placement-record.mjs";
 import { EVENTS, inputs, K_MAX, K_MIN, problems, resolve, setup } from "./plan.mjs";
-import { answerProof, checkGetInputs, checkScript } from "./request.mjs";
+import { answerProof, checkGetInputs, checkScript, countedSuccess } from "./request.mjs";
 import { lines as scheduleLines, sides } from "./schedule.mjs";
 import { across, block, margin, MARGIN, median, ord, pct, phaseEffect, placement, resolution, win } from "./stats.mjs";
 
@@ -88,25 +88,24 @@ function readPairs(bytes) {
 
 const runIdPattern = /^(?:sealed-v1-)?[0-9a-f-]{36}$/;
 
-// New exact-304 measurements retain the same raw log and CSV as other turns.
-// Re-derive the CSV from the expected one warm pair and every counted turn.
-export function replay304Counts(raw, csv, R) {
+// Re-derive the CSV from the expected one warm pair and every exact counted turn.
+export function replayCountedTurns(raw, csv, R, status) {
   const [prefix, ...blocks] = raw.toString("latin1").split(/^## pair /m);
-  if (prefix !== "" || blocks.length !== 2 * (R + 1)) throw new Error("the 304 raw log is missing its exact set of turns");
+  if (prefix !== "" || blocks.length !== 2 * (R + 1)) throw new Error(`the ${status} raw log is missing its exact set of turns`);
   const rows = [COLUMNS];
   for (const [i, block] of blocks.entries()) {
     const pair = Math.floor(i / 2), kept = pair !== 0;
     const baseFirst = !kept || pair % 2 === 1;
     const version = (i % 2 === 0) === baseFirst ? "base" : "head";
     const label = `${kept ? pair : "w1"} ${version}`;
-    if (!block.startsWith(`${label}\n`)) throw new Error("the 304 raw log has a turn out of order");
+    if (!block.startsWith(`${label}\n`)) throw new Error(`the ${status} raw log has a turn out of order`);
     const bytes = Buffer.from(block.slice(label.length + 1), "latin1");
     // The log joins the tools' bytes; turn reads the RESULT and counter lines
     // separately and checks full reply accounting and counter running time.
-    const check = turn(bytes, bytes, EVENTS, `saved 304 turn ${label}`);
+    const check = turn(bytes, bytes, EVENTS, `saved ${status} turn ${label}`);
     if (kept) rows.push(`${pair},${version},${check.requests},${check.values.join(",")}`);
   }
-  if (!csv.equals(Buffer.from(`${rows.join("\n")}\n`))) throw new Error("the 304 raw turns do not reproduce the saved counts CSV");
+  if (!csv.equals(Buffer.from(`${rows.join("\n")}\n`))) throw new Error(`the ${status} raw turns do not reproduce the saved counts CSV`);
 }
 
 /** A results directory as run.sh left it: { refused: [why] } or the run with its placements. */
@@ -232,7 +231,8 @@ export function read(dir) {
       try {
         const file = join(p, `counts-${W}.csv`), csv = markedAnswers ? checkedCounts(file, receipt) : regularBytes(file);
         pairs = readPairs(csv);
-        if (wire && workload.status === 304) replay304Counts(regularBytes(join(p, `raw-${W}.log`)), csv, R);
+        if (wire && (workload.status === 304 || countedSuccess(workload.request)))
+          replayCountedTurns(regularBytes(join(p, `raw-${W}.log`)), csv, R, workload.status);
         if (capture) csvHash = hash(csv);
       } catch (e) { why.push(`${name}: ${e.message}`); continue; }
       if (pairs.length !== R || pairs.some((x, j) => x.pair !== String(j + 1))) { why.push(`${name}: pairs ${pairs.map((x) => x.pair).join(",") || "none"}, not 1..${R}`); continue; }
