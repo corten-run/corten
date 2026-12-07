@@ -622,15 +622,21 @@ test("wrk counts only 304 replies in an exact revalidation workload", {
   skip: process.env.CORTEN_TEST_WRK !== "1" && "set CORTEN_TEST_WRK=1 on a host with wrk",
 }, async () => {
   const dir = fresh(), script = join(dir, "request.lua");
-  writeFileSync(script, requestScript(REVALIDATE));
   for (const other of [304, 200, 404, "transfer-encoding"]) {
+    // Exercise Lua's header gate on a delivered callback, not wrk's HTTP parser on the wire.
+    const callback = other === "transfer-encoding" ? `
+local ordinary_response = response
+function response(status, headers, body)
+    headers["Transfer-Encoding"] = "chunked"
+    ordinary_response(status, headers, body)
+end
+` : "";
+    writeFileSync(script, requestScript(REVALIDATE) + callback);
     let n = 0;
     const s = await serving((_, res) => {
       ++n;
       const status = n === 5 && typeof other === "number" ? other : 304;
-      const fields = status !== 304 ? { "Content-Length": "1" }
-        : n === 5 && other === "transfer-encoding" ? { "Transfer-Encoding": "chunked" }
-        : n % 2 === 0 ? { "Content-Length": "0" } : {};
+      const fields = status !== 304 ? { "Content-Length": "1" } : n % 2 === 0 ? { "Content-Length": "0" } : {};
       res.writeHead(status, fields);
       res.end(status === 304 ? undefined : "x");
     });
@@ -642,7 +648,8 @@ test("wrk counts only 304 replies in an exact revalidation workload", {
       assert(n > 5);
       assert(s.asked.every(q => q.url === "/asset" && q.names.includes("If-None-Match")));
       if (other === 304) assert(Number(turn(Buffer.from(PERF), output, "cycles:u", "loopback").requests) > 5);
-      else assert.throws(() => turn(Buffer.from(PERF), output, "cycles:u", "loopback"), /errors in loopback/);
+      else assert.throws(() => turn(Buffer.from(PERF), output, "cycles:u", "loopback"),
+        /errors in loopback: requests [1-9]\d*, connect 0, read 0, write 0, status [1-9]\d*, timeout 0$/);
     } finally { await s.close(); }
   }
 });
