@@ -1162,9 +1162,9 @@ async fn connection_close_ends_the_connection_after_its_answer() {
                             field.name.eq_ignore_ascii_case("content-length")
                                 || field.name.eq_ignore_ascii_case("transfer-encoding")
                         })
-                        .map(|field| field.value)
+                        .map(|field| (field.name.to_ascii_lowercase(), field.value))
                         .collect();
-                    assert_eq!(framing, [b"2".as_slice()], "{got:?}");
+                    assert_eq!(framing, [("content-length".to_owned(), b"2".as_slice())], "{got:?}");
                     assert_eq!(&closing_answer[at..], "hi", "nothing follows the closing answer: {got:?}");
                     assert_eq!(statuses(&got), vec![200; before + 1], "{got}");
                     assert_eq!(got.matches("connection: close\r\n").count(), 1, "{got}");
