@@ -19,6 +19,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import * as compare from "./compare.mjs";
 import { WARM } from "./figures.mjs";
 import { counted } from "./probe.mjs";
+import { REFUSAL } from "./own-http1.mjs";
 import { cases, postReadBounds, unexpected } from "./requests.mjs";
 import { POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
 import { discardPlan } from "./abandoned-upload.mjs";
@@ -774,6 +775,27 @@ test("an unexpected refusal line, status, switch request or build record fails t
   const ready = await running("count.mjs", ["--json", "--cases", "get-own"], {}, { capability: "without" });
   assert.equal(ready.status, 1, ready.stdout);
   assert.match(ready.stderr, /said READY.*build record says without/);
+});
+
+test("a build without own HTTP/1 refuses the switch even for a feature-gated probe mode", { skip }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "request-cost-answers-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const name = "half-close-reply-own";
+  const args = ["--cases", name, "--answers", directory];
+  const asked = { STAND_IN_NO_OWN: "1" };
+  const artifact = join(directory, `${name}.unsupported`);
+  const refusal = await running("count.mjs", args, asked, { capability: "without" });
+  assert.equal(refusal.status, 0, refusal.stderr);
+  assert.equal(readFileSync(artifact, "utf8"), `${REFUSAL}\n`);
+  for (const invalid of [
+    { ...asked, STAND_IN_REFUSAL: "NO own_http1: different text" },
+    { ...asked, STAND_IN_EXIT: "2" },
+    {},
+  ]) {
+    const run = await running("count.mjs", args, invalid, { capability: "without" });
+    assert.equal(run.status, 1, run.stdout);
+    assert.equal(existsSync(artifact), false);
+  }
 });
 
 test("answer digest output is opt-in and covers both the captured bytes and the exact switch refusal", { skip }, async (t) => {

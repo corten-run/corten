@@ -104,7 +104,10 @@ export async function start(binary, configuration, { cpu, port, hosts, own, acce
   if (accessLog) env.PROBE_ACCESS_LOG = "1";
   if (idleMemory) env.PROBE_IDLE_MEMORY = "1";
   const without = own && builtWithoutOwnHttp1(`${binary}.own-http1`);
-  const child = spawn("taskset", ["-c", cpu, ...under, binary, String(port), configuration], {
+  // Old probes compile fin-reply out before checking the switch. Ask that same binary for
+  // the switch on a mode it recognizes; it must still print the exact refusal and exit 1.
+  const modeCheck = without && configuration === "fin-reply" ? "check-mode" : configuration;
+  const child = spawn("taskset", ["-c", cpu, ...under, binary, String(port), modeCheck], {
     env,
     stdio: ["ignore", idleMemory ? "pipe" : "ignore", "pipe"],
     ...(deadline && { signal: deadline, killSignal: "SIGKILL" }),

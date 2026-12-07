@@ -88,7 +88,12 @@ function serve() {
     join(/** @type {string} */ (state), "started.json"),
     JSON.stringify({ options, binary: rest.length === 3 ? rest[0] : null, port, configuration, LD_PRELOAD: process.env.LD_PRELOAD, MALLOC_CONF: process.env.MALLOC_CONF, PROBE_ALLOCATOR: process.env.PROBE_ALLOCATOR, HOSTS: process.env.HOSTS ?? null, PROBE_OWN_HTTP1: process.env.PROBE_OWN_HTTP1 ?? null, PROBE_ACCESS_LOG: process.env.PROBE_ACCESS_LOG ?? null, PROBE_IDLE_MEMORY: process.env.PROBE_IDLE_MEMORY ?? null }),
   );
-  // As the probe built without its own-http1 feature refuses the switch.
+  // As the probe built without its own-http1 feature refuses the switch. It does not
+  // recognize the feature-gated fin-reply mode at all.
+  if (process.env.STAND_IN_NO_OWN && configuration === "fin-reply") {
+    process.stderr.write("usage: no fin-reply mode in this probe\n");
+    process.exit(1);
+  }
   if (process.env.STAND_IN_NO_OWN && (process.env.PROBE_OWN_HTTP1 !== undefined || process.env.STAND_IN_REFUSES_OFF)) {
     process.stderr.write(`${process.env.STAND_IN_REFUSAL ?? "NO own_http1: this probe was built without the own-http1 feature, as against a Corten that has no App::own_http1"}\n`);
     process.exit(Number(process.env.STAND_IN_EXIT ?? "1"));

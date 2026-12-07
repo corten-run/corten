@@ -470,6 +470,11 @@ readings out of Git and record the report's conclusions and evidence in the
 release-preparation pull request. If a probe does not build, keep its build log
 and apply the separate documented release procedure; do not report a comparison.
 
+An older build with no `App::own_http1` may not recognize an own-connection-only
+probe mode. For `fin-reply`, the reader checks the switch against the same binary
+in its `check-mode`. The binary must still exit with the exact switch refusal;
+the build's `without` record alone does not count as evidence.
+
 For a case known to answer differently at a specific tag commit, the release
 oracle selects each side's expectation from its exact source history before
 capture. Use a full clone, not a shallow checkout. For the known v0.3.1 responses,
