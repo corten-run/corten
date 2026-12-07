@@ -234,6 +234,18 @@ Phoenix's Jason setting, other lock entries and the separate Live Phoenix app
 stay unchanged. This changes an input for new builds, not saved results; it does
 not imply a speedup.
 
+### Phoenix number and HTML test patches (2026-12-07)
+
+The Fullstack Phoenix lock advances [`ex_cldr_numbers` to 2.38.5](https://hex.pm/api/packages/ex_cldr_numbers/releases/2.38.5)
+and takes [`cldr_utils` 2.29.8](https://hex.pm/api/packages/cldr_utils/releases/2.29.8),
+its new minimum. The [number formatter patch](https://github.com/elixir-cldr/cldr_numbers/blob/v2.38.5/CHANGELOG.md)
+corrects implicit negative signs; the app still supplies its explicit negative
+currency pattern. [`lazy_html` 0.1.16](https://hex.pm/api/packages/lazy_html/releases/0.1.16)
+is test-only and is not installed by the production release. The app's
+dependency ranges, transport pins and the separate Live Phoenix lock stay
+unchanged. The two CLDR entries are changed inputs for future Phoenix builds;
+they do not change older results or establish a performance difference.
+
 ## Python adapter refresh (2026-11-30)
 
 This slice of [#1384 bench/fullstack's apps are a patch or minor behind their frameworks' current releases, and its Corten apps use reqwest 0.12 while axum + Maud uses 0.13](https://github.com/corten-run/corten/issues/1384)
