@@ -23,13 +23,33 @@ test("pinned full Chromium accounts for its startup omnibox across a document re
   try {
     ({ browser } = await launchNativeChromium(chromium));
     const base = `http://127.0.0.1:${server.address().port}`;
-    for (const javaScriptEnabled of [true, false]) {
+    for (const [javaScriptEnabled, transientWorker] of [[true, false], [false, false], [true, true]]) {
       const context = await browser.newContext({ javaScriptEnabled, serviceWorkers: "block" });
       try {
         await context.addInitScript(installResourceObserver);
         const page = await context.newPage(), cdp = await context.newCDPSession(page);
-        const journal = new PlatformLifecycle(cdp, await browser.newBrowserCDPSession(), { javaScriptEnabled });
-        await journal.enable(); await journal.enableDomains(); await journal.startObservation(); journal.markApplicationStart();
+        const targets = await browser.newBrowserCDPSession();
+        const journal = new PlatformLifecycle(cdp, targets, { javaScriptEnabled });
+        await journal.enable(); await journal.enableDomains();
+        let workerId;
+        if (transientWorker) {
+          const created = once(targets, "Target.targetCreated");
+          await page.evaluate(() => new Promise((resolve, reject) => {
+            const script = URL.createObjectURL(new Blob(["postMessage('ready')"], { type: "text/javascript" }));
+            const worker = new Worker(script);
+            worker.onmessage = () => {
+              globalThis.stopFixtureWorker = () => { worker.terminate(); URL.revokeObjectURL(script); };
+              resolve();
+            };
+            worker.onerror = reject;
+          }));
+          const [{ targetInfo }] = await created;
+          assert.equal(targetInfo.type, "worker"); workerId = targetInfo.targetId;
+          const destroyed = once(targets, "Target.targetDestroyed");
+          await page.evaluate(() => globalThis.stopFixtureWorker());
+          assert.equal((await destroyed)[0].targetId, workerId);
+        }
+        await journal.startObservation(); journal.markApplicationStart();
         const audit = new ResourceAudit(page, cdp, javaScriptEnabled, journal);
         const observe = async (path) => {
           await page.goto(base + path);
@@ -40,10 +60,20 @@ test("pinned full Chromium accounts for its startup omnibox across a document re
         const realm = await observe("/before"), retiredAt = performance.now();
         await observe("/after");
         await journal.finishObservation({ observationMs: 100, realms: [realm] });
-        const saved = journal.snapshot(), options = { realm, retiredAt, observationMs: 100 };
+        const saved = JSON.parse(JSON.stringify(journal.snapshot())), options = { realm, retiredAt, observationMs: 100 };
         const startup = saved.events.find((e) => e.event === "Target.targetCreated" && e.type === "browser_ui" && e.context === saved.target.context);
         assert.equal(startup?.startupOmnibox, true);
         const workers = replayWorkerAbsence(saved), platform = validatePlatformRetirement(saved, options);
+        if (transientWorker) {
+          const initial = saved.events.findIndex((e) => e.event === "Target.getTargets" && e.phase === "initial");
+          assert.ok(saved.events.slice(0, initial).some((e) => e.event === "Target.targetCreated" && e.target === workerId && e.context === saved.target.context));
+          assert.ok(saved.events.slice(0, initial).some((e) => e.event === "Target.targetDestroyed" && e.target === workerId));
+          assert.ok(saved.events.filter((e) => e.event === "Target.getTargets").every((e) => e.targets.every((t) => t.target !== workerId)));
+          assert.ok(workers.blocked.includes("worker-present-proof-missing"));
+          assert.equal(platform.outcome, "unknown");
+          assert.ok(platform.reasons.some((reason) => reason.includes("lacks complete owned page coverage")));
+          continue;
+        }
         assert.equal(workers.status, "verified", workers.blocked.join("; "));
         assert.equal(platform.outcome, "proved", platform.reasons.join("; "));
 

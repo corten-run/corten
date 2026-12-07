@@ -1153,13 +1153,17 @@ export function validatePlatformRetirement(journal, { realm, retiredAt, observat
     if (t.target === target?.target && t.context !== target.context) unknown("Owned target changed browser-context identity");
   };
   initial[0].targets.forEach(inspectTarget); terminal[0].targets.forEach(inspectTarget);
-  for (const e of events) if (e.type === "browser_ui" && ["Target.targetCreated", "Target.targetInfoChanged"].includes(e.event)
-    && (e.receivedAt <= initial[0].receivedAt || e.receivedAt > terminal[0].receivedAt)) inspectTarget(e);
   if (!initial[0].targets.some((t) => t.target === target?.target && t.context === target.context)
     || !terminal[0].targets.some((t) => t.target === target?.target && t.context === target.context)) unknown("Owned page target absent from boundary inventory");
-  for (const e of events.filter((e) => e.receivedAt > initial[0].receivedAt && e.receivedAt <= terminal[0].receivedAt)) {
-    if (["Target.targetCreated", "Target.targetInfoChanged"].includes(e.event)) { inspectTarget(e); live.set(e.target, e); }
-    if (e.event === "Target.targetDestroyed") { if (!live.has(e.target)) unknown("Unmatched target destruction"); live.delete(e.target); }
+  for (const e of events) {
+    const betweenInventories = e.receivedAt > initial[0].receivedAt && e.receivedAt <= terminal[0].receivedAt;
+    if (["Target.targetCreated", "Target.targetInfoChanged"].includes(e.event)) {
+      inspectTarget(e);
+      if (betweenInventories) live.set(e.target, e);
+    }
+    if (betweenInventories && e.event === "Target.targetDestroyed") {
+      if (!live.delete(e.target)) unknown("Unmatched target destruction");
+    }
   }
   const expected = terminal[0].targets.filter((t) => t.context === target?.context).map((t) => t.target).sort();
   const actual = [...live.values()].filter((t) => t.context === target?.context).map((t) => t.target).sort();
