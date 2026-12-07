@@ -512,46 +512,65 @@ async fn per_core_public_serve_stops_its_own_socket_before_a_blocked_worker_retu
 #[cfg(all(target_os = "linux", any(feature = "log", feature = "agent", not(debug_assertions))))]
 #[tokio::test]
 async fn per_core_does_not_log_an_accept_error_from_stopping_its_socket() {
-    use crate::app::{prepare_owned_tcp, stop_worker_sockets, Closing, Connections};
+    use crate::app::{prepare_owned_tcp, prepare_owned_tcp_with, stop_worker_sockets, Closing, Connections};
 
-    for notify in [true, false] {
-        let logs = Lines(Arc::default());
-        let _logging = log_to(&logs);
-        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let (stop, stopped) = tokio::sync::watch::channel(None);
-        let worker = tokio::runtime::Handle::current();
-        let mut plan = prepare_owned_tcp(vec![socket], &[worker], stopped);
-        // Poll the accept stream after the socket stopped, as if the worker had just checked
-        // the stop notification and was about to try accept. Notify the connection loops' watch.
-        assert!(plan.watch.borrow().is_none());
-        if notify {
-            stop.send(Some(Closing { began: tokio::time::Instant::now(), drain: Connections::default().drain })).unwrap();
+    for fallback in [false, true] {
+        for (notify, cancel) in [(false, false), (true, false), (false, true)] {
+            let logs = Lines(Arc::default());
+            let _logging = log_to(&logs);
+            let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let (stop, stopped) = tokio::sync::watch::channel(None);
+            let workers = [tokio::runtime::Handle::current()];
+            let mut plan = if fallback {
+                prepare_owned_tcp_with(vec![socket], &workers, stopped, |_, _| None)
+            } else {
+                prepare_owned_tcp(vec![socket], &workers, stopped)
+            };
+            // Poll after closing the socket, as if the worker had just checked for shutdown.
+            if notify {
+                stop.send(Some(Closing { began: tokio::time::Instant::now(), drain: Connections::default().drain })).unwrap();
+            }
+            if cancel {
+                drop(stop);
+            }
+            assert_eq!(plan.watch.borrow().is_some(), notify);
+            assert_eq!(plan.watch.has_changed().is_err(), cancel);
+            stop_worker_sockets(&plan.owned);
+            let error = tokio::time::timeout(PER_CORE_WAIT, plan.owned[0].accept()).await.unwrap().unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+            let accepted = crate::Listener::accept(&mut plan.listeners[0]);
+            assert!(tokio::time::timeout(Duration::from_millis(100), accepted).await.is_err());
+            let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+            assert_eq!(logs.contains("accepting a connection failed"), !notify && !cancel, "{logs}");
         }
-        assert_eq!(plan.watch.borrow().is_some(), notify);
-        stop_worker_sockets(&plan.owned);
-        let error = tokio::time::timeout(PER_CORE_WAIT, plan.owned[0].accept()).await.unwrap().unwrap_err();
-        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
-        let accepted = crate::Listener::accept(&mut plan.listeners[0]);
-        assert!(tokio::time::timeout(Duration::from_millis(100), accepted).await.is_err());
-        let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
-        assert_eq!(logs.contains("accepting a connection failed"), !notify, "{logs}");
     }
 }
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn per_core_owned_tcp_duplication_failure_keeps_serving_on_shared_accepts() {
-    use crate::app::{plain, prepare_owned_tcp_with, serve_per_core, Connections, Drain, WorkerListener, WorkerPool};
-    use std::io::ErrorKind;
-    use tokio::{
-        io::AsyncWriteExt,
-        net::{TcpListener, TcpStream},
-        sync::oneshot,
-        time::timeout,
+    check_per_core_stops_owned_sockets(true, false).await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_dropping_the_server_stops_its_sockets_while_the_worker_is_blocked() {
+    for fallback in [false, true] {
+        check_per_core_stops_owned_sockets(fallback, true).await;
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn check_per_core_stops_owned_sockets(fallback: bool, abort: bool) {
+    use crate::app::{
+        bind, plain, prepare_owned_tcp, prepare_owned_tcp_with, serve_per_core, Connections, Drain, WorkerListener, WorkerPool,
     };
+    use std::io::ErrorKind;
+    use tokio::{io::AsyncWriteExt, net::TcpStream, sync::oneshot, time::timeout};
 
     let pool = WorkerPool::start(1, |_| WorkerPool::runtime()).unwrap();
-    let listeners = vec![TcpListener::bind("127.0.0.1:0").await.unwrap(), TcpListener::bind("127.0.0.1:0").await.unwrap()];
+    let mut listeners = bind(Some("127.0.0.1"), 0).await.unwrap();
+    listeners.extend(bind(Some("127.0.0.1"), 0).await.unwrap());
     let addresses: Vec<_> = listeners.iter().map(|socket| socket.local_addr().unwrap()).collect();
     let routes = Table::new().route("/", get(|| async { std::thread::current().name().unwrap().to_owned() }));
     let grace = Duration::from_millis(50);
@@ -566,11 +585,18 @@ async fn per_core_owned_tcp_duplication_failure_keeps_serving_on_shared_accepts(
             let _ = stopped.await;
         },
         |_| Ok(handles),
-        |listeners, workers, watch| {
-            let plan = prepare_owned_tcp_with(listeners, workers, watch, |_, _| None);
-            assert!(plan.owned.is_empty());
-            assert!(matches!(plan.listeners.as_slice(), [WorkerListener::Shared(_)]));
-            plan
+        if fallback {
+            |listeners, workers, watch| {
+                let plan = prepare_owned_tcp_with(listeners, workers, watch, |_, _| None);
+                assert!(matches!(plan.listeners.as_slice(), [WorkerListener::Shared(_)]));
+                plan
+            }
+        } else {
+            |listeners, workers, watch| {
+                let plan = prepare_owned_tcp(listeners, workers, watch);
+                assert!(matches!(plan.listeners.as_slice(), [WorkerListener::Local(_)]));
+                plan
+            }
         },
     ));
     for &address in &addresses {
@@ -581,46 +607,51 @@ async fn per_core_owned_tcp_duplication_failure_keeps_serving_on_shared_accepts(
         assert_eq!(body, "corten-core-0");
     }
 
-    // Hold the worker so it cannot drop its shared accept stream when the caller stops waiting.
+    // The worker cannot drop its listener while blocked, even after the caller returns.
     let (entered, blocked) = oneshot::channel();
     let (release, released) = std::sync::mpsc::channel();
     let blocker = pool.handles[0].spawn(async move {
         entered.send(()).unwrap();
-        let _ = released.recv_timeout(2 * PER_CORE_WAIT);
+        let _ = released.recv_timeout(4 * PER_CORE_WAIT);
     });
     timeout(PER_CORE_WAIT, blocked).await.unwrap().unwrap();
-    stop.send(()).unwrap();
-    timeout(PER_CORE_WAIT, server).await.unwrap().unwrap();
-    for &address in &addresses {
-        assert!(
-            timeout(PER_CORE_WAIT, TcpStream::connect(address)).await.unwrap().is_ok(),
-            "{address} stopped listening before the worker could drop it"
-        );
+    if abort {
+        server.abort();
+        assert!(timeout(PER_CORE_WAIT, server).await.unwrap().unwrap_err().is_cancelled());
+    } else {
+        stop.send(()).unwrap();
+        timeout(PER_CORE_WAIT, server).await.unwrap().unwrap();
     }
-    release.send(()).expect("the worker was still blocked after serve returned");
-    timeout(PER_CORE_WAIT, blocker).await.unwrap().unwrap();
     for address in addresses {
         timeout(PER_CORE_WAIT, async {
             loop {
-                if let Err(error) = TcpStream::connect(address).await {
-                    match error.kind() {
-                        ErrorKind::ConnectionRefused => break,
-                        // A handshake can complete just before the listener closes.
-                        ErrorKind::ConnectionReset => {}
-                        _ => panic!("{address}: unexpected connect error: {error}"),
-                    }
+                let error = TcpStream::connect(address).await.expect_err("the owned socket still accepts connections");
+                match error.kind() {
+                    ErrorKind::ConnectionRefused => break,
+                    // An in-flight handshake may reset as a listener closes.
+                    ErrorKind::ConnectionReset => tokio::time::sleep(Duration::from_millis(10)).await,
+                    _ => panic!("{address}: unexpected connect error: {error}"),
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
             }
+            bind(Some("127.0.0.1"), address.port()).await.expect("can rebind while the worker is blocked");
         })
         .await
-        .expect("the worker dropped the original listener without stopping the pool");
+        .expect("the owned socket stopped listening before the worker was released");
     }
+    release.send(()).expect("the worker was still blocked when both sockets stopped listening");
+    timeout(PER_CORE_WAIT, blocker).await.unwrap().unwrap();
 }
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn per_core_leaves_an_independently_held_listener_copy_usable() {
+    for abort in [false, true] {
+        check_per_core_leaves_supervisor_socket_usable(abort).await;
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn check_per_core_leaves_supervisor_socket_usable(abort: bool) {
     use tokio::{
         io::AsyncWriteExt,
         net::{TcpListener, TcpStream},
@@ -639,8 +670,13 @@ async fn per_core_leaves_an_independently_held_listener_copy_usable() {
     let mut client = TcpStream::connect(addr).await.unwrap();
     client.write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
     assert!(worker_answer(&mut client).await.1.starts_with("corten-core-"));
-    stop.send(()).unwrap();
-    tokio::time::timeout(PER_CORE_WAIT, server).await.unwrap().unwrap().unwrap();
+    if abort {
+        server.abort();
+        assert!(tokio::time::timeout(PER_CORE_WAIT, server).await.unwrap().unwrap_err().is_cancelled());
+    } else {
+        stop.send(()).unwrap();
+        tokio::time::timeout(PER_CORE_WAIT, server).await.unwrap().unwrap().unwrap();
+    }
     let next = TcpStream::connect(addr).await.expect("the listening socket still accepts connections");
     let (_, peer) = tokio::time::timeout(PER_CORE_WAIT, supervisor.accept()).await.unwrap().unwrap();
     assert_eq!(peer, next.local_addr().unwrap());

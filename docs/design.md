@@ -15688,14 +15688,15 @@ rules something out.
     No request hands its connection to another worker.
 
     Workers are shared by servers and last for the process, so a blocked handler can delay
-    other servers' accepts and cleanup on its worker. On shutdown only `serve` stops listening
-    on the TCP sockets it opened itself, and only if it duplicated them for workers. If it fell
-    back to serialized accepts, a blocked worker can keep even a socket opened by `serve`
-    listening until it yields. For a listener an app passed in, Corten closes only its own
-    descriptors: stopping the socket itself would also disable independently held copies, such
-    as a supervisor's or a replacement server's. To stop supplied sockets too would require
-    documenting exclusive ownership and ruling out those shared-listener deployments. The caller
-    allows the accept loops the longer of the server's grace and longest deadline, plus 100 ms
+    other servers' accepts and cleanup on its worker. On shutdown or cancellation of its
+    future, `serve` stops listening on the TCP sockets it opened itself. When accepts are
+    serialized, the worker and the caller share ownership of the original descriptor so
+    the caller can still stop the socket without waiting for a blocked worker. For a listener
+    an app passed in, Corten closes only its own descriptors: stopping the socket itself would
+    also disable independently held copies, such as a supervisor's or a replacement server's.
+    To stop supplied sockets too would require documenting exclusive ownership and ruling out
+    those shared-listener deployments. During shutdown the caller allows the accept loops the
+    longer of the server's grace and longest deadline, plus 100 ms
     to collect the workers' close counts without extending connection deadlines. A slow or
     blocked worker may not report its count before that limit; the warning says the count may
     be incomplete. The timer normally runs independently of the caller and workers. If its
@@ -15771,9 +15772,10 @@ rules something out.
     real entry on `79cb210472` and `2836c2a678` (three interleaved runs per mode including
     ntex, every response body checked). Each stack comparison sampled the 16 serving workers
     24 times per mode. The earlier samples are linked above. The socket-ownership checks at
-    `7161c6b542` (`per_core_shutdown_is_bounded_when_another_server_blocks_the_worker` and
-    `per_core_leaves_an_independently_held_listener_copy_usable`) verified that shutdown stops
-    an owned duplicate while a worker is blocked and leaves a supervisor's socket usable.
+    `7161c6b542` verified that shutdown stops an owned duplicate while a worker is blocked and
+    leaves a supervisor's socket usable. The per-core server tests also check that sockets
+    `serve` owns refuse new connections and can be rebound while the worker is still blocked:
+    on shutdown after failed duplication, and on cancellation with or without duplication.
 
 ## Rules
 

@@ -1347,14 +1347,14 @@ next in line for it. Even with duplicated TCP listeners, an idle accept takes a 
 `max_connections` before any connection opens. If a worker blocks while holding the last permit,
 other workers cannot accept even if the server has no open connections.
 
-On shutdown, `serve` can stop accepting on the TCP sockets it opened and duplicated, even if a
-worker cannot yet drop its duplicate descriptor. If duplication or registration failed and the
-workers took turns accepting instead, the listening socket only closes when the worker drops it;
-a blocked worker can keep it listening even after `serve` returns. For listeners you pass to `serve_on` or `serve_wrapped`,
+On shutdown, or if you drop the serving future, `serve` stops listening on the TCP sockets it
+opened, including when workers take turns accepting. A worker may still hold the descriptor, but
+it no longer keeps the socket listening. For listeners you pass to `serve_on` or `serve_wrapped`,
 Corten only drops its own descriptors, so a supervisor can keep using its copy. A blocked worker
-can leave its copy listening and the accept queue open until it yields. The caller waits for
-workers until the greater of the server's own shutdown grace and longest request deadline, plus
-100 ms to collect the workers' close counts. This does not extend the connections' deadlines.
+can leave its copy listening and the accept queue open until it yields. During shutdown, the
+caller waits for workers until the greater of the server's own shutdown grace and longest
+request deadline, plus 100 ms to collect the workers' close counts. This does not extend the
+connections' deadlines.
 If the caller stops waiting before all workers finish, the warning notes that the count may
 be incomplete. If the thread that enforces the caller's limit cannot start, Corten logs a
 warning and sets the same timer on each worker. Any worker still running can enforce the

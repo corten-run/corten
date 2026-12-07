@@ -1310,8 +1310,10 @@ impl<M: Middleware> App<M> {
     /// registered, workers take turns accepting instead. Router, kept answers, connection
     /// cap, timeouts and shutdown are still one server's. App tasks stay on the caller's
     /// runtime. `tokio::spawn` in a handler stays on its worker and can outlive `serve`.
-    /// For app-supplied listeners, a blocked worker can keep Corten's copy listening until it
-    /// yields; Corten does not stop sockets a supervisor might still use.
+    /// Shutdown or dropping the serving future stops the TCP sockets [`serve`] opened, even
+    /// if workers take turns accepting or a blocked worker still holds a socket. For app-supplied
+    /// listeners, a blocked worker can keep Corten's copy listening until it yields; Corten does
+    /// not stop sockets a supervisor might still use.
     /// `block_in_place` panics. Move blocking work to `spawn_blocking`.
     /// A pool opened in `main` can wake another runtime for every operation; measure with
     /// production traffic before dividing a pool among workers, opening each on its worker.
@@ -2199,6 +2201,7 @@ async fn serve_workers<L, W, F, Io, E, D>(
     let wrap = Arc::new(wrap);
     let WorkerPlan { listeners: ready, owned, watch } = prepare(listeners, workers, watch);
     let mut loops = tokio::task::JoinSet::new();
+    let mut shutdown = WorkerShutdown { stopped: Some(stopped), owned };
     for (listener, worker) in ready.into_iter().zip(workers) {
         let (wrap, http, router, held, watch) = (wrap.clone(), http.clone(), router.clone(), held.clone(), watch.clone());
         loops.spawn_on(async move { serve_listener(listener, wrap, http, router, held, watch).await }, worker);
@@ -2206,8 +2209,7 @@ async fn serve_workers<L, W, F, Io, E, D>(
     let stopping = async {
         stop.await;
         let closing = Closing { began: std::time::Instant::now().into(), drain };
-        let _ = stopped.send(Some(closing));
-        stop_worker_sockets(&owned);
+        shutdown.begin(closing);
         closing
     };
     let mut cut = 0;
@@ -2381,8 +2383,8 @@ type PrepareWorkers<L> =
 
 pub(crate) struct WorkerPlan<I, A> {
     pub(crate) listeners: Vec<WorkerListener<I, A>>,
-    /// Empty for supplied listeners and when registration fell back to shared accepts.
-    pub(crate) owned: Vec<tokio::net::TcpListener>,
+    /// Only the TCP sockets opened by `serve`, including when workers share accepts.
+    pub(crate) owned: Vec<Arc<tokio::net::TcpListener>>,
     /// The connection loops watch the same notification as the owned TCP accepts.
     pub(crate) watch: ClosingWatch,
 }
@@ -2397,12 +2399,12 @@ where
     }))
 }
 
-fn shared_accepts<L: Listener>(listeners: Vec<L>, count: usize, watch: ClosingWatch) -> WorkerPlan<L::Io, L::Addr>
+fn shared_accepts<L: Listener>(listeners: Vec<L>, count: usize) -> Vec<WorkerListener<L::Io, L::Addr>>
 where
     L::Addr: 'static,
 {
     let shared = Arc::new(tokio::sync::Mutex::new(accepts(listeners)));
-    WorkerPlan { listeners: (0..count).map(|_| WorkerListener::Shared(shared.clone())).collect(), owned: Vec::new(), watch }
+    (0..count).map(|_| WorkerListener::Shared(shared.clone())).collect()
 }
 
 pub(crate) fn prepare_supplied<L: Listener>(
@@ -2421,7 +2423,7 @@ where
             watch,
         };
     }
-    shared_accepts(listeners, workers.len(), watch)
+    WorkerPlan { listeners: shared_accepts(listeners, workers.len()), owned: Vec::new(), watch }
 }
 
 #[cfg(target_os = "linux")]
@@ -2460,32 +2462,43 @@ pub(crate) fn prepare_owned_tcp_with(
     watch: ClosingWatch,
     duplicate: impl FnOnce(&[tokio::net::TcpListener], &[tokio::runtime::Handle]) -> Option<Vec<Vec<tokio::net::TcpListener>>>,
 ) -> WorkerPlan<tokio::net::TcpStream, std::net::SocketAddr> {
-    let Some(local) = duplicate(&listeners, workers) else {
-        return shared_accepts(listeners, workers.len(), watch);
+    let local = duplicate(&listeners, workers);
+    let owned: Vec<_> = listeners.into_iter().map(Arc::new).collect();
+    let listeners = match local {
+        Some(local) => local
+            .into_iter()
+            .map(|sockets| {
+                WorkerListener::Local(accepts(
+                    sockets.into_iter().map(|socket| OwnedTcp { socket, stop: watch.clone() }).collect(),
+                ))
+            })
+            .collect(),
+        None => {
+            let shared = owned.iter().map(|socket| OwnedTcp { socket: socket.clone(), stop: watch.clone() }).collect();
+            shared_accepts(shared, workers.len())
+        }
     };
-    let ready = local.into_iter().map(|sockets| {
-        WorkerListener::Local(accepts(sockets.into_iter().map(|socket| OwnedTcp { socket, stop: watch.clone() }).collect()))
-    });
-    WorkerPlan { listeners: ready.collect(), owned: listeners, watch }
+    WorkerPlan { listeners, owned, watch }
 }
 
 #[cfg(target_os = "linux")]
-struct OwnedTcp {
-    socket: tokio::net::TcpListener,
+struct OwnedTcp<S> {
+    socket: S,
     stop: ClosingWatch,
 }
 
 #[cfg(target_os = "linux")]
-impl Listener for OwnedTcp {
+impl<S: std::borrow::Borrow<tokio::net::TcpListener> + Send + Sync + 'static> Listener for OwnedTcp<S> {
     type Io = tokio::net::TcpStream;
     type Addr = std::net::SocketAddr;
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
-        crate::listener::accept_tcp(&self.socket, || self.stop.borrow().is_some()).await
+        crate::listener::accept_tcp(self.socket.borrow(), || self.stop.has_changed().is_err() || self.stop.borrow().is_some())
+            .await
     }
 
     fn local_addr(&self) -> std::io::Result<Self::Addr> {
-        self.socket.local_addr()
+        self.socket.borrow().local_addr()
     }
 }
 
@@ -2514,10 +2527,32 @@ fn duplicate_tcp<'a>(
         .ok()
 }
 
-/// Stop listening even if a worker cannot drop its duplicate descriptor yet.
-pub(crate) fn stop_worker_sockets(listeners: &[tokio::net::TcpListener]) {
+struct WorkerShutdown {
+    stopped: Option<tokio::sync::watch::Sender<Option<Closing>>>,
+    owned: Vec<Arc<tokio::net::TcpListener>>,
+}
+
+impl WorkerShutdown {
+    fn begin(&mut self, closing: Closing) {
+        if let Some(stopped) = &self.stopped {
+            let _ = stopped.send(Some(closing));
+        }
+        stop_worker_sockets(&std::mem::take(&mut self.owned));
+    }
+}
+
+impl Drop for WorkerShutdown {
+    fn drop(&mut self) {
+        // Preserve cancellation (not a graceful drain) and quiet any racing accept error.
+        drop(self.stopped.take());
+        stop_worker_sockets(&self.owned);
+    }
+}
+
+/// Stop listening even if a worker cannot drop its descriptor yet.
+pub(crate) fn stop_worker_sockets(listeners: &[Arc<tokio::net::TcpListener>]) {
     for socket in listeners {
-        if let Err(error) = socket2::SockRef::from(socket).shutdown(std::net::Shutdown::Both) {
+        if let Err(error) = socket2::SockRef::from(socket.as_ref()).shutdown(std::net::Shutdown::Both) {
             tracing::warn!(%error, "corten: could not stop the per-core TCP listening socket");
         }
     }
