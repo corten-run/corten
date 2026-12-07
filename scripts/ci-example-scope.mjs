@@ -4,6 +4,9 @@ import { eventPaths } from "./benchmark-scope.mjs";
 // These standalone placement tools, tests and guide are not inputs to the example smoke drivers.
 // Keep this exact: an unfamiliar neighbor can be a shared build or runtime input.
 const standalonePlacement = new Set([
+  "bench/placement/answers.mjs",
+  "bench/placement/answers.test.mjs",
+  "bench/placement/mask.mjs",
   "bench/placement/model.mjs",
   "bench/placement/pilot.mjs",
   "bench/placement/stats.test.mjs",
