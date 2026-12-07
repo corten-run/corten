@@ -170,9 +170,11 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
     if (!settledReplacements.has(group)) {
       const check = () => settledRetainedReplacement(root, indexSha256, fleet.manifest.provider, proof,
         { recordsOnly: admittedGroup !== undefined && admittedGroup !== group });
-      const snapshot = check();
-      settledReplacements.set(group, snapshot);
-      retainedLocks.push(() => assert.deepEqual(check(), snapshot, "named replacement retirement changed"));
+      const binding = check();
+      settledReplacements.set(group, binding.snapshot);
+      if (binding.ordinaryTerminal && !ordinaryScopedRetirements.some(({ root }) => root === binding.ordinaryTerminal.root))
+        ordinaryScopedRetirements.push(binding.ordinaryTerminal);
+      retainedLocks.push(() => assert.deepEqual(check(), binding, "named replacement retirement changed"));
     }
     return settledReplacements.get(group);
   };

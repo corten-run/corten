@@ -1377,6 +1377,8 @@ function replayFailedNativeRetirement(local, state, expectedSha256, readGrouped,
     grouped = record.capture.scope === "grouped-preplan" ? preplanGroup(local, state, readGrouped)
       : record.capture.controllerCommit === state.commit ? readGrouped(local, state) : undefined;
     verifyFailedNativeCustodyEvidence(local, state, record.capture, grouped, true, readGrouped, undefined, settledOnly && !!grouped);
+    if (settledOnly && grouped?.terminal.kind === "terminal")
+      verifySealedRetirementJournal(join(local, "monitor-journal.jsonl"), state, grouped.terminal);
   }
   assert.deepEqual(Object.keys(record.rehash).sort(), ["finishedAtMs", "observation", "scriptSha256", "startedAtMs"]);
   const rehash = failedNativeObservation(JSON.stringify(record.rehash.observation), state, record.rehash.startedAtMs, record.rehash.finishedAtMs, grouped);
@@ -1386,7 +1388,8 @@ function replayFailedNativeRetirement(local, state, expectedSha256, readGrouped,
   const withoutTime = ({ observedAtMs, ...rest }) => rest;
   assert.deepEqual(withoutTime(rehash), withoutTime(record.capture.observation), "remote custody rehash differs");
   assert.deepEqual(withoutTime(final), withoutTime(record.capture.observation), "predelete custody differs");
-  if (settledOnly) return { record, ...(handoff ? { terminalSha256: exitOneTerminalSha256(grouped.terminal) } : {}) };
+  if (settledOnly) return { record, ...(grouped?.terminal.kind === "terminal"
+    ? { terminalSha256: exitOneTerminalSha256(grouped.terminal) } : {}) };
   return pin ? { record, assertCustody } : record;
 }
 

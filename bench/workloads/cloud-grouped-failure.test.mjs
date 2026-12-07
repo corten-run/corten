@@ -15,7 +15,7 @@ import { remoteFiles } from "./cloud-remote.mjs";
 import { unusedEvidence, unusedHostScript, verifyFailedExitOneCustody, verifyFailedNativeRetirement } from "./cloud-retirement.mjs";
 import { shellTransport } from "./cloud-transport.mjs";
 import { deploymentSha256 } from "./deployments.mjs";
-import { fleetChildOptions, readFleet, readGroup, recheckContinuationPeers, retainedDownloadBinding, retainedDownloadPeer, verifyFleet } from "./fleet-verify.mjs";
+import { fleetChildOptions, readFleet, readGroup, recheckContinuationPeers, recheckOrdinaryScopedRetirement, retainedDownloadBinding, retainedDownloadPeer, verifyFleet } from "./fleet-verify.mjs";
 import { fleetMain } from "./fleet.mjs";
 import { continuationAdmission, inspectContinuation } from "./group-continuation.mjs";
 import { registration } from "./test-fixtures/control-stream-fixture.mjs";
@@ -499,6 +499,24 @@ test("a named monitored replacement needs its verified retirement to prepare and
   try {
     const sibling = await continuationAdmission(root, "hardening", { repo: f.h.repo });
     sibling.recheck();
+    const bound = sibling.subject.ordinaryScopedRetirements.find((row) => row.id === proof.id);
+    const dispatch = () => recheckOrdinaryScopedRetirement(root, bound);
+    assert.match(bound.terminalSha256, /^[a-f0-9]{64}$/);
+    dispatch();
+    const sidecar = join(f.h.local, "monitor-terminal.json"), journal = join(f.h.local, "monitor-journal.jsonl");
+    const [savedSidecar, savedJournal] = [readFileSync(sidecar), readFileSync(journal)];
+    try {
+      replaceTerminal(f.h.local, false);
+      assert.throws(() => sibling.recheck(), /retirement|terminal/);
+      assert.throws(dispatch, /retirement|terminal/);
+      await assert.rejects(continuationAdmission(root, "hardening", { repo: f.h.repo }), /retirement|terminal/);
+      writeFileSync(sidecar, savedSidecar);
+      replaceTerminal(f.h.local);
+      assert.throws(() => sibling.recheck(), /retirement|terminal/);
+      assert.throws(dispatch, /terminal observation differs from approval/);
+      const rebound = await continuationAdmission(root, "hardening", { repo: f.h.repo });
+      assert.notDeepEqual(rebound.subject, sibling.subject);
+    } finally { writeFileSync(sidecar, savedSidecar); writeFileSync(journal, savedJournal); }
     await assert.rejects(continuationAdmission(root, group, { repo: f.h.repo }), /ENOENT/);
   } finally {
     for (const path of payloads) renameSync(path + ".offline", path);

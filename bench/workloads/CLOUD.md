@@ -2250,6 +2250,9 @@ the archived campaign seal. A local exit-one custody refusal at dispatch
 withdraws the successor's unsent create intent. An ordinary retirement in one
 of these slots still binds its locks and exact ID; a v2 handoff also checks the
 two journal frames and binds the terminal digest to approval the same way.
+A sibling's settled named replacement also binds its sealed terminal without
+opening the replacement's archive. A retry of that replacement's own group
+still checks the relevant archive when it grants authority to retry.
 The saved ID must still be absent from the same-account census.
 A same-group retry after exit-one retirement still replays
 the retirement evidence at admission, and its child rechecks the archive and
