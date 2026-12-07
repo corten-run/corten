@@ -6,10 +6,10 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
+import { appendFileSync, closeSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, relative, resolve as path, sep } from "node:path";
+import { basename, dirname, join, resolve as path, sep } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { sha256 } from "./answers.mjs";
@@ -376,7 +376,9 @@ function command({ reports = {}, differ = ["plain"], real = false, silent = {}, 
   const plan = trendPlan ? join(tmp, `plan-${made}.json`) : PLAN;
   if (trendPlan) {
     const fixture = structuredClone(trendPlan);
-    fixture.plan.probe.dir = relative(tmp, path(dirname(PLAN), fixture.plan.probe.dir));
+    const probe = `probe-${made}`;
+    cpSync(path(dirname(PLAN), fixture.plan.probe.dir), join(tmp, probe), { recursive: true });
+    fixture.plan.probe.dir = probe;
     writeFileSync(plan, JSON.stringify(fixture));
   }
   writeFileSync(page, before ? insert(BLANK, before) : BLANK);
