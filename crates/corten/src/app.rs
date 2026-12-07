@@ -2161,7 +2161,7 @@ pub(crate) async fn serve_workers<L, W, F, Io, E, D>(
     }
     let stopping = async {
         stop.await;
-        let closing = Closing { began: tokio::time::Instant::now(), drain };
+        let closing = Closing { began: std::time::Instant::now().into(), drain };
         let _ = stopped.send(Some(closing));
         if let Some(sockets) = sockets {
             stop_worker_sockets(&sockets);
@@ -2186,11 +2186,32 @@ pub(crate) async fn serve_workers<L, W, F, Io, E, D>(
         };
         // A blocked worker cannot poll its stop notification. Do not make this server's caller
         // wait past its own outer drain limit; dropping the join set cancels the remaining loops.
-        if tokio::time::timeout_at(closing.until(None, false), serving).await.is_err() {
-            tracing::warn!("corten: per-core workers did not finish draining before shutdown's outer limit");
+        tokio::select! {
+            biased;
+            () = serving => {}
+            () = worker_drain_timeout(closing.until(None, false).into_std()) => {
+                tracing::warn!("corten: stopped waiting for per-core workers to finish draining");
+            }
         }
     }
     report_drain(drain, cut);
+}
+
+/// Independent of the workers and the caller, whose runtime may have no time driver.
+async fn worker_drain_timeout(until: std::time::Instant) {
+    let (cancel, cancelled) = std::sync::mpsc::channel::<()>();
+    let (expire, expired) = tokio::sync::oneshot::channel();
+    let timer = std::thread::Builder::new().name("corten-worker-drain".into()).spawn(move || {
+        if cancelled.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).is_err() {
+            let _ = expire.send(());
+        }
+    });
+    if let Err(error) = timer {
+        tracing::warn!(%error, "corten: could not start the per-core shutdown timer");
+        return;
+    }
+    let _ = expired.await;
+    drop(cancel);
 }
 
 fn report_drain(drain: Drain, cut: usize) {

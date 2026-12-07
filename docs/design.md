@@ -15674,8 +15674,9 @@ rules something out.
     Workers are shared by servers and last for the process, so a blocked handler can delay
     other servers' accepts and cleanup on its worker. On shutdown the caller stops the duplicated
     TCP sockets listening and waits for the accept loops no longer than its own outer drain limit
-    (the longer of the grace and longest deadline). A blocked worker may still hold descriptors
-    and connections, including shared custom listeners, until it yields. Detached handler tasks
+    (the longer of the grace and longest deadline). That wait uses a clock independent of both
+    the caller and the workers. A blocked worker may still hold descriptors and connections,
+    including shared custom listeners, until it yields. Detached handler tasks
     can outlive `serve` and the caller's runtime; `Signal` and `App::task` are the same lifecycle
     hooks as on the default runtime.
 

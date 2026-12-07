@@ -224,12 +224,12 @@ async fn per_core_shutdown_is_bounded_when_another_server_blocks_the_worker() {
     let pool = WorkerPool::start(1, |_| WorkerPool::runtime()).unwrap();
     let grace = Duration::from_millis(50);
     let connections = Connections { drain: Drain { grace, most: grace, each: false }, ..Connections::default() };
-    let serve = async |routes: Table| {
+    let serve = async |routes: Table, clockless| {
         let handles = pool.handles.clone();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (stop, stopped) = tokio::sync::oneshot::channel();
-        let server = tokio::spawn(async move {
+        let run = async move {
             serve_workers(
                 vec![listener],
                 plain,
@@ -241,10 +241,18 @@ async fn per_core_shutdown_is_bounded_when_another_server_blocks_the_worker() {
                 &handles,
             )
             .await;
-        });
+        };
+        let server = if clockless {
+            tokio::task::spawn_blocking(move || {
+                tokio::runtime::Builder::new_current_thread().enable_io().build().unwrap().block_on(run)
+            })
+        } else {
+            tokio::spawn(run)
+        };
         (addr, stop, server)
     };
-    let (idle, stop_idle, idle_server) = serve(Table::new().route("/", get(|| async { "ready" }))).await;
+    // Only the workers have a Tokio time driver, and the only worker will be blocked.
+    let (idle, stop_idle, idle_server) = serve(Table::new().route("/", get(|| async { "ready" })), true).await;
     let ask = b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n";
     let mut stream = tokio::net::TcpStream::connect(idle).await.unwrap();
     stream.write_all(ask).await.unwrap();
@@ -253,7 +261,7 @@ async fn per_core_shutdown_is_bounded_when_another_server_blocks_the_worker() {
 
     let started = Arc::new(tokio::sync::Notify::new());
     let (release, released) = std::sync::mpsc::channel::<()>();
-    let (busy, stop_busy, busy_server) = serve(Table::new().route(
+    let routes = Table::new().route(
         "/",
         get({
             let started = started.clone();
@@ -267,16 +275,18 @@ async fn per_core_shutdown_is_bounded_when_another_server_blocks_the_worker() {
                 }
             }
         }),
-    ))
-    .await;
+    );
+    let (busy, stop_busy, busy_server) = serve(routes, false).await;
     let mut busy = tokio::net::TcpStream::connect(busy).await.unwrap();
     busy.write_all(ask).await.unwrap();
     tokio::time::timeout(PER_CORE_WAIT, started.notified()).await.unwrap();
+    let began = std::time::Instant::now();
     stop_idle.send(()).unwrap();
     tokio::time::timeout(PER_CORE_WAIT, idle_server)
         .await
         .expect("the idle server does not wait for the blocked worker")
         .unwrap();
+    assert!(began.elapsed() >= grace, "the idle server gave the worker its grace");
     assert!(tokio::net::TcpStream::connect(idle).await.is_err(), "even its duplicate TCP socket stopped listening");
     release.send(()).expect("the worker was still blocked when the idle server returned");
     assert_eq!(worker_answer(&mut busy).await.1, "unblocked");
