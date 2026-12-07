@@ -1984,7 +1984,7 @@ where
     };
     if connections.per_core && cfg!(target_os = "linux") && !listeners.is_empty() {
         // Keep the workers' join set and registration state out of the default serving future.
-        Box::pin(serve_per_core(listeners, wrap, router, connections, stop, workers)).await;
+        Box::pin(serve_per_core(listeners, wrap, router, connections, stop, |_| workers())).await;
     } else {
         serve_router(listeners, wrap, router, connections, stop).await;
     }
@@ -2133,7 +2133,7 @@ pub(crate) async fn serve_per_core<L, W, F, Io, E, D>(
     router: Router,
     connections: Connections,
     stop: impl Future<Output = ()>,
-    workers: impl FnOnce() -> std::io::Result<Arc<[tokio::runtime::Handle]>>,
+    workers: impl FnOnce(Option<&crate::watch::Clock>) -> std::io::Result<Arc<[tokio::runtime::Handle]>>,
 ) where
     L: Listener,
     L::Addr: std::fmt::Debug + 'static,
@@ -2144,7 +2144,7 @@ pub(crate) async fn serve_per_core<L, W, F, Io, E, D>(
 {
     // Reserve the header/send clock before optional workers can use the last thread slot.
     let mut limits = connections.limits(|| true);
-    match workers() {
+    match workers(limits.0.clock.as_deref()) {
         Ok(workers) => serve_workers(listeners, wrap, router, connections, stop, &workers, limits).await,
         Err(error) => {
             tracing::warn!(%error, "corten: could not start per-core workers; serving on the calling runtime instead");

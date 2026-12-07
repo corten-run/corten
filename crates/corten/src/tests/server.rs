@@ -128,7 +128,8 @@ async fn per_core_serves_on_the_caller_after_a_thread_spawn_failure_and_retries(
             async {
                 let _ = stopped.await;
             },
-            move || {
+            move |clock| {
+                assert!(clock.is_some(), "the configured header/send clock exists before workers are attempted");
                 WorkerPool::get_or_start(&server_slot, || {
                     if !fail {
                         return WorkerPool::start(1, |_| WorkerPool::runtime());
@@ -210,7 +211,7 @@ async fn per_core_expires_partial_heads_on_both_workers_and_a_request_deadline()
             async {
                 let _ = stopped.await;
             },
-            || Ok(handles),
+            |_| Ok(handles),
         )
         .await;
     });
@@ -319,7 +320,7 @@ async fn per_core_shutdown_is_bounded_when_another_server_blocks_the_worker() {
                 async {
                     let _ = stopped.await;
                 },
-                || Ok(handles),
+                |_| Ok(handles),
             )
             .await;
         };
@@ -378,35 +379,62 @@ async fn per_core_shutdown_is_bounded_when_another_server_blocks_the_worker() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn per_core_public_serve_stops_its_own_socket_before_a_blocked_worker_returns() {
-    use std::io::{BufRead, BufReader, Read, Write};
-    use std::net::SocketAddr;
-    use std::process::{Command, Stdio};
+    use std::{io, net::SocketAddr, process::Stdio};
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+        net::TcpStream,
+        process::Command,
+    };
 
     // HOST, PORT and the public shutdown signal are process-wide; keep them out of other tests.
     const CHILD: &str = "CORTEN_TEST_PUBLIC_SERVE_CHILD";
     if std::env::var_os(CHILD).is_none() {
         let test = concat!(module_path!(), "::per_core_public_serve_stops_its_own_socket_before_a_blocked_worker_returns");
         let (_, test) = test.split_once("::").unwrap();
-        let mut child = Command::new(std::env::current_exe().unwrap())
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
             .args(["--exact", test, "--nocapture"])
+            .env_clear()
             .envs([(CHILD, "1"), ("HOST", "127.0.0.1"), ("PORT", "0")])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut stdout = BufReader::new(child.stdout.take().unwrap());
-        let ready = stdout.by_ref().lines().map_while(Result::ok).find_map(|line| {
-            line.split_once("corten: listening on http://").map(|(_, addr)| addr.parse::<SocketAddr>().unwrap())
-        });
-        if let Some(addr) = ready {
-            let mut client = std::net::TcpStream::connect_timeout(&addr, PER_CORE_WAIT).unwrap();
-            write!(client, "GET /{} HTTP/1.1\r\nhost: localhost\r\n\r\n", addr.port()).unwrap();
+            .kill_on_drop(true);
+        if let Some(engine) = std::env::var_os("CORTEN_TEST_OWN_HTTP1") {
+            command.env("CORTEN_TEST_OWN_HTTP1", engine);
         }
-        let mut remaining = String::new();
-        stdout.read_to_string(&mut remaining).unwrap();
-        let output = child.wait_with_output().unwrap();
-        assert!(output.status.success(), "{remaining}{}", String::from_utf8_lossy(&output.stderr));
-        assert!(ready.is_some() && remaining.contains("1 passed"), "the public server test must run: {remaining}");
+        let mut child = command.spawn().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut stderr = child.stderr.take().unwrap();
+        let mut out = String::new();
+        let mut err = Vec::new();
+        let interact = async {
+            let mut connected = false;
+            while let Some(line) = stdout.next_line().await? {
+                out.push_str(&line);
+                out.push('\n');
+                if let Some((_, addr)) = line.split_once("corten: listening on http://") {
+                    let addr: SocketAddr = addr.parse().map_err(io::Error::other)?;
+                    let mut client = TcpStream::connect(addr).await?;
+                    let request = format!("GET /{} HTTP/1.1\r\nhost: localhost\r\n\r\n", addr.port());
+                    client.write_all(request.as_bytes()).await?;
+                    connected = true;
+                }
+            }
+            Ok::<_, io::Error>(connected)
+        };
+        let exchange = tokio::time::timeout(3 * PER_CORE_WAIT, async {
+            let (connected, _, status) = tokio::try_join!(interact, stderr.read_to_end(&mut err), child.wait())?;
+            if !status.success() || !connected || !out.contains("1 passed") {
+                return Err(io::Error::other(format!("public server child did not pass: {status}")));
+            }
+            Ok(())
+        })
+        .await;
+        if !matches!(exchange, Ok(Ok(()))) {
+            // Kill also waits to reap the child, and is a no-op if wait already finished.
+            child.kill().await.expect("could not kill and reap the public server child");
+            panic!("public server exchange failed: {exchange:?}\n{out}{}", String::from_utf8_lossy(&err));
+        }
         return;
     }
 
@@ -537,7 +565,7 @@ async fn per_core_custom_listeners_keep_pending_accepts_when_another_address_win
             async {
                 let _ = stopped.await;
             },
-            || Ok(handles),
+            |_| Ok(handles),
         )
         .await;
     });
@@ -1187,7 +1215,9 @@ async fn per_core_reports_the_connection_cut_at_the_drain_deadline() {
         net::{TcpSocket, TcpStream},
     };
 
+    #[cfg(any(feature = "log", feature = "agent", not(debug_assertions)))]
     let logs = Lines(Arc::default());
+    #[cfg(any(feature = "log", feature = "agent", not(debug_assertions)))]
     let _logging = log_to(&logs);
     let socket = TcpSocket::new_v4().unwrap();
     socket.set_send_buffer_size(16 << 10).unwrap();
@@ -1214,9 +1244,12 @@ async fn per_core_reports_the_connection_cut_at_the_drain_deadline() {
     stop.send(()).unwrap();
     tokio::time::timeout(PER_CORE_WAIT, server).await.unwrap().unwrap().unwrap();
     assert!(began.elapsed() >= grace);
-    let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
-    assert!(logs.contains("closed 1 connection(s) still answering"), "{logs}");
-    assert!(!logs.contains("stopped waiting for per-core workers"), "{logs}");
+    #[cfg(any(feature = "log", feature = "agent", not(debug_assertions)))]
+    {
+        let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        assert!(logs.contains("closed 1 connection(s) still answering"), "{logs}");
+        assert!(!logs.contains("stopped waiting for per-core workers"), "{logs}");
+    }
 }
 
 /// Shutdown gives connections the longer of the grace and the longest deadline: a request in
