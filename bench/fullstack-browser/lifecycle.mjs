@@ -374,7 +374,12 @@ export class PlatformLifecycle {
       const data = this.contextConfiguration.svelteKitData === true && e.frameId === this.target?.target && e.type === "Fetch" && e.request.method === "GET"
         && svelteKitDataDestination(e.request.url);
       const astroInitiator = astroHistory ? this.astroFetchCaller(e) : null;
-      record("Network.requestWillBeSent", { request: e.requestId, frame: e.frameId ?? null, loader: e.loaderId, type: e.type, method: e.request.method, at: e.timestamp, wall: e.wallTime * 1000, ...address(e.request.url), urlSha256: urlHash(e.request.url),
+      const destination = address(e.request.url), possibleIcon = e.type === "Other" && destination.path === "/favicon.ico";
+      const prefetchPurpose = possibleIcon && Object.entries(e.request.headers ?? {}).some(([name, value]) =>
+        name.toLowerCase() === "sec-purpose" && typeof value === "string" && /^\s*prefetch\s*(?:;|$)/i.test(value));
+      record("Network.requestWillBeSent", { request: e.requestId, frame: e.frameId ?? null, loader: e.loaderId, type: e.type, method: e.request.method, at: e.timestamp, wall: e.wallTime * 1000, ...destination, urlSha256: urlHash(e.request.url),
+        ...(prefetchPurpose ? { prefetchPurpose: true } : {}),
+        ...(possibleIcon && e.request.isLinkPreload === true ? { linkPreload: true } : {}),
         ...(this.contextConfiguration.leptosHome && opening?.protocol === "http:" && opening.hostname === "127.0.0.1" && opening.pathname !== "/"
           ? { homeUrlSha256: urlHash(opening.origin + "/") } : {}),
         ...(markedHome && loopback && opening.href === opening.origin + opening.pathname
@@ -1076,6 +1081,7 @@ function canceledBrowserIcons(journal, requests) {
   for (const { dispatch: d, response, terminal: t } of requests) {
     if (d.frame === journal.target?.target && d.scheme === "http:" && d.path === "/favicon.ico"
       && d.type === "Other" && d.method === "GET" && d.sameDocumentOrigin === true
+      && d.prefetchPurpose === undefined && d.linkPreload === undefined
       && d.redirectStatus === null && d.redirectResponse === null && d.redirectHasExtraInfo === false
       && isDeepStrictEqual(d.initiator, { type: "other", scheme: null, path: null, urlSha256: null, sameDocumentOrigin: false, line: null, request: null })
       && !response && t?.event === "Network.loadingFailed" && t.canceled === true && t.errorText === "net::ERR_ABORTED"

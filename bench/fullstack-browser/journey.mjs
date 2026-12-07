@@ -617,6 +617,14 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       else if (!documentResources.actions.length) evidence.gaps.push(traceLeptos ? "Leptos Window registrations lack a complete native document proof"
         : "SvelteKit registrations lack a complete native document proof");
     }
+    if (!evidence.cleanup) await closeCaseContext();
+    if (network) { await network.drain(); network.annotate(); evidence.harnessClosedRequestLedger = structuredClone(network.rows); }
+    // The replacement proofs may check the closure suffix for contradictions,
+    // but the application journal and request ledger above stay sealed.
+    evidence.harnessClosedLifecycle = lifecycle?.snapshot() ?? null;
+    if (network && lifecycle && evidence.cleanup.contextClosed && profile.js && evidence.architecture === "corten"
+      && evidence.nativeCleanup?.outcome === "unsupported")
+      evidence.harnessClosedErrors = { at: performance.now(), runtime: runtimeErrors.length, network: network.failures.length };
     if (profile.js && (evidence.steps.some((row) => row.platformRetirement) || evidence.nativeCleanup?.landingResources)) {
       const proof = evidence.jsDocumentNavigationProof = replayJSReplacement(evidence, profile, settings);
       if (proof.outcome !== "proved") {
@@ -633,12 +641,6 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     }
     evidence.requestReconciliation = reconcileRequests(evidence, evidence.documentNavigationProof, evidence.jsDocumentNavigationProof);
     if (evidence.requestReconciliation.outcome !== "reconciled") evidence.gaps.push(...evidence.requestReconciliation.reasons);
-    if (!evidence.cleanup) await closeCaseContext();
-    if (network) { await network.drain(); network.annotate(); evidence.harnessClosedRequestLedger = structuredClone(network.rows); }
-    evidence.harnessClosedLifecycle = lifecycle?.snapshot() ?? null;
-    if (network && lifecycle && evidence.cleanup.contextClosed && profile.js && evidence.architecture === "corten"
-      && evidence.nativeCleanup?.outcome === "unsupported")
-      evidence.harnessClosedErrors = { at: performance.now(), runtime: runtimeErrors.length, network: network.failures.length };
     if (lateHomeTail && evidence.cleanup.contextClosed
       && !evidence.harnessClosedLifecycle.events.slice(lateHomeTail.eventCount).some(nativeNetworkEvent)
       && isDeepStrictEqual(evidence.runtimeErrors, runtimeErrors)

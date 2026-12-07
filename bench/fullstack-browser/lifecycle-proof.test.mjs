@@ -25,12 +25,14 @@ test("reconcile only Chromium's default icon attempt canceled before the HTTP st
   const server = createServer((req, res) => {
     if (req.url === "/favicon.ico") { receivedIcons++; res.writeHead(204); res.end(); return; }
     res.setHeader("content-type", "text/html");
+    const link = { "/header-prefetch": "prefetch", "/header-preload": "preload; as=fetch" }[req.url];
+    if (link) res.setHeader("link", `</favicon.ico>; rel=${link}`);
     const explicit = {
       "/image": '<img src="/favicon.ico" alt="">',
       "/fetch": '<script>fetch("/favicon.ico").catch(() => {});</script>',
       "/prefetch": '<link rel="prefetch" href="/favicon.ico">',
     };
-    const head = req.url === "/late-icon" ? '<head><link id="late" rel="icon" href="data:,"></head>' : "";
+    const head = link || req.url === "/late-icon" ? '<head><link id="late" rel="icon" href="data:,"></head>' : "";
     res.end(`<!doctype html>${head}<h1>Icon fixture</h1>${explicit[req.url] ?? ""}`);
   });
   server.listen(0, "127.0.0.1"); await once(server, "listening");
@@ -42,7 +44,9 @@ test("reconcile only Chromium's default icon attempt canceled before the HTTP st
       ["/js", true, true], ["/no-js", true, false], ["/image", true, false, "Image"],
       ["/fetch", true, true, "Fetch"], ["/prefetch", true, false, "Other"], ["/on-wire", false, true], ["/late-icon", true, true],
       ["/response-only", true, true],
-    ]) await t.test(path, async () => {
+      ["/header-prefetch", true, true], ["/header-prefetch", true, false],
+      ["/header-preload", true, true], ["/header-preload", true, false],
+    ]) await t.test(path.startsWith("/header-") ? `${path} js=${js}` : path, async () => {
       const context = await browser.newContext({ javaScriptEnabled: js, serviceWorkers: "block" });
       try {
         await context.addInitScript(installResourceObserver);
@@ -52,7 +56,8 @@ test("reconcile only Chromium's default icon attempt canceled before the HTTP st
         await lifecycle.enable(); network.attachCDP(cdp, lifecycle); await lifecycle.enableDomains();
         await lifecycle.startObservation(); lifecycle.markApplicationStart();
         const audit = new ResourceAudit(page, cdp, js, lifecycle), before = receivedIcons;
-        const normal = path === "/js" || path === "/no-js" || path === "/response-only";
+        const header = path.startsWith("/header-");
+        const normal = path === "/js" || path === "/no-js" || path === "/response-only" || header;
         const [, canceled] = await Promise.all([page.goto(base + path),
           ...(normal ? [once(cdp, "Network.loadingFailed", { signal: AbortSignal.timeout(2500) })] : [])]);
         if (path === "/response-only") cdp.emit("Network.responseReceivedExtraInfo", {
@@ -83,6 +88,15 @@ test("reconcile only Chromium's default icon attempt canceled before the HTTP st
           steps: [{ dispatchStartedAt: j.boundaries.applicationStartedAt, resources, dom }],
           ...(landingSettledAt === undefined ? {} : { nativeCleanup: { navigation: { at: j.boundaries.applicationStartedAt }, landingSettledAt } }) };
         const result = reconcileNativeNetwork(e, !js);
+        if (header) {
+          const terminal = j.events.find((row) => row.event === "Network.loadingFailed" && row.request === dispatch.request);
+          assert.equal(terminal?.canceled, true);
+          assert.ok(!j.events.some((row) => row.request === dispatch.request
+            && ["Network.requestWillBeSentExtraInfo", "Network.responseReceivedExtraInfo", "Network.responseReceived"].includes(row.event)));
+          assert.equal(result.outcome, "unknown", "a canceled Link request is not the default icon");
+          assert.equal(dispatch[path === "/header-prefetch" ? "prefetchPurpose" : "linkPreload"], true);
+          return;
+        }
         if (explicitType || !route) { assert.equal(result.outcome, "unknown"); return; }
         if (path === "/response-only") {
           const receipt = j.events.find((row) => row.event === "Network.responseReceivedExtraInfo" && row.request === dispatch.request);
@@ -99,10 +113,24 @@ test("reconcile only Chromium's default icon attempt canceled before the HTTP st
         assert.equal(result.browserAttempts.length, 1);
         assert.equal(result.browserAttempts[0].dispatch.request, dispatch.request);
         assert.ok(result.requests.every((x) => x.dispatch.path !== "/favicon.ico"));
+        const documentRequest = result.requests.find((r) => r.dispatch.type === "Document").dispatch.request;
+        for (const matching of [false, true]) {
+          cdp.emit("Network.responseReceivedExtraInfo", { requestId: matching ? dispatch.request : documentRequest,
+            statusCode: 204, headers: { "set-cookie": "must-not-be-retained" } });
+          const closed = lifecycle.snapshot(), receipt = closed.events.at(-1);
+          assert.ok(receipt.receivedAt >= j.boundaries.endedAt);
+          assert.deepEqual(Object.keys(receipt).sort(), ["event", "receivedAt", "request"]);
+          const replay = reconcileNativeNetwork({ ...e, harnessClosedLifecycle: closed }, !js);
+          assert.equal(replay.outcome, matching ? "unknown" : "reconciled", "only a matching late response contradicts the icon");
+          if (matching) assert.deepEqual(replay.reasons, ["Post-seal native response contradicts a pre-wire icon attempt"]);
+          if (!matching) assert.deepEqual(replay, result, "late evidence cannot add admitted observations");
+        }
         const otherObserver = { ...dom, observer: randomUUID() };
         assert.equal(reconcileNativeNetwork({ ...e, steps: [{ ...e.steps[0], dom: otherObserver }] }, !js).outcome, "unknown",
           "The phase cannot use a matching loader observed by a different DOM read");
         for (const mutate of [
+          (copy) => { copy.events.find((x) => x.request === dispatch.request && x.event === dispatch.event).prefetchPurpose = true; },
+          (copy) => { copy.events.find((x) => x.request === dispatch.request && x.event === dispatch.event).linkPreload = true; },
           (copy) => { copy.events.find((x) => x.request === dispatch.request && x.event === dispatch.event).urlSha256 = "0".repeat(64); },
           (copy) => { copy.events.find((x) => x.request === dispatch.request && x.event === "Network.loadingFailed").canceled = false; },
           (copy) => { copy.events.find((x) => x.request === dispatch.request && x.event === dispatch.event).loader = "another-loader"; },
@@ -139,7 +167,7 @@ test("reconcile only Chromium's default icon attempt canceled before the HTTP st
   } finally { await browser?.close(); server.close(); }
 });
 
-test("Home cannot account for a pre-wire icon from the outgoing item document", { timeout: 30000 }, async (t) => {
+test("Home's pre-wire icon needs the landing document and no later response", { timeout: 30000 }, async (t) => {
   const records = fixtureRecords(), planned = createBrowserPlan({ records }).cases.find((c) => c.key === "fixture-en-US-desktop-js");
   const initial = planned.steps[0];
   const accepted = { ...planned.steps.find((s) => s.kind === "accepted-write"), path: initial.path, itemId: initial.itemId };
@@ -176,8 +204,19 @@ test("Home cannot account for a pre-wire icon from the outgoing item document", 
   let browser;
   try {
     ({ browser } = await launchNativeChromium(chromium));
-    for (const old of [false, true]) await t.test(old ? "outgoing item" : "landing Home", async () => {
+    const cases = [["landing Home", false], ["outgoing item", true], ["late response", false, true]];
+    for (const [name, old, lateResponse] of cases) await t.test(name, async (control) => {
       outgoing = old; alert = null; message = "";
+      if (lateResponse) {
+        const { finishObservation } = PlatformLifecycle.prototype;
+        control.mock.method(PlatformLifecycle.prototype, "finishObservation", async function (...args) {
+          const sealed = await finishObservation.apply(this, args);
+          const icon = sealed.events.find((e) => e.event === "Network.requestWillBeSent" && e.path === "/favicon.ico");
+          assert.ok(icon);
+          this.cdp.emit("Network.responseReceivedExtraInfo", { requestId: icon.request, statusCode: 204, headers: {} });
+          return sealed;
+        });
+      }
       const { evidence } = await runJourney({ browser, app: "corten", base, profile, records, readback: { path: "/api/alerts" }, counters });
       const { nativeCleanup: cleanup, platformLifecycle: j } = evidence;
       assert.deepEqual(evidence.failures, []);
@@ -195,15 +234,22 @@ test("Home cannot account for a pre-wire icon from the outgoing item document", 
       assert.ok(old ? terminal.receivedAt < commit.receivedAt : commit.receivedAt <= icon.receivedAt);
       assert.equal(receivedIcons, 0);
       assert.ok(!evidence.requestLedger.some((r) => r.path === "/favicon.ico"));
-      const expected = old ? "unknown" : "proved";
+      const expected = old || lateResponse ? "unknown" : "proved";
       const saved = JSON.parse(JSON.stringify(evidence));
       delete saved.jsDocumentNavigationProof;
       const replay = replayJSReplacement(saved, profile, settings);
+      if (lateResponse) {
+        assert.ok(!j.events.some((r) => r.event === "Network.responseReceivedExtraInfo" && r.request === icon.request));
+        const receipt = evidence.harnessClosedLifecycle.events.slice(j.events.length).find((r) =>
+          r.event === "Network.responseReceivedExtraInfo" && r.request === icon.request);
+        assert.ok(receipt?.receivedAt >= j.boundaries.endedAt);
+        assert.equal(replayJSReplacement({ ...saved, harnessClosedLifecycle: undefined }, profile, settings).outcome, "proved");
+      }
       assert.deepEqual({ live: evidence.jsDocumentNavigationProof.outcome, saved: replay.outcome }, { live: expected, saved: expected },
-        replay.reason ?? "The outgoing icon must not be attributed to Home");
-      assert.equal(reconcileNativeNetwork(saved, false).outcome, old ? "unknown" : "reconciled");
+        replay.reason ?? "Only an uncontradicted landing icon may be attributed to Home");
+      assert.equal(reconcileNativeNetwork(saved, false).outcome, expected === "unknown" ? "unknown" : "reconciled");
       if (old) assert.match(replay.reason, /Native-only icon attempt lacks an in-window/);
-      else {
+      else if (!lateResponse) {
         const journal = saved.platformLifecycle, end = journal.boundaries.terminalStartedAt, start = cleanup.landingSettledAt;
         assert.ok(start < end);
         const moved = journal.events.filter((e) => e.request === icon.request && [icon.event, terminal.event].includes(e.event));

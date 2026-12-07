@@ -355,6 +355,19 @@ export function reconcileNativeNetwork(evidence, documentNavigation = evidence.d
     const network = nativeNetworkRequests(j, disabled); need(!network.reasons.length, network.reasons.join("; "));
     const c = evidence.nativeCleanup, lastAction = evidence.steps?.at(-1), last = lastAction?.resources, before = c?.before, target = c?.after;
     if (network.browserAttempts.length) {
+      // The closure journal can contradict a sealed icon, but cannot supply
+      // dispatch, cancellation, or document observations to its proof.
+      const closed = evidence.harnessClosedLifecycle?.events;
+      if (closed !== undefined) {
+        need(Array.isArray(closed) && closed.length <= 100000, "Invalid post-seal lifecycle journal");
+        const icons = new Set(network.browserAttempts.map(({ dispatch }) => dispatch.request));
+        for (let i = events.length; i < closed.length; i++) {
+          const r = closed[i];
+          need(!(r?.event === "Network.responseReceivedExtraInfo" && icons.has(r.request)
+            && finite(r.receivedAt) && r.receivedAt >= j.boundaries.endedAt),
+          "Post-seal native response contradicts a pre-wire icon attempt");
+        }
+      }
       const phases = (evidence.steps ?? []).map((step) => ({
         start: step.dispatchStartedAt, end: step.resources?.at, sample: step.resources, observer: step.dom?.observer, path: step.dom?.url?.path,
       }));

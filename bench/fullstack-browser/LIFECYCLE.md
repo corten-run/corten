@@ -125,10 +125,14 @@ canceled before any HTTP-stack receipt, is reconciled separately. Replay derives
 its digest to the dispatch and commit. No raw URL is retained. Dispatch and cancellation must
 both fit exactly one original action or cleanup window, and the attempt must match that phase's
 observed document and loader. An outgoing item cannot supply Home's icon even after the click.
-The evidence does not distinguish a declared icon from an implicit one. A response-side extra-info
-receipt rules out a pre-wire cancellation even if Chromium reports no normal response event.
-Only its request ID and observation time are recorded, not headers or cookies. An explicit fetch,
-image, prefetch, on-wire response, or unfinished attempt still refuses if coverage is missing.
+The evidence does not distinguish a declared icon from an implicit one. An `Other` dispatch
+to the icon pathname with a prefetch purpose or Chromium's Link-preload flag is not an icon
+candidate in either JS mode. Only true markers are saved, not header values or Link text.
+A response-side extra-info receipt rules out a pre-wire cancellation even if Chromium reports
+no normal response event. Only its request ID and observation time are recorded, not headers or
+cookies. A matching receipt in the closed journal after the seal can only contradict an icon
+proof; it cannot supply observations to it. An unrelated receipt has no effect. An explicit
+fetch, image, prefetch, on-wire response, or unfinished attempt still refuses if coverage is missing.
 The app cleanup cutoff and journal seal do not move.
 Chromium can load WebAssembly from a document's `rel=preload as=fetch` declaration with
 JavaScript disabled. An `Other` request is a parser asset only when the known document
