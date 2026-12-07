@@ -155,10 +155,12 @@ test("The Chromium probe allows two slow navigations and the error-page wait", a
     async goto() {
       await delay(29_000);
       attempts += 1;
+      let refusal;
       await handler({
-        async abort() { throw new Error("net::ERR_CONNECTION_REFUSED"); },
+        async abort() { refusal = new Error("net::ERR_CONNECTION_REFUSED"); },
         async continue() {},
       });
+      if (refusal) throw refusal;
       return { status: () => 200 };
     },
   });
@@ -179,6 +181,62 @@ test("The Chromium probe allows two slow navigations and the error-page wait", a
   await done;
   assert.equal(attempts, 2);
   assert.equal(closed, true);
+});
+
+test("A failed Chromium route callback belongs to the probe and does not escape its dispatcher", async (t) => {
+  const refused = new Error("route abort rejected");
+  const calls = [];
+  const log = t.mock.method(console, "log", () => {});
+  let handler;
+  const page = {
+    on() {}, off() {}, url: () => "about:blank",
+    async reload() { assert.fail("unexpected reload"); },
+    async route(_match, callback) { handler = callback; },
+    async unroute(_match, callback) { assert.equal(callback, handler); calls.push("remove route"); },
+    async goto() {
+      await handler({
+        async abort(reason) {
+          if (reason === "connectionrefused") throw refused;
+          calls.push("abort failed response");
+        },
+      }).then(() => calls.push("dispatcher settled"), () => calls.push("dispatcher leaked a rejection"));
+      return { status: () => 200 };
+    },
+  };
+  const browser = {
+    browserType: () => ({ name: () => "chromium" }),
+    async newContext() { return { async newPage() { return page; }, async close() { calls.push("close context"); } }; },
+  };
+  await assert.rejects(openWatchlist(browser), (error) => error === refused);
+  assert.deepEqual(calls, ["abort failed response", "dispatcher settled", "remove route", "close context"]);
+  assert.match(log.mock.calls[0].arguments[0], /FAIL .*a navigation Chromium aborted.*route abort rejected/);
+});
+
+test("Patch-order observations are reported even when removal of their route fails", async (t) => {
+  const refused = new Error("could not remove patch-order route");
+  const log = t.mock.method(console, "log", () => {});
+  const closed = [];
+  const main = { on() {}, async addInitScript() {}, async route() {}, async goto() {} };
+  const scoped = {
+    async goto() {}, async waitForFunction() { return true; },
+    async evaluate() {
+      return { replaced: "smoke-patch-root", expired: true, drawn: true, removed: "removed", script: "none", heard: 2 };
+    },
+    async route() {}, async unroute() { throw refused; },
+  };
+  const pages = [["main", main], ["scoped", scoped]];
+  const browser = {
+    browserType: () => ({ name: () => "firefox" }),
+    async newContext() {
+      const [name, page] = pages.shift();
+      return { async newPage() { return page; }, async close() { closed.push(name); } };
+    },
+  };
+  await assert.rejects(openWatchlist(browser), (error) => error === refused);
+  const verdicts = log.mock.calls.map((call) => call.arguments[0]).filter((line) => line.startsWith("FAIL"));
+  assert.equal(verdicts.length, 4);
+  assert.match(verdicts[2], /component is aborted.*"heard":2.*could not remove patch-order route/);
+  assert.deepEqual(closed, ["scoped", "main"]);
 });
 
 test("A scoped route whose installation fails is removed before its context closes", async (t) => {

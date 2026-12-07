@@ -1,14 +1,16 @@
 import { retrying } from "../steady.mjs";
-import { base, check, driverStep, openOwnedContext, openPage, preservePendingRequests, watchlistBrowserBug, withCleanup, withPage } from "./helpers.mjs";
+import { base, check, driverStep, openOwnedContext, openPage, preservePendingRequests, reportChecksAfter, seen, watchRoute, watchlistBrowserBug, withCleanup, withPage } from "./helpers.mjs";
 
 /** @template T @param {import("@playwright/test").Page} page @param {string} name @param {string} match
  * @param {(route: import("@playwright/test").Route) => Promise<void>} handler
  * @param {() => Promise<T>} run */
 function withProbeRoute(page, name, match, handler, run) {
+  const watched = watchRoute(page, name, match, (route) =>
+    driverStep(`${name}: respond to the request`, Promise.resolve().then(() => handler(route))));
   return withCleanup(async () => {
-    await driverStep(`${name}: install route`, page.route(match, handler));
+    await watched.install();
     return run();
-  }, () => driverStep(`${name}: remove route`, page.unroute(match, handler)));
+  }, watched.remove);
 }
 
 /** @param {import("@playwright/test").Browser} browser */
@@ -20,12 +22,14 @@ export async function openWatchlist(browser) {
   // can make (a refused connection, once) takes the same path.
   if (browser.browserType().name() === "chromium") {
     for (const from of ["a page", "an error page"]) {
+      seen(`Chromium retry from ${from}: open the probe context`);
       await withPage(browser, `Chromium navigation retry from ${from}`, async (page) => {
         const aborted = retrying(page, "net::ERR_CONNECTION_REFUSED");
         if (from === "an error page") {
           // A failure the retry is not for, its error page shown and loaded before the check.
           await withProbeRoute(aborted, "Chromium retry error page", `${base}/?e`,
             (route) => route.abort("addressunreachable"), async () => {
+              seen("Chromium retry: show the error page");
               await driverStep("Chromium retry: show the error page", Promise.all([
                 aborted.waitForEvent("framenavigated", {
                   predicate: (frame) => frame === aborted.mainFrame() && frame.url().startsWith("chrome-error://"),
@@ -35,28 +39,30 @@ export async function openWatchlist(browser) {
                   if (!String(error.message).includes("net::ERR_ADDRESS_UNREACHABLE")) throw error;
                 }),
               ]), 75_000);
+              seen("Chromium retry: load the error page");
               await driverStep("Chromium retry: load the error page", aborted.waitForLoadState("load"), 30_000);
             });
         }
         const start = aborted.url();
         let first = true;
-        await withProbeRoute(aborted, "Chromium retry refused connection", `${base}/`, (route) => {
+        await reportChecksAfter((record) => withProbeRoute(aborted, "Chromium retry refused connection", `${base}/`, (route) => {
           if (!first) return route.continue();
           first = false;
           return route.abort("connectionrefused");
         }, async () => {
           // Each leg can itself retry one network change: 2 * (30 + 10 + 30) + 10 seconds.
+          seen(`Chromium retry from ${from}: navigate to Watchlist`);
           const outcome = await driverStep("Chromium retry: navigate to Watchlist", aborted.goto(`${base}/`).then(
             (res) => String(res?.status()),
             (e) => String(e.message).split("\n")[0],
           ), 160_000);
           const fromErrorPage = start.startsWith("chrome-error://");
-          check(
+          record(
             `a navigation Chromium aborted is tried again after its error page, not interrupted by it, from ${from}`,
             outcome === "200" && !first && fromErrorPage === (from === "an error page"),
             `${outcome} from ${start}${first ? ", never aborted" : ""}`,
           );
-        });
+        }));
       });
     }
   }
@@ -258,7 +264,21 @@ async function prepareWatchlist(browser, page, bug) {
     check("abort sees the patch's replacement or removal, not a script's removal, and drawn open survives script edits",
       roots.replaced === "smoke-patch-root" && roots.expired && roots.drawn && roots.removed === "removed" && roots.script === "none",
       JSON.stringify(roots));
-    const order = await withProbeRoute(scoped, "Scoped document patch order", "**/patch-order.js", (route) => route.fulfill({ contentType: "text/javascript", body: `
+    const observeOrder = () => driverStep("Scoped document probe: observe patch order", scoped.evaluate(async () => {
+      const { patch } = await import("corten");
+      const __html = /** @type {any} */ (window).__html;
+      const main = document.querySelector("main");
+      main?.insertAdjacentHTML("beforeend", __html('<section id="smoke-order"></section>'));
+      const first = '<div id="smoke-first" tabindex="0" data-on="focus:patch-order.focus(*part)';
+      await patch(__html(`<section id="smoke-order" data-scope="smoke-order"><span data-ref="part">kept</span>${first} connect:patch-order.watch($s)"></div><div id="smoke-later"></div></section>`));
+      // Warm the cache with a ref that stays attached, then add a ref in the replacement.
+      document.getElementById("smoke-first")?.focus();
+      await patch(__html(`${first}"><span data-ref="part">new</span></div><nav id="smoke-later" data-vars="--smoke-state:ready" data-on="connect:patch-order.connect($t,*part)"><a data-nav href="/smoke/scoped">Here</a></nav>`));
+      const scripts = document.querySelector('meta[name="corten-scripts"]')?.getAttribute("content");
+      const { seen } = await import(new URL(`${scripts}patch-order.js`, location.href).href);
+      return seen;
+    }));
+    await reportChecksAfter((record) => withProbeRoute(scoped, "Scoped document patch order", "**/patch-order.js", (route) => route.fulfill({ contentType: "text/javascript", body: `
       export const seen = { heard: 0 };
       let old;
       export function watch(signal) {
@@ -273,26 +293,14 @@ async function prepareWatchlist(browser, page, bug) {
         seen.current = el.querySelector("a").getAttribute("aria-current");
         document.dispatchEvent(new Event("smoke-patch-connect"));
       }
-    ` }), () => driverStep("Scoped document probe: observe patch order", scoped.evaluate(async () => {
-      const { patch } = await import("corten");
-      const __html = /** @type {any} */ (window).__html;
-      const main = document.querySelector("main");
-      main?.insertAdjacentHTML("beforeend", __html('<section id="smoke-order"></section>'));
-      const first = '<div id="smoke-first" tabindex="0" data-on="focus:patch-order.focus(*part)';
-      await patch(__html(`<section id="smoke-order" data-scope="smoke-order"><span data-ref="part">kept</span>${first} connect:patch-order.watch($s)"></div><div id="smoke-later"></div></section>`));
-      // Warm the cache with a ref that stays attached, then add a ref in the replacement.
-      document.getElementById("smoke-first")?.focus();
-      await patch(__html(`${first}"><span data-ref="part">new</span></div><nav id="smoke-later" data-vars="--smoke-state:ready" data-on="connect:patch-order.connect($t,*part)"><a data-nav href="/smoke/scoped">Here</a></nav>`));
-      const scripts = document.querySelector('meta[name="corten-scripts"]')?.getAttribute("content");
-      const { seen } = await import(new URL(`${scripts}patch-order.js`, location.href).href);
-      return seen;
-    })));
-    check("a ref-taking focus handler sees the first replacement before the patch ends", order.ref?.join() === "kept,new", JSON.stringify(order));
-    check("a later patch connect sees the surviving and added refs", order.connectRefs?.join() === "kept,new", JSON.stringify(order));
-    check("a removed component is aborted before a later patch connect dispatches an event",
-      order.aborted && order.heard === 0, JSON.stringify(order));
-    check("a later patch connect sees the applied CSS variables and current nav link",
-      order.vars === "ready" && order.current === "page", JSON.stringify(order));
+    ` }), async () => {
+      const order = await observeOrder();
+      const detail = JSON.stringify(order);
+      record("a ref-taking focus handler sees the first replacement before the patch ends", order.ref?.join() === "kept,new", detail);
+      record("a later patch connect sees the surviving and added refs", order.connectRefs?.join() === "kept,new", detail);
+      record("a removed component is aborted before a later patch connect dispatches an event", order.aborted && order.heard === 0, detail);
+      record("a later patch connect sees the applied CSS variables and current nav link", order.vars === "ready" && order.current === "page", detail);
+    }));
   });
   // Without the Navigation API every navigation is a full page load, the documented fallback: the
   // checks of what a swap keeps check that instead, or are skipped.
