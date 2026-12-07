@@ -1,6 +1,16 @@
 import { retrying } from "../steady.mjs";
 import { base, check, driverStep, openOwnedContext, openPage, preservePendingRequests, watchlistBrowserBug, withCleanup, withPage } from "./helpers.mjs";
 
+/** @template T @param {import("@playwright/test").Page} page @param {string} name @param {string} match
+ * @param {(route: import("@playwright/test").Route) => Promise<void>} handler
+ * @param {() => Promise<T>} run */
+function withProbeRoute(page, name, match, handler, run) {
+  return withCleanup(async () => {
+    await driverStep(`${name}: install route`, page.route(match, handler));
+    return run();
+  }, () => driverStep(`${name}: remove route`, page.unroute(match, handler)));
+}
+
 /** @param {import("@playwright/test").Browser} browser */
 export async function openWatchlist(browser) {
   // A console error the browser logs for its own bug (scripts/browser-bugs.mjs) is not the page's.
@@ -14,35 +24,39 @@ export async function openWatchlist(browser) {
         const aborted = retrying(page, "net::ERR_CONNECTION_REFUSED");
         if (from === "an error page") {
           // A failure the retry is not for, its error page shown and loaded before the check.
-          await driverStep("Chromium retry: install error-page route", aborted.route(`${base}/?e`,
-            (route) => route.abort("addressunreachable")));
-          await driverStep("Chromium retry: show the error page", Promise.all([
-            aborted.waitForEvent("framenavigated", {
-              predicate: (frame) => frame === aborted.mainFrame() && frame.url().startsWith("chrome-error://"),
-            }),
-            aborted.goto(`${base}/?e`).catch((error) => {
-              if (!String(error.message).includes("net::ERR_ADDRESS_UNREACHABLE")) throw error;
-            }),
-          ]), 30_000);
-          await driverStep("Chromium retry: load the error page", aborted.waitForLoadState("load"), 30_000);
+          await withProbeRoute(aborted, "Chromium retry error page", `${base}/?e`,
+            (route) => route.abort("addressunreachable"), async () => {
+              await driverStep("Chromium retry: show the error page", Promise.all([
+                aborted.waitForEvent("framenavigated", {
+                  predicate: (frame) => frame === aborted.mainFrame() && frame.url().startsWith("chrome-error://"),
+                  timeout: 0,
+                }),
+                aborted.goto(`${base}/?e`).catch((error) => {
+                  if (!String(error.message).includes("net::ERR_ADDRESS_UNREACHABLE")) throw error;
+                }),
+              ]), 75_000);
+              await driverStep("Chromium retry: load the error page", aborted.waitForLoadState("load"), 30_000);
+            });
         }
         const start = aborted.url();
         let first = true;
-        await driverStep("Chromium retry: install refused-connection route", aborted.route(`${base}/`, (route) => {
+        await withProbeRoute(aborted, "Chromium retry refused connection", `${base}/`, (route) => {
           if (!first) return route.continue();
           first = false;
           return route.abort("connectionrefused");
-        }));
-        const outcome = await driverStep("Chromium retry: navigate to Watchlist", aborted.goto(`${base}/`).then(
-          (res) => String(res?.status()),
-          (e) => String(e.message).split("\n")[0],
-        ), 65_000);
-        const fromErrorPage = start.startsWith("chrome-error://");
-        check(
-          `a navigation Chromium aborted is tried again after its error page, not interrupted by it, from ${from}`,
-          outcome === "200" && !first && fromErrorPage === (from === "an error page"),
-          `${outcome} from ${start}${first ? ", never aborted" : ""}`,
-        );
+        }, async () => {
+          // Each leg can itself retry one network change: 2 * (30 + 10 + 30) + 10 seconds.
+          const outcome = await driverStep("Chromium retry: navigate to Watchlist", aborted.goto(`${base}/`).then(
+            (res) => String(res?.status()),
+            (e) => String(e.message).split("\n")[0],
+          ), 160_000);
+          const fromErrorPage = start.startsWith("chrome-error://");
+          check(
+            `a navigation Chromium aborted is tried again after its error page, not interrupted by it, from ${from}`,
+            outcome === "200" && !first && fromErrorPage === (from === "an error page"),
+            `${outcome} from ${start}${first ? ", never aborted" : ""}`,
+          );
+        });
       });
     }
   }
@@ -70,7 +84,7 @@ export async function openWatchlist(browser) {
 async function prepareWatchlist(browser, page, bug) {
   const webkit = browser.browserType().name() === "webkit";
   // Allow the Linux WebKit gate's setup and cleanup in addition to the navigation and its retry.
-  const navigationMs = webkit ? 90_000 : 65_000;
+  const navigationMs = webkit ? 90_000 : 75_000;
   const errors = [];
   // Firefox logs an open stream that a full page load cuts (data-reload, an error page, a section
   // stylesheet that failed), and the stream the status check drops on purpose, as an error, in one
@@ -244,7 +258,7 @@ async function prepareWatchlist(browser, page, bug) {
     check("abort sees the patch's replacement or removal, not a script's removal, and drawn open survives script edits",
       roots.replaced === "smoke-patch-root" && roots.expired && roots.drawn && roots.removed === "removed" && roots.script === "none",
       JSON.stringify(roots));
-    await driverStep("Scoped document probe: install patch-order route", scoped.route("**/patch-order.js", (route) => route.fulfill({ contentType: "text/javascript", body: `
+    const order = await withProbeRoute(scoped, "Scoped document patch order", "**/patch-order.js", (route) => route.fulfill({ contentType: "text/javascript", body: `
       export const seen = { heard: 0 };
       let old;
       export function watch(signal) {
@@ -259,8 +273,7 @@ async function prepareWatchlist(browser, page, bug) {
         seen.current = el.querySelector("a").getAttribute("aria-current");
         document.dispatchEvent(new Event("smoke-patch-connect"));
       }
-    ` })));
-    const order = await driverStep("Scoped document probe: observe patch order", scoped.evaluate(async () => {
+    ` }), () => driverStep("Scoped document probe: observe patch order", scoped.evaluate(async () => {
       const { patch } = await import("corten");
       const __html = /** @type {any} */ (window).__html;
       const main = document.querySelector("main");
@@ -273,7 +286,7 @@ async function prepareWatchlist(browser, page, bug) {
       const scripts = document.querySelector('meta[name="corten-scripts"]')?.getAttribute("content");
       const { seen } = await import(new URL(`${scripts}patch-order.js`, location.href).href);
       return seen;
-    }));
+    })));
     check("a ref-taking focus handler sees the first replacement before the patch ends", order.ref?.join() === "kept,new", JSON.stringify(order));
     check("a later patch connect sees the surviving and added refs", order.connectRefs?.join() === "kept,new", JSON.stringify(order));
     check("a removed component is aborted before a later patch connect dispatches an event",

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { gateInitialLoad } from "../steady.mjs";
+import { gateInitialLoad, retrying } from "../steady.mjs";
 import { openWatchlist } from "./fixtures.mjs";
 import { withSmokeBrowser } from "./helpers.mjs";
 
@@ -134,6 +134,88 @@ test("The WebKit navigation probe waits for gate cleanup after a slow first load
   t.mock.timers.tick(2_000);
   await done;
   assert.deepEqual(calls, ["install gate", "remove gate", "read Navigation API presence", "close probe", "close main"]);
+});
+
+test("The Chromium probe allows two slow navigations and the error-page wait", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const stop = new Error("stop before the second Chromium probe");
+  let attempts = 0;
+  let contexts = 0;
+  let handler;
+  let closed = false;
+  const page = retrying({
+    on() {},
+    off() {},
+    url: () => "about:blank",
+    async route(_match, route) { handler = route; },
+    async unroute(_match, route) { assert.equal(route, handler); },
+    async waitForLoadState() { await delay(4_000); },
+    async reload() { assert.fail("unexpected reload"); },
+    async goto() {
+      await delay(29_000);
+      attempts += 1;
+      await handler({
+        async abort() { throw new Error("net::ERR_CONNECTION_REFUSED"); },
+        async continue() {},
+      });
+      return { status: () => 200 };
+    },
+  });
+  const browser = {
+    browserType: () => ({ name: () => "chromium" }),
+    async newContext() {
+      if (++contexts === 2) throw stop;
+      return { async newPage() { return page; }, async close() { closed = true; } };
+    },
+  };
+  const done = assert.rejects(openWatchlist(browser), (error) => error === stop);
+  void done.catch(() => {});
+  await nextTurn();
+  for (const interval of [29_000, 5_000, 4_000, 29_000]) {
+    t.mock.timers.tick(interval);
+    await nextTurn();
+  }
+  await done;
+  assert.equal(attempts, 2);
+  assert.equal(closed, true);
+});
+
+test("A scoped route whose installation fails is removed before its context closes", async (t) => {
+  const refused = new Error("route acknowledgement failed");
+  const secondary = new Error("route removal refused");
+  const calls = [];
+  const log = t.mock.method(console, "error", () => {});
+  let handler;
+  const main = { on() {}, async addInitScript() {}, async route() {}, async goto() {} };
+  const scoped = {
+    async goto() {},
+    async waitForFunction() { return true; },
+    async evaluate() { return { replaced: "smoke-patch-root", expired: true, drawn: true, removed: "removed", script: "none" }; },
+    async route(match, callback) {
+      assert.equal(match, "**/patch-order.js");
+      handler = callback;
+      calls.push("install route");
+      throw refused;
+    },
+    async unroute(match, callback) {
+      assert.equal(match, "**/patch-order.js");
+      assert.equal(callback, handler);
+      calls.push("remove route");
+      throw secondary;
+    },
+  };
+  const contexts = [["main", main], ["scoped", scoped]];
+  const browser = {
+    browserType: () => ({ name: () => "firefox" }),
+    async newContext() {
+      const [name, page] = contexts.shift();
+      return { async newPage() { return page; }, async close() { calls.push(`close ${name}`); } };
+    },
+  };
+  await assert.rejects(openWatchlist(browser), (error) => error === refused);
+  assert.deepEqual(calls, ["install route", "remove route", "close scoped", "close main"]);
+  assert.deepEqual(log.mock.calls.map((call) => call.arguments), [["smoke cleanup:", secondary]]);
 });
 
 test("A failed scoped document probe closes every owned context and keeps WebKit's CSP reporter", async () => {
