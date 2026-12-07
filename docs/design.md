@@ -15779,7 +15779,9 @@ rules something out.
     The tests at `ebe381f9d` checked that cancellation closes a worker's active connection
     without waiting for its shutdown grace, on both HTTP/1.1 connections. 2026-12-06, Tokio
     1.54.1 source: the current-thread scheduler has no other worker to take over, `block_in_place`
-    panics on it, and sockets register with the runtime where they are opened.
+    panics on it, and sockets register with the runtime where they are opened. 2026-12-07, the
+    supervisor-socket check at `2c5cd740ca` waited for every worker's accept to end before its
+    probe and found the supervisor's socket usable after both shutdown and cancellation.
 
 ## Rules
 
