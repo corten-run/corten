@@ -23,24 +23,29 @@ export function unfilteredTargetDiscovery(events, initial) {
   return ack;
 }
 
-export function targetsContinuousThroughSeal(journal, terminal) {
+export function targetsContinuousThroughSeal(journal, discovery, initial, terminal) {
   const { events, target } = journal, endedAt = journal.boundaries?.endedAt;
-  if (!Number.isFinite(endedAt)) return false;
-  if (events.some((e) => e.event === "Target.targetDestroyed" && e.target === target?.target && e.receivedAt <= endedAt)) return false;
-  const live = new Map(terminal.targets.map((t) => [t?.target, t]));
-  for (let i = events.indexOf(terminal) + 1; i < events.length; i++) {
-    const e = events[i];
+  if (!discovery || !Number.isFinite(endedAt) || events.indexOf(initial) >= events.indexOf(terminal)) return false;
+  const live = new Map();
+  const sameIdentity = (a, b) => a && a.type === b.type && a.context === b.context;
+  // Chromium emits the existing targets before acknowledging discovery.
+  // Array order also distinguishes a transition tied with either census.
+  for (const e of events) {
     if (e.receivedAt > endedAt) break;
+    if (e === initial || e === terminal) {
+      if (new Set(e.targets.map((t) => t?.target)).size !== live.size || e.targets.length !== live.size
+        || e.targets.some((t) => !t || !sameIdentity(live.get(t.target), t))) return false;
+      continue;
+    }
     if (!["Target.targetCreated", "Target.targetInfoChanged", "Target.targetDestroyed"].includes(e.event)) continue;
-    if (typeof e.target !== "string" || !e.target) return false;
+    if (e.receivedAt < discovery.startedAt || typeof e.target !== "string" || !e.target) return false;
     if (e.event === "Target.targetDestroyed") {
-      if (!live.delete(e.target)) return false;
+      if (e.target === target?.target || !live.delete(e.target)) return false;
     } else if (e.event === "Target.targetCreated") {
       if (live.has(e.target)) return false;
       live.set(e.target, e);
     } else {
-      const known = live.get(e.target);
-      if (!known || known.context !== e.context || known.type !== e.type) return false;
+      if (!sameIdentity(live.get(e.target), e)) return false;
     }
   }
   return true;
@@ -1181,22 +1186,13 @@ export function validatePlatformRetirement(journal, { realm, retiredAt, observat
   initial[0].targets.forEach(inspectTarget); terminal[0].targets.forEach(inspectTarget);
   if (!initial[0].targets.some((t) => t.target === target?.target && t.context === target.context)
     || !terminal[0].targets.some((t) => t.target === target?.target && t.context === target.context)) unknown("Owned page target absent from boundary inventory");
-  if (!targetsContinuousThroughSeal(journal, terminal[0])) unknown("Native target discovery interrupted before journal seal");
-  const firstTargetRead = events.indexOf(initial[0]), lastTargetRead = events.indexOf(terminal[0]);
-  if (firstTargetRead >= lastTargetRead) unknown("Native inventories out of event order");
-  for (const [i, e] of events.entries()) {
-    const betweenInventories = firstTargetRead < i && i < lastTargetRead;
-    if (["Target.targetCreated", "Target.targetInfoChanged"].includes(e.event)) {
-      inspectTarget(e);
-      if (betweenInventories) live.set(e.target, e);
-    }
-    if (betweenInventories && e.event === "Target.targetDestroyed") {
-      if (!live.delete(e.target)) unknown("Unmatched target destruction");
-    }
+  if (!targetsContinuousThroughSeal(journal, discovery, initial[0], terminal[0])) unknown("Native target discovery interrupted before journal seal");
+  for (const e of events) {
+    if (e.receivedAt > b.endedAt) break;
+    if (["Target.targetCreated", "Target.targetInfoChanged"].includes(e.event)) inspectTarget(e);
+    if (e.event === "Page.frameNavigated" && e.frame !== target?.target) unknown("Child-frame navigation requires additional ownership coverage");
+    if (e.event === "Runtime.executionContextCreated" && e.frame && e.frame !== target?.target) unknown("Child execution context requires additional ownership coverage");
   }
-  const expected = terminal[0].targets.filter((t) => t.context === target?.context).map((t) => t.target).sort();
-  const actual = [...live.values()].filter((t) => t.context === target?.context).map((t) => t.target).sort();
-  if (JSON.stringify(actual) !== JSON.stringify(expected)) unknown("Discovery events do not reconcile with terminal app-context inventory");
   const bindings = journal.realms.filter((r) => r.realm === realm);
   if (bindings.length !== 1) { unknown("Retired realm has no unique observed native binding"); return finish(); }
   const old = bindings[0]; result.binding = old;

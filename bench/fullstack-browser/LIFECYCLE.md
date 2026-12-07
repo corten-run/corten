@@ -89,9 +89,9 @@ retirement or worker-absence replay. It stays in the target ledger. The exceptio
 same marked, opener-free target in the app context at discovery and both inventories, with
 creation recorded before the unfiltered discovery acknowledgement and no later change or
 destruction. An unmarked, late or changed browser UI target proves nothing.
-Both proofs require consistent target discovery through the journal seal:
-destruction of the application page, an unmatched event after the terminal
-inventory, or a changed target identity there refuses. Later harness teardown is outside that proof.
+Both proofs reconcile discovery events with the initial and terminal inventories in journal order.
+An unmatched target transition, changed target identity, destruction of the application page, or
+uncovered child activity through the seal refuses. Later harness teardown is outside that proof.
 
 The realm association itself reads the actual observer realm using `uniqueContextId`, not
 a recyclable numeric context ID. A matched destruction/clear plus a different committed

@@ -23,6 +23,7 @@ test("pinned full Chromium accounts for its startup omnibox across a document re
   try {
     ({ browser } = await launchNativeChromium(chromium));
     const base = `http://127.0.0.1:${server.address().port}`;
+    let observedStartup = false;
     for (const [javaScriptEnabled, transientWorker] of [[true, false], [false, false], [true, true]]) {
       const context = await browser.newContext({ javaScriptEnabled, serviceWorkers: "block" });
       try {
@@ -62,7 +63,7 @@ test("pinned full Chromium accounts for its startup omnibox across a document re
         await journal.finishObservation({ observationMs: 100, realms: [realm] });
         const saved = JSON.parse(JSON.stringify(journal.snapshot())), options = { realm, retiredAt, observationMs: 100 };
         const startup = saved.events.find((e) => e.event === "Target.targetCreated" && e.type === "browser_ui" && e.context === saved.target.context);
-        assert.equal(startup?.startupOmnibox, true);
+        if (startup) assert.equal(startup.startupOmnibox, true);
         const workers = replayWorkerAbsence(saved), platform = validatePlatformRetirement(saved, options);
         if (transientWorker) {
           const initial = saved.events.findIndex((e) => e.event === "Target.getTargets" && e.phase === "initial");
@@ -76,8 +77,9 @@ test("pinned full Chromium accounts for its startup omnibox across a document re
         }
         assert.equal(workers.status, "verified", workers.blocked.join("; "));
         assert.equal(platform.outcome, "proved", platform.reasons.join("; "));
+        if (startup) observedStartup = true;
 
-        for (const [name, change] of [
+        const startupMutations = [
           ["unidentified browser UI", (j, row, inventories) => { delete row.startupOmnibox; inventories.forEach((t) => { delete t.startupOmnibox; }); }],
           ["missing discovery", (j, row) => { j.events.splice(j.events.indexOf(row), 1); }],
           ["filtered discovery", (j) => { j.events.find((e) => e.event === "Target.setDiscoverTargets").params.filter = []; }],
@@ -101,6 +103,30 @@ test("pinned full Chromium accounts for its startup omnibox across a document re
           ["changed identity", (j, row, inventories) => { inventories[1].target = "replacement-ui"; }],
           ["app opener", (j, row) => { row.opener = j.target.target; }],
           ["same-ID change", (j, row) => { j.events.splice(j.events.indexOf(row) + 1, 0, { ...row, event: "Target.targetInfoChanged" }); }],
+          ...["browser_ui", "page", "service_worker"].map((type) => [`additional ${type}`, (j, row) => {
+            const initial = j.events.find((e) => e.phase === "initial" && e.event === "Target.getTargets");
+            initial.targets.push({ target: "extra-target", context: row.context, type });
+          }]),
+        ];
+        for (const [name, change] of [
+          ...(startup ? startupMutations : []),
+          ["destruction with no creation between discovery and initial inventory", (j) => {
+            const i = j.events.findIndex((e) => e.event === "Target.setDiscoverTargets");
+            j.events.splice(i + 1, 0, { event: "Target.targetDestroyed", receivedAt: j.events[i].receivedAt, target: "never-discovered" });
+          }],
+          ["change with no creation between inventories", (j) => {
+            const i = j.events.findIndex((e) => e.event === "Target.getTargets" && e.phase === "initial");
+            const receivedAt = j.events[i].receivedAt, target = "never-discovered";
+            j.events.splice(i + 1, 0,
+              { event: "Target.targetInfoChanged", receivedAt, target, context: "other-context", type: "page" },
+              { event: "Target.targetDestroyed", receivedAt, target });
+          }],
+          ...["Page.frameNavigated", "Runtime.executionContextCreated"].flatMap((event) =>
+            ["tied terminal inventory", "at the seal"].map((when) => [`${event} after ${when}`, (j) => {
+              const i = j.events.findIndex((e) => e.event === "Target.getTargets" && e.phase === "terminal");
+              const row = { event, frame: "unobserved-child", receivedAt: when === "at the seal" ? j.boundaries.endedAt : j.events[i].receivedAt };
+              if (when === "at the seal") j.events.push(row); else j.events.splice(i + 1, 0, row);
+            }])),
           ["owned page destroyed after terminal inventory but before seal", (j) => {
             const terminal = j.events.findLast((e) => e.event === "Target.getTargets" && e.phase === "terminal");
             assert.ok(terminal.receivedAt < j.boundaries.endedAt);
@@ -109,13 +135,9 @@ test("pinned full Chromium accounts for its startup omnibox across a document re
           ...[null, "never-discovered"].map((target) => [`unmatched destruction before seal (${target})`, (j) => {
             j.events.push({ event: "Target.targetDestroyed", receivedAt: j.boundaries.endedAt, target });
           }]),
-          ...["browser_ui", "page", "service_worker"].map((type) => [`additional ${type}`, (j, row) => {
-            const initial = j.events.find((e) => e.phase === "initial" && e.event === "Target.getTargets");
-            initial.targets.push({ target: "extra-target", context: row.context, type });
-          }]),
         ]) {
-          const copy = structuredClone(saved), row = copy.events.find((e) => e.event === "Target.targetCreated" && e.target === startup.target);
-          const inventories = copy.events.filter((e) => e.event === "Target.getTargets").map((e) => e.targets.find((t) => t.target === row.target));
+          const copy = structuredClone(saved), row = copy.events.find((e) => e.event === "Target.targetCreated" && e.target === startup?.target);
+          const inventories = copy.events.filter((e) => e.event === "Target.getTargets").map((e) => e.targets.find((t) => t.target === row?.target));
           change(copy, row, inventories);
           assert.equal(replayWorkerAbsence(copy).status, "blocked", name);
           assert.equal(validatePlatformRetirement(copy, options).outcome, "unknown", name);
@@ -126,6 +148,7 @@ test("pinned full Chromium accounts for its startup omnibox across a document re
         assert.equal(validatePlatformRetirement(afterSeal, options).outcome, "proved", "teardown after sealing is not a workload event");
       } finally { await context.close(); }
     }
+    assert.ok(observedStartup, "at least one real worker-free context must expose the Chromium startup omnibox");
   } finally { await browser?.close(); server.close(); }
 });
 
