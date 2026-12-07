@@ -1730,7 +1730,7 @@ async fn long_waiting_connections_hear_of_shutdown(rounds: usize, per_core: bool
             move || {
                 let (started, release) = (started.clone(), release.clone());
                 async move {
-                    let _ = started.send(on_per_core_worker()).await;
+                    let _ = started.send((on_per_core_worker(), tokio::task::id())).await;
                     release.notified().await;
                     "late"
                 }
@@ -1766,7 +1766,7 @@ async fn long_waiting_connections_hear_of_shutdown(rounds: usize, per_core: bool
             }
         }
         busy.write_all(b"GET /slow HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
-        let on_worker =
+        let (on_worker, busy_task) =
             tokio::time::timeout(Duration::from_secs(5), running.recv()).await.expect("the slow handler runs").unwrap();
         assert_eq!(on_worker, per_core, "the slow handler runs on the selected runtime");
         if gone {
@@ -1777,10 +1777,14 @@ async fn long_waiting_connections_hear_of_shutdown(rounds: usize, per_core: bool
             }
             continue;
         }
+        // Closing other connections does not tell us when this one has seen the notice.
+        let (began, draining) = tokio::sync::oneshot::channel();
+        crate::app::DRAIN_WAITERS.lock().unwrap().push((busy_task, began));
         stop.send(()).unwrap();
         for (client, who) in [(&mut idle, "idle"), (&mut silent, "silent")] {
             assert_eq!(sent_until_closed(client, who).await, "", "{who}: closed with nothing more");
         }
+        tokio::time::timeout(Duration::from_secs(5), draining).await.expect("the busy connection sees shutdown").unwrap();
         let waited = tokio::time::timeout(Duration::from_millis(200), &mut server).await;
         assert!(waited.is_err(), "the server waits for the request still being answered");
         release.notify_one();
