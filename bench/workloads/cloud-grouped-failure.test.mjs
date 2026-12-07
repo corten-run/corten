@@ -40,7 +40,7 @@ function fixture(t, group, flags = {}) {
     : exitOne ? "7c13920f87b6baa6c7f967027d2eff9358201e4c" : commit);
   const measuredRound = flags.otherMeasuredRound ?? (flags.r191ExitOne ? "r191" : browserExitOne ? "r175" : exitOne ? "r78" : round);
   const campaignId = exitOne || browserExitOne ? `${measuredRound}-0123456789abcdef` : campaign;
-  const fleetGroup = single ? join(exitOne && !browserExitOne ? group : `${group}--${measuredRound}`, group) : flags.fleetLayout ? group : undefined;
+  const fleetGroup = single ? join(flags.baseSlot || exitOne && !browserExitOne ? group : `${group}--${measuredRound}`, group) : flags.fleetLayout ? group : undefined;
   const h = harness(t, { ...flags, round: measuredRound, fleetGroup });
   if (fleetGroup) mkdirSync(h.base, { recursive: true });
   h.seed();
@@ -1471,24 +1471,27 @@ test("exit-one approval binds the jointly observed terminal campaign and seal", 
 });
 
 test("the production child refuses changed exit-one custody after the successor fleet intent", async (t) => {
-  const r78Cases = ["receipt", "retained lock", "receipt after child intent", "archive after child intent",
-    "extraction after child intent", "missing binding", "none"];
+  const r78Cases = ["same-group ordinary payload offline", "same-group ordinary terminal after approval", "same-group ordinary terminal after child intent",
+    "receipt", "retained lock", "receipt after child intent", "archive after child intent", "extraction after child intent", "missing binding", "none"];
   for (const [browserExitOne, cases] of [[false, r78Cases], [true, ["archive after child intent", "missing binding", "restore unresolved slot after child intent", "none",
     "unrelated payload offline", "unrelated terminal after approval", "unrelated terminal after child intent",
     "unrelated ordinary payload offline", "unrelated ordinary renamed host",
     "unrelated ordinary operation lock after child intent", "unrelated ordinary sidecar after child intent",
     "unrelated ordinary terminal after child intent", "unrelated receipt after child intent", "unrelated state stage after child intent"]]])
-    for (const changed of cases) await t.test(`${browserExitOne ? "r175" : "r78"}: ${changed}`, async (t) => {
-    const ordinary = changed.startsWith("unrelated ordinary ");
+    for (const changed of cases) await t.test(`${changed.startsWith("same-group ordinary ") ? "r37" : browserExitOne ? "r175" : "r78"}: ${changed}`, async (t) => {
+    const ordinary = changed.includes(" ordinary ");
+    const ownOrdinary = changed.startsWith("same-group ordinary ");
     const renamed = changed === "unrelated ordinary renamed host";
     const operationLock = changed === "unrelated ordinary operation lock after child intent";
     const { f, preview, retire, deps } = await handoffFixture(t, {
       exitOne: !ordinary, browserExitOne, ...(browserExitOne && !ordinary ? { measuredSource: browserMeasuredSource } : {}),
+      ...(ownOrdinary ? { baseSlot: true, indexSha256: digest("[]") } : {}),
     });
     const { h, repairCommit } = f, continuation = dirname(f.root);
     const restoreSlot = changed === "restore unresolved slot after child intent", hidden = join(h.temp, "fixture-hidden-slot");
     if (restoreSlot) renameSync(f.root, hidden);
     else assert.equal(await retire(await preview()), 1);
+    if (ownOrdinary) writeFileSync(join(continuation, "index.json"), "[]", { flag: "wx" });
     const unrelated = changed.startsWith("unrelated ");
     const stateStage = changed === "unrelated state stage after child intent";
     const changedTerminal = changed.includes("terminal after") || changed.includes("sidecar after");
@@ -1497,7 +1500,7 @@ test("the production child refuses changed exit-one custody after the successor 
       const payloads = [join(h.local, "results.tgz"), join(h.local, h.saved().evidence)];
       for (const path of payloads) renameSync(path, path + ".offline");
     }
-    const group = unrelated ? "mixed-production" : browserExitOne ? "fullstack-browser" : "client-heavy", round = browserExitOne ? "r176" : "r79";
+    const group = unrelated ? "mixed-production" : f.intent.subject.fleet.single.group, round = browserExitOne ? "r176" : "r79";
     const admitted = await continuationAdmission(continuation, group, { repo: h.repo, inspect: deps.inspect });
     const root = join(continuation, `${group}--${round}`);
     mkdirSync(join(root, group), { recursive: true });
@@ -1517,7 +1520,7 @@ test("the production child refuses changed exit-one custody after the successor 
     writeFileSync(join(root, "launch-intent.json"), JSON.stringify({ ...f.intent, subject, approvalSha256 }));
     writeFileSync(join(root, ".fleet-operation.lock"), JSON.stringify({ pid: process.pid, approvalSha256 }));
     writeFileSync(join(continuation, ".continuation-operation.lock"), JSON.stringify({ pid: process.pid, group }));
-    if (changed === "unrelated terminal after approval") replaceTerminal(h.local);
+    if (changedTerminal && changed.endsWith("after approval")) replaceTerminal(h.local);
     let creates = 0, afterCatalog = 0;
     const statePath = join(options.stateDir, `groups-${round}`, "state.json");
     let changedAfterIntent = false, intentChecks = 0;
@@ -1560,7 +1563,8 @@ test("the production child refuses changed exit-one custody after the successor 
       "--approve-reviewed-merged-ready", plan.approvalSha256], { ...deps, ...integrations, interrupted, providerFactory }),
     changedTerminal ? (error) => {
       assert.equal(creates, 0, "jointly changed terminal must never reach POST");
-      assert.match(error.message, changedAfterIntent ? /local custody or cancellation refused create before dispatch/ : /exit-one retirement changed/);
+      assert.match(error.message, changedAfterIntent ? /local custody or cancellation refused create before dispatch/
+        : /(?:exit-one|scoped native) retirement changed/);
       return true;
     } : renamed ? /historical host not proved absent/ : changed.endsWith("after child intent") ? /local custody or cancellation refused create before dispatch/
       : changed === "none" || payloadOffline ? /synthetic POST reached/

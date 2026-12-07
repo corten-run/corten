@@ -2511,9 +2511,11 @@ successful exit or collection result is invented. Fleet inspection reports
 `native-failed-retired` or `cleanup-pending`, never a qualified baseline.
 During [independent group continuation](#independent-group-continuation),
 launch checks settled ordinary grouped retirements from the saved reservation,
-receipt and controller records, including the same custody script hashes. It
-does not reopen the old archive or extraction. It still checks that a retained
-owner has stopped. The report, actual retirement and same-group retry of a named
+receipt and controller records, including the same custody script hashes. For
+a same-group retry with a sealed terminal, it binds the observed campaign and
+seal and checks that binding before dispatch. It does not reopen the old
+archive or extraction, and still checks that a retained owner has stopped.
+The report, actual retirement and same-group retry of a named
 retained-download replacement still verify the applicable payloads. Historical
 rosters, including Marketplace r27/r41 and JSON API r67/r99/r105, remain bound
 to their own measurements.

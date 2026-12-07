@@ -1078,11 +1078,19 @@ export function settledExitOneRetirementReceipt(local, state) {
   return record;
 }
 
-function scopedRetirementSlot(root, row, exitOne = true) {
-  assert.equal(dirname(row.root), root);
+function scopedRetirementSlot(root, row, exitOne = true, indexedCustody = []) {
   const fleet = readFleet(row.root, row.round, { priorSelection: true });
   assert.equal(fleet.manifestSha256, row.manifestSha256);
-  assert.equal(readLaunchIntent(fleet).sha256, row.launch);
+  if (fleet.manifest.single) {
+    assert.equal(dirname(fleet.root), root);
+    assert.equal(fleet.manifest.single.group, row.group);
+    assert.equal(readLaunchIntent(fleet).sha256, row.launch);
+  } else {
+    assert.ok(!exitOne && indexedCustody.some(({ root, manifestSha256 }) => root === fleet.root && manifestSha256 === row.manifestSha256),
+      "ordinary retirement is not in the approved index");
+    assert.equal(stagedFleet(fleet.manifest) && present(join(fleet.root, "launch-intent.json"))
+      ? readLaunchIntent(fleet).sha256 : undefined, row.launch);
+  }
   const saved = readGroup(fleet, row.group), { state } = saved;
   assert.ok(saved.outcome === "available" && saved.stateSha256 === row.stateSha256
     && (!exitOne || failedExitOneScope(state)) && state.status === "retired" && state.destroyedAt && state.retirement.kind === "native-failed");
@@ -1092,9 +1100,9 @@ function scopedRetirementSlot(root, row, exitOne = true) {
   return saved;
 }
 
-export function observeOrdinaryScopedRetirement(root, row) {
+export function observeOrdinaryScopedRetirement(root, row, indexedCustody) {
   try {
-    const { state, local } = scopedRetirementSlot(root, row, false);
+    const { state, local } = scopedRetirementSlot(root, row, false, indexedCustody);
     assert.ok(!settledExitOneRetirementReceipt(local, state), "ordinary retirement receipt required");
     const { terminalSha256 } = verifySettledNativeRetirement(local, state);
     exitOneReadLocks(local);
@@ -1104,8 +1112,8 @@ export function observeOrdinaryScopedRetirement(root, row) {
   }
 }
 
-export function recheckOrdinaryScopedRetirement(root, row) {
-  assert.equal(observeOrdinaryScopedRetirement(root, row), row.terminalSha256,
+export function recheckOrdinaryScopedRetirement(root, row, indexedCustody) {
+  assert.equal(observeOrdinaryScopedRetirement(root, row, indexedCustody), row.terminalSha256,
     "prior scoped native retirement changed: terminal observation differs from approval; do not create");
 }
 

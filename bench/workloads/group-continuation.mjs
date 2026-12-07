@@ -106,7 +106,7 @@ function verifyRetryRetirement(saved, processStart, retainedLocks, exitOne) {
       const { grouped, assertCustody } = verifyFailedExitOneRetirement(local, state, evidenceSha256, true);
       retainedLocks.push(() => { exitOneReadLocks(local); assertCustody(); });
       return exitOneTerminalSha256(grouped.terminal);
-    } else if (saved.outcome === "available") verifySettledNativeRetirement(local, state);
+    } else if (saved.outcome === "available") return verifySettledNativeRetirement(local, state).terminalSha256;
     else {
       const sameLocks = historicalChildLocks(saved, processStart);
       assert.ok(sameLocks, "unresolved custody for the selected group");
@@ -161,6 +161,11 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
   const createFailures = [], postedCreates = [], setupRetirements = [], exitOneRetirements = [], quarantinedCreates = [];
   const ordinaryScopedRetirements = [];
   const retainedLocks = [];
+  const bindOrdinaryRetirement = (binding, terminalSha256) => {
+    if (terminalSha256) binding.terminalSha256 = terminalSha256;
+    retainedLocks.push(() => recheckOrdinaryScopedRetirement(root, binding, indexedCustody));
+    ordinaryScopedRetirements.push(binding);
+  };
   const settledReplacements = new Map();
   const retiredDownloads = new Map();
   const retainedPeer = (attempt) => retiredDownloads.get(attempt.attemptRoot)
@@ -286,11 +291,11 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
         if (state.status === "retired") {
           if (selected || exitOneScope) {
             try {
+              const binding = { root: fleet.root, round, group, manifestSha256, stateSha256, launch,
+                accountId: manifest.provider.accountId, id: state.id, receiptSha256: state.retirement.evidenceSha256 };
               if (exitOneScope && state.retirement.kind === "native-failed") {
                 assert.equal(dirname(fleet.root), root, "exit-one retirement must stay in its original continuation slot");
                 assert.ok(launch, "no original exit-one launch intent");
-                const binding = { root: fleet.root, round, group, manifestSha256, stateSha256, launch,
-                  accountId: manifest.provider.accountId, id: state.id, receiptSha256: state.retirement.evidenceSha256 };
                 if (exitOne) {
                   const exact = { ...binding, reservationSha256: exitOne.reservationSha256 };
                   exact.terminalSha256 = selected ? verifyRetryRetirement(saved, processStart, retainedLocks, exitOne)
@@ -298,12 +303,12 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
                   if (!selected) retainedLocks.push(() => recheckExitOneRetirement(root, exact, { evidence: false }));
                   exitOneRetirements.push(exact);
                 } else {
-                  const terminalSha256 = observeOrdinaryScopedRetirement(root, binding);
-                  if (terminalSha256) binding.terminalSha256 = terminalSha256;
-                  retainedLocks.push(() => recheckOrdinaryScopedRetirement(root, binding));
-                  ordinaryScopedRetirements.push(binding);
+                  bindOrdinaryRetirement(binding, observeOrdinaryScopedRetirement(root, binding));
                 }
-              } else verifyRetryRetirement(saved, processStart, retainedLocks, false);
+              } else {
+                const terminalSha256 = verifyRetryRetirement(saved, processStart, retainedLocks, false);
+                if (state.retirement.kind === "native-failed" && terminalSha256) bindOrdinaryRetirement(binding, terminalSha256);
+              }
             }
             catch (cause) { refuseAdmission("custody-replay", new Error("unresolved custody: selected group retirement is not verified", { cause })); }
             receipt = retirementFile(state.retirement.kind);

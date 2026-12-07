@@ -536,7 +536,7 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
           recheckSetupRetirement(root, row, indexedCustody, { evidence: row.group === options.group })));
         for (const row of exitOneRetirements)
           checkCustody(() => recheckExitOneRetirement(root, row, { evidence: row.group === options.group }));
-        for (const row of ordinaryScopedRetirements) checkCustody(() => recheckOrdinaryScopedRetirement(root, row));
+        for (const row of ordinaryScopedRetirements) checkCustody(() => recheckOrdinaryScopedRetirement(root, row, indexedCustody));
         checkCustody(() => checkUnboundExitOne(current.fleetRoot));
         if (beforeCreate === "dispatch" && setupIdleChecks.length) {
           checkCustody(() => {
