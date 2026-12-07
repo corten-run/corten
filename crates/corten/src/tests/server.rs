@@ -672,7 +672,13 @@ async fn check_per_core_leaves_supervisor_socket_usable(abort: bool) {
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let routes = Table::new().route("/", get(|| async { std::thread::current().name().unwrap().to_owned() }));
     let app = App::new(Routes::from(routes)).per_core();
-    let server = tokio::spawn(crate::app::run(vec![supplied], crate::app::plain, app, async {
+    // Each accept loop holds the wrapper. Once its last copy drops, no worker can take the probe.
+    let (wrappers, alive) = tokio::sync::watch::channel(());
+    let wrap = move |io| {
+        let _ = &alive;
+        crate::app::plain(io)
+    };
+    let server = tokio::spawn(crate::app::run(vec![supplied], wrap, app, async {
         let _ = stopped.await;
     }));
     let mut client = TcpStream::connect(addr).await.unwrap();
@@ -685,9 +691,14 @@ async fn check_per_core_leaves_supervisor_socket_usable(abort: bool) {
         stop.send(()).unwrap();
         tokio::time::timeout(PER_CORE_WAIT, server).await.unwrap().unwrap().unwrap();
     }
-    let next = TcpStream::connect(addr).await.expect("the listening socket still accepts connections");
-    let (_, peer) = tokio::time::timeout(PER_CORE_WAIT, supervisor.accept()).await.unwrap().unwrap();
-    assert_eq!(peer, next.local_addr().unwrap());
+    tokio::time::timeout(PER_CORE_WAIT, async {
+        wrappers.closed().await;
+        let next = TcpStream::connect(addr).await.expect("the listening socket still accepts connections");
+        let (_, peer) = supervisor.accept().await.unwrap();
+        assert_eq!(peer, next.local_addr().unwrap());
+    })
+    .await
+    .expect("the workers leave the listening socket usable by the supervisor");
 }
 
 #[cfg(target_os = "linux")]
@@ -1418,12 +1429,7 @@ async fn per_core_reports_the_connection_cut_at_the_drain_deadline() {
         net::{TcpSocket, TcpStream},
     };
 
-    #[cfg(any(feature = "log", feature = "agent", not(debug_assertions)))]
-    let logs = Lines(Arc::default());
-    #[cfg(any(feature = "log", feature = "agent", not(debug_assertions)))]
-    let _logging = log_to(&logs);
-    const ATTEMPTS: usize = 3;
-    for attempt in 1..=ATTEMPTS {
+    async fn cut_one_connection() {
         let socket = TcpSocket::new_v4().unwrap();
         socket.set_send_buffer_size(16 << 10).unwrap();
         socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
@@ -1449,20 +1455,28 @@ async fn per_core_reports_the_connection_cut_at_the_drain_deadline() {
         stop.send(()).unwrap();
         tokio::time::timeout(PER_CORE_WAIT, server).await.unwrap().unwrap().unwrap();
         assert!(began.elapsed() >= grace);
-        #[cfg(any(feature = "log", feature = "agent", not(debug_assertions)))]
-        {
-            let logs = String::from_utf8(std::mem::take(&mut *logs.0.lock().unwrap())).unwrap();
-            // A worker held off the CPU past the collection margin is reported as an incomplete
-            // count, as documented: try again, and fail only if it never reports in time.
-            if logs.contains("stopped waiting for per-core workers") && attempt < ATTEMPTS {
-                eprintln!("attempt {attempt}: the worker missed the collection margin; trying again");
-                continue;
-            }
-            assert!(logs.contains("closed 1 connection(s) still answering"), "{logs}");
-            assert!(!logs.contains("stopped waiting for per-core workers"), "{logs}");
+    }
+
+    #[cfg(not(any(feature = "log", feature = "agent", not(debug_assertions))))]
+    cut_one_connection().await;
+    #[cfg(any(feature = "log", feature = "agent", not(debug_assertions)))]
+    for attempt in 1..=3 {
+        let logs = Lines(Arc::default());
+        let _logging = log_to(&logs);
+        cut_one_connection().await;
+        let logs = String::from_utf8(std::mem::take(&mut *logs.0.lock().unwrap())).unwrap();
+        let incomplete = logs.contains("stopped waiting for per-core workers");
+        let counts: Vec<_> = logs.lines().filter(|line| line.contains(" connection(s) still answering")).collect();
+        // A worker that missed the collection margin may not have reported its cut yet.
+        if incomplete && counts.is_empty() && attempt < 3 {
+            eprintln!("attempt {attempt}: the worker missed the collection margin; trying again");
+            continue;
         }
-        #[cfg(not(any(feature = "log", feature = "agent", not(debug_assertions))))]
-        let _ = attempt;
+        assert!(
+            matches!(counts.as_slice(), [line] if line.contains("closed 1 connection(s) still answering")),
+            "attempt {attempt}: {logs}"
+        );
+        assert!(!incomplete, "attempt {attempt}: {logs}");
         break;
     }
 }
