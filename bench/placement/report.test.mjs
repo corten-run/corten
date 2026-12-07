@@ -15,7 +15,7 @@ import { gauss, rng } from "./model.mjs";
 import { pads } from "./pads.mjs";
 import { LIMIT } from "./pilot.mjs";
 import { declaration, inputs, problems, resolve } from "./plan.mjs";
-import { phaseDiagnostic, report, sizing } from "./report.mjs";
+import { phaseDiagnostic, replay304Counts, report, sizing } from "./report.mjs";
 import { wireProof } from "./request.mjs";
 import { schedule, shuffled, sides } from "./schedule.mjs";
 import { reading } from "./trend.mjs";
@@ -26,6 +26,21 @@ const plan = (change = () => {}) => { const p = structuredClone(EXAMPLE); change
 const tmp = mkdtempSync(join(tmpdir(), "placement-report-"));
 after(() => rmSync(tmp, { recursive: true, force: true }));
 const has = (why, word) => assert.ok(why.some((w) => w.includes(word)), `no "${word}" in: ${why.join(" | ") || "nothing"}`);
+
+test("304 replay reconstructs the counted rows from its exact sequence of raw turns", () => {
+  const perf = "11,,cycles:u,1000,100.00,,\n22,,cycles:k,1000,100.00,,\n33,,instructions:u,1000,100.00,,\n44,,L1-icache-load-misses,1000,100.00,,\n";
+  const order = ["w1 base", "w1 head", "1 base", "1 head", "2 head", "2 base"];
+  const raw = order.map((h, i) => `## pair ${h}\n${perf}RESULT ${100 + i} 0 0 0 0 0\n`).join("");
+  const csv = Buffer.from("pair,version,requests,cycles_u,cycles_k,instructions_u,L1_icache_load_misses_u\n"
+    + "1,base,102,11,22,33,44\n1,head,103,11,22,33,44\n2,head,104,11,22,33,44\n2,base,105,11,22,33,44\n");
+  const run = (log, rows = csv) => replay304Counts(Buffer.from(log), rows, 2);
+  assert.doesNotThrow(() => run(raw));
+  assert.throws(() => run(raw.replace("RESULT 103 0 0 0 0 0", "RESULT 103 0 0 0 1 0")), /status 1/);
+  assert.throws(() => run(raw.replace("RESULT 103", "RESULT 113")), /do not reproduce/);
+  assert.throws(() => run(raw.replace("## pair 2 head", "## pair 2 base")), /out of order/);
+  assert.throws(() => run(raw.slice(0, raw.lastIndexOf("## pair"))), /missing its exact set of turns/);
+  assert.throws(() => run(raw, Buffer.from(csv.toString().replace("1,head,103", "1,head,113"))), /do not reproduce/);
+});
 
 test("the example plan is usable, and each field that is not is named", () => {
   assert.deepEqual(problems(EXAMPLE), []);

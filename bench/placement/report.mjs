@@ -40,7 +40,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkedVerdict, regularBytes, replayWireStarts } from "./answers.mjs";
+import { checkedVerdict, regularBytes, replayWireStarts, turn } from "./answers.mjs";
 import { mapText, readMap, record, refusals } from "./map.mjs";
 import { LINE_PHASES } from "./pads.mjs";
 import { DRAWS, eligibility, failing, LIMIT, SEED, sizeByRule } from "./pilot.mjs";
@@ -85,6 +85,27 @@ export function readPairs(file, onBytes) {
     };
     return { pair, base: one("base"), head: one("head") };
   });
+}
+
+// New exact-304 measurements retain the same raw log and CSV as other turns.
+// Re-derive the CSV from the expected one warm pair and every counted turn.
+export function replay304Counts(raw, csv, R) {
+  const [prefix, ...blocks] = raw.toString("latin1").split(/^## pair /m);
+  if (prefix !== "" || blocks.length !== 2 * (R + 1)) throw new Error("the 304 raw log is missing its exact set of turns");
+  const rows = [COLUMNS];
+  for (const [i, block] of blocks.entries()) {
+    const pair = Math.floor(i / 2), kept = pair !== 0;
+    const baseFirst = !kept || pair % 2 === 1;
+    const version = (i % 2 === 0) === baseFirst ? "base" : "head";
+    const label = `${kept ? pair : "w1"} ${version}`;
+    if (!block.startsWith(`${label}\n`)) throw new Error("the 304 raw log has a turn out of order");
+    const bytes = Buffer.from(block.slice(label.length + 1), "latin1");
+    // The log joins the tools' bytes; turn reads the RESULT and counter lines
+    // separately and checks full reply accounting and counter running time.
+    const check = turn(bytes, bytes, EVENTS, `saved 304 turn ${label}`);
+    if (kept) rows.push(`${pair},${version},${check.requests},${check.values.join(",")}`);
+  }
+  if (!csv.equals(Buffer.from(`${rows.join("\n")}\n`))) throw new Error("the 304 raw turns do not reproduce the saved counts CSV");
 }
 
 /** A results directory as run.sh left it: { refused: [why] } or the run with its placements. */
@@ -207,7 +228,12 @@ export function read(dir) {
       } catch (e) { why.push(`${name}: ${e.message}`); continue; }
       let pairs, csvHash;
       const capture = part === "pilot" && !balancedPhase;
-      try { pairs = readPairs(join(p, `counts-${W}.csv`), capture ? (csv) => { csvHash = hash(csv); } : undefined); } catch (e) { why.push(`${name}: ${e.message}`); continue; }
+      try {
+        pairs = readPairs(join(p, `counts-${W}.csv`), csv => {
+          if (wire && workload.status === 304) replay304Counts(regularBytes(join(p, `raw-${W}.log`)), csv, R);
+          if (capture) csvHash = hash(csv);
+        });
+      } catch (e) { why.push(`${name}: ${e.message}`); continue; }
       if (pairs.length !== R || pairs.some((x, j) => x.pair !== String(j + 1))) { why.push(`${name}: pairs ${pairs.map((x) => x.pair).join(",") || "none"}, not 1..${R}`); continue; }
       times.push({ seq, c, i, started: started[1], ended: ended[1] });
       const costs = Object.fromEntries(Object.entries(MEASURES).map(([m, f]) => [m, [pairs.map((x) => f(x.base)), pairs.map((x) => f(x.head))]]));
