@@ -647,6 +647,14 @@ test("startUnit says its start settled only when systemctl start succeeded, and 
     assert.equal(unsynced.settled, false);
     assert.deepEqual(unsynced.calls, []);
     assert.equal(readFileSync(resume, "utf8"), "all done\n\n--- corten-bench standalone resume ---\n");
+    writeFileSync(join(bin, "sync"), '#!/bin/sh\nrm -- "$FAKE_LAUNCH_LOCK" && ln -s replacement "$FAKE_LAUNCH_LOCK"\n');
+    const replaced = run({ FAKE_LAUNCH_LOCK: lock }, "launch-a", resume);
+    assert.equal(replaced.status, 4);
+    assert.equal(replaced.settled, false);
+    assert.deepEqual(replaced.calls, []);
+    assert.equal(readlinkSync(lock), "replacement");
+    rmSync(lock);
+    symlinkSync("launch-a", lock);
     // A start that succeeded has settled; the manager is asked only whether the unit is active.
     const ok = run({});
     assert.equal(ok.status, 0, ok.stderr);

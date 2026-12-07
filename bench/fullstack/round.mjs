@@ -572,7 +572,10 @@ export const currentRoundLog = (log) => {
  */
 export const startUnit = (lock, token, unitName, resumeLog) => [
   ownsLaunch(lock, token),
-  ...(resumeLog ? [`(printf %s ${quote(resumeLogBoundary)} >> ${quote(resumeLog)} && sync -d -- ${quote(resumeLog)}) || exit 1`] : []),
+  ...(resumeLog ? [
+    `(printf %s ${quote(resumeLogBoundary)} >> ${quote(resumeLog)} && sync -d -- ${quote(resumeLog)}) || exit 1`,
+    ownsLaunch(lock, token),
+  ] : []),
   `systemctl start ${quote(unitName)}; started=$?`,
   `[ "$started" = 0 ] && echo "start settled 0"`,
   `[ "$started" = 0 ] && systemctl is-active --quiet ${quote(unitName)} || exit 1`,
