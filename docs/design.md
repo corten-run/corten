@@ -10828,30 +10828,33 @@ rules something out.
     allocation is only placement); bet, historical (the counts of individual changes to code
     that ran only with `App::own_http1` on, under the exception that ended with the default,
     may help find the cause of a later regression; the counts do not bound its cycle cost);
-    measured (the calibration compared changes in retired user instructions with changes in
-    user plus kernel cycles per request, by the published median of placement medians. On 16
-    held-out workload pairs from five historical comparisons, under `evidence/trend-2026-12-03`,
-    `evidence/own-http1-cycles` and `evidence/own-http1-on-off-2361`, the mean absolute error was
-    5.59 percentage points, 5 of 16 were within 0.3 points, and 1 of 9 whose cycles moved by
-    more than 1% had the wrong sign. Counts tracked cycles closely for the trend's `unstaged`
-    and the switch-on page, both within 0.01 points. On the measured connection and transport
-    changes in `evidence/own-http1-cycles`, the deep pipeline missed by 61.04 points, the largest
-    error; the long header read +8.08% instructions against -4.98% cycles; and the ordinary
-    pipeline missed by 3.01 points. There are few handler-side cases, and the other measured
-    kinds were not tested. In the four same-code A/A pilots under
+    measured (the historical out-of-fit evaluation compared changes in retired user instructions
+    with changes in user plus kernel cycles per request, by the published median of placement
+    medians. It was not blind: some trend outcomes were already known. It scored only resolved
+    rows: 16 workload pairs from five historical comparisons
+    under `evidence/trend-2026-12-03`, `evidence/own-http1-cycles` and
+    `evidence/own-http1-on-off-2361`. The mean absolute error was 5.59 percentage points with
+    equal weight per workload and 3.87 with equal weight per change. Five of 16 were within
+    0.3 points, and 1 of 9 whose cycles moved by more than 1% in either direction had the wrong
+    sign. The deep pipeline in `evidence/own-http1-cycles` missed by 61.04 points, 68% of the
+    summed absolute error; the long header read +8.08% instructions against -4.98% cycles; and
+    the ordinary pipeline missed by 3.01 points. Two rows happened to agree within 0.01 points
+    on total cycles, not on user cycles. In the trend's `run/unstaged-gated` (`380ead3e1`
+    against `907da923b`), user instructions changed -1.255%, user cycles -3.313% and kernel
+    cycles -0.313%. For `on-post-page/page-gated`, which switched the HTTP/1.1 connection
+    (`0bcb3138c` against `2f8984ddc`), the changes were -3.170%, -5.826% and -1.577%,
+    respectively. The user and kernel contributions put the total near the instruction change
+    in each case, though instructions missed user cycles by 2.06 and 2.66 points. The
+    switch-on `own-http1-on-browser/pagebrowser-gated` (`9373ed7e7` against `347015282`)
+    missed total cycles by 3.48 points. These archives have no handler-only case:
+    the agreements do not support the bet about counted changes, and the comparisons give no
+    evidence about the other measured kinds. In the four same-code A/A pilots under
     `evidence/placement-noise-c9f3d7c90`, the standard deviation across placement medians was
     0.0013% to 0.0039% for user instructions, against 1.38% to 2.15% for cycles and 2.83% to
     3.43% for user L1 instruction-cache misses);
-    measured (exploratory Cachegrind replays, not new cycle readings: `unstaged` at `380ead3e1`
-    against `907da923b` and the long header, ordinary pipeline and page at `0bcb3138c` against
-    `2f8984ddc`, on a different toolchain, host and load from the archives. Against the archived
-    cycles, simulated instructions alone missed by 3.89 percentage points on average; a fixed
-    cache-and-branch score got the sign wrong on 2 of 4, with the simulated branch term flipping
-    the sign on the trend's `unstaged`. Controlling process entropy, wall-clock reads, address
-    randomization and allocator background work brought the `unstaged` instruction change's
-    simulated repeat spread to 0.00023 points, but the score still got the sign wrong. A pooled
-    cost per syscall did not explain the long-header miss: the trace read equal byte totals
-    and about three calls a request on each side);
+    measured (exploratory simulated replays did not improve on instruction counts as a
+    stand-in for cycles, and a fixed cache-and-branch score got the sign wrong; the outputs
+    were not kept in the repository);
     measured (the
     request-body placement run took 13 hours 33 minutes of a dedicated host; in its
     base-against-base pilots, under `evidence/own-http1-bodies-2277`, placement medians had a
@@ -10992,9 +10995,12 @@ rules something out.
     not chosen against); a job comes to tell the kinds a count cannot judge
     from a diff, so the line says nothing the job does not know and can be dropped; or a reading
     across placements comes to cost what a count does, so cycles can be asked of every change;
-    a proxy declared before its run meets predeclared bars for signed error and repeatability
-    on independent held-out pairs read across placements, with its error compared with the
-    error of the current placement reading;
+    a stand-in for a cycle reading meets bars for signed accuracy and repeatability set before
+    its run and accepted by the review that reopens this Choice. On independent pairs that
+    include connection and transport changes and are read across placements, its error must
+    be no larger than the placement reading's own error, estimated independently. Until then
+    the measured kinds still require their cycle reading, across placements where the measured
+    way calls for them;
     or a later reading finds a regression attributable to code counted under the former
     switch-on exception, when those counts can help trace the cause; or the request-cost kit
     stops exercising either connection in the cases that cover it, so changes on that connection
@@ -11123,8 +11129,7 @@ rules something out.
     against the maintainer's waiver in [Choice 78](#choice-own-http1). The exception stays
     historical and the counted and measured rules still apply to both connections. No new run;
     2026-12-07, the instruction-versus-cycle calibration above, using the archived medians at
-    `d970c2478`, `98c1618aa` and `4ef809bf6`, the A/A pilots at `115e9e7ca`, and the exploratory
-    Cachegrind replays and syscall traces on the cited builds.
+    `d970c2478`, `98c1618aa` and `4ef809bf6` and the A/A pilots at `115e9e7ca`.
 
 77. <a id="choice-deadline-timer"></a>**A connection keeps one timer for its requests' deadlines.**
     A request's deadline needs a timer once its handler waits
