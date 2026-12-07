@@ -15335,7 +15335,7 @@ rules something out.
     checked sign-in, ordinary, notice and permanent redirects: CONNECT received `Location`, while
     a GET action received `204` and `corten-location`. Separately, on both HTTP/1.1 connections,
     a final `303` supplied by a layer failed the pending handoff and closed without tunnel bytes.
-    At `045f11f5da` the same transport test also covered a final `301`; a separate loopback TCP
+    At `045f11f5da` the same transport test also covered a final `301`. A separate loopback TCP
     control on hyper observed document mode in an endpoint returning `403` and `204` with
     `corten-location` for a GET action on the same listener.
     2026-11-25, the rest of the HttpArena attack list on `f02d8511f`;
