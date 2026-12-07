@@ -333,11 +333,14 @@ browser smokes in three groups, one engine of the watchlist's smoke in each. The
 `rust` and `browser` normally pass only when every job under them ran and passed. For a pull
 request into `main` that only edits the [multicore guide](bench/workloads/multicore/README.md)
 plus optional changelog fragments, use a `codex/prose-` branch to ask CI to reuse Rust coverage.
-A `codex/bench-input-` branch can do the same for regular-file edits to `package.json` or
-`package-lock.json` in one of the standalone Astro, Nuxt, or SvelteKit benchmark apps, or in
-React Router and TanStack Start separately or together. Those are the only apps that can be
-combined. Optional changelog fragments and the existing dependency note are allowed
-(`bench/fullstack/README.md` for SvelteKit, `bench/fullstack/server-refresh.md` for the others).
+A `codex/bench-input-` branch can do the same for edits to existing regular dependency files
+in the standalone apps under `bench/fullstack/apps/`: `package.json` or `package-lock.json`
+for Astro, Nuxt, SvelteKit, React Router or TanStack Start; `requirements.txt` for FastAPI;
+`requirements.txt` or `requirements-matched.txt` for Django; and `go.mod` or `go.sum` for Gin.
+React Router and TanStack Start are the only apps that can be combined. With a dependency edit,
+the PR may also include changelog fragments and edit the existing dependency note
+(`bench/fullstack/README.md` for SvelteKit, `bench/fullstack/server-refresh.md` for the others)
+and, for FastAPI or Django, its own `README.md` or `production.md` respectively.
 
 A `codex/request-cost-` branch can reuse only `rust-release`, and keeps `rust-checks` and
 `request-cost`. This is for regular-file modifications to the exact collector and test paths
