@@ -14,7 +14,7 @@ import { createContradiction, createErroredCustody, createErroredReceipt, create
   verifyUnusedEvidence } from "./cloud-retirement.mjs";
 import { assertContinuationPeerGroups, continuationIndex, continuationIndexSha256, continuationPeer, differsCatalogRoster, fleetBatchLock, fleetLockSnapshot, fleetRoot, historicalChildLocks, notCreated, outside, present, readCreateQuarantine, readFleet, readGroup,
   manifestOnly, observeExitOneRetirement, postedContradiction, readExternalFailedHost, readLaunchIntent, readRemainingIntent, recheckCollectedGroup, recheckExternalFailedHost, recheckIndexedLaunchCustody, recheckSetupAttempt, recheckSetupRetirement, reportBatch, sameReportBatch,
-  recheckExitOneRetirement, recheckOrdinaryScopedRetirement, recheckRetainedRetryHistory, replacementQuarantine, readRetiredDownload, retainedDownloadPeer, retainedReplacementIntent, settledRetainedReplacement,
+  observeOrdinaryScopedRetirement, recheckExitOneRetirement, recheckOrdinaryScopedRetirement, recheckRetainedRetryHistory, replacementQuarantine, readRetiredDownload, retainedDownloadPeer, retainedReplacementIntent, settledRetainedReplacement,
   settledExitOneRetirementReceipt, verifyCollectedGroup, verifyFleet, verifySetupRetry } from "./fleet-verify.mjs";
 
 export const continuationLock = ".continuation-operation.lock";
@@ -296,9 +296,9 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
                   if (!selected) retainedLocks.push(() => recheckExitOneRetirement(root, exact, { evidence: false }));
                   exitOneRetirements.push(exact);
                 } else {
-                  const check = () => recheckOrdinaryScopedRetirement(root, binding);
-                  check();
-                  retainedLocks.push(check);
+                  const terminalSha256 = observeOrdinaryScopedRetirement(root, binding);
+                  if (terminalSha256) binding.terminalSha256 = terminalSha256;
+                  retainedLocks.push(() => recheckOrdinaryScopedRetirement(root, binding));
                   ordinaryScopedRetirements.push(binding);
                 }
               } else verifyRetryRetirement(saved, processStart, retainedLocks, false);

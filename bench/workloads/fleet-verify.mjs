@@ -628,7 +628,8 @@ export function settledRetainedReplacement(root, indexSha256, provider, peer, { 
       accountId: provider.accountId, id: state.id, nameSha256: digest(state.name), tagSha256: digest(state.tag) } };
   };
   const { saved, snapshot } = read();
-  const receipt = (recordsOnly ? verifySettledNativeRetirement : verifyFailedNativeRetirement)(saved.local, saved.state);
+  const receipt = recordsOnly ? verifySettledNativeRetirement(saved.local, saved.state).record
+    : verifyFailedNativeRetirement(saved.local, saved.state);
   // An ordinary monitored receipt must replay the grouped evidence, not use the
   // historical ungrouped path. The other receipt versions verify their own scope.
   if (receipt.schema === "benchmark-failed-native-retirement/v1")
@@ -1090,15 +1091,21 @@ function scopedRetirementSlot(root, row) {
   return saved;
 }
 
-export function recheckOrdinaryScopedRetirement(root, row) {
+export function observeOrdinaryScopedRetirement(root, row) {
   try {
     const { state, local } = scopedRetirementSlot(root, row);
     assert.ok(!settledExitOneRetirementReceipt(local, state), "ordinary retirement receipt required");
-    verifySettledNativeRetirement(local, state);
+    const { terminalSha256 } = verifySettledNativeRetirement(local, state);
     exitOneReadLocks(local);
+    return terminalSha256;
   } catch (cause) {
     throw new Error("prior scoped native retirement changed or holds custody; do not create", { cause });
   }
+}
+
+export function recheckOrdinaryScopedRetirement(root, row) {
+  assert.equal(observeOrdinaryScopedRetirement(root, row), row.terminalSha256,
+    "prior scoped native retirement changed: terminal observation differs from approval; do not create");
 }
 
 // Other groups need only the exact retirement binding and account census.

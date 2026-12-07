@@ -488,7 +488,7 @@ export const exitOneTerminalSha256 = ({ id, campaign, sealSha256 }) => digest(JS
 // The append-only monitor journal independently recorded the seal before writing
 // the terminal sidecar. The receipt anchors the registration and archive, not a
 // journal digest. Check the first and last frames, not the intervening progress.
-function verifyExitOneJournal(path, state, terminal) {
+function verifySealedRetirementJournal(path, state, terminal) {
   const { id, registrationSha256 } = state.control.monitor;
   const prefix = state.round + "-";
   assert.ok(terminal.id === id && typeof terminal.campaign === "string" && terminal.campaign.startsWith(prefix)
@@ -550,7 +550,7 @@ export function verifyFailedExitOneCustody(local, state, { pin = false, recordsO
     ...["known_hosts", "monitor-registration.json", "monitor-local-closed.json", "monitor-terminal.json"].map(name => join(local, name))];
   const inputs = files.map(path => [path, evidenceFileIdentity(path)]);
   const grouped = { ...groupedFailure(local, state), exitOne: true };
-  if (recordsOnly) verifyExitOneJournal(journal, state, grouped.terminal);
+  if (recordsOnly) verifySealedRetirementJournal(journal, state, grouped.terminal);
   assert.deepEqual(grouped.roots, ["/bench/campaign", `/bench/repo/${grouped.phases.timing}`]);
   grouped.roots.push("/bench/control");
   let tree;
@@ -1232,7 +1232,8 @@ export function verifyHandoffCustody(local, state, handoff, pin = false, records
   assert.notEqual(handoff.controllerCommit, capture.controllerCommit, "distinct repair controller required");
   assert.equal(fileHash(launch, 1024 * 1024), handoff.launchIntentSha256, "approved handoff launch intent changed");
   const trees = [];
-  if (!recordsOnly) verifyFailedNativeCustodyEvidence(local, state, capture, grouped, false, groupedFailure,
+  if (recordsOnly) verifySealedRetirementJournal(join(local, "monitor-journal.jsonl"), state, grouped.terminal);
+  else verifyFailedNativeCustodyEvidence(local, state, capture, grouped, false, groupedFailure,
     pin ? (...args) => { trees.push(pinEvidenceTree(...args)); } : verifyEvidenceTree);
   const assertCustody = pin ? (includeTrees = true) => {
     if (includeTrees) for (const unchanged of trees) unchanged();
@@ -1354,7 +1355,8 @@ function replayFailedNativeRetirement(local, state, expectedSha256, readGrouped,
   const record = JSON.parse(bytes);
   if (record.schema === "benchmark-failed-native-retirement/v3") {
     assert.ok(!pin, "approved handoff retirement receipt required");
-    return verifyFailedExitOneRetirement(local, state, expectedSha256, false, settledOnly).record;
+    const checked = verifyFailedExitOneRetirement(local, state, expectedSha256, false, settledOnly);
+    return settledOnly ? { record: checked.record, terminalSha256: exitOneTerminalSha256(checked.grouped.terminal) } : checked.record;
   }
   const handoff = record.schema === "benchmark-failed-native-retirement/v2";
   assert.deepEqual(Object.keys(record).sort(), ["capture", "confirmation", "finishedAtMs", "rehash", "schema", "scriptSha256", "startedAtMs",
@@ -1384,6 +1386,7 @@ function replayFailedNativeRetirement(local, state, expectedSha256, readGrouped,
   const withoutTime = ({ observedAtMs, ...rest }) => rest;
   assert.deepEqual(withoutTime(rehash), withoutTime(record.capture.observation), "remote custody rehash differs");
   assert.deepEqual(withoutTime(final), withoutTime(record.capture.observation), "predelete custody differs");
+  if (settledOnly) return { record, ...(handoff ? { terminalSha256: exitOneTerminalSha256(grouped.terminal) } : {}) };
   return pin ? { record, assertCustody } : record;
 }
 

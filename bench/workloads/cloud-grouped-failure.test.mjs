@@ -90,7 +90,7 @@ function fixture(t, group, flags = {}) {
   put(closed ? "monitor-terminal.json" : "monitor-invalid.json", { binding, id: reg.id, ...(closed
     ? { ...terminal, localClosed: true, remoteDrained: false }
     : { publicationRevoked: true, remoteTerminal: false }) });
-  if (exitOne) writeFileSync(join(h.local, "monitor-journal.jsonl"),
+  if (closed) writeFileSync(join(h.local, "monitor-journal.jsonl"),
     [[1, "registered", reg], [2, "terminal", terminal]].map(([sequence, kind, payload]) =>
       JSON.stringify({ schema: "benchmark-control-frame/v1", id: reg.id, sequence, kind, payload }) + "\n").join(""));
   if (!closed) {
@@ -1421,7 +1421,7 @@ test("a torn exit-one withdrawal of a positively unsent DELETE leaves its own st
   assert.ok(readFileSync(join(h.local, stages[0])).equals(tornBytes));
 });
 
-function replaceExitOneTerminal(local) {
+function replaceTerminal(local, joint = true) {
   const sidecar = join(local, "monitor-terminal.json"), journal = join(local, "monitor-journal.jsonl");
   const terminal = JSON.parse(readFileSync(sidecar)), frames = readFileSync(journal, "utf8").trimEnd().split("\n");
   const frame = JSON.parse(frames.at(-1));
@@ -1429,6 +1429,7 @@ function replaceExitOneTerminal(local) {
   const changed = { campaign: terminal.campaign.slice(0, -16) + "f".repeat(16), sealSha256: digest("changed terminal seal") };
   assert.notEqual(terminal.campaign, changed.campaign);
   writeFileSync(sidecar, JSON.stringify({ ...terminal, ...changed }));
+  if (!joint) return;
   frames[frames.length - 1] = JSON.stringify({ ...frame, payload: { ...frame.payload, ...changed } });
   writeFileSync(journal, frames.join("\n") + "\n");
 }
@@ -1442,7 +1443,7 @@ test("exit-one approval binds the jointly observed terminal campaign and seal", 
   const admit = (group) => continuationAdmission(root, group, { repo: h.repo, inspect: deps.inspect });
   const approved = await admit("mixed-production");
   approved.recheck();
-  replaceExitOneTerminal(h.local);
+  replaceTerminal(h.local);
   await assert.rejects(admit("fullstack-browser"), /retirement is not verified/);
   const payloads = [join(h.local, "results.tgz"), join(h.local, h.saved().evidence)];
   for (const path of payloads) renameSync(path, path + ".offline");
@@ -1457,7 +1458,8 @@ test("the production child refuses changed exit-one custody after the successor 
   for (const [browserExitOne, cases] of [[false, r78Cases], [true, ["archive after child intent", "missing binding", "restore unresolved slot after child intent", "none",
     "unrelated payload offline", "unrelated terminal after approval", "unrelated terminal after child intent",
     "unrelated ordinary payload offline", "unrelated ordinary renamed host",
-    "unrelated ordinary operation lock after child intent", "unrelated receipt after child intent", "unrelated state stage after child intent"]]])
+    "unrelated ordinary operation lock after child intent", "unrelated ordinary sidecar after child intent",
+    "unrelated ordinary terminal after child intent", "unrelated receipt after child intent", "unrelated state stage after child intent"]]])
     for (const changed of cases) await t.test(`${browserExitOne ? "r175" : "r78"}: ${changed}`, async (t) => {
     const ordinary = changed.startsWith("unrelated ordinary ");
     const renamed = changed === "unrelated ordinary renamed host";
@@ -1471,7 +1473,7 @@ test("the production child refuses changed exit-one custody after the successor 
     else assert.equal(await retire(await preview()), 1);
     const unrelated = changed.startsWith("unrelated ");
     const stateStage = changed === "unrelated state stage after child intent";
-    const changedTerminal = changed.startsWith("unrelated terminal ");
+    const changedTerminal = changed.includes("terminal after") || changed.includes("sidecar after");
     const payloadOffline = ordinary || stateStage || changedTerminal || changed === "unrelated payload offline";
     if (payloadOffline) {
       const payloads = [join(h.local, "results.tgz"), join(h.local, h.saved().evidence)];
@@ -1497,7 +1499,7 @@ test("the production child refuses changed exit-one custody after the successor 
     writeFileSync(join(root, "launch-intent.json"), JSON.stringify({ ...f.intent, subject, approvalSha256 }));
     writeFileSync(join(root, ".fleet-operation.lock"), JSON.stringify({ pid: process.pid, approvalSha256 }));
     writeFileSync(join(continuation, ".continuation-operation.lock"), JSON.stringify({ pid: process.pid, group }));
-    if (changed === "unrelated terminal after approval") replaceExitOneTerminal(h.local);
+    if (changed === "unrelated terminal after approval") replaceTerminal(h.local);
     let creates = 0, afterCatalog = 0;
     const statePath = join(options.stateDir, `groups-${round}`, "state.json");
     let changedAfterIntent = false, intentChecks = 0;
@@ -1507,7 +1509,7 @@ test("the production child refuses changed exit-one custody after the successor 
       if (changed.endsWith("after child intent") && !changedAfterIntent && existsSync(statePath)
           && JSON.parse(readFileSync(statePath)).createIntentAt && ++intentChecks >= (changedTerminal ? 2 : 1)) {
         changedAfterIntent = true;
-        if (changedTerminal) replaceExitOneTerminal(h.local);
+        if (changedTerminal) replaceTerminal(h.local, !changed.includes("sidecar after"));
         else if (restoreSlot) renameSync(hidden, f.root);
         else if (operationLock) writeFileSync(join(h.local, "operation.lock"), JSON.stringify({ pid: process.pid }));
         else if (stateStage) writeFileSync(join(h.local, "state.json.review-control.tmp"), "", { flag: "wx" });

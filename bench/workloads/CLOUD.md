@@ -679,7 +679,8 @@ another host. Only Catalog can launch a higher monitored round for a different
 current app membership beside one indexed result. The original must be
 verified, with confirmed deletion, and its exact indexed archive and extracted
 tree must pass strict replay at its measured commit. Admission replays this
-archive only when selecting Catalog. Approval binds the original host ID,
+archive only for this explicit Catalog roster replacement, not to start another
+group. Approval binds the original host ID,
 state, archive and tree. Before handing off the create, dispatch rechecks
 their hashes, then checks the archive and tree identities, indexed locks and
 intent bytes again without rereading payloads. The complete same-account
@@ -2247,8 +2248,9 @@ after the last checkpoint before dispatch. This detects a joint change after
 preview, not matching corruption already present at preview, and does not replay
 the archived campaign seal. A local exit-one custody refusal at dispatch
 withdraws the successor's unsent create intent. An ordinary retirement in one
-of these slots still binds its locks and exact ID. The saved ID must still be
-absent from the same-account census.
+of these slots still binds its locks and exact ID; a v2 handoff also checks the
+two journal frames and binds the terminal digest to approval the same way.
+The saved ID must still be absent from the same-account census.
 A same-group retry after exit-one retirement still replays
 the retirement evidence at admission, and its child rechecks the archive and
 extraction fingerprint; keep those files in place for that retry. Result
