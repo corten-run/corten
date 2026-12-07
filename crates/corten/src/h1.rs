@@ -33,7 +33,7 @@
 //! 1. before the connection's task waits for anything: the rest of a head, the handler, the next
 //!    piece of an answer's body, or another task's turn ([`TURN`]); and
 //! 2. when it holds [`FLUSH_AT`] bytes, before any more is written into it; and
-//! 3. when it has finished [`AHEAD`] answers since the last successful drain and flush, before
+//! 3. when it has finished [`AHEAD`] answers (one in strict mode) since the last successful drain and flush, before
 //!    it parses the next head or asks the service for another answer.
 //!
 //! So a byte is never held while the server is idle, whatever the client sent behind the request
@@ -184,7 +184,7 @@ pub(crate) const LINES_KEPT: usize = 64;
 const COPIED: usize = 8 * 1024;
 /// How many answers can be finished without a complete send. A batch of sixteen small answers
 /// still fits in one write when the IO is ready.
-const AHEAD: u8 = 16;
+pub(crate) const AHEAD: u8 = 16;
 /// How many requests in a row a connection answers without waiting before it lets other tasks
 /// run, as hyper's loop (16 turns). Independent of the send bound.
 const TURN: u32 = 16;
@@ -2082,7 +2082,7 @@ type Written = (Answered, Option<(Coding, bool)>);
 
 /// Serves one connection until the client closes it, a request or its answer ends it, an error
 /// does, or `closing` is set and the request in progress, if any, has been answered. Setting
-/// `closing` wakes nothing: the caller polls again after setting it. `clock`: the runtime that
+/// `closing` wakes nothing: the caller polls again after setting it. `http.clock`: the runtime that
 /// polls it has a clock, as its server found when it started ([`has_clock`]).
 ///
 /// A committed switch returns the IO, bytes after the request, and registered work only after
@@ -2096,9 +2096,8 @@ type Written = (Answered, Option<(Coding, bool)>);
 pub(crate) fn serve<'a, I, S>(
     io: I,
     mut service: S,
-    head_limit: usize,
+    http: crate::app::OwnHttp1,
     send_timeout: Option<Duration>,
-    clock: bool,
     tunnels: bool,
     closing: &'a AtomicBool,
 ) -> impl Future<Output = Option<(I, Bytes, Offered)>> + 'a
@@ -2106,7 +2105,7 @@ where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     S: tower_service::Service<http::Request<Body>, Response = http::Response<Answered>, Error = Infallible> + 'a,
 {
-    let mut conn = Conn::new(io, head_limit, send_timeout, clock);
+    let mut conn = Conn::new(io, http.head, send_timeout, http.clock);
     conn.tunnels = tunnels;
     let serve = async move {
         let mut first = true;
@@ -2254,7 +2253,7 @@ where
             // A large piece or a full buffer goes out before anything is written behind it. At the
             // count limit, wait here as well, before reading another head. `deliver` still looks for
             // the client's end while it waits, and uses the same send timeout.
-            if (conn.ahead == AHEAD || conn.large.is_some() || conn.out.len() - conn.sent >= FLUSH_AT || yielding)
+            if (conn.ahead >= http.ahead || conn.large.is_some() || conn.out.len() - conn.sent >= FLUSH_AT || yielding)
                 && !conn.deliver().await
             {
                 return None;

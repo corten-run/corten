@@ -10413,8 +10413,8 @@ rules something out.
     bet (below), which can send a change that costs nothing to the measured way or pass one
     that costs a few tens. It is half the +1% the measured way holds a request's cycles to. And
     0.5% of user instructions is the line the fourth placement run's plan drew, for another
-    purpose, under which a nearby commit compiles a path nearly as its base. Nothing in the
-    repository measures what a rise in a request's instructions costs it in cycles, so that a
+    purpose, under which a nearby commit compiles a path nearly as its base. The calibration
+    below does not establish the cost in cycles of a rise at that budget, so that a
     rise inside the budget costs under +1% is a bet too. Idle memory has a statistic of its
     own, since the kit prints one figure a run and its page records one binary at 2,641 to
     2,645 bytes a connection between runs: three runs a build, and a rise only when the median
@@ -10796,7 +10796,7 @@ rules something out.
     of values and requires an explicit decision. The controls do not prove that an unmeasured
     path is unaffected or that a cycle margin was met);
     bet (a change of none of the listed kinds whose count stays inside the budget
-    costs a request under +1% of its cycles, which nothing has measured, the figure being a
+    costs a request under +1% of its cycles, which is not established, the figure being a
     proposal; a difference between two commits inside the budget is the change's and not the
     build's, which the kit's page says is not known; the list names the ways a change costs
     cycles on the same instructions, and an author can say from the diff why a change is of
@@ -10829,6 +10829,30 @@ rules something out.
     allocation is only placement); bet, historical (the counts of individual changes to code
     that ran only with `App::own_http1` on, under the exception that ended with the default,
     may help find the cause of a later regression; the counts do not bound its cycle cost);
+    measured (the historical out-of-fit evaluation compared changes in retired user instructions
+    with changes in user plus kernel cycles per request, by the published median of placement
+    medians. It was not blind: some trend outcomes were already known. It scored only resolved
+    rows: 16 workload pairs from five historical comparisons
+    under `evidence/trend-2026-12-03`, `evidence/own-http1-cycles` and
+    `evidence/own-http1-on-off-2361`. The mean absolute error was 5.59 percentage points with
+    equal weight per resolved workload pair and 3.87 with equal weight per change. Five of 16
+    were within 0.3 points, and 1 of 9 whose cycles moved by more than 1% in either direction
+    had the wrong sign. The deep pipeline in `evidence/own-http1-cycles` missed by 61.04
+    points, 68% of the summed absolute error; the long header read +8.08% instructions against
+    -4.98% cycles; and the ordinary pipeline missed by 3.01 points. Two rows happened to agree
+    within 0.01 points on total cycles, not on user cycles. In the trend's `run/unstaged-gated`
+    (`380ead3e1` against `907da923b`), user instructions changed -1.255%, user cycles -3.313%
+    and kernel cycles -0.313%. For `on-post-page/page-gated`, which switched the HTTP/1.1
+    connection (`0bcb3138c` against `2f8984ddc`), the changes were -3.170%, -5.826% and -1.577%,
+    respectively. The user and kernel contributions put the total near the instruction change
+    in each case, though instructions missed user cycles by 2.06 and 2.66 points. The
+    switch-on `own-http1-on-browser/pagebrowser-gated` (`9373ed7e7` against `347015282`)
+    missed total cycles by 3.48 points. These archives have no handler-only case:
+    the agreements do not support the bet about counted changes, and the comparisons give no
+    evidence about the other measured kinds. In the four same-code A/A pilots under
+    `evidence/placement-noise-c9f3d7c90`, the standard deviation across placement medians was
+    0.0013% to 0.0039% for user instructions, against 1.38% to 2.15% for cycles and 2.83% to
+    3.43% for user L1 instruction-cache misses);
     measured (the
     request-body placement run took 13 hours 33 minutes of a dedicated host; in its
     base-against-base pilots, under `evidence/own-http1-bodies-2277`, placement medians had a
@@ -10969,6 +10993,14 @@ rules something out.
     not chosen against); a job comes to tell the kinds a count cannot judge
     from a diff, so the line says nothing the job does not know and can be dropped; or a reading
     across placements comes to cost what a count does, so cycles can be asked of every change;
+    a stand-in for a cycle reading, declared before its run, meets bars for signed accuracy
+    and repeatability set before the run and accepted by the review that reopens this Choice.
+    Fix the candidate and its scoring method before reading any evaluation pair, and keep
+    those pairs separate from any used to select or tune the candidate. On independent pairs that
+    include connection and transport changes and are read across placements, its error must
+    be no larger than the placement reading's own error, estimated independently. Until then
+    the measured kinds still require their cycle reading, across placements where the measured
+    way calls for them;
     or a later reading finds a regression attributable to code counted under the former
     switch-on exception, when those counts can help trace the cause; or the request-cost kit
     stops exercising either connection in the cases that cover it, so changes on that connection
@@ -11095,7 +11127,9 @@ rules something out.
     of its A/A. The run was not repeated;
     2026-12-05, the former switch-on exception and the default reading at `3064be1fda` read
     against the maintainer's waiver in [Choice 78](#choice-own-http1). The exception stays
-    historical and the counted and measured rules still apply to both connections. No new run.
+    historical and the counted and measured rules still apply to both connections. No new run;
+    2026-12-07, the instruction-versus-cycle calibration above, using the archived medians at
+    `d970c2478`, `98c1618aa` and `4ef809bf6` and the A/A pilots at `115e9e7ca`.
 
 77. <a id="choice-deadline-timer"></a>**A connection keeps one timer for its requests' deadlines.**
     A request's deadline needs a timer once its handler waits
@@ -12026,15 +12060,18 @@ rules something out.
     (`the_answers_before_one_given_up_wait_for_their_client_on_both_connections`, where this
     connection takes back an answer hyper's never began); what the app did is not, and a
     handler that changes something has changed it. HTTP promises a client that pipelines
-    nothing about a request whose answer it did not get, so the app is not wrong either way,
-    but an app that counted on hyper's order here would be, and so would one whose handlers
-    are costly, for requests with a body or without: it sets `App::own_http1(false)`, or bounds that
-    work itself, for each client or by how much runs at once. Matching hyper's one-answer bound
-    would require a write and flush before each next handler rather than sharing a write.
-    Tracking each answer's last byte instead would let partial writes grant credit; keeping
-    the whole batch charged avoids that bookkeeping and does not admit more work on a stalled
-    batch. The count requires no new write on the ready path where the fairness yield already
-    flushes.
+    nothing about a request whose answer it did not get, so the app is not wrong either way.
+    An app can set [`App::strict_pipelining(true)`](guide/app.md#cortens-own-connection) to require
+    each final answer to be written in full and successfully flushed to the transport before
+    calling the next handler, by selecting a limit of one when starting the server. This matched
+    hyper 1.12's handler ordering in tests of bodyless pipelines. It is stronger when a request's
+    upload finishes while its answer's flush is pending: hyper can dispatch the next handler on
+    upload completion, while Corten in strict mode still waits for the flush. The EOF look-ahead
+    and read limits still apply. This also waits for a wrapped transport's flush, but it does not
+    show that the peer read the answer or prevent a retry. Batching stays the default. Tracking each answer's
+    last byte instead would let partial writes grant credit; keeping the whole batch charged
+    avoids that bookkeeping and does not admit more work on a stalled batch. The default count
+    requires no new write on the ready path where the fairness yield already flushes.
     Everything around the loop is what hyper's connection
     has: the service, the watched socket and so both timeouts and the connection's place under the
     cap, the request's deadline and shutdown. The timer a connection keeps for its requests'
@@ -15283,8 +15320,10 @@ rules something out.
     or the differential gate finds a different tunnel boundary; the weekly trend run or a later HttpArena run shows a throughput or latency
     regression attributable to the connection, or a condition for keeping the default is found
     not to hold (turn the default back off before release if the long gate fails at the merge to
-    `main`); a change to when this connection writes, or to how much it offers a
-    socket in one write, which takes the flood's reading again; a kernel is found to take a write past the send buffer
+    `main`); a change to when the default connection writes, or to how much it offers a
+    socket in one write, which takes the flood's reading again; strict pipelining is proposed
+    as the default, which requires both the flood and request-cost readings on that mode;
+    a kernel is found to take a write past the send buffer
     otherwise than the one traced; a request-cost or cycles reading shows the count changes
     the existing batching benefit; the gate meets a difference that is not on its list, which
     is fixed or argued here before the list grows;
@@ -15719,7 +15758,11 @@ rules something out.
     27,152 / 27,144 with the offer moved into the head read at `27f9b14964`, and 27,159 /
     27,149 / 27,152 with the drop order restored at `737e4ddfb6`. Allocations per request
     were 24 on base and 23 on both heads. Each window verified a reset on every connection.
-    These are local counts. The hosted comparison for this change is pending.
+    These are local counts. The hosted comparison for this change is pending;
+    2026-12-06, hyper 1.12.0's dispatch and flush order, and the pipelined-handler test at
+    `595d2d4704`: for ready, blocked, partial and failed writes and blocked and failed flushes,
+    16 handlers started before the first successful flush in the default mode, and one in
+    strict mode and on hyper. The test uses controlled I/O through the transport wrapper.
 
 ## Rules
 

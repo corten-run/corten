@@ -89,9 +89,9 @@ export class WithoutOwnHttp1 extends Error {}
  * environment holds. With `callgrind`, under callgrind writing its profiles to `callgrind.out`,
  * with `callgrind.options` more.
  * @param {string} binary @param {import("./requests.mjs").Case["configuration"]} configuration
- * @param {{ cpu: string, port: number, hosts?: string, own?: boolean, accessLog?: boolean, idleMemory?: boolean, callgrind?: { out: string, options?: string[] }, deadline?: AbortSignal }} how
+ * @param {{ cpu: string, port: number, hosts?: string, own?: boolean, strict?: boolean, accessLog?: boolean, idleMemory?: boolean, callgrind?: { out: string, options?: string[] }, deadline?: AbortSignal }} how
  */
-export async function start(binary, configuration, { cpu, port, hosts, own, accessLog, callgrind, idleMemory = false, deadline }) {
+export async function start(binary, configuration, { cpu, port, hosts, own, strict, accessLog, callgrind, idleMemory = false, deadline }) {
   const under = callgrind ? ["valgrind", "--tool=callgrind", `--callgrind-out-file=${callgrind.out}`, ...(callgrind.options ?? [])] : [];
   /** @type {NodeJS.ProcessEnv} */
   const env = { ...process.env, ...ALLOCATOR };
@@ -104,7 +104,8 @@ export async function start(binary, configuration, { cpu, port, hosts, own, acce
   if (accessLog) env.PROBE_ACCESS_LOG = "1";
   if (idleMemory) env.PROBE_IDLE_MEMORY = "1";
   const without = own && builtWithoutOwnHttp1(`${binary}.own-http1`);
-  const child = spawn("taskset", ["-c", cpu, ...under, binary, String(port), configuration], {
+  const order = strict ? ["--strict-pipelining"] : [];
+  const child = spawn("taskset", ["-c", cpu, ...under, binary, String(port), configuration, ...order], {
     env,
     stdio: ["ignore", idleMemory ? "pipe" : "ignore", "pipe"],
     ...(deadline && { signal: deadline, killSignal: "SIGKILL" }),
@@ -125,9 +126,9 @@ export async function start(binary, configuration, { cpu, port, hosts, own, acce
       const announced = /^READY ([^\r\n]*)\n/m.exec(said)?.[1];
       if (announced === undefined) return;
       const address = `${configuration} on ${port}`;
-      const mode = `own_http1=${own ? "on" : "off"}`;
+      const mode = `own_http1=${own ? "on" : "off"}${strict ? " strict_pipelining=on" : ""}`;
       if (without) reject(new Error("the probe said READY when asked for own_http1 on, but its build record says without"));
-      else if (announced === `${address} ${mode}` || (!own && announced === address)) resolve(undefined);
+      else if (announced === `${address} ${mode}` || (!own && !strict && announced === address)) resolve(undefined);
       else reject(new Error(`the probe did not acknowledge ${mode}: ${announced}`));
     });
     child.on("error", reject);
@@ -440,9 +441,9 @@ export async function sendEach(name, port, count, patience = 30_000, { deadline,
  * return that `pace`. Fails when the first thread did not serve, when the turnover sweep missed
  * a boundary, or on a kept connection when the other threads exceed the tick allowance.
  * @param {string} binary @param {string} name
- * @param {{ cpu: string, port: number, depth: number, scratch: string, allocations?: boolean }} how `scratch`: a directory for the dumps
+ * @param {{ cpu: string, port: number, depth: number, scratch: string, allocations?: boolean, strict?: boolean }} how `scratch`: a directory for the dumps
  */
-export async function counted(binary, name, { cpu, port, depth, scratch, allocations = false }) {
+export async function counted(binary, name, { cpu, port, depth, scratch, allocations = false, strict }) {
   const directory = mkdtempSync(join(scratch, "run-"));
   const out = join(directory, "callgrind");
   const options = ["--separate-threads=yes", "--compress-strings=no", "--compress-pos=no"];
@@ -457,7 +458,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   let headResets = 0;
   const traced = split || afterPost || parkedFin || headReset || fin || discardUpload || closingDrain || bodyReset || stalledOffer;
   if (traced) options.push("--trace-syscalls=yes", `--log-file=${trace}`);
-  const probe = await start(binary, configuration, { cpu, port, hosts, own, accessLog, callgrind: { out, options } });
+  const probe = await start(binary, configuration, { cpu, port, hosts, own, strict, accessLog, callgrind: { out, options } });
   /** The files of a dump, one a thread: `callgrind.<part>-<thread>`. */
   const written = (/** @type {number} */ part) => readdirSync(directory).filter((file) => new RegExp(`^callgrind\\.${part}-\\d+$`).test(file));
   const read = (/** @type {string} */ file) => readFileSync(join(directory, file), "latin1");
