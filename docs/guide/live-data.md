@@ -503,9 +503,12 @@ hex time): it is the cursor's epoch, which goes into the stream's URL and each e
 as it is, so `Feed::follow` panics on any other character (`deploy:3`, base64's `/` and `=`, a
 `-`) where it is set, instead of serving a feed that never goes live.
 
-Feed guarantees: every `write` is one numbered patch carrying the final value of each row it
-touched, encoded once and sent as the same bytes to every subscriber. A snapshot is serialized
-once per change too: its body is kept (in memory, the size of the JSON) until the next write,
+Feed guarantees: a `write` that touches rows publishes one numbered patch carrying their final
+values, encoded once and sent as the same bytes to every subscriber. A successful `Tx::get_mut`
+touches the row even if the closure leaves it unchanged; looking up a missing row does not touch
+anything. To change a row's ID, remove it under the old ID and insert it under the new one.
+A snapshot is serialized once per change too: its body is kept (in memory, the size of the JSON)
+until the next write that touches rows,
 `apply` or `reset`, so pages that subscribe between two writes cost no serialization. A
 subscriber gets the snapshot and then each later patch exactly once, in order; reconnects resume
 from `Last-Event-ID`, and an unknown cursor or a gap ends in a fresh snapshot. A stream that
