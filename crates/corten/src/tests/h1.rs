@@ -1150,13 +1150,22 @@ async fn connection_close_ends_the_connection_after_its_answer() {
                     let got = several(&mut client, before + 1).await;
                     // The closing answer, framed by its head, is the last byte written.
                     let closing_answer = &got[got.rfind("HTTP/1.1 ").unwrap()..];
-                    let (head, body) = closing_answer.split_once("\r\n\r\n").expect("a complete head");
+                    let mut fields = [httparse::EMPTY_HEADER; 32];
+                    let mut head = httparse::Response::new(&mut fields);
+                    let httparse::Status::Complete(at) = head.parse(closing_answer.as_bytes()).unwrap() else {
+                        panic!("incomplete closing head: {got:?}")
+                    };
                     let framing: Vec<_> = head
-                        .lines()
-                        .filter(|line| line.starts_with("content-length:") || line.starts_with("transfer-encoding:"))
+                        .headers
+                        .iter()
+                        .filter(|field| {
+                            field.name.eq_ignore_ascii_case("content-length")
+                                || field.name.eq_ignore_ascii_case("transfer-encoding")
+                        })
+                        .map(|field| field.value)
                         .collect();
-                    assert_eq!(framing, ["content-length: 2"], "{got:?}");
-                    assert_eq!(body, "hi", "nothing follows the closing answer: {got:?}");
+                    assert_eq!(framing, [b"2".as_slice()], "{got:?}");
+                    assert_eq!(&closing_answer[at..], "hi", "nothing follows the closing answer: {got:?}");
                     assert_eq!(statuses(&got), vec![200; before + 1], "{got}");
                     assert_eq!(got.matches("connection: close\r\n").count(), 1, "{got}");
                     assert_eq!(starts.lock().unwrap().len(), before + 1, "no handler started behind the closing answer");
