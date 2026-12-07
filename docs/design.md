@@ -11753,8 +11753,11 @@ rules something out.
     <a id="own-http1-half-close"></a>**A client that closes its side.** A clean FIN alone does
     not cancel a complete request (RFC 9112, section 9.6). The ordinary connection-ending rules
     still apply. Bound quiet work after EOF or an exhausted abandoned-upload discard, and treat
-    a reset as an error, not EOF. The app guide covers the quiet response, TLS, runtimes without
-    a clock and close drainage. The nonblocking close read uses `socket2` 0.6, already in Tokio's
+    a reset as an error, not EOF. A reset ends processing after one best-effort offer of completed
+    answers; it does not wait or drain. The quiet floor under `send_timeout(None)` is not a
+    shutdown deadline, so TLS can still hold its connection while sending `close_notify`. The
+    app guide covers the header timeout, quiet response, TLS, runtimes without a clock and close
+    drainage. The nonblocking close read uses `socket2` 0.6, already in Tokio's
     tree; [Choice 77](#choice-deadline-timer) records the corresponding Tokio minimum.
 
     **Differential gate.** [The judge and corpus](../crates/corten/src/tests/h1_fuzz.rs) compare
@@ -11768,13 +11771,17 @@ rules something out.
     lines and overlong methods; hyper's cut refusal behind an unused upgrade or refused tunnel;
     Corten's refusal to tunnel; complete answers behind a half-close (the ninth class); and
     narrowly proved answers after hyper closed. These are scoped departures under RFC 9110 and
-    RFC 9112, not permission to accept a different request. The class predicates, exact replay requirements
-    and feature-specific pins belong to the judge.
+    RFC 9112, not permission to accept a different request. The judge checks what each transport
+    actually received and limits exceptions to their recorded boundaries; a later input or an
+    unproved request is not a substitute. The class predicates, exact replay requirements and
+    feature-specific pins belong to the judge.
 
     The [hosted checks](../CONTRIBUTING.md#checks) run the long gate at seed 20261124 for both
     feature sets and at nine more seeds of 30,000 streams. A verdict applies to the exact
     tested tree, not to an untested merge or each constituent change. Follow the CONTRIBUTING
-    rule for prose-only reuse. The tree that makes this connection the default must pass at
+    rule for verified reuse. The audited Request Cost tooling scope requires both long gate
+    steps and the release suite green on the exact base push; candidate Rust checks and Request
+    Cost still run. The tree that makes this connection the default must pass at
     its candidate merge and on `main` at that merge. If the latter fails, turn the default
     off before release. Do not release from a `main` tip without a passing long run on that tip.
 
@@ -11817,7 +11824,7 @@ rules something out.
     [#2644 A new client waits longer under a flood of one-byte chunks on Corten's own connection](https://github.com/corten-run/corten/issues/2644)
     tracks that separate result.
 
-    [The full prior account at 58d5a5329](https://github.com/corten-run/corten/blob/58d5a53290183c0ae31d467e77f671fc899f8b36/docs/design.md#L11700-L15582)
+    [The full prior account at e962bc7b05](https://github.com/corten-run/corten/blob/e962bc7b059b3cf9b46e89329042adcae4494ecc/docs/design.md#L11739-L15712)
     retains the historical measurements, exact gate classes and seed traces, framing and
     half-close analysis, the removed handoff and the former placement requirement. It is
     historical, not a second current connection specification.
@@ -11895,7 +11902,11 @@ rules something out.
     the dedicated-host cycle results at `4614847263` and the decision to leave `get` unread,
     the hosted Request Cost report's instruction, allocation and allocator live-byte figures at
     `3064be1fda`, and the canonical gate totals for both feature sets. None of those runs was
-    repeated for the waiver.
+    repeated for the waiver. 2026-12-06, the gate tightening at `91a0cb2e9e` and the one-shot
+    reset offer at `737e4ddfb6`: the canonical seed had no failures with either feature set,
+    and nine additional all-feature seeds passed. These later checks attest to their own
+    trees, not a new cycle reading or a test of the current tip; the full prior account
+    identifies their local and hosted evidence separately.
 
 ## Rules
 
