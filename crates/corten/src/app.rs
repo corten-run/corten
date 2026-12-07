@@ -530,6 +530,8 @@ pub(crate) struct Connections {
     pub drain: Drain,
     /// [`App::own_http1`].
     pub own: bool,
+    /// [`App::strict_pipelining`].
+    strict_pipelining: bool,
 }
 
 /// How long a connection still answering may go on once shutdown begins: the longer of the grace
@@ -614,6 +616,7 @@ impl Default for Connections {
             max: None,
             drain: Drain { grace: GRACE, most: GRACE.max(DEADLINE), each: false },
             own: default_own_http1(),
+            strict_pipelining: false,
         }
     }
 }
@@ -1334,20 +1337,29 @@ impl<M: Middleware> App<M> {
     /// measured (`docs/design.md#choice-own-http1`, with the conditions for the default).
     /// Behind a proxy that does not pipeline, that last does not arise.
     ///
-    /// **Handlers run ahead of a client that does not read.** For requests without a body,
-    /// hyper flushes each answer before it begins the next request. With this on, after finishing
-    /// 16 answers since its last complete drain and flush, the server must drain and flush again
-    /// before beginning another request. Answers to requests with bodies count too. Neither a
-    /// handler wait, a body read that waits, nor a partial write resets the count on its own.
-    /// The 16 KiB buffer threshold can require a flush sooner. A flush says the transport took
-    /// the bytes, not that the client read them. A handler can still run for a request whose
-    /// answer is never sent, which hyper would not have begun. A proxy that does not pipeline
-    /// limits how far handlers can run ahead, but even a single request can run after its client
-    /// leaves with a clean FIN. An app whose handlers are costly, or change something, should set
-    /// `App::own_http1(false)` or bound that work itself (for each client, or by how much runs at
-    /// once).
+    /// **Handlers can run ahead of a client that does not read.** By default, the server must
+    /// drain and flush before beginning another request after finishing 16 answers since the
+    /// last successful flush. Answers to requests with bodies count too. Neither a handler
+    /// wait, a body read that waits, nor a partial write resets the count on its own. The 16 KiB
+    /// buffer threshold can require a flush sooner. A flush means only that the transport took
+    /// the bytes. A handler can run for a request whose answer is never sent, and even a single
+    /// request can run after the client has left with a clean FIN. Bound costly or state-changing
+    /// work for each client or by how much can run at once. [`App::strict_pipelining`] makes a
+    /// handler wait for the previous answer's flush; it is not such a limit.
     pub fn own_http1(mut self, enabled: bool) -> Self {
         self.connections.own = enabled;
+        self
+    }
+
+    /// On Corten's own HTTP/1 connection, finish writing and successfully flush each final
+    /// answer to the transport before beginning the next pipelined request. Off by default,
+    /// so small answers can share one write. This does not change the read-ahead limits and
+    /// has no effect with `App::own_http1(false)`.
+    ///
+    /// A successful flush does not mean the client read the answer. This is not a guarantee
+    /// that a retried request runs only once.
+    pub fn strict_pipelining(mut self, enabled: bool) -> Self {
+        self.connections.strict_pipelining = enabled;
         self
     }
 
@@ -2049,7 +2061,11 @@ pub(crate) async fn serve_router<L, W, F, Io, E, D>(
         bounds: connections.drain.each,
         // Whether the runtime has a clock is asked here, once a server, and not by a
         // connection, where a client could choose when ([`crate::h1::has_clock`]).
-        own: connections.own.then(|| OwnHttp1 { head: connections.head, clock: crate::h1::has_clock() }),
+        own: connections.own.then(|| OwnHttp1 {
+            head: connections.head,
+            clock: crate::h1::has_clock(),
+            ahead: if connections.strict_pipelining { 1 } else { crate::h1::AHEAD },
+        }),
     };
     let wrap = Arc::new(wrap);
     let mut http = hyper::server::conn::http1::Builder::new();
@@ -2098,6 +2114,8 @@ struct OwnHttp1 {
     head: usize,
     /// The runtime has a clock ([`crate::h1::has_clock`]).
     clock: bool,
+    /// Answers that can finish before a flush ([`App::strict_pipelining`]).
+    ahead: u8,
 }
 
 /// When shutdown began, and how long connections may go on from then.
@@ -2188,8 +2206,8 @@ where
         let bound = held.bounds.then(|| Arc::new(Bound::new()));
         let connection = Connection { router: router.clone(), peer, watch: watch.clone(), bound: bound.clone() };
         let (alive, mut stop, wrap) = (alive.clone(), stop.clone(), wrap.clone());
-        if let Some(OwnHttp1 { head, clock }) = held.own {
-            let own = OwnConnection { head, clock, watch, bound, permit, alive, stop };
+        if let Some(http) = held.own {
+            let own = OwnConnection { http, watch, bound, permit, alive, stop };
             // Keep the task's timer for its requests' deadlines, as hyper's connection does.
             tokio::spawn(crate::deadline::Keeps::new(own.serve(async move { wrap(io).await.ok() }, connection)));
             continue;
@@ -2293,10 +2311,7 @@ std::thread_local! {
 /// task of its own kind, so that one holds none of this one's state and is compiled as it is
 /// without it.
 struct OwnConnection {
-    /// [`App::max_request_head`].
-    head: usize,
-    /// The runtime has a clock ([`crate::h1::has_clock`]).
-    clock: bool,
+    http: OwnHttp1,
     watch: Option<Arc<crate::watch::Watch>>,
     bound: Option<Arc<Bound>>,
     permit: Option<tokio::sync::OwnedSemaphorePermit>,
@@ -2314,7 +2329,7 @@ impl OwnConnection {
         D: ConnectionData,
     {
         use std::task::Poll;
-        let OwnConnection { head, clock, watch, bound, permit, alive, mut stop } = self;
+        let OwnConnection { http: OwnHttp1 { head, clock, ahead }, watch, bound, permit, alive, mut stop } = self;
         // The step, until it is done, the clock expires the connection or shutdown begins.
         let (io, data) = {
             let mut step = std::pin::pin!(step);
@@ -2336,7 +2351,8 @@ impl OwnConnection {
         let send_timeout = watch.as_deref().and_then(crate::watch::Watch::send_timeout);
         let io = crate::watch::Watched { io: crate::h1::Apart(io), watch, _open: permit };
         let switched = 'own: {
-            let mut conn = std::pin::pin!(crate::h1::serve(io, data.service(connection), head, send_timeout, clock, &ending));
+            let mut conn =
+                std::pin::pin!(crate::h1::serve(io, data.service(connection), head, send_timeout, clock, ahead, &ending));
             let closing = match until_stopped(conn.as_mut(), &mut stop).await {
                 Ok(handed) => break 'own handed,
                 Err(closing) => closing,
