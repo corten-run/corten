@@ -13,6 +13,7 @@ const repo = fileURLToPath(new URL("../../", import.meta.url));
 const file = "runtime-observations.json";
 const commandBound = 5_000;
 const unbound = () => Object.assign(new Error("Mixed runtime observation image not bound"), { code: "CATALOG_PROBE_UNBOUND" });
+const localEndpoint = /^(?:unix:\/\/\/[a-zA-Z0-9_./-]+|npipe:\/\/\/\/\.\/pipe\/[a-zA-Z0-9_.-]+)$/;
 
 class CleanupUnconfirmed extends Error {
   constructor(runId) { super(`Mixed runtime observation cleanup unconfirmed for ${runId}`); }
@@ -86,9 +87,15 @@ export async function runtimeObservationCli(args, { folderRoot = root, io } = {}
   assert.ok(!existsSync(path), "Mixed runtime observation already exists");
   const local = io ?? commands(repo);
   try {
+    // Reading the context is local metadata, not a daemon request. Do not
+    // re-resolve it between create and cleanup, or use a remote transport.
+    const endpoint = await local.command("docker", ["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"],
+      { timeout: commandBound, maxStdoutBytes: 4096, maxStderrBytes: 4096 });
+    assert.ok(typeof endpoint === "string" && localEndpoint.exec(endpoint)?.[0] === endpoint,
+      "Mixed runtime observation requires a local Docker endpoint");
     const receipt = await captureLocalRuntime(summary, async (argv, opts) => {
       try {
-        return await local.command("docker", argv, { maxStdoutBytes: 65_536, maxStderrBytes: 4096, ...opts });
+        return await local.command("docker", ["--host", endpoint, ...argv], { maxStdoutBytes: 65_536, maxStderrBytes: 4096, ...opts });
       } catch (error) {
         if (error?.ioErrors?.[0] === "stdout byte cap exceeded; capture incomplete") throw { code: "CATALOG_STDOUT_LIMIT" };
         throw error;

@@ -228,13 +228,14 @@ The round must have a clean checkout and no cleanup failures. Use locally retain
 built at the same commit, for example the `cb-marketplace-<app>` images from a clean
 standalone Marketplace build. This command does not accept a build or a measurement round.
 It checks the saved image IDs and build labels, then runs a bounded version command on each
-supported image by full ID, with no network, pull or app server. It never substitutes a
+supported image by full ID, with no network, pull or app server. It uses one local Docker
+socket for the whole capture, including cleanup. It never substitutes a
 tag, a configured version or a different image when the recorded image is no longer present.
 An unavailable probe is not a version result.
 
 The command creates `results/w2/runtime-observations.json` without changing the summary
 or replacing an existing receipt. Unconfirmed container cleanup prevents writing it.
-`--verify` checks the receipt's fields and binding to the saved round without Docker.
+`--verify` checks the receipt's fields and binding to the saved round and run ID without Docker.
 This is installed-runtime evidence, not a toolchain or qualification receipt, and is not
 read by the campaign or its saved-results verifier.
 

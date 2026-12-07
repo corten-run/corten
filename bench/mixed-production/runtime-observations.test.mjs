@@ -13,7 +13,7 @@ const otherImageId = "sha256:" + "c".repeat(64);
 function round() {
   const built = { id: imageId, buildCommit: commit, buildDirty: "false" };
   return {
-    schema: "mixed-native-run/v1", group: "mixed-production", round: "w7",
+    schema: "mixed-native-run/v1", group: "mixed-production", round: "w7", runId: "mixed-w7-12345678",
     inventory: ["django", "fastapi", "corten", "spring"],
     options: { build: false, measure: false, apps: ["django", "fastapi", "corten"] },
     finishedAt: "2026-12-07T00:00:00.000Z", cleanupFailures: [],
@@ -35,7 +35,7 @@ test("Mixed observations probe only the selected, bound runtime image", async ()
   });
   assert.deepEqual(calls, [["django", { image: imageId, argv: ["python", "--version"], timeout: 10_000, maxStdoutBytes: 4096 }, commit]]);
   assert.deepEqual(receipt, {
-    schema: "mixed-native-runtime-observations/v1", group: "mixed-production", round: "w7", commit,
+    schema: "mixed-native-runtime-observations/v1", group: "mixed-production", round: "w7", runId: "mixed-w7-12345678", commit,
     apps: {
       django: { imageId, observation: { status: "observed", imageId, engine: "python", version: "3.15.2" } },
       fastapi: { imageId: null, observation: { status: "unavailable", reason: "unbound-image" } },
@@ -76,6 +76,8 @@ test("Mixed capture validates the full selection and build binding before the fi
 test("Mixed replay refuses transplanted, unbound or non-normalized observations", async () => {
   const summary = round();
   const receipt = await collectMixedRuntimeReceipt(summary, () => "Python 3.15.2");
+  assert.throws(() => verifyMixedRuntimeReceipt(receipt, { ...summary, runId: "mixed-w7-87654321" }),
+    /Mixed runtime observation round or inventory differs/);
   for (const mutate of [
     r => { r.round = "w8"; },
     r => { r.commit = "d".repeat(40); },
@@ -185,11 +187,18 @@ test("the standalone CLI saves one sidecar, verifies without Docker, and does no
   mkdirSync(folder);
   const source = join(folder, "summary.json"), receipt = join(folder, "runtime-observations.json");
   writeFileSync(source, summary);
+  const windowsPipe = "npipe:////./pipe/corten-test", linuxSocket = "unix:///run/docker-corten-test.sock";
   const failed = dockerFixture({ refuseRemove: true });
-  const io = (fixture) => ({ command(binary, args, opts) {
+  const io = (fixture, endpoint = windowsPipe) => ({ command(binary, args, opts) {
     assert.equal(binary, "docker");
-    return fixture.docker(args, opts);
+    if (args[0] === "context") return endpoint;
+    assert.deepEqual(args.slice(0, 2), ["--host", endpoint]);
+    return fixture.docker(args.slice(2), opts);
   } });
+  const remote = dockerFixture();
+  await assert.rejects(runtimeObservationCli(["w7"], { folderRoot: dir, io: io(remote, "ssh://example.invalid") }),
+    /local Docker endpoint/);
+  assert.equal(remote.calls.length, 0);
   await assert.rejects(runtimeObservationCli(["w7"], { folderRoot: dir, io: io(failed) }), /cleanup unconfirmed/);
   assert.equal(existsSync(receipt), false);
   const interrupted = dockerFixture();
@@ -199,8 +208,21 @@ test("the standalone CLI saves one sidecar, verifies without Docker, and does no
   assert.equal(interrupted.present, false);
   assert.equal(existsSync(receipt), false);
   const fixture = dockerFixture();
-  await runtimeObservationCli(["w7"], { folderRoot: dir, io: io(fixture) });
+  const extraDaemon = dockerFixture();
+  let ambient = linuxSocket, resolutions = 0;
+  await runtimeObservationCli(["w7"], { folderRoot: dir, io: { async command(binary, args, opts) {
+    assert.equal(binary, "docker");
+    if (args[0] === "context") { resolutions++; return ambient; }
+    const host = args[0] === "--host" ? args[1] : ambient;
+    const operation = args[0] === "--host" ? args.slice(2) : args;
+    if (opts.cleanup) ambient = windowsPipe;
+    return (host === linuxSocket ? fixture : extraDaemon).docker(operation, opts);
+  } } });
+  assert.equal(resolutions, 1);
+  assert.equal(fixture.present, false);
+  assert.equal(extraDaemon.calls.length, 0);
   const saved = readFileSync(receipt, "utf8");
+  assert.equal(JSON.parse(saved).apps.django.observation.version, "3.15.2");
   assert.equal(readFileSync(source, "utf8"), summary);
   const noDocker = { command() { assert.fail("Docker not needed"); } };
   await runtimeObservationCli(["w7", "--verify"], { folderRoot: dir, io: noDocker });
