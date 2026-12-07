@@ -459,7 +459,8 @@ this refresh does not establish a timing change.
 The matched WSGI and ASGI images take
 [Granian 2.8.10](https://github.com/emmett-framework/granian/releases/tag/v2.8.10),
 which fixes TLS key loading and updates Prometheus handling and dependencies.
-The default Gunicorn image and the Live Uvicorn entry point stay unchanged, as do
-both matched profiles' launch settings. This changes a dependency for future
-matched builds, not saved results or pinned reservations. No performance effect
-was measured.
+The default Gunicorn and Live Uvicorn dependency pins and commands stay unchanged,
+as do both matched profiles' launch settings. Fresh default builds still copy the
+changed source files into their image, but do not install Granian. Saved results
+and pinned reservations retain their original inputs. No performance effect was
+measured.

@@ -16,12 +16,14 @@ separate production stage with `granian==2.8.10`; its default command executes
 application, templates, source fetch/parse and CSRF remain Django's normal WSGI
 path, with no ASGI adaptation or shared proxy/renderer/application-level cap.
 
-Reason: sync workers ignore `worker_connections`. In installed Gunicorn 26.2.0,
-gthread's initial-data wait occupies request threads, partial headers lack a
-deadline, and the native ASGI worker does not enforce its connection count.
-Uvicorn's immediate overload 503 is not the qualifier's queued admission behavior.
+The original qualification found that Gunicorn 26.2.0 sync workers ignored
+`worker_connections`, gthread's initial-data wait occupied request threads,
+partial headers lacked a deadline, and the native ASGI worker did not enforce its
+connection count. The default image now pins Gunicorn 27.0.1; these are findings
+from 26.2.0, not a retest of 27.0.1. The same qualification observed Uvicorn's
+immediate overload 503 rather than the qualifier's queued admission behavior.
 Granian supplies native accept-loop backpressure and a header-read timeout.
-See [pinned Gunicorn source](https://github.com/benoitc/gunicorn/tree/26.2.0/gunicorn/workers)
+See [Gunicorn 26.2.0's worker source](https://github.com/benoitc/gunicorn/tree/26.2.0/gunicorn/workers)
 and [Granian's native settings](https://github.com/emmett-framework/granian/blob/v2.8.10/README.md).
 
 The matched command explicitly selects one worker, one Rust runtime thread,
