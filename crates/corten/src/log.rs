@@ -117,7 +117,10 @@ impl Line {
     }
 
     fn push_str(&mut self, value: &str) {
-        let bytes = value.as_bytes();
+        self.push_bytes(value.as_bytes());
+    }
+
+    fn push_bytes(&mut self, bytes: &[u8]) {
         if let Some(spill) = &mut self.spill {
             spill.extend_from_slice(bytes);
         } else if bytes.len() <= self.inline.len() - self.len {
@@ -165,18 +168,44 @@ impl Style {
 }
 
 /// `2026-11-06T21:20:29.018154Z`: UTC, to the microsecond.
-fn timestamp(out: &mut impl fmt::Write, at: SystemTime) {
+fn timestamp(out: &mut Line, at: SystemTime) {
     let since = at.duration_since(UNIX_EPOCH).unwrap_or_default();
     let seconds = since.as_secs() as i64;
     let (year, month, day) = crate::i18n::civil_from_days(seconds.div_euclid(86_400));
-    let of_day = seconds.rem_euclid(86_400);
+    let of_day = seconds.rem_euclid(86_400) as u32;
+    if (0..10_000).contains(&year) {
+        let mut text = *b"0000-00-00T00:00:00.000000Z";
+        decimal(&mut text[0..4], year as u32);
+        decimal(&mut text[5..7], month);
+        decimal(&mut text[8..10], day);
+        decimal(&mut text[11..13], of_day / 3600);
+        decimal(&mut text[14..16], of_day / 60 % 60);
+        decimal(&mut text[17..19], of_day % 60);
+        decimal(&mut text[20..26], since.subsec_micros());
+        out.push_bytes(&text);
+    } else {
+        extended_timestamp(out, year, month, day, of_day, since.subsec_micros());
+    }
+}
+
+#[inline]
+fn decimal(out: &mut [u8], mut value: u32) {
+    for digit in out.iter_mut().rev() {
+        *digit = b'0' + (value % 10) as u8;
+        value /= 10;
+    }
+    debug_assert_eq!(value, 0);
+}
+
+#[cold]
+fn extended_timestamp(out: &mut Line, year: i64, month: u32, day: u32, of_day: u32, micros: u32) {
     let _ = write!(
         out,
         "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:06}Z",
         of_day / 3600,
         of_day / 60 % 60,
         of_day % 60,
-        since.subsec_micros()
+        micros
     );
 }
 
@@ -1150,11 +1179,18 @@ mod tests {
 
     #[test]
     fn a_timestamp_is_utc_to_the_microsecond() {
-        let mut out = String::new();
-        timestamp(&mut out, UNIX_EPOCH + std::time::Duration::from_micros(1_774_191_845_018_154));
-        assert_eq!(out, "2026-03-22T15:04:05.018154Z");
-        out.clear();
-        timestamp(&mut out, UNIX_EPOCH);
-        assert_eq!(out, "1970-01-01T00:00:00.000000Z");
+        use std::time::Duration;
+
+        for (elapsed, expected) in [
+            (Duration::ZERO, "1970-01-01T00:00:00.000000Z"),
+            (Duration::from_micros(951_868_799_999_999), "2000-02-29T23:59:59.999999Z"),
+            (Duration::from_micros(1_774_191_845_018_154), "2026-03-22T15:04:05.018154Z"),
+            (Duration::new(253_402_300_799, 999_999_000), "9999-12-31T23:59:59.999999Z"),
+            (Duration::from_secs(253_402_300_800), "10000-01-01T00:00:00.000000Z"),
+        ] {
+            let mut out = Line::default();
+            timestamp(&mut out, UNIX_EPOCH + elapsed);
+            assert_eq!(out.as_bytes(), expected.as_bytes());
+        }
     }
 }
