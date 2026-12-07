@@ -1568,6 +1568,7 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
     git(["config", "--file", globalConfig, "core.attributesFile", globalAttributes]);
     // Load the real CLI, with only Docker replaced: nothing can build or remove a real image.
     const fakeDocker = "data:text/javascript;base64," + Buffer.from(`
+      import { createHash } from "node:crypto";
       import { appendFileSync, existsSync } from "node:fs";
       import { dirname, join } from "node:path";
       import { spawn, spawnSync } from "node:child_process";
@@ -1599,7 +1600,10 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
             " untracked=" + existsSync(join(context, "untracked-tool-note.txt")) + "\\n");
         }
         const info = { "{{.NCPU}}": "8", "{{.MemTotal}}": "17179869184", "{{.Driver}}": "overlayfs" };
+        const imageId = (tag) => "sha256:" + createHash("sha256").update(tag).digest("hex") + "\\n";
         const stdout = args[0] === "info" ? info[args[2]] :
+          args[0] === "build" ? imageId(args[args.indexOf("-t") + 1]) :
+          args[0] === "commit" ? imageId(args[2]) :
           args[0] === "start" ? "BENCH ms 100\\nBENCH cpuUsec 100000\\nBENCH anonPeakBytes 1048576\\n" :
           args[0] === "container" ? "1024" : "";
         if (stdout === undefined) throw new Error("Unexpected Docker info probe");
