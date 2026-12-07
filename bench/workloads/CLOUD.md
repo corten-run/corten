@@ -2515,6 +2515,9 @@ receipt and controller records, including the same custody script hashes. For
 a same-group retry with a sealed terminal, it binds the observed campaign and
 seal and checks that binding before dispatch. It does not reopen the old
 archive or extraction, and still checks that a retained owner has stopped.
+For an indexed attempt it rechecks the saved batch lock instead of requiring
+its removal. A confirmed retirement from another account remains a local
+record check, not part of the current account's census.
 The report, actual retirement and same-group retry of a named
 retained-download replacement still verify the applicable payloads. Historical
 rosters, including Marketplace r27/r41 and JSON API r67/r99/r105, remain bound

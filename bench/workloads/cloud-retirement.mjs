@@ -570,10 +570,11 @@ export function verifyFailedExitOneCustody(local, state, { pin = false, recordsO
   assertCustody(false);
   return { grouped, hashes: inspected?.exitOneHashes, launchIntentSha256, fleetManifestSha256, assertCustody };
 }
-export function handoffLocks(local, holdingOperationLock = false, continuation = false) {
+export function handoffLocks(local, holdingOperationLock = false, continuation = false, indexedBatchLock = false) {
   const base = dirname(local), fleet = dirname(base);
   const paths = [join(local, "stream-recovery.lock"), join(local, "audit-delivery.lock"), join(local, createRecheckLock),
-    join(base, ".groups-launch.lock"), join(fleet, ".fleet-operation.lock")];
+    join(base, ".groups-launch.lock")];
+  if (!indexedBatchLock) paths.push(join(fleet, ".fleet-operation.lock"));
   if (!continuation) paths.push(join(dirname(fleet), ".continuation-operation.lock"));
   if (!holdingOperationLock) paths.push(join(local, "operation.lock"));
   assert.ok(paths.every(path => !lstatSync(path, { throwIfNoEntry: false })), "handoff recovery has competing or retained custody");

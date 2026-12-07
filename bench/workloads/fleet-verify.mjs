@@ -1081,13 +1081,14 @@ export function settledExitOneRetirementReceipt(local, state) {
 function scopedRetirementSlot(root, row, exitOne = true, indexedCustody = []) {
   const fleet = readFleet(row.root, row.round, { priorSelection: true });
   assert.equal(fleet.manifestSha256, row.manifestSha256);
+  let indexed;
   if (fleet.manifest.single) {
     assert.equal(dirname(fleet.root), root);
     assert.equal(fleet.manifest.single.group, row.group);
     assert.equal(readLaunchIntent(fleet).sha256, row.launch);
   } else {
-    assert.ok(!exitOne && indexedCustody.some(({ root, manifestSha256 }) => root === fleet.root && manifestSha256 === row.manifestSha256),
-      "ordinary retirement is not in the approved index");
+    indexed = !exitOne && indexedCustody.find(({ root, manifestSha256 }) => root === fleet.root && manifestSha256 === row.manifestSha256);
+    assert.ok(indexed, "ordinary retirement is not in the approved index");
     assert.equal(stagedFleet(fleet.manifest) && present(join(fleet.root, "launch-intent.json"))
       ? readLaunchIntent(fleet).sha256 : undefined, row.launch);
   }
@@ -1097,15 +1098,20 @@ function scopedRetirementSlot(root, row, exitOne = true, indexedCustody = []) {
   assert.equal(state.provider.accountId, row.accountId);
   assert.equal(state.id, row.id);
   assert.equal(state.retirement.evidenceSha256, row.receiptSha256);
-  return saved;
+  return { ...saved, indexed };
 }
 
 export function observeOrdinaryScopedRetirement(root, row, indexedCustody) {
   try {
-    const { state, local } = scopedRetirementSlot(root, row, false, indexedCustody);
+    const { state, local, indexed } = scopedRetirementSlot(root, row, false, indexedCustody);
     assert.ok(!settledExitOneRetirementReceipt(local, state), "ordinary retirement receipt required");
     const { terminalSha256 } = verifySettledNativeRetirement(local, state);
-    exitOneReadLocks(local);
+    handoffLocks(local, false, true, !!indexed);
+    if (indexed) {
+      const batch = indexed.requireDeadOwner ? undefined : fleetBatchLock(indexed.root);
+      assert.equal(indexed.requireDeadOwner ? fleetLockSnapshot(indexed.root) : batch && digest(batch), indexed.lock,
+        "indexed retirement fleet lock changed");
+    }
     return terminalSha256;
   } catch (cause) {
     throw new Error("prior scoped native retirement changed or holds custody; do not create", { cause });

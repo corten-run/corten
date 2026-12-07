@@ -105,7 +105,7 @@ function fixture(t, group, flags = {}) {
     : handoff ? `bench/marketplace/results/${round}` : "bench/fullstack-browser/work/w37";
   const outputRoots = json ? ["bench/json-api/results/j74", mainRoot] : [mainRoot];
   const plan = { schema: "benchmark-isolated-group-campaign/v1", round: measuredRound, commit: measured, order: [group],
-    bindings: [{ campaignMode: json && !single ? "dedicated-blr1" : "dedicated", request: { group, round: json ? "j75" : exitOne || browserExitOne ? nativeRound : handoff ? round : "w37", commit: measured },
+    bindings: [{ campaignMode: json && !single && !flags.fleetLayout ? "dedicated-blr1" : "dedicated", request: { group, round: json ? "j75" : exitOne || browserExitOne ? nativeRound : handoff ? round : "w37", commit: measured },
       validation: { artifactRoot: mainRoot },
       ...(exitOne ? { preparation: { fixtures: [] }, execution: { invocation: {
         executable: "node", argv: [`bench/${group}/run.mjs`, "--out", mainRoot], cwd: "repository-root", shell: false } } } : {}) }] };
@@ -1472,6 +1472,7 @@ test("exit-one approval binds the jointly observed terminal campaign and seal", 
 
 test("the production child refuses changed exit-one custody after the successor fleet intent", async (t) => {
   const r78Cases = ["same-group ordinary payload offline", "same-group ordinary terminal after approval", "same-group ordinary terminal after child intent",
+    "same-group ordinary payload offline on another account", "same-group ordinary cross-account terminal after child intent",
     "receipt", "retained lock", "receipt after child intent", "archive after child intent", "extraction after child intent", "missing binding", "none"];
   for (const [browserExitOne, cases] of [[false, r78Cases], [true, ["archive after child intent", "missing binding", "restore unresolved slot after child intent", "none",
     "unrelated payload offline", "unrelated terminal after approval", "unrelated terminal after child intent",
@@ -1481,6 +1482,8 @@ test("the production child refuses changed exit-one custody after the successor 
     for (const changed of cases) await t.test(`${changed.startsWith("same-group ordinary ") ? "r37" : browserExitOne ? "r175" : "r78"}: ${changed}`, async (t) => {
     const ordinary = changed.includes(" ordinary ");
     const ownOrdinary = changed.startsWith("same-group ordinary ");
+    const newUserId = /another account|cross-account/.test(changed) ? "synthetic-user-0002" : userId;
+    const newAccountId = `user:${newUserId}`;
     const renamed = changed === "unrelated ordinary renamed host";
     const operationLock = changed === "unrelated ordinary operation lock after child intent";
     const { f, preview, retire, deps } = await handoffFixture(t, {
@@ -1504,7 +1507,7 @@ test("the production child refuses changed exit-one custody after the successor 
     const admitted = await continuationAdmission(continuation, group, { repo: h.repo, inspect: deps.inspect });
     const root = join(continuation, `${group}--${round}`);
     mkdirSync(join(root, group), { recursive: true });
-    const manifest = fleetPlan({ round, commit: repairCommit, token: "b".repeat(16), sshKey: "42", provider: { accountId, context },
+    const manifest = fleetPlan({ round, commit: repairCommit, token: "b".repeat(16), sshKey: "42", provider: { accountId: newAccountId, context },
       tokens: { [group]: "2".repeat(16) } }, "2026-11-21T00:00:00.000Z", "sfo3", { stagedPlacement: true,
       single: { group, indexSha256: admitted.indexSha256, checkout: h.repo } });
     writeFileSync(join(root, `fleet-${round}.json`), JSON.stringify(manifest));
@@ -1550,7 +1553,7 @@ test("the production child refuses changed exit-one custody after the successor 
           if (changed === "receipt") appendFileSync(join(h.local, "failed-native-host.json"), "\n");
           if (changed === "retained lock") writeFileSync(join(h.local, "audit-delivery.lock"), "retained");
         }
-        return { status: 0, stdout: JSON.stringify({ uuid: userId, droplet_limit: 20 }) };
+        return { status: 0, stdout: JSON.stringify({ uuid: newUserId, droplet_limit: 20 }) };
       }
       if (argv[2] === "list") return { status: 0, stdout: renamed
         ? JSON.stringify([{ id: Number(h.saved().id), name: "renamed-untagged", tags: [] }]) : "[]" };
@@ -1559,7 +1562,7 @@ test("the production child refuses changed exit-one custody after the successor 
       creates++; throw new Error("synthetic POST reached");
     }, { close: async () => {} });
     await assert.rejects(productionMain([round, "--state-dir", options.stateDir, "--detach", "--commit", repairCommit,
-      "--ssh-key", "42", "--account-id", accountId, "--context", context, "--group", group, "--fleet", fleet.path,
+      "--ssh-key", "42", "--account-id", newAccountId, "--context", context, "--group", group, "--fleet", fleet.path,
       "--approve-reviewed-merged-ready", plan.approvalSha256], { ...deps, ...integrations, interrupted, providerFactory }),
     changedTerminal ? (error) => {
       assert.equal(creates, 0, "jointly changed terminal must never reach POST");
@@ -2228,6 +2231,34 @@ test("a late stream-seal failure retains native-validated data as custody only",
   assert.equal(s.status, "running"); assert.equal(s.fullGroupQualified, false);
   for (const key of ["retirement", "deletionIntentAt", "validation", "exitCode", "collectedAt", "evidenceOutcome"])
     assert.equal(s[key], undefined);
+});
+
+test("an indexed sealed retry checks the exact dead batch lock with payloads offline", async (t) => {
+  const group = "json-api", f = fixture(t, group, { fleetLayout: true });
+  assert.equal(await f.task().collect(), 1);
+  const s = f.h.saved(), local = f.h.local, receipt = verifyFailedNativeRetirement(local, s);
+  const continuation = join(f.h.temp, "next-group"), lock = join(f.root, ".fleet-operation.lock");
+  mkdirSync(continuation);
+  writeFileSync(join(continuation, "index.json"), JSON.stringify([{ root: f.root, checkout: f.h.repo, round, commit, archives: {} }]));
+  for (const name of ["results.tgz", s.evidence, "failed-native-results.tgz", receipt.capture.evidence])
+    renameSync(join(local, name), join(local, name + ".offline"));
+  const dead = JSON.stringify({ pid: retiredPid, approvalSha256: "5".repeat(64) });
+  writeFileSync(lock, dead, { flag: "wx" });
+  const admit = () => continuationAdmission(continuation, group, { repo: f.h.repo });
+  const admission = await admit(), binding = admission.subject.ordinaryScopedRetirements[0];
+  assert.match(binding.terminalSha256, /^[a-f0-9]{64}$/);
+  admission.recheck();
+  recheckOrdinaryScopedRetirement(continuation, binding, admission.subject.indexedCustody);
+  const assertLockChanged = () => assert.throws(
+    () => recheckOrdinaryScopedRetirement(continuation, binding, admission.subject.indexedCustody), /retirement changed or holds custody/);
+  writeFileSync(lock, JSON.stringify({ pid: process.pid, approvalSha256: "5".repeat(64) }));
+  assertLockChanged();
+  await assert.rejects(admit(), /active batch/);
+  unlinkSync(lock);
+  assertLockChanged();
+  writeFileSync(lock, dead);
+  replaceTerminal(local);
+  assert.throws(() => admission.recheck(), /terminal observation differs/);
 });
 
 test("fleet verification reads retired custody behind settled root and child locks, not live owners or collectors", async (t) => {
