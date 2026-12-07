@@ -11,7 +11,7 @@ import { bootstrapMarker, bootstrapReadScript, remoteFiles } from "./cloud-remot
 import { archiveLimit, archiveMembers, digest, discardPublicationStage, durable, durableCopy, durableNew, evidenceFileIdentity, extractArchive, fileHash, finishLinkedPublication, physical, regular, resolveStateRoot, syncDirectory,
   pinEvidenceTree, treeHash, verifyArchiveTree, withReservedDownload, withVerifiedArchive } from "./cloud-local.mjs";
 import { absentCollectionCandidate, absentCollectionPolicy, absentLaunchOriginal, absentLaunchPolicy, bootstrapMarkerRecoveryPolicy, bootstrapMarkerRecoveryRow, campaignOutcome, controllerFailure, controllerState, erroredCreate, fleetCatalogResult, full,
-  pendingCreate, providerAccount, providerFailure, sealedCollectionCandidate, sealedCollectionPolicy, unitQuery, unsentCreate, unsentDelete, useBootstrapSshKeepalive, validateOptions } from "./cloud-options.mjs";
+  bootstrapSshKeepalive, pendingCreate, providerAccount, providerFailure, sealedCollectionCandidate, sealedCollectionPolicy, unitQuery, unsentCreate, unsentDelete, validateOptions } from "./cloud-options.mjs";
 import { auditDelivery, auditProtocol, auditScript } from "./cloud-audit.mjs";
 import { collectRefusal, inspectCampaign } from "./cloud-validation.mjs";
 import { captureValidation, validationTask } from "./cloud-validation-snapshot.mjs";
@@ -1799,6 +1799,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
         };
         checkFleetAdmission?.();
         mkdirSync(local, { mode: 0o700 }); syncDirectory(base);
+        const sshKeepalive = bootstrapSshKeepalive(fleet);
         state = { ...reservation({ round: options.round, commit: options.commit,
           token: fleet ? fleet.jobs.find((row) => row.group === options.group).token : randomBytes(8).toString("hex"),
           ...(fleet ? { group: options.group, fleet } : {}),
@@ -1806,7 +1807,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
           provider: { accountId: options.accountId, context: options.context }, fullGroupQualified: false, benchPackage: true, gitSource: true, trixieUpstream: true,
           ...(fleet && canSkipHostChromium(options.group) ? { skipHostChromium: true } : {}),
           ...(fleet ? { quietBootstrap: "prelogin" } : {}),
-          ...(useBootstrapSshKeepalive(fleet) ? { sshKeepalive: true } : {}),
+          ...(sshKeepalive ? { sshKeepalive } : {}),
           ...(stagedFleet(fleet) ? { boundedBootstrapApt: true, suspendBootstrapNeedrestart: true } : {}),
           ...(stagedFleet(fleet) && !fleet.single?.offlineHandoff && fleet.host.image === "ubuntu-24-04-x64"
             ? { nobleSecurityMirror: true } : {}),

@@ -284,12 +284,9 @@ test("independent detach names the pre-intent stage and preserves placement diag
     let argv = f.approved;
     if (kind === "initial") argv = [...argv.slice(0, -1), "0".repeat(64)];
     if (kind === "locked") {
-      const { plan } = f.p.deps;
-      let calls = 0;
-      f.p.deps.plan = async (...args) => {
-        const result = await plan(...args);
-        if (++calls === 2) result.missing.push("SYNTHETIC_PRIVATE_PATH");
-        return result;
+      f.p.deps.plan = () => {
+        assert.ok(existsSync(join(f.root, ".fleet-operation.lock")));
+        throw new Error("SYNTHETIC_PRIVATE_PLAN_FAILURE");
       };
     }
     if (kind === "recheck") f.p.flags.placement = () => {
@@ -312,25 +309,48 @@ test("independent detach names the pre-intent stage and preserves placement diag
 });
 
 test("independent detach names the attempt lock when a competing owner takes it after preview", async (t) => {
-  const f = await independentDetach(t), { plan } = f.p.deps;
+  const f = await independentDetach(t), stages = new Map();
   const lock = join(f.root, ".fleet-operation.lock"), owner = "SYNTHETIC_PRIVATE_OWNER";
+  const outer = join(f.p.h.base, ".continuation-operation.lock");
   const manifest = join(f.root, "fleet-r21.json"), before = readFileSync(manifest);
-  let competing;
-  f.p.deps.plan = async (...args) => {
-    const result = await plan(...args);
-    // The controller yields before exclusive create; this owner wins that turn.
-    competing = turn().then(() => writeFileSync(lock, owner, { flag: "wx" })).catch((error) => error);
-    return result;
+  const catalogCalls = f.p.catalogCalls.length;
+  let competing, plans = 0;
+  f.p.deps.plan = () => { plans++; assert.fail("no plan before taking the attempt lock"); };
+  f.p.deps.interrupted = () => {
+    // Fresh admission only reads local custody. The pre-lock checkpoint is
+    // the first event-loop yield; this owner wins before exclusive create.
+    competing ??= turn().then(() => {
+      assert.ok(existsSync(outer));
+      writeFileSync(lock, owner, { flag: "wx" });
+    }).catch((error) => error);
+    return false;
   };
-  const code = await f.cli();
+  await assert.rejects(fleetMain(f.approved, f.p.deps, stages),
+    (error) => error.code === "EEXIST" && stages.get(error) === "attempt-lock");
+  assert.ok(competing);
   assert.equal(await competing, undefined);
-  assert.equal(code, 2);
-  assert.deepEqual(f.errors, ["fleet-operation-failed: attempt-lock"]);
+  assert.equal(plans, 0);
+  assert.equal(f.p.catalogCalls.length, catalogCalls);
   assert.equal(readFileSync(lock, "utf8"), owner);
   assert.deepEqual(readFileSync(manifest), before);
   assert.deepEqual(readdirSync(f.root).sort(), [".fleet-operation.lock", "fleet-r21.json"]);
-  assert.equal(existsSync(join(f.p.h.base, ".continuation-operation.lock")), false);
+  assert.equal(existsSync(outer), false);
   assert.deepEqual(f.p.children, []);
+});
+
+test("independent detach rechecks continuation custody after the locked plan and before placement", async (t) => {
+  const f = await independentDetach(t), { plan } = f.p.deps;
+  const catalogCalls = f.p.catalogCalls.length;
+  f.p.deps.plan = async (...args) => {
+    assert.ok(existsSync(join(f.root, ".fleet-operation.lock")));
+    const action = await plan(...args);
+    writeFileSync(f.index, "[]\n");
+    return action;
+  };
+  assert.equal(await f.cli(), 2);
+  assert.deepEqual(f.errors, ["fleet-operation-failed: initial-plan"]);
+  assert.equal(f.p.catalogCalls.length, catalogCalls);
+  f.notDispatched();
 });
 
 test("independent locked-plan error keeps identity, uncertainty and lock custody", async (t) => {
@@ -402,6 +422,23 @@ test("offline handoff is selected only at fresh single-group prepare and bound i
   assert.ok(!existsSync(join(p.old, "launch-intent.json")));
   assert.ok(await p.preview("r21"));
   assert.deepEqual(p.output.at(-1).subject.fleet.single, saved.manifest.single);
+  assert.deepEqual(p.children, []);
+});
+
+test("Live runtime observations are saved at monitored preparation, not at detach", async (t) => {
+  const p = continuationFixture(t), group = "recoverable-live", root = join(p.h.base, group);
+  const base = ["r21", "--continuation-root", p.h.base, "--group", group];
+  const prepare = ["--prepare", "--commit", commit, "--ssh-key", "42", "--account-id", accountId, "--context", context];
+  const flag = "--runtime-observations";
+  for (const args of [[...base, "--detach"], [...base, ...prepare, "--offline-handoff"],
+    ["r21", "--fleet-root", root, ...prepare], ["r21", "--continuation-root", p.h.base, "--group", "json-api", ...prepare]])
+    assert.throws(() => parseFleetArgs([...args, flag]), /monitored Live single-group preparation/);
+  assert.equal(await fleetMain([...base, ...prepare, flag], p.deps), 3);
+  const saved = readFleet(root, "r21");
+  assert.equal(saved.manifest.single.runtimeObservations, true);
+  assert.equal(await fleetMain([...base, "--detach", "--print-approval"], p.deps), 3);
+  assert.deepEqual(p.output.at(-1).subject.fleet.single, saved.manifest.single);
+  assert.equal(existsSync(join(root, "launch-intent.json")), false);
   assert.deepEqual(p.children, []);
 });
 

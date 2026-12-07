@@ -1856,7 +1856,7 @@ for (const file of ["results.tgz", "failed-setup-host.json"]) {
 }
 
 test("an approved single-group POST uses the exact SSH policy already saved in the launch state", async (t) => {
-  for (const [group, marked] of [["json-api", true], ["fullstack-browser", true], ["catalog-page", false]]) {
+  for (const [group, policy, interval] of [["json-api", true, 10], ["fullstack-browser", "browser-5s", 5], ["catalog-page", undefined]]) {
     const g = groupProduction(t, {}, group), { h, deps } = g.p, fake = deps.providerRequest, posts = [];
     deps.providerRequest = async (request) => {
       if (request.method !== "POST") return fake(request);
@@ -1870,9 +1870,9 @@ test("an approved single-group POST uses the exact SSH policy already saved in t
     assert.equal(path, "/v2/droplets");
     assert.equal(state.group, group);
     assert.equal(state.status, "creating");
-    assert.equal(state.sshKeepalive, marked || undefined, group);
-    assert.equal(body.user_data, marked ? preloginUserDataFor(true) : preloginUserData, group);
-    if (marked) assert.notEqual(body.user_data, preloginUserData);
+    assert.equal(state.sshKeepalive, policy, group);
+    assert.equal(body.user_data, policy ? preloginUserDataFor(policy) : preloginUserData, group);
+    if (policy) assert.ok(body.user_data.includes(`'ClientAliveInterval ${interval}' 'ClientAliveCountMax 2'`));
   }
 });
 

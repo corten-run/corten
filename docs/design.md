@@ -3996,7 +3996,12 @@ rules something out.
     so only `*` can satisfy their `If-Match`. Adding a range cannot make a failed precondition
     pass; an unencoded range keeps the unencoded file's strong tag. A stored Brotli or gzip tag
     hashes the encoded bytes, since an encoder update can change
-    them without changing the URL. An old version's URL is answered
+    them without changing the URL. Automatic compression keeps the same weak validator on a
+    static `304` as on the whole `200`. Middleware that changes a validator based on the status
+    owns keeping its whole and revalidation answers consistent.
+    When the handler already knows the coding, it can settle a conditional before response
+    middleware. Middleware that changes the validator on that answer owns preserving the settlement.
+    An old version's URL is answered
     from this version's file, `no-cache`, under that file's strong tag, so a page still holding an
     old version's URLs after a deploy (a tab left open, a page a cache kept) still plays and seeks
     its clip: every deploy renames every file, so refusing those ranges would stop the clip for
@@ -10407,8 +10412,8 @@ rules something out.
     bet (below), which can send a change that costs nothing to the measured way or pass one
     that costs a few tens. It is half the +1% the measured way holds a request's cycles to. And
     0.5% of user instructions is the line the fourth placement run's plan drew, for another
-    purpose, under which a nearby commit compiles a path nearly as its base. Nothing in the
-    repository measures what a rise in a request's instructions costs it in cycles, so that a
+    purpose, under which a nearby commit compiles a path nearly as its base. The calibration
+    below does not establish the cost in cycles of a rise at that budget, so that a
     rise inside the budget costs under +1% is a bet too. Idle memory has a statistic of its
     own, since the kit prints one figure a run and its page records one binary at 2,641 to
     2,645 bytes a connection between runs: three runs a build, and a rise only when the median
@@ -10790,7 +10795,7 @@ rules something out.
     of values and requires an explicit decision. The controls do not prove that an unmeasured
     path is unaffected or that a cycle margin was met);
     bet (a change of none of the listed kinds whose count stays inside the budget
-    costs a request under +1% of its cycles, which nothing has measured, the figure being a
+    costs a request under +1% of its cycles, which is not established, the figure being a
     proposal; a difference between two commits inside the budget is the change's and not the
     build's, which the kit's page says is not known; the list names the ways a change costs
     cycles on the same instructions, and an author can say from the diff why a change is of
@@ -10823,6 +10828,30 @@ rules something out.
     allocation is only placement); bet, historical (the counts of individual changes to code
     that ran only with `App::own_http1` on, under the exception that ended with the default,
     may help find the cause of a later regression; the counts do not bound its cycle cost);
+    measured (the historical out-of-fit evaluation compared changes in retired user instructions
+    with changes in user plus kernel cycles per request, by the published median of placement
+    medians. It was not blind: some trend outcomes were already known. It scored only resolved
+    rows: 16 workload pairs from five historical comparisons
+    under `evidence/trend-2026-12-03`, `evidence/own-http1-cycles` and
+    `evidence/own-http1-on-off-2361`. The mean absolute error was 5.59 percentage points with
+    equal weight per resolved workload pair and 3.87 with equal weight per change. Five of 16
+    were within 0.3 points, and 1 of 9 whose cycles moved by more than 1% in either direction
+    had the wrong sign. The deep pipeline in `evidence/own-http1-cycles` missed by 61.04
+    points, 68% of the summed absolute error; the long header read +8.08% instructions against
+    -4.98% cycles; and the ordinary pipeline missed by 3.01 points. Two rows happened to agree
+    within 0.01 points on total cycles, not on user cycles. In the trend's `run/unstaged-gated`
+    (`380ead3e1` against `907da923b`), user instructions changed -1.255%, user cycles -3.313%
+    and kernel cycles -0.313%. For `on-post-page/page-gated`, which switched the HTTP/1.1
+    connection (`0bcb3138c` against `2f8984ddc`), the changes were -3.170%, -5.826% and -1.577%,
+    respectively. The user and kernel contributions put the total near the instruction change
+    in each case, though instructions missed user cycles by 2.06 and 2.66 points. The
+    switch-on `own-http1-on-browser/pagebrowser-gated` (`9373ed7e7` against `347015282`)
+    missed total cycles by 3.48 points. These archives have no handler-only case:
+    the agreements do not support the bet about counted changes, and the comparisons give no
+    evidence about the other measured kinds. In the four same-code A/A pilots under
+    `evidence/placement-noise-c9f3d7c90`, the standard deviation across placement medians was
+    0.0013% to 0.0039% for user instructions, against 1.38% to 2.15% for cycles and 2.83% to
+    3.43% for user L1 instruction-cache misses);
     measured (the
     request-body placement run took 13 hours 33 minutes of a dedicated host; in its
     base-against-base pilots, under `evidence/own-http1-bodies-2277`, placement medians had a
@@ -10963,6 +10992,14 @@ rules something out.
     not chosen against); a job comes to tell the kinds a count cannot judge
     from a diff, so the line says nothing the job does not know and can be dropped; or a reading
     across placements comes to cost what a count does, so cycles can be asked of every change;
+    a stand-in for a cycle reading, declared before its run, meets bars for signed accuracy
+    and repeatability set before the run and accepted by the review that reopens this Choice.
+    Fix the candidate and its scoring method before reading any evaluation pair, and keep
+    those pairs separate from any used to select or tune the candidate. On independent pairs that
+    include connection and transport changes and are read across placements, its error must
+    be no larger than the placement reading's own error, estimated independently. Until then
+    the measured kinds still require their cycle reading, across placements where the measured
+    way calls for them;
     or a later reading finds a regression attributable to code counted under the former
     switch-on exception, when those counts can help trace the cause; or the request-cost kit
     stops exercising either connection in the cases that cover it, so changes on that connection
@@ -11089,7 +11126,9 @@ rules something out.
     of its A/A. The run was not repeated;
     2026-12-05, the former switch-on exception and the default reading at `3064be1fda` read
     against the maintainer's waiver in [Choice 78](#choice-own-http1). The exception stays
-    historical and the counted and measured rules still apply to both connections. No new run.
+    historical and the counted and measured rules still apply to both connections. No new run;
+    2026-12-07, the instruction-versus-cycle calibration above, using the archived medians at
+    `d970c2478`, `98c1618aa` and `4ef809bf6` and the A/A pilots at `115e9e7ca`.
 
 77. <a id="choice-deadline-timer"></a>**A connection keeps one timer for its requests' deadlines.**
     A request's deadline needs a timer once its handler waits
