@@ -1608,6 +1608,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         self.begun = self.mark();
         let written = head::write(&mut self.out, parts.status, parts.version, &mut parts.headers, known, asked);
         if written.is_ok() {
+            // The next request's headers are built in this map: none of this answer's may remain.
+            debug_assert!(parts.headers.is_empty());
             self.cached = Some(parts.headers);
         }
         (body, written.ok())
