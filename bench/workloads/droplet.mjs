@@ -1144,7 +1144,8 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
   };
   const retirementFile = (kind) => kind === "setup-failed" ? "failed-setup-host.json" : "unused-host.json";
   const boundedSetupProof = (schema) => schema === "benchmark-failed-setup-retirement/v3"
-    || schema === "benchmark-failed-setup-retirement/v2" && state.preBootstrapTerminal?.markerReceiptSha256 !== undefined;
+    || schema === "benchmark-failed-setup-retirement/v2" && !!state.preBootstrapTerminal
+      && (state.preBootstrapTerminal.markerReceiptSha256 !== undefined || !!settledBootstrapRecoveryRow(state));
   // `interrupted` verifies a receipt left without its intent for archival only: a retry
   // has since appended controls, so it is checked against the ledger prefix it was
   // written for. Only a receipt for the final control can authorize a DELETE.

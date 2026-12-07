@@ -569,8 +569,10 @@ unsent read; an acknowledged nonzero exit is recorded, and an unacknowledged
 exit retains custody and cannot retry. If the unit is live, collect returns
 without packing or deleting. If the unit is terminal, ordinary failed-setup
 collection still verifies the original archive, the exact unit, and fresh host
-proof before deleting. This option does not retry startup, read the marker or
-register a monitor.
+proof before deleting. As with marker recovery, the DELETE account check
+precedes the intent, so a failed account check leaves a receipt that can be
+replaced on a fresh proof. Pending collection commands refuse even in preview.
+This option does not retry startup, read the marker or register a monitor.
 
 For `offline-never-started` and `create-errored-contradicted` it adds fixed text
 naming the pinned route, `--collect --unused-bootstrap-known-hosts`; for

@@ -10,7 +10,7 @@ import * as contract from "./cloud-contract.mjs";
 import { host as catalogHost } from "../catalog/droplet-contract.mjs";
 import { groupNames, selectedApps } from "./registry.mjs";
 import { accountId, archive, campaign, commit, context, harness, metadata, subject, syntheticDelivery, syntheticInspection, syntheticPlacement, syntheticProviderRequest } from "./cloud-fixtures.mjs";
-import { bootstrapMarkerRecoveryRow, campaignOutcome, controllerFailure, controllerState, parseDropletArgs, unitQuery } from "./cloud-options.mjs";
+import { bootstrapMarkerRecoveryRow, campaignOutcome, controllerFailure, controllerState, parseDropletArgs, settledBootstrapRecoveryRow, unitQuery } from "./cloud-options.mjs";
 import { bootstrapMarker, bootstrapReadScript, remoteFiles } from "./cloud-remote.mjs";
 import { digest, treeHash } from "./cloud-local.mjs";
 import { guardianSource, guardianSha256 } from "./cloud-control-runtime.mjs";
@@ -339,7 +339,7 @@ test("group launch permits exact siblings but reserves only this group's complet
   await assert.rejects(h.task({}, options).launch()); assert.equal(h.creates, 1);
 });
 
-for (const mode of ["ordinary", "cancel", "recover-settled", "recover-settled-wrong-proof", "recover-marker-pending", "recover-marker-ready", "recover-marker-changed", "recover-marker-lock", "recover-marker-download",
+for (const mode of ["ordinary", "cancel", "recover-settled", "recover-settled-account-failure", "recover-settled-wrong-proof", "recover-marker-pending", "recover-marker-ready", "recover-marker-changed", "recover-marker-lock", "recover-marker-download",
   "recover-marker-expired", "recover-marker-unsent"]) test(mode.startsWith("recover-marker")
   ? `a verified Browser marker drain enters ordinary failed-setup retirement, never native replay (${mode})`
   : mode.startsWith("recover-settled") ? `Browser recovery binds the original archive and later terminal read (${mode})`
@@ -386,7 +386,7 @@ for (const mode of ["ordinary", "cancel", "recover-settled", "recover-settled-wr
   });
   let originalMarker, observation = (value) => value, guestFault, replacement, offset = 0, preflightExpired = false,
     unsent = mode === "recover-marker-unsent", deleteExpiry;
-  let startupReads = 0, settledStop = false;
+  let startupReads = 0, settledStop = false, failedDeletePreflight = false;
   if (mode === "recover-marker-expired") {
     const real = Date.now;
     t.mock.method(Date, "now", () => real() + offset);
@@ -395,6 +395,11 @@ for (const mode of ["ordinary", "cancel", "recover-settled", "recover-settled-wr
     if (recoverSettled && binary === "doctl" && args[0] === "account" && startupReads === 2 && !settledStop) {
       settledStop = true; h.flags.active = false;
       throw new Error("synthetic settled account stop");
+    }
+    if (mode === "recover-settled-account-failure" && binary === "doctl" && args[0] === "account"
+      && existsSync(retirementPath) && !failedDeletePreflight) {
+      failedDeletePreflight = true;
+      throw new Error("synthetic DELETE account preflight failure");
     }
     if (binary === "doctl" && args[0] === "account" && recoverMarker && originalMarker) {
       const saved = h.saved();
@@ -490,6 +495,14 @@ for (const mode of ["ordinary", "cancel", "recover-settled", "recover-settled-wr
       assert.equal(h.deletes, 0);
       assert.equal(h.saved().deletionIntentAt, undefined);
       return;
+    }
+    if (mode === "recover-settled-account-failure") {
+      await assert.rejects(collect(), /synthetic DELETE account preflight failure/);
+      const saved = h.saved(), receipt = readFileSync(retirementPath);
+      assert.equal(h.deletes, 0);
+      assert.equal(saved.status, "starting");
+      assert.equal(saved.deletionIntentAt, undefined);
+      assert.equal(saved.pendingRetirement.evidenceSha256, digest(receipt));
     }
     assert.equal(await collect(), 1);
     const saved = h.saved(), result = JSON.parse(readFileSync(retirementPath));
@@ -2123,6 +2136,9 @@ test("an account read can stop Browser before a marker, and approved collection 
     reservationSha256: digest(readFileSync(h.statePath)) } }, { recoverSettledBootstrap: true }).collect(), /synthetic collection stop/);
   const terminal = h.saved();
   assert.equal(terminal.status, "starting");
+  assert.equal(terminal.control.ledger.at(-1).request.epoch, "collection");
+  assert.equal(terminal.control.ledger.at(-1).localTerminal, false);
+  assert.equal(settledBootstrapRecoveryRow(terminal), undefined, "preview must not approve pending collection custody");
   const observation = terminal.control.ledger.find((row) => row.request.invocation.id === terminal.preBootstrapTerminal.invocation);
   assert.equal(observation.request.epoch, "bootstrap");
   assert.equal(observation.code, 0);

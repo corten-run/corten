@@ -321,7 +321,7 @@ export function settledBootstrapRecoveryRow(s) {
   const { ledger } = s.control, rows = ledger.filter((row) => row.request.epoch === "bootstrap");
   if (s.preBootstrapTerminal) {
     if (s.status !== "starting" && !(s.status === "retired" && s.retirement?.kind === "setup-failed")) return;
-    if (!ledger.slice(rows.length).every(({ request }) => request.epoch === "collection")) return;
+    if (!ledger.slice(rows.length).every((row) => row.request.epoch === "collection" && row.localTerminal)) return;
   } else if (s.status !== "running" || rows.length !== ledger.length || s.evidence || s.archiveSha256 || s.deletionIntentAt) return;
   const start = rows.findIndex((row) => acknowledgedSsh(row, `systemctl start ${s.unit}`));
   if (start < 0 || rows.length - start < 3 || rows.some((row, i) => row !== ledger[i]
@@ -333,7 +333,11 @@ export function settledBootstrapRecoveryRow(s) {
   // A transport loss remains pending, never a reason to send another probe.
   const sha256 = commandSha256(query);
   if (rows.slice(start + 3).some((row) => row.code === 255 || row.request.invocation.deadlineMs !== 30000 || !matchesSsh(row, sha256))) return;
-  return rows.at(-1);
+  const last = rows.at(-1);
+  // A recovered terminal observation was made after both original reads.
+  if (s.preBootstrapTerminal && (rows.length - start < 4 || last.code !== 0
+    || last.request.invocation.id !== s.preBootstrapTerminal.invocation)) return;
+  return last;
 }
 
 export function bootstrapMarkerRecoveryRow(s) {
