@@ -7,8 +7,72 @@ import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { chromium } from "@playwright/test";
 import { PlatformLifecycle, validatePlatformRetirement, classifyNoJSRequests } from "./lifecycle.mjs";
+import { replayWorkerAbsence } from "./native-lifetimes.mjs";
+import { launchNativeChromium } from "./run.mjs";
 import { ResourceAudit, installResourceObserver } from "./resources.mjs";
 import { nativeDOM } from "./observe.mjs";
+
+test("pinned full Chromium accounts for its startup omnibox across a document replacement", { timeout: 30000 }, async () => {
+  const server = createServer((req, res) => {
+    if (req.url === "/favicon.ico") { res.writeHead(204); res.end(); return; }
+    res.setHeader("content-type", "text/html");
+    res.end("<!doctype html><h1>Apparatus fixture</h1>");
+  });
+  server.listen(0, "127.0.0.1"); await once(server, "listening");
+  let browser;
+  try {
+    ({ browser } = await launchNativeChromium(chromium));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    for (const javaScriptEnabled of [true, false]) {
+      const context = await browser.newContext({ javaScriptEnabled, serviceWorkers: "block" });
+      try {
+        await context.addInitScript(installResourceObserver);
+        const page = await context.newPage(), cdp = await context.newCDPSession(page);
+        const journal = new PlatformLifecycle(cdp, await browser.newBrowserCDPSession(), { javaScriptEnabled });
+        await journal.enable(); await journal.enableDomains(); await journal.startObservation(); journal.markApplicationStart();
+        const audit = new ResourceAudit(page, cdp, javaScriptEnabled, journal);
+        const observe = async (path) => {
+          await page.goto(base + path);
+          const resources = await audit.checkpoint();
+          await journal.recordDocument({ observer: randomUUID(), scope: resources.scope, url: { path }, native: await page.evaluate(nativeDOM) }, resources);
+          return resources.realm;
+        };
+        const realm = await observe("/before"), retiredAt = performance.now();
+        await observe("/after");
+        await journal.finishObservation({ observationMs: 100, realms: [realm] });
+        const saved = journal.snapshot(), options = { realm, retiredAt, observationMs: 100 };
+        const startup = saved.events.find((e) => e.event === "Target.targetCreated" && e.type === "browser_ui" && e.context === saved.target.context);
+        assert.equal(startup?.startupOmnibox, true);
+        const workers = replayWorkerAbsence(saved), platform = validatePlatformRetirement(saved, options);
+        assert.equal(workers.status, "verified", workers.blocked.join("; "));
+        assert.equal(platform.outcome, "proved", platform.reasons.join("; "));
+
+        for (const [name, change] of [
+          ["unidentified browser UI", (j, row, inventories) => { delete row.startupOmnibox; inventories.forEach((t) => { delete t.startupOmnibox; }); }],
+          ["missing discovery", (j, row) => { j.events.splice(j.events.indexOf(row), 1); }],
+          ["late discovery", (j, row) => {
+            j.events.splice(j.events.indexOf(row), 1);
+            row.receivedAt = j.boundaries.applicationStartedAt;
+            j.events.splice(j.events.findIndex((e) => e.receivedAt >= row.receivedAt), 0, row);
+          }],
+          ["changed identity", (j, row, inventories) => { inventories[1].target = "replacement-ui"; }],
+          ["app opener", (j, row) => { row.opener = j.target.target; }],
+          ["same-ID change", (j, row) => { j.events.splice(j.events.indexOf(row) + 1, 0, { ...row, event: "Target.targetInfoChanged" }); }],
+          ...["browser_ui", "page", "service_worker"].map((type) => [`additional ${type}`, (j, row) => {
+            const initial = j.events.find((e) => e.phase === "initial" && e.event === "Target.getTargets");
+            initial.targets.push({ target: "extra-target", context: row.context, type });
+          }]),
+        ]) {
+          const copy = structuredClone(saved), row = copy.events.find((e) => e.event === "Target.targetCreated" && e.target === startup.target);
+          const inventories = copy.events.filter((e) => e.event === "Target.getTargets").map((e) => e.targets.find((t) => t.target === row.target));
+          change(copy, row, inventories);
+          assert.equal(replayWorkerAbsence(copy).status, "blocked", name);
+          assert.equal(validatePlatformRetirement(copy, options).outcome, "unknown", name);
+        }
+      } finally { await context.close(); }
+    }
+  } finally { await browser?.close(); server.close(); }
+});
 
 test("real no-JS document replacement proves only platform retirement and journals parser failures", { timeout: 30000 }, async (t) => {
   const server = createServer((req, res) => {

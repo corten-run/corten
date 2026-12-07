@@ -10,7 +10,32 @@ function address(value) {
   catch { return { scheme: null, path: null }; }
 }
 const targetInfo = (t) => ({ target: t.targetId, context: t.browserContextId ?? null, type: t.type,
-  opener: t.openerId ?? null, openerFrame: t.openerFrameId ?? null, ...address(t.url) });
+  opener: t.openerId ?? null, openerFrame: t.openerFrameId ?? null, ...address(t.url),
+  ...(t.type === "browser_ui" && t.url === "chrome://omnibox-popup.top-chrome/" && t.canAccessOpener === false
+    && t.attached === false && t.openerId === undefined && t.openerFrameId === undefined ? { startupOmnibox: true } : {}) });
+
+// Keep Chromium's built-in UI in the ledger, but do not treat it as an app page.
+export function startupOmniboxTarget(journal, initial, terminal) {
+  const page = journal.target;
+  if (!page?.context) return null;
+  const isOmnibox = (t) => t?.startupOmnibox === true && t.context === page.context && t.type === "browser_ui"
+    && t.scheme === "chrome:" && t.path === null && t.opener === null && t.openerFrame === null;
+  const matches = initial.targets.filter(isOmnibox);
+  if (matches.length !== 1) return null;
+  const { target } = matches[0];
+  if (typeof target !== "string" || !target || target === page.target) return null;
+  const final = terminal.targets.filter((t) => t?.target === target);
+  if (final.length !== 1 || !isOmnibox(final[0])) return null;
+  const discovery = journal.events.filter((e) => e.event === "Target.setDiscoverTargets");
+  const changes = journal.events.filter((e) => e.target === target
+    && ["Target.targetCreated", "Target.targetInfoChanged", "Target.targetDestroyed"].includes(e.event));
+  if (discovery.length !== 1 || discovery[0].params?.discover !== true || !isDeepStrictEqual(discovery[0].result, {})
+    || changes.length !== 1 || changes[0].event !== "Target.targetCreated" || !isOmnibox(changes[0])
+    || !Number.isFinite(discovery[0].startedAt)
+    || !(0 <= discovery[0].startedAt && discovery[0].startedAt <= changes[0].receivedAt
+      && changes[0].receivedAt <= discovery[0].receivedAt && discovery[0].receivedAt <= initial.startedAt)) return null;
+  return target;
+}
 const notFound = (message) => /Protocol error \(Runtime\.evaluate\): (?:uniqueContextId not found|Cannot find context with specified (?:unique )?id)$/.test(message ?? "");
 const sameOrigin = (a, b) => { try { return new URL(a).origin === new URL(b).origin; } catch { return false; } };
 const urlHash = (value) => typeof value === "string" ? createHash("sha256").update(value).digest("hex") : null;
@@ -1112,13 +1137,16 @@ export function validatePlatformRetirement(journal, { realm, retiredAt, observat
   }
   if (JSON.stringify([...contexts.values()].map(contextKey).sort()) !== JSON.stringify(terminal[0].observedContexts.map(contextKey).sort())) unknown("Continuous execution-context ledger differs from terminal inventory");
   const live = new Map(initial[0].targets.map((t) => [t.target, t]));
+  const omnibox = startupOmniboxTarget(journal, initial[0], terminal[0]);
   if (live.size !== initial[0].targets.length || new Set(terminal[0].targets.map((t) => t.target)).size !== terminal[0].targets.length) unknown("Duplicate inventory target identities");
   const inspectTarget = (t) => {
     if (!t.context && t.type !== "browser") unknown(`Target ${t.target} has unknown browser-context ownership`);
-    if (t.context === target?.context && (t.target !== target.target || t.type !== "page")) unknown(`Application-context target ${t.target} (${t.type}) lacks complete owned page coverage`);
+    if (t.context === target?.context && t.target !== omnibox && (t.target !== target.target || t.type !== "page")) unknown(`Application-context target ${t.target} (${t.type}) lacks complete owned page coverage`);
     if (t.target === target?.target && t.context !== target.context) unknown("Owned target changed browser-context identity");
   };
   initial[0].targets.forEach(inspectTarget); terminal[0].targets.forEach(inspectTarget);
+  for (const e of events) if (e.type === "browser_ui" && ["Target.targetCreated", "Target.targetInfoChanged"].includes(e.event)
+    && (e.receivedAt <= initial[0].receivedAt || e.receivedAt > terminal[0].receivedAt)) inspectTarget(e);
   if (!initial[0].targets.some((t) => t.target === target?.target && t.context === target.context)
     || !terminal[0].targets.some((t) => t.target === target?.target && t.context === target.context)) unknown("Owned page target absent from boundary inventory");
   for (const e of events.filter((e) => e.receivedAt > initial[0].receivedAt && e.receivedAt <= terminal[0].receivedAt)) {
