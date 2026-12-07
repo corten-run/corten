@@ -86,9 +86,13 @@ function fixture(t, group, flags = {}) {
   const seal = exitOne ? JSON.stringify({ schema: "benchmark-control-stream-seal/v1", registration: reg,
     lease: { id: reg.id, host: reg.host, expiresMonoNs: "4000000" }, sealedMonoNs: "2000000",
     observations: [{ sequence: 1, monoNs: "1500000", registrationSha256: digest(JSON.stringify(reg)) }] }) : "synthetic seal";
+  const terminal = { id: reg.id, nativeTerminal: true, campaign: campaignId, sealSha256: digest(seal) };
   put(closed ? "monitor-terminal.json" : "monitor-invalid.json", { binding, id: reg.id, ...(closed
-    ? { localClosed: true, remoteDrained: false, nativeTerminal: true, campaign: campaignId, sealSha256: digest(seal) }
+    ? { ...terminal, localClosed: true, remoteDrained: false }
     : { publicationRevoked: true, remoteTerminal: false }) });
+  if (exitOne) writeFileSync(join(h.local, "monitor-journal.jsonl"),
+    [[1, "registered", reg], [2, "terminal", terminal]].map(([sequence, kind, payload]) =>
+      JSON.stringify({ schema: "benchmark-control-frame/v1", id: reg.id, sequence, kind, payload }) + "\n").join(""));
   if (!closed) {
     writeFileSync(join(h.local, "operation.lock"), retainedOperation);
     writeFileSync(join(h.base, ".groups-launch.lock"), flags.foreignLock ? "{}" : retainedLaunch);
@@ -1026,6 +1030,11 @@ test("r175 sealed Browser exit one retires without qualifying and is bound at co
   assert.equal(browser.rows.find(r => r.group === "fullstack-browser").retryable, true);
   assert.equal(mixed.subject.exitOneRetirements.length, 1);
   assert.deepEqual(mixed.subject.exitOneRetirements, browser.subject.exitOneRetirements);
+  const terminalPath = join(h.local, "monitor-terminal.json"), terminalBytes = readFileSync(terminalPath);
+  const changeSeal = () => writeFileSync(terminalPath, JSON.stringify({ ...JSON.parse(terminalBytes), sealSha256: digest("different seal") }));
+  changeSeal();
+  try { await assert.rejects(admit("fullstack-browser"), /retirement is not verified/); }
+  finally { writeFileSync(terminalPath, terminalBytes); }
   const marker = join(h.local, saved.evidence, "exit-code"), markerBytes = readFileSync(marker);
   writeFileSync(marker, "2\n");
   try {
@@ -1041,6 +1050,15 @@ test("r175 sealed Browser exit one retires without qualifying and is bound at co
     assert.deepEqual(offline.subject.exitOneRetirements, mixed.subject.exitOneRetirements);
     offline.recheck();
     await assert.rejects(admit("fullstack-browser"), /ENOENT|retirement is not verified/);
+    changeSeal();
+    try {
+      await assert.rejects(admit("mixed-production"), /retirement is not verified/);
+      assert.throws(() => offline.recheck(), /retirement changed/);
+    } finally { writeFileSync(terminalPath, terminalBytes); }
+    const journal = join(h.local, "monitor-journal.jsonl"), journalBytes = readFileSync(journal);
+    writeFileSync(journal, journalBytes.subarray(0, -1));
+    try { await assert.rejects(admit("mixed-production"), /retirement is not verified/); }
+    finally { writeFileSync(journal, journalBytes); }
     const receipt = join(h.local, "failed-native-host.json"), original = readFileSync(receipt);
     appendFileSync(receipt, "\n");
     try {
@@ -1408,7 +1426,7 @@ test("the production child refuses changed exit-one custody after the successor 
     "extraction after child intent", "missing binding", "none"];
   for (const [browserExitOne, cases] of [[false, r78Cases], [true, ["archive after child intent", "missing binding", "restore unresolved slot after child intent", "none",
     "unrelated payload offline", "unrelated ordinary payload offline", "unrelated ordinary renamed host",
-    "unrelated ordinary operation lock after child intent", "unrelated receipt after child intent"]]])
+    "unrelated ordinary operation lock after child intent", "unrelated receipt after child intent", "unrelated state stage after child intent"]]])
     for (const changed of cases) await t.test(`${browserExitOne ? "r175" : "r78"}: ${changed}`, async (t) => {
     const ordinary = changed.startsWith("unrelated ordinary ");
     const renamed = changed === "unrelated ordinary renamed host";
@@ -1421,7 +1439,8 @@ test("the production child refuses changed exit-one custody after the successor 
     if (restoreSlot) renameSync(f.root, hidden);
     else assert.equal(await retire(await preview()), 1);
     const unrelated = changed.startsWith("unrelated ");
-    const payloadOffline = ordinary || changed === "unrelated payload offline";
+    const stateStage = changed === "unrelated state stage after child intent";
+    const payloadOffline = ordinary || stateStage || changed === "unrelated payload offline";
     if (payloadOffline) {
       const payloads = [join(h.local, "results.tgz"), join(h.local, h.saved().evidence)];
       for (const path of payloads) renameSync(path, path + ".offline");
@@ -1455,6 +1474,7 @@ test("the production child refuses changed exit-one custody after the successor 
         changedAfterIntent = true;
         if (restoreSlot) renameSync(hidden, f.root);
         else if (operationLock) writeFileSync(join(h.local, "operation.lock"), JSON.stringify({ pid: process.pid }));
+        else if (stateStage) writeFileSync(join(h.local, "state.json.review-control.tmp"), "", { flag: "wx" });
         else {
           const path = changed.includes("receipt") ? "failed-native-host.json"
             : changed.startsWith("archive") ? "results.tgz" : join(h.saved().evidence, "run.log");
@@ -1482,16 +1502,17 @@ test("the production child refuses changed exit-one custody after the successor 
     await assert.rejects(productionMain([round, "--state-dir", options.stateDir, "--detach", "--commit", repairCommit,
       "--ssh-key", "42", "--account-id", accountId, "--context", context, "--group", group, "--fleet", fleet.path,
       "--approve-reviewed-merged-ready", plan.approvalSha256], { ...deps, ...integrations, interrupted, providerFactory }),
-    renamed ? /historical host not proved absent/ : restoreSlot || operationLock ? /local custody or cancellation refused create before dispatch/
+    renamed ? /historical host not proved absent/ : changed.endsWith("after child intent") ? /local custody or cancellation refused create before dispatch/
       : changed === "none" || payloadOffline ? /synthetic POST reached/
       : /exit-one retirement.*(?:changed or holds custody|not bound)/);
     if (!renamed) assert.ok(afterCatalog >= 3, JSON.stringify(calls));
-    const canCreate = changed === "none" || payloadOffline && !renamed && !operationLock;
+    const canCreate = changed === "none" || payloadOffline && !renamed && !operationLock && !stateStage;
     assert.equal(creates, Number(canCreate));
     assert.equal(changedAfterIntent, changed.endsWith("after child intent"));
     const state = JSON.parse(readFileSync(statePath));
-    assert.equal(!!state.createIntentAt, canCreate || (!restoreSlot && !operationLock && changed.endsWith("after child intent")));
-    if (restoreSlot || operationLock) assert.equal(state.status, "reserved");
+    if (canCreate) assert.ok(state.createIntentAt, "unknown create outcome keeps its intent");
+    else assert.equal(state.createIntentAt, undefined);
+    assert.equal(state.status, canCreate ? "creating" : "reserved");
   });
 });
 

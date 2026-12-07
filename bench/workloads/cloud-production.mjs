@@ -532,9 +532,10 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
             catch { assert.fail("JSON API replacement reservation changed"); }
           }
         }
-        const setupIdleChecks = checkCustody(() => setupRetirements.map((row) => recheckSetupRetirement(root, row, indexedCustody)));
+        const setupIdleChecks = checkCustody(() => setupRetirements.map((row) =>
+          recheckSetupRetirement(root, row, indexedCustody, { evidence: row.group === options.group })));
         for (const row of exitOneRetirements)
-          recheckExitOneRetirement(root, row, { evidence: row.group === options.group });
+          checkCustody(() => recheckExitOneRetirement(root, row, { evidence: row.group === options.group }));
         for (const row of ordinaryScopedRetirements) checkCustody(() => recheckOrdinaryScopedRetirement(root, row));
         checkCustody(() => checkUnboundExitOne(current.fleetRoot));
         if (beforeCreate === "dispatch" && setupIdleChecks.length) {

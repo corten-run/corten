@@ -790,7 +790,7 @@ export function verifySetupRetry(saved) {
   setupRetryIdle(saved);
 }
 
-export function recheckSetupRetirement(root, row, indexedCustody) {
+export function recheckSetupRetirement(root, row, indexedCustody, { evidence = true } = {}) {
   const fleet = readFleet(row.root, row.round, { priorSelection: true });
   assert.equal(fleet.manifestSha256, row.manifestSha256, "prior setup retirement manifest changed");
   if (fleet.manifest.single) {
@@ -802,20 +802,26 @@ export function recheckSetupRetirement(root, row, indexedCustody) {
     ? readLaunchIntent(fleet).sha256 : undefined, row.launch,
     "prior setup retirement launch changed");
   const saved = readGroup(fleet, row.group);
-  assert.ok(saved.stateSha256 === row.stateSha256 && saved.state?.status === "retired" && saved.state.destroyedAt,
+  assert.ok(saved.stateSha256 === row.stateSha256 && saved.state?.status === "retired" && saved.state.destroyedAt
+    && saved.state.retirement?.kind === "setup-failed",
     "prior setup retirement reservation changed");
-  verifySetupRetry(saved);
+  if (evidence) verifySetupRetry(saved);
   const checkBatch = () => {
     const batch = fleetBatchLock(fleet.root);
     assert.equal(batch && digest(batch), row.batchSha256, "prior setup retirement fleet lock changed");
   };
-  checkBatch();
-  return () => {
-    if (!saved.state.deletionIntentAt) verifySetupRetry(saved);
+  const check = () => {
+    if (!saved.state.deletionIntentAt) {
+      if (evidence) verifySetupRetry(saved);
+      else absentLaunchLocks(saved.local, false, true);
+    }
     checkSetupRetryRecords(saved);
     checkBatch();
     setupRetryIdle(saved);
   };
+  if (evidence) checkBatch();
+  else check();
+  return check;
 }
 
 // Absence of an old ID in the provider account is necessary but not sufficient:

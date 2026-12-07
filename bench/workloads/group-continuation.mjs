@@ -13,7 +13,7 @@ import { createContradiction, createErroredCustody, createErroredReceipt, create
   exitOneReadLocks, failedExitOneCandidate, failedExitOneScope, verifyFailedExitOneRetirement, verifySettledNativeRetirement,
   verifyUnusedEvidence } from "./cloud-retirement.mjs";
 import { assertContinuationPeerGroups, continuationIndex, continuationIndexSha256, continuationPeer, differsCatalogRoster, fleetBatchLock, fleetLockSnapshot, fleetRoot, historicalChildLocks, notCreated, outside, present, readCreateQuarantine, readFleet, readGroup,
-  manifestOnly, postedContradiction, readExternalFailedHost, readLaunchIntent, readRemainingIntent, recheckCollectedGroup, recheckExternalFailedHost, recheckIndexedLaunchCustody, recheckSetupAttempt, reportBatch, sameReportBatch,
+  manifestOnly, postedContradiction, readExternalFailedHost, readLaunchIntent, readRemainingIntent, recheckCollectedGroup, recheckExternalFailedHost, recheckIndexedLaunchCustody, recheckSetupAttempt, recheckSetupRetirement, reportBatch, sameReportBatch,
   recheckExitOneRetirement, recheckOrdinaryScopedRetirement, recheckRetainedRetryHistory, replacementQuarantine, readRetiredDownload, retainedDownloadPeer, retainedReplacementIntent, settledRetainedReplacement,
   settledExitOneRetirementReceipt, verifyCollectedGroup, verifyFleet, verifySetupRetry } from "./fleet-verify.mjs";
 
@@ -308,7 +308,16 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
             }
             catch (cause) { refuseAdmission("custody-replay", new Error("unresolved custody: selected group retirement is not verified", { cause })); }
             receipt = retirementFile(state.retirement.kind);
-            if (receipt === failedSetupRetirementFile) setupRetirements.push({ root: fleet.root, round, group, manifestSha256, stateSha256, launch, batchSha256: lock });
+          }
+          if (admittedGroup && state.retirement.kind === "setup-failed") {
+            const binding = { root: fleet.root, round, group, manifestSha256, stateSha256, launch, batchSha256: lock };
+            if (!selected) {
+              const check = () => recheckSetupRetirement(root, binding, indexedCustody, { evidence: false });
+              try { check(); }
+              catch (cause) { refuseAdmission("custody-replay", new Error("unresolved custody: sibling setup retirement changed", { cause })); }
+              retainedLocks.push(check);
+            }
+            setupRetirements.push(binding);
           }
           outcome = `${state.retirement.kind}-retired`;
         } else {

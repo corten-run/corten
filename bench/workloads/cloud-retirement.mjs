@@ -1,7 +1,7 @@
 // Retirement evidence is separate from benchmark qualification. No operations on import.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { lstatSync, opendirSync, readdirSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, readdirSync, readSync } from "node:fs";
 import { dirname, join, posix, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { digest, evidenceEnvelope, evidenceFileIdentity, fileHash, physical, pinEvidenceTree, regular, scanEvidenceLines, treeHash, verifiedEvidenceTree } from "./cloud-local.mjs";
@@ -14,7 +14,7 @@ import { acknowledgedBootstrapSeal, guardianSha256, guardianSource, knownGuardia
 import { verifyControlSession, verifyControlSetupQuery } from "./cloud-control-session.mjs";
 import { verifyControlWatcher } from "./isolated/control-admission.mjs";
 import setupDrainSource from "./cloud-setup-drain-source.mjs";
-import { verifyStreamDrain, verifyStreamSeal } from "./isolated/control-stream.mjs";
+import { streamLimits, verifyStreamDrain, verifyStreamSeal } from "./isolated/control-stream.mjs";
 import { hostObservationBytes, processIdentity, processRecordKey } from "./isolated/host-observation.mjs";
 import { campaignRounds, jsonPreparationRound, nativeArtifactRoot } from "./registry.mjs";
 import { deploymentSha256 } from "./deployments.mjs";
@@ -483,6 +483,44 @@ function retirementGuardian(state, kind) {
     || state.status === "retired" && state.retirement?.kind === kind && knownGuardianSource(helper);
 }
 
+// The append-only monitor journal independently recorded the seal before writing
+// the terminal sidecar. The receipt anchors the registration and archive, not a
+// journal digest. Check the first and last frames, not the intervening progress.
+function verifyExitOneJournal(path, state, terminal) {
+  const { id, registrationSha256 } = state.control.monitor;
+  const prefix = state.round + "-";
+  assert.ok(terminal.id === id && typeof terminal.campaign === "string" && terminal.campaign.startsWith(prefix)
+    && /^[a-f0-9]{16}$/.test(terminal.campaign.slice(prefix.length)), "exit-one monitor terminal campaign differs");
+  const before = lstatSync(path);
+  assert.ok(before.isFile() && before.nlink === 1 && before.size <= streamLimits.journalBytes, "bounded exit-one monitor journal required");
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  try {
+    const stat = fstatSync(fd), { size } = stat;
+    assert.ok(stat.isFile() && stat.nlink === 1 && stat.dev === before.dev && stat.ino === before.ino
+      && size === before.size, "exit-one monitor journal changed");
+    const head = Buffer.alloc(Math.min(size, streamLimits.frameBytes + 1));
+    const start = Math.max(0, size - (streamLimits.frameBytes + 2));
+    const tail = size <= head.length ? head : Buffer.alloc(size - start);
+    assert.equal(readSync(fd, head, 0, head.length, 0), head.length);
+    if (tail !== head) assert.equal(readSync(fd, tail, 0, tail.length, start), tail.length);
+    const first = head.indexOf(10), last = tail.lastIndexOf(10, tail.length - 2);
+    assert.ok(first > 0 && last >= 0 && tail.at(-1) === 10, "incomplete exit-one monitor journal");
+    const frame = (raw, kind) => {
+      const value = JSON.parse(raw);
+      assert.deepEqual(Object.keys(value).sort(), ["id", "kind", "payload", "schema", "sequence"], "exit-one monitor frame differs");
+      assert.ok(value.schema === "benchmark-control-frame/v1" && value.id === id && value.kind === kind, "exit-one monitor frame differs");
+      return value;
+    };
+    const registered = frame(head.toString("utf8", 0, first), "registered");
+    assert.ok(registered.sequence === 1 && digest(JSON.stringify(registered.payload)) === registrationSha256,
+      "exit-one monitor journal registration differs");
+    const ended = frame(tail.toString("utf8", last + 1, tail.length - 1), "terminal");
+    assert.ok(Number.isSafeInteger(ended.sequence) && ended.sequence > 1 && ended.sequence <= 1000000, "exit-one monitor terminal sequence differs");
+    assert.deepEqual(ended.payload, { id, nativeTerminal: true, campaign: terminal.campaign, sealSha256: terminal.sealSha256 },
+      "exit-one monitor terminal differs from journal");
+  } finally { closeSync(fd); }
+}
+
 export function verifyFailedExitOneCustody(local, state, { pin = false, recordsOnly = false } = {}) {
   assert.ok(failedExitOneScope(state), "only a pinned monitored attempt can use exit-one retirement");
   assert.ok(!recordsOnly || !pin && state.status === "retired" && state.destroyedAt, "completed exit-one retirement required");
@@ -505,10 +543,12 @@ export function verifyFailedExitOneCustody(local, state, { pin = false, recordsO
   };
   publications();
   const fleetRoot = dirname(dirname(local)), launch = join(fleetRoot, "launch-intent.json"), fleet = join(fleetRoot, `fleet-${state.round}.json`);
-  const files = [launch, fleet, ...["known_hosts", ...(!recordsOnly ? ["results.tgz"] : []), "monitor-registration.json", "monitor-local-closed.json", "monitor-terminal.json"]
-    .map(name => join(local, name))];
+  const journal = join(local, "monitor-journal.jsonl");
+  const files = [launch, fleet, recordsOnly ? journal : join(local, "results.tgz"),
+    ...["known_hosts", "monitor-registration.json", "monitor-local-closed.json", "monitor-terminal.json"].map(name => join(local, name))];
   const inputs = files.map(path => [path, evidenceFileIdentity(path)]);
   const grouped = { ...groupedFailure(local, state), exitOne: true };
+  if (recordsOnly) verifyExitOneJournal(journal, state, grouped.terminal);
   assert.deepEqual(grouped.roots, ["/bench/campaign", `/bench/repo/${grouped.phases.timing}`]);
   grouped.roots.push("/bench/control");
   let tree;

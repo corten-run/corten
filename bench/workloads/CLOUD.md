@@ -2076,7 +2076,10 @@ verify the final setup query and the original control files in the extraction.
 Verified setup retirement permits a retry; it does not qualify a result.
 The retry approval binds the prior retirement, and the child rechecks it and
 its custody before recording the create intent and again before provider dispatch.
-A local refusal before contacting the provider keeps the new reservation unused;
+A different group binds the completed setup retirement's manifest, launch,
+state, receipt and custody locks at those same checks, without reading its
+archive or extraction. That check does not verify the retired group's evidence.
+A local refusal before sending the create keeps the new reservation unused;
 a missing provider reply does not count as a local refusal.
 
 ### Failed Native Custody And Retirement
@@ -2232,8 +2235,13 @@ intent and retirement receipt. The state-bound receipt, not the extracted exit
 marker, distinguishes exit-one retirement from ordinary retirement. For a
 different group, admission and dispatch check those records, the original
 reservation, and the custody locks without opening the archive or walking the
-extraction. An ordinary retirement in one of these slots still binds its locks
-and exact ID. The saved ID must still be absent from the same-account census.
+extraction. The first and last frames of the retained monitor journal must
+match the state-bound registration and terminal campaign and seal. This
+checks the separate monitor records against each other; it is not a replay of
+the archived campaign seal. A local exit-one custody refusal at dispatch
+withdraws the successor's unsent create intent. An ordinary retirement in one
+of these slots still binds its locks and exact ID. The saved ID must still be
+absent from the same-account census.
 A same-group retry after exit-one retirement still replays
 the retirement evidence at admission, and its child rechecks the archive and
 extraction fingerprint; keep those files in place for that retry. Result
