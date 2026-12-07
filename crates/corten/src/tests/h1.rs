@@ -1052,7 +1052,7 @@ fn refused_native_head_rolls_back_and_empties_the_map() {
         let mut headers = ::http::HeaderMap::with_capacity(32);
         headers.append(x.clone(), ::http::HeaderValue::from_static("1"));
         for (name, value) in &fields {
-            headers.append(name, ::http::HeaderValue::from_static(*value));
+            headers.append(name, ::http::HeaderValue::from_static(value));
         }
         headers.append(x.clone(), ::http::HeaderValue::from_static("2"));
         let capacity = headers.capacity();
