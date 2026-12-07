@@ -3106,11 +3106,15 @@ file's bytes, type, ownership and mode, atomically replaces it with the conditio
 on the binding, and reloads systemd. Neither condition stops an existing
 manager or changes SSH, PAM or session ownership.
 
-New monitored single-group continuation launches for JSON API and Fullstack
-Browser use fixed cloud-config with `ClientAliveInterval 10` and
-`ClientAliveCountMax 2` to help OpenSSH close connections whose clients no
-longer answer. This does not close healthy idle connections, and the job still
-requires zero root sessions. The operating system's running listener determines
+New monitored single-group continuation launches use fixed cloud-config with
+`ClientAliveInterval 10` for JSON API and `ClientAliveInterval 5` for Fullstack
+Browser. Both use `ClientAliveCountMax 2` to help OpenSSH close connections whose
+clients no longer answer. In a local Noble OpenSSH control, a suspended client
+left its session process for about 30 seconds at interval 10 and 15 seconds at
+interval 5 after the command finished. A responsive peer stayed open with
+either setting. The shorter Browser interval leaves room for the existing
+30-second bootstrap watcher; it does not replace a drain receipt or relax
+the root-session guard. The operating system's running listener determines
 whether keepalives take effect. The optional step follows the root-manager
 step in early `bootcmd`. Ubuntu orders that cloud-init service before `sshd.service`.
 The hook only runs while both the service and socket report inactive. It checks
@@ -3120,9 +3124,11 @@ installs them without replacing an existing file only after that check. A
 different include layout, a `Match` block, an unsupported directive spelling,
 an earlier drop-in or an unsuccessful check warns but does not fail cloud-init.
 The hook does not reload SSH or remove a published drop-in.
-The new host state records `sshKeepalive: true` so retirement binds the create
-payload, not whether the listener applied it. Existing hosts, offline handoff,
-and benchmark job, packer and unit bytes are unchanged.
+Host state records `sshKeepalive: "browser-5s"` for new monitored Browser
+allocations and `sshKeepalive: true` for the original 10-second policy, including
+existing Browser hosts. Retirement binds the corresponding create payload,
+not whether the listener applied it. Offline handoff and benchmark job, packer
+and unit bytes are unchanged.
 
 Both this handoff and the preceding `"after-start"` handoff keep the same
 quiet interval. The last login before the drain starts the
