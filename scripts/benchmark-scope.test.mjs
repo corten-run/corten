@@ -1961,7 +1961,11 @@ test("Gin-only example smoke reuse requires every example step on the exact main
   }
   for (const [paths, change] of [
     [[nuxt]], [[gin, nuxt]], [[note]], [[gin, "scripts/smoke.mjs"]],
-    [[gin], () => git("update-index", "--chmod=+x", gin)],
+    [[], () => {
+      chmodSync(join(cwd, gin), 0o755);
+      git("update-index", "--chmod=+x", gin);
+      assert.match(git("diff", "--cached", "--summary"), /^mode change 100644 => 100755 /);
+    }],
     [[gin], () => {
       rename(gin, "bench/fullstack/apps/gin/go.mod");
       git("add", ".");
@@ -1973,6 +1977,7 @@ test("Gin-only example smoke reuse requires every example step on the exact main
     git("add", ".");
     change?.();
     git("commit", "-qm", "out-of-scope input");
+    assert.equal(git("status", "--porcelain"), "", "the committed fixture must match its worktree");
     const otherHead = git("rev-parse", "HEAD");
     assert.equal(await runExampleSmoke({
       ...event, ...prEvent(merge(otherHead)), EXAMPLE_PR_HEAD: otherHead,
