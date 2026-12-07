@@ -1879,12 +1879,20 @@ instead, whatever its methods: one written as that path, or one with a parameter
 `If-None-Match` is (weakly, a list or `*`), so a proxy that marks it weak still gets a 304.
 The fixed icon uses a weak content tag that stays the same when its background-compressed
 forms become ready. A versioned file's stored Brotli or gzip tag hashes the encoded bytes.
+When Corten selects the validator, a static `304` carries the same tag as the whole `200`,
+including the weak tag of a file compressed as it is sent. Corten can settle revalidation
+after middleware returns, so middleware can see a provisional `200` that is sent as a `304`.
+Middleware that changes the tag depending on the response status must keep its own `200`
+and `304` validators consistent.
 `If-Match` is checked first, before `If-None-Match` or a range: `*` matches an existing file,
 and a list must include the strong tag of the whole representation selected for that request.
 A mismatch is a bare `412` with the
 selected ETag and `Cache-Control: private, no-store`, not the app's error page. The fixed icon
 and a whole file compressed as it is sent have weak tags, so only `*` can satisfy their
 `If-Match`. A range sent unencoded still compares against the unencoded file's strong tag.
+Corten can settle these conditions in the file handler when it already knows the coding,
+for example for a small identity file or stored gzip. If response middleware changes the
+validator on an already-settled answer, it is responsible for preserving those conditions.
 
 A file is sent with the type its extension names: scripts, styles, HTML, JSON and source maps,
 web manifests, images, fonts, `wasm`, video (`mp4`, `webm`), captions (`vtt`), text

@@ -3997,7 +3997,12 @@ rules something out.
     so only `*` can satisfy their `If-Match`. Adding a range cannot make a failed precondition
     pass; an unencoded range keeps the unencoded file's strong tag. A stored Brotli or gzip tag
     hashes the encoded bytes, since an encoder update can change
-    them without changing the URL. An old version's URL is answered
+    them without changing the URL. Automatic compression keeps the same weak validator on a
+    static `304` as on the whole `200`. Middleware that changes a validator based on the status
+    owns keeping its whole and revalidation answers consistent.
+    When the handler already knows the coding, it can settle a conditional before response
+    middleware. Middleware that changes the validator on that answer owns preserving the settlement.
+    An old version's URL is answered
     from this version's file, `no-cache`, under that file's strong tag, so a page still holding an
     old version's URLs after a deploy (a tab left open, a page a cache kept) still plays and seeks
     its clip: every deploy renames every file, so refusing those ranges would stop the clip for
