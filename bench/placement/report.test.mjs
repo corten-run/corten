@@ -15,7 +15,7 @@ import { gauss, rng } from "./model.mjs";
 import { pads } from "./pads.mjs";
 import { LIMIT } from "./pilot.mjs";
 import { declaration, EVENTS, inputs, problems, resolve } from "./plan.mjs";
-import { phaseDiagnostic, replay304Counts, report, sizing } from "./report.mjs";
+import { phaseDiagnostic, replayCountedTurns, report, sizing } from "./report.mjs";
 import { answerProof, wireProof } from "./request.mjs";
 import { schedule, shuffled, sides } from "./schedule.mjs";
 import { reading } from "./trend.mjs";
@@ -33,7 +33,7 @@ test("304 replay reconstructs the counted rows from its exact sequence of raw tu
   const raw = order.map((h, i) => `## pair ${h}\n${perf}RESULT ${100 + i} 0 0 0 0 0\n`).join("");
   const csv = Buffer.from("pair,version,requests,cycles_u,cycles_k,instructions_u,L1_icache_load_misses_u\n"
     + "1,base,102,11,22,33,44\n1,head,103,11,22,33,44\n2,head,104,11,22,33,44\n2,base,105,11,22,33,44\n");
-  const run = (log, rows = csv) => replay304Counts(Buffer.from(log), rows, 2);
+  const run = (log, rows = csv) => replayCountedTurns(Buffer.from(log), rows, 2, 304);
   assert.doesNotThrow(() => run(raw));
   assert.throws(() => run(raw.replace("RESULT 103 0 0 0 0 0", "RESULT 103 0 0 0 1 0")), /status 1/);
   assert.throws(() => run(raw.replace("RESULT 103", "RESULT 113")), /do not reproduce/);
@@ -625,23 +625,25 @@ test("declarative replay checks the generated script and sealed batch count for 
   has(old.json.refused, "did not seal the declared wire request and reply count");
 });
 
-for (const marked of [false, true]) test(`an exact 304 report with ${marked ? "placement" : "legacy"} seals requires original headers and successful raw turns`, () => {
-  const request = { method: "GET", path: "/asset", headers: ['If-None-Match: "v1"'], countStatus: 304 };
+for (const { status, marked } of [304, 206].flatMap(status => [false, true].map(marked => ({ status, marked })))) test(`an exact ${status} report with ${marked ? "placement" : "legacy"} seals requires a bound comparison and successful raw turns`, () => {
+  const request = { method: "GET", path: "/asset", countStatus: status,
+    headers: status === 304 ? ['If-None-Match: "v1"'] : ["Range: bytes=0-0"] };
   const sha = b => createHash("sha256").update(b).digest("hex");
   const rawHeaders = "HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\n\r\n";
-  const empty = sha("").slice(0, 16), bodies = `body 0 bytes as received, sha256 ${empty} A and ${empty} B\n`;
+  const body = status === 304 ? "" : "x", bodyDigest = sha(body).slice(0, 16);
+  const bodies = `body ${body.length} bytes as received, sha256 ${bodyDigest} A and ${bodyDigest} B\n`;
   const runId = marked ? `sealed-v1-${RUN}` : RUN;
   const digest = name => Buffer.from(name.padEnd(32, ".")).toString("hex");
-  const wire = marked ? answerProof({ request, status: 304, mask: [] }) : wireProof(request);
+  const wire = marked ? answerProof({ request, status, mask: [] }) : wireProof(request);
   const evidence = (put, a, { verification, placement } = {}) => {
     const seal = JSON.stringify({ outcome: "same", diff: sha(""), bodies: sha(bodies),
-      wire, headers304: Array(3).fill(sha(rawHeaders)), verification, placement }) + "\n";
-    for (const name of ["A", "A-again", "B"]) put(join(a, `${name}.raw-headers`), rawHeaders);
+      wire, ...(status === 304 ? { headers304: Array(3).fill(sha(rawHeaders)) } : {}), verification, placement }) + "\n";
+    if (status === 304) for (const name of ["A", "A-again", "B"]) put(join(a, `${name}.raw-headers`), rawHeaders);
     for (const [file, text] of [["bodies.txt", bodies], ["diff.txt", ""], ["handoff.json", seal], ["verdict.txt", "answers: same\n"]]) put(join(a, file), text);
     return sha(seal);
   };
   const dir = results({ runId,
-    edit: p => { Object.assign(p.workloads[0], { request, status: 304 }); },
+    edit: p => { Object.assign(p.workloads[0], { request, status }); },
     touch: (res, put, r) => {
       const bins = new Set();
       for (const { comparison, i } of r.schedule) {
@@ -675,11 +677,13 @@ for (const marked of [false, true]) test(`an exact 304 report with ${marked ? "p
   const good = report(dir);
   assert.equal(good.exit, 0, good.md);
   const p = join(dir, "change-plain", "p001"), header = join(p, "answers", "B.raw-headers"), raw = join(p, "raw-plain.log");
-  writeFileSync(header, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
-  const changed = report(dir);
-  assert.equal(changed.exit, 1);
-  has(changed.json.problems["change-plain"], "headers do not match the 304 seal");
-  writeFileSync(header, rawHeaders);
+  if (status === 304) {
+    writeFileSync(header, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+    const changed = report(dir);
+    assert.equal(changed.exit, 1);
+    has(changed.json.problems["change-plain"], "headers do not match the 304 seal");
+    writeFileSync(header, rawHeaders);
+  }
   writeFileSync(raw, readFileSync(raw, "utf8").replace("RESULT 100000 0 0 0 0 0", "RESULT 100000 0 0 0 1 0"));
   const failed = report(dir);
   assert.equal(failed.exit, 1);
