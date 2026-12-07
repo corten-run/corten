@@ -79,7 +79,11 @@ elif [ -z "$suffix" ] && [ "$status" = 101 ] && [ "$diagnostic" = 10 ]; then
     build
     capability=without
 else
-    echo "build.sh: the feature-on build failed without establishing that App::own_http1 is absent" >&2
+    if [ -n "$suffix" ]; then
+        echo "build.sh: --strict-pipelining build failed (requires App::strict_pipelining); not retrying" >&2
+    else
+        echo "build.sh: the feature-on build failed without establishing that App::own_http1 is absent" >&2
+    fi
     [ "$status" = 0 ] && exit 1
     exit "$status"
 fi
@@ -100,6 +104,9 @@ if [ "$capability" = with ]; then
         unset HOSTS PROBE_ALLOCATOR PROBE_IDLE_MEMORY PROBE_OWN_HTTP1 PROBE_ACCESS_LOG
         "$directory/target/release/probe" 0 check-mode
         PROBE_OWN_HTTP1=1 "$directory/target/release/probe" 0 check-mode
+        if [ -n "$suffix" ]; then
+            PROBE_OWN_HTTP1=1 "$directory/target/release/probe" 0 check-mode --strict-pipelining
+        fi
     )
 fi
 

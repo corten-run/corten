@@ -397,11 +397,22 @@ sh bench/request-cost/build.sh <commit> <directory> --strict-pipelining
 node bench/request-cost/count.mjs <directory>/bin/<commit>-strict --cpu <cpu> --depth 16 --strict-pipelining
 ```
 
-The flag selects only `get-own` and `pipeline-own`, and requires the probe to acknowledge strict
-mode on its `READY` line. Compare answers first with `--answers` as usual. For an on/off comparison,
-run that same binary again without `--strict-pipelining`, selecting `--cases get-own,pipeline-own`.
-Strict JSON readings use a `-strict` case suffix and are not ordinary comparison inputs.
-The hosted comparison uses the standard builds and does not select this mode.
+The build checks that a queued pipeline is flushed once per complete answer in strict mode. The
+count flag selects only `get-own` and `pipeline-own`, and requires the running probe to acknowledge
+strict mode on its `READY` line. Compare answers before counting, with the same binary and distinct
+capture directories:
+
+```sh
+node bench/request-cost/count.mjs <directory>/bin/<commit>-strict --cpu <cpu> --cases get-own,pipeline-own --answers answers-off
+node bench/request-cost/count.mjs <directory>/bin/<commit>-strict --cpu <cpu> --strict-pipelining --answers answers-on
+cmp answers-off/get-own.http answers-on/get-own-strict.http
+cmp answers-off/pipeline-own.http answers-on/pipeline-own-strict.http
+```
+
+For the off count, likewise omit `--strict-pipelining` and select `--cases get-own,pipeline-own`.
+Strict JSON readings, captures (including `.unsupported`), and capture digests use a `-strict`
+case suffix and are not ordinary comparison inputs. The hosted comparison uses the standard
+builds and does not select this mode.
 
 ### Allocator diagnostics
 

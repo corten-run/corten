@@ -233,6 +233,8 @@ async fn check_mode(address: std::net::SocketAddr, own: bool) -> std::io::Result
 #[cfg(feature = "own-http1")]
 mod fin_reply;
 mod stalled_offer;
+#[cfg(feature = "strict-pipelining")]
+mod strict_check;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -241,8 +243,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let port: u16 = args.get(1).ok_or(usage)?.parse()?;
     let strict = match args.get(3).map(String::as_str) {
         None => false,
-        Some("--strict-pipelining") if args[2] == "api" => true,
-        Some(_) => return Err("--strict-pipelining is supported only with the api configuration".into()),
+        Some("--strict-pipelining") if matches!(args[2].as_str(), "api" | "check-mode") => true,
+        Some(_) => return Err("--strict-pipelining is supported only with the api and check-mode configurations".into()),
     };
     if args.get(2).is_some_and(|name| name == "rebuilt") {
         if own_http1()? {
@@ -282,6 +284,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("the probe was not built with strict pipelining".into());
     }
     let app = access_log(app)?;
+    #[cfg(feature = "strict-pipelining")]
+    if strict && args[2] == "check-mode" {
+        strict_check::check(app).await?;
+        eprintln!("connection check passed (strict_pipelining=on)");
+        return Ok(());
+    }
     #[cfg(feature = "own-http1")]
     if args[2] == "fin-reply" {
         if !own {

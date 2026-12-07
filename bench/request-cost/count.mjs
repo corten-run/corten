@@ -77,6 +77,7 @@ const cpu = values.cpu;
 const CAPTURE_MS = 10_000;
 // The case's column: 14 wide, as it was before any case's name was longer, or the longest's and two.
 const label = (/** @type {string} */ name) => strict ? `${name} (strict)` : cases[name]?.afterPost || cases[name]?.stalledOffer ? `${name} (per connection)` : name;
+const caseName = (/** @type {string} */ name) => strict ? `${name}-strict` : name;
 const width = Math.max(14, ...names.map((name) => label(name).length + 2));
 
 const scratch = mkdtempSync(join(tmpdir(), "request-cost-"));
@@ -120,7 +121,7 @@ async function count() {
 
 /** What a line of `--json` opens with: the run it is of. @param {string} kind @param {string} name */
 function of(kind, name) {
-  return { kind, case: strict ? `${name}-strict` : name, depth, requests: sent(COUNTED, depth) };
+  return { kind, case: caseName(name), depth, requests: sent(COUNTED, depth) };
 }
 
 /** Says that the probe could not run a case, which has no figure. @param {string} kind @param {string} name @param {Error} error */
@@ -187,7 +188,7 @@ async function answers(/** @type {string} */ directory) {
   mkdirSync(directory, { recursive: true });
   // If a probe refuses or stops early, no old answer may stand in for a selected case.
   for (const name of names) {
-    for (const suffix of ["http", "unsupported"]) rmSync(join(directory, `${name}.${suffix}`), { force: true });
+    for (const suffix of ["http", "unsupported"]) rmSync(join(directory, `${caseName(name)}.${suffix}`), { force: true });
   }
   // Preserve the order within each group, but leave every kept capture before a turnover
   // capture can spend time waiting for a probe or its EOF.
@@ -229,11 +230,11 @@ async function capture(directory, name) {
     }
     await probe.stop();
     deadline.throwIfAborted();
-    writeAnswer(directory, `${name}.http`, bytes);
+    writeAnswer(directory, `${caseName(name)}.http`, bytes);
   } catch (error) {
     if (deadline.aborted) throw new Error(`capture did not finish within ${CAPTURE_MS / 1000} s`);
     if (!(error instanceof WithoutOwnHttp1)) throw error;
-    writeAnswer(directory, `${name}.unsupported`, `${error.message}\n`);
+    writeAnswer(directory, `${caseName(name)}.unsupported`, `${error.message}\n`);
   } finally {
     await probe?.stop();
   }
