@@ -1791,6 +1791,51 @@ for (const scenario of ["different group", "named replacement", "named replaceme
 
 });
 
+test("independent approved detach plans once under both locks and consumes only the exact approval", { timeout: 60000 }, async (t) => {
+  const group = "localized-marketplace", p = fixture(t, "success", group);
+  const root = path.join(p.h.base, group), lock = path.join(root, ".fleet-operation.lock");
+  const outer = path.join(p.h.base, continuationLock), intent = path.join(root, "launch-intent.json");
+  const args = ["r21", "--continuation-root", p.h.base, "--group", group];
+  fs.writeFileSync(path.join(p.h.base, "index.json"), "[]");
+  const plans = [], { catalogProvider } = p.deps;
+  let change = false, placements = 0;
+  p.deps.plan = async (options, deps) => {
+    plans.push([fs.existsSync(outer), fs.existsSync(lock)]);
+    const result = await productionPlan(options, { ...deps, roleCheck: () => [] });
+    if (!change) return result;
+    const subject = { ...result.subject, declaration: "different synthetic action" };
+    return { ...result, subject, approvalSha256: digest(JSON.stringify(subject)) };
+  };
+  p.deps.catalogProvider = (...args) => { placements++; return catalogProvider(...args); };
+  assert.equal(await fleetMain([...args, "--prepare", "--commit", commit, "--ssh-key", "42", "--account-id", accountId,
+    "--context", context], p.deps), 3);
+  const detach = [...args, "--detach"];
+  assert.equal(await fleetMain([...detach, "--print-approval"], p.deps), 3);
+  const { approvalSha256, subject } = p.output.at(-1);
+  assert.deepEqual(plans.splice(0), [[false, false]]);
+  const approved = [...detach, "--approve-reviewed-merged-ready", approvalSha256];
+  const posts = () => p.events().filter(({ method }) => method === "POST");
+  change = true;
+  const before = placements;
+  await assert.rejects(fleetMain(approved, p.deps), /fleet-exact-approval-required/);
+  const stalePlans = plans.splice(0);
+  assert.equal(placements, before, "stale approval cannot reach placement");
+  assert.deepEqual(fs.readdirSync(root), ["fleet-r21.json"]);
+  assert.ok(!fs.existsSync(outer));
+  assert.deepEqual(p.workers, []);
+  assert.deepEqual(posts(), []);
+  change = false;
+  assert.equal(await fleetMain(approved, p.deps), 3);
+  assert.deepEqual(plans, [[true, true]]);
+  assert.equal(placements, before + 1);
+  assert.equal(fs.readFileSync(intent, "utf8"), JSON.stringify({
+    schema: "benchmark-group-fleet-staged-launch-intent/v1", approvalSha256, subject,
+  }, null, 2) + "\n");
+  assert.equal(p.workers.length, 1);
+  assert.deepEqual(posts().map((row) => row.group), [group]);
+  assert.deepEqual(stalePlans, [[true, true]]);
+});
+
 test("independent continuation admits two remote-active hosts and collects a failed terminal host without waiting for its peer", { timeout: 90000 }, async (t) => {
   const p = fixture(t, "independent-overlap"), first = "json-api", second = "localized-marketplace", denied = "catalog-page";
   fs.writeFileSync(path.join(p.h.base, "index.json"), "[]");
