@@ -2482,14 +2482,47 @@ where
         let watch = held.clock.as_ref().map(crate::watch::Clock::watch);
         let bound = held.bounds.then(|| Arc::new(Bound::new()));
         let connection = Connection { router: router.clone(), peer, watch: watch.clone(), bound: bound.clone() };
-        let (alive, mut stop, wrap) = (alive.clone(), stop.clone(), wrap.clone());
+        let (alive, stop, wrap) = (alive.clone(), stop.clone(), wrap.clone());
         if let Some(OwnHttp1 { head, clock }) = held.own {
             let own = OwnConnection { head, clock, watch, bound, permit, alive, stop };
             // Keep the task's timer for its requests' deadlines, as hyper's connection does.
             own.spawn(wrap, io, connection);
-            continue;
+        } else {
+            let hyper = HyperConnection { http: http.clone(), watch, bound, permit, alive, stop };
+            hyper.spawn(wrap, io, connection);
         }
-        let http = http.clone();
+    }
+    drop(listener);
+    drop(alive);
+    let mut cut = 0;
+    while closed.recv().await.is_some() {
+        cut += 1;
+    }
+    cut
+}
+
+struct HyperConnection {
+    http: hyper::server::conn::http1::Builder,
+    watch: Option<Arc<crate::watch::Watch>>,
+    bound: Option<Arc<Bound>>,
+    permit: Option<tokio::sync::OwnedSemaphorePermit>,
+    alive: tokio::sync::mpsc::Sender<()>,
+    stop: tokio::sync::watch::Receiver<Option<Closing>>,
+}
+
+impl HyperConnection {
+    // Both accept loops use the same task and service types. Compiling two versions changed
+    // inlining in hyper even with per-core serving off.
+    #[inline(always)]
+    fn spawn<W, Raw, F, Io, E, D>(self, wrap: Arc<W>, io: Raw, connection: Connection)
+    where
+        Raw: Send + 'static,
+        W: Fn(Raw) -> F + Send + Sync + 'static,
+        F: Future<Output = Result<(Io, D), E>> + Send + 'static,
+        Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+        D: ConnectionData,
+    {
+        let Self { http, watch, bound, permit, alive, mut stop } = self;
         tokio::spawn(async move {
             // `permit` is held by the task until the step is done, then by the IO (`Watched`).
             // The step, until it is done, the clock expires the connection or shutdown begins.
@@ -2568,13 +2601,6 @@ where
             }
         });
     }
-    drop(listener);
-    drop(alive);
-    let mut cut = 0;
-    while closed.recv().await.is_some() {
-        cut += 1;
-    }
-    cut
 }
 
 #[cfg(test)]
