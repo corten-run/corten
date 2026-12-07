@@ -757,8 +757,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         let bytes = self.inbox.take(scanned.len);
         let http11 = scanned.http11;
         let mut body = None;
-        let Head { parts, keep_alive } =
-            head::build(&bytes, scanned, &self.indices, &mut self.cached, &mut body, &mut self.switch, self.tunnels)?;
+        let mut head = head::build(&bytes, scanned, &self.indices, &mut self.cached, &mut body)?;
+        head.offer(&mut self.switch, self.tunnels);
+        let Head { parts, keep_alive, .. } = head;
         self.http11 = http11;
         let asked = Asked { head: parts.method == Method::HEAD, http11, keep_alive };
         let answering = if let Some(said) = body {
@@ -2408,7 +2409,8 @@ mod tests {
         let scanned = head::scan(conn.inbox.data(), conn.limit, &mut conn.indices).unwrap().expect("a whole head");
         let bytes = conn.inbox.take(scanned.len);
         let mut said = None;
-        let made = head::build(&bytes, scanned, &conn.indices, &mut None, &mut said, &mut conn.switch, false).unwrap();
+        let mut made = head::build(&bytes, scanned, &conn.indices, &mut None, &mut said).unwrap();
+        made.offer(&mut conn.switch, false);
         let before = FEEDS.get();
         let request = conn.request(made.parts, said.expect("a body"), bytes.len());
         let fed = FEEDS.get() > before;

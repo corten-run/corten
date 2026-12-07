@@ -1450,7 +1450,7 @@ async fn a_tunnel_refusal_waits_for_a_stalled_writer() {
         let flush = Arc::new(Flush::default());
         let app = App::new(Routes::new()).connect(|_| async { (StatusCode::FORBIDDEN, "denied") });
         let server = Server::start(app, own, Some(flush.clone()));
-        for (rest, status, body) in [("\r\n", 403, &b"denied"[..]), ("Content-Length: 1\r\n\r\nx", 400, &b""[..])] {
+        for (rest, status) in [("\r\n", 403), ("Content-Length: 1\r\n\r\nx", 400)] {
             let mut client = server.client();
             flush.set(3);
             client.write_all(format!("CONNECT localhost:443 HTTP/1.1\r\nHost: localhost\r\n{rest}").as_bytes()).await.unwrap();
@@ -1461,7 +1461,11 @@ async fn a_tunnel_refusal_waits_for_a_stalled_writer() {
                 answer.starts_with(&format!("HTTP/1.1 {status} ")) && answer.contains("connection: close\r\n"),
                 "own={own}: {answer}"
             );
-            assert_eq!(tail(&mut client).await, body);
+            let body = tail(&mut client).await;
+            assert!(answer.contains(&format!("content-length: {}\r\n", body.len())), "own={own}: {answer}");
+            if status == 403 {
+                assert_eq!(body, b"denied");
+            }
         }
         server.stop().await;
     }

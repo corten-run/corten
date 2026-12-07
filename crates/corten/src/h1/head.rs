@@ -163,6 +163,17 @@ pub(crate) struct Head {
     pub parts: http::request::Parts,
     /// The connection may go on to another request after this one.
     pub keep_alive: bool,
+    /// A possible protocol switch, and whether the client still expects 100 Continue.
+    offer: Option<bool>,
+}
+
+impl Head {
+    #[inline]
+    pub(super) fn offer(&mut self, switch: &mut Option<super::SwitchRequest>, tunnels: bool) {
+        if let Some(expects) = self.offer {
+            switch_request(switch, &mut self.parts, expects, tunnels);
+        }
+    }
 }
 
 /// What a head says of its request's body.
@@ -324,8 +335,6 @@ pub(crate) fn build(
     indices: &[Indices],
     cached: &mut Option<HeaderMap>,
     body: &mut Option<Said>,
-    switch: &mut Option<super::SwitchRequest>,
-    tunnels: bool,
 ) -> Result<Head, Refusal> {
     let Scanned { method, target, http11, .. } = scanned;
     let target = bytes.slice(target.0..target.1);
@@ -422,10 +431,7 @@ pub(crate) fn build(
         Version::HTTP_10
     };
     parts.headers = headers;
-    if may_switch {
-        switch_request(switch, &mut parts, expects && framing != Framing::None, tunnels);
-    }
-    Ok(Head { parts, keep_alive })
+    Ok(Head { parts, keep_alive, offer: may_switch.then_some(expects && framing != Framing::None) })
 }
 
 #[cold]
@@ -950,7 +956,7 @@ mod tests {
             let bytes = Bytes::from(format!("{method} {target} HTTP/1.1\r\nHost: localhost\r\n\r\n"));
             let mut indices = Vec::new();
             let scanned = scan(&bytes, 1024, &mut indices).unwrap().unwrap();
-            let result = build(&bytes, scanned, &indices, &mut None, &mut None, &mut None, false);
+            let result = build(&bytes, scanned, &indices, &mut None, &mut None);
             let expected = http::Uri::from_maybe_shared(Bytes::from_static(target.as_bytes())).map_err(|_| Refusal::Bad);
             let text = |uri: &http::Uri| uri.path_and_query().map(|both| both.as_str().to_owned());
             let expected = expected.map(|uri| (Method::from_bytes(method.as_bytes()).unwrap(), text(&uri), uri));
@@ -1025,7 +1031,7 @@ mod tests {
             let mut indices = Vec::new();
             let scanned = scan(&bytes, 1024, &mut indices).unwrap().unwrap();
             let mut switch = None;
-            build(&bytes, scanned, &indices, &mut None, &mut None, &mut switch, tunnels).unwrap();
+            build(&bytes, scanned, &indices, &mut None, &mut None).unwrap().offer(&mut switch, tunnels);
             assert!(if tunnels {
                 matches!(switch, Some(super::super::SwitchRequest::Offered(offer)) if offer.tunnel)
             } else {
@@ -1043,7 +1049,7 @@ mod tests {
                     let mut indices = Vec::new();
                     let scanned = scan(&sent, 1024, &mut indices).unwrap().unwrap();
                     let mut switch = None;
-                    build(&sent, scanned, &indices, &mut None, &mut None, &mut switch, true).unwrap();
+                    build(&sent, scanned, &indices, &mut None, &mut None).unwrap().offer(&mut switch, true);
                     let offers = method == "GET" && version == "HTTP/1.1" && name != "x-upgrade";
                     assert_eq!(
                         matches!(&switch, Some(super::super::SwitchRequest::Offered(offer)) if !offer.tunnel),
@@ -1069,7 +1075,7 @@ mod tests {
             let mut indices = Vec::new();
             let scanned = scan(&head, 1 << 16, &mut indices).unwrap().unwrap();
             let mut body = None;
-            build(&head, scanned, &indices, &mut None, &mut body, &mut None, false).map(|head| {
+            build(&head, scanned, &indices, &mut None, &mut body).map(|head| {
                 let lengths = head.parts.headers.get_all(header::CONTENT_LENGTH).iter().count();
                 let (framing, expects) = body.map_or((Framing::None, false), |said| (said.framing, said.expects));
                 (framing, head.keep_alive, expects, lengths)
