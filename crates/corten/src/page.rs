@@ -228,7 +228,9 @@ impl Mode {
         if *method == http::Method::CONNECT {
             return DOCUMENT;
         }
-        let asked = headers.map_or(((Mode::Data, false), false), |headers| Self::read(headers, check_html));
+        // Only the stages of a mounted API omit the headers. The tunnel endpoint is app-scoped.
+        let Some(headers) = headers else { return ((Mode::Data, false), false) };
+        let asked = Self::read(headers, check_html);
         if asked != DOCUMENT && extensions.get::<crate::upgrade::TunnelRoute>().is_some() {
             DOCUMENT
         } else {
