@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
-import { classifyNoJSRequests, contradictsPreWireIcon, defaultIconForDocument, nativeNetworkRequests } from "./lifecycle.mjs";
+import { classifyNoJSRequests, defaultIconForDocument, nativeNetworkEvent, nativeNetworkRequests } from "./lifecycle.mjs";
 import { astroClientRouterPath, astroClientRouterSha256, svelteKitDataProof, svelteKitDataType } from "./navigation.mjs";
 import { nativeOriginId } from "./cancellations.mjs";
 import { encodedSha256 } from "./json-records.mjs";
@@ -55,13 +55,13 @@ function nativeRequestClock(events) {
   const earliestHost = (row) => earliest + row.at * 1000;
   const latestHost = (row) => Math.min(row.receivedAt, latest + row.at * 1000);
   const observedAfterNativeStart = (row) => finite(row.at) && earliestHost(row) <= row.receivedAt;
+  const dispatchedAfter = (row, actionAt) => observedAfterNativeStart(row) && earliestHost(row) > actionAt;
   // The response clock was matched to its independent network-stack receipt.
   const startedAfter = ({ dispatch, response }, actionAt) => {
     const at = response?.timing?.requestTime;
-    return finite(at) && earliestHost({ at }) > actionAt && earliestHost(dispatch) > actionAt
-      && observedAfterNativeStart(dispatch);
+    return finite(at) && earliestHost({ at }) > actionAt && dispatchedAfter(dispatch, actionAt);
   };
-  return { startedAfter, latestHost, observedAfterNativeStart };
+  return { dispatchedAfter, startedAfter, latestHost, observedAfterNativeStart };
 }
 
 // This exact compiled Home route module is the only additional request proved
@@ -363,8 +363,7 @@ export function reconcileNativeNetwork(evidence, documentNavigation = evidence.d
         const icons = new Set(network.browserAttempts.map(({ dispatch }) => dispatch.request));
         for (let i = events.length; i < closed.length; i++) {
           const r = closed[i];
-          const repeatedDispatch = r?.event === "Network.requestWillBeSent";
-          need(!((repeatedDispatch || contradictsPreWireIcon(r?.event)) && icons.has(r.request)),
+          need(!(nativeNetworkEvent(r) && icons.has(r.request)),
           "Post-seal network receipt contradicts a pre-wire icon attempt");
         }
       }
@@ -374,8 +373,9 @@ export function reconcileNativeNetwork(evidence, documentNavigation = evidence.d
       if (finite(c?.landingSettledAt)) phases.push({
         start: c.navigation?.at, end: c.landingSettledAt, sample: c.after, observer: c.landingResources?.observer, path: c.navigation?.path,
       });
+      const iconClock = network.browserAttempts.length ? nativeRequestClock(events) : null;
       for (const { dispatch, terminal } of network.browserAttempts) {
-        const matches = phases.filter(({ start, end }) => finite(start) && finite(end) && start <= dispatch.receivedAt
+        const matches = phases.filter(({ start, end }) => finite(start) && finite(end) && iconClock?.dispatchedAfter(dispatch, start)
           && terminal.receivedAt <= end && end <= j.boundaries.terminalStartedAt);
         const { sample, observer, path } = matches[0] ?? {};
         // Home can begin before the old document leaves. The time window

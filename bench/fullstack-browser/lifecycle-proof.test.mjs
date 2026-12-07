@@ -129,6 +129,8 @@ test("reconcile only Chromium's default icon attempt canceled before the HTTP st
         assert.equal(reconcileNativeNetwork({ ...e, steps: [{ ...e.steps[0], dom: otherObserver }] }, !js).outcome, "unknown",
           "The phase cannot use a matching loader observed by a different DOM read");
         for (const mutate of [
+          (copy) => { copy.events.find((x) => x.request === dispatch.request && x.event === dispatch.event).at =
+            copy.events.find((x) => x.event === "native-clock-sample" && x.phase === "initial-native-clock").at; },
           (copy) => { copy.events.find((x) => x.request === dispatch.request && x.event === dispatch.event).prefetchPurpose = true; },
           (copy) => { copy.events.find((x) => x.request === dispatch.request && x.event === dispatch.event).linkPreload = true; },
           (copy) => { copy.events.find((x) => x.request === dispatch.request && x.event === dispatch.event).urlSha256 = "0".repeat(64); },
@@ -208,6 +210,7 @@ test("Home's pre-wire icon needs the landing document and no later response", { 
       ["late request extra info", false, "Network.requestWillBeSentExtraInfo"],
       ["late response extra info", false, "Network.responseReceivedExtraInfo"],
       ["late response", false, "Network.responseReceived"],
+      ["late contradictory terminal", false, "Network.loadingFailed"],
       ["late redirect with same request ID", false, "Network.requestWillBeSent"],
       ["late redirect with unrelated request ID", false, "Network.requestWillBeSent", true]];
     for (const [name, old, lateReceipt, unrelated] of cases) await t.test(name, async (control) => {
@@ -220,6 +223,7 @@ test("Home's pre-wire icon needs the landing document and no later response", { 
           assert.ok(icon);
           this.cdp.emit(lateReceipt, { requestId: unrelated ? "unrelated-redirect" : icon.request, frameId: icon.frame, loaderId: icon.loader,
             type: icon.type, timestamp: icon.at, statusCode: 204, headers: {}, response: { status: 204, headers: {} },
+            canceled: false, errorText: "net::ERR_CONNECTION_RESET",
             ...(lateReceipt === "Network.requestWillBeSent" ? { wallTime: icon.wall / 1000, documentURL: base + icon.document.path,
               request: { method: "GET", url: base + "/redirected-test-icon", headers: {} }, initiator: { type: "other" },
               redirectResponse: { url: base + "/favicon.ico", status: 302 } } : {}) });
@@ -250,7 +254,7 @@ test("Home's pre-wire icon needs the landing document and no later response", { 
       if (lateReceipt) {
         const request = unrelated ? "unrelated-redirect" : icon.request;
         assert.equal(j.events.filter((r) => r.event === lateReceipt && r.request === request).length,
-          Number(!unrelated && lateReceipt === "Network.requestWillBeSent"));
+          Number(!unrelated && ["Network.requestWillBeSent", "Network.loadingFailed"].includes(lateReceipt)));
         const receipt = evidence.harnessClosedLifecycle.events.slice(j.events.length).find((r) =>
           r.event === lateReceipt && r.request === request);
         assert.ok(receipt?.receivedAt >= j.boundaries.endedAt);
@@ -262,6 +266,13 @@ test("Home's pre-wire icon needs the landing document and no later response", { 
       assert.equal(reconcileNativeNetwork(saved, false).outcome, expected === "unknown" ? "unknown" : "reconciled");
       if (old) assert.match(replay.reason, /Native-only icon attempt lacks an in-window/);
       else if (!lateReceipt) {
+        const earlyDispatch = structuredClone(saved);
+        for (const copy of [earlyDispatch.platformLifecycle, earlyDispatch.harnessClosedLifecycle]) {
+          const opening = copy.events.find((r) => r.event === "native-clock-sample" && r.phase === "initial-native-clock");
+          copy.events.find((r) => r.event === icon.event && r.request === icon.request).at = opening.at;
+        }
+        assert.equal(replayJSReplacement(earlyDispatch, profile, settings).outcome, "unknown",
+          "a native dispatch before the action does not gain ownership from late event delivery");
         const journal = saved.platformLifecycle, end = journal.boundaries.terminalStartedAt, start = cleanup.landingSettledAt;
         assert.ok(start < end);
         const moved = journal.events.filter((e) => e.request === icon.request && [icon.event, terminal.event].includes(e.event));

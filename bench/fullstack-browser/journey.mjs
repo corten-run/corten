@@ -15,7 +15,7 @@ import { labels } from "../marketplace/records.mjs";
 import { leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, replacementHome, writeDestination } from "./navigation.mjs";
 import { mutationProbes } from "./probes.mjs";
 import { hotwireResourceObserverSource, installResourceObserver, leptosResourceObserverSource, nuxtResourceObserverSource, ResourceAudit } from "./resources.mjs";
-import { PlatformLifecycle, validatePlatformRetirement, classifyNoJSRequests, hotwireProgressPending, hotwireRenderFramePending } from "./lifecycle.mjs";
+import { PlatformLifecycle, validatePlatformRetirement, classifyNoJSRequests, hotwireProgressPending, hotwireRenderFramePending, nativeNetworkEvent } from "./lifecycle.mjs";
 import { BindingLinkObserver } from "./binding-links.mjs";
 import { beginBindingWindow, bindingFormSelector, finishBindingWindow, nuxtActionWriteEndpoint, nuxtBindingReceiptSha256, replayActionBinding } from "./binding-window.mjs";
 import { inspectScopedBinding } from "./scopes.mjs";
@@ -43,8 +43,6 @@ function lateHomeBinding(evidence, events) {
     && r.sameDocumentOrigin === true && r.redirectStatus === null)) return;
   return binding;
 }
-
-const nativeNetworkEvent = ({ event }) => event.startsWith("Network.") || event === "native-response-body" || event === "native-document-body";
 
 // A semantic DOM observation, not an application-provided "hydrated" mark.
 export function semanticSignature() {
