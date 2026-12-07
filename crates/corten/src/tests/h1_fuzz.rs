@@ -3670,7 +3670,7 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
         } else {
             (
                 "without `compress` (as the default features build it)",
-                (256_132, 1_686, [233, 8, 59, 283, 112, 28, 0, 3, 960, 0], 36, 1, 0),
+                (256_260, 1_558, [232, 8, 59, 269, 0, 26, 0, 3, 961, 0], 35, 1, 0),
             )
         };
         let limit_or_grammar = all.listed

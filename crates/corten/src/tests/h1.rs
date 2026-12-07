@@ -4849,7 +4849,7 @@ fn a_header_name_http_refuses_is_refused() {
         let bytes = Bytes::from(format!("{request}{name}: v\r\n\r\n"));
         let (at, end) = (request.len(), request.len() + name.len());
         let scanned = Scanned { len: bytes.len(), method: ::http::Method::GET, target: (4, 5), http11: true };
-        let made = build(&bytes, scanned, &[(at, end, end + 2, end + 3)], &mut None, &mut None, &mut None);
+        let made = build(&bytes, scanned, &[(at, end, end + 2, end + 3)], &mut None, &mut None, &mut None, false);
         assert!(matches!(made, Err(Refusal::Bad)), "{name:?}");
     }
 }
