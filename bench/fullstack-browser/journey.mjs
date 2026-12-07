@@ -15,7 +15,7 @@ import { labels } from "../marketplace/records.mjs";
 import { leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, replacementHome, writeDestination } from "./navigation.mjs";
 import { mutationProbes } from "./probes.mjs";
 import { hotwireResourceObserverSource, installResourceObserver, leptosResourceObserverSource, nuxtResourceObserverSource, ResourceAudit } from "./resources.mjs";
-import { PlatformLifecycle, validatePlatformRetirement, classifyNoJSRequests, hotwireProgressPending, hotwireRenderFramePending } from "./lifecycle.mjs";
+import { PlatformLifecycle, validatePlatformRetirement, classifyNoJSRequests, hotwireProgressPending, hotwireRenderFramePending, nativeNetworkEvent } from "./lifecycle.mjs";
 import { BindingLinkObserver } from "./binding-links.mjs";
 import { beginBindingWindow, bindingFormSelector, finishBindingWindow, nuxtActionWriteEndpoint, nuxtBindingReceiptSha256, replayActionBinding } from "./binding-window.mjs";
 import { inspectScopedBinding } from "./scopes.mjs";
@@ -43,8 +43,6 @@ function lateHomeBinding(evidence, events) {
     && r.sameDocumentOrigin === true && r.redirectStatus === null)) return;
   return binding;
 }
-
-const nativeNetworkEvent = ({ event }) => event.startsWith("Network.") || event === "native-response-body" || event === "native-document-body";
 
 // A semantic DOM observation, not an application-provided "hydrated" mark.
 export function semanticSignature() {
@@ -230,8 +228,9 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     const beforeClose = performance.now();
     if (bindings) try { await bindings.close(); } catch (error) { evidence.failures.push(`Binding observer detach: ${error.message}`); }
     try {
-      await closeObservedContext(browser, context, observation);
-      evidence.cleanup = { contextClosed: !browser.contexts().includes(context), closeMs: performance.now() - beforeClose,
+      const { closeStartedAt, closeCompletedAt } = await closeObservedContext(browser, context, observation);
+      evidence.cleanup = { contextClosed: !browser.contexts().includes(context), closeMs: closeCompletedAt - beforeClose,
+        closeStartedAt, closeCompletedAt,
         nativePageScope: evidence.nativeCleanup ?? null };
     } catch (e) { evidence.cleanup = { contextClosed: false, error: e.message, nativePageScope: null }; evidence.failures.push("Browser context cleanup failed"); }
   };
@@ -617,6 +616,14 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       else if (!documentResources.actions.length) evidence.gaps.push(traceLeptos ? "Leptos Window registrations lack a complete native document proof"
         : "SvelteKit registrations lack a complete native document proof");
     }
+    if (!evidence.cleanup) await closeCaseContext();
+    if (network) { await network.drain(); network.annotate(); evidence.harnessClosedRequestLedger = structuredClone(network.rows); }
+    // The replacement proofs may check the closure suffix for contradictions,
+    // but the application journal and request ledger above stay sealed.
+    evidence.harnessClosedLifecycle = lifecycle?.snapshot() ?? null;
+    if (network && lifecycle && evidence.cleanup.contextClosed && profile.js && evidence.architecture === "corten"
+      && evidence.nativeCleanup?.outcome === "unsupported")
+      evidence.harnessClosedErrors = { at: performance.now(), runtime: runtimeErrors.length, network: network.failures.length };
     if (profile.js && (evidence.steps.some((row) => row.platformRetirement) || evidence.nativeCleanup?.landingResources)) {
       const proof = evidence.jsDocumentNavigationProof = replayJSReplacement(evidence, profile, settings);
       if (proof.outcome !== "proved") {
@@ -633,12 +640,6 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     }
     evidence.requestReconciliation = reconcileRequests(evidence, evidence.documentNavigationProof, evidence.jsDocumentNavigationProof);
     if (evidence.requestReconciliation.outcome !== "reconciled") evidence.gaps.push(...evidence.requestReconciliation.reasons);
-    if (!evidence.cleanup) await closeCaseContext();
-    if (network) { await network.drain(); network.annotate(); evidence.harnessClosedRequestLedger = structuredClone(network.rows); }
-    evidence.harnessClosedLifecycle = lifecycle?.snapshot() ?? null;
-    if (network && lifecycle && evidence.cleanup.contextClosed && profile.js && evidence.architecture === "corten"
-      && evidence.nativeCleanup?.outcome === "unsupported")
-      evidence.harnessClosedErrors = { at: performance.now(), runtime: runtimeErrors.length, network: network.failures.length };
     if (lateHomeTail && evidence.cleanup.contextClosed
       && !evidence.harnessClosedLifecycle.events.slice(lateHomeTail.eventCount).some(nativeNetworkEvent)
       && isDeepStrictEqual(evidence.runtimeErrors, runtimeErrors)

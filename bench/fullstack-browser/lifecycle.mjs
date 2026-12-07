@@ -9,6 +9,7 @@ function address(value) {
   try { const url = new URL(value); return { scheme: url.protocol, path: ["http:", "https:", "ws:", "wss:"].includes(url.protocol) ? url.pathname : null }; }
   catch { return { scheme: null, path: null }; }
 }
+const loopbackHTTP = (url) => url?.protocol === "http:" && url.hostname === "127.0.0.1" && !url.username && !url.password;
 const targetInfo = (t) => ({ target: t.targetId, context: t.browserContextId ?? null, type: t.type,
   opener: t.openerId ?? null, openerFrame: t.openerFrameId ?? null, ...address(t.url),
   ...(t.type === "browser_ui" && t.url === "chrome://omnibox-popup.top-chrome/" && t.canAccessOpener === false
@@ -336,7 +337,11 @@ export class PlatformLifecycle {
       for (const context of this.contexts.values()) context.live = false;
     });
     cdp.on("Page.frameNavigated", ({ frame: f, type }) => {
-      const row = record("Page.frameNavigated", { frame: f.id, parent: f.parentId ?? null, loader: f.loaderId, navigationType: type ?? null, ...address(f.url) }); this.frames.set(f.id, row);
+      const url = URL.parse(f.url);
+      const iconOrigin = f.id === this.target?.target && !f.parentId && loopbackHTTP(url);
+      const row = record("Page.frameNavigated", { frame: f.id, parent: f.parentId ?? null, loader: f.loaderId, navigationType: type ?? null, ...address(f.url),
+        ...(iconOrigin ? { iconDocumentSha256: urlHash(f.url), defaultIconSha256: urlHash(url.origin + "/favicon.ico") } : {}) });
+      this.frames.set(f.id, row);
     });
     const astroHistory = this.contextConfiguration.astroHistory === true;
     if (this.contextConfiguration.leptosHome || this.contextConfiguration.svelteKitData || this.contextConfiguration.hotwireHome === true || astroHistory
@@ -369,7 +374,12 @@ export class PlatformLifecycle {
       const data = this.contextConfiguration.svelteKitData === true && e.frameId === this.target?.target && e.type === "Fetch" && e.request.method === "GET"
         && svelteKitDataDestination(e.request.url);
       const astroInitiator = astroHistory ? this.astroFetchCaller(e) : null;
-      record("Network.requestWillBeSent", { request: e.requestId, frame: e.frameId ?? null, loader: e.loaderId, type: e.type, method: e.request.method, at: e.timestamp, wall: e.wallTime * 1000, ...address(e.request.url), urlSha256: urlHash(e.request.url),
+      const destination = address(e.request.url), possibleIcon = e.type === "Other" && destination.path === "/favicon.ico";
+      const prefetchPurpose = possibleIcon && Object.entries(e.request.headers ?? {}).some(([name, value]) =>
+        name.toLowerCase() === "sec-purpose" && typeof value === "string" && /^\s*prefetch\s*(?:;|$)/i.test(value));
+      record("Network.requestWillBeSent", { request: e.requestId, frame: e.frameId ?? null, loader: e.loaderId, type: e.type, method: e.request.method, at: e.timestamp, wall: e.wallTime * 1000, ...destination, urlSha256: urlHash(e.request.url),
+        ...(prefetchPurpose ? { prefetchPurpose: true } : {}),
+        ...(possibleIcon && e.request.isLinkPreload === true ? { linkPreload: true } : {}),
         ...(this.contextConfiguration.leptosHome && opening?.protocol === "http:" && opening.hostname === "127.0.0.1" && opening.pathname !== "/"
           ? { homeUrlSha256: urlHash(opening.origin + "/") } : {}),
         ...(markedHome && loopback && opening.href === opening.origin + opening.pathname
@@ -392,6 +402,7 @@ export class PlatformLifecycle {
         noSpeculativePurpose: e.headers !== null && typeof e.headers === "object" && !Array.isArray(e.headers)
           && !Object.keys(e.headers).some((key) => /^(sec-purpose|purpose)$/i.test(key)),
       } : {}) }));
+    cdp.on("Network.responseReceivedExtraInfo", (e) => record("Network.responseReceivedExtraInfo", { request: e.requestId }));
     cdp.on("Network.responseReceived", (e) => {
       const style = this.contextConfiguration.javaScriptEnabled === false && e.type === "Document" ? stylePreloadHashes(e.response) : [];
       record("Network.responseReceived", { request: e.requestId, frame: e.frameId ?? null, loader: e.loaderId, type: e.type, status: e.response.status, at: e.timestamp,
@@ -733,7 +744,9 @@ export class PlatformLifecycle {
         if (JSON.stringify(publicRows) !== JSON.stringify(doc[key])) throw new Error("Parser declarations changed during URL identity observation");
       }
       for (const key of ["preloads", "assets"]) doc[key] = observed[key].map(({ url, ...row }) => ({ ...row, urlSha256: urlHash(url) }));
-      doc.identityObservation = { startedAt, finishedAt: performance.now(), uniqueId: binding.uniqueId, documentSha256: urlHash(observed.url) };
+      const url = URL.parse(observed.url);
+      doc.identityObservation = { startedAt, finishedAt: performance.now(), uniqueId: binding.uniqueId, documentSha256: urlHash(observed.url),
+        ...(loopbackHTTP(url) ? { loopbackPort: Number(url.port || 80) } : {}) };
     }).catch(() => { this.observationFailures.push({ phase: "parser-url-identity", at: performance.now(), error: "Native parser URL identity observation unavailable or changed" }); });
     this.pendingDocuments.push(pending); return pending;
   }
@@ -1053,12 +1066,67 @@ export function replacedRealm(before, after) {
     reason: "A destroyed realm cannot supply a fresh retired-DOM observation; no zero counts or successful event probe are invented" };
 }
 
+export function defaultIconForDocument(dispatch, doc) {
+  const identity = doc.identityObservation, port = identity?.loopbackPort;
+  return doc.frame === dispatch.frame && doc.loader === dispatch.loader && doc.path === dispatch.document?.path
+    && identity?.documentSha256 === dispatch.document?.urlSha256
+    && Number.isInteger(port) && port >= 1 && port <= 65535
+    && dispatch.urlSha256 === urlHash(new URL(`http://127.0.0.1:${port}/favicon.ico`).href);
+}
+
+// Playwright omits favicon URLs indiscriminately. Account separately for
+// an icon at the default URL, without guessing whether HTML declared it.
+const contradictsPreWireIcon = (event) => ["Network.requestWillBeSentExtraInfo", "Network.responseReceivedExtraInfo",
+  "Network.responseReceived", "Network.loadingFinished", "native-document-body", "native-response-body"].includes(event);
+
+export const nativeNetworkEvent = (row) => (typeof row?.event === "string" && row.event.startsWith("Network."))
+  || row?.event === "native-response-body" || row?.event === "native-document-body";
+
+function canceledBrowserIcons(journal, requests) {
+  const candidates = new Set(), contradicted = new Set();
+  for (const { dispatch: d, response, terminal: t } of requests) {
+    if (d.frame === journal.target?.target && d.scheme === "http:" && d.path === "/favicon.ico"
+      && d.type === "Other" && d.method === "GET" && d.sameDocumentOrigin === true
+      && d.prefetchPurpose === undefined && d.linkPreload === undefined
+      && d.redirectStatus === null && d.redirectResponse === null && d.redirectHasExtraInfo === false
+      && isDeepStrictEqual(d.initiator, { type: "other", scheme: null, path: null, urlSha256: null, sameDocumentOrigin: false, line: null, request: null })
+      && !response && t?.event === "Network.loadingFailed" && t.canceled === true && t.errorText === "net::ERR_ABORTED"
+      && t.blockedReason === null && t.receivedAt <= journal.boundaries?.endedAt) candidates.add(d);
+  }
+  if (!candidates.size) return new Set();
+  const documents = requests.filter(({ dispatch, response, terminal }) =>
+    dispatch.type === "Document" && response && terminal?.event === "Network.loadingFinished");
+  const seen = new Set(), bound = new Set();
+  let commit = null;
+  for (const e of journal.events) {
+    if (e.frame === journal.target?.target) {
+      if (e.event === "Page.frameNavigated") commit = e;
+      if (e.event === "Page.frameDetached") commit = null;
+    }
+    if (e.event === "Network.requestWillBeSent") {
+      if (seen.has(e.request)) contradicted.add(e.request);
+      seen.add(e.request);
+      if (candidates.has(e) && commit?.parent === null && commit.scheme === "http:" && commit.loader === e.loader
+        && e.document?.scheme === "http:" && e.document.path === commit.path
+        && /^[a-f0-9]{64}$/.test(commit.iconDocumentSha256 ?? "") && commit.iconDocumentSha256 === e.document.urlSha256
+        && commit.defaultIconSha256 === e.urlSha256
+        && documents.some(({ dispatch: d, response, terminal }) => d.frame === e.frame && d.loader === e.loader
+          && d.urlSha256 === commit.iconDocumentSha256 && d.path === commit.path && d.scheme === "http:"
+          && response.at <= e.at
+          && d.receivedAt <= response.receivedAt && response.receivedAt <= commit.receivedAt && commit.receivedAt <= terminal.receivedAt)
+        && journal.documents?.some((doc) => defaultIconForDocument(e, doc)
+          && doc.observedAt >= commit.receivedAt && doc.observedAt <= journal.boundaries.endedAt)) bound.add(e);
+    } else if (contradictsPreWireIcon(e.event)) contradicted.add(e.request);
+  }
+  return new Set([...bound].filter((d) => !contradicted.has(d.request)));
+}
+
 // Reuse the native redirect/clock/commit coverage rules without interpreting
 // JavaScript or assigning a Playwright request to a native dispatch.
 export function nativeNetworkRequests(journal, preNetworkBlocks = new Set()) {
-  const requests = [], reasons = [], routeReads = [], historyHomes = [], live = new Map(), events = journal?.events, b = journal?.boundaries;
+  const requests = [], browserAttempts = [], reasons = [], routeReads = [], historyHomes = [], live = new Map(), events = journal?.events, b = journal?.boundaries;
   if (!Array.isArray(events) || !b || ![b.startedAt, b.applicationStartedAt, b.terminalStartedAt, b.endedAt].every((v, i, all) => Number.isFinite(v) && v >= 0 && (!i || all[i - 1] <= v)))
-    return { requests, routeReads, historyHomes, reasons: ["Native network journal/window unavailable"] };
+    return { requests, browserAttempts, routeReads, historyHomes, reasons: ["Native network journal/window unavailable"] };
   const identities = redirectDispatchIdentities(events);
   for (const e of events) {
     if (e.event === "Network.requestWillBeSent" && ["http:", "https:"].includes(e.scheme)) {
@@ -1086,9 +1154,11 @@ export function nativeNetworkRequests(journal, preNetworkBlocks = new Set()) {
     if (!extras.has(e.request)) extras.set(e.request, []); extras.get(e.request).push(e);
   }
   for (const request of extras.keys()) if (!chains.has(request)) reasons.push("Orphan native network-stack dispatch receipt");
+  const icons = canceledBrowserIcons(journal, requests);
   const clock = events.find((e) => e.event === "native-clock-sample" && e.phase === "initial-native-clock"), endClock = events.find((e) => e.event === "native-clock-sample" && e.phase === "terminal-native-clock");
   for (const [request, chain] of chains) {
     const stack = extras.get(request) ?? [];
+    if (chain.length === 1 && icons.has(chain[0].dispatch)) { browserAttempts.push(chain[0]); continue; }
     // A classified disabled preload can stop before it reaches the HTTP stack.
     // Only its independently observed browser-side dispatch/failure survives.
     if (preNetworkBlocks.has(request)) {
@@ -1104,7 +1174,7 @@ export function nativeNetworkRequests(journal, preNetworkBlocks = new Set()) {
     });
   }
   reasons.push(...networkCoverage(journal, requests, [], routeReads, historyHomes));
-  return { requests, routeReads, historyHomes, reasons: [...new Set(reasons)] };
+  return { requests: requests.filter((r) => !icons.has(r.dispatch)), browserAttempts, routeReads, historyHomes, reasons: [...new Set(reasons)] };
 }
 
 // This proof is deliberately separate from the shared DOM/event-probe oracle.
@@ -1305,6 +1375,7 @@ export function classifyNoJSRequests(journal) {
       }
     }
   }
+  const icons = canceledBrowserIcons(journal, result.requests);
   for (const row of result.requests) {
     const r = row.dispatch;
     if (!row.terminal) { result.reasons.push(`Unfinished request ${r.request}`); continue; }
@@ -1312,6 +1383,7 @@ export function classifyNoJSRequests(journal) {
       || row.response.type !== r.type || !Number.isInteger(row.response.status) || row.response.status < 100 || row.response.status > 599)) {
       result.reasons.push(`Request ${r.request} lacks a matched native response/status receipt`); continue;
     }
+    if (icons.has(r)) { row.classification = "browser-icon-aborted-before-wire"; continue; }
     if (r.type === "Document") {
       if (!r.frame || !r.loader) result.reasons.push(`Document ${r.request} lacks native frame/loader ownership`);
       else if (row.terminal.event === "Network.loadingFailed") row.classification = "failed-document";

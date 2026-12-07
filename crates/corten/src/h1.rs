@@ -33,7 +33,7 @@
 //! 1. before the connection's task waits for anything: the rest of a head, the handler, the next
 //!    piece of an answer's body, or another task's turn ([`TURN`]); and
 //! 2. when it holds [`FLUSH_AT`] bytes, before any more is written into it; and
-//! 3. when it has finished [`AHEAD`] answers since the last successful drain and flush, before
+//! 3. when it has finished [`AHEAD`] answers (one in strict mode) since the last successful drain and flush, before
 //!    it parses the next head or asks the service for another answer.
 //!
 //! So a byte is never held while the server is idle, whatever the client sent behind the request
@@ -184,7 +184,7 @@ pub(crate) const LINES_KEPT: usize = 64;
 const COPIED: usize = 8 * 1024;
 /// How many answers can be finished without a complete send. A batch of sixteen small answers
 /// still fits in one write when the IO is ready.
-const AHEAD: u8 = 16;
+pub(crate) const AHEAD: u8 = 16;
 /// How many requests in a row a connection answers without waiting before it lets other tasks
 /// run, as hyper's loop (16 turns). Independent of the send bound.
 const TURN: u32 = 16;
@@ -2072,6 +2072,7 @@ pub(crate) fn serve<'a, I, S>(
     head_limit: usize,
     send_timeout: Option<Duration>,
     clock: bool,
+    max_ahead: u8,
     closing: &'a AtomicBool,
 ) -> impl Future<Output = Option<(I, Bytes, Offered)>> + 'a
 where
@@ -2226,7 +2227,7 @@ where
             // A large piece or a full buffer goes out before anything is written behind it. At the
             // count limit, wait here as well, before reading another head. `deliver` still looks for
             // the client's end while it waits, and uses the same send timeout.
-            if (conn.ahead == AHEAD || conn.large.is_some() || conn.out.len() - conn.sent >= FLUSH_AT || yielding)
+            if (conn.ahead >= max_ahead || conn.large.is_some() || conn.out.len() - conn.sent >= FLUSH_AT || yielding)
                 && !conn.deliver().await
             {
                 return None;

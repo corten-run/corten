@@ -370,7 +370,8 @@ function serve() {
     control.listen(0, "127.0.0.1", () => {
       writeFileSync(join(/** @type {string} */ (state), `control-${process.pid}`), String(/** @type {net.AddressInfo} */ (control.address()).port));
       const mode = process.env.STAND_IN_READY_MODE ?? (process.env.PROBE_OWN_HTTP1 === "1" ? "on" : "off");
-      if (hang !== "startup") process.stderr.write(`READY ${configuration} on ${port}${mode === "legacy" ? "" : ` own_http1=${mode}`}\n`);
+      const strict = options.includes("--strict-pipelining") && !process.env.STAND_IN_IGNORE_STRICT ? " strict_pipelining=on" : "";
+      if (hang !== "startup") process.stderr.write(`READY ${configuration} on ${port}${mode === "legacy" ? "" : ` own_http1=${mode}`}${strict}\n`);
     });
   });
 }

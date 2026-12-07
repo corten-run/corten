@@ -145,6 +145,64 @@ async function running(script, args, asked = {}, { preload = true, capability, i
   }
 }
 
+test("the historical release oracle cannot be used for strict pipelining", () => {
+  const result = spawnSync(process.execPath, [join(kit, "count.mjs"), "unused-probe", "--strict-pipelining",
+    "--historical-v031", "get-own", "--json"], { encoding: "utf8", timeout: 5_000 });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /--historical-v031 cannot be combined with --strict-pipelining/);
+  assert.equal(result.stdout, "");
+});
+
+test("strict pipelining readings are distinct and require the probe to acknowledge the setting", { skip }, async () => {
+  const options = ["--strict-pipelining", "--cases", "pipeline-own", "--depth", "16", "--json"];
+  const measured = await running("count.mjs", options);
+  assert.equal(measured.status, 0, measured.stderr);
+  assert.equal(measured.own, "1");
+  assert.equal(JSON.parse(measured.stdout).case, "pipeline-own-strict");
+  const refused = await running("count.mjs", options, { STAND_IN_IGNORE_STRICT: "1" });
+  assert.equal(refused.status, 1, refused.stderr);
+  assert.match(refused.stderr, /did not acknowledge own_http1=on strict_pipelining=on/);
+  assert.equal(refused.stdout, "");
+});
+
+test("strict count refusals name the mode in text for both kinds of count", { skip }, async () => {
+  const options = ["--strict-pipelining", "--cases", "get-own"];
+  for (const args of [options, [...options, "--allocations"]]) {
+    const run = await running("count.mjs", args, { STAND_IN_NO_OWN: "1" }, { capability: "without" });
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stdout, /^get-own \(strict\) +not run: NO own_http1:/m);
+  }
+});
+
+test("strict captures and digests do not replace stock answers or refusals", { skip }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "request-cost-answers-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const at = (/** @type {string} */ file) => join(directory, file);
+  const options = ["--answers", directory, "--cases", "pipeline-own", "--answer-digests", "capture"];
+  const stock = await running("count.mjs", options);
+  assert.equal(stock.status, 0, stock.stderr);
+  const answer = readFileSync(at("pipeline-own.http"));
+  const digest = createHash("sha256").update(answer).digest("hex");
+  assert.equal(stock.stdout, `capture pipeline-own.http ${digest}\n`);
+  writeFileSync(at("pipeline-own.unsupported"), "stock refusal\n");
+  writeFileSync(at("pipeline-own-strict.unsupported"), "old strict refusal\n");
+  const strictOptions = [...options, "--strict-pipelining"];
+  const strict = await running("count.mjs", strictOptions);
+  assert.equal(strict.status, 0, strict.stderr);
+  assert.equal(strict.stdout, `capture pipeline-own-strict.http ${digest}\n`);
+  assert.deepEqual(readFileSync(at("pipeline-own-strict.http")), answer);
+  assert.equal(existsSync(at("pipeline-own-strict.unsupported")), false);
+
+  const refused = await running("count.mjs", strictOptions, { STAND_IN_NO_OWN: "1" }, { capability: "without" });
+  assert.equal(refused.status, 0, refused.stderr);
+  const refusal = readFileSync(at("pipeline-own-strict.unsupported"), "utf8");
+  assert.match(refusal, /^NO own_http1:/);
+  assert.equal(refused.stdout, `capture pipeline-own-strict.unsupported ${createHash("sha256").update(refusal).digest("hex")}\n`);
+  assert.equal(existsSync(at("pipeline-own-strict.http")), false);
+  assert.deepEqual(readFileSync(at("pipeline-own.http")), answer);
+  assert.equal(readFileSync(at("pipeline-own.unsupported"), "utf8"), "stock refusal\n");
+});
+
 test("count.mjs emits no reset figure if the first counted connection has no reset read", { skip }, async () => {
   const run = await running("count.mjs", ["--cases", "reset-own", "--json", "--reps", "1"], { STAND_IN_MISSING_RESET: String(WARM + 1) });
   assert.equal(run.status, 1, run.stderr);
