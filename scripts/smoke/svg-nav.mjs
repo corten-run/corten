@@ -61,7 +61,11 @@ export async function svgNavigation(browser, report = check, bundle) {
       const retained = part("retained", `<!--${markedSection}-->` + (home ? markedSection : section) +
         `<svg>${managed(!home)}${foreign(home && mode === "nav")}${owned("stable-owned", true)}</svg>` + peer(!home));
       const ownedMark = mark(home || path === "/write");
-      const parts = retained + part("owned-region", `<svg>${owned("owned", home || written)}</svg>`) +
+      const parts = retained + part("solo-region", `<a href="/home" data-nav${mark(home)}>Solo</a>`) +
+        part("two-region", ["First", "Second"].map((label) =>
+          `<a href="/items/current" data-nav data-nav-group="${label}+" data-nav-also="/older/current"${mark(home)}>${label}</a>`).join("")) +
+        part("comment-region", `<!--<a href="/home" data-nav=""${ownedMark}>Comment</a>-->`) +
+        part("owned-region", `<svg>${owned("owned", home || written)}</svg>`) +
         part("label-region", `<a id="owned-label" href="/items/current" title="Read about data-nav"${ownedMark}>Label</a>`) +
         part("lookalike-region", `<a id="owned-lookalike" href="/items/current" data-nav-extra="manual"${ownedMark}>Lookalike</a>`) +
         part("xlink-region", `<svg><a id="owned-xlink" xlink:href="/items/current" data-nav${ownedMark}><text>Legacy</text></a></svg>`) +
@@ -85,8 +89,15 @@ export async function svgNavigation(browser, report = check, bundle) {
         .map((id) => document.getElementById(id)?.getAttribute("aria-current") ?? "-").join(" ");
       const comment = document.getElementById("retained")?.firstChild;
       const keptComment = comment instanceof Comment && comment.data.includes(' aria-current="page"');
+      const soloKept = /** @type {any} */ (window).__solo === document.getElementById("solo-region");
+      const soloMark = document.querySelector("#solo-region a")?.getAttribute("aria-current") ?? "-";
+      const twoKept = /** @type {any} */ (window).__two === document.getElementById("two-region");
+      const twoMarks = document.querySelectorAll('#two-region [aria-current="page"]').length;
+      const appComment = document.getElementById("comment-region")?.firstChild;
+      const commentMarked = appComment instanceof Comment && appComment.data.includes(' aria-current="page"');
       const drafts = Array.from(document.querySelectorAll("#retained input, #owned-region input"), (el) => /** @type {HTMLInputElement} */ (el).value).join(" ");
-      return { kept, ownedKept, marks, ownedMarks, keptComment, drafts, foreignHTML: document.getElementById("foreign") instanceof HTMLAnchorElement };
+      return { kept, ownedKept, marks, ownedMarks, keptComment, soloKept, soloMark, twoKept, twoMarks, commentMarked, drafts,
+        foreignHTML: document.getElementById("foreign") instanceof HTMLAnchorElement };
     });
     const drawn = (/** @type {string} */ label) => page.waitForFunction((label) => document.querySelector("main h1")?.textContent === label, label);
     // The full-load fixture leaves foreignObject's link unmarked so only the runtime can mark it.
@@ -104,6 +115,8 @@ export async function svgNavigation(browser, report = check, bundle) {
       const remember = () => page.evaluate(() => {
         /** @type {any} */ (window).__retained = document.getElementById("retained");
         /** @type {any} */ (window).__owned = document.getElementById("owned-region");
+        /** @type {any} */ (window).__solo = document.getElementById("solo-region");
+        /** @type {any} */ (window).__two = document.getElementById("two-region");
       });
       const after = async (name, expected, marks) => {
         const seen = await state();
@@ -111,6 +124,8 @@ export async function svgNavigation(browser, report = check, bundle) {
           seen.marks === marks && seen.keptComment && seen.drafts === "retained-edit owned-edit" && !errors.length, JSON.stringify({ seen, modes, errors }));
         report(`app-owned nav marks after ${name}`, seen.ownedMarks === (name === "whole write" ? "page page page page" : "- - - -"),
           JSON.stringify(seen));
+        report(`only the enrolled mark is ignored after ${name}`, seen.soloKept && seen.soloMark === "-" && seen.twoKept && seen.twoMarks === 2 &&
+          seen.commentMarked === (name === "whole write"), JSON.stringify(seen));
       };
       await remember();
       await page.locator("#go").click();

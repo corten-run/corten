@@ -1680,6 +1680,7 @@ async function swapPage(html, signal, stay, notice = null, layout = null, conten
   return true;
 }
 
+/** A nav link the runtime keeps `aria-current` on (`Req::nav`). */
 const NAV = "a[href][data-nav]";
 const CURRENT_NAV = `${NAV}[aria-current="page"]`;
 const PAGE_MARK = ' aria-current="page"';
@@ -1703,34 +1704,32 @@ let comparisonDocument;
 /**
  * Ignore a page mark only on a link the runtime ranks. Bind the decision to actual attributes and
  * the anchor's namespace, not to what its serialized label or another attribute happens to say.
- * Usually the serialized anchor identifies the mark. When it cannot, use an inert copy rather
- * than removing and restoring attributes on the page.
+ * When every occurrence in the serialization belongs to an enrolled link, remove them together.
+ * Otherwise use an inert copy rather than removing and restoring attributes on the page.
  * @param {Element} el
  */
 function withoutNavMark(el) {
   const html = outerOf(el);
-  if (!html.includes(PAGE_MARK) || !html.includes(' data-nav="')) return html;
-  let from = 0, clean = "";
-  if (matchesOf(el, CURRENT_NAV) && navNamespace(el.namespaceURI)) {
-    const at = html.indexOf(PAGE_MARK);
-    if (at < 0) return withoutAmbiguousNavMark(el);
-    clean = html.slice(0, at);
-    from = at + PAGE_MARK.length;
+  const first = html.indexOf(PAGE_MARK);
+  if (first < 0 || !html.includes(' data-nav="')) return html;
+  if (html.indexOf(PAGE_MARK, first + PAGE_MARK.length) === -1) {
+    const link = queryOne(el, CURRENT_NAV) ?? (matchesOf(el, CURRENT_NAV) ? el : null);
+    if (!link) return html;
+    // A serialized enrolled link accounts for the only occurrence; no second serialization needed.
+    if (navNamespace(link.namespaceURI) && (link === el || !closestOf(link, OMITTED_CHILDREN))) {
+      return html.slice(0, first) + html.slice(first + PAGE_MARK.length);
+    }
   }
+  // Each serialized enrolled link contributes one occurrence. More occurrences than links
+  // mean there is a mark or text to keep, and the string alone cannot say which.
+  const advance = (/** @type {number} */ at) => html.indexOf(PAGE_MARK, at + PAGE_MARK.length);
+  let next = matchesOf(el, CURRENT_NAV) && navNamespace(el.namespaceURI) ? advance(first) : first;
   for (const link of queryAll(el, CURRENT_NAV)) {
     if (!navNamespace(link.namespaceURI)) continue;
-    if (closestOf(link, OMITTED_CHILDREN)) return withoutAmbiguousNavMark(el);
-    const anchor = outerOf(link);
-    const start = html.indexOf(anchor);
-    // The real anchor occurs in the element's serialization. Only splice a unique match:
-    // identical siblings or a copy in a comment can make its position ambiguous.
-    const offset = anchor.indexOf(PAGE_MARK);
-    if (start < from || offset < 0 || html.indexOf(anchor, start + 1) !== -1) return withoutAmbiguousNavMark(el);
-    const at = start + offset;
-    clean += html.slice(from, at);
-    from = at + PAGE_MARK.length;
+    if (next < 0 || closestOf(link, OMITTED_CHILDREN)) return withoutAmbiguousNavMark(el);
+    next = advance(next);
   }
-  return from ? clean + html.slice(from) : html;
+  return next < 0 ? html.replaceAll(PAGE_MARK, "") : next === first ? html : withoutAmbiguousNavMark(el);
 }
 
 /** @param {Element} el */
@@ -2234,7 +2233,6 @@ function preload(content) {
   }
 }
 
-/** A nav link the runtime keeps `aria-current` on (`Req::nav`). */
 /**
  * True when `el` is or holds a nav link. Called through the prototype: a form's field named
  * `matches` would hide the form's own.
