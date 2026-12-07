@@ -119,7 +119,7 @@ async fn per_core_serves_on_the_caller_after_a_thread_spawn_failure_and_retries(
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (stop, stopped) = tokio::sync::oneshot::channel();
-        let (slot, built) = (slot.clone(), built.clone());
+        let (server_slot, built) = (slot.clone(), built.clone());
         let server = tokio::spawn(serve_per_core(
             vec![listener],
             plain,
@@ -129,7 +129,7 @@ async fn per_core_serves_on_the_caller_after_a_thread_spawn_failure_and_retries(
                 let _ = stopped.await;
             },
             move || {
-                WorkerPool::get_or_start(&slot, || {
+                WorkerPool::get_or_start(&server_slot, || {
                     if !fail {
                         return WorkerPool::start(1, |_| WorkerPool::runtime());
                     }
@@ -171,11 +171,17 @@ async fn per_core_serves_on_the_caller_after_a_thread_spawn_failure_and_retries(
 }
 
 #[cfg(target_os = "linux")]
-#[tokio::test]
-async fn per_core_drain_timer_spawn_failure_does_not_signal_expiry() {
-    let timer = crate::app::worker_drain_timeout(std::time::Instant::now(), |_, _| Err(std::io::ErrorKind::WouldBlock.into()));
-    tokio::pin!(timer);
-    assert!(futures_util::poll!(timer).is_pending());
+#[test]
+fn per_core_drain_timer_spawn_failure_does_not_signal_expiry() {
+    use std::{
+        future::Future,
+        task::{Context, Waker},
+    };
+
+    let timer = std::pin::pin!(crate::app::worker_drain_timeout(std::time::Instant::now(), |_, _| {
+        Err(std::io::ErrorKind::WouldBlock.into())
+    }));
+    assert!(timer.poll(&mut Context::from_waker(Waker::noop())).is_pending());
 }
 
 #[cfg(target_os = "linux")]
@@ -394,7 +400,7 @@ async fn per_core_public_serve_stops_its_own_socket_before_a_blocked_worker_retu
         });
         if let Some(addr) = ready {
             let mut client = std::net::TcpStream::connect_timeout(&addr, PER_CORE_WAIT).unwrap();
-            write!(client, "GET / HTTP/1.1\r\nhost: {addr}\r\n\r\n").unwrap();
+            write!(client, "GET /{} HTTP/1.1\r\nhost: localhost\r\n\r\n", addr.port()).unwrap();
         }
         let mut remaining = String::new();
         stdout.read_to_string(&mut remaining).unwrap();
@@ -408,13 +414,13 @@ async fn per_core_public_serve_stops_its_own_socket_before_a_blocked_worker_retu
     let (release, released) = std::sync::mpsc::channel::<()>();
     let released = Arc::new(std::sync::Mutex::new(released));
     let routes = Table::new().route(
-        "/",
+        "/{port}",
         get(move |req: Req| {
             let (entered, released) = (entered.clone(), released.clone());
             async move {
                 assert!(std::thread::current().name().unwrap().starts_with("corten-core-"));
-                let address: SocketAddr = req.headers()["host"].to_str().unwrap().parse().unwrap();
-                entered.send(address).unwrap();
+                let port: u16 = req.path()[1..].parse().unwrap();
+                entered.send(port).unwrap();
                 released.lock().unwrap().recv_timeout(2 * PER_CORE_WAIT).unwrap();
                 "unblocked"
             }
@@ -422,10 +428,10 @@ async fn per_core_public_serve_stops_its_own_socket_before_a_blocked_worker_retu
     );
     let app = App::new(Routes::from(routes)).per_core().deadline(None).shutdown_grace(Duration::from_millis(50));
     let server = tokio::spawn(crate::serve(app));
-    let addr = tokio::time::timeout(PER_CORE_WAIT, handler.recv()).await.unwrap().unwrap();
+    let port = tokio::time::timeout(PER_CORE_WAIT, handler.recv()).await.unwrap().unwrap();
     crate::shutdown();
     tokio::time::timeout(PER_CORE_WAIT, server).await.unwrap().unwrap().unwrap();
-    let error = tokio::net::TcpStream::connect(addr).await.unwrap_err();
+    let error = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await.unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::ConnectionRefused);
     release.send(()).expect("the worker had not returned when the socket stopped listening");
 }

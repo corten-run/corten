@@ -1349,8 +1349,8 @@ other workers cannot accept even if the server has no open connections.
 
 On shutdown, `serve` can stop accepting on the TCP sockets it opened and duplicated, even if a
 worker cannot yet drop its duplicate descriptor. If duplication or registration failed and the
-workers took turns accepting instead, `serve` must wait for the worker to drop the listener;
-a blocked worker can keep it listening. For listeners you pass to `serve_on` or `serve_wrapped`,
+workers took turns accepting instead, the listening socket only closes when the worker drops it;
+a blocked worker can keep it listening even after `serve` returns. For listeners you pass to `serve_on` or `serve_wrapped`,
 Corten only drops its own descriptors, so a supervisor can keep using its copy. A blocked worker
 can leave its copy listening and the accept queue open until it yields. The caller waits for
 workers until the greater of the server's own shutdown grace and longest request deadline, plus
