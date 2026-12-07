@@ -636,9 +636,9 @@ end
     const s = await serving((_, res) => {
       ++n;
       const status = n === 5 && typeof other === "number" ? other : 304;
-      const fields = status !== 304 ? { "Content-Length": "1" } : n % 2 === 0 ? { "Content-Length": "0" } : {};
+      const fields = status !== 304 || n % 2 === 0 ? { "Content-Length": "0" } : {};
       res.writeHead(status, fields);
-      res.end(status === 304 ? undefined : "x");
+      res.end();
     });
     try {
       const output = await new Promise((resolve, reject) => execFile("wrk",
