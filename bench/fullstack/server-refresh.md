@@ -437,13 +437,19 @@ builds install the gem, but only Fullstack Rails loads it at boot. This refresh
 does not measure build or boot time. Existing results and reservations retain
 their original inputs.
 
-## FastAPI framework patch (2026-12-04)
+## FastAPI framework patches (2026-12-04 and 2026-12-06)
 
 The FastAPI benchmark app takes [FastAPI 0.165.1](https://github.com/fastapi/fastapi/releases/tag/0.165.1),
 which fixes multiple upload pickers in Swagger UI and updates translations.
 The app retains Uvicorn, OpenTelemetry and the Python image pins. The FastAPI
 patch changes a future build input, not a saved result or pinned reservation.
 No performance effect was measured.
+
+The FastAPI benchmark app then takes [FastAPI 0.165.2](https://github.com/fastapi/fastapi/releases/tag/0.165.2),
+which supports the public OpenTelemetry 1.46 logging API. OpenTelemetry 1.46.1,
+Uvicorn, the Python image, and the production command keep their existing pins
+or settings. This changes future FastAPI builds, not saved results or pinned
+reservations. No performance effect was measured.
 
 ## Gin catalog and marketplace Go modules (2026-12-05)
 
@@ -453,11 +459,3 @@ Currency brings CLDR 49 and requires apd 3.2.3. The Gin, templ, Go image and Liv
 pins stay unchanged. This changes future build inputs, including locale data, without
 changing the workload contract. Saved runs retain their measured source and images;
 this refresh does not establish a timing change.
-
-## FastAPI OpenTelemetry compatibility (2026-12-06)
-
-The FastAPI benchmark app takes [FastAPI 0.165.2](https://github.com/fastapi/fastapi/releases/tag/0.165.2),
-which supports the public OpenTelemetry 1.46 logging API. OpenTelemetry 1.46.1,
-Uvicorn, the Python image, and the production command keep their existing pins
-or settings. This changes future FastAPI builds, not saved results or pinned
-reservations. No performance effect was measured.
