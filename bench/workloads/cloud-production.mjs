@@ -57,6 +57,17 @@ function r175RegistryCompatible(measured, loaded) {
   return loaded === measured;
 }
 
+// Only the opt-in Live runtime receipt changed these sources between measured
+// r191 and b03bd8e3b. The unmarked r191 job, packer and unit are byte-identical.
+const r191RemoteSourceHashes = {
+  "bench/workloads/registry.mjs": ["b266f1d4d771246dd9842eec28d8c42565227ee6525ca2859833bb74a247dce6",
+    "899832481fc38747c74fc7695cb50c6c2f232b5adbd9d81f1f8a821015e943a2"],
+  "bench/workloads/cloud-contract.mjs": ["31733f76202fb26451f2fe36c69b5ecb878b7f2b50827bef01f8709a59489f6c",
+    "3d8adf4aafe49eb039c30849285a122f1e648566fa9147b49667aad4b21ea08a"],
+  "bench/workloads/cloud-remote.mjs": ["7c6ae5bfaed446b3bc299db7994285586d4d41bddca22dcbb297b1822a5fbf4f",
+    "c9e0691afbf0ebffcf9107ec35328c387fb33e88b7ca3a3458621823f73ddf7e"],
+};
+
 export function parseProductionArgs(args) {
   let approval, preview = false; const core = [];
   for (let i = 0; i < args.length; i++) {
@@ -198,8 +209,11 @@ export async function productionPlan(options, { repo = checkout, run, compiler =
         const exitOne = failedExitOneCandidate(local, saved) ? failedExitOneScope(saved) : undefined;
         for (const path of ["bench/workloads/registry.mjs", "bench/workloads/cloud-contract.mjs", "bench/workloads/cloud-remote.mjs"]) {
           const measured = (await run("git", ["show", `${saved.commit}:${path}`])).stdout, loaded = loadedSources.get(path);
-          assert.ok(measured === loaded || exitOne?.round === "r175" && path === "bench/workloads/registry.mjs"
-            && r175RegistryCompatible(measured, loaded), "measured group layout or remote job differs");
+          const [r191Measured, r191Loaded] = r191RemoteSourceHashes[path];
+          assert.ok(measured === loaded
+            || exitOne?.round === "r175" && path === "bench/workloads/registry.mjs" && r175RegistryCompatible(measured, loaded)
+            || exitOne?.round === "r191" && digest(measured) === r191Measured && digest(loaded) === r191Loaded,
+          "measured group layout or remote job differs");
         }
         assert.ok(saved.fullGroupQualified === false && !saved.collectedAt && !saved.validation && !saved.evidenceOutcome,
           "only unqualified failure evidence can retire");

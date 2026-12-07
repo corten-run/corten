@@ -34,9 +34,10 @@ function fixture(t, group, flags = {}) {
   const json = group === "json-api", { preplan, handoff, exitOne, browserExitOne } = flags;
   const closed = json || handoff || exitOne, phase = closed ? "closed" : "invalid";
   const single = preplan || handoff || exitOne || flags.namedReplacement;
-  const measured = flags.otherMeasuredCommit ?? (browserExitOne ? "c610af4f6090bad7ba3b38aa206f15ff0ef9bd57"
+  const measured = flags.otherMeasuredCommit ?? (flags.r191ExitOne ? "b89c0b7d9d480ff69c54859276441c42c110bf3b"
+    : browserExitOne ? "c610af4f6090bad7ba3b38aa206f15ff0ef9bd57"
     : exitOne ? "7c13920f87b6baa6c7f967027d2eff9358201e4c" : commit);
-  const measuredRound = flags.otherMeasuredRound ?? (browserExitOne ? "r175" : exitOne ? "r78" : round);
+  const measuredRound = flags.otherMeasuredRound ?? (flags.r191ExitOne ? "r191" : browserExitOne ? "r175" : exitOne ? "r78" : round);
   const campaignId = exitOne ? `${measuredRound}-0123456789abcdef` : campaign;
   const fleetGroup = single ? join(exitOne && !browserExitOne ? group : `${group}--${measuredRound}`, group) : flags.fleetLayout ? group : undefined;
   const h = harness(t, { ...flags, round: measuredRound, fleetGroup });
@@ -1043,10 +1044,42 @@ test("r175 sealed Browser refuses changed source, phase, exit or quiescence befo
   });
 });
 
-test("r175 alone replays a sealed sample journal larger than the small-file limit", async (t) => {
-  for (const browserExitOne of [true, false]) await t.test(browserExitOne ? "r175" : "r78", async (t) => {
+test("r191 sealed Browser retirement does not qualify the round", async (t) => {
+  const { f, preview, retire, launched } = await handoffFixture(t, { exitOne: true, browserExitOne: true, r191ExitOne: true });
+  const approval = await preview();
+  assert.equal(approval.recovery.policy, "r191-fullstack-browser-sealed-exit-one-retirement-only");
+  assert.equal(approval.recovery.operation, "observe-terminal-and-retire");
+  assert.ok(approval.recovery.roots.includes("/bench/repo/bench/fullstack-browser/work/w191"));
+  assert.deepEqual(launched, []);
+  assert.equal(await retire(approval), 1);
+  const saved = f.h.saved();
+  assert.ok(saved.destroyedAt && saved.fullGroupQualified === false);
+  for (const key of ["validation", "collectedAt", "evidenceOutcome"]) assert.equal(saved[key], undefined);
+  assert.equal(f.h.deletes, 1);
+  assert.equal(f.h.creates, 0);
+  assert.deepEqual(readFileSync(join(f.h.local, "results.tgz")), f.wrapper);
+});
+
+test("r191 refuses a successful command, unrelated remote source edit, or wrong round before provider access", async (t) => {
+  for (const [name, flags, error] of [
+    ["successful command", { commandExit: 0 }, /exit-one command journal/],
+    ["unrelated source", { measuredSource: (file, current) => file.endsWith("/cloud-remote.mjs") ? current + "\n// other\n" : current },
+      /measured group layout or remote job differs/],
+    ["wrong round", { otherMeasuredRound: "r192" }, /handoff|failed-native/],
+  ]) await t.test(name, async (t) => {
+    const { f, preview, launched } = await handoffFixture(t, { exitOne: true, browserExitOne: true, r191ExitOne: true, ...flags });
+    await assert.rejects(preview(), error);
+    assert.deepEqual(launched, []);
+    assert.equal(f.h.saved().deletionIntentAt, undefined);
+  });
+});
+
+test("only pinned Browser attempts replay a sealed sample journal larger than the small-file limit", async (t) => {
+  for (const round of ["r175", "r191", "r78"]) await t.test(round, async (t) => {
+    const browserExitOne = round !== "r78";
     const { preview, launched } = await handoffFixture(t, {
-      exitOne: true, browserExitOne, ...(browserExitOne ? { measuredSource: browserMeasuredSource } : {}),
+      exitOne: true, browserExitOne, r191ExitOne: round === "r191",
+      ...(round === "r175" ? { measuredSource: browserMeasuredSource } : {}),
       editHost(host) {
         const [opening, live, closing] = host["samples.jsonl"];
         const padding = "x".repeat(1024 * 1024);
