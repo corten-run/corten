@@ -22,7 +22,7 @@ import { failedNativeArchive, failedNativeObservation, failedNativeScript, group
   absentLaunchArchiveBounds, absentLaunchLocks, absentLaunchReceipt, failedSetupRetirementFile, readAbsentLaunchArchive, verifyAbsentLaunchTree, verifyFailedSetupRetirement,
   bootstrapMarkerRecoveryEvidence, bootstrapMarkerRecoveryScript, handoffLocks, handoffRetirementPolicy, pinHandoffRetirement, verifyHandoffCustody,
   exitOneEvidenceFingerprint, failedExitOneObservation, failedExitOneScope, isFailedExitOnePolicy, verifyFailedExitOneCustody, verifyFailedExitOneRetirement,
-  interruptedFirstUpload, settledBootstrap, SetupWatcherProofMissing, setupWatcherFailures, terminalSetupScript, unusedBootstrap, unusedEvidence, unusedHostScript, verifyFailedNativeCustody, verifyFailedNativeReservation, verifyFailedNativeRetirement,
+  interruptedFirstUpload, settledBootstrap, setupProofRefused, SetupWatcherProofMissing, setupWatcherFailures, terminalSetupScript, unusedBootstrap, unusedEvidence, unusedHostScript, verifyFailedNativeCustody, verifyFailedNativeReservation, verifyFailedNativeRetirement,
   verifyUnusedEvidence, createErroredBytes, createErroredCustody, createErroredReceipt, createErroredRecord, createRecheckLock, pendingCreateErroredReceipt,
   verifyCreateErrored, offlineNeverStarted, createContradiction, contradictionStages, createReappeared, createReappearedWitness, publicationStages } from "./cloud-retirement.mjs";
 import { acknowledgedBootstrapSeal, controlRequest, controlRegistration, guardianSha256 } from "./cloud-control-runtime.mjs";
@@ -1477,12 +1477,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     catch (error) { if (error instanceof SetupWatcherProofMissing) refuseSetup("setup-watcher-proof-missing"); throw error; }
     // An acknowledged refusal is not a missing result. Do not append more
     // controls on restart or treat the refusal as permission to retire.
-    const rows = state.control.ledger, last = rows.at(-1);
-    if (last?.setupProofRejected) refuseSetup("setup-host-proof-refused");
-    if (last?.localTerminal && last.code > 0 && last.code < 255 && last.request.epoch === "collection"
-      && last.request.invocation.channel === "ssh"
-      && last.request.invocation.requestSha256 === digest(`set -euo pipefail\n${terminalSetupScript(state, exit, rows.length - 1, failures)}\n`))
-      refuseSetup("setup-host-proof-refused");
+    if (setupProofRefused(state, local, exit, failures)) refuseSetup("setup-host-proof-refused");
     return failures;
   };
   // After registration a watcher failure still refuses before any query. The drain proof

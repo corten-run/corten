@@ -571,7 +571,8 @@ without packing or deleting. If the unit is terminal, ordinary failed-setup
 collection still verifies the original archive, the exact unit, and fresh host
 proof before deleting. As with marker recovery, the DELETE account check
 precedes the intent, so a failed account check leaves a receipt that can be
-replaced on a fresh proof. Pending collection commands refuse even in preview.
+replaced on a fresh proof. A pending collection command or a definitive
+setup-proof refusal prevents another approval even in preview.
 This option does not retry startup, read the marker or register a monitor.
 
 For `offline-never-started` and `create-errored-contradicted` it adds fixed text

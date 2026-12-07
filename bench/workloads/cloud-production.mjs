@@ -13,7 +13,7 @@ import { fleetCreateMode, requireStagedFleet, stagedFleet } from "./cloud-contra
 import { providerFiles, providerTransport } from "./cloud-provider.mjs";
 import { failedNativePolicy, failedNativeRoots, groupedPreplanFailure, handoffCapture, handoffLocks, handoffRetirementPolicy,
   failedExitOneAttempts, failedExitOneCandidate, failedExitOneScope, isFailedExitOnePolicy, verifyFailedExitOneCustody, verifyFailedExitOneRetirement, interruptedFirstUpload,
-  absentLaunchLocks, launchHostKey, offlineNeverStarted, readAbsentLaunchArchive, settledBootstrap, unusedBootstrap } from "./cloud-retirement.mjs";
+  absentLaunchLocks, launchHostKey, offlineNeverStarted, readAbsentLaunchArchive, settledBootstrap, setupProofRefused, unusedBootstrap } from "./cloud-retirement.mjs";
 import { mixedWait, ownedMixedWait, verifyMixedSignal } from "./cloud-cancellation.mjs";
 import { captureValidation, localCompiler, localCompilerMissing } from "./cloud-validation-snapshot.mjs";
 import { inspectCampaign } from "./cloud-validation.mjs";
@@ -191,6 +191,7 @@ export async function productionPlan(options, { repo = checkout, run, compiler =
       // The retirement verifier must regenerate the exact measured remote files.
       for (const path of ["bench/workloads/registry.mjs", "bench/workloads/cloud-contract.mjs", "bench/workloads/cloud-remote.mjs"])
         assert.equal((await run("git", ["show", `${saved.commit}:${path}`])).stdout, loadedSources.get(path), "measured group layout or remote job differs");
+      if (settled && saved.preBootstrapTerminal) assert.ok(!setupProofRefused(saved, local), "setup-host-proof-refused");
       const { stagedChildIntent } = await import("./fleet.mjs");
       launchHostKey(local, saved);
       launchHostKeySha256 = saved.launchHostKeySha256;
