@@ -207,8 +207,10 @@ test("Home's pre-wire icon needs the landing document and no later response", { 
     const cases = [["landing Home", false], ["outgoing item", true],
       ["late request extra info", false, "Network.requestWillBeSentExtraInfo"],
       ["late response extra info", false, "Network.responseReceivedExtraInfo"],
-      ["late response", false, "Network.responseReceived"]];
-    for (const [name, old, lateReceipt] of cases) await t.test(name, async (control) => {
+      ["late response", false, "Network.responseReceived"],
+      ["late redirect with same request ID", false, "Network.requestWillBeSent"],
+      ["late redirect with unrelated request ID", false, "Network.requestWillBeSent", true]];
+    for (const [name, old, lateReceipt, unrelated] of cases) await t.test(name, async (control) => {
       outgoing = old; alert = null; message = "";
       if (lateReceipt) {
         const { finishObservation } = PlatformLifecycle.prototype;
@@ -216,8 +218,11 @@ test("Home's pre-wire icon needs the landing document and no later response", { 
           const sealed = await finishObservation.apply(this, args);
           const icon = sealed.events.find((e) => e.event === "Network.requestWillBeSent" && e.path === "/favicon.ico");
           assert.ok(icon);
-          this.cdp.emit(lateReceipt, { requestId: icon.request, frameId: icon.frame, loaderId: icon.loader,
-            type: icon.type, timestamp: icon.at, statusCode: 204, headers: {}, response: { status: 204, headers: {} } });
+          this.cdp.emit(lateReceipt, { requestId: unrelated ? "unrelated-redirect" : icon.request, frameId: icon.frame, loaderId: icon.loader,
+            type: icon.type, timestamp: icon.at, statusCode: 204, headers: {}, response: { status: 204, headers: {} },
+            ...(lateReceipt === "Network.requestWillBeSent" ? { wallTime: icon.wall / 1000, documentURL: base + icon.document.path,
+              request: { method: "GET", url: base + "/redirected-test-icon", headers: {} }, initiator: { type: "other" },
+              redirectResponse: { url: base + "/favicon.ico", status: 302 } } : {}) });
           return sealed;
         });
       }
@@ -238,15 +243,18 @@ test("Home's pre-wire icon needs the landing document and no later response", { 
       assert.ok(old ? terminal.receivedAt < commit.receivedAt : commit.receivedAt <= icon.receivedAt);
       assert.equal(receivedIcons, 0);
       assert.ok(!evidence.requestLedger.some((r) => r.path === "/favicon.ico"));
-      const expected = old || lateReceipt ? "unknown" : "proved";
+      const expected = old || lateReceipt && !unrelated ? "unknown" : "proved";
       const saved = JSON.parse(JSON.stringify(evidence));
       delete saved.jsDocumentNavigationProof;
       const replay = replayJSReplacement(saved, profile, settings);
       if (lateReceipt) {
-        assert.ok(!j.events.some((r) => r.event === lateReceipt && r.request === icon.request));
+        const request = unrelated ? "unrelated-redirect" : icon.request;
+        assert.equal(j.events.filter((r) => r.event === lateReceipt && r.request === request).length,
+          Number(!unrelated && lateReceipt === "Network.requestWillBeSent"));
         const receipt = evidence.harnessClosedLifecycle.events.slice(j.events.length).find((r) =>
-          r.event === lateReceipt && r.request === icon.request);
+          r.event === lateReceipt && r.request === request);
         assert.ok(receipt?.receivedAt >= j.boundaries.endedAt);
+        if (lateReceipt === "Network.requestWillBeSent") assert.equal(receipt.redirectStatus, 302);
         assert.equal(replayJSReplacement({ ...saved, harnessClosedLifecycle: undefined }, profile, settings).outcome, "proved");
       }
       assert.deepEqual({ live: evidence.jsDocumentNavigationProof.outcome, saved: replay.outcome }, { live: expected, saved: expected },

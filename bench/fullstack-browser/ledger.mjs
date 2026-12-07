@@ -363,7 +363,8 @@ export function reconcileNativeNetwork(evidence, documentNavigation = evidence.d
         const icons = new Set(network.browserAttempts.map(({ dispatch }) => dispatch.request));
         for (let i = events.length; i < closed.length; i++) {
           const r = closed[i];
-          need(!(contradictsPreWireIcon(r?.event) && icons.has(r.request)),
+          const repeatedDispatch = r?.event === "Network.requestWillBeSent";
+          need(!((repeatedDispatch || contradictsPreWireIcon(r?.event)) && icons.has(r.request)),
           "Post-seal network receipt contradicts a pre-wire icon attempt");
         }
       }

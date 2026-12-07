@@ -130,8 +130,9 @@ to the icon pathname with a prefetch purpose or Chromium's Link-preload flag is 
 candidate in either JS mode. Only true markers are saved, not header values or Link text.
 A response-side extra-info receipt rules out a pre-wire cancellation even if Chromium reports
 no normal response event. Only its request ID and observation time are recorded, not headers or
-cookies. The same request, response and completion receipts contradict a pre-wire icon attempt
-in either journal. The closed journal cannot supply observations to the proof. An unrelated receipt
+cookies. The same request, response and completion receipts, including a second dispatch with the
+same request ID, contradict a pre-wire icon attempt in either journal. The closed journal cannot
+supply observations to the proof. An unrelated receipt
 has no effect. An explicit fetch, image, prefetch, on-wire response, or unfinished attempt still
 refuses if coverage is missing.
 The app cleanup cutoff and journal seal do not move.
