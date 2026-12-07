@@ -1,0 +1,1 @@
+- The Views browser smoke names a stalled setup or cleanup step and removes only its own fixture routes ([smoke checks](https://github.com/corten-run/corten/blob/main/CONTRIBUTING.md#checks)).
