@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
-import { classifyNoJSRequests, nativeNetworkRequests } from "./lifecycle.mjs";
+import { classifyNoJSRequests, defaultIconForDocument, nativeNetworkRequests } from "./lifecycle.mjs";
 import { astroClientRouterPath, astroClientRouterSha256, svelteKitDataProof, svelteKitDataType } from "./navigation.mjs";
 import { nativeOriginId } from "./cancellations.mjs";
 import { encodedSha256 } from "./json-records.mjs";
@@ -355,13 +355,26 @@ export function reconcileNativeNetwork(evidence, documentNavigation = evidence.d
     const network = nativeNetworkRequests(j, disabled); need(!network.reasons.length, network.reasons.join("; "));
     const c = evidence.nativeCleanup, lastAction = evidence.steps?.at(-1), last = lastAction?.resources, before = c?.before, target = c?.after;
     if (network.browserAttempts.length) {
-      const phases = (evidence.steps ?? []).map((step) => [step.dispatchStartedAt, step.resources?.at]);
-      if (finite(c?.landingSettledAt)) phases.push([c.navigation?.at, c.landingSettledAt]);
+      const phases = (evidence.steps ?? []).map((step) => ({
+        start: step.dispatchStartedAt, end: step.resources?.at, sample: step.resources, observer: step.dom?.observer, path: step.dom?.url?.path,
+      }));
+      if (finite(c?.landingSettledAt)) phases.push({
+        start: c.navigation?.at, end: c.landingSettledAt, sample: c.after, observer: c.landingResources?.observer, path: c.navigation?.path,
+      });
       for (const { dispatch, terminal } of network.browserAttempts) {
-        const n = phases.filter(([start, end]) => finite(start) && finite(end) && start <= dispatch.receivedAt
-          && terminal.receivedAt <= end && end <= j.boundaries.terminalStartedAt).length;
-        need(n === 1 && (!finite(c?.landingSettledAt) || terminal.receivedAt <= c.landingSettledAt),
-          "Native-only icon attempt lacks an in-window action or landing assignment");
+        const matches = phases.filter(({ start, end }) => finite(start) && finite(end) && start <= dispatch.receivedAt
+          && terminal.receivedAt <= end && end <= j.boundaries.terminalStartedAt);
+        const { sample, observer, path } = matches[0] ?? {};
+        // Home can begin before the old document leaves. The time window
+        // alone does not make the outgoing loader's icon a landing request.
+        const documents = text(observer) && text(sample?.realm) && text(sample.scope) && text(path)
+          ? j.documents.filter((d) => d.observer === observer && d.realm === sample.realm && d.scope === sample.scope && d.path === path) : [];
+        const [doc] = documents;
+        need(matches.length === 1 && documents.length === 1 && defaultIconForDocument(dispatch, doc)
+          && finite(sample.at) && sample.at <= doc.observedAt && doc.identityObservation.finishedAt <= j.boundaries.terminalStartedAt
+          && j.realms.some((r) => r.realm === doc.realm && r.frame === doc.frame && r.loader === doc.loader && r.uniqueId === doc.identityObservation.uniqueId)
+          && (!finite(c?.landingSettledAt) || terminal.receivedAt <= c.landingSettledAt),
+        "Native-only icon attempt lacks an in-window action or landing document assignment");
       }
     }
     const leptosCleanup = evidence.architecture === "leptos" && evidence.environment?.js === true

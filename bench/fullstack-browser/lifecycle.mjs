@@ -9,6 +9,7 @@ function address(value) {
   try { const url = new URL(value); return { scheme: url.protocol, path: ["http:", "https:", "ws:", "wss:"].includes(url.protocol) ? url.pathname : null }; }
   catch { return { scheme: null, path: null }; }
 }
+const loopbackHTTP = (url) => url?.protocol === "http:" && url.hostname === "127.0.0.1" && !url.username && !url.password;
 const targetInfo = (t) => ({ target: t.targetId, context: t.browserContextId ?? null, type: t.type,
   opener: t.openerId ?? null, openerFrame: t.openerFrameId ?? null, ...address(t.url),
   ...(t.type === "browser_ui" && t.url === "chrome://omnibox-popup.top-chrome/" && t.canAccessOpener === false
@@ -337,8 +338,7 @@ export class PlatformLifecycle {
     });
     cdp.on("Page.frameNavigated", ({ frame: f, type }) => {
       const url = URL.parse(f.url);
-      const iconOrigin = f.id === this.target?.target && !f.parentId && url?.protocol === "http:" && url.hostname === "127.0.0.1"
-        && !url.username && !url.password;
+      const iconOrigin = f.id === this.target?.target && !f.parentId && loopbackHTTP(url);
       const row = record("Page.frameNavigated", { frame: f.id, parent: f.parentId ?? null, loader: f.loaderId, navigationType: type ?? null, ...address(f.url),
         ...(iconOrigin ? { iconDocumentSha256: urlHash(f.url), defaultIconSha256: urlHash(url.origin + "/favicon.ico") } : {}) });
       this.frames.set(f.id, row);
@@ -738,7 +738,9 @@ export class PlatformLifecycle {
         if (JSON.stringify(publicRows) !== JSON.stringify(doc[key])) throw new Error("Parser declarations changed during URL identity observation");
       }
       for (const key of ["preloads", "assets"]) doc[key] = observed[key].map(({ url, ...row }) => ({ ...row, urlSha256: urlHash(url) }));
-      doc.identityObservation = { startedAt, finishedAt: performance.now(), uniqueId: binding.uniqueId, documentSha256: urlHash(observed.url) };
+      const url = URL.parse(observed.url);
+      doc.identityObservation = { startedAt, finishedAt: performance.now(), uniqueId: binding.uniqueId, documentSha256: urlHash(observed.url),
+        ...(loopbackHTTP(url) ? { loopbackPort: Number(url.port || 80) } : {}) };
     }).catch(() => { this.observationFailures.push({ phase: "parser-url-identity", at: performance.now(), error: "Native parser URL identity observation unavailable or changed" }); });
     this.pendingDocuments.push(pending); return pending;
   }
@@ -1058,8 +1060,14 @@ export function replacedRealm(before, after) {
     reason: "A destroyed realm cannot supply a fresh retired-DOM observation; no zero counts or successful event probe are invented" };
 }
 
-// Reuse the native redirect/clock/commit coverage rules without interpreting
-// JavaScript or assigning a Playwright request to a native dispatch.
+export function defaultIconForDocument(dispatch, doc) {
+  const identity = doc.identityObservation, port = identity?.loopbackPort;
+  return doc.frame === dispatch.frame && doc.loader === dispatch.loader && doc.path === dispatch.document?.path
+    && identity?.documentSha256 === dispatch.document?.urlSha256
+    && Number.isInteger(port) && port >= 1 && port <= 65535
+    && dispatch.urlSha256 === urlHash(new URL(`http://127.0.0.1:${port}/favicon.ico`).href);
+}
+
 // Playwright omits favicon URLs indiscriminately. Account separately for
 // an icon at the default URL, without guessing whether HTML declared it.
 function canceledBrowserIcons(journal, requests) {
@@ -1088,19 +1096,20 @@ function canceledBrowserIcons(journal, requests) {
       if (candidates.has(e) && commit?.parent === null && commit.scheme === "http:" && commit.loader === e.loader
         && e.document?.scheme === "http:" && e.document.path === commit.path
         && /^[a-f0-9]{64}$/.test(commit.iconDocumentSha256 ?? "") && commit.iconDocumentSha256 === e.document.urlSha256
-        && /^[a-f0-9]{64}$/.test(commit.defaultIconSha256 ?? "") && commit.defaultIconSha256 === e.urlSha256
+        && commit.defaultIconSha256 === e.urlSha256
         && documents.some(({ dispatch: d, response, terminal }) => d.frame === e.frame && d.loader === e.loader
           && d.urlSha256 === commit.iconDocumentSha256 && d.path === commit.path && d.scheme === "http:"
           && d.receivedAt <= response.receivedAt && response.receivedAt <= commit.receivedAt && commit.receivedAt <= terminal.receivedAt)
-        && journal.documents?.some((doc) => doc.frame === e.frame && doc.loader === e.loader && doc.path === commit.path
-          && doc.observedAt >= commit.receivedAt && doc.observedAt <= journal.boundaries.endedAt
-          && doc.identityObservation?.documentSha256 === commit.iconDocumentSha256)) bound.add(e);
+        && journal.documents?.some((doc) => defaultIconForDocument(e, doc)
+          && doc.observedAt >= commit.receivedAt && doc.observedAt <= journal.boundaries.endedAt)) bound.add(e);
     } else if (["Network.requestWillBeSentExtraInfo", "Network.responseReceived", "Network.loadingFinished",
       "native-document-body", "native-response-body"].includes(e.event)) contradicted.add(e.request);
   }
   return new Set([...bound].filter((d) => !contradicted.has(d.request)));
 }
 
+// Reuse the native redirect/clock/commit coverage rules without interpreting
+// JavaScript or assigning a Playwright request to a native dispatch.
 export function nativeNetworkRequests(journal, preNetworkBlocks = new Set()) {
   const requests = [], browserAttempts = [], reasons = [], routeReads = [], historyHomes = [], live = new Map(), events = journal?.events, b = journal?.boundaries;
   if (!Array.isArray(events) || !b || ![b.startedAt, b.applicationStartedAt, b.terminalStartedAt, b.endedAt].every((v, i, all) => Number.isFinite(v) && v >= 0 && (!i || all[i - 1] <= v)))
