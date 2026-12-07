@@ -3586,7 +3586,8 @@ fn report(seed: u64, found: &Found) {
 #[test]
 fn own_and_hyper_answer_every_stream_alike() {
     for strict in [false, true] {
-        let found = watched_with_order(SEED, bases, vec![0..fixed(&bases()) + IN_SUITE], STALLED, strict);
+        let streams = std::iter::once(0..fixed(&bases()) + IN_SUITE).collect();
+        let found = watched_with_order(SEED, bases, streams, STALLED, strict);
         eprintln!("Corten strict pipelining: {strict}");
         report(SEED, &found);
         assert!(
