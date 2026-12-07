@@ -1130,25 +1130,39 @@ async fn connection_close_ends_the_connection_after_its_answer() {
                 assert_eq!(got.matches("connection: close\r\n").count(), 1, "{got}");
             }
             if strict {
-                let (io, mut client) = PipelineIo::new(0, usize::MAX).await;
-                let starts = std::sync::Mutex::new(Vec::new());
-                let writes = io.writes.clone();
-                let service = Does(|request: Request<Body>| {
-                    mark_handler_start(&writes, &starts);
-                    let mut response = Response::new(Body::from("hi"));
-                    if request.uri().path() == "/close" {
-                        response.headers_mut().insert(header::CONNECTION, "close".parse().unwrap());
+                for before in [0, 2] {
+                    let (io, mut client) = PipelineIo::new(0, before).await;
+                    let starts = std::sync::Mutex::new(Vec::new());
+                    let writes = io.writes.clone();
+                    let service = Does(|request: Request<Body>| {
+                        mark_handler_start(&writes, &starts);
+                        let mut response = Response::new(Body::from("hi"));
+                        if request.uri().path() == "/close" {
+                            response.headers_mut().insert(header::CONNECTION, "close".parse().unwrap());
+                        }
+                        response
+                    });
+                    let ending = AtomicBool::new(false);
+                    client.write_all(format!("{}{closing}{GET}{GET}", GET.repeat(before)).as_bytes()).await.unwrap();
+                    client.shutdown().await.unwrap();
+                    let mut serving = std::pin::pin!(crate::h1::serve(io, service, 32 * 1024, None, true, 1, &ending));
+                    let polled = poll_once(serving.as_mut()).await;
+                    let got = several(&mut client, before + 1).await;
+                    assert_eq!(statuses(&got), vec![200; before + 1], "{got}");
+                    assert_eq!(got.matches("connection: close\r\n").count(), 1, "{got}");
+                    assert_eq!(starts.lock().unwrap().len(), before + 1, "no handler started behind the closing answer");
+                    assert_every_previous_answer_flushed(&starts.lock().unwrap(), &got);
+                    assert!(polled.is_pending(), "the closing flush must wait");
+                    {
+                        let mut io = writes.lock().unwrap();
+                        assert_eq!(io.flushed_bytes(), got.rfind("HTTP/1.1 ").unwrap(), "only earlier answers flushed");
+                        io.resume();
                     }
-                    response
-                });
-                let ending = AtomicBool::new(false);
-                client.write_all(format!("{GET}{GET}{closing}{GET}").as_bytes()).await.unwrap();
-                client.shutdown().await.unwrap();
-                let serving = crate::h1::serve(io, service, 32 * 1024, None, true, 1, &ending);
-                let (handed, got) = tokio::join!(serving, remaining_wire(&mut client));
-                assert!(handed.is_none(), "the connection ended natively");
-                assert_eq!(statuses(&got), [200; 3], "{got}");
-                assert_every_previous_answer_flushed(&starts.into_inner().unwrap(), &got);
+                    let (handed, rest) = tokio::join!(serving, remaining_wire(&mut client));
+                    assert!(handed.is_none(), "the connection ended natively");
+                    assert!(rest.is_empty(), "nothing is written after the close: {rest}");
+                    assert_eq!(starts.lock().unwrap().len(), before + 1, "no further handler started after the close");
+                }
             }
         }
         // Without it an HTTP/1.1 connection is kept: both are answered, and it stays open.
