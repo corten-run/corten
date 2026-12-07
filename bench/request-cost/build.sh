@@ -108,4 +108,4 @@ cp "$directory/target/release/probe" "$directory/bin/$commit$suffix" || {
     rm -f "$directory/bin/$commit$suffix" "$directory/bin/$commit$suffix.own-http1"
     exit 1
 }
-echo "built $directory/bin/$commit ($capability own-http1)"
+echo "built $directory/bin/$commit$suffix ($capability own-http1)"

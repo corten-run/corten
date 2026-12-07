@@ -148,7 +148,7 @@ test("strict pipelining readings are distinct and require the probe to acknowled
   const options = ["--strict-pipelining", "--cases", "pipeline-own", "--depth", "16", "--json"];
   const measured = await running("count.mjs", options);
   assert.equal(measured.status, 0, measured.stderr);
-  assert.ok(measured.started.options.includes("--strict-pipelining"));
+  assert.equal(measured.own, "1");
   assert.equal(JSON.parse(measured.stdout).case, "pipeline-own-strict");
   const refused = await running("count.mjs", options, { STAND_IN_IGNORE_STRICT: "1" });
   assert.equal(refused.status, 1, refused.stderr);
