@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
-import { preloginUserData, roundName, savedLoadLayout, savedPlacement, selection, stagedFleet, terminalUnit, validateState } from "./cloud-contract.mjs";
+import { preloginUserData, roundName, savedLoadLayout, savedPlacement, savedRuntimeObservations, selection, stagedFleet, terminalUnit, validateState } from "./cloud-contract.mjs";
 
 export const useBootstrapSshKeepalive = (fleet) => stagedFleet(fleet) && !!fleet.single && !fleet.single.offlineHandoff
   && ["json-api", "fullstack-browser"].includes(fleet.single.group);
@@ -542,6 +542,8 @@ export function campaignOutcome(report, s, exitCode) {
   assert.deepEqual(report.selection, s.selection, "complete current native selection required");
   const loadLayout = savedLoadLayout(s);
   assert.equal(report.loadLayout, loadLayout, "replayed group load layout differs from reservation");
+  const runtimeObservations = savedRuntimeObservations(s);
+  assert.equal(report.runtimeObservations, runtimeObservations, "replayed Live runtime observations differ from reservation");
   const placement = savedPlacement(s);
   assert.equal(report.placement, placement, "replayed host placement differs from reservation");
   full(report.campaign, new RegExp(`${s.round}-[a-f0-9]{16}`), "native campaign identity");
@@ -593,6 +595,7 @@ export function campaignOutcome(report, s, exitCode) {
     if (s.control?.monitor?.phase === "closed") fields.push("supervisedTerminal");
     if (offline) fields.push("offlineTerminal", "offlineIngress");
     if (loadLayout) fields.push("loadLayout");
+    if (runtimeObservations) fields.push("runtimeObservations");
     if (placement) fields.push("placement");
     assert.deepEqual(Object.keys(report).sort(), fields.sort(), "verified inspection schema differs");
     assert.deepEqual(report.blockers, []);

@@ -4,6 +4,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
+import { isDeepStrictEqual } from "node:util";
 import { coverage } from "../workloads/evidence.mjs";
 import { contractSha256, selectedApps } from "../workloads/registry.mjs";
 import { recordedInventory, portFor, scenarios, settingsFor, workloadFor } from "./native.mjs";
@@ -17,7 +18,7 @@ export function retainedPrefix(files, expected, stopped, label) {
   assert.deepEqual(files.map((r) => r.file), stopped ? expected.slice(0, files.length) : expected, label);
 }
 
-export async function verifyRound(directory) {
+export async function verifyRound(directory, { isolatedRuntimeSources } = {}) {
   if (directory instanceof URL) directory = fileURLToPath(directory);
   const inspectedJson = new Set();
   const json = async (file) => { inspectedJson.add(file); return JSON.parse(await readFile(join(directory, file), "utf8")); };
@@ -29,9 +30,13 @@ export async function verifyRound(directory) {
   const observedRuntimes = Object.hasOwn(plan, "runtimeObservations") ? new Map() : null;
   if (observedRuntimes) {
     assert.ok(plan.runtimeObservations === true && plan.schema === "native-live-plan/v2", "invalid Live runtime observation option");
-    assert.ok(!plan.isolated, "Live runtime observations are standalone only");
+    if (plan.isolated) {
+      assert.ok(isolatedRuntimeSources !== undefined && isDeepStrictEqual(plan.runtimeObservationSources, isolatedRuntimeSources),
+        "isolated Live runtime observations differ from the bound sources");
+    } else assert.equal(isolatedRuntimeSources, undefined, "bound isolated Live runtime observations require isolation");
     assert.ok(plan.code?.runtimeObservations === liveRuntimeBinding(plan), "Live runtime observation plan binding differs");
-  } else assert.ok(!Object.hasOwn(plan, "runtimeObservationSources") && !Object.hasOwn(plan.code ?? {}, "runtimeObservations"),
+  } else assert.ok(isolatedRuntimeSources === undefined && !Object.hasOwn(plan, "runtimeObservationSources")
+    && !Object.hasOwn(plan.code ?? {}, "runtimeObservations"),
     "unrequested Live runtime observation sources");
   const inventoryVersion = plan.schema === "native-live-plan/v1" ? 1 : 2;
   assert.equal(plan.contractSha256, contractSha256(plan.group));
