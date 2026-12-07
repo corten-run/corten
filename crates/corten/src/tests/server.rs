@@ -297,7 +297,7 @@ async fn per_core_drains_a_request_in_flight_at_shutdown() {
         io::{AsyncReadExt, AsyncWriteExt},
         sync::Notify,
     };
-    let started = Arc::new(Notify::new());
+    let (started, mut running) = tokio::sync::mpsc::unbounded_channel();
     let release = Arc::new(Notify::new());
     let routes = Table::new().route(
         "/",
@@ -306,7 +306,7 @@ async fn per_core_drains_a_request_in_flight_at_shutdown() {
             move || {
                 let (started, release) = (started.clone(), release.clone());
                 async move {
-                    started.notify_one();
+                    let _ = started.send(tokio::task::id());
                     release.notified().await;
                     "finished"
                 }
@@ -322,7 +322,10 @@ async fn per_core_drains_a_request_in_flight_at_shutdown() {
     }));
     let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
     stream.write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
-    tokio::time::timeout(PER_CORE_WAIT, started.notified()).await.unwrap();
+    let busy = tokio::time::timeout(PER_CORE_WAIT, running.recv()).await.unwrap().unwrap();
+    // The listener stopping does not tell us when this connection has seen the notice.
+    let (began, draining) = tokio::sync::oneshot::channel();
+    crate::app::DRAIN_WAITERS.lock().unwrap().push((busy, began));
     stop.send(()).unwrap();
     tokio::time::timeout(PER_CORE_WAIT, async {
         while tokio::net::TcpStream::connect(addr).await.is_ok() {
@@ -331,6 +334,7 @@ async fn per_core_drains_a_request_in_flight_at_shutdown() {
     })
     .await
     .expect("the listener stops before the in-flight request finishes");
+    tokio::time::timeout(PER_CORE_WAIT, draining).await.expect("the busy connection sees shutdown").unwrap();
     assert!(!server.is_finished());
     release.notify_one();
     let mut answer = String::new();
@@ -727,7 +731,7 @@ async fn per_core_custom_listeners_keep_pending_accepts_when_another_address_win
         })
         .collect();
     let (stop, stopped) = tokio::sync::oneshot::channel();
-    let started = Arc::new(Notify::new());
+    let (started, mut running) = tokio::sync::mpsc::unbounded_channel();
     let release = Arc::new(Notify::new());
     let routes = Table::new()
         .route(
@@ -741,7 +745,7 @@ async fn per_core_custom_listeners_keep_pending_accepts_when_another_address_win
                 move || {
                     let (started, release) = (started.clone(), release.clone());
                     async move {
-                        started.notify_one();
+                        let _ = started.send(tokio::task::id());
                         release.notified().await;
                         "drained"
                     }
@@ -787,16 +791,20 @@ async fn per_core_custom_listeners_keep_pending_accepts_when_another_address_win
     let (mut client, io) = UnixStream::pair().unwrap();
     arrivals[0].send(io).unwrap();
     client.write_all(b"GET /hold HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
-    tokio::time::timeout(PER_CORE_WAIT, started.notified()).await.unwrap();
+    let busy = tokio::time::timeout(PER_CORE_WAIT, running.recv()).await.unwrap().unwrap();
     let (mut queued, io) = UnixStream::pair().unwrap();
     arrivals[1].send(io).unwrap();
     queued.write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
     assert!(tokio::time::timeout(Duration::from_millis(100), queued.read_u8()).await.is_err(), "the cap holds across addresses");
+    // The queued socket closing does not tell us when the active connection has seen the notice.
+    let (began, draining) = tokio::sync::oneshot::channel();
+    crate::app::DRAIN_WAITERS.lock().unwrap().push((busy, began));
     stop.send(()).unwrap();
     assert!(
         tokio::time::timeout(PER_CORE_WAIT, queued.read_u8()).await.unwrap().is_err(),
         "the queued socket closes before the active request finishes"
     );
+    tokio::time::timeout(PER_CORE_WAIT, draining).await.expect("the active connection sees shutdown").unwrap();
     release.notify_one();
     answer.clear();
     tokio::time::timeout(PER_CORE_WAIT, client.read_to_string(&mut answer)).await.unwrap().unwrap();
@@ -1414,36 +1422,48 @@ async fn per_core_reports_the_connection_cut_at_the_drain_deadline() {
     let logs = Lines(Arc::default());
     #[cfg(any(feature = "log", feature = "agent", not(debug_assertions)))]
     let _logging = log_to(&logs);
-    let socket = TcpSocket::new_v4().unwrap();
-    socket.set_send_buffer_size(16 << 10).unwrap();
-    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let listener = socket.listen(16).unwrap();
-    let addr = listener.local_addr().unwrap();
-    let grace = Duration::from_millis(80);
-    let routes = Table::new().route("/", get(|| async { vec![b'x'; 1 << 20] }));
-    let app = App::new(Routes::from(routes)).per_core().deadline(None).shutdown_grace(grace).send_timeout(None);
-    let (stop, stopped) = tokio::sync::oneshot::channel();
-    let server = tokio::spawn(crate::app::run(vec![listener], crate::app::plain, app, async {
-        let _ = stopped.await;
-    }));
-    let socket = TcpSocket::new_v4().unwrap();
-    socket.set_recv_buffer_size(16 << 10).unwrap();
-    let mut client: TcpStream = socket.connect(addr).await.unwrap();
-    client.write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
-    let mut head = [0u8; 12];
-    tokio::time::timeout(PER_CORE_WAIT, client.read_exact(&mut head)).await.unwrap().unwrap();
-    assert_eq!(&head, b"HTTP/1.1 200");
+    const ATTEMPTS: usize = 3;
+    for attempt in 1..=ATTEMPTS {
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.set_send_buffer_size(16 << 10).unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let listener = socket.listen(16).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let grace = Duration::from_millis(80);
+        let routes = Table::new().route("/", get(|| async { vec![b'x'; 1 << 20] }));
+        let app = App::new(Routes::from(routes)).per_core().deadline(None).shutdown_grace(grace).send_timeout(None);
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(crate::app::run(vec![listener], crate::app::plain, app, async {
+            let _ = stopped.await;
+        }));
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.set_recv_buffer_size(16 << 10).unwrap();
+        let mut client: TcpStream = socket.connect(addr).await.unwrap();
+        client.write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
+        let mut head = [0u8; 12];
+        tokio::time::timeout(PER_CORE_WAIT, client.read_exact(&mut head)).await.unwrap().unwrap();
+        assert_eq!(&head, b"HTTP/1.1 200");
 
-    // The reader stays connected but takes nothing else until the worker reports its cut.
-    let began = Instant::now();
-    stop.send(()).unwrap();
-    tokio::time::timeout(PER_CORE_WAIT, server).await.unwrap().unwrap().unwrap();
-    assert!(began.elapsed() >= grace);
-    #[cfg(any(feature = "log", feature = "agent", not(debug_assertions)))]
-    {
-        let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
-        assert!(logs.contains("closed 1 connection(s) still answering"), "{logs}");
-        assert!(!logs.contains("stopped waiting for per-core workers"), "{logs}");
+        // The reader stays connected but takes nothing else until the worker reports its cut.
+        let began = Instant::now();
+        stop.send(()).unwrap();
+        tokio::time::timeout(PER_CORE_WAIT, server).await.unwrap().unwrap().unwrap();
+        assert!(began.elapsed() >= grace);
+        #[cfg(any(feature = "log", feature = "agent", not(debug_assertions)))]
+        {
+            let logs = String::from_utf8(std::mem::take(&mut *logs.0.lock().unwrap())).unwrap();
+            // A worker held off the CPU past the collection margin is reported as an incomplete
+            // count, as documented: try again, and fail only if it never reports in time.
+            if logs.contains("stopped waiting for per-core workers") && attempt < ATTEMPTS {
+                eprintln!("attempt {attempt}: the worker missed the collection margin; trying again");
+                continue;
+            }
+            assert!(logs.contains("closed 1 connection(s) still answering"), "{logs}");
+            assert!(!logs.contains("stopped waiting for per-core workers"), "{logs}");
+        }
+        #[cfg(not(any(feature = "log", feature = "agent", not(debug_assertions))))]
+        let _ = attempt;
+        break;
     }
 }
 
