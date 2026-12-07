@@ -176,14 +176,16 @@ impl<T: Row> Feed<T> {
     }
 
     fn lock(&self) -> MutexGuard<'_, State<T>> {
-        self.inner.state.lock().unwrap_or_else(|e| {
-            let state = e.into_inner();
-            // A panicking closure still leaves the rows as it changed them. Do not serve a
-            // snapshot with keys different from the rows' own ids.
-            assert!(state.rows.iter().all(|(id, row)| id == row.id()), "a feed with a changed row id must be reset");
-            self.inner.state.clear_poison();
-            state
-        })
+        self.inner.state.lock().unwrap_or_else(|e| self.recover_state(e.into_inner()))
+    }
+
+    #[cold]
+    fn recover_state<'a>(&self, state: MutexGuard<'a, State<T>>) -> MutexGuard<'a, State<T>> {
+        // A panicking closure still leaves the rows as it changed them. Do not serve a
+        // snapshot with keys different from the rows' own ids.
+        assert!(state.rows.iter().all(|(id, row)| id == row.id()), "a feed with a changed row id must be reset");
+        self.inner.state.clear_poison();
+        state
     }
 
     /// Reads the current rows (for server-rendering the first page, for example).
