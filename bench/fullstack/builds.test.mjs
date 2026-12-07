@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { parse as parseYaml } from "yaml";
 import { allApps } from "./apps.mjs";
-import { buildRow, cargoBuilds, changeOf, contextOf, copyFilter, crateCost, dockerfileOf, oomKills, compiledIn, ranARun, ranSteps, readStep, rebuildTimeoutMs, recipes, runChange, rustcPasses, sourceDockerfile, stepScript, timingUnits, touchThen } from "./builds.mjs";
+import { buildImageId, buildRow, cargoBuilds, changeOf, contextOf, copyFilter, crateCost, dockerfileOf, oomKills, compiledIn, ranARun, ranSteps, readStep, rebuildTimeoutMs, recipes, runChange, rustcPasses, sourceDockerfile, stepScript, timingUnits, touchThen } from "./builds.mjs";
 import { calls, compiledFirst, idleMinutes } from "./round.mjs";
 import { imageBuildTimeoutMs as catalogBuildTimeoutMs } from "../catalog/contract.mjs";
 import { imageBuildTimeoutMs as marketplaceBuildTimeoutMs } from "../marketplace/run-contract.mjs";
@@ -1313,6 +1313,78 @@ test("build.mjs's table has a row for an app with no build step, a built app and
     "| gin | deps 2.5 s | build 2.5 s, 3.1 CPU-s, 120 MiB | clean 5.0 s, 6.2 CPU-s | rebuild 2.5 s, 3.1 CPU-s |  |");
   assert.equal(buildRow("leptos", { failed: "exit 1\nmore", deps: step }), "| leptos | FAILED: exit 1 |");
   assert.equal(buildRow("nuxt", { deps: step, complete: false }), "| nuxt | FAILED: stopped before it finished |");
+});
+
+test("only one canonical Docker image ID can bind a build step", () => {
+  const id = `sha256:${"a".repeat(64)}`;
+  assert.equal(buildImageId(`${id}\r\n`), id);
+  for (const value of ["", "bb-gin:src", id.slice(0, 19), `${id}\n${id}`, id.toUpperCase(), "PRIVATE-IMAGE-CANARY"]) {
+    assert.throws(() => buildImageId(value), { message: "Docker did not return a full build image ID" });
+  }
+});
+
+test("standalone build steps consume the exact images emitted by their predecessors", {
+  skip: process.platform === "win32" ? "the fake Docker command uses a POSIX executable shim" : false,
+}, () => {
+  const root = mkdtempSync(join(tmpdir(), "corten-build-images-"));
+  try {
+    const files = ["scripts/fixture-git.mjs", ...["build", "builds", "apps", "conformance", "inventory", "edge", "round", "count-perf"]
+      .map((module) => `bench/fullstack/${module}.mjs`)];
+    for (const file of files) {
+      const target = join(root, file);
+      mkdirSync(dirname(target), { recursive: true });
+      cpSync(join(repo, file), target);
+    }
+    const fullstack = join(root, "bench/fullstack"), app = join(fullstack, "apps/gin");
+    mkdirSync(app, { recursive: true });
+    writeFileSync(join(app, "views.templ"), changeOf("gin").from);
+    writeFileSync(join(fullstack, ".build-source"), "0".repeat(64));
+    const trace = join(root, "trace.jsonl");
+    writeFileSync(join(root, "docker"), `#!/usr/bin/env node
+const fs = require("node:fs"), a = process.argv.slice(2);
+const id = (digit) => "sha256:" + digit.repeat(64);
+fs.appendFileSync(process.env.BUILD_TEST_TRACE, JSON.stringify(a) + "\\n");
+if (a[0] === "info") console.log(a[2].includes("NCPU") ? 4 : a[2].includes("MemTotal") ? 17179869184 : "overlayfs");
+if (a[0] === "build") console.log(a.includes("--target") ? id("9") : process.env.BAD_BUILD ? "PRIVATE-IMAGE-CANARY" : id("1"));
+if (a[0] === "commit") console.log(id({ deps: "2", built: "3", dev: "4" }[a[2].split(":")[1]]));
+if (a[0] === "start") console.log("BENCH ms 2\\nBENCH cpuUsec 100000\\nBENCH anonPeakBytes 1048576");
+if (a[0] === "container") console.log(512);
+`, { mode: 0o700 });
+    const env = { ...process.env, PATH: `${root}:${dirname(process.execPath)}:${process.env.PATH}`,
+      BUILD_TEST_TRACE: trace, BAD_BUILD: "", BENCH_TIER: "defaults", BENCH_EDGE: "", BENCH_APPS: "corten",
+      BENCH_BUILD_CPUS: "0-3", BENCH_BUILD_SCALE: "", BENCH_DOCKER_REBUILD_APPS: "" };
+    const run = (round, env) => {
+      writeFileSync(trace, "");
+      const child = spawnSync(process.execPath, [join(fullstack, "build.mjs"), round, "gin", "1"],
+        { cwd: root, env, encoding: "utf8", timeout: 20_000 });
+      assert.equal(child.status, 0, child.stderr);
+      const calls = readFileSync(trace, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+      const row = JSON.parse(readFileSync(join(fullstack, "results", round, "build.json"), "utf8")).gin;
+      return { calls, row, output: child.stdout };
+    };
+    const { calls, row } = run("positive", env), id = (digit) => `sha256:${digit.repeat(64)}`;
+    assert.equal(row.complete, true);
+    assert.equal(row.inputs.stepImages, "docker-image-id/v1");
+    assert.deepEqual(calls.filter(([verb]) => verb === "create").map((a) => [a[1], a[a.indexOf("bash") - 1]]),
+      ["1", "2", "3", "2", "4"].map((digit) => ["--pull=never", id(digit)]));
+    assert.deepEqual([row.deps.inputImageId, row.deps.outputImageId, row.build.outputImageId,
+      row.rebuild.runs[0].inputImageId, row.dev.rebuild.runs[0].inputImageId],
+      ["1", "2", "3", "3", "4"].map(id));
+    const refusal = run("malformed", { ...env, BAD_BUILD: "1" });
+    assert.equal(refusal.row.complete, false);
+    assert.ok(!refusal.calls.some(([verb]) => verb === "create" || verb === "start"));
+    assert.ok(!JSON.stringify(refusal.row).includes("PRIVATE-IMAGE-CANARY") && !refusal.output.includes("PRIVATE-IMAGE-CANARY"));
+    delete row.inputs.stepImages;
+    const legacy = join(fullstack, "results/positive/build.json");
+    const original = JSON.stringify({ gin: row });
+    writeFileSync(legacy, original);
+    writeFileSync(trace, "");
+    const old = spawnSync(process.execPath, [join(fullstack, "build.mjs"), "positive", "gin", "1"], { cwd: root, env, encoding: "utf8", timeout: 20_000 });
+    assert.equal(old.status, 1);
+    assert.match(old.stderr, /The saved round has missing or different build inputs/);
+    assert.ok(!readFileSync(trace, "utf8").includes('"build"'));
+    assert.equal(readFileSync(legacy, "utf8"), original);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("a context is copied whatever its own directory is named, without the entries it skips", () => {

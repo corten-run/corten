@@ -53,7 +53,7 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
 import { tier, viaEdge } from "./apps.mjs";
-import { buildRow, cargoBuilds, changeOf, contextOf, crateCost, median, oomKills, readStep, recipes, rustcPasses, sourceDockerfile, stepScript, timingUnits, touchThen } from "./builds.mjs";
+import { buildImageId, buildRow, cargoBuilds, changeOf, contextOf, crateCost, median, oomKills, readStep, recipes, rustcPasses, sourceDockerfile, stepScript, timingUnits, touchThen } from "./builds.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, "..", "..");
@@ -100,7 +100,7 @@ const must = (/** @type {string[]} */ args, /** @type {{ input?: string, timeout
 const outFile = join(here, "results", round, "build.json");
 // These are the conditions this runner can compare, not a build-context or host evidence seal.
 const inputs = { commit, uploadSha256, ...(commit === null ? {} : { contextSource: "git-archive/v1" }),
-  tier, viaEdge, runs, cores, memoryCap, storage, scaleCores, scaleApps, dockerRebuildApps };
+  stepImages: "docker-image-id/v1", tier, viaEdge, runs, cores, memoryCap, storage, scaleCores, scaleApps, dockerRebuildApps };
 /** Existing rows must not silently be mixed with a different invocation's inputs. */
 const load = () => {
   if (!existsSync(outFile)) return {};
@@ -175,10 +175,11 @@ function snapshot(/** @type {string[]} */ names) {
  * @param {{ files?: Record<string, string>, take?: Record<string, string>, commit?: string, cores?: string }=} options
  */
 function step(name, image, command, { files = {}, take = {}, commit, cores: on } = {}) {
+  const inputImageId = buildImageId(image);
   const container = `bb-${name}`;
   docker(["rm", "-f", container]);
   const pinned = on ? ["--cpuset-cpus", on, "--memory", String(memoryCap)] : cpus;
-  must(["create", "--name", container, ...pinned, image, "bash", "-c", stepScript(command)]);
+  must(["create", "--pull=never", "--name", container, ...pinned, inputImageId, "bash", "-c", stepScript(command)]);
   try {
     for (const [path, text] of Object.entries(files)) {
       const local = join(scratch, "edit");
@@ -193,13 +194,14 @@ function step(name, image, command, { files = {}, take = {}, commit, cores: on }
       throw new Error(`${name} failed${killed}:\n${(started.stdout + started.stderr).trim().slice(-4000)}`);
     }
     for (const [path, local] of Object.entries(take)) must(["cp", `${container}:${path}`, local]);
+    let diskBytes, outputImageId;
     if (commit) {
       const written = Number(docker(["container", "inspect", "--size", "-f", "{{.SizeRw}}", container]).stdout.trim());
-      if (written > 0) result.diskBytes = written;
-      must(["commit", container, commit]);
+      if (written > 0) diskBytes = written;
+      outputImageId = buildImageId(must(["commit", container, commit]));
     }
     console.log(name, `${(result.ms / 1000).toFixed(1)} s, ${result.cpuS} CPU-s, ${result.peakMiB} MiB`);
-    return result;
+    return { ...result, inputImageId, ...(diskBytes === undefined ? {} : { diskBytes }), ...(outputImageId === undefined ? {} : { outputImageId }) };
   } finally {
     docker(["rm", "-f", container]);
   }
@@ -235,18 +237,29 @@ function build(/** @type {string} */ name, /** @type {string} */ source) {
   out[name] = entry;
   /** Records one finished step's result and saves it at once. */
   const keep = (/** @type {string} */ key, /** @type {unknown} */ value) => { entry[key] = value; save(); return value; };
+  const imagesByStage = new Map();
+  const image = (stage) => {
+    const id = imagesByStage.get(stage);
+    if (!id) throw new Error("The build image stage has no completed receipt");
+    return id;
+  };
+  const measure = (label, from, command, { saveAs, ...options } = {}) => {
+    const receipt = step(`${name}-${label}`, image(from), command, { ...options, commit: saveAs && tag(saveAs) });
+    if (saveAs) imagesByStage.set(saveAs, receipt.outputImageId);
+    return receipt;
+  };
   try {
     const original = readFileSync(join(context, r.edit), "utf8");
     if (original.split(change.from).length !== 2) throw new Error(`${name}: ${r.edit} does not have exactly one ${change.from}`);
     const edited = { [editPath]: original.replace(change.from, change.to) };
     if (r.stage) must(["build", "-q", "--target", "tools", "-t", r.tools, join(source, r.stage)]);
-    must(["build", "-q", "-t", tag("src"), "-f", "-", context], { input: sourceDockerfile(name) });
-    const d = keep("deps", step(`${name}-deps`, tag("src"), r.deps, { commit: tag("deps") }));
+    imagesByStage.set("src", buildImageId(must(["build", "-q", "-t", tag("src"), "-f", "-", context], { input: sourceDockerfile(name) })));
+    const d = keep("deps", measure("deps", "src", r.deps, { saveAs: "deps" }));
     const timingsFile = join(scratch, `${name}-timings.html`);
     // An app with no build step (builds.mjs) records none: its server runs the source as written.
     const command = r.build;
-    const b = command === undefined ? keep("build", null) : keep("build", step(`${name}-build`, tag("deps"), r.timings ? `${command} --timings` : command, {
-      commit: tag("built"),
+    const b = command === undefined ? keep("build", null) : keep("build", measure("build", "deps", r.timings ? `${command} --timings` : command, {
+      saveAs: "built",
       take: r.timings ? { [`${r.workdir}/target/cargo-timings/cargo-timing.html`]: timingsFile } : {},
     }));
     // Dependencies and build together: what a clean checkout costs, the network included.
@@ -254,14 +267,14 @@ function build(/** @type {string} */ name, /** @type {string} */ source) {
     const rebuilds = [];
     if (command === undefined) keep("rebuild", null);
     else for (let i = 0; i < runs; i += 1) {
-      rebuilds.push(rebuilt(step(`${name}-rebuild-${i + 1}`, tag("built"), again(command), { files: edited }), "the rebuild"));
+      rebuilds.push(rebuilt(measure(`rebuild-${i + 1}`, "built", again(command), { files: edited }), "the rebuild"));
       keep("rebuild", summary(rebuilds));
     }
     if (r.dev) {
-      const dev = keep("dev", { clean: step(`${name}-dev`, tag("deps"), r.dev, { commit: tag("dev") }) });
+      const dev = keep("dev", { clean: measure("dev", "deps", r.dev, { saveAs: "dev" }) });
       const devRebuilds = [];
       for (let i = 0; i < runs; i += 1) {
-        devRebuilds.push(rebuilt(step(`${name}-dev-rebuild-${i + 1}`, tag("dev"), again(r.dev), { files: edited }), "the dev rebuild"));
+        devRebuilds.push(rebuilt(measure(`dev-rebuild-${i + 1}`, "dev", again(r.dev), { files: edited }), "the dev rebuild"));
         keep("dev", { ...dev, rebuild: summary(devRebuilds) });
       }
     }
@@ -285,36 +298,36 @@ function build(/** @type {string} */ name, /** @type {string} */ source) {
       const kind = e.kind.replace(/\W+/g, "-");
       const list = [];
       for (let i = 0; i < runs; i += 1) {
-        list.push(rebuilt(step(`${name}-dev-${kind}-${i + 1}`, tag("dev"), touchThen(path, r.dev), { files: { [path]: text.replace(e.from, e.to) } }), `the dev rebuild after the ${e.kind} edit`));
+        list.push(rebuilt(measure(`dev-${kind}-${i + 1}`, "dev", touchThen(path, r.dev), { files: { [path]: text.replace(e.from, e.to) } }), `the dev rebuild after the ${e.kind} edit`));
         keep("edits", { ...entry.edits, [e.kind]: summary(list) });
       }
     });
     // The tests built from the dependencies alone, as the editor's check is: every app's the same
     // way, whatever its development build sets (cargo-leptos's debug builds use other cfgs).
     if (r.test) apart("test", () => {
-      const clean = keep("test", { clean: step(`${name}-test`, tag("deps"), r.test, { commit: tag("tested") }) });
+      const clean = keep("test", { clean: measure("test", "deps", r.test, { saveAs: "tested" }) });
       const list = [];
       for (let i = 0; i < runs; i += 1) {
-        list.push(rebuilt(step(`${name}-test-rebuild-${i + 1}`, tag("tested"), again(r.test), { files: edited }), "the test build"));
+        list.push(rebuilt(measure(`test-rebuild-${i + 1}`, "tested", again(r.test), { files: edited }), "the test build"));
         keep("test", { ...clean, rebuild: summary(list) });
       }
     });
     if (r.check) apart("check", () => {
-      const clean = keep("check", { clean: step(`${name}-check`, tag("deps"), r.check, { commit: tag("checked") }) });
+      const clean = keep("check", { clean: measure("check", "deps", r.check, { saveAs: "checked" }) });
       const list = [];
       for (let i = 0; i < runs; i += 1) {
-        list.push(rebuilt(step(`${name}-check-again-${i + 1}`, tag("checked"), again(r.check), { files: edited }), "the check"));
+        list.push(rebuilt(measure(`check-again-${i + 1}`, "checked", again(r.check), { files: edited }), "the check"));
         keep("check", { ...clean, again: summary(list) });
       }
     });
     if (scaleCores.length && scaleApps.includes(name) && r.build !== undefined) try {
       // The clean build on other core sets, and for cargo the development loop linked by mold.
-      for (const on of scaleCores) keep("scale", { ...entry.scale, [on]: step(`${name}-build-on-${on}`, tag("deps"), /** @type {string} */ (r.build), { cores: on }) });
+      for (const on of scaleCores) keep("scale", { ...entry.scale, [on]: measure(`build-on-${on}`, "deps", /** @type {string} */ (r.build), { cores: on }) });
       if (r.dev && cargoBuilds(r)) {
         // Installing mold is not timed: it is a step in the image, before the measured ones. Since
         // Rust 1.90 the default linker here is rust-lld, which `linker-features=-lld` turns off.
-        must(["build", "-q", "-t", tag("mold"), "-"], { input: `FROM ${tag("deps")}\nRUN apt-get update -qq && apt-get install -y -qq mold > /dev/null\nENV RUSTFLAGS="-C linker-features=-lld -C link-arg=-fuse-ld=mold"\n` });
-        const clean = step(`${name}-mold-dev`, tag("mold"), r.dev, { commit: tag("mold-dev") });
+        imagesByStage.set("mold", buildImageId(must(["build", "-q", "-t", tag("mold"), "-"], { input: `FROM ${tag("deps")}\nRUN apt-get update -qq && apt-get install -y -qq mold > /dev/null\nENV RUSTFLAGS="-C linker-features=-lld -C link-arg=-fuse-ld=mold"\n` })));
+        const clean = measure("mold-dev", "mold", r.dev, { saveAs: "mold-dev" });
         // The linker each development build used, from the names linkers write into a binary's
         // .comment section (mold's "mold", LLD's "Linker: LLD"): the mold build's must be mold's,
         // and the default's is recorded, since the toolchain image follows the latest Rust.
@@ -322,11 +335,11 @@ function build(/** @type {string} */ name, /** @type {string} */ source) {
           const out = docker(["run", "--rm", image, "bash", "-c", "for f in $(find target/debug -maxdepth 1 -type f -executable); do readelf -p .comment \"$f\"; done"]).stdout;
           return /\bmold\b/.test(out) ? "mold" : /Linker: LLD/.test(out) ? "lld" : "another";
         };
-        if (linker(tag("mold-dev")) !== "mold") throw new Error(`${name}: the development build was not linked by mold`);
-        keep("linkers", { dev: linker(tag("dev")), mold: "mold" });
+        if (linker(image("mold-dev")) !== "mold") throw new Error(`${name}: the development build was not linked by mold`);
+        keep("linkers", { dev: linker(image("dev")), mold: "mold" });
         const list = [];
         for (let i = 0; i < runs; i += 1) {
-          list.push(rebuilt(step(`${name}-mold-dev-rebuild-${i + 1}`, tag("mold-dev"), again(r.dev), { files: edited }), "the mold dev rebuild"));
+          list.push(rebuilt(measure(`mold-dev-rebuild-${i + 1}`, "mold-dev", again(r.dev), { files: edited }), "the mold dev rebuild"));
           keep("mold", { clean, rebuild: summary(list) });
         }
       }
@@ -343,7 +356,7 @@ function build(/** @type {string} */ name, /** @type {string} */ source) {
       // the step's own time is not a rebuild's; only the passes (the app's crate) are read. Their
       // total is the crate's own compile time, which in r14 matched --timings' (37.8 s and 37.9 s).
       const command = touchThen(r.timings.touch, `RUSTC_BOOTSTRAP=1 cargo rustc --release -p ${r.timings.bin} --bin ${r.timings.bin} -- -Ztime-passes -Zmacro-stats > /tmp/rustc.txt 2>&1`);
-      keep("rustcStep", step(`${name}-rustc`, tag("built"), command, { take: { "/tmp/rustc.txt": log } }));
+      keep("rustcStep", measure("rustc", "built", command, { take: { "/tmp/rustc.txt": log } }));
       keep("rustc", rustcPasses(readFileSync(log, "utf8")));
     } catch (e) {
       keep("diagnosticsFailed", e instanceof Error ? e.message.slice(0, 2000) : String(e));
