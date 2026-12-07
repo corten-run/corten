@@ -2226,13 +2226,14 @@ receipt without its intent, interrupted publication or retained lock requires
 operator inspection, never automatic takeover. Fleet and continuation treat
 the attempt as unqualified and do not admit a successor before confirmed
 absence. A successor approval binds the retired attempt's exact state, launch
-intent and retirement receipt. The receipt binds a local metadata fingerprint
-of the verified archive and extraction. The child rechecks these bindings and
-the absence of retained custody before create intent and again before dispatch,
-without rereading archive or extraction payloads. Keep the original files in
-place; replaced or moved evidence may not match that fingerprint. The saved
-ID must also still be absent from the same-account census. No timings or result
-are accepted by this route.
+intent and retirement receipt. For a different group, admission and dispatch
+check those records, the original reservation, and the custody locks without
+opening the archive or walking the extraction. The saved ID must still be
+absent from the same-account census. A retry of the same group still replays
+the retirement evidence at admission, and its child rechecks the archive and
+extraction fingerprint; keep those files in place for that retry. Result
+verification still reads the evidence. No timings or result are accepted by
+the retirement route.
 
 ### Retire The Sealed Fullstack Browser Exit 1
 

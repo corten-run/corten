@@ -1054,9 +1054,18 @@ export function recheckCreateErroredAttempt(root, row) {
   assert.ok(saved.state.createErrored.dropletId === row.dropletId && saved.state.provider.accountId === row.accountId, "prior create failure changed");
 }
 
-// Admission already replayed the archive. At dispatch only recheck the exact
-// retirement custody that the approval consumed, without replaying native data.
-export function recheckExitOneRetirement(root, row) {
+export function exitOneRetirementReceipt(local, state) {
+  const bytes = regular(join(local, "failed-native-host.json"), 65536);
+  assert.equal(digest(bytes), state.retirement.evidenceSha256);
+  const record = JSON.parse(bytes);
+  assert.equal(record.schema, "benchmark-failed-native-retirement/v3");
+  full(record.reservationSha256, /[a-f0-9]{64}/, "exit-one original reservation digest");
+  return record;
+}
+
+// Other groups need only the exact retirement binding and account census.
+// A same-group retry also rechecks the metadata of the evidence replayed at admission.
+export function recheckExitOneRetirement(root, row, { evidence = true } = {}) {
   try {
     assert.equal(dirname(row.root), root);
     const fleet = readFleet(row.root, row.round, { priorSelection: true });
@@ -1068,12 +1077,12 @@ export function recheckExitOneRetirement(root, row) {
     assert.equal(state.provider.accountId, row.accountId);
     assert.equal(state.id, row.id);
     assert.equal(state.retirement.evidenceSha256, row.receiptSha256);
-    const receipt = regular(join(local, "failed-native-host.json"), 65536);
-    assert.equal(digest(receipt), row.receiptSha256);
+    const record = exitOneRetirementReceipt(local, state);
+    assert.equal(record.fleetManifestSha256, row.manifestSha256);
+    assert.equal(record.launchIntentSha256, row.launch);
+    assert.equal(record.reservationSha256, row.reservationSha256);
     assert.equal(digest(regular(join(local, "failed-native-reservation.json"), 1024 * 1024)), row.reservationSha256);
-    const { evidenceFingerprint } = JSON.parse(receipt);
-    assert.ok(typeof evidenceFingerprint === "string" && /^[a-f0-9]{64}$/.test(evidenceFingerprint)
-      && evidenceFingerprint === exitOneEvidenceFingerprint(local, state));
+    if (evidence) assert.equal(exitOneEvidenceFingerprint(local, state), record.evidenceFingerprint);
     exitOneReadLocks(local);
   } catch (cause) {
     throw new Error("prior exit-one retirement changed or holds custody; do not create", { cause });

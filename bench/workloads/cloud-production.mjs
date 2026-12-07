@@ -532,7 +532,8 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
           }
         }
         const setupIdleChecks = checkCustody(() => setupRetirements.map((row) => recheckSetupRetirement(root, row, indexedCustody)));
-        for (const row of exitOneRetirements) recheckExitOneRetirement(root, row);
+        for (const row of exitOneRetirements)
+          recheckExitOneRetirement(root, row, { evidence: row.group === options.group });
         checkCustody(() => checkUnboundExitOne(current.fleetRoot));
         if (beforeCreate === "dispatch" && setupIdleChecks.length) {
           checkCustody(() => {

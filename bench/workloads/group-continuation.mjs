@@ -12,9 +12,9 @@ import { full } from "./cloud-options.mjs";
 import { createContradiction, createErroredCustody, createErroredReceipt, createRecheckLock, failedSetupRetirementFile, verifyCreateErrored,
   exitOneReadLocks, failedExitOneCandidate, failedExitOneScope, verifyFailedExitOneRetirement, verifyFailedNativeRetirement, verifyHistoricalFailedNativeRetirement,
   verifyUnusedEvidence } from "./cloud-retirement.mjs";
-import { assertContinuationPeerGroups, continuationIndex, continuationIndexSha256, continuationPeer, differsCatalogRoster, fleetBatchLock, fleetLockSnapshot, fleetRoot, historicalChildLocks, notCreated, outside, present, readCreateQuarantine, readFleet, readGroup,
+import { assertContinuationPeerGroups, continuationIndex, continuationIndexSha256, continuationPeer, differsCatalogRoster, exitOneRetirementReceipt, fleetBatchLock, fleetLockSnapshot, fleetRoot, historicalChildLocks, notCreated, outside, present, readCreateQuarantine, readFleet, readGroup,
   manifestOnly, postedContradiction, readExternalFailedHost, readLaunchIntent, readRemainingIntent, recheckCollectedGroup, recheckExternalFailedHost, recheckIndexedLaunchCustody, recheckSetupAttempt, reportBatch, sameReportBatch,
-  recheckRetainedRetryHistory, replacementQuarantine, readRetiredDownload, retainedDownloadPeer, retainedReplacementIntent, settledRetainedReplacement,
+  recheckExitOneRetirement, recheckRetainedRetryHistory, replacementQuarantine, readRetiredDownload, retainedDownloadPeer, retainedReplacementIntent, settledRetainedReplacement,
   verifyCollectedGroup, verifyFleet, verifySetupRetry } from "./fleet-verify.mjs";
 
 export const continuationLock = ".continuation-operation.lock";
@@ -237,9 +237,11 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
       const { group, state, stateSha256 } = saved, selected = group === admittedGroup;
       const pinned = archives && Object.hasOwn(archives, group);
       const roster = group === "catalog-page" ? manifest.selection.groups.find((row) => row.group === group) : undefined;
-      const exitOne = failedExitOneCandidate(saved.local, state);
-      if (failedExitOneScope(state) && state.archiveSha256 && !terminal(saved))
+      const exitOneScope = failedExitOneScope(state);
+      if (exitOneScope && state.archiveSha256 && !terminal(saved))
         assert.fail("unresolved custody: the bound exit-one attempt requires confirmed absence");
+      const exitOne = selected ? failedExitOneCandidate(saved.local, state)
+        : exitOneScope && state.status === "retired" && state.retirement.kind === "native-failed" && !!state.archiveSha256;
       if (exitOne) assert.ok(!pinned, "failed exit one is not a retained result");
       // Only bound historical allocations past create/bootstrap (or with a
       // recorded terminal setup) can have cleanup settled by an account census.
@@ -275,14 +277,23 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
         outcome = "create-errored";
       } else if (terminal(saved)) {
         if (state.status === "retired") {
-          if (selected || failedExitOneScope(state)) {
+          if (selected || exitOneScope) {
             try {
-              const retirement = verifyRetryRetirement(saved, processStart, retainedLocks, exitOne);
+              const retirement = exitOne && !selected ? {
+                reservationSha256: exitOneRetirementReceipt(saved.local, state).reservationSha256,
+                receiptSha256: state.retirement.evidenceSha256,
+              } : verifyRetryRetirement(saved, processStart, retainedLocks, exitOne);
               if (retirement) {
                 assert.equal(dirname(fleet.root), root, "exit-one retirement must stay in its original continuation slot");
                 assert.ok(launch, "no original exit-one launch intent");
-                exitOneRetirements.push({ root: fleet.root, round, group, manifestSha256, stateSha256, launch,
-                  accountId: manifest.provider.accountId, id: state.id, ...retirement });
+                const binding = { root: fleet.root, round, group, manifestSha256, stateSha256, launch,
+                  accountId: manifest.provider.accountId, id: state.id, ...retirement };
+                if (!selected) {
+                  const check = () => recheckExitOneRetirement(root, binding, { evidence: false });
+                  check();
+                  retainedLocks.push(check);
+                }
+                exitOneRetirements.push(binding);
               }
             }
             catch (cause) { refuseAdmission("custody-replay", new Error("unresolved custody: selected group retirement is not verified", { cause })); }

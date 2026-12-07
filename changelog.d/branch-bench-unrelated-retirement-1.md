@@ -1,0 +1,1 @@
+- Starting a benchmark group no longer rereads another group's sealed exit-1 retirement archive or extraction. Launch still checks the retirement records and host absence. [Sealed benchmark retirement](../bench/workloads/CLOUD.md#retire-the-sealed-client-heavy-exit-1).

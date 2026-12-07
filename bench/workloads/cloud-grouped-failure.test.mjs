@@ -1015,6 +1015,26 @@ test("r175 sealed Browser exit one retires without qualifying and is bound at co
   assert.equal(browser.rows.find(r => r.group === "fullstack-browser").retryable, true);
   assert.equal(mixed.subject.exitOneRetirements.length, 1);
   assert.deepEqual(mixed.subject.exitOneRetirements, browser.subject.exitOneRetirements);
+  // The retained payload can live offline. Launch admission for a different
+  // group must neither open the archive nor walk the extraction.
+  const payloads = [join(h.local, "results.tgz"), join(h.local, saved.evidence)];
+  for (const path of payloads) renameSync(path, path + ".offline");
+  try {
+    const offline = await admit("mixed-production");
+    assert.deepEqual(offline.subject.exitOneRetirements, mixed.subject.exitOneRetirements);
+    offline.recheck();
+    await assert.rejects(admit("fullstack-browser"), /ENOENT|retirement is not verified/);
+    const receipt = join(h.local, "failed-native-host.json"), original = readFileSync(receipt);
+    appendFileSync(receipt, "\n");
+    try {
+      await assert.rejects(admit("mixed-production"), /retirement is not verified/);
+      assert.throws(() => offline.recheck(), /retirement changed/);
+    } finally { writeFileSync(receipt, original); }
+    const rejected = (await verifyFleet({ root: f.root, round: f.measuredRound, commit: f.measured }, deps)).groups[0];
+    assert.notEqual(rejected.outcome, "native-failed-retired");
+  } finally {
+    for (const path of payloads) renameSync(path + ".offline", path);
+  }
 });
 
 test("r175 sealed Browser refuses changed source, phase, exit or quiescence before DELETE", async (t) => {
@@ -1342,7 +1362,8 @@ test("a torn exit-one withdrawal of a positively unsent DELETE leaves its own st
 test("the production child refuses changed exit-one custody after the successor fleet intent", async (t) => {
   const r78Cases = ["receipt", "retained lock", "receipt after child intent", "archive after child intent",
     "extraction after child intent", "missing binding", "none"];
-  for (const [browserExitOne, cases] of [[false, r78Cases], [true, ["archive after child intent", "missing binding", "restore unresolved slot after child intent", "none"]]])
+  for (const [browserExitOne, cases] of [[false, r78Cases], [true, ["archive after child intent", "missing binding", "restore unresolved slot after child intent", "none",
+    "unrelated payload offline", "unrelated receipt after child intent"]]])
     for (const changed of cases) await t.test(`${browserExitOne ? "r175" : "r78"}: ${changed}`, async (t) => {
     const { f, preview, retire, deps } = await handoffFixture(t, {
       exitOne: true, browserExitOne, ...(browserExitOne ? { measuredSource: browserMeasuredSource } : {}),
@@ -1351,7 +1372,12 @@ test("the production child refuses changed exit-one custody after the successor 
     const restoreSlot = changed === "restore unresolved slot after child intent", hidden = join(h.temp, "fixture-hidden-slot");
     if (restoreSlot) renameSync(f.root, hidden);
     else assert.equal(await retire(await preview()), 1);
-    const group = browserExitOne ? "fullstack-browser" : "client-heavy", round = browserExitOne ? "r176" : "r79";
+    const unrelated = changed.startsWith("unrelated ");
+    if (changed === "unrelated payload offline") {
+      const payloads = [join(h.local, "results.tgz"), join(h.local, h.saved().evidence)];
+      for (const path of payloads) renameSync(path, path + ".offline");
+    }
+    const group = unrelated ? "mixed-production" : browserExitOne ? "fullstack-browser" : "client-heavy", round = browserExitOne ? "r176" : "r79";
     const admitted = await continuationAdmission(continuation, group, { repo: h.repo, inspect: deps.inspect });
     const root = join(continuation, `${group}--${round}`);
     mkdirSync(join(root, group), { recursive: true });
@@ -1364,6 +1390,7 @@ test("the production child refuses changed exit-one custody after the successor 
     const plan = await productionPlan(options, { ...integrations, repo: h.repo, run: async (bin, args) => deps.spawn(bin, args) });
     if (changed === "missing binding") delete admitted.subject.exitOneRetirements;
     const subject = { ...f.intent.subject, controllerCommit: repairCommit, stateRoot: root, requestedRoot: root, round,
+      admission: { ...f.intent.subject.admission, firstGroup: group },
       manifestSha256: fleet.manifestSha256, fleet: manifest, continuation: admitted.subject,
       jobs: [{ group, outcome: "planned", missing: [], options, subject: plan.subject, approvalSha256: plan.approvalSha256 }] };
     const approvalSha256 = digest(JSON.stringify(subject));
@@ -1379,7 +1406,7 @@ test("the production child refuses changed exit-one custody after the successor 
         changedAfterIntent = true;
         if (restoreSlot) renameSync(hidden, f.root);
         else {
-          const path = changed.startsWith("receipt") ? "failed-native-host.json"
+          const path = changed.includes("receipt") ? "failed-native-host.json"
             : changed.startsWith("archive") ? "results.tgz" : join(h.saved().evidence, "run.log");
           appendFileSync(join(h.local, path), "\n");
         }
@@ -1404,13 +1431,14 @@ test("the production child refuses changed exit-one custody after the successor 
     await assert.rejects(productionMain([round, "--state-dir", options.stateDir, "--detach", "--commit", repairCommit,
       "--ssh-key", "42", "--account-id", accountId, "--context", context, "--group", group, "--fleet", fleet.path,
       "--approve-reviewed-merged-ready", plan.approvalSha256], { ...deps, ...integrations, interrupted, providerFactory }),
-    changed === "none" ? /synthetic POST reached/ : restoreSlot ? /local custody or cancellation refused create before dispatch/
+    changed === "none" || changed === "unrelated payload offline" ? /synthetic POST reached/ : restoreSlot ? /local custody or cancellation refused create before dispatch/
       : /exit-one retirement.*(?:changed or holds custody|not bound)/);
     assert.ok(afterCatalog >= 3, JSON.stringify(calls));
-    assert.equal(creates, Number(changed === "none"));
+    const canCreate = changed === "none" || changed === "unrelated payload offline";
+    assert.equal(creates, Number(canCreate));
     assert.equal(changedAfterIntent, changed.endsWith("after child intent"));
     const state = JSON.parse(readFileSync(statePath));
-    assert.equal(!!state.createIntentAt, changed === "none" || (!restoreSlot && changed.endsWith("after child intent")));
+    assert.equal(!!state.createIntentAt, canCreate || (!restoreSlot && changed.endsWith("after child intent")));
     if (restoreSlot) assert.equal(state.status, "reserved");
   });
 });
