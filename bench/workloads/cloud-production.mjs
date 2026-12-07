@@ -20,7 +20,8 @@ import { inspectCampaign } from "./cloud-validation.mjs";
 import { loadSealedCollectionMonitor, ownedR21, r21Validator } from "./cloud-sealed-collection.mjs";
 import { checkQuarantineCensus, continuationIndexSha256, outside, readFleet, readGroup, readLaunchIntent, readRemainingIntent,
   recheckContinuationPeers, recheckCreateErroredAttempt, recheckCreateQuarantine, recheckExitOneRetirement, recheckIndexedLaunchCustody, recheckPostedCreate, recheckRetainedRetryHistory,
-  recheckExternalFailedHost, recheckSetupAttempt, recheckSetupRetirement, replacementQuarantine } from "./fleet-verify.mjs";
+  recheckExternalFailedHost, recheckSetupAttempt, recheckSetupRetirement, replacementQuarantine,
+  settledExitOneRetirementReceipt } from "./fleet-verify.mjs";
 
 const checkout = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 export const controllerPaths = ["droplet.mjs", "cloud-contract.mjs", "cloud-options.mjs", "cloud-local.mjs", "cloud-audit.mjs", "cloud-cancellation.mjs", "cloud-validation.mjs", "cloud-validation-worker.mjs", "cloud-validation-snapshot.mjs", "cloud-transport.mjs", "cloud-provider.mjs", "cloud-provider-engine.mjs", "cloud-provider-worker.mjs", "cloud-remote.mjs", "cloud-retirement.mjs", "cloud-production.mjs", "fleet.mjs", "fleet-verify.mjs", "fleet-worker.mjs",
@@ -471,8 +472,10 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
         const prior = join(root, slot);
         if (prior === fleetRoot || exitOneRetirements.some((row) => row.root === prior)
             || !lstatSync(join(prior, `fleet-${round}.json`), { throwIfNoEntry: false })) continue;
-        const { state } = readGroup(readFleet(prior, round, { priorSelection: true }), group);
-        assert.ok(!failedExitOneScope(state) || !state.archiveSha256, "prior exit-one retirement custody is not bound; do not create");
+        const { local, state } = readGroup(readFleet(prior, round, { priorSelection: true }), group);
+        if (!failedExitOneScope(state) || !state.archiveSha256) continue;
+        assert.ok(state.status === "retired" && state.destroyedAt && state.retirement.kind === "native-failed"
+          && !settledExitOneRetirementReceipt(local, state), "prior exit-one retirement custody is not bound; do not create");
       }
   };
   const checkFleetAdmission = admission && ((beforeCreate = false) => {

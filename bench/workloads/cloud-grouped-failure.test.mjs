@@ -39,7 +39,7 @@ function fixture(t, group, flags = {}) {
     : browserExitOne ? "c610af4f6090bad7ba3b38aa206f15ff0ef9bd57"
     : exitOne ? "7c13920f87b6baa6c7f967027d2eff9358201e4c" : commit);
   const measuredRound = flags.otherMeasuredRound ?? (flags.r191ExitOne ? "r191" : browserExitOne ? "r175" : exitOne ? "r78" : round);
-  const campaignId = exitOne ? `${measuredRound}-0123456789abcdef` : campaign;
+  const campaignId = exitOne || browserExitOne ? `${measuredRound}-0123456789abcdef` : campaign;
   const fleetGroup = single ? join(exitOne && !browserExitOne ? group : `${group}--${measuredRound}`, group) : flags.fleetLayout ? group : undefined;
   const h = harness(t, { ...flags, round: measuredRound, fleetGroup });
   if (fleetGroup) mkdirSync(h.base, { recursive: true });
@@ -49,8 +49,8 @@ function fixture(t, group, flags = {}) {
   const child = fleetPlan({ round: measuredRound, commit: measured, token: "a".repeat(16), sshKey: "42", provider: { accountId, context },
     tokens: single ? { [group]: "1".repeat(16) } : Object.fromEntries(h.saved().selection.groups.map(({ group }, index) => [group, String(index).padStart(16, "0")])) },
   "2026-11-21T00:00:00.000Z", "sfo3", { stagedPlacement: !flags.fleetLayout || single,
-    ...(single ? { single: { group, indexSha256: flags.indexSha256 ?? (exitOne ? digest("[]") : "b".repeat(64)), checkout: h.repo } } : {}) });
-  if (exitOne) writeFileSync(join(dirname(root), "index.json"), "[]");
+    ...(single ? { single: { group, indexSha256: flags.indexSha256 ?? (exitOne || browserExitOne ? digest("[]") : "b".repeat(64)), checkout: h.repo } } : {}) });
+  if (exitOne || browserExitOne) writeFileSync(join(dirname(root), "index.json"), "[]");
   if (browserExitOne) {
     const prior = join(dirname(root), group);
     mkdirSync(prior);
@@ -97,11 +97,11 @@ function fixture(t, group, flags = {}) {
   writeFileSync(join(h.local, "known_hosts"), flags.replaceKey ? "synthetic replacement\n" : establishedKey);
 
   const nativeRound = "w" + measuredRound.slice(1);
-  const mainRoot = json ? "bench/json-api/results/j75" : exitOne ? `bench/${group}/work/${nativeRound}`
+  const mainRoot = json ? "bench/json-api/results/j75" : exitOne || browserExitOne ? `bench/${group}/work/${nativeRound}`
     : handoff ? `bench/marketplace/results/${round}` : "bench/fullstack-browser/work/w37";
   const outputRoots = json ? ["bench/json-api/results/j74", mainRoot] : [mainRoot];
   const plan = { schema: "benchmark-isolated-group-campaign/v1", round: measuredRound, commit: measured, order: [group],
-    bindings: [{ campaignMode: json && !single ? "dedicated-blr1" : "dedicated", request: { group, round: json ? "j75" : exitOne ? nativeRound : handoff ? round : "w37", commit: measured },
+    bindings: [{ campaignMode: json && !single ? "dedicated-blr1" : "dedicated", request: { group, round: json ? "j75" : exitOne || browserExitOne ? nativeRound : handoff ? round : "w37", commit: measured },
       validation: { artifactRoot: mainRoot },
       ...(exitOne ? { preparation: { fixtures: [] }, execution: { invocation: {
         executable: "node", argv: [`bench/${group}/run.mjs`, "--out", mainRoot], cwd: "repository-root", shell: false } } } : {}) }] };
@@ -218,7 +218,8 @@ function fixture(t, group, flags = {}) {
   let probes = 0, custodyDownloads = 0, deleteExpiry;
   const run = (binary, args, ...rest) => {
     const script = args.at(-1);
-    if (exitOne && binary === "git" && args[0] === "rev-parse" && args[1] === "HEAD") return { status: 0, stdout: measured };
+    if ((exitOne || browserExitOne) && binary === "git" && args[0] === "rev-parse" && args[1] === "HEAD")
+      return { status: 0, stdout: measured };
     if (preplan && ["ssh", "scp"].includes(binary)) {
       assert.ok(existsSync(join(h.local, "stream-recovery.lock")));
       assert.ok(binary === "ssh" ? script.includes("CORTEN_FAILED_NATIVE_HOST") : args.at(-2).endsWith(":/bench/failed-native-custody.tgz"));
@@ -716,7 +717,7 @@ for (const scenario of ["absent", "renamed replacement", "original missing", "or
 
 async function handoffFixture(t, flags = {}) {
   const f = flags.exitOne ? singleFixture(t, flags, flags.browserExitOne ? "fullstack-browser" : "client-heavy")
-    : singleFixture(t, { ...flags, handoff: true, lateSealFailure: true }, "localized-marketplace");
+    : singleFixture(t, { ...flags, handoff: true, lateSealFailure: true }, flags.browserExitOne ? "fullstack-browser" : "localized-marketplace");
   const { measured: commit, measuredRound: round } = f;
   if (flags.exitOne) {
     if (flags.collectFirst) {
@@ -1025,6 +1026,12 @@ test("r175 sealed Browser exit one retires without qualifying and is bound at co
   assert.equal(browser.rows.find(r => r.group === "fullstack-browser").retryable, true);
   assert.equal(mixed.subject.exitOneRetirements.length, 1);
   assert.deepEqual(mixed.subject.exitOneRetirements, browser.subject.exitOneRetirements);
+  const marker = join(h.local, saved.evidence, "exit-code"), markerBytes = readFileSync(marker);
+  writeFileSync(marker, "2\n");
+  try {
+    await assert.rejects(admit("fullstack-browser"), /retirement is not verified/);
+    (await admit("mixed-production")).recheck();
+  } finally { writeFileSync(marker, markerBytes); }
   // The retained payload can live offline. Launch admission for a different
   // group must neither open the archive nor walk the extraction.
   const payloads = [join(h.local, "results.tgz"), join(h.local, saved.evidence)];
@@ -1058,6 +1065,18 @@ test("r175 sealed Browser exit one retires without qualifying and is bound at co
   } finally {
     for (const path of payloads) renameSync(path + ".offline", path);
   }
+});
+
+test("an ordinary Browser retirement in an exit-one-capable slot is not an exit-one binding", async (t) => {
+  const { f, preview, retire } = await handoffFixture(t, { browserExitOne: true });
+  assert.equal(await retire(await preview()), 1);
+  const { h } = f, saved = h.saved();
+  assert.equal(verifyFailedNativeRetirement(h.local, saved).schema, "benchmark-failed-native-retirement/v2");
+  const deps = { repo: h.repo, inspect: () => assert.fail("no native timing replay") };
+  for (const path of [join(h.local, "results.tgz"), join(h.local, saved.evidence)]) renameSync(path, path + ".offline");
+  const mixed = await continuationAdmission(dirname(f.root), "mixed-production", deps);
+  assert.equal(mixed.subject.exitOneRetirements, undefined);
+  mixed.recheck();
 });
 
 test("r175 sealed Browser refuses changed source, phase, exit or quiescence before DELETE", async (t) => {
@@ -1386,17 +1405,19 @@ test("the production child refuses changed exit-one custody after the successor 
   const r78Cases = ["receipt", "retained lock", "receipt after child intent", "archive after child intent",
     "extraction after child intent", "missing binding", "none"];
   for (const [browserExitOne, cases] of [[false, r78Cases], [true, ["archive after child intent", "missing binding", "restore unresolved slot after child intent", "none",
-    "unrelated payload offline", "unrelated receipt after child intent"]]])
+    "unrelated payload offline", "unrelated ordinary payload offline", "unrelated receipt after child intent"]]])
     for (const changed of cases) await t.test(`${browserExitOne ? "r175" : "r78"}: ${changed}`, async (t) => {
+    const ordinary = changed === "unrelated ordinary payload offline";
     const { f, preview, retire, deps } = await handoffFixture(t, {
-      exitOne: true, browserExitOne, ...(browserExitOne ? { measuredSource: browserMeasuredSource } : {}),
+      exitOne: !ordinary, browserExitOne, ...(browserExitOne && !ordinary ? { measuredSource: browserMeasuredSource } : {}),
     });
     const { h, repairCommit } = f, continuation = dirname(f.root);
     const restoreSlot = changed === "restore unresolved slot after child intent", hidden = join(h.temp, "fixture-hidden-slot");
     if (restoreSlot) renameSync(f.root, hidden);
     else assert.equal(await retire(await preview()), 1);
     const unrelated = changed.startsWith("unrelated ");
-    if (changed === "unrelated payload offline") {
+    const payloadOffline = ordinary || changed === "unrelated payload offline";
+    if (payloadOffline) {
       const payloads = [join(h.local, "results.tgz"), join(h.local, h.saved().evidence)];
       for (const path of payloads) renameSync(path, path + ".offline");
     }
@@ -1454,10 +1475,10 @@ test("the production child refuses changed exit-one custody after the successor 
     await assert.rejects(productionMain([round, "--state-dir", options.stateDir, "--detach", "--commit", repairCommit,
       "--ssh-key", "42", "--account-id", accountId, "--context", context, "--group", group, "--fleet", fleet.path,
       "--approve-reviewed-merged-ready", plan.approvalSha256], { ...deps, ...integrations, interrupted, providerFactory }),
-    changed === "none" || changed === "unrelated payload offline" ? /synthetic POST reached/ : restoreSlot ? /local custody or cancellation refused create before dispatch/
+    changed === "none" || payloadOffline ? /synthetic POST reached/ : restoreSlot ? /local custody or cancellation refused create before dispatch/
       : /exit-one retirement.*(?:changed or holds custody|not bound)/);
     assert.ok(afterCatalog >= 3, JSON.stringify(calls));
-    const canCreate = changed === "none" || changed === "unrelated payload offline";
+    const canCreate = changed === "none" || payloadOffline;
     assert.equal(creates, Number(canCreate));
     assert.equal(changedAfterIntent, changed.endsWith("after child intent"));
     const state = JSON.parse(readFileSync(statePath));

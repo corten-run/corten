@@ -1057,10 +1057,14 @@ export function recheckCreateErroredAttempt(root, row) {
   assert.ok(saved.state.createErrored.dropletId === row.dropletId && saved.state.provider.accountId === row.accountId, "prior create failure changed");
 }
 
-export function exitOneRetirementReceipt(local, state) {
+// The reservation can be eligible for exit-one recovery without having used it.
+// Classify the retirement by its state-bound receipt, never the extracted exit marker.
+export function settledExitOneRetirementReceipt(local, state) {
   const bytes = regular(join(local, "failed-native-host.json"), 65536);
-  assert.equal(digest(bytes), state.retirement.evidenceSha256);
+  assert.equal(digest(bytes), state.retirement.evidenceSha256, "failed-native retirement receipt changed");
   const record = JSON.parse(bytes);
+  if (["benchmark-failed-native-retirement/v1", "benchmark-failed-native-retirement/v2"].includes(record.schema))
+    return undefined;
   assert.equal(record.schema, "benchmark-failed-native-retirement/v3");
   full(record.reservationSha256, /[a-f0-9]{64}/, "exit-one original reservation digest");
   return record;
@@ -1080,8 +1084,9 @@ export function recheckExitOneRetirement(root, row, { evidence = true } = {}) {
     assert.equal(state.provider.accountId, row.accountId);
     assert.equal(state.id, row.id);
     assert.equal(state.retirement.evidenceSha256, row.receiptSha256);
-    const record = evidence ? exitOneRetirementReceipt(local, state)
+    const record = evidence ? settledExitOneRetirementReceipt(local, state)
       : verifyFailedExitOneRetirement(local, state, row.receiptSha256, false, true).record;
+    assert.ok(record, "exit-one retirement receipt required");
     assert.equal(record.fleetManifestSha256, row.manifestSha256);
     assert.equal(record.launchIntentSha256, row.launch);
     assert.equal(record.reservationSha256, row.reservationSha256);
