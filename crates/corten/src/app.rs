@@ -1984,7 +1984,7 @@ where
     };
     if connections.per_core && cfg!(target_os = "linux") && !listeners.is_empty() {
         // Keep the workers' join set and registration state out of the default serving future.
-        Box::pin(serve_per_core(listeners, wrap, router, connections, stop)).await;
+        Box::pin(serve_per_core(listeners, wrap, router, connections, stop, workers)).await;
     } else {
         serve_router(listeners, wrap, router, connections, stop).await;
     }
@@ -2073,16 +2073,33 @@ pub(crate) async fn serve_router<L, W, F, Io, E, D>(
     Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     D: ConnectionData,
 {
+    let limits = connections.limits(crate::h1::has_clock);
+    serve_on_caller(listeners, wrap, router, connections.drain, stop, limits).await;
+}
+
+async fn serve_on_caller<L, W, F, Io, E, D>(
+    listeners: Vec<L>,
+    wrap: W,
+    router: Router,
+    drain: Drain,
+    stop: impl Future<Output = ()>,
+    (held, http): (Held, hyper::server::conn::http1::Builder),
+) where
+    L: Listener,
+    L::Addr: std::fmt::Debug + 'static,
+    W: Fn(L::Io) -> F + Send + Sync + 'static,
+    F: Future<Output = Result<(Io, D), E>> + Send + 'static,
+    Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    D: ConnectionData,
+{
     use futures_util::future::{join, join_all};
     // When shutdown begins: when it began, and how long connections may go on from then.
     let (stopped, watch) = tokio::sync::watch::channel(None);
-    let (held, http) = connections.limits(crate::h1::has_clock);
     let wrap = Arc::new(wrap);
     let servers = listeners.into_iter().map(|listener| {
         let (wrap, http, router, held) = (wrap.clone(), http.clone(), router.clone(), held.clone());
         serve_listener(listener, wrap, http, router, held, watch.clone())
     });
-    let drain = connections.drain;
     let stopping = async {
         stop.await;
         let _ = stopped.send(Some(Closing { began: tokio::time::Instant::now(), drain }));
@@ -2110,12 +2127,13 @@ impl Connections {
 }
 
 /// The alternate serving future: only a server opting in creates it or polls its join set.
-async fn serve_per_core<L, W, F, Io, E, D>(
+pub(crate) async fn serve_per_core<L, W, F, Io, E, D>(
     listeners: Vec<L>,
     wrap: W,
     router: Router,
     connections: Connections,
     stop: impl Future<Output = ()>,
+    workers: impl FnOnce() -> std::io::Result<Arc<[tokio::runtime::Handle]>>,
 ) where
     L: Listener,
     L::Addr: std::fmt::Debug + 'static,
@@ -2124,22 +2142,28 @@ async fn serve_per_core<L, W, F, Io, E, D>(
     Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     D: ConnectionData,
 {
+    // Reserve the header/send clock before optional workers can use the last thread slot.
+    let mut limits = connections.limits(|| true);
     match workers() {
-        Ok(workers) => serve_workers(listeners, wrap, router, connections, stop, &workers).await,
+        Ok(workers) => serve_workers(listeners, wrap, router, connections, stop, &workers, limits).await,
         Err(error) => {
             tracing::warn!(%error, "corten: could not start per-core workers; serving on the calling runtime instead");
-            serve_router(listeners, wrap, router, connections, stop).await;
+            if let Some(own) = &mut limits.0.own {
+                own.clock = crate::h1::has_clock();
+            }
+            serve_on_caller(listeners, wrap, router, connections.drain, stop, limits).await;
         }
     }
 }
 
-pub(crate) async fn serve_workers<L, W, F, Io, E, D>(
+async fn serve_workers<L, W, F, Io, E, D>(
     listeners: Vec<L>,
     wrap: W,
     router: Router,
     connections: Connections,
     stop: impl Future<Output = ()>,
     workers: &[tokio::runtime::Handle],
+    (held, http): (Held, hyper::server::conn::http1::Builder),
 ) where
     L: Listener,
     L::Addr: std::fmt::Debug + 'static,
@@ -2149,7 +2173,6 @@ pub(crate) async fn serve_workers<L, W, F, Io, E, D>(
     D: ConnectionData,
 {
     let (stopped, watch) = tokio::sync::watch::channel(None);
-    let (held, http) = connections.limits(|| true);
     let wrap = Arc::new(wrap);
     let drain = connections.drain;
     // One pending accept per address. None reserves a place while another address is
@@ -2191,12 +2214,14 @@ pub(crate) async fn serve_workers<L, W, F, Io, E, D>(
             closing = stopping => closing,
             () = &mut serving => unreachable!("workers drain only after shutdown begins"),
         };
-        // A blocked worker cannot poll its stop notification. Do not make this server's caller
-        // wait past its own outer drain limit; dropping the join set cancels the remaining loops.
+        // Give worker timers time to wake their connections and report cuts before dropping the
+        // remaining loops. This margin is for collecting the result, not for serving requests.
+        let deadline = closing.until(None, false).into_std();
+        let collect_until = deadline.checked_add(Duration::from_millis(100)).unwrap_or(deadline);
         tokio::select! {
             biased;
             () = serving => {}
-            () = worker_drain_timeout(closing.until(None, false).into_std()) => {
+            () = worker_drain_timeout(collect_until, std::thread::Builder::spawn) => {
                 tracing::warn!("corten: stopped waiting for per-core workers to finish draining");
             }
         }
@@ -2204,18 +2229,27 @@ pub(crate) async fn serve_workers<L, W, F, Io, E, D>(
     report_drain(drain, cut);
 }
 
+type ThreadBody = Box<dyn FnOnce() + Send>;
+
 /// Independent of the workers and the caller, whose runtime may have no time driver.
-async fn worker_drain_timeout(until: std::time::Instant) {
+pub(crate) async fn worker_drain_timeout(
+    until: std::time::Instant,
+    spawn: impl FnOnce(std::thread::Builder, ThreadBody) -> std::io::Result<std::thread::JoinHandle<()>>,
+) {
     let (cancel, cancelled) = std::sync::mpsc::channel::<()>();
     let (expire, expired) = tokio::sync::oneshot::channel();
-    let timer = std::thread::Builder::new().name("corten-worker-drain".into()).spawn(move || {
-        if cancelled.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).is_err() {
-            let _ = expire.send(());
-        }
-    });
+    let timer = spawn(
+        std::thread::Builder::new().name("corten-worker-drain".into()),
+        Box::new(move || {
+            if cancelled.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).is_err() {
+                let _ = expire.send(());
+            }
+        }),
+    );
     if let Err(error) = timer {
-        tracing::warn!(%error, "corten: could not start the per-core shutdown timer");
-        return;
+        tracing::warn!(%error, "corten: could not start the per-core shutdown timer; waiting for workers without an outer deadline");
+        // A timer that did not start must not win the race against workers still draining.
+        std::future::pending::<()>().await;
     }
     let _ = expired.await;
     drop(cancel);
@@ -2235,12 +2269,10 @@ fn report_drain(drain: Drain, cut: usize) {
 /// stay on the caller's runtime. A failed start leaves the slot empty so a later server can retry.
 fn workers() -> std::io::Result<Arc<[tokio::runtime::Handle]>> {
     static WORKERS: std::sync::Mutex<Option<WorkerPool>> = std::sync::Mutex::new(None);
-    let mut workers = WORKERS.lock().unwrap();
-    if workers.is_none() {
+    WorkerPool::get_or_start(&WORKERS, || {
         let count = std::thread::available_parallelism().map_or(1, |count| count.get());
-        *workers = Some(WorkerPool::start(count, |_| WorkerPool::runtime())?);
-    }
-    Ok(workers.as_ref().unwrap().handles.clone())
+        WorkerPool::start(count, |_| WorkerPool::runtime())
+    })
 }
 
 pub(crate) struct WorkerPool {
@@ -2254,9 +2286,28 @@ impl WorkerPool {
         tokio::runtime::Builder::new_current_thread().enable_all().build()
     }
 
+    pub(crate) fn get_or_start(
+        slot: &std::sync::Mutex<Option<Self>>,
+        start: impl FnOnce() -> std::io::Result<Self>,
+    ) -> std::io::Result<Arc<[tokio::runtime::Handle]>> {
+        let mut pool = slot.lock().unwrap();
+        if pool.is_none() {
+            *pool = Some(start()?);
+        }
+        Ok(pool.as_ref().unwrap().handles.clone())
+    }
+
     pub(crate) fn start(
         count: usize,
         build: impl Fn(usize) -> std::io::Result<tokio::runtime::Runtime> + Clone + Send + 'static,
+    ) -> std::io::Result<Self> {
+        Self::start_with(count, build, std::thread::Builder::spawn)
+    }
+
+    pub(crate) fn start_with(
+        count: usize,
+        build: impl Fn(usize) -> std::io::Result<tokio::runtime::Runtime> + Clone + Send + 'static,
+        mut spawn: impl FnMut(std::thread::Builder, ThreadBody) -> std::io::Result<std::thread::JoinHandle<()>>,
     ) -> std::io::Result<Self> {
         let (stop, _) = tokio::sync::watch::channel(false);
         let mut pool = Self { handles: Arc::from([]), stop, threads: Vec::with_capacity(count) };
@@ -2266,18 +2317,21 @@ impl WorkerPool {
             let build = build.clone();
             let mut stop = pool.stop.subscribe();
             // Keep creation and destruction of the runtime off the caller's async runtime.
-            let thread = std::thread::Builder::new().name(format!("corten-core-{n}")).spawn(move || match build(n) {
-                Ok(runtime) => {
-                    if ready.send(Ok(runtime.handle().clone())).is_ok() {
-                        runtime.block_on(async {
-                            let _ = stop.wait_for(|&stop| stop).await;
-                        });
+            let thread = spawn(
+                std::thread::Builder::new().name(format!("corten-core-{n}")),
+                Box::new(move || match build(n) {
+                    Ok(runtime) => {
+                        if ready.send(Ok(runtime.handle().clone())).is_ok() {
+                            runtime.block_on(async {
+                                let _ = stop.wait_for(|&stop| stop).await;
+                            });
+                        }
                     }
-                }
-                Err(error) => {
-                    let _ = ready.send(Err(error));
-                }
-            })?;
+                    Err(error) => {
+                        let _ = ready.send(Err(error));
+                    }
+                }),
+            )?;
             pool.threads.push(thread);
             let handle = startup.recv().map_err(|_| std::io::Error::other("corten: worker exited during startup"))??;
             handles.push(handle);
@@ -2476,8 +2530,10 @@ where
             },
         };
         let (io, addr) = tokio::select! {
-            accepted = listener.accept() => accepted,
+            // `serve` can stop the listening socket as soon as it sends this notification.
+            biased;
             _ = stop.wait_for(Option::is_some) => break,
+            accepted = listener.accept() => accepted,
         };
         let addr: &dyn std::any::Any = &addr;
         let peer = match addr.downcast_ref::<std::net::SocketAddr>() {

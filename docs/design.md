@@ -15677,24 +15677,29 @@ rules something out.
     its own reactor; the reactor that accepts a TCP stream owns it. This needs neither a port shared with other
     processes nor a listener per worker from an app that serves HTTPS. The connection permit
     is acquired before accept and can be used on any address. There is one router, kept-answer
-    store, set of app tasks and shutdown, not an app per loop. If a worker runtime or thread
-    cannot start, the partial pool is stopped and joined; that server warns and uses the caller's
-    runtime. If the listener is not Tokio TCP or its descriptor cannot be duplicated or registered,
-    workers serialize accepts rather than reject an otherwise working listener. A blocked worker
-    can hold or be next for the pending accept in this mode, stopping accepts on that server.
+    store, set of app tasks and shutdown, not an app per loop. The header/send clock starts before
+    the optional workers. If a worker runtime or thread cannot start, the partial pool is stopped
+    and joined; that server warns and uses the caller's runtime with the same clock. If the listener
+    is not Tokio TCP or its descriptor cannot be duplicated or registered, workers serialize
+    accepts rather than reject an otherwise working listener. A blocked worker can hold or be
+    next for the pending accept in this mode, stopping accepts on that server. Even with TCP
+    descriptors on every worker, an idle accept can reserve the server's last connection permit.
+    If that worker blocks, the other workers cannot accept even when no connection is open.
     No request hands its connection to another worker.
 
     Workers are shared by servers and last for the process, so a blocked handler can delay
     other servers' accepts and cleanup on its worker. On shutdown only `serve` stops listening
-    on the TCP sockets it opened itself, if it duplicated them for workers. For a listener an
-    app passed in, Corten closes only its own descriptors: stopping the socket itself would
-    also disable independently held copies, such as a supervisor's or a replacement server's.
-    A blocked worker may keep a supplied socket listening, or retain a shared custom listener,
-    until it yields. To stop supplied sockets too would require documenting exclusive ownership
-    and ruling out those shared-listener deployments. The caller waits for the accept loops no
-    longer than its own outer drain limit (the longer of the grace and longest deadline), using
-    a clock independent of both the caller and workers. A blocked worker may hold accepted
-    connections past that limit. Detached handler tasks
+    on the TCP sockets it opened itself, and only if it duplicated them for workers. If it fell
+    back to serialized accepts, a blocked worker can keep even a socket opened by `serve`
+    listening until it yields. For a listener an app passed in, Corten closes only its own
+    descriptors: stopping the socket itself would also disable independently held copies, such
+    as a supervisor's or a replacement server's. To stop supplied sockets too would require
+    documenting exclusive ownership and ruling out those shared-listener deployments. The caller
+    allows the accept loops the longer of the server's grace and longest deadline, plus 100 ms
+    to collect the final close counts without extending connection deadlines. The caller's timer
+    is independent of both the caller and workers. If its thread cannot start, the caller waits
+    without the outer limit. A blocked worker may hold accepted connections past their limits.
+    Detached handler tasks
     can outlive `serve` and the caller's runtime; `Signal` and `App::task` are the same lifecycle
     hooks as on the default runtime.
 
@@ -15762,7 +15767,10 @@ rules something out.
     binary at `abfc550a31`, the staged handlers on `79cb210472` and `4e3d0d8d00`, and the
     real entry on `79cb210472` and `2836c2a678` (three interleaved runs per mode including
     ntex, every response body checked). Each stack comparison sampled the 16 serving workers
-    24 times per mode. The earlier samples are linked above.
+    24 times per mode. The earlier samples are linked above. The socket-ownership checks at
+    `7161c6b542` (`per_core_shutdown_is_bounded_when_another_server_blocks_the_worker` and
+    `per_core_leaves_an_independently_held_listener_copy_usable`) verified that shutdown stops
+    an owned duplicate while a worker is blocked and leaves a supervisor's socket usable.
 
 ## Rules
 

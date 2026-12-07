@@ -1343,13 +1343,21 @@ The option changes no HTTP or security headers.
 Use nonblocking handlers. A long computation or a blocking call stops the worker's other
 connections and accepts, including those of other servers. When workers take turns accepting,
 one blocked worker can stop all new accepts for a server: it can hold the pending accept or be
-next in line for it. On shutdown, `serve` can stop accepting on the TCP sockets it opened
-and duplicated, even if a worker cannot yet drop its duplicate descriptor. For listeners you
-pass to `serve_on` or `serve_wrapped`, Corten only drops its own descriptors, so a supervisor
-can keep using its copy. A blocked worker can leave its copy listening and the accept queue open
-until it yields. The caller waits for workers no longer than the greater of the server's own shutdown
-grace and longest request deadline. Connections and tasks on a blocked worker can
-outlive that limit; an async timer cannot interrupt synchronous code.
+next in line for it. Even with duplicated TCP listeners, an idle accept takes a permit from
+`max_connections` before any connection opens. If a worker blocks while holding the last permit,
+other workers cannot accept even if the server has no open connections.
+
+On shutdown, `serve` can stop accepting on the TCP sockets it opened and duplicated, even if a
+worker cannot yet drop its duplicate descriptor. If duplication or registration failed and the
+workers took turns accepting instead, `serve` must wait for the worker to drop the listener;
+a blocked worker can keep it listening. For listeners you pass to `serve_on` or `serve_wrapped`,
+Corten only drops its own descriptors, so a supervisor can keep using its copy. A blocked worker
+can leave its copy listening and the accept queue open until it yields. The caller waits for
+workers until the greater of the server's own shutdown grace and longest request deadline, plus
+100 ms to collect the final close counts. This does not extend the connections' deadlines. If the
+thread that enforces the caller's limit cannot start, Corten logs a warning and waits for the
+workers without the outer limit. Connections and tasks on a blocked worker can outlive their
+limits; an async timer cannot interrupt synchronous code.
 
 `tokio::task::block_in_place` panics on these runtimes, including when a dependency calls it.
 Corten turns an unwinding handler panic into a 500; a build with `panic = "abort"` exits instead.
