@@ -13118,8 +13118,9 @@ rules something out.
     with a zero length, `Expect: 100-continue` gets `417` without an interim response (RFC
     9110 10.1.1 and 15.5.18). Middleware cannot move the wire boundary by editing the fields.
     Only the admitted request's final `2xx` commits, without content or framing fields (RFC
-    9110 9.3.6 and RFC 9112 6.3). Corten must not turn a refusal into that success: a sign-in
-    redirect to CONNECT uses HTTP `303`, not the browser runtime's `204` navigation instruction.
+    9110 9.3.6 and RFC 9112 6.3). Corten never treats CONNECT as a browser runtime request:
+    both the stages and the handler see document mode, not a fetch, regardless of `corten`
+    or `Accept`. Redirects therefore use HTTP `Location`, not a `204` that would accept a tunnel.
     `upgrade::on` gives the handler a future for `Stream`: the own
     connection also proves the boundary and flushes the response before handing over the
     buffered suffix and watched socket; the alternate holds hyper's upgrade privately and

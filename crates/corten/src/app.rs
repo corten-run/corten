@@ -3031,7 +3031,7 @@ impl<S: Steps> Layer<S> {
                 return (res, None);
             }
         }
-        let mut page = RequestPage::read(headers, mount.is_none());
+        let mut page = RequestPage::read(req, mount.is_none());
         let (mode, fetched) = page.mode;
         let credentials = cache::Credentials::read(headers);
         // A page's nonce is made only if its HTML asks for one; an API route never has one.

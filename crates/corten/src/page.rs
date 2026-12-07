@@ -166,7 +166,8 @@ impl Mode {
         matches!(self, Mode::Navigation | Mode::Action)
     }
 
-    /// The mode a request's headers ask for, as [`Req::mode`] reads it: for code that runs before
+    /// The mode a request's headers ask for, without considering its method. [`Req::mode`]
+    /// ignores these headers on CONNECT. Use this header decoder for code that runs before
     /// the handler has its `Req`, an extractor or a [`crate::Middleware`] that starts a read only
     /// a full load needs (see [`crate::Ahead`]). A handler reads `req.mode`.
     pub fn of(headers: &HeaderMap) -> Mode {
@@ -212,6 +213,18 @@ impl Mode {
         });
         let mode = if json { Mode::Data } else { Mode::Document };
         ((mode, false), accept)
+    }
+
+    /// CONNECT is not a browser fetch: a successful navigation instruction would accept a tunnel.
+    /// For other methods the stages omit the headers under an API, where they always format errors as JSON.
+    fn for_request(method: &http::Method, headers: Option<&HeaderMap>, check_html: bool) -> ((Mode, bool), bool) {
+        if *method == http::Method::CONNECT {
+            ((Mode::Document, false), false)
+        } else if let Some(headers) = headers {
+            Self::read(headers, check_html)
+        } else {
+            ((Mode::Data, false), false)
+        }
     }
 
     /// [`Mode::said`] of the request's two headers, and whether a document was asked for by an
@@ -1415,8 +1428,8 @@ pub(crate) struct Credentials {
 /// What the stages know about the page before dispatch. A handler or its extractors see the
 /// actual, possibly changed request, not this snapshot.
 pub(crate) struct RequestPage {
-    /// The request's mode where it is under no API. Under one it is `(Mode::Data, false)` and
-    /// `accepts_html` is `false` whatever the request said ([`RequestPage::read`]), so a stage
+    /// The request's mode where it is under no API. Under one a non-CONNECT request is
+    /// `(Mode::Data, false)` and `accepts_html` is `false` whatever it said ([`RequestPage::read`]), so a stage
     /// that reads either for a request under an API reads the request's headers instead.
     pub mode: (Mode, bool),
     pub accepts_html: bool,
@@ -1429,9 +1442,9 @@ impl RequestPage {
     /// `is_page`: the request is under no API. Under one, the stages ask nothing of the mode
     /// (every failure there is JSON, no answer a document the runtime swaps in, and a handler's
     /// `Req` reads the request itself), so neither header is looked up and the mode is set to a
-    /// data client's, whatever the request said.
-    pub(crate) fn read(headers: &HeaderMap, is_page: bool) -> Self {
-        let (mode, accepts_html) = if is_page { Mode::read(headers, true) } else { ((Mode::Data, false), false) };
+    /// data client's (except on CONNECT), whatever the headers said.
+    pub(crate) fn read(req: &Request, is_page: bool) -> Self {
+        let (mode, accepts_html) = Mode::for_request(req.method(), is_page.then_some(req.headers()), true);
         RequestPage {
             mode,
             accepts_html,
@@ -2098,7 +2111,7 @@ impl Req {
         notice: bool,
     ) -> Self {
         // Middleware and earlier extractors may have changed either header since the stages.
-        let (mode, fetched) = Mode::asked(headers);
+        let (mode, fetched) = Mode::for_request(method, Some(headers), false).0;
         let signal = extensions.get::<crate::Signal>();
         let write = !matches!(*method, http::Method::GET | http::Method::HEAD);
         let whole_action =
@@ -4181,7 +4194,6 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
 ) -> Response {
     use http_body::Body as HttpBody;
     let req = pending.get();
-    let connect = req.method() == http::Method::CONNECT;
     let offline = req.method() == http::Method::GET && shared.offline.as_deref() == Some(req.uri().path());
     // A browser: the runtime (whose whole-page fetch asks for `*/*`), or a document request that
     // asks for HTML (a health probe or a webhook sender does not).
@@ -4243,10 +4255,7 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
                 let failure = Failure::Failed { status: StatusCode::INTERNAL_SERVER_ERROR, detail: Some(Arc::from(message)) };
                 return carried(kept, marks, error_page(shared, asked, failure).await);
             }
-            // A 204 to CONNECT accepts a tunnel. A sign-in refusal must use an HTTP redirect,
-            // not the browser runtime's successful navigation instruction.
-            let (mode, fetched) = if connect { (Mode::Document, false) } else { (asked.mode, asked.fetched) };
-            return carried(kept, marks, redirect(mode, fetched, to));
+            return carried(kept, marks, redirect(asked.mode, asked.fetched, to));
         };
         tracing::error!("corten: {message}");
         let failure = Failure::Failed { status: StatusCode::INTERNAL_SERVER_ERROR, detail: Some(Arc::from(message)) };
@@ -5144,6 +5153,8 @@ mod carried_tests {
             let read = Mode::read(&headers, check_html);
             assert_eq!(Mode::asked(&headers), read.0);
             assert_eq!(Mode::of(&headers), read.0 .0);
+            assert_eq!(Mode::for_request(&http::Method::GET, Some(&headers), check_html), read);
+            assert_eq!(Mode::for_request(&http::Method::CONNECT, Some(&headers), check_html), ((Mode::Document, false), false));
             read
         };
         // The mode, whether the runtime sent the request, and whether a document was asked for by
