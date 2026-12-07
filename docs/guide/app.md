@@ -2321,12 +2321,19 @@ be saved under `signal.finish`. One that lands later (a task the handler started
 wait for, a database whose readers lag its writer) can leave the page as it was until its
 lifetime ends.
 
-Nothing else is meant to drop a page before its lifetime ends (a write to another path does
-once in 65,536 times, where two paths share a count, and so does one that began before the app
-had made any answer it may keep, below). A write to another path does not drop the
-list, and neither does a change made outside a request to the app (a task, a script, another
-instance): the page shows it when its lifetime ends, which is what the lifetime says. Purging a
-CDN in front does not purge the app, which gives the CDN the kept page again with its `Age`.
+If a write at `/items/7/edit` updates the list but returns a patch rather than a redirect to
+the list, build the app with `App::with_kept_invalidation(|kept| App::new(routes(kept)))`,
+passing the handle into the routes' state. The handler takes `State(kept): State<KeptAnswers>`.
+Once the change is visible to readers, call `kept.changed(&items::List)` using the same typed
+route as a link. A job can capture a clone of the same handle in its `App::task` closure.
+Keep that work out of `Public` handlers, which need not run on a cache hit. The next
+lookup no longer serves the old kept copy; an answer already in flight can finish but cannot
+refill the store with a view from before the call. This drops all variants at that path,
+including other queries.
+It does not reach another process, a browser cache, or a CDN. The same counter rules apply as
+for a write: two paths can share a count, and a change before the app has made its first
+count can affect other paths. Purging a CDN in front does not purge the app, which can still
+give it the kept page with its `Age`.
 A request's own `Cache-Control: no-cache` (a hard reload) gets the kept page too: how long a
 page stands is the app's to say. Give a page whose changes must show at once a short lifetime.
 
@@ -2358,11 +2365,13 @@ are all too small to keep, or streams or files at URLs that name their content, 
 pays for no count by path: writes are counted by path from the first answer the app may keep,
 and until then all together, so a write that was under way when that first answer was made drops
 every answer kept by the time it ends, and so does work it left (`signal.finish`) each time
-some ends. An app's tests keep pages as a deploy does (`App::test`,
-`App::router`): a test that changes what a `Public` page shows other than by a write through the
-app sets `.kept_answers(0)`. Each process keeps its own: two instances behind a load balancer can
-show versions of a page up to a lifetime apart, as two edges of a CDN do, a write drops the page
-only in the instance that answered it, and a restart starts empty.
+some ends. An app's tests keep pages as a deploy does (`App::test`, `App::router`).
+To test that `KeptAnswers::changed` drops a copy, leave caching on and check that the copy was
+kept before the change. A test not about caching can use `.kept_answers(0)` when it changes the
+underlying data without a write or an explicit invalidation. Each process keeps its own: two
+instances behind a load balancer can show versions of a page up to a lifetime apart, as two
+edges of a CDN do. A write drops the page only in the instance that answered it, and a restart
+starts empty.
 
 A `Public` route that answers JSON (`Public<JsonResult<T>>`) or text is kept the same way from
 a size: its whole body, when that is 1,024 bytes or more, whatever its type and whether or not the

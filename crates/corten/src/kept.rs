@@ -85,9 +85,9 @@
 //! the app's middleware (another site's, one for another host) is not counted.
 //! A write that went through also drops what is kept at the place on this site its
 //! answer names (`Location`, `Content-Location`; RFC 9111 section 4.4). A page whose handler
-//! was reading while a write went through is not kept. Nothing else drops a page before its
-//! lifetime ends, but a write from before the app counted writes by path (below): the lifetime
-//! is how stale the app said the page may be. Off in an app with no route that keeps a page,
+//! was reading while a write went through is not kept. [`KeptAnswers::changed`] counts an explicit
+//! local change even without a write. If a change is not counted, the lifetime is how stale the
+//! app said the page may be. Off in an app with no route that keeps a page,
 //! whose writes are then not counted. Under `corten dev` the store stands and counts writes, so
 //! the code that decides what it keeps runs, but it keeps nothing and gives nothing: each
 //! `Public` route says in the log instead whether a release build would keep its answer while
@@ -115,9 +115,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher, Hasher, RandomState};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
-#[cfg(feature = "compress")]
-use std::sync::Weak;
-use std::sync::{Arc, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock, Weak};
 use std::time::Instant;
 
 use bytes::Bytes;
@@ -589,7 +587,55 @@ fn marks_for(bound: usize) -> usize {
 }
 
 /// The app's kept answers, at most `bound` bytes of them.
+#[derive(Clone)]
 pub(crate) struct Answers(Arc<Store>);
+
+/// The answers one app keeps in this process. Given once by [`crate::App::with_kept_invalidation`],
+/// then held in route state or captured by a task. It is not taken from the request's extensions.
+/// Holding it does not keep the app's store alive.
+#[derive(Clone)]
+pub struct KeptAnswers(Arc<OnceLock<Weak<Store>>>);
+
+impl KeptAnswers {
+    pub(crate) fn new() -> Self {
+        Self(Arc::new(OnceLock::new()))
+    }
+
+    pub(crate) fn bind(&self, answers: &Answers) {
+        assert!(self.0.set(Arc::downgrade(&answers.0)).is_ok(), "corten: the invalidation handle already has an app");
+    }
+
+    /// Drop what this process kept at the link's path, for every query, host and language.
+    ///
+    /// Call once the change is visible to readers, for example after the transaction commits.
+    /// An answer being made across the call can still go to its own request but is not kept.
+    /// This does not reach other processes, a browser's cache or a CDN. It has no effect when
+    /// the app keeps no answers or its store is gone. As with a write, different paths can share
+    /// a count, and a change before the app has per-path counts may also stop other in-flight
+    /// fills. The link is typed like any other link; its type does not prove the route is mounted.
+    ///
+    /// ```compile_fail,E0277
+    /// fn invalidate(kept: corten::KeptAnswers) {
+    ///     kept.changed("/items");
+    /// }
+    /// ```
+    pub fn changed(&self, to: &(impl crate::OnSite + ?Sized)) {
+        let Some(answers) = self.0.get().and_then(Weak::upgrade).map(Answers) else { return };
+        let text;
+        let link = if let Some(link) = to.as_text() {
+            link
+        } else {
+            text = crate::route::link(to);
+            &text
+        };
+        let path = link.split(['?', '#']).next().unwrap_or_default();
+        if let Some(counts) = answers.0.written.get() {
+            counts[count_of(path.as_bytes())].fetch_add(1, Ordering::AcqRel);
+        } else {
+            answers.early();
+        }
+    }
+}
 
 struct Store {
     bound: usize,
@@ -2218,6 +2264,39 @@ mod tests {
         // An escaped `/` is part of its segment, in either case of its digits.
         assert_eq!(count_of(b"/files/a%2Fb"), count_of(b"/files/a%2fb"));
         assert_ne!(count_of(b"/files/a%2Fb"), count_of(b"/files/a/b"));
+    }
+
+    #[test]
+    fn an_invalidation_handle_does_not_own_the_store() {
+        let answers = Answers::new(1 << 20).expect("a bound");
+        let store = Arc::downgrade(&answers.0);
+        let kept = KeptAnswers::new();
+        kept.bind(&answers);
+        let link = crate::Local::parse("/items").unwrap();
+        kept.changed(&link);
+        assert!(store.upgrade().is_some());
+        drop(answers);
+        assert!(store.upgrade().is_none(), "a retained handle must not keep the old store alive");
+        kept.changed(&link);
+    }
+
+    #[test]
+    fn an_explicit_change_rejects_old_fills_without_displacing_a_new_one() {
+        let answers = Answers::new(1 << 20).expect("a bound");
+        let kept = KeptAnswers::new();
+        kept.bind(&answers);
+        let target = crate::Local::parse("/items?from=change#top").unwrap();
+        let before_counts = Written::of(&answers.0, "/items?page=2");
+        kept.changed(&target);
+        assert!(!before_counts.stands(&answers.0));
+        assert!(answers.0.written.get().is_none(), "an explicit change alone makes no counters");
+        let stale = entry(&answers, "/items?page=2", None, 60, 10);
+        kept.changed(&target);
+        answers.keep(entry(&answers, "/items?page=2", None, 60, 100)).expect("new fill");
+        let bytes = answers.bytes();
+        assert!(answers.keep(stale).is_none());
+        assert!(answers.find("/items?page=2", None, None, false).is_some());
+        assert_eq!(answers.bytes(), bytes, "the old fill did not change what was kept");
     }
 
     /// The counts of writes by path are made with the first answer that may be kept, not with

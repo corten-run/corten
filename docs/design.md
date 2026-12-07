@@ -9189,12 +9189,16 @@ rules something out.
     the older one releases the lock. Neither the body read nor the write takes that lock.
     There are 65,536 counts (256 KiB, made with the first answer the app may keep,
     so an app that makes none holds none), and a write to another path drops a
-    given kept page early once in 65,536 times, which costs that page a render. Nothing else
-    drops a page before its lifetime ends, but a write from before the counts were made
-    (below): not a change made by a task
-    or another instance, a purge at a CDN in front (which is given the kept page again with
-    its `Age`), or a request's `Cache-Control: no-cache`. How long a page stands is the app's
-    to say, and a reload is not a reason to render it.
+    given kept page early once in 65,536 times, which costs that page a render.
+    `KeptAnswers::changed` lets a handler or an opted-in app task count an explicit local
+    change after it becomes readable. It uses the same path count (or the early count when
+    the per-path counts do not exist yet), so the same checks reject a late fill. App setup
+    opts in once and passes the handle to route state or tasks; the completed router binds it
+    to its own store without making the handle keep it alive. It adds no request extension,
+    including on rebuilt requests, and a forwarded request does not carry the sending app's handle.
+    A change in another instance, a purge at a CDN in front, and a request's `Cache-Control: no-cache`
+    do not drop a kept answer here.
+    The lifetime still bounds what this process can give again if it is not told of a change.
 
     Not chosen: in front of the middleware, for the reasons above, though it would save the
     stages too; holding a page's whole render buffer, which is an eighth larger than the page
@@ -9222,8 +9226,8 @@ rules something out.
     fields it declares) and `Uri` already read, with which a page stays eligible to be kept; removing a written path's pages by a search of the store or
     a second index by path, which a write would pay for under the store's lock; a sweep that
     removes pages as their lifetimes end, since a page that no longer stands is replaced when it
-    is next asked for and goes when room is made; and, left for changes of their own, a call
-    that drops a page for a change no write to its path made, every `Public` body kept whatever its size
+    is next asked for and goes when room is made; and, left for changes of their own,
+    every `Public` body kept whatever its size
     (what this first did, for the 3.9% and at the price of the 13.8% below), a least size other than the one the
     compressor starts at (by instruction counts a body asked for with a coding named gains from about 350 bytes, and at 1,024 it gained nothing shown in cycles; no size under 1,024 was run), a way for a route to say its bodies are
     worth keeping (a second way to say what `Public` says, until an app shows the handler it
@@ -9353,7 +9357,7 @@ rules something out.
     (its URLs are each asked for a few times together, the spread where the simulation's
     rule loses), so which request keeps a page should be the app's to say; a crawler's
     repeated walks turn an app's store over, so a mark should age; an app must drop a page for a
-    change made by a task, another instance or a purge; the stages around the handler
+    change made by another instance or by a purge; the stages around the handler
     become most of a kept page's cost on a measured app, so a place further out is worth its
     rules; a multi-core measurement shows requests waiting on the store's lock; a count of
     cycles under jemalloc shows shrinking a page's buffer beating the copy for the page lengths
