@@ -214,6 +214,32 @@ saved. Build failures do not drop candidates. The runner removes its built image
 capture and never replaces the shared marketplace tags. Default/reused images may be stale:
 their labels and IDs are evidence of what actually ran, not proof they match the checkout.
 
+### Observe the runtime in retained images
+
+After a standalone, untimed image-reuse round finishes, optionally record the installed
+runtime versions:
+
+```sh
+node bench/mixed-production/observe-runtime.mjs w2
+node bench/mixed-production/observe-runtime.mjs w2 --verify
+```
+
+The round must have a clean checkout and no cleanup failures. Use locally retained images
+built at the same commit, for example the `cb-marketplace-<app>` images from a clean
+standalone Marketplace build. This command does not accept a build or a measurement round.
+It checks the saved image IDs and build labels, then runs a bounded version command on each
+supported image by full ID, with no network, pull or app server. It never substitutes a
+tag, a configured version or a different image when the recorded image is no longer present.
+An unavailable probe is not a version result.
+
+The command creates `results/w2/runtime-observations.json` without changing the summary
+or replacing an existing receipt. Unconfirmed container cleanup prevents writing it.
+`--verify` checks the receipt's fields and binding to the saved round without Docker.
+This is installed-runtime evidence, not a toolchain or qualification receipt, and is not
+read by the campaign or its saved-results verifier.
+
+### Build input binding
+
 Automatic builds archive the resolved commit and send the retained, hashed context bytes
 to Docker on stdin. Ignored/untracked files and uncommitted app changes are never build
 inputs. Without `--build-ref`, this commit is HEAD; commit native app changes before a

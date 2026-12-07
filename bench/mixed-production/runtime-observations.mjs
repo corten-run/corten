@@ -9,14 +9,16 @@ const exact = (value, keys) => value && typeof value === "object" && !Array.isAr
 const matches = (value, pattern) => typeof value === "string" && pattern.exec(value)?.[0] === value;
 const unique = (values) => Array.isArray(values) && values.length > 0 && new Set(values).size === values.length;
 
-// Binds to a verified native summary; it does not verify the underlying run or execute a saved command.
+// Binds to a finished local reuse run; it does not verify the underlying run or execute a saved command.
 function binding(summary) {
-  const { round, inventory, options, provenance, apps } = summary;
+  const { round, inventory, options, provenance, apps, finishedAt, cleanupFailures } = summary ?? {};
   const { commit, dirty, nativeSource } = provenance ?? {};
-  assert.ok(summary.schema === "mixed-native-run/v1" && summary.group === group && matches(round, /^w[1-9]\d*$/)
-    && options?.build === true && matches(commit, /^[0-9a-f]{40}$/) && dirty === ""
-    && nativeSource?.kind === "git-archive" && nativeSource.commit === commit && nativeSource.dirty === false,
-  "Mixed runtime observation requires a clean same-source image build");
+  assert.ok(summary?.schema === "mixed-native-run/v1" && summary.group === group && matches(round, /^w[1-9]\d*$/)
+    && options?.build === false && options.measure === false && typeof finishedAt === "string"
+    && Number.isFinite(Date.parse(finishedAt)) && Array.isArray(cleanupFailures) && cleanupFailures.length === 0
+    && matches(commit, /^[0-9a-f]{40}$/) && dirty === ""
+    && nativeSource?.kind === "checkout" && nativeSource.commit === commit && nativeSource.dirty === false,
+  "Mixed runtime observation requires a finished clean local image-reuse run");
 
   const selected = options.apps;
   assert.ok(unique(inventory) && inventory.every(app => matches(app, /^[a-z][a-z0-9-]*$/))
@@ -38,7 +40,7 @@ export async function collectMixedRuntimeReceipt(summary, runImage) {
   const { round, commit, images } = binding(summary);
   const rows = [];
   for (const [app, imageId] of images) {
-    const observation = await observeRuntime(probe => runImage(app, probe), { app, image: imageId });
+    const observation = await observeRuntime(probe => runImage(app, probe, commit), { app, image: imageId });
     rows.push([app, { imageId, observation }]);
   }
   const receipt = { schema, group, round, commit, apps: Object.fromEntries(rows) };
