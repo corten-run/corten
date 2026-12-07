@@ -20,14 +20,21 @@ const releaseSteps = [
 // These package inputs are consumed by the standalone adapter builds, not the Rust jobs.
 const serverRefresh = "bench/fullstack/server-refresh.md";
 const fullstackGuide = "bench/fullstack/README.md";
+const npmInputs = ["package.json", "package-lock.json"];
 const groups = [
-  { apps: ["astro"], companion: serverRefresh },
-  { apps: ["nuxt"], companion: serverRefresh },
-  { apps: ["sveltekit"], companion: fullstackGuide },
-  { apps: ["react-router", "tanstack-start"], companion: serverRefresh },
+  { apps: ["astro"], inputs: npmInputs, companions: [serverRefresh] },
+  { apps: ["nuxt"], inputs: npmInputs, companions: [serverRefresh] },
+  { apps: ["sveltekit"], inputs: npmInputs, companions: [fullstackGuide] },
+  { apps: ["react-router", "tanstack-start"], inputs: npmInputs, companions: [serverRefresh] },
+  { apps: ["fastapi"], inputs: ["requirements.txt"],
+    companions: [serverRefresh, "bench/fullstack/apps/fastapi/README.md"] },
+  { apps: ["django"], inputs: ["requirements.txt", "requirements-matched.txt"],
+    companions: [serverRefresh, "bench/fullstack/apps/django/production.md"] },
+  { apps: ["gin"], inputs: ["go.mod", "go.sum"], companions: [serverRefresh] },
 ];
-const adapters = new Map(groups.flatMap(group => group.apps.flatMap(app => ["package.json", "package-lock.json"]
+const adapters = new Map(groups.flatMap(group => group.apps.flatMap(app => group.inputs
   .map(file => [`bench/fullstack/apps/${app}/${file}`, group]))));
+const companionPaths = new Set(groups.flatMap(group => group.companions));
 
 function allowedDiff(diff, lane) {
   const fields = diff.split("\0");
@@ -36,7 +43,7 @@ function allowedDiff(diff, lane) {
   const parents = new Set();
   let hasInput = false;
   let group;
-  let companion;
+  const companions = [];
   for (let i = 0; i < fields.length; i += 2) {
     const [mode, path] = [fields[i], fields[i + 1]];
     if (changedTree.test(mode)) {
@@ -64,13 +71,13 @@ function allowedDiff(diff, lane) {
     if (input) {
       if (group && group !== input) return false;
       group = input;
-    } else if (!companion && (path === fullstackGuide || path === serverRefresh)) {
-      companion = path;
+    } else if (companionPaths.has(path)) {
+      companions.push(path);
     } else return false;
   }
   // Every changed directory must contain an audited change. A file-only diff hides empty trees.
   if (trees.size !== parents.size || [...trees].some(path => !parents.has(path))) return false;
-  return lane === "bench-inputs-only" ? !!group && (!companion || group.companion === companion) : hasInput;
+  return lane === "bench-inputs-only" ? !!group && companions.every(path => group.companions.includes(path)) : hasInput;
 }
 
 function laneOf(branch) {
