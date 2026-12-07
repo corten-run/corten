@@ -1534,10 +1534,15 @@ async fn a_connect_handler_sees_document_mode_and_a_get_action_still_redirects_o
     let server = tokio::spawn(crate::app::run(vec![listener], crate::app::plain, app, async {
         let _ = stopped.await;
     }));
-    let mut client = TcpStream::connect(addr).await.unwrap();
-    client.write_all(b"CONNECT localhost:443 HTTP/1.1\r\nHost: localhost\r\nAccept: application/json\r\n\r\n").await.unwrap();
-    assert!(head(&mut client).await.starts_with("HTTP/1.1 403 "));
-    assert_eq!(tokio::time::timeout(WAIT, modes.recv()).await.unwrap(), Some(Mode::Document));
+    for field in ["Accept: application/json", "corten: action", "corten: nav", "corten: page"] {
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        client
+            .write_all(format!("CONNECT localhost:443 HTTP/1.1\r\nHost: localhost\r\n{field}\r\n\r\n").as_bytes())
+            .await
+            .unwrap();
+        assert!(head(&mut client).await.starts_with("HTTP/1.1 403 "), "{field}");
+        assert_eq!(tokio::time::timeout(WAIT, modes.recv()).await.unwrap(), Some(Mode::Document), "{field}");
+    }
     let mut client = TcpStream::connect(addr).await.unwrap();
     client.write_all(b"GET /redirect HTTP/1.1\r\nHost: localhost\r\ncorten: action\r\nConnection: close\r\n\r\n").await.unwrap();
     let answer = head(&mut client).await;
