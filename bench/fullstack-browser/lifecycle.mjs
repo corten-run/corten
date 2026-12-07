@@ -29,9 +29,10 @@ export function startupOmniboxTarget(journal, initial, terminal) {
   const discovery = journal.events.filter((e) => e.event === "Target.setDiscoverTargets");
   const changes = journal.events.filter((e) => e.target === target
     && ["Target.targetCreated", "Target.targetInfoChanged", "Target.targetDestroyed"].includes(e.event));
-  if (discovery.length !== 1 || discovery[0].params?.discover !== true || !isDeepStrictEqual(discovery[0].result, {})
+  if (discovery.length !== 1 || !isDeepStrictEqual(discovery[0].params, { discover: true }) || !isDeepStrictEqual(discovery[0].result, {})
     || changes.length !== 1 || changes[0].event !== "Target.targetCreated" || !isOmnibox(changes[0])
     || !Number.isFinite(discovery[0].startedAt)
+    || journal.events.indexOf(changes[0]) >= journal.events.indexOf(discovery[0])
     || !(0 <= discovery[0].startedAt && discovery[0].startedAt <= changes[0].receivedAt
       && changes[0].receivedAt <= discovery[0].receivedAt && discovery[0].receivedAt <= initial.startedAt)) return null;
   return target;

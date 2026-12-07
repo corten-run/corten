@@ -50,10 +50,17 @@ test("pinned full Chromium accounts for its startup omnibox across a document re
         for (const [name, change] of [
           ["unidentified browser UI", (j, row, inventories) => { delete row.startupOmnibox; inventories.forEach((t) => { delete t.startupOmnibox; }); }],
           ["missing discovery", (j, row) => { j.events.splice(j.events.indexOf(row), 1); }],
+          ["filtered discovery", (j) => { j.events.find((e) => e.event === "Target.setDiscoverTargets").params.filter = []; }],
           ["late discovery", (j, row) => {
             j.events.splice(j.events.indexOf(row), 1);
             row.receivedAt = j.boundaries.applicationStartedAt;
             j.events.splice(j.events.findIndex((e) => e.receivedAt >= row.receivedAt), 0, row);
+          }],
+          ["creation after acknowledgement on a tied timestamp", (j, row) => {
+            j.events.splice(j.events.indexOf(row), 1);
+            const ack = j.events.findIndex((e) => e.event === "Target.setDiscoverTargets");
+            row.receivedAt = j.events[ack].receivedAt;
+            j.events.splice(ack + 1, 0, row);
           }],
           ["changed identity", (j, row, inventories) => { inventories[1].target = "replacement-ui"; }],
           ["app opener", (j, row) => { row.opener = j.target.target; }],
@@ -72,6 +79,36 @@ test("pinned full Chromium accounts for its startup omnibox across a document re
       } finally { await context.close(); }
     }
   } finally { await browser?.close(); server.close(); }
+});
+
+test("filtered full Chromium discovery cannot hide a real application worker", { timeout: 30000 }, async () => {
+  const { browser } = await launchNativeChromium(chromium);
+  try {
+    const page = await browser.newPage(), cdp = await page.context().newCDPSession(page);
+    const targets = await browser.newBrowserCDPSession(), witness = await browser.newBrowserCDPSession();
+    const { targetInfo } = await cdp.send("Target.getTargetInfo");
+    await page.evaluate(() => new Promise((resolve, reject) => {
+      const worker = new Worker(URL.createObjectURL(new Blob(["postMessage('ready')"], { type: "text/javascript" })));
+      globalThis.workerUnderTest = worker;
+      worker.onmessage = resolve; worker.onerror = reject;
+    }));
+    const workers = async () => (await witness.send("Target.getTargets")).targetInfos.filter((t) =>
+      t.browserContextId === targetInfo.browserContextId && t.type === "worker").map((t) => t.targetId);
+    const before = await workers();
+    assert.equal(before.length, 1);
+    const send = targets.send.bind(targets);
+    targets.send = (method, params) => send(method, method === "Target.setDiscoverTargets"
+      ? Object.assign(params, { filter: [{ type: "worker", exclude: true }, {}] }) : params);
+    const journal = new PlatformLifecycle(cdp, targets, { javaScriptEnabled: true });
+    await journal.enable(); await journal.enableDomains(); await journal.startObservation(); journal.markApplicationStart();
+    await journal.finishObservation({ observationMs: 25, realms: [] });
+    const saved = journal.snapshot();
+    assert.deepEqual(await workers(), before);
+    const inventories = saved.events.filter((e) => e.event === "Target.getTargets");
+    assert.equal(inventories.length, 2);
+    assert.ok(inventories.every((e) => e.targets.some((t) => t.startupOmnibox) && e.targets.every((t) => t.target !== before[0])));
+    assert.equal(replayWorkerAbsence(saved).status, "blocked");
+  } finally { await browser.close(); }
 });
 
 test("real no-JS document replacement proves only platform retirement and journals parser failures", { timeout: 30000 }, async (t) => {

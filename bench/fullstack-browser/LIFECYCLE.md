@@ -86,7 +86,8 @@ Targets explicitly assigned to another browser context are not charged to this c
 Chromium's own headless startup omnibox is not an application target in either platform
 retirement or worker-absence replay. It stays in the target ledger. The exception needs the
 same marked, opener-free target in the app context at discovery and both inventories, with
-no later change or destruction. An unmarked, late or changed browser UI target proves nothing.
+creation recorded before the unfiltered discovery acknowledgement and no later change or
+destruction. An unmarked, late or changed browser UI target proves nothing.
 
 The realm association itself reads the actual observer realm using `uniqueContextId`, not
 a recyclable numeric context ID. A matched destruction/clear plus a different committed
