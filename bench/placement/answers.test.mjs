@@ -749,7 +749,7 @@ test("an exact successful workload seals its script and requires the declared st
   const accepted = admit("206"), refused = admit("200");
   assert.equal(accepted.status, 0, accepted.stderr);
   assert.match(accepted.stdout, /^yes\s*$/);
-  assert.equal(refused.status, 2);
+  assert.equal(refused.status, 1, refused.stderr);
   assert.match(refused.stderr, /effective status differs/);
   r.countStatus = 200;
   assert(problems(plan).some(x => x.includes("must match")));
