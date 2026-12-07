@@ -1513,8 +1513,48 @@ async fn an_authority_form_tunnel_is_not_under_a_root_api() {
 }
 
 #[tokio::test]
+async fn a_connect_handler_sees_document_mode_and_a_get_action_still_redirects_on_the_wire() {
+    use crate::extract::FromRequestParts;
+    use tokio::net::{TcpListener, TcpStream};
+
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (seen, mut modes) = mpsc::unbounded_channel();
+    let app =
+        routes(Table::new().route("/redirect", get(|req: Req| async move { req.redirect::<()>(&Done) }))).connect(move |req| {
+            let seen = seen.clone();
+            async move {
+                let (mut parts, _) = req.into_parts();
+                let req = Req::from_request_parts(&mut parts, &()).await.unwrap();
+                seen.send(req.mode).unwrap();
+                StatusCode::FORBIDDEN
+            }
+        });
+    let (stop, stopped) = oneshot::channel::<()>();
+    let server = tokio::spawn(crate::app::run(vec![listener], crate::app::plain, app, async {
+        let _ = stopped.await;
+    }));
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    client.write_all(b"CONNECT localhost:443 HTTP/1.1\r\nHost: localhost\r\nAccept: application/json\r\n\r\n").await.unwrap();
+    assert!(head(&mut client).await.starts_with("HTTP/1.1 403 "));
+    assert_eq!(tokio::time::timeout(WAIT, modes.recv()).await.unwrap(), Some(Mode::Document));
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    client.write_all(b"GET /redirect HTTP/1.1\r\nHost: localhost\r\ncorten: action\r\nConnection: close\r\n\r\n").await.unwrap();
+    let answer = head(&mut client).await;
+    assert!(answer.starts_with("HTTP/1.1 204 "), "{answer}");
+    assert!(answer.lines().any(|line| line == "corten-location: /done"), "{answer}");
+    assert!(!answer.lines().any(|line| line.starts_with("location:")), "{answer}");
+    assert!(tokio::time::timeout(WAIT, client.read_u8()).await.unwrap().unwrap_err().kind() == io::ErrorKind::UnexpectedEof);
+    stop.send(()).unwrap();
+    tokio::time::timeout(WAIT, server).await.unwrap().unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn a_tunnel_future_fails_if_a_layer_replaces_the_success() {
-    for (own, redirect) in [(false, false), (true, false), (false, true), (true, true)] {
+    for (own, status) in [false, true]
+        .into_iter()
+        .flat_map(|own| [StatusCode::FORBIDDEN, StatusCode::SEE_OTHER, StatusCode::MOVED_PERMANENTLY].map(|status| (own, status)))
+    {
         let (closed, mut results) = mpsc::unbounded_channel();
         let app = routes(Table::new())
             .connect(move |mut req| {
@@ -1530,8 +1570,8 @@ async fn a_tunnel_future_fails_if_a_layer_replaces_the_success() {
             .layer(tower::util::MapResponseLayer::new(move |res: Response| {
                 if res.status() != StatusCode::CREATED {
                     res
-                } else if redirect {
-                    (StatusCode::SEE_OTHER, [(header::LOCATION, "/sign-in")]).into_response()
+                } else if status.is_redirection() {
+                    (status, [(header::LOCATION, "/sign-in")]).into_response()
                 } else {
                     (StatusCode::FORBIDDEN, "declined").into_response()
                 }
@@ -1543,8 +1583,11 @@ async fn a_tunnel_future_fails_if_a_layer_replaces_the_success() {
             .await
             .unwrap();
         let answer = head(&mut client).await;
-        let (status, body) = if redirect { (303, &b""[..]) } else { (403, &b"declined"[..]) };
-        assert!(answer.starts_with(&format!("HTTP/1.1 {status} ")) && answer.contains("connection: close\r\n"), "{answer}");
+        let body = if status.is_redirection() { &b""[..] } else { &b"declined"[..] };
+        assert!(
+            answer.starts_with(&format!("HTTP/1.1 {} ", status.as_u16())) && answer.contains("connection: close\r\n"),
+            "{answer}"
+        );
         assert_eq!(tokio::time::timeout(WAIT, results.recv()).await.unwrap(), Some(true));
         assert_eq!(tail(&mut client).await, body);
         server.stop().await;
