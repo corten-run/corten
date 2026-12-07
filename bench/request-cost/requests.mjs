@@ -335,9 +335,10 @@ export function named(list) {
  * What is wrong with an answer to a case, or null when it is the answer the case must get: a
  * 200 or a WebSocket 101, the case's headers and encoding, and exactly the expected bytes.
  * @param {string} name @param {Buffer} answer @returns {string | null}
+ * @param {Parameters<typeof checkAnswer>[1]} [expected]
  */
-export function unexpected(name, answer) {
-  return checkAnswer(name, /** @type {typeof cases[string]} */ (cases[name]), answer);
+export function unexpected(name, answer, expected = /** @type {typeof cases[string]} */ (cases[name])) {
+  return checkAnswer(name, expected, answer);
 }
 
 /** @param {Buffer} answer */

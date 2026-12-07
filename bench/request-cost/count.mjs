@@ -36,6 +36,7 @@ import { parseArgs } from "node:util";
 import { allocatorCalls, nonRequestCalls } from "./allocations.mjs";
 import { COUNTED, WARM, each, median, sent } from "./figures.mjs";
 import { WithoutOwnHttp1, connect, counted, send, sendEach, start } from "./probe.mjs";
+import { historicalExpected } from "./release-differences.mjs";
 import { cases, countCases, screenDocument, unexpectedScreenDocument } from "./requests.mjs";
 
 const { values, positionals } = parseArgs({
@@ -49,6 +50,7 @@ const { values, positionals } = parseArgs({
     allocations: { type: "boolean", default: false },
     answers: { type: "string" },
     "answer-digests": { type: "string" },
+    "historical-v031": { type: "string" },
     json: { type: "boolean", default: false },
   },
 });
@@ -60,6 +62,8 @@ const whole = (/** @type {string} */ name, /** @type {string} */ text) => {
 };
 const depth = whole("depth", values.depth);
 const names = countCases(values.cases, depth);
+// Only the release plan names exact cases here; no expectation is inferred from a response.
+const historical = new Map((values["historical-v031"]?.split(",") ?? []).map((name) => [name, historicalExpected(name)]));
 // The 240 requests before the counted ones are written `depth` at a time too: above 240 none would be.
 if (depth > WARM) throw new Error(`--depth takes at most ${WARM}`);
 if (values.reps !== undefined && (values.allocations || values.answers !== undefined)) throw new Error("--reps is for instruction counts: --allocations and --answers read one run");
@@ -90,7 +94,7 @@ async function count() {
   await forCases(names, "instruction counts", async (name) => {
     const windows = [];
     try {
-      for (let rep = 0; rep < reps; rep += 1) windows.push(await counted(binary, name, { cpu, port, depth, scratch }));
+      for (let rep = 0; rep < reps; rep += 1) windows.push(await counted(binary, name, { cpu, port, depth, scratch, expected: historical.get(name) }));
     } catch (error) {
       if (!(error instanceof WithoutOwnHttp1)) throw error;
       unsupported("instructions", name, error);
@@ -129,7 +133,7 @@ async function allocations() {
   await forCases(names, "allocation counts", async (name) => {
     let window;
     try {
-      window = await counted(binary, name, { cpu, port, depth, scratch, allocations: true });
+      window = await counted(binary, name, { cpu, port, depth, scratch, allocations: true, expected: historical.get(name) });
     } catch (error) {
       if (!(error instanceof WithoutOwnHttp1)) throw error;
       unsupported("allocations", name, error);
@@ -216,7 +220,7 @@ async function capture(directory, name) {
           const wrong = unexpectedScreenDocument(await connection.answer());
           if (wrong) throw new Error(`screen-json document control: ${wrong}`);
         }
-        bytes = await send(connection, name, 3);
+        bytes = await send(connection, name, 3, 1, undefined, historical.get(name));
         await connection.finishCapture();
       } finally {
         connection.socket.destroy();

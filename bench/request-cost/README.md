@@ -471,13 +471,17 @@ release-preparation pull request. If a probe does not build, keep its build log
 and apply the separate documented release procedure; do not report a comparison.
 
 For a case known to answer differently at a specific tag commit, the release
-oracle checks the exact historical expectation on the tag and the ordinary
-expectation on the candidate. It lists the reason and both normalized answer
-digests instead of comparing counts. The rest of the two answers must still
-agree after removing only the declared change and any verified build markers.
-This does not accept a different answer on
-another tag, or exclude a case merely because the tool failed. The exact
-`App::own_http1` capability record and the ordinary refusal still account for
+oracle selects each side's expectation from its exact source history before
+capture. Use a full clone, not a shallow checkout. For the known v0.3.1 responses,
+a candidate with the corresponding change uses the ordinary expectation; a
+patch descended from the tag without that change uses the same historical
+expectation as the tag. The saved pair binds those selections. If the
+expectations match, the collector checks the answers and counts the case on
+both sides. If they differ, the report lists the reason and answer digests
+instead of comparing counts, and the remaining bytes must still agree after
+removing only the declared change and any verified build markers. A failed
+answer check never selects a different expectation.
+The exact `App::own_http1` capability record and the ordinary refusal still account for
 cases an older tag cannot run. A candidate that loses the tag's switch support
 refuses the comparison. Other cases must give the same complete answer with
 `Date` and `ETag` masked. To normalize a build-identity difference, the reader

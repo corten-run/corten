@@ -311,8 +311,9 @@ export async function connect(name, port, from, deadline) {
  * requests.mjs) and as long as the first. Resolves to the first answer, masked.
  * @param {Connection} connection @param {string} name @param {number} count @param {number} [depth]
  * @param {ReturnType<typeof followReads>} [reads] Actual socket reads when the probe is under Valgrind.
+ * @param {Parameters<typeof unexpected>[2]} [expected] Release-only oracle for an ordinary kept case.
  */
-export async function send(connection, name, count, depth = 1, reads) {
+export async function send(connection, name, count, depth = 1, reads, expected) {
   const request = /** @type {typeof cases[string]} */ (cases[name]).request(connection.port);
   const batch = Buffer.concat(Array(depth).fill(request));
   /** @type {Buffer | undefined} */
@@ -331,7 +332,7 @@ export async function send(connection, name, count, depth = 1, reads) {
     } else connection.write(batch);
     for (let read = 0; read < depth; read += 1) {
       const answer = await connection.answer();
-      const wrong = unexpected(name, answer);
+      const wrong = unexpected(name, answer, expected);
       if (wrong) throw new Error(`${name}: ${wrong}\n${answer.subarray(0, 400).latin1Slice()}`);
       // A compressed body may differ between answers; an answer's length does not.
       const same = masked(answer);
@@ -440,9 +441,9 @@ export async function sendEach(name, port, count, patience = 30_000, { deadline,
  * return that `pace`. Fails when the first thread did not serve, when the turnover sweep missed
  * a boundary, or on a kept connection when the other threads exceed the tick allowance.
  * @param {string} binary @param {string} name
- * @param {{ cpu: string, port: number, depth: number, scratch: string, allocations?: boolean }} how `scratch`: a directory for the dumps
+ * @param {{ cpu: string, port: number, depth: number, scratch: string, allocations?: boolean, expected?: Parameters<typeof unexpected>[2] }} how `scratch`: a directory for the dumps
  */
-export async function counted(binary, name, { cpu, port, depth, scratch, allocations = false }) {
+export async function counted(binary, name, { cpu, port, depth, scratch, allocations = false, expected }) {
   const directory = mkdtempSync(join(scratch, "run-"));
   const out = join(directory, "callgrind");
   const options = ["--separate-threads=yes", "--compress-strings=no", "--compress-pos=no"];
@@ -493,7 +494,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
       prior += head + first + tail;
     } : undefined;
     const requests = (/** @type {number} */ count, /** @type {typeof TURNOVER_ALLOCATION_PACE | undefined} */ pace = undefined) =>
-      connection ? send(connection, name, count, depth, reads) : sendEach(name, port, count, undefined, { pace, headRead, firstRead, heldFin, resetRead });
+      connection ? send(connection, name, count, depth, reads, expected) : sendEach(name, port, count, undefined, { pace, headRead, firstRead, heldFin, resetRead });
     await requests(WARM);
     if (turnover) await sleep(TURNOVER_SETTLE_MS);
     const began = performance.now();
