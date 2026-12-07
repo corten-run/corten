@@ -15352,8 +15352,9 @@ rules something out.
     closed, while a GET action on that server still got `204` with `corten-location`. With CONNECT
     left to the header decoder, the test failed on both connections at its first case, a `204`.
     At `b27c951756`, an endpoint that always refused recorded `(GET, Data)` instead of
-    `(GET, Document)` on both connections after middleware changed the method; the mode check
-    distinguishes that endpoint from an ordinary request passing through the same middleware.
+    `(GET, Document)` on both connections after middleware changed the method. At `c2f38ece1d`
+    both connections reported document mode for the endpoint, while an ordinary POST passed through
+    the same method override still got the runtime's `204`.
     2026-11-25, the rest of the HttpArena attack list on `f02d8511f`;
     2026-11-26, the counts and idle figures with `bench/request-cost` on `0e1d764fb` and on
     `568aa8d1a` with the switch off and on; 2026-11-26, the gate's long run and the suite on
