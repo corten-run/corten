@@ -5,6 +5,14 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Phoenix HTTP-server refresh, 2026-12-07
+
+Both the item-page and LiveView applications move Bandit from 1.14.1 to
+[1.15.0](https://hex.pm/packages/bandit/1.15.0). The versions of the other
+locked packages, the Elixir and OTP images, and the workloads stay the same.
+This changes a dependency input for future builds, not the results of any
+previously measured run, and implies no speed change.
+
 ## Base image re-pin, 2026-12-05
 
 The Docker Official Images' Linux/amd64 manifests show a newer Debian 13.8 base
