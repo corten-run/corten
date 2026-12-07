@@ -133,7 +133,8 @@ A response-side extra-info receipt rules out a pre-wire cancellation even if Chr
 no normal response event. Only its request ID and observation time are recorded, not headers or
 cookies. A second dispatch or any contradictory HTTP-stack or terminal receipt in the sealed
 journal rules out the attempt. Any later native network receipt with the same request ID also
-rules it out. The closed journal cannot supply observations to the proof. An unrelated receipt
+rules it out. The observer must cover the context until harness teardown starts; a premature
+detach is not a close receipt. The closed journal cannot supply observations to the proof. An unrelated receipt
 has no effect. An explicit fetch, image, prefetch, on-wire response, or unfinished attempt still
 refuses if coverage is missing.
 The app cleanup cutoff and journal seal do not move.

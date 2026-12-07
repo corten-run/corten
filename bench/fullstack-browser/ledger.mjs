@@ -357,7 +357,18 @@ export function reconcileNativeNetwork(evidence, documentNavigation = evidence.d
     if (network.browserAttempts.length) {
       // The closure journal can contradict a sealed icon, but cannot supply
       // dispatch, cancellation, or document observations to its proof.
-      const closed = evidence.harnessClosedLifecycle?.events;
+      const closedJournal = evidence.harnessClosedLifecycle, closed = closedJournal?.events;
+      if (evidence.cleanup || closedJournal?.observationFailures?.length) {
+        const { closeStartedAt, closeCompletedAt, contextClosed } = evidence.cleanup ?? {};
+        need(contextClosed === true && finite(closeStartedAt) && finite(closeCompletedAt)
+          && j.boundaries.endedAt <= closeStartedAt && closeStartedAt <= closeCompletedAt
+          && Array.isArray(closed) && closed.length >= events.length
+          && Array.isArray(closedJournal.observationFailures)
+          && closedJournal.observationFailures.some((r) => r?.phase === "page-session-closed")
+          && closedJournal.observationFailures.every((r) => ["page-session-closed", "inspector-detached"].includes(r?.phase)
+            && finite(r.at) && closeStartedAt <= r.at && r.at <= closeCompletedAt),
+        "Native icon observer coverage ended before verified context close");
+      }
       if (closed !== undefined) {
         need(Array.isArray(closed) && closed.length <= 100000, "Invalid post-seal lifecycle journal");
         const icons = new Set(network.browserAttempts.map(({ dispatch }) => dispatch.request));

@@ -228,8 +228,11 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     const beforeClose = performance.now();
     if (bindings) try { await bindings.close(); } catch (error) { evidence.failures.push(`Binding observer detach: ${error.message}`); }
     try {
+      const closeStartedAt = performance.now();
       await closeObservedContext(browser, context, observation);
-      evidence.cleanup = { contextClosed: !browser.contexts().includes(context), closeMs: performance.now() - beforeClose,
+      const closeCompletedAt = performance.now();
+      evidence.cleanup = { contextClosed: !browser.contexts().includes(context), closeMs: closeCompletedAt - beforeClose,
+        closeStartedAt, closeCompletedAt,
         nativePageScope: evidence.nativeCleanup ?? null };
     } catch (e) { evidence.cleanup = { contextClosed: false, error: e.message, nativePageScope: null }; evidence.failures.push("Browser context cleanup failed"); }
   };

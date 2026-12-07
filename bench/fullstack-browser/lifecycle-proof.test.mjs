@@ -113,6 +113,13 @@ test("reconcile only Chromium's default icon attempt canceled before the HTTP st
         assert.equal(result.browserAttempts.length, 1);
         assert.equal(result.browserAttempts[0].dispatch.request, dispatch.request);
         assert.ok(result.requests.every((x) => x.dispatch.path !== "/favicon.ico"));
+        const clocks = j.events.filter((r) => r.event === "native-clock-sample"
+          && ["initial-native-clock", "terminal-native-clock"].includes(r.phase));
+        const earliestDispatch = Math.max(...clocks.map((r) => r.startedAt - r.at * 1000)) + dispatch.at * 1000;
+        assert.ok(earliestDispatch < dispatch.receivedAt);
+        // Leave the native document/dispatch order intact; only move the action inside the delivery gap.
+        const delayed = reconcileNativeNetwork({ ...e, steps: [{ ...e.steps[0], dispatchStartedAt: (earliestDispatch + dispatch.receivedAt) / 2 }] }, !js);
+        assert.match(delayed.reasons.join("; "), /in-window action or landing document assignment/);
         const documentRequest = result.requests.find((r) => r.dispatch.type === "Document").dispatch.request;
         for (const matching of [false, true]) {
           cdp.emit("Network.responseReceivedExtraInfo", { requestId: matching ? dispatch.request : documentRequest,
@@ -212,15 +219,18 @@ test("Home's pre-wire icon needs the landing document and no later response", { 
       ["late response", false, "Network.responseReceived"],
       ["late contradictory terminal", false, "Network.loadingFailed"],
       ["late redirect with same request ID", false, "Network.requestWillBeSent"],
-      ["late redirect with unrelated request ID", false, "Network.requestWillBeSent", true]];
+      ["late redirect with unrelated request ID", false, "Network.requestWillBeSent", true],
+      ["early observer detach", false]];
     for (const [name, old, lateReceipt, unrelated] of cases) await t.test(name, async (control) => {
       outgoing = old; alert = null; message = "";
-      if (lateReceipt) {
+      const earlyDetach = name === "early observer detach";
+      if (lateReceipt || earlyDetach) {
         const { finishObservation } = PlatformLifecycle.prototype;
         control.mock.method(PlatformLifecycle.prototype, "finishObservation", async function (...args) {
           const sealed = await finishObservation.apply(this, args);
           const icon = sealed.events.find((e) => e.event === "Network.requestWillBeSent" && e.path === "/favicon.ico");
           assert.ok(icon);
+          if (earlyDetach) { await this.cdp.detach(); return sealed; }
           this.cdp.emit(lateReceipt, { requestId: unrelated ? "unrelated-redirect" : icon.request, frameId: icon.frame, loaderId: icon.loader,
             type: icon.type, timestamp: icon.at, statusCode: 204, headers: {}, response: { status: 204, headers: {} },
             canceled: false, errorText: "net::ERR_CONNECTION_RESET",
@@ -247,10 +257,12 @@ test("Home's pre-wire icon needs the landing document and no later response", { 
       assert.ok(old ? terminal.receivedAt < commit.receivedAt : commit.receivedAt <= icon.receivedAt);
       assert.equal(receivedIcons, 0);
       assert.ok(!evidence.requestLedger.some((r) => r.path === "/favicon.ico"));
-      const expected = old || lateReceipt && !unrelated ? "unknown" : "proved";
+      const expected = old || earlyDetach || lateReceipt && !unrelated ? "unknown" : "proved";
       const saved = JSON.parse(JSON.stringify(evidence));
       delete saved.jsDocumentNavigationProof;
       const replay = replayJSReplacement(saved, profile, settings);
+      if (earlyDetach) assert.ok(saved.harnessClosedLifecycle.observationFailures.some((r) =>
+        r.phase === "page-session-closed" && r.at >= j.boundaries.endedAt));
       if (lateReceipt) {
         const request = unrelated ? "unrelated-redirect" : icon.request;
         assert.equal(j.events.filter((r) => r.event === lateReceipt && r.request === request).length,
@@ -259,13 +271,17 @@ test("Home's pre-wire icon needs the landing document and no later response", { 
           r.event === lateReceipt && r.request === request);
         assert.ok(receipt?.receivedAt >= j.boundaries.endedAt);
         if (lateReceipt === "Network.requestWillBeSent") assert.equal(receipt.redirectStatus, 302);
-        assert.equal(replayJSReplacement({ ...saved, harnessClosedLifecycle: undefined }, profile, settings).outcome, "proved");
+        assert.equal(replayJSReplacement({ ...saved, harnessClosedLifecycle: undefined }, profile, settings).outcome, "unknown");
       }
       assert.deepEqual({ live: evidence.jsDocumentNavigationProof.outcome, saved: replay.outcome }, { live: expected, saved: expected },
-        replay.reason ?? "Only an uncontradicted landing icon may be attributed to Home");
+        JSON.stringify({ reason: replay.reason, seal: j.boundaries.endedAt, started: saved.cleanup.closeStartedAt,
+          completed: saved.cleanup.closeCompletedAt, failures: saved.harnessClosedLifecycle.observationFailures.map(({ phase, at }) => ({ phase, at })) }));
       assert.equal(reconcileNativeNetwork(saved, false).outcome, expected === "unknown" ? "unknown" : "reconciled");
       if (old) assert.match(replay.reason, /Native-only icon attempt lacks an in-window/);
-      else if (!lateReceipt) {
+      else if (!lateReceipt && !earlyDetach) {
+        const missingClose = structuredClone(saved);
+        missingClose.harnessClosedLifecycle.observationFailures = [];
+        assert.equal(replayJSReplacement(missingClose, profile, settings).outcome, "unknown");
         const earlyDispatch = structuredClone(saved);
         for (const copy of [earlyDispatch.platformLifecycle, earlyDispatch.harnessClosedLifecycle]) {
           const opening = copy.events.find((r) => r.event === "native-clock-sample" && r.phase === "initial-native-clock");
