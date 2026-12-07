@@ -902,8 +902,12 @@ The next launch still checks the old ID, name and tag in its pre-create census.
 
 When retrying a group on a new host, a proved Windows PID reuse on a destroyed
 host does not make its old monitor active again. Preparation reads the original
-retirement evidence and rechecks the unchanged locks; it never removes them or
-authorizes collection or deletion on the old host.
+retirement evidence and rechecks the unchanged locks. If Windows denies the
+signal-zero probe with `EPERM`, only this read of a destroyed, invalid monitored
+native-failed attempt may check the exact PID's local `Win32_Process` creation
+time. It must be unambiguous and strictly later than both original locks and
+the saved destruction time. This neither removes locks nor authorizes batch
+takeover, collection or deletion on the old host.
 
 For an existing monitored external failure receipt for a bound droplet, replay
 can also recognize a Windows process whose start time is strictly later than the

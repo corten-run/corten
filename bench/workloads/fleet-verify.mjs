@@ -62,6 +62,32 @@ export function windowsProcessStart(pid) {
   if (!result.error && result.status === 0 && !result.stderr && /^[1-9]\d{0,14}$/.test(result.stdout.trim())) return Number(result.stdout.trim());
 }
 
+// The ordinary process handle may be denied for a protected service. Only the
+// historical child reader can use this local, read-only CIM observation.
+function windowsProtectedProcessStart(pid) {
+  const root = process.env.SystemRoot;
+  if (!root || !/^[a-z]:[\\/]/i.test(root) || !Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff) return;
+  const script = String.raw`
+$ErrorActionPreference = 'Stop'
+Import-Module ([IO.Path]::Combine($PSHOME, 'Modules', 'CimCmdlets', 'CimCmdlets.psd1'))
+$rows = @(CimCmdlets\Get-CimInstance -Namespace root/cimv2 -ClassName Win32_Process -Filter 'ProcessId = ${pid}' -Property ProcessId,CreationDate)
+if ($rows.Count -ne 1 -or $rows[0].ProcessId -ne ${pid}) { exit 1 }
+$time = $rows[0].CreationDate
+if ($time -isnot [DateTime] -or $time.Kind -eq [DateTimeKind]::Unspecified) { exit 1 }
+if ($time.Kind -eq [DateTimeKind]::Local) {
+  $wall = [DateTime]::SpecifyKind($time, [DateTimeKind]::Unspecified)
+  if ([TimeZoneInfo]::Local.IsAmbiguousTime($wall) -or [TimeZoneInfo]::Local.IsInvalidTime($wall)) { exit 1 }
+}
+[string]::Format([Globalization.CultureInfo]::InvariantCulture, '{0} {1}', $rows[0].ProcessId, ([DateTimeOffset]$time).ToUnixTimeMilliseconds())
+`;
+  const result = spawnSync(join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+    ["-NoProfile", "-NonInteractive", "-Command", script],
+    { windowsHide: true, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 5000, maxBuffer: 4096 });
+  if (result.error || result.status !== 0 || result.stderr !== "" || typeof result.stdout !== "string") return;
+  const row = /^([1-9]\d{0,9}) ([1-9]\d{0,14})(?:\r?\n)?$/.exec(result.stdout);
+  if (row?.[1] === String(pid)) return Number(row[2]);
+}
+
 function lockEvidence(path, limit = 1024) {
   const meta = () => lstatSync(path, { bigint: true });
   const identity = (s) => [s.dev, s.ino, s.nlink, s.size, s.birthtimeNs, s.mtimeNs, s.ctimeNs];
@@ -76,9 +102,15 @@ function stillSame(first, last) {
 }
 
 // Read historical evidence only. Never acquire or release this owner's custody.
-function reportOwner(pid, locks, processStart, recordedAt = 0) {
+function reportOwner(pid, locks, processStart, recordedAt = 0, historicalDestroyedAt) {
   try { process.kill(pid, 0); }
-  catch (error) { return error.code === "ESRCH" ? "absent" : "busy"; }
+  catch (error) {
+    if (error.code === "ESRCH") return "absent";
+    if (error.code !== "EPERM" || process.platform !== "win32" || !Number.isFinite(historicalDestroyedAt)) return "busy";
+    if (locks.some((lock) => lock.at > historicalDestroyedAt)) return "busy";
+    recordedAt = Math.max(recordedAt, historicalDestroyedAt);
+    processStart = windowsProtectedProcessStart;
+  }
   if (!locks.every((lock) => lock.dated)) return "busy";
   const started = processStart(pid);
   return Number.isSafeInteger(started) && started <= Date.now()
@@ -115,7 +147,7 @@ function reportChild(local, state, processStart) {
     locks.push({ ...lock, path });
     return lock.bytes;
   });
-  const owner = reportOwner(pid, locks, processStart, Date.parse(at));
+  const owner = reportOwner(pid, locks, processStart, Date.parse(at), Date.parse(state.destroyedAt));
   if (owner === "busy" || owner === "reused" && !locks.every((lock) => lock.at <= Date.parse(state.destroyedAt))) return;
   return locks;
 }
