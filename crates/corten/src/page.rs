@@ -4181,6 +4181,7 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
 ) -> Response {
     use http_body::Body as HttpBody;
     let req = pending.get();
+    let connect = req.method() == http::Method::CONNECT;
     let offline = req.method() == http::Method::GET && shared.offline.as_deref() == Some(req.uri().path());
     // A browser: the runtime (whose whole-page fetch asks for `*/*`), or a document request that
     // asks for HTML (a health probe or a webhook sender does not).
@@ -4242,7 +4243,10 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
                 let failure = Failure::Failed { status: StatusCode::INTERNAL_SERVER_ERROR, detail: Some(Arc::from(message)) };
                 return carried(kept, marks, error_page(shared, asked, failure).await);
             }
-            return carried(kept, marks, redirect(asked.mode, asked.fetched, to));
+            // A 204 to CONNECT accepts a tunnel. A sign-in refusal must use an HTTP redirect,
+            // not the browser runtime's successful navigation instruction.
+            let (mode, fetched) = if connect { (Mode::Document, false) } else { (asked.mode, asked.fetched) };
+            return carried(kept, marks, redirect(mode, fetched, to));
         };
         tracing::error!("corten: {message}");
         let failure = Failure::Failed { status: StatusCode::INTERNAL_SERVER_ERROR, detail: Some(Arc::from(message)) };

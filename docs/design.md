@@ -13118,7 +13118,9 @@ rules something out.
     with a zero length, `Expect: 100-continue` gets `417` without an interim response (RFC
     9110 10.1.1 and 15.5.18). Middleware cannot move the wire boundary by editing the fields.
     Only the admitted request's final `2xx` commits, without content or framing fields (RFC
-    9110 9.3.6 and RFC 9112 6.3). `upgrade::on` gives the handler a future for `Stream`: the own
+    9110 9.3.6 and RFC 9112 6.3). Corten must not turn a refusal into that success: a sign-in
+    redirect to CONNECT uses HTTP `303`, not the browser runtime's `204` navigation instruction.
+    `upgrade::on` gives the handler a future for `Stream`: the own
     connection also proves the boundary and flushes the response before handing over the
     buffered suffix and watched socket; the alternate holds hyper's upgrade privately and
     releases it only on success. With no taker the socket is dropped. The permit stays until

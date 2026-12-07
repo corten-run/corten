@@ -1384,6 +1384,9 @@ async fn a_tunnel_runs_after_host_and_app_policy_and_holds_its_connection_permit
     struct Authorize;
     impl crate::Middleware for Authorize {
         async fn call(&self, req: Request<Body>, next: impl crate::Next) -> Response {
+            if req.method() == http::Method::CONNECT {
+                assert!(req.extensions().get::<hyper::upgrade::OnUpgrade>().is_none(), "unchecked handle before admission");
+            }
             if req.method() == http::Method::CONNECT && !req.headers().contains_key(header::PROXY_AUTHORIZATION) {
                 (StatusCode::PROXY_AUTHENTICATION_REQUIRED, "credentials needed").into_response()
             } else {
@@ -1398,6 +1401,7 @@ async fn a_tunnel_runs_after_host_and_app_policy_and_holds_its_connection_permit
                 let opened = opened.clone();
                 async move {
                     assert_eq!(req.uri().authority().unwrap().as_str(), "other.example:443");
+                    assert!(req.extensions().get::<hyper::upgrade::OnUpgrade>().is_none(), "unchecked handle after admission");
                     let on = crate::upgrade::on(&mut req);
                     tokio::spawn(async move {
                         opened.send(on.await.unwrap()).unwrap();
