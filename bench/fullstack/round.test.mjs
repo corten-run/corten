@@ -2505,6 +2505,33 @@ test("the summary says which load each key's kernel instructions are from: a sec
   }
 });
 
+test("the Fullstack summary distinguishes unavailable browser heap from a measured zero", () => {
+  const here = import.meta.dirname;
+  const dir = mkdtempSync(join(here, "results", "browser-heap-test-"));
+  const round = relative(join(here, "results"), dir);
+  try {
+    const heap = (/** @type {string} */ profile, /** @type {unknown[]} */ values) =>
+      values.map((jsHeapUsedMB) => ({ profile, app: "corten", sortWorked: true, jsHeapUsedMB }));
+    writeFileSync(join(dir, "browser.json"), JSON.stringify([
+      ...heap("missing", [undefined, null, "12.4", -1]),
+      ...heap("zero", [0]),
+      ...heap("partial", [null, null, null, null, 2.26]),
+    ]));
+    const result = spawnSync(process.execPath, [join(here, "summarize.mjs"), round], { encoding: "utf8", windowsHide: true, timeout: 15_000, env: { ...process.env, BENCH_TIER: "defaults", BENCH_APPS: "corten" } });
+    assert.equal(result.status, 0, result.stderr);
+    const { browser } = JSON.parse(readFileSync(join(dir, "summary.json"), "utf8"));
+    assert.equal(browser["missing/corten"].heapMB.med, null);
+    assert.equal(browser["missing/corten"].n, 4);
+    assert.equal(browser["zero/corten"].heapMB.med, 0);
+    assert.equal(browser["partial/corten"].heapMB.med, 2.3);
+    assert.match(result.stdout, /^\| missing\/corten \|.*\| heap unavailable \| ok \|/m);
+    assert.match(result.stdout, /^\| zero\/corten \|.*\| heap 0 MB \| ok \|/m);
+  } finally {
+    assert.equal(dirname(dir), join(here, "results"));
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("count.mjs keeps instructions when optional perf events are unavailable", () => {
   const main = pass([userInstructions, "CPU1,<not supported>,,cycles:u,app.scope,0,100.00,", "CPU1,<not counted>,,cycles:k,app.scope,0,100.00,"].join("\n"));
   assert.deepEqual(JSON.parse(JSON.stringify(countRow(main, pass(kernelInstructions)))), {

@@ -2896,6 +2896,10 @@ probe is not scheduled by any official workload or included in a production rank
 
 ## What the repository keeps
 
+The Fullstack browser summary takes the median from available JS heap samples only.
+If no sample is available, the summary records `null` and prints `heap unavailable`, not `0 MB`.
+This does not rewrite previously saved summaries.
+
 1. A round keeps its summaries and its log as files: `summary.json`, which the tables above come
    from, and `run.log`, `commit.txt`, `host.txt`, `skipped.txt`, `build.json`,
    `docker-rebuild.json`, `rust-analyzer.json`, `bytes.json`, `cold-start.json`,
