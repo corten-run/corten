@@ -453,3 +453,11 @@ Currency brings CLDR 49 and requires apd 3.2.3. The Gin, templ, Go image and Liv
 pins stay unchanged. This changes future build inputs, including locale data, without
 changing the workload contract. Saved runs retain their measured source and images;
 this refresh does not establish a timing change.
+
+## FastAPI OpenTelemetry compatibility (2026-12-06)
+
+The FastAPI benchmark app takes [FastAPI 0.165.2](https://github.com/fastapi/fastapi/releases/tag/0.165.2),
+which supports the public OpenTelemetry 1.46 logging API. OpenTelemetry 1.46.1,
+Uvicorn, the Python image, and the production command keep their existing pins
+or settings. This changes future FastAPI builds, not saved results or pinned
+reservations. No performance effect was measured.
