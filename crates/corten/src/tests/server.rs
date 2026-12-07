@@ -602,13 +602,15 @@ async fn per_core_owned_tcp_duplication_failure_keeps_serving_on_shared_accepts(
     for address in addresses {
         timeout(PER_CORE_WAIT, async {
             loop {
-                match TcpStream::connect(address).await {
-                    Err(error) => {
-                        assert_eq!(error.kind(), ErrorKind::ConnectionRefused);
-                        break;
+                if let Err(error) = TcpStream::connect(address).await {
+                    match error.kind() {
+                        ErrorKind::ConnectionRefused => break,
+                        // A handshake can complete just before the listener closes.
+                        ErrorKind::ConnectionReset => {}
+                        _ => panic!("{address}: unexpected connect error: {error}"),
                     }
-                    Ok(_) => tokio::time::sleep(Duration::from_millis(10)).await,
                 }
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
