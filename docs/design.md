@@ -15331,7 +15331,11 @@ rules something out.
     saw EOF after a 407 and the same opaque echo on an accepted tunnel, including early bytes.
     Both connections rejected nonempty framing before the handler, kept the root API out of
     authority-form policy, and withheld the socket when a layer replaced success. The native access log
-    recorded the successful tunnel's wire status once. 2026-11-25, the rest of the HttpArena attack list on `f02d8511f`;
+    recorded the successful tunnel's wire status once. At `22f109710c`, an in-process router test
+    checked sign-in, ordinary, notice and permanent redirects: CONNECT received `Location`, while
+    a GET action received `204` and `corten-location`. Separately, on both HTTP/1.1 connections,
+    a final `303` supplied by a layer failed the pending handoff and closed without tunnel bytes.
+    2026-11-25, the rest of the HttpArena attack list on `f02d8511f`;
     2026-11-26, the counts and idle figures with `bench/request-cost` on `0e1d764fb` and on
     `568aa8d1a` with the switch off and on; 2026-11-26, the gate's long run and the suite on
     both connections at `568aa8d1a`; 2026-11-26, the pipelining flood with
