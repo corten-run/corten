@@ -83,6 +83,34 @@ server's process affinity and the aggregate app memory limit. A scheduler trace
 does not prove any of those bounds. See the [Go runtime environment documentation](https://pkg.go.dev/runtime#hdr-Environment_Variables)
 (checked 2026-12-02).
 
+## Drogon with quota-aware I/O threads
+
+For Catalog page and JSON API's `catalog-v1` payload, use the checked-in Drogon image and its
+`/app/server` command. Keep one process from the one-vCPU reference through 2, 4 and 8 vCPUs.
+The [launcher](../../fullstack/apps/drogon/src/main.cc) sets the I/O thread count to the
+smaller of the affinity width and the cgroup CPU quota rounded up, with a minimum of one.
+It passes that count to
+[`setThreadNum` in the pinned Drogon source](https://github.com/drogonframework/drogon/blob/571161281fb14bc583a33d84b527985cb7b084cf/lib/src/HttpAppFrameworkImpl.cc#L348-L357)
+(checked 2026-12-07). The launcher does not change the process's affinity.
+Do not use fractional quotas or a wider affinity set for this series:
+set both to the intended allocation, for example `--cpus=2 --cpuset-cpus=0-1` for two vCPUs.
+Keep one aggregate 1 GiB app memory limit. Use `PROFILE=catalog-lean` for the Catalog page
+and the ordinary empty profile for `catalog-v1` JSON. Preserve the fixture and upstream
+settings; account for the upstream in its own CPU and memory budget.
+
+In an untimed control, read `cpu.max`, `cpuset.cpus.effective` and `memory.max` and check the
+process census and every app thread's affinity before and after requests. Count
+`DrogonIoLoop` threads separately from all app threads: the I/O setting is not a thread limit.
+[Local built-image checks on #1445 Benchmark: qualify fair multicore worker deployments across frameworks](https://github.com/corten-run/corten/issues/1445#issuecomment-7446772046)
+saw one process and N I/O threads for N vCPUs. Fixture reads left
+N+1 threads including the main thread. HTTP-backed reads left N+13, still within the same
+affinity and shared app budget. These are local observations, not guarantees about other
+hosts or a measurement of core utilization. A non-series control with two eligible CPUs
+but only one vCPU of quota saw one I/O thread; affinity alone would give the wrong count.
+The checks covered representative page and JSON reads, missing records and HTTP upstream
+errors, not full native parity or admission to timing. Use the full host topology check and
+native parity before a comparative run.
+
 ## Corten with a bounded Tokio scheduler
 
 For Catalog page and JSON API's `catalog-v1` payload, use the checked-in
@@ -144,6 +172,35 @@ check `cpu.max`, `cpuset.cpus.effective`, `memory.max`, the JVM's process and
 thread affinity, and the actual JVM and Tomcat thread topology before
 qualification. Leave the startup diagnostics out of timing. Do not use the
 ordinary default launch as the one-vCPU point for this series.
+
+## ASP.NET Core with fixed workstation GC
+
+For a separate Catalog page and `catalog-v1` JSON API candidate, use the checked-in
+[ASP.NET Core image](../../fullstack/apps/aspnet/Dockerfile) and its normal
+`dotnet ItemPage.dll` command. Keep one JIT/Kestrel process and one aggregate 1 GiB app
+memory limit at every point. At N = 1, 2, 4 or 8 app vCPUs, set
+`DOTNET_PROCESSOR_COUNT=N` and `DOTNET_gcServer=0`. Set the app CPU quota and affinity
+separately to match N. Use `PROFILE=catalog-lean` for Catalog page and the ordinary
+empty profile for JSON API. Keep the fixture and HTTP upstream settings, and account for the
+upstream under its own CPU and memory limits.
+
+Microsoft documents the [processor-count override](https://learn.microsoft.com/en-us/dotnet/core/compatibility/core-libraries/6.0/environment-processorcount-on-windows)
+and [workstation and server GC settings](https://learn.microsoft.com/en-us/dotnet/core/runtime-config/garbage-collector)
+(checked 2026-12-07). The processor count the runtime sees is not a kernel resource bound.
+In a two-vCPU control with default GC and CPUs 0-1, a server-GC thread was pinned to CPU 0.
+That stayed inside the budget but did not satisfy the existing full-affinity-mask check.
+The separate workstation-GC candidate passed that predicate at both local samples in all
+16 allocation, workload and source combinations. An untimed startup diagnostic observed
+.NET 11.0.0, the requested runtime processor count and workstation GC at all four allocations.
+See the control receipt on
+[#1445 Benchmark: qualify fair multicore worker deployments across frameworks](https://github.com/corten-run/corten/issues/1445#issuecomment-7474162822)
+for quotas, thread counts and representative native read checks.
+
+Use this configuration only as its own series, including its one-vCPU reference. Do not
+replace the ordinary ASP.NET deployment, treat workstation GC as the best production setting
+or apply this result to the separate Native AOT adapter. The local observations do not prove
+core use, native parity, full host-topology admission or scaling. Leave the diagnostic out
+of timing and pass the normal host, companion-service and parity gates before comparison.
 
 ## FastAPI worker topology is not yet comparable
 
