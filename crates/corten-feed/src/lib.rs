@@ -176,8 +176,14 @@ impl<T: Row> Feed<T> {
     }
 
     fn lock(&self) -> MutexGuard<'_, State<T>> {
-        // A panic inside `write` leaves the rows as the closure left them; keep serving them.
-        self.inner.state.lock().unwrap_or_else(|e| e.into_inner())
+        self.inner.state.lock().unwrap_or_else(|e| {
+            let state = e.into_inner();
+            // A panicking closure still leaves the rows as it changed them. Do not serve a
+            // snapshot with keys different from the rows' own ids.
+            assert!(state.rows.iter().all(|(id, row)| id == row.id()), "a feed with a changed row id must be reset");
+            self.inner.state.clear_poison();
+            state
+        })
     }
 
     /// Reads the current rows (for server-rendering the first page, for example).
@@ -198,6 +204,11 @@ impl<T: Row> Feed<T> {
     /// Changes rows and publishes the result as one patch. Every row the closure inserted,
     /// removed or borrowed mutably is sent with its final value (or as a removal). Returns the
     /// closure's result. Writes are serialized, so read-modify-write is safe.
+    ///
+    /// # Panics
+    ///
+    /// If a row still in the feed returns a different id from its key, the write panics before
+    /// publishing. The feed will not serve those rows; replace them with [`Feed::reset`].
     pub fn write<R>(&self, f: impl FnOnce(&mut Tx<'_, T>) -> R) -> R {
         let mut state = self.lock();
         let state = &mut *state;
@@ -210,7 +221,10 @@ impl<T: Row> Feed<T> {
         let changes: Vec<Change<'_, T>> = touched
             .iter()
             .map(|id| match rows.get(id) {
-                Some(value) => Change::Upsert { id, value },
+                Some(value) => {
+                    assert!(id == value.id(), "remove and insert a feed row to change its id");
+                    Change::Upsert { id, value }
+                }
                 None => Change::Remove { id },
             })
             .collect();
@@ -246,11 +260,12 @@ impl<T: Row> Feed<T> {
     pub fn reset(&self, seq: u64, rows: impl IntoIterator<Item = T>) {
         let rows: BTreeMap<String, T> = rows.into_iter().map(|r| (r.id().to_string(), r)).collect();
         let old = {
-            let mut state = self.lock();
+            let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
             let old = (std::mem::replace(&mut state.rows, rows), std::mem::take(&mut state.log));
             state.seq = seq;
             state.snapshot.stale();
             state.log_bytes = 0;
+            self.inner.state.clear_poison();
             let _ = self.inner.tx.send(Arc::new(Batch { seq, frame: sync_frame(SyncReason::CursorExpired), ends: true }));
             old
         };
@@ -608,7 +623,8 @@ impl<T: Row> Tx<'_, T> {
         self.rows.get(id)
     }
 
-    /// A row to change. It is published even if the closure leaves it as it was.
+    /// A row to change. It is published even if the closure leaves it as it was. Do not change
+    /// its id in place; remove it under the old id and insert it under the new one instead.
     pub fn get_mut(&mut self, id: &str) -> Option<&mut T> {
         if !self.rows.contains_key(id) {
             return None;
@@ -788,6 +804,28 @@ mod tests {
         }));
         assert!(write.is_err());
         assert!(catch_unwind(AssertUnwindSafe(|| feed.read(|rows| rows.len()))).is_err());
+    }
+
+    #[tokio::test]
+    async fn removing_and_inserting_under_a_new_id_publishes_both_in_one_patch() {
+        let feed = feed();
+        let mut live = feed.live(cursor(&feed, 0)).into_body();
+        feed.write(|tx| {
+            let mut row = tx.remove("i2").unwrap();
+            row.id = "moved".into();
+            tx.insert(row);
+        });
+        let events = read_events(&mut live, 1).await;
+        let patch = Patch::<Item>::parse(events.lines().find_map(|line| line.strip_prefix("data: ")).unwrap()).unwrap();
+        assert_eq!(patch.seq, 1);
+        assert_eq!(
+            patch.changes,
+            [
+                corten_protocol::Op::Remove { id: "i2".into() },
+                corten_protocol::Op::Upsert { id: "moved".into(), value: Item { id: "moved".into(), n: 2 } },
+            ]
+        );
+        assert_eq!(snapshot_of(&feed).await.1.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["i1", "i3", "moved"]);
     }
 
     #[tokio::test]

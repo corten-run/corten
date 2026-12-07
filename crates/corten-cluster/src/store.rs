@@ -189,7 +189,12 @@ impl Write {
     /// sequence number is the last statement: it locks the feed row until commit, so a feed's
     /// patches commit in sequence order, and the lock is held only for that statement and the
     /// commit.
+    /// If an upsert's key differs from its row's id, rolls back without appending a patch.
     pub async fn commit<T: Row>(mut self, changes: &[Change<'_, T>]) -> Result<Written, Error> {
+        if changes.iter().any(|change| matches!(change, Change::Upsert { id, value } if *id != value.id())) {
+            self.tx.rollback().await?;
+            return Err("a feed upsert key must match its row id".into());
+        }
         let seq = if changes.is_empty() { None } else { Some(append(&mut self.tx, &self.feed, changes).await?) };
         let committed_at = now_ms();
         if let Some(idem) = &self.idempotency_key {

@@ -1564,6 +1564,29 @@ async fn an_idempotency_key_commits_once_even_when_retries_race() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_mismatched_upsert_rolls_back_rows_sequence_outbox_and_idempotency() {
+    let Some((db, _)) = urls() else { return eprintln!("skipped: set CORTEN_TEST_DATABASE_URL and CORTEN_TEST_NATS_URL") };
+    let pool = pool(&db).await;
+    let (feed, idem) = (key("differentupsert"), key("differentupsertkey"));
+    new_feed(&pool, &feed).await;
+    let Begin::New(mut write) = begin(&pool, &feed, Some(&idem)).await.unwrap() else { panic!("unexpected replay") };
+    sqlx::query("UPDATE test_items SET n = 1 WHERE feed = $1").bind(&feed).execute(write.conn()).await.unwrap();
+    let item = Item { id: "a".into(), n: 1 };
+    let error = write.commit(&[Change::Upsert { id: "different", value: &item }]).await.unwrap_err();
+    assert_eq!(error.to_string(), "a feed upsert key must match its row id");
+    assert_eq!(seq(&pool, &feed).await.unwrap(), Some(0));
+    let (n, outbox): (i64, i64) =
+        sqlx::query_as("SELECT n, (SELECT count(*) FROM corten_outbox WHERE feed = $1) FROM test_items WHERE feed = $1")
+            .bind(&feed)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!((n, outbox), (0, 0));
+    let retry = set(&pool, &feed, 1, Some(&idem)).await;
+    assert_eq!((retry.seq, retry.replayed), (Some(1), false));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_idempotency_key_used_on_one_feed_is_refused_on_another() {
     let Some((db, _)) = urls() else { return eprintln!("skipped: set CORTEN_TEST_DATABASE_URL and CORTEN_TEST_NATS_URL") };
     let pool = pool(&db).await;

@@ -436,6 +436,12 @@ async fn stocks_live(State(m): State<Market>, since: Since) -> FeedResponse<Stoc
 market.stocks.write(|tx| if let Some(s) = tx.get_mut("s1") { s.set_price(13_250) });
 ```
 
+Keep a row's id stable while it is stored. To change it, remove the row under the old id and
+insert it under the new one in the same write. Changing a stored row's id through `get_mut`
+panics before publishing a patch. The feed refuses reads and further writes until you replace
+its rows with `Feed::reset` from a trusted source. With a Postgres-backed clustered feed,
+`Write::commit` rolls the transaction back if an upsert's key differs from its row's id.
+
 The row type goes from the feed to the script, checked at each step. `Feed<Stock>` answers
 `FeedResponse<Stock>`; the route says `rows = Stock`, and a handler that answers with other rows
 (or a feed's route that names none) does not compile. The markup passes the route,

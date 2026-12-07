@@ -20,6 +20,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 /// with its `feed` feature, `#[derive(Row)]` (`corten::feed::Row`) writes this impl from the field marked `#[row(id)]`; a
 /// client on this crate alone writes it by hand.
 pub trait Row: Serialize + Clone + Send + Sync + 'static {
+    /// The key of this row, unchanged while the row is stored in a feed.
     fn id(&self) -> &str;
 }
 
