@@ -23,6 +23,10 @@ async fn worker_answer(stream: &mut tokio::net::TcpStream) -> (String, String) {
     tokio::time::timeout(PER_CORE_WAIT, read_answer(stream)).await.expect("worker answered")
 }
 
+pub(super) fn on_per_core_worker() -> bool {
+    std::thread::current().name().is_some_and(|name| name.starts_with("corten-core-"))
+}
+
 /// A listener supplied by an app (also the HTTPS case) uses the per-core pool; a connection
 /// never moves, the limit is taken before its handshake, and stopping the app drains all workers.
 #[cfg(target_os = "linux")]
@@ -1642,18 +1646,29 @@ async fn a_request_still_arriving_at_shutdown_has_its_own_deadline() {
 /// once, an hour-long area's included (#887 review).
 #[tokio::test]
 async fn a_server_dropped_without_a_shutdown_closes_its_connections() {
-    use std::time::Duration;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let (started, mut running) = tokio::sync::mpsc::channel::<()>(1);
+    dropped_server_closes_its_connections(false).await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_closes_an_active_connection_when_the_server_is_dropped() {
+    dropped_server_closes_its_connections(true).await;
+}
+
+async fn dropped_server_closes_its_connections(per_core: bool) {
+    use tokio::io::AsyncWriteExt;
+    let (started, mut running) = tokio::sync::mpsc::channel(1);
     let job = get(move || {
         let started = started.clone();
         async move {
-            let _ = started.send(()).await;
+            let _ = started.send(on_per_core_worker()).await;
             std::future::pending::<&'static str>().await
         }
     });
     let app = App::new(Routes::from(Table::new().route("/", get(|| async { "home" }))))
+        .shutdown_grace(Duration::from_secs(60))
         .area::<Admin>(|admin| admin.route::<AdminSlow>(crate::Methods::reads(job)).deadline(Duration::from_secs(3600)));
+    let app = if per_core { app.per_core() } else { app };
     let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
     let addr = listeners[0].local_addr().unwrap();
     let (_stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -1662,10 +1677,10 @@ async fn a_server_dropped_without_a_shutdown_closes_its_connections() {
     }));
     let mut conn = tokio::net::TcpStream::connect(addr).await.unwrap();
     conn.write_all(b"GET /admin/slow HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
-    running.recv().await.expect("the job runs");
+    let on_worker = tokio::time::timeout(Duration::from_secs(5), running.recv()).await.expect("the job runs").unwrap();
+    assert_eq!(on_worker, per_core, "the job runs on the selected runtime");
     server.abort();
-    let mut rest = Vec::new();
-    tokio::time::timeout(Duration::from_secs(5), conn.read_to_end(&mut rest)).await.expect("closed at once").ok();
+    assert_eq!(sent_until_closed(&mut conn, "busy").await, "");
 }
 
 /// What `client` is sent until its connection closes, which it must within five seconds: well
@@ -1687,30 +1702,35 @@ async fn sent_until_closed(client: &mut tokio::net::TcpStream, who: &str) -> Str
 /// three at once.
 #[tokio::test]
 async fn shutdown_reaches_a_connection_long_after_its_task_began_to_wait_for_it() {
-    long_waiting_connections_hear_of_shutdown(1).await;
+    long_waiting_connections_hear_of_shutdown(1, false).await;
 }
 
 /// The same where `serve` runs, on a runtime of several threads: the word of shutdown is sent
 /// from one thread while the connections' tasks are polled on others.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn shutdown_reaches_such_a_connection_whose_task_runs_on_another_thread() {
-    long_waiting_connections_hear_of_shutdown(8).await;
+    long_waiting_connections_hear_of_shutdown(8, false).await;
 }
 
-/// `rounds` servers stopped and as many dropped, each with three connections as the two tests
-/// above say.
-async fn long_waiting_connections_hear_of_shutdown(rounds: usize) {
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_long_waiting_connections_hear_of_shutdown() {
+    long_waiting_connections_hear_of_shutdown(1, true).await;
+}
+
+/// `rounds` servers stopped and as many dropped, each with three connections as above.
+async fn long_waiting_connections_hear_of_shutdown(rounds: usize, per_core: bool) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     const GET: &[u8] = b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n";
     for gone in [false, true].repeat(rounds) {
-        let (started, mut running) = tokio::sync::mpsc::channel::<()>(1);
+        let (started, mut running) = tokio::sync::mpsc::channel(1);
         let release = std::sync::Arc::new(tokio::sync::Notify::new());
         let slow = get({
             let release = release.clone();
             move || {
                 let (started, release) = (started.clone(), release.clone());
                 async move {
-                    let _ = started.send(()).await;
+                    let _ = started.send(on_per_core_worker()).await;
                     release.notified().await;
                     "late"
                 }
@@ -1719,6 +1739,7 @@ async fn long_waiting_connections_hear_of_shutdown(rounds: usize) {
         let routes = Table::new().route("/", get(|| async { "hi" })).route("/slow", slow);
         // A grace no connection here may be held for: each closes because of what it is doing.
         let app = App::new(Routes::from(routes)).shutdown_grace(Duration::from_secs(60));
+        let app = if per_core { app.per_core() } else { app };
         let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
         let addr = listeners[0].local_addr().unwrap();
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -1734,7 +1755,10 @@ async fn long_waiting_connections_hear_of_shutdown(rounds: usize) {
                 client.write_all(GET).await.unwrap();
                 let mut answer = Vec::new();
                 while !answer.ends_with(b"hi") {
-                    let read = client.read(&mut piece).await.unwrap();
+                    let read = tokio::time::timeout(Duration::from_secs(5), client.read(&mut piece))
+                        .await
+                        .expect("the server answers")
+                        .unwrap();
                     assert!(read > 0, "closed after {:?}", String::from_utf8_lossy(&answer));
                     answer.extend_from_slice(&piece[..read]);
                 }
@@ -1742,7 +1766,9 @@ async fn long_waiting_connections_hear_of_shutdown(rounds: usize) {
             }
         }
         busy.write_all(b"GET /slow HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
-        running.recv().await.expect("the slow handler runs");
+        let on_worker =
+            tokio::time::timeout(Duration::from_secs(5), running.recv()).await.expect("the slow handler runs").unwrap();
+        assert_eq!(on_worker, per_core, "the slow handler runs on the selected runtime");
         if gone {
             // The server's future is dropped where it waits, and the word of shutdown with it.
             server.abort();
