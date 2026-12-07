@@ -10834,15 +10834,15 @@ rules something out.
     rows: 16 workload pairs from five historical comparisons
     under `evidence/trend-2026-12-03`, `evidence/own-http1-cycles` and
     `evidence/own-http1-on-off-2361`. The mean absolute error was 5.59 percentage points with
-    equal weight per workload and 3.87 with equal weight per change. Five of 16 were within
-    0.3 points, and 1 of 9 whose cycles moved by more than 1% in either direction had the wrong
-    sign. The deep pipeline in `evidence/own-http1-cycles` missed by 61.04 points, 68% of the
-    summed absolute error; the long header read +8.08% instructions against -4.98% cycles; and
-    the ordinary pipeline missed by 3.01 points. Two rows happened to agree within 0.01 points
-    on total cycles, not on user cycles. In the trend's `run/unstaged-gated` (`380ead3e1`
-    against `907da923b`), user instructions changed -1.255%, user cycles -3.313% and kernel
-    cycles -0.313%. For `on-post-page/page-gated`, which switched the HTTP/1.1 connection
-    (`0bcb3138c` against `2f8984ddc`), the changes were -3.170%, -5.826% and -1.577%,
+    equal weight per resolved workload pair and 3.87 with equal weight per change. Five of 16
+    were within 0.3 points, and 1 of 9 whose cycles moved by more than 1% in either direction
+    had the wrong sign. The deep pipeline in `evidence/own-http1-cycles` missed by 61.04
+    points, 68% of the summed absolute error; the long header read +8.08% instructions against
+    -4.98% cycles; and the ordinary pipeline missed by 3.01 points. Two rows happened to agree
+    within 0.01 points on total cycles, not on user cycles. In the trend's `run/unstaged-gated`
+    (`380ead3e1` against `907da923b`), user instructions changed -1.255%, user cycles -3.313%
+    and kernel cycles -0.313%. For `on-post-page/page-gated`, which switched the HTTP/1.1
+    connection (`0bcb3138c` against `2f8984ddc`), the changes were -3.170%, -5.826% and -1.577%,
     respectively. The user and kernel contributions put the total near the instruction change
     in each case, though instructions missed user cycles by 2.06 and 2.66 points. The
     switch-on `own-http1-on-browser/pagebrowser-gated` (`9373ed7e7` against `347015282`)
@@ -10852,9 +10852,6 @@ rules something out.
     `evidence/placement-noise-c9f3d7c90`, the standard deviation across placement medians was
     0.0013% to 0.0039% for user instructions, against 1.38% to 2.15% for cycles and 2.83% to
     3.43% for user L1 instruction-cache misses);
-    measured (exploratory simulated replays did not improve on instruction counts as a
-    stand-in for cycles, and a fixed cache-and-branch score got the sign wrong; the outputs
-    were not kept in the repository);
     measured (the
     request-body placement run took 13 hours 33 minutes of a dedicated host; in its
     base-against-base pilots, under `evidence/own-http1-bodies-2277`, placement medians had a
@@ -10995,8 +10992,10 @@ rules something out.
     not chosen against); a job comes to tell the kinds a count cannot judge
     from a diff, so the line says nothing the job does not know and can be dropped; or a reading
     across placements comes to cost what a count does, so cycles can be asked of every change;
-    a stand-in for a cycle reading meets bars for signed accuracy and repeatability set before
-    its run and accepted by the review that reopens this Choice. On independent pairs that
+    a stand-in for a cycle reading, declared before its run, meets bars for signed accuracy
+    and repeatability set before the run and accepted by the review that reopens this Choice.
+    Fix the candidate and its scoring method before reading any evaluation pair, and keep
+    those pairs separate from any used to select or tune the candidate. On independent pairs that
     include connection and transport changes and are read across placements, its error must
     be no larger than the placement reading's own error, estimated independently. Until then
     the measured kinds still require their cycle reading, across placements where the measured
