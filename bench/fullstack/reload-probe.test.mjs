@@ -10,7 +10,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
 import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
-import { expectedShelf, fixturePath, heading, headingEdit, nextConfig, pair, pairedCheckout, pairedToolVersions, pairOrder, sourceEdit, verifyShelf, withPairedCheckout, withPairedReceipt, withPairedSaves } from "./paired-reload-input.mjs";
+import { expectedShelf, fixturePath, heading, headingEdit, nextConfig, observePairedSave, pair, pairedCheckout, pairedToolVersions, pairOrder, sourceEdit, verifyShelf, withPairedCheckout, withPairedReceipt, withPairedSaves } from "./paired-reload-input.mjs";
 import { linkedProbeGit, observeSave, probeHeadings, probeSourcePath, replaceProbeSource, watchDevStream, watchlistSource, withProbeCleanup, withProbeLock, withProbePage } from "./reload-probe.mjs";
 
 test("paired reload changes the same visible heading in each real home view and nothing else", () => {
@@ -589,6 +589,24 @@ const fakePage = (waitFor) => ({
   getByRole: () => ({ and: () => ({}) }),
   locator: () => ({ filter: () => ({ waitFor }) }),
   url: () => "http://127.0.0.1",
+});
+
+test("a paired save only yields its visibility time if the observed shelf still matches", async () => {
+  const shelf = [{ href: "/items/item_5", title: "Card Name 5" }];
+  const attempt = (rendered) => {
+    let ms = 0;
+    const page = fakePage(async () => { if (ms) ms = 7; });
+    const { locator } = page;
+    page.locator = (selector) => selector === 'main a[href^="/items/"]' ? { evaluateAll: async () => {
+      assert.equal(ms, 7, "the fixture is checked after heading visibility");
+      ms = 25;
+      return rendered;
+    } } : locator();
+    return observePairedSave(page, { app: "control", shelf, before: "Old", after: "New", timeoutMs: 100,
+      save() { ms = 1; } }, () => ms);
+  };
+  await assert.rejects(attempt([...shelf, { href: "/items/item_6", title: "Extra item" }]), /did not render the matched fixture shelf/);
+  assert.equal(await attempt(shelf), 7, "the check does not extend the saved time");
 });
 
 test("a stalled browser preflight cannot hold source cleanup open", { timeout: 1000 }, async () => {

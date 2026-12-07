@@ -3,8 +3,8 @@ import { arch, platform } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
-import { expectedShelf, fixturePath, heading, pair, pairOrder, sourceEdit, verifyShelf, withPairedReceipt, withPairedSaves } from "./paired-reload-input.mjs";
-import { bounded, linkedProbeGit, observeSave, probeHeadings, probeSourcePath, watchDevStream, withProbeBrowser, withProbeLock } from "./reload-probe.mjs";
+import { expectedShelf, fixturePath, heading, observePairedSave, pair, pairOrder, sourceEdit, verifyShelf, withPairedReceipt, withPairedSaves } from "./paired-reload-input.mjs";
+import { bounded, linkedProbeGit, probeHeadings, probeSourcePath, watchDevStream, withProbeBrowser, withProbeLock } from "./reload-probe.mjs";
 
 const [cortenPort, nextPort, runsArg = "4", ...extra] = process.argv.slice(2);
 const isPort = (/** @type {string | undefined} */ arg) => /^\d{1,5}$/.test(arg ?? "") && Number(arg) > 0 && Number(arg) <= 65535;
@@ -51,8 +51,8 @@ const receipt = await withProbeLock(join(root, ".paired-reload"), (owned) => wit
     }
     const measure = async (/** @type {typeof sites[number]} */ site, /** @type {number} */ run) => {
       const after = sampleHeading(run);
-      const ms = await observeSave(site.page, {
-        before: site.before, after, timeoutMs, stream: site.stream, save: () => site.save(after),
+      const ms = await observePairedSave(site.page, {
+        before: site.before, after, timeoutMs, stream: site.stream, save: () => site.save(after), app: site.input.app, shelf,
       });
       site.before = after;
       return ms;
@@ -60,7 +60,6 @@ const receipt = await withProbeLock(join(root, ".paired-reload"), (owned) => wit
     const rows = [];
     return withPairedSaves(source[0], source[1], async () => {
       for (const site of sites) await measure(site, 0);
-      for (const site of sites) await verifyShelf(site.page, shelf, site.input.app, timeoutMs);
       for (let run = 1; run <= Number(runsArg); run += 1) {
         for (const input of pairOrder(run)) {
           const site = sites.find((site) => site.input === input);
@@ -75,7 +74,7 @@ const receipt = await withProbeLock(join(root, ".paired-reload"), (owned) => wit
   return {
     commit, phase: "warm-dev", endpoint: "/", locale, browser: browser.version(), node: process.version,
     host: { platform: platform(), arch: arch() },
-    fixture: { declaredPath: fixturePath, checkoutSha256: fixtureSha256, observedShelf: shelf },
+    fixture: { declaredPath: fixturePath, checkoutSha256: fixtureSha256, observedShelf: shelf, checkedAfterEachEdit: true },
     toolInputSha256: tools,
     probeToolVersions: versions,
     inputs: pair.map(({ app, path }) => ({ app, path })), timeoutMs, warmupEditsPerApp: 1,

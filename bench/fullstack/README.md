@@ -2871,7 +2871,10 @@ Chromium keeps a separate context per app, blocks service workers and off-origin
 and disables the HTTP cache through request interception. Local dev SSE and WebSocket are
 allowed. The saved samples include the write, native development rebuild/update, and Playwright
 visibility polling. They are not first-paint timestamps, production timings, or measurements of
-equal build work. The probe checks for tracked changes before sampling and after restoring both
+equal build work. After each heading observation, including the warm-up, the probe checks the
+fixture shelf again before accepting the edit. A mismatch refuses the entire receipt. The shelf
+read is outside the saved time; it is a post-edit check, not a claim about every intervening frame.
+The probe checks for tracked changes before sampling and after restoring both
 edits. It compares contents through a temporary Git index without cached file metadata or
 replacement refs. Normal line-ending normalization is allowed; other Git content transformations
 on tracked files are refused. An unstaged rewrite of the Next.js TypeScript config is the only

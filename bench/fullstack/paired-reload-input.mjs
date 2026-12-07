@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { bounded, probeSourcePath, replaceProbeSource, withProbeCleanup } from "./reload-probe.mjs";
+import { bounded, observeSave, probeSourcePath, replaceProbeSource, withProbeCleanup } from "./reload-probe.mjs";
 
 // The smallest common edit on the two real home pages. The untimed first edit
 // makes both headings literals before any timed save, without changing the titles.
@@ -241,4 +241,13 @@ export async function verifyShelf(page, expected, app, timeoutMs) {
     href !== expected[i].href || title !== expected[i].title)) {
     throw new Error(`${app} did not render the matched fixture shelf`);
   }
+}
+
+/** @param {Parameters<typeof observeSave>[0]} page
+ * @param {Parameters<typeof observeSave>[1] & {app: string, shelf: ReturnType<typeof expectedShelf>}} sample
+ * @param {() => number} [now] */
+export async function observePairedSave(page, { app, shelf, ...edit }, now) {
+  const elapsedMs = await observeSave(page, edit, now);
+  await verifyShelf(page, shelf, app, edit.timeoutMs);
+  return elapsedMs;
 }
