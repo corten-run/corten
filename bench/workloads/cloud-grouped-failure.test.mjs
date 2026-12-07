@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { fork, spawnSync } from "node:child_process";
+import { execFileSync, fork, spawnSync } from "node:child_process";
 import fs, { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { basename, dirname, join } from "node:path";
@@ -27,6 +27,7 @@ const retiredPid = 2147483647;
 const retainedOperation = JSON.stringify({ pid: retiredPid, at: "2026-11-21T00:00:00.000Z" });
 const retainedLaunch = JSON.stringify({ pid: retiredPid, round });
 const establishedKey = "synthetic established host key\n";
+const browserR191Commit = "b89c0b7d9d480ff69c54859276441c42c110bf3b";
 const canonical = (value) => JSON.stringify(value, (_, v) => v && typeof v === "object" && !Array.isArray(v)
   ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, v[k]])) : v);
 
@@ -34,7 +35,7 @@ function fixture(t, group, flags = {}) {
   const json = group === "json-api", { preplan, handoff, exitOne, browserExitOne } = flags;
   const closed = json || handoff || exitOne, phase = closed ? "closed" : "invalid";
   const single = preplan || handoff || exitOne || flags.namedReplacement;
-  const measured = flags.otherMeasuredCommit ?? (flags.r191ExitOne ? "b89c0b7d9d480ff69c54859276441c42c110bf3b"
+  const measured = flags.otherMeasuredCommit ?? (flags.r191ExitOne ? browserR191Commit
     : browserExitOne ? "c610af4f6090bad7ba3b38aa206f15ff0ef9bd57"
     : exitOne ? "7c13920f87b6baa6c7f967027d2eff9358201e4c" : commit);
   const measuredRound = flags.otherMeasuredRound ?? (flags.r191ExitOne ? "r191" : browserExitOne ? "r175" : exitOne ? "r78" : round);
@@ -1058,6 +1059,27 @@ test("r191 sealed Browser retirement does not qualify the round", async (t) => {
   assert.equal(f.h.deletes, 1);
   assert.equal(f.h.creates, 0);
   assert.deepEqual(readFileSync(join(f.h.local, "results.tgz")), f.wrapper);
+});
+
+test("r191 production preview checks the exact audited Live source delta", async (t) => {
+  const git = (...args) => execFileSync("git", args, { cwd: new URL("../..", import.meta.url), encoding: "utf8", windowsHide: true });
+  if (git("rev-parse", "--is-shallow-repository").trim() === "true") return t.skip("requires full benchmark history");
+  const paths = ["registry.mjs", "cloud-contract.mjs", "cloud-remote.mjs"].map(name => `bench/workloads/${name}`);
+  const original = new Map(paths.map(path => [path, git("show", `${browserR191Commit}:${path}`)]));
+  const audited = "b03bd8e3bf80291c4869f72d6a9493d0476eedf5";
+  const exactAuditedSource = paths.every(path => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8").replaceAll("\r\n", "\n")
+    === git("show", `${audited}:${path}`));
+  for (const path of paths) assert.notEqual(original.get(path), git("show", `${audited}:${path}`));
+  const { f, preview, launched, knobs } = await handoffFixture(t, { exitOne: true, browserExitOne: true, r191ExitOne: true,
+    measuredSource: (path, current) => original.get(path) ?? current });
+  if (exactAuditedSource) {
+    assert.equal((await preview()).recovery.operation, "observe-terminal-and-retire");
+    knobs.sourceDrift = true;
+  }
+  // A later job-source change must refuse rather than inheriting this exception.
+  await assert.rejects(preview(), /measured group layout or remote job differs/);
+  assert.deepEqual(launched, []);
+  assert.equal(f.h.saved().deletionIntentAt, undefined);
 });
 
 test("r191 refuses a successful command, unrelated remote source edit, or wrong round before provider access", async (t) => {
