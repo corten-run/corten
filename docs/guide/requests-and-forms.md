@@ -2642,3 +2642,58 @@ does not fit a field, `Json<T>` uses the same serde reader to report that field'
 the fields as an extension member:
 `{"title":"Unprocessable Entity","status":422,"detail":"email: ...","fields":{"email":"..."}}`,
 and a message about the whole form (`Errors::add_form`) is `form` too.
+
+### Choosing a status
+
+Use [HTTP's status definitions](https://www.rfc-editor.org/rfc/rfc9110.html#section-15) to decide
+what the client can do next. Use `400 Bad Request` for a request the handler cannot read as
+its input format, `422 Unprocessable Content` for well-formed input that fails validation,
+and `409 Conflict` when the request conflicts with the resource's current state, such as a
+name already in use. Let routing and extractors keep their own answers: an unknown route is
+404, a method the route does not serve is 405, and `Json<T>` distinguishes malformed JSON
+(400), unsupported content type (415), a body over its bound (413), and a value that does not
+fit the input type (422). For field errors in a browser form, use `req.invalid(..)` to draw
+the form again with status 422 and messages next to the inputs.
+
+This handler reads a plain-text record in the form `label=ready`. It returns the label as JSON
+with status 200, or chooses 400 when the record is missing its required `label=` prefix:
+
+```rust
+use corten::{http::StatusCode, prelude::*, Error};
+
+#[corten::routes]
+mod url {
+    #[route("/label", post = read_label)]
+    pub struct Label;
+}
+
+async fn read_label(body: String) -> JsonResult<String> {
+    let label = body.trim().strip_prefix("label=").ok_or_else(|| {
+        Error::new("Expected a label= prefix.").with_status(StatusCode::BAD_REQUEST)
+    })?;
+    Ok(Json(label.to_owned()))
+}
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+#     use corten::http::{header::CONTENT_TYPE, Method};
+#     let client = App::new(url::router()).test();
+#     let ok = client.call(Method::POST, &url::Label).body("text/plain", "label=ready").await;
+#     assert_eq!(ok.status(), StatusCode::OK);
+#     assert_eq!(ok.text(), "\"ready\"");
+#     let bad = client.call(Method::POST, &url::Label).body("text/plain", "ready").await;
+#     assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+#     assert_eq!(bad.headers()[CONTENT_TYPE], "application/problem+json");
+#     assert!(bad.text().contains("Expected a label= prefix."));
+# }
+```
+
+`?` converts the `Error` to a `JsonError` in `JsonResult<T>`. Use `Error::status(StatusCode::BAD_REQUEST)`
+if the status alone is enough. The same `Error` from a page handler gives a browser the app's
+[error page](app.md#error-pages); the JSON handler gives it Problem Details by default, even
+when the caller is a browser. When the handler should draw a particular page instead, return
+`req.page_with_status(..)` rather than an error.
+
+Use 200 for an ordinary successful response with content. For a newly created resource,
+`Json(value).with_status(StatusCode::CREATED)` sets 201 on the response; when the new resource
+has a different URI, include a `Location` header such as `Location: /imports/42`. Return
+`StatusCode::NO_CONTENT` (204) when there is no response content.

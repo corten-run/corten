@@ -2451,6 +2451,8 @@ error page for a browser, JSON for `Accept: application/json`. A route with no s
 webhook, an OAuth callback, a call between services, a public API) is called by programs, and
 most HTTP clients send `Accept: */*` or nothing. A handler that returns `JsonResult<T>` answers
 every failure of its route as JSON, a path that does not parse included, wherever the route is.
+See [Choosing a status](requests-and-forms.md#choosing-a-status) for a handler that returns a
+normal 200 or chooses a 400, and when to use 409 or 422 instead.
 Routes that share a prefix and its settings (cross-origin callers) go in a module of their own,
 `#[corten::routes(api = ApiRoot)]`, whose `api` function `App::api` takes. Each route names its
 handler, as any routes module's does, so an API route nobody serves does not compile; the
