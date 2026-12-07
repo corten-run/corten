@@ -307,6 +307,13 @@ export function groupQualificationPassed(summary, reports, readCell = (cell) => 
   });
 }
 
+export async function launchNativeChromium(chromium) {
+  const executable = chromium.executablePath();
+  // Playwright otherwise launches Headless Shell, not the executable we record.
+  const browser = await chromium.launch({ headless: true, executablePath: executable });
+  return { browser, executable };
+}
+
 export async function run(args) {
   const options = Array.isArray(args) ? parseOptions(args) : args;
   assert.match(options.round ?? "", /^w[1-9]\d*$/);
@@ -415,8 +422,8 @@ export async function run(args) {
     };
     const { chromium } = await import("@playwright/test");
     if (options.isolated) requireBrowserCommandCpuSet(browserCpus.browser);
-    browser = await chromium.launch({ headless: true });
-    const executable = chromium.executablePath();
+    const { browser: launched, executable } = await launchNativeChromium(chromium);
+    browser = launched;
     native.toolsBefore = store.record("tools-before", captureTools(store, { browserExecutable: executable }));
     browser.on("disconnected", () => { if (native.browserTerminal) native.browserTerminal.disconnectedAt = Date.now(); });
     summary.browser = { engine: "chromium", version: browser.version(), playwright: JSON.parse(readFileSync(createRequire(import.meta.url).resolve("@playwright/test/package.json"))).version,
