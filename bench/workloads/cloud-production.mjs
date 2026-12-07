@@ -20,7 +20,7 @@ import { inspectCampaign } from "./cloud-validation.mjs";
 import { loadSealedCollectionMonitor, ownedR21, r21Validator } from "./cloud-sealed-collection.mjs";
 import { checkQuarantineCensus, continuationIndexSha256, outside, readFleet, readGroup, readLaunchIntent, readRemainingIntent,
   recheckContinuationPeers, recheckCreateErroredAttempt, recheckCreateQuarantine, recheckExitOneRetirement, recheckIndexedLaunchCustody, recheckPostedCreate, recheckRetainedRetryHistory,
-  recheckExternalFailedHost, recheckSetupAttempt, recheckSetupRetirement, replacementQuarantine } from "./fleet-verify.mjs";
+  recheckExternalFailedHost, recheckOrdinaryScopedRetirement, recheckSetupAttempt, recheckSetupRetirement, replacementQuarantine } from "./fleet-verify.mjs";
 
 const checkout = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 export const controllerPaths = ["droplet.mjs", "cloud-contract.mjs", "cloud-options.mjs", "cloud-local.mjs", "cloud-audit.mjs", "cloud-cancellation.mjs", "cloud-validation.mjs", "cloud-validation-worker.mjs", "cloud-validation-snapshot.mjs", "cloud-transport.mjs", "cloud-provider.mjs", "cloud-provider-engine.mjs", "cloud-provider-worker.mjs", "cloud-remote.mjs", "cloud-retirement.mjs", "cloud-production.mjs", "fleet.mjs", "fleet-verify.mjs", "fleet-worker.mjs",
@@ -428,6 +428,7 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
   const admission = manifest && !preview ? readAdmission() : undefined;
   const unconfirmed = manifest?.single ? admission?.subject.continuation.unconfirmed ?? [] : [];
   const externalFailures = unconfirmed.filter((row) => row.externalFailureSha256 !== undefined);
+  const setupAttempts = unconfirmed.filter((row) => row.root !== undefined && row.externalFailureSha256 === undefined);
   // Every posted droplet of an earlier provider-errored attempt, in any group, is fenced
   // too, by ID alone: a renamed or untagged droplet with that ID still refuses the create.
   const continuation = manifest?.single ? admission?.subject.continuation : undefined;
@@ -438,13 +439,17 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
     && (row.group !== options.group || row === replacement && Number(row.round.slice(1)) < Number(options.round.slice(1)))),
     "create quarantine permits only other groups or its exact replacement in the saved account");
   const exitOneRetirements = continuation?.exitOneRetirements ?? [];
+  const ordinaryScopedRetirements = continuation?.ordinaryScopedRetirements ?? [];
   const setupRetirements = continuation?.setupRetirements ?? [];
   const retainedDownload = continuation?.peers?.some((row) => row.kind === "retained-download");
   const settledReplacement = continuation?.settledRetainedReplacement;
   const indexedCatalog = continuation?.indexedCustody?.find((row) => row.catalogResult)?.catalogResult;
   if (indexedCatalog) assert.ok(options.group === "catalog-page" && !manifest.single.offlineHandoff
     && Number(options.round.slice(1)) > Number(indexedCatalog.round.slice(1)), "historical Catalog pin requires a higher monitored Catalog round");
-  const historicalIds = new Set([...unconfirmed, ...exitOneRetirements, ...[indexedCatalog, settledReplacement].filter(Boolean),
+  // Recheck every ordinary retirement locally. Only this account's retired
+  // host IDs can be checked by its census.
+  const ordinaryCensus = ordinaryScopedRetirements.filter((row) => row.accountId === manifest.provider.accountId);
+  const historicalIds = new Set([...unconfirmed, ...exitOneRetirements, ...ordinaryCensus, ...[indexedCatalog, settledReplacement].filter(Boolean),
     ...posted.map(({ accountId, dropletId }) => ({ accountId, id: dropletId }))].map(({ accountId, id }) => {
     assert.equal(accountId, manifest.provider.accountId, "historical custody requires the same provider account");
     return full(id, /[1-9]\d*/, "historical custody requires a bound host ID");
@@ -469,10 +474,10 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
     for (const { round, group } of failedExitOneAttempts)
       for (const slot of [group, `${group}--${round}`]) {
         const prior = join(root, slot);
-        if (prior === fleetRoot || exitOneRetirements.some((row) => row.root === prior)
+        if (prior === fleetRoot || exitOneRetirements.some((row) => row.root === prior) || ordinaryScopedRetirements.some((row) => row.root === prior)
             || !lstatSync(join(prior, `fleet-${round}.json`), { throwIfNoEntry: false })) continue;
         const { state } = readGroup(readFleet(prior, round, { priorSelection: true }), group);
-        assert.ok(!failedExitOneScope(state) || !state.archiveSha256, "prior exit-one retirement custody is not bound; do not create");
+        assert.ok(!failedExitOneScope(state) || !state.archiveSha256, "prior exit-one retirement scope custody is not bound; do not create");
       }
   };
   const checkFleetAdmission = admission && ((beforeCreate = false) => {
@@ -491,8 +496,7 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
       if (manifest.single.offlineHandoff) assert.deepEqual(currentPeers, [], "offline handoff requires no live peer");
       if (beforeCreate === true) {
         recheckIndexedLaunchCustody(root, indexSha256, indexedCustody);
-        const checks = unconfirmed.filter((row) => row.root !== undefined && row.externalFailureSha256 === undefined)
-          .map((row) => recheckSetupAttempt(root, row, manifest));
+        const checks = setupAttempts.map((row) => recheckSetupAttempt(root, row, manifest));
         for (const stillIdle of checks) stillIdle(); // Another attempt's archive may have taken time to hash.
         // Last, immediately before the create is recorded and dispatched under this child's
         // own locks: an earlier provider-errored attempt of this group must still hold no
@@ -531,8 +535,11 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
             catch { assert.fail("JSON API replacement reservation changed"); }
           }
         }
-        const setupIdleChecks = checkCustody(() => setupRetirements.map((row) => recheckSetupRetirement(root, row, indexedCustody)));
-        for (const row of exitOneRetirements) recheckExitOneRetirement(root, row);
+        const setupIdleChecks = checkCustody(() => setupRetirements.map((row) =>
+          recheckSetupRetirement(root, row, indexedCustody, { evidence: row.group === options.group })));
+        for (const row of exitOneRetirements)
+          checkCustody(() => recheckExitOneRetirement(root, row, { evidence: row.group === options.group }));
+        for (const row of ordinaryScopedRetirements) checkCustody(() => recheckOrdinaryScopedRetirement(root, row, indexedCustody));
         checkCustody(() => checkUnboundExitOne(current.fleetRoot));
         if (beforeCreate === "dispatch" && setupIdleChecks.length) {
           checkCustody(() => {
@@ -553,7 +560,7 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
       return currentPeers;
     }
   });
-  if (exitOneRetirements.length || externalFailures.length || setupRetirements.length || quarantined.length || retainedDownload || indexedCatalog) {
+  if (exitOneRetirements.length || ordinaryScopedRetirements.length || externalFailures.length || setupRetirements.length || quarantined.length || retainedDownload || indexedCatalog) {
     checkHistoricalDispatch = () => {
       try { return checkFleetAdmission("dispatch"); } catch (error) {
         // A local admission refusal here is positively before provider dispatch.
@@ -565,6 +572,20 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
     // Even an approval with no historical rows might encounter a restored slot.
     checkHistoricalDispatch = () => {
       try { checkUnboundExitOne(admission.fleetRoot); } catch (error) {
+        if (error instanceof Error) createDispatchRefusals.add(error);
+        throw error;
+      }
+    };
+  }
+  if (setupAttempts.length) {
+    const recheckHistorical = checkHistoricalDispatch, root = dirname(admission.fleetRoot);
+    checkHistoricalDispatch = () => {
+      recheckHistorical();
+      // The selected retry already checked its setup evidence before intent.
+      // After the last checkpoint, recheck just the small custody records.
+      try {
+        for (const row of setupAttempts) recheckSetupAttempt(root, row, manifest, { recordsOnly: true });
+      } catch (error) {
         if (error instanceof Error) createDispatchRefusals.add(error);
         throw error;
       }
