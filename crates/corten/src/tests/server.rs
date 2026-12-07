@@ -423,14 +423,10 @@ async fn per_core_public_serve_stops_its_own_socket_before_a_blocked_worker_retu
             Ok::<_, io::Error>(connected)
         };
         let exchange = tokio::time::timeout(3 * PER_CORE_WAIT, async {
-            let (connected, _, status) = tokio::try_join!(interact, stderr.read_to_end(&mut err), child.wait())?;
-            if !status.success() || !connected || !out.contains("1 passed") {
-                return Err(io::Error::other(format!("public server child did not pass: {status}")));
-            }
-            Ok(())
+            tokio::try_join!(interact, stderr.read_to_end(&mut err), child.wait())
         })
         .await;
-        if !matches!(exchange, Ok(Ok(()))) {
+        if !matches!(&exchange, Ok(Ok((true, _, status))) if status.success() && out.contains("1 passed")) {
             // Kill also waits to reap the child, and is a no-op if wait already finished.
             child.kill().await.expect("could not kill and reap the public server child");
             panic!("public server exchange failed: {exchange:?}\n{out}{}", String::from_utf8_lossy(&err));
