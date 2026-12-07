@@ -488,6 +488,16 @@ test("a named monitored replacement needs its verified retirement to prepare and
     /only its named replacement/, "older approval cannot acquire the higher-round authority");
   assert.throws(() => recheckContinuationPeers(root, subject.continuation.indexSha256, { ...provider, accountId: "other" },
     group, peers, subject.round, proof), /another provider account/);
+  const capture = JSON.parse(readFileSync(receipt)).capture;
+  const payloads = ["results.tgz", f.h.saved().evidence, "failed-native-results.tgz", capture.evidence].map(name => join(f.h.local, name));
+  for (const path of payloads) renameSync(path, path + ".offline");
+  try {
+    const sibling = await continuationAdmission(root, "hardening", { repo: f.h.repo });
+    sibling.recheck();
+    await assert.rejects(continuationAdmission(root, group, { repo: f.h.repo }), /ENOENT/);
+  } finally {
+    for (const path of payloads) renameSync(path + ".offline", path);
+  }
   appendFileSync(f.intentPath, "\n");
   await assert.rejects(fleetMain([...args, "--detach", "--approve-reviewed-merged-ready", approvalSha256], deps), /fleet-exact-approval-required/);
   assert.ok(sameOriginal());
@@ -1030,6 +1040,19 @@ test("r175 sealed Browser exit one retires without qualifying and is bound at co
       await assert.rejects(admit("mixed-production"), /retirement is not verified/);
       assert.throws(() => offline.recheck(), /retirement changed/);
     } finally { writeFileSync(receipt, original); }
+    const stage = join(h.local, "state.json.review-control.tmp");
+    writeFileSync(stage, "");
+    try {
+      await assert.rejects(admit("mixed-production"), /retirement is not verified/);
+      assert.throws(() => offline.recheck(), /retirement changed/);
+    } finally { unlinkSync(stage); }
+    const before = readFileSync(h.statePath), changed = JSON.parse(original);
+    changed.fence.scriptSha256 = "e".repeat(64);
+    const rebound = JSON.stringify(changed);
+    writeFileSync(receipt, rebound);
+    writeFileSync(h.statePath, JSON.stringify({ ...saved, retirement: { ...saved.retirement, evidenceSha256: digest(rebound) } }));
+    try { await assert.rejects(admit("mixed-production"), /retirement is not verified/); }
+    finally { writeFileSync(h.statePath, before); writeFileSync(receipt, original); }
     const rejected = (await verifyFleet({ root: f.root, round: f.measuredRound, commit: f.measured }, deps)).groups[0];
     assert.notEqual(rejected.outcome, "native-failed-retired");
   } finally {
@@ -2116,6 +2139,28 @@ test("fleet verification reads retired custody behind settled root and child loc
   unlinkSync(recovery);
   assert.equal(await f.task().collect(), 1);
   assert.equal(await verify(), "native-failed-retired");
+  const continuation = join(f.h.temp, "next-group");
+  mkdirSync(continuation);
+  writeFileSync(join(continuation, "index.json"), JSON.stringify([{ root: f.root, checkout: f.h.repo, round, commit, archives: {} }]));
+  const admit = () => continuationAdmission(continuation, group, { repo: f.h.repo });
+  const final = f.h.saved(), receipt = join(f.h.local, "failed-native-host.json");
+  const capture = JSON.parse(readFileSync(receipt)).capture;
+  const payloads = ["results.tgz", final.evidence, "failed-native-results.tgz", capture.evidence].map(name => join(f.h.local, name));
+  for (const path of payloads) renameSync(path, path + ".offline");
+  try {
+    const admission = await admit();
+    assert.deepEqual(admission.rows.find(row => row.group === group).attempts.map(row => row.outcome), ["native-failed-retired"]);
+    admission.recheck();
+    assert.equal(await verify(), "error", "strict report still requires the archive");
+    const original = readFileSync(receipt);
+    appendFileSync(receipt, "\n");
+    try {
+      await assert.rejects(admit(), /retirement is not verified/);
+      assert.throws(() => admission.recheck(), /retirement changed/);
+    } finally { writeFileSync(receipt, original); }
+  } finally {
+    for (const path of payloads) renameSync(path + ".offline", path);
+  }
   const op = join(f.h.local, "operation.lock"), launch = join(f.h.base, ".groups-launch.lock");
   assert.equal(readFileSync(op, "utf8"), retainedOperation);
   assert.equal(readFileSync(launch, "utf8"), retainedLaunch);

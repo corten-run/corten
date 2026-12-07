@@ -1158,8 +1158,10 @@ lock remains. This is local eligibility, not a retirement receipt or a result.
 The new reservation leaves the old attempt untouched. Its approval binds the
 old host ID and evidence; immediately before create, the worker checks the
 old ID is absent from the full census in the same account (even if the host was
-renamed), and rechecks the original locks and evidence. Do not interpret prepare
-or preview as proof of provider absence.
+renamed), and rechecks the original locks and reservation. A different group
+does not read this setup archive. The same group's retry still checks the
+nonzero exit and campaign-free archive. Do not interpret prepare or preview as
+proof of provider absence.
 
 If a standalone group was prepared but never launched, use the same prepare
 command in the same continuation root with an explicitly higher round and a
@@ -2484,12 +2486,14 @@ Existing locks are never taken over or cleared by recovery.
 The saved measured commit and failure evidence remain unchanged; no validation,
 successful exit or collection result is invented. Fleet inspection reports
 `native-failed-retired` or `cleanup-pending`, never a qualified baseline.
-During [independent group continuation](#independent-group-continuation), the
-destroyed r27 and r41 marketplace hosts and the r67, r99 and r105 JSON API hosts
-retired after native failure replay against their exact original rosters. This
-regenerates the three custody scripts for comparison with their saved hashes;
-it does not make these historical rosters valid in standalone fleet inspection,
-reservation, launch or live custody checks.
+During [independent group continuation](#independent-group-continuation),
+launch checks settled ordinary grouped retirements from the saved reservation,
+receipt and controller records, including the same custody script hashes. It
+does not reopen the old archive or extraction. It still checks that a retained
+owner has stopped. The report, actual retirement and same-group retry of a named
+retained-download replacement still verify the applicable payloads. Historical
+rosters, including Marketplace r27/r41 and JSON API r67/r99/r105, remain bound
+to their own measurements.
 
 After independent review and merge, an operator previews the exact action with:
 

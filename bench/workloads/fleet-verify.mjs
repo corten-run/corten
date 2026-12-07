@@ -14,7 +14,7 @@ import { inspectCampaign } from "./cloud-validation.mjs";
 import { localCompiler, localCompilerMissing } from "./cloud-validation-snapshot.mjs";
 import { absentLaunchLocks, createContradiction, createErroredCustody, failedSetupRetirementFile, readRetainedInvalidLocks, retainedInvalidOwner, verifyCreateErrored, verifyFailedNativeRetirement, verifyFailedSetupRetirement,
   exitOneEvidenceFingerprint, exitOneReadLocks, failedExitOneCandidate, failedExitOneScope, handoffLocks, verifyFailedExitOneRetirement, verifyHistoricalFailedNativeRetirement,
-  verifyUnusedEvidence } from "./cloud-retirement.mjs";
+  verifySettledNativeRetirement, verifyUnusedEvidence } from "./cloud-retirement.mjs";
 
 export const outside = (root, path) => { const r = relative(root, path); return isAbsolute(r) || r === ".." || r.startsWith(`..${sep}`); };
 export function fleetRoot(path, repo) {
@@ -609,7 +609,7 @@ export function readRetiredDownload(fleet, retained) {
     nameSha256: digest(state.name), tagSha256: digest(state.tag), externalFailureSha256: receipt.sha256, retiredDownload: true };
 }
 
-export function settledRetainedReplacement(root, indexSha256, provider, peer) {
+export function settledRetainedReplacement(root, indexSha256, provider, peer, { recordsOnly = false } = {}) {
   const round = peer.replacement?.round, group = peer.group;
   assert.ok(round && dirname(peer.root) === root, "retained download requires its exact named replacement");
   const slot = join(root, `${group}--${round}`);
@@ -628,7 +628,7 @@ export function settledRetainedReplacement(root, indexSha256, provider, peer) {
       accountId: provider.accountId, id: state.id, nameSha256: digest(state.name), tagSha256: digest(state.tag) } };
   };
   const { saved, snapshot } = read();
-  const receipt = verifyFailedNativeRetirement(saved.local, saved.state);
+  const receipt = (recordsOnly ? verifySettledNativeRetirement : verifyFailedNativeRetirement)(saved.local, saved.state);
   // An ordinary monitored receipt must replay the grouped evidence, not use the
   // historical ungrouped path. The other receipt versions verify their own scope.
   if (receipt.schema === "benchmark-failed-native-retirement/v1")
@@ -686,7 +686,7 @@ export function recheckContinuationPeers(root, indexSha256, provider, group, pee
     const approved = selected ? replacement
       : readLaunchIntent(live.fleet).subject.continuation?.settledRetainedReplacement;
     if (!approved) continue; // An older approval cannot acquire the new authority.
-    const snapshot = settledRetainedReplacement(root, indexSha256, provider, proof);
+    const snapshot = settledRetainedReplacement(root, indexSha256, provider, proof, { recordsOnly: !selected });
     assert.deepEqual(approved, snapshot, "approved retained replacement retirement changed");
     assert.deepEqual(retainedDownloadPeer(readFleet(fleet.root, proof.round, { priorSelection: true }))?.proof, proof,
       "approved peer changed while checking named replacement retirement");
@@ -820,7 +820,7 @@ export function recheckSetupRetirement(root, row, indexedCustody) {
 
 // Absence of an old ID in the provider account is necessary but not sufficient:
 // the terminal attempt named in the approval must still be idle and unchanged.
-export function recheckSetupAttempt(root, row, successor) {
+export function recheckSetupAttempt(root, row, successor, selectedGroup = successor?.single?.group) {
   assert.equal(dirname(row.root), root, "setup attempt belongs to another continuation");
   const idleAttempt = () => {
     const fleet = readFleet(row.root, row.round, { priorSelection: true });
@@ -841,6 +841,9 @@ export function recheckSetupAttempt(root, row, successor) {
     return saved;
   };
   const saved = idleAttempt();
+  // A sibling only needs to know the old host is not active. Its create
+  // still requires account absence; only retrying this group uses its archive.
+  if (selectedGroup && selectedGroup !== row.group) return idleAttempt;
   evidenceSnapshot(saved);
   const extracted = join(saved.local, saved.state.evidence), campaign = join(extracted, "campaign");
   const marker = full(regular(join(extracted, "exit-code"), 16).toString("utf8"), /[1-9]\d{0,2}\n/, "nonzero setup exit");
@@ -1077,7 +1080,8 @@ export function recheckExitOneRetirement(root, row, { evidence = true } = {}) {
     assert.equal(state.provider.accountId, row.accountId);
     assert.equal(state.id, row.id);
     assert.equal(state.retirement.evidenceSha256, row.receiptSha256);
-    const record = exitOneRetirementReceipt(local, state);
+    const record = evidence ? exitOneRetirementReceipt(local, state)
+      : verifyFailedExitOneRetirement(local, state, row.receiptSha256, false, true).record;
     assert.equal(record.fleetManifestSha256, row.manifestSha256);
     assert.equal(record.launchIntentSha256, row.launch);
     assert.equal(record.reservationSha256, row.reservationSha256);

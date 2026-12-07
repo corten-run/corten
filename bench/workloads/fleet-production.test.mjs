@@ -839,7 +839,7 @@ test("continuation schedules around pinned catalog and retired JSON without repl
 });
 
 for (const [retry, change] of [
-  ...["none", "cleanup lock", "late account lock", "reservation bytes", "renamed host"].map((change) => [false, change]),
+  ...["none", "cleanup lock", "late account lock", "reservation bytes", "renamed host", "offline archive"].map((change) => [false, change]),
   ...["none", "late account lock", "archive bytes", "renamed host"].map((change) => [true, change]),
 ]) test(`stopped ${retry ? "predecessor" : "sibling"}, after intent: ${change}`, { timeout: retry ? 90000 : 60000 }, async (t) => {
   const p = fixture(t, "ssh-late"), group = retry ? "recoverable-live" : "fullstack-browser", other = "hardening";
@@ -884,9 +884,7 @@ for (const [retry, change] of [
     invocation: state.control.ledger.at(-1).request.invocation.id, stdout: `Id=${state.unit}\nLoadState=loaded\nFragmentPath=/etc/systemd/system/${state.unit}\nActiveState=failed\nRestart=no\nMainPID=0\nExecMainCode=1\nExecMainStartTimestamp=Fri 2026-11-13 01:00:00 UTC\n` },
     evidence: "evidence-Synthetic", extractionAttempts: ["evidence-Synthetic"], archiveSha256: digest(bytes), evidenceSha256: treeHash(evidence) });
   save();
-  await assert.rejects(prepare(other, "r22"), /ENOENT/);
   if (retry) await assert.rejects(prepare(group, round), /ENOENT/);
-  fs.writeFileSync(tar, "replaced"); await assert.rejects(prepare(other, "r22"), assert.AssertionError);
   fs.writeFileSync(tar, bytes);
   const original = treeHash(old);
   if (retry) {
@@ -931,6 +929,7 @@ for (const [retry, change] of [
   const census = p.output.at(-1).subject.continuation.unconfirmed;
   assert.deepEqual(census, [{ group, round: oldRound, accountId, manifestSha256: fileHash(path.join(old, `fleet-${oldRound}.json`)),
     stateSha256: fileHash(path.join(local, "state.json")), id: state.id, root: old, launch: fileHash(path.join(old, "launch-intent.json")) }]);
+  if (change === "offline archive") fs.renameSync(tar, tar + ".offline");
   const lock = path.join(local, "operation.lock");
   if (change === "late account lock") fs.writeFileSync(p.hosts + ".late-lock", lock);
   if (change === "cleanup lock") {
@@ -957,11 +956,12 @@ for (const [retry, change] of [
       super(entry, options);
     }
   };
-  assert.equal(await fleetMain(approved, p.deps), change === "none" ? 3 : 2);
+  const canCreate = ["none", "offline archive"].includes(change);
+  assert.equal(await fleetMain(approved, p.deps), canCreate ? 3 : 2);
   assert.ok(reached);
   const trace = p.events().filter(({ boundary }) => boundary === "provider");
   assert.ok(trace.some(({ method, path }) => method === "GET" && path.startsWith("/v2/droplets?")));
-  if (change === "none") assert.deepEqual(trace.filter(({ method }) => method === "POST").map(({ group }) => group), [target]);
+  if (canCreate) assert.deepEqual(trace.filter(({ method }) => method === "POST").map(({ group }) => group), [target]);
   else {
     assert.ok(trace.every(({ method }) => method === "GET"), "no provider mutation after handoff");
     const saved = JSON.parse(fs.readFileSync(path.join(slot, target, `groups-${round}`, "state.json")));
@@ -970,6 +970,7 @@ for (const [retry, change] of [
   if (change === "cleanup lock" || change === "late account lock") fs.unlinkSync(lock);
   if (change === "reservation bytes") save();
   if (change === "archive bytes") fs.writeFileSync(tar, bytes);
+  if (change === "offline archive") fs.renameSync(tar + ".offline", tar);
   assert.equal(treeHash(old), original);
 });
 
