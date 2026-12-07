@@ -23,7 +23,8 @@ test("reconcile only Chromium's default icon attempt canceled before the HTTP st
       "/fetch": '<script>fetch("/favicon.ico").catch(() => {});</script>',
       "/prefetch": '<link rel="prefetch" href="/favicon.ico">',
     };
-    res.end(`<!doctype html><h1>Icon fixture</h1>${explicit[req.url] ?? ""}`);
+    const head = req.url === "/late-icon" ? '<head><link id="late" rel="icon" href="data:,"></head>' : "";
+    res.end(`<!doctype html>${head}<h1>Icon fixture</h1>${explicit[req.url] ?? ""}`);
   });
   server.listen(0, "127.0.0.1"); await once(server, "listening");
   let browser;
@@ -32,7 +33,7 @@ test("reconcile only Chromium's default icon attempt canceled before the HTTP st
     const base = `http://127.0.0.1:${server.address().port}`;
     for (const [path, route, js, explicitType] of [
       ["/js", true, true], ["/no-js", true, false], ["/image", true, false, "Image"],
-      ["/fetch", true, true, "Fetch"], ["/prefetch", true, false, "Other"], ["/on-wire", false, true],
+      ["/fetch", true, true, "Fetch"], ["/prefetch", true, false, "Other"], ["/on-wire", false, true], ["/late-icon", true, true],
     ]) await t.test(path, async () => {
       const context = await browser.newContext({ javaScriptEnabled: js, serviceWorkers: "block" });
       try {
@@ -47,7 +48,16 @@ test("reconcile only Chromium's default icon attempt canceled before the HTTP st
         const resources = await audit.checkpoint();
         await lifecycle.recordDocument({ observer: randomUUID(), scope: resources.scope, url: { path }, native: await page.evaluate(nativeDOM) }, resources);
         await network.drain();
-        await lifecycle.finishObservation({ observationMs: 250 }, () => network.drain());
+        let landingSettledAt;
+        if (path === "/late-icon") landingSettledAt = performance.now();
+        await lifecycle.finishObservation({ observationMs: 250 }, async () => {
+          if (path === "/late-icon") {
+            const canceled = once(cdp, "Network.loadingFailed", { signal: AbortSignal.timeout(2500) });
+            await page.evaluate(() => { document.getElementById("late").href = "/favicon.ico"; });
+            await canceled;
+          }
+          await network.drain();
+        });
         await network.drain();
         const j = JSON.parse(JSON.stringify(lifecycle.snapshot()));
         const dispatch = j.events.find((e) => e.event === "Network.requestWillBeSent" && e.path === "/favicon.ico"
@@ -55,9 +65,16 @@ test("reconcile only Chromium's default icon attempt canceled before the HTTP st
         assert.ok(dispatch, "real Chromium dispatched the control");
         assert.equal(receivedIcons > before, !route, "HTTP server independently witnesses the wire boundary");
         assert.ok(!network.rows.some((r) => r.path === "/favicon.ico"), "Playwright omitted this URL");
-        const e = { platformLifecycle: j, requestLedger: network.rows };
+        const e = { platformLifecycle: j, requestLedger: network.rows,
+          steps: [{ dispatchStartedAt: j.boundaries.applicationStartedAt, resources: { at: j.boundaries.terminalStartedAt } }],
+          ...(landingSettledAt === undefined ? {} : { nativeCleanup: { navigation: { at: j.boundaries.applicationStartedAt }, landingSettledAt } }) };
         const result = reconcileNativeNetwork(e, !js);
         if (explicitType || !route) { assert.equal(result.outcome, "unknown"); return; }
+        if (path === "/late-icon") {
+          assert.ok(dispatch.receivedAt > j.boundaries.terminalStartedAt && dispatch.receivedAt > landingSettledAt);
+          assert.equal(result.outcome, "unknown");
+          return;
+        }
         assert.equal(result.outcome, "reconciled", result.reasons.join("; "));
         assert.equal(result.browserAttempts.length, 1);
         assert.equal(result.browserAttempts[0].dispatch.request, dispatch.request);
@@ -67,6 +84,11 @@ test("reconcile only Chromium's default icon attempt canceled before the HTTP st
           (copy) => { copy.events.find((x) => x.request === dispatch.request && x.event === "Network.loadingFailed").canceled = false; },
           (copy) => { copy.events.find((x) => x.request === dispatch.request && x.event === dispatch.event).loader = "another-loader"; },
           (copy) => { delete copy.events.find((x) => x.event === "Page.frameNavigated" && x.loader === dispatch.loader).defaultIconSha256; },
+          (copy) => {
+            const forged = "0".repeat(64);
+            copy.events.find((x) => x.event === "Page.frameNavigated" && x.loader === dispatch.loader).iconDocumentSha256 = forged;
+            copy.events.find((x) => x.request === dispatch.request && x.event === dispatch.event).document.urlSha256 = forged;
+          },
           (copy) => {
             const i = copy.events.findIndex((x) => x.request === dispatch.request && x.event === dispatch.event);
             copy.events.splice(i + 1, 0, { event: "Network.requestWillBeSentExtraInfo", request: dispatch.request, at: dispatch.at, receivedAt: dispatch.receivedAt });

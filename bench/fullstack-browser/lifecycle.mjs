@@ -1060,8 +1060,8 @@ export function replacedRealm(before, after) {
 
 // Reuse the native redirect/clock/commit coverage rules without interpreting
 // JavaScript or assigning a Playwright request to a native dispatch.
-// Playwright omits favicon URLs, not just the browser's own icon attempts.
-// Prove this exact CDP-only pre-wire attempt independently of that URL filter.
+// Playwright omits favicon URLs indiscriminately. Account separately for
+// an icon at the default URL, without guessing whether HTML declared it.
 function canceledBrowserIcons(journal, requests) {
   const candidates = new Set(), contradicted = new Set();
   for (const { dispatch: d, response, terminal: t } of requests) {
@@ -1073,6 +1073,8 @@ function canceledBrowserIcons(journal, requests) {
       && t.blockedReason === null && t.receivedAt <= journal.boundaries?.endedAt) candidates.add(d);
   }
   if (!candidates.size) return new Set();
+  const documents = requests.filter(({ dispatch, response, terminal }) =>
+    dispatch.type === "Document" && response && terminal?.event === "Network.loadingFinished");
   const seen = new Set(), bound = new Set();
   let commit = null;
   for (const e of journal.events) {
@@ -1086,7 +1088,13 @@ function canceledBrowserIcons(journal, requests) {
       if (candidates.has(e) && commit?.parent === null && commit.scheme === "http:" && commit.loader === e.loader
         && e.document?.scheme === "http:" && e.document.path === commit.path
         && /^[a-f0-9]{64}$/.test(commit.iconDocumentSha256 ?? "") && commit.iconDocumentSha256 === e.document.urlSha256
-        && /^[a-f0-9]{64}$/.test(commit.defaultIconSha256 ?? "") && commit.defaultIconSha256 === e.urlSha256) bound.add(e);
+        && /^[a-f0-9]{64}$/.test(commit.defaultIconSha256 ?? "") && commit.defaultIconSha256 === e.urlSha256
+        && documents.some(({ dispatch: d, response, terminal }) => d.frame === e.frame && d.loader === e.loader
+          && d.urlSha256 === commit.iconDocumentSha256 && d.path === commit.path && d.scheme === "http:"
+          && d.receivedAt <= response.receivedAt && response.receivedAt <= commit.receivedAt && commit.receivedAt <= terminal.receivedAt)
+        && journal.documents?.some((doc) => doc.frame === e.frame && doc.loader === e.loader && doc.path === commit.path
+          && doc.observedAt >= commit.receivedAt && doc.observedAt <= journal.boundaries.endedAt
+          && doc.identityObservation?.documentSha256 === commit.iconDocumentSha256)) bound.add(e);
     } else if (["Network.requestWillBeSentExtraInfo", "Network.responseReceived", "Network.loadingFinished",
       "native-document-body", "native-response-body"].includes(e.event)) contradicted.add(e.request);
   }

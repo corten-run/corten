@@ -354,6 +354,16 @@ export function reconcileNativeNetwork(evidence, documentNavigation = evidence.d
       .map((r) => r.dispatch.request));
     const network = nativeNetworkRequests(j, disabled); need(!network.reasons.length, network.reasons.join("; "));
     const c = evidence.nativeCleanup, lastAction = evidence.steps?.at(-1), last = lastAction?.resources, before = c?.before, target = c?.after;
+    if (network.browserAttempts.length) {
+      const phases = (evidence.steps ?? []).map((step) => [step.dispatchStartedAt, step.resources?.at]);
+      if (finite(c?.landingSettledAt)) phases.push([c.navigation?.at, c.landingSettledAt]);
+      for (const { dispatch, terminal } of network.browserAttempts) {
+        const n = phases.filter(([start, end]) => finite(start) && finite(end) && start <= dispatch.receivedAt
+          && terminal.receivedAt <= end && end <= j.boundaries.terminalStartedAt).length;
+        need(n === 1 && (!finite(c?.landingSettledAt) || terminal.receivedAt <= c.landingSettledAt),
+          "Native-only icon attempt lacks an in-window action or landing assignment");
+      }
+    }
     const leptosCleanup = evidence.architecture === "leptos" && evidence.environment?.js === true
       && (c?.navigation != null || target != null || c?.outcome === "observed");
     if (leptosCleanup || network.historyHomes.length) {
