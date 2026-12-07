@@ -15773,9 +15773,13 @@ rules something out.
     ntex, every response body checked). Each stack comparison sampled the 16 serving workers
     24 times per mode. The earlier samples are linked above. The socket-ownership checks at
     `7161c6b542` verified that shutdown stops an owned duplicate while a worker is blocked and
-    leaves a supervisor's socket usable. The per-core server tests also check that sockets
-    `serve` owns refuse new connections and can be rebound while the worker is still blocked:
-    on shutdown after failed duplication, and on cancellation with or without duplication.
+    leaves a supervisor's socket usable. The per-core server tests at `a6b11da418` checked that
+    sockets `serve` owns refuse new connections and can be rebound while the worker is still
+    blocked: on shutdown after failed duplication, and on cancellation with or without duplication.
+    The tests at `ebe381f9d` checked that cancellation closes a worker's active connection
+    without waiting for its shutdown grace, on both HTTP/1.1 connections. 2026-12-06, Tokio
+    1.54.1 source: the current-thread scheduler has no other worker to take over, `block_in_place`
+    panics on it, and sockets register with the runtime where they are opened.
 
 ## Rules
 
