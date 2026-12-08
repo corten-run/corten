@@ -31,7 +31,7 @@ http = "1"
 # The shared body trait (`corten::http::Body` implements it).
 http-body = "1"
 # Projection for `Body`'s wrappers and event-stream pacing without `unsafe` in Corten.
-pin-project-lite = "0.2"
+pin-project-lite = "0.2.19"
 # HTTP/1.x request heads and answer dates (docs/design.md#choice-own-http1).
 httparse = "1.9"
 httpdate = "1"
