@@ -370,9 +370,9 @@ export function architecture(app, native) {
 }
 async function retainedDOM(page, observation, identity) {
   try {
-    const readWindow = { startedAt: Date.now(), finishedAt: null };
+    const readWindow = { startedAt: evidenceEpochMs(), finishedAt: null };
     const dom = await collectBrowserDOM(page, identity);
-    readWindow.finishedAt = Date.now();
+    readWindow.finishedAt = evidenceEpochMs();
     const expected = { observer: dom.observer, ...identity, readInterval: dom.readInterval, url: dom.url };
     const responseEvidence = retainBrowserDOMProjection(observation.store, dom, expected);
     return { ...expected, readWindow, responseEvidence, page: dom.result.page, error: dom.result.error?.text ?? null,

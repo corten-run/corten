@@ -7,7 +7,7 @@ import { cellReader } from "./cell-records.mjs";
 import { settings } from "./contract.mjs";
 import { replayJSReplacement } from "./document-navigation.mjs";
 import { openEvidence } from "./native-evidence.mjs";
-import { run } from "./run.mjs";
+import { OwnedDocker, run } from "./run.mjs";
 import { validateSaved } from "./verify.mjs";
 
 test("Next Pages proves document destruction without simulating retired events", {
@@ -18,7 +18,17 @@ test("Next Pages proves document destruction without simulating retired events",
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
   const keys = ["fixture-en-US-desktop-js", "api-fr-FR-mobile-no-js"];
   const folder = join(scratch, "next-proof");
+  const wallTime = Date.now, record = OwnedDocker.prototype.record;
+  let stepped = false;
+  t.mock.method(Date, "now", () => wallTime() - (stepped ? 60_000 : 0));
+  t.mock.method(OwnedDocker.prototype, "record", function (event) {
+    const result = record.call(this, event);
+    // Step after the participant opens, before either case opens its browser/DOM windows.
+    if (event.event === "participant" && event.role === "application" && event.phase === "running") stepped = true;
+    return result;
+  });
   const summary = await run(["w1", "--build", "--out", folder, "--apps", "nextjs", "--cases", keys.join(",")]);
+  assert.equal(stepped, true);
   assert.equal(summary.code.dirty, false);
   assert.equal(summary.builds.nextjs?.passed, true);
   assert.deepEqual(summary.cleanupFailures, []);
@@ -50,6 +60,9 @@ test("Next Pages proves document destruction without simulating retired events",
     assert.equal(proof.cleanup, true);
     assert.deepEqual(proof.actions, profile.steps.slice(1).filter((row) => !row.input).map((row) => row.id));
     assert.deepEqual(proof.replacementDocumentResources, profile.steps.map((row) => row.id));
+    const initial = e.steps[0];
+    assert.ok(e.readiness.actionableObservedMs <= initial.resourcesAtDOM.at - initial.dispatchStartedAt,
+      "Initial actionability must precede the cleanup-only resource checkpoint");
     const first = e.steps[0].resources;
     assert.ok(first.unattributedDetails.some((r) => r.documentTarget?.[2] === "connected-element"));
     for (const [name, change] of [

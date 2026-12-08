@@ -328,8 +328,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       const observeDOM = async () => {
         if (!observation) {
           if (!leptosForm) return visibleDOM(page);
-          const startedAt = Date.now(), dom = await visibleDOM(page);
-          return { ...dom, readWindow: { startedAt, finishedAt: Date.now() } };
+          const startedAt = evidenceEpochMs(), dom = await visibleDOM(page);
+          return { ...dom, readWindow: { startedAt, finishedAt: evidenceEpochMs() } };
         }
         const sample = row.resourcesAtDOM ?? await resources.checkpoint();
         return visibleDOM(page, observation, { context: evidence.context, case: profile.key, action: step.id, scope: sample.scope,
@@ -372,6 +372,11 @@ export async function runJourney({ browser, app, base, profile, records, readbac
           try { if (finishNuxtSubmit) row.nuxtSubmit = await finishNuxtSubmit(); }
           finally { await nuxtForm?.dispose().catch(() => {}); }
         }
+        if (step.kind === "initial") {
+          const button = page.locator('.marketplace__alert [type="submit"]');
+          assert.ok(await button.isVisible() && await button.isEnabled(), "native action not usable");
+          evidence.readiness.actionableObservedMs = performance.now() - at;
+        }
         row.resourcesAtDOM = await resources.checkpoint();
         if (app === "nextjs" && profile.js)
           row.resourcesAtDOM = await afterNextBootstrapClock(resources, row.resourcesAtDOM, deadline);
@@ -388,9 +393,6 @@ export async function runJourney({ browser, app, base, profile, records, readbac
         assert.equal(row.dom.url.path, step.path, "visible logical route differs from action");
         if (step.kind === "initial") {
           assert.ok(response, "initial document response missing");
-          const button = page.locator('.marketplace__alert [type="submit"]');
-          assert.ok(await button.isVisible() && await button.isEnabled(), "native action not usable");
-          evidence.readiness.actionableObservedMs = performance.now() - at;
           row.document = await responseDocument(browser, response, base + step.path, observation, observation ? network.takeDocumentResponse(row.dom.originatingResponse) : null, step.id);
           evidence.architecture = architecture(app, row.dom.native);
           if (evidence.architecture.startsWith("unverified-")) evidence.architecture = architecture(app, row.document.native);

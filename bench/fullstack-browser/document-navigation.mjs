@@ -80,7 +80,7 @@ const one = (rows) => rows.length === 1 ? rows[0] : null;
 
 // The quiet resource checkpoint is separate from the sealed native inventory.
 // Bind the independently proved Home dispatch to the document still live there.
-function requireMarkedHomeAtSeal(j, binding, landing, architecture = "nuxt") {
+export function requireMarkedHomeAtSeal(j, binding, landing, architecture = "nuxt") {
   const { events, boundaries: b, target } = j;
   const inventory = one(events.filter((r) => r.event === "Target.getTargets" && r.phase === "terminal"));
   const { frame, loader, context, uniqueId } = binding;
