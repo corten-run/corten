@@ -896,15 +896,16 @@ rules something out.
    card-market to 913 MiB of its 1 GiB. 32 KiB matches nginx's limit (four 8 KiB buffers, no line
    over 8 KiB) and Kestrel's for headers (with 8 KiB more for its request line), and it holds what
    Corten itself sends: its cookie (`corten-zone`) and headers (`corten`, the notice) are a few
-   hundred bytes, as is a route's URL. A head that reaches the limit before it ends, or ends past
-   it, gets an empty 431, as does one with more than 100 header lines, finished or not, unless a
-   parse has already found it malformed (400); where a method alone fills what the limit leaves
-   after any empty lines before it, and that is more than 17 bytes (the longest registered
-   method), the answer is a 501 instead. A complete head within the limit whose target is over
-   65,534 bytes gets 414; [the app guide](guide/app.md#cortens-own-connection) lists the other
-   refusals of a head. These refusals never reach the app and carry none of its headers, and a
-   client still sending the rest of a head may see the connection reset
-   instead, since the connection drains only briefly before it closes. The limit bounds memory and
+   hundred bytes, as is a route's URL. A method that alone fills what the limit leaves after any
+   empty lines before it, where that is more than 17 bytes (the longest registered method), gets
+   501 whatever follows it. Otherwise a head the parser finds malformed gets 400, unless it
+   reaches a 101st header line first; one that reaches the limit before it ends, ends past it,
+   or has more than 100 header lines gets an empty 431, finished or not; and a complete,
+   well-formed head within those bounds whose target is over 65,534 bytes gets 414.
+   [The app guide](guide/app.md#cortens-own-connection) lists further refusals of a head.
+   These refusals never reach the app and carry none of its headers, and a client still sending
+   the rest of a head may see the connection reset instead, since the connection drains only
+   briefly before it closes. The limit bounds memory and
    also bounds a chunked body's trailers. `App::max_request_head` raises it for an app whose
    requests carry more. In the original measurements on hyper at 32 KiB, 4,000 unfinished heads
    took card-market (one CPU, 1 GiB) from 3.4 to 225 MiB, about 57 KiB a connection, since its
@@ -2028,12 +2029,12 @@ rules something out.
     case-sensitive; migration step 1); reasoned (Corten's HTTP/1 encoder, `h1::head::write`,
     writes `Content-Length` from the body's exact size where the status allows a length and the
     answer is framed by none other, held on the wire by the dispatch suite's `HEAD` case and
-    `tests::the_server_writes_an_answer_s_length_from_its_body`; hyper 1.12.0's encoder, read in
-    its `proto/h1/role.rs`, wrote it from the body's exact size for an answer without the
-    header, to an HTTP/1.0 client too, and left it off a `1xx` and a `204`, as RFC 9110 8.6
-    requires, off a `304`, which 8.6 allows only its `200`'s, and, for an HTTP/1.1 client, off
-    an answer with `Transfer-Encoding` (an HTTP/1.0 client, which reads no chunks, was sent the
-    length and no `Transfer-Encoding`));
+    `tests::the_server_writes_an_answer_s_length_from_its_body`); platform (hyper 1.12.0's
+    encoder, the test-only reference, read in its `proto/h1/role.rs`, wrote it from the body's
+    exact size for an answer without the header, to an HTTP/1.0 client too, and left it off a
+    `1xx` and a `204`, as RFC 9110 8.6 requires, off a `304`, which 8.6 allows only its
+    `200`'s, and, for an HTTP/1.1 client, off an answer with `Transfer-Encoding` (an HTTP/1.0
+    client, which reads no chunks, was sent the length and no `Transfer-Encoding`));
     measured (callgrind, release, glibc's allocator, in a Linux container on Docker Desktop,
     the lean catalog page of `bench/catalog` over one kept-alive connection, a run of 1,300
     requests less one of 300, three runs of each build with the builds taking turns: 44,134
@@ -11896,9 +11897,10 @@ rules something out.
     [maintainer's kernel ruling](https://github.com/corten-run/corten/issues/2360#issuecomment-7257327158)
     accepted the shared kernel rule and limits and the largest observed socket being hyper's,
     not a measured common per-socket maximum. With no other connection to turn back to, the
-    conditions that remain (handler run-ahead bounded, no open security finding on the
-    connection, no attack rising beyond run-to-run variation) are kept by fixing Corten's
-    connection or reverting the change that broke one.
+    conditions that still apply (bounded handler run-ahead, the differential evidence, and an
+    independent security review of the connection and its gate with no open finding) are kept
+    by fixing Corten's connection or its gate, or by reverting the change that broke one; an
+    attack is held to the native baseline in Revisit when.
 
     At `4614847263`, HttpArena on a dedicated 16-CPU Debian 13 host (Linux 6.12.117, two CPUs
     and 4 GiB for the server, jemalloc) measured a median pipelining-flood peak of 2,706 MiB for

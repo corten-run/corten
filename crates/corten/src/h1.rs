@@ -156,8 +156,10 @@ pub(crate) const FIRST: usize = 2560;
 /// at first (`INIT_BUFFER_SIZE`): from here up, how much is offered follows the pieces the
 /// connection takes what it read in, and comes back down to this.
 const READ: usize = 8192;
-/// The most room a read is offered, once reads have filled what they were offered and were taken
-/// in pieces that large (heads, under a limit the app raised).
+/// The most room a read is made, once reads have filled what they were offered and were taken
+/// in pieces that large (heads, under a limit the app raised). A buffer grown for a head under a
+/// limit raised past this keeps its room, up to that limit, for the reads after it
+/// ([`Inbox::poll_fill`]).
 const READ_MOST: usize = 256 * 1024;
 /// How many bytes of empty lines may come before a request line ([`Conn::drop_empty_lines`]):
 /// sixteen CRLFs.

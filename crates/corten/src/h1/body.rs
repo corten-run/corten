@@ -46,10 +46,10 @@
 //! (a piece shares its read's buffer, [`super::Inbox::take`]), and skipping them does not free it:
 //! an app that keeps the pieces it is given as they came, and does not copy them into one, keeps
 //! alive the read each came in, padding and all, up to one read a piece (8 KiB, and 256 KiB once
-//! reads have grown; more while the buffer keeps room it grew for a head under a raised
-//! [`crate::App::max_request_head`]). That is bounded by the bytes the client sends and by the
-//! app's deadline ([`crate::App::deadline`]), where it has one, as with hyper, whose pieces share
-//! its reads' buffers too.
+//! reads have grown; more, up to the head limit, while the buffer keeps room it grew for a head
+//! under [`crate::App::max_request_head`] raised past that). That is bounded by the bytes the
+//! client sends and by the app's deadline ([`crate::App::deadline`]), where it has one, as with
+//! hyper, whose pieces share its reads' buffers too.
 //!
 //! **Nothing is read ahead of the app.** The connection reads the socket for a body only when the
 //! app has asked the body for a piece and there is none ([`Coming`]'s `poll_frame`), and gives it

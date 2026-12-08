@@ -1421,10 +1421,11 @@ async fn a_body_its_handler_does_not_read_stays_in_the_socket() {
     }
 }
 
-/// What a body can make Corten's connection hold while it is read: one read of the socket, of
-/// 256 KiB at the most however fast the client sends, and of 8 KiB while the pieces a body comes
-/// in are small; no byte of a chunk's extensions or of the padding a size line is made long with,
-/// which are refused past 16 KiB; and trailers of the app's limit on a head at the most.
+/// What a body can make Corten's connection hold while it is read, under the default head limit:
+/// one read of the socket, of 256 KiB at the most however fast the client sends, and of 8 KiB
+/// while the pieces a body comes in are small; no byte of a chunk's extensions or of the padding
+/// a size line is made long with, which are refused past 16 KiB; and trailers of the app's limit
+/// on a head at the most.
 #[tokio::test(start_paused = true)]
 async fn what_a_body_makes_the_connection_hold_is_bounded() {
     let pair = pair();
