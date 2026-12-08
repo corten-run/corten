@@ -901,13 +901,13 @@ rules something out.
    where the parser finds it malformed first, a 501 where a method longer than any registered one
    fills the limit); a head within the limit whose target is over 65,534 bytes gets 414, and
    [the app guide](guide/app.md#cortens-own-connection) gives further refusals of a head. These
-   refusals never reach the app and carry none of its headers, and a client still sending the
-   rest of a head may see the connection reset instead, since the connection drains only briefly before it closes.
-   The limit bounds memory and also bounds a chunked body's trailers. `App::max_request_head`
-   raises it for an app whose requests carry more. In the original measurements on hyper at
-   32 KiB, 4,000 unfinished heads took card-market (one CPU, 1 GiB) from 3.4 to 225 MiB, about
-   57 KiB a connection, since its read buffer grew past the head it held, and 300 KiB heads were
-   answered 431 with memory at 1.3 MiB
+   refusals never reach the app and carry none of its headers, and a client still sending the rest
+   of a head may see the connection reset instead, since the connection drains only briefly before
+   it closes. The limit bounds memory and also bounds a chunked body's trailers.
+   `App::max_request_head` raises it for an app whose requests carry more. In the original
+   measurements on hyper at 32 KiB, 4,000 unfinished heads took card-market (one CPU, 1 GiB) from
+   3.4 to 225 MiB, about 57 KiB a connection, since its read buffer grew past the head it held, and
+   300 KiB heads were answered 431 with memory at 1.3 MiB
    ([#856 App::max_request_head: a request's head may be 32 KiB unless set (#822)](https://github.com/corten-run/corten/pull/856)).
    Memory not given back after a flood is the allocator keeping freed pages, not something kept per
    connection; [the app guide](guide/app.md) gives the figures for repeated floods and each
