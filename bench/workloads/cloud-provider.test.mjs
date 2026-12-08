@@ -16,6 +16,7 @@ import { preloginUserDataFor } from "./cloud-options.mjs";
 
 const credential = "SYNTHETIC_ONLY_CREDENTIAL_A";
 const account = ["account", "get", "--output", "json", "--context", context];
+const exactGet = ["compute", "droplet", "get", "3164444", "--output", "json", "--context", context];
 const list = ["compute", "droplet", "list", "--output", "json", "--context", context];
 const create = ["compute", "droplet", "create", "corten-bench-groups-r21-0123456789abcdef", "--size", "c-8", "--region", "sfo3", "--image", "ubuntu-24-04-x64",
   "--ssh-keys", "42", "--tag-names", "corten-bench,corten-bench-groups,corten-bench-groups-run-0123456789abcdef", "--wait", "--output", "json", "--context", context];
@@ -940,4 +941,20 @@ test("native HTTP boundary pins origin, sends only memory credential and bounds 
   const timer = setTimeout(() => { cancelled = true; }, 50);
   try { await assert.rejects(run(account, 1000), (error) => error.controlUncertain === true); }
   finally { clearTimeout(timer); }
+});
+
+test("an exact droplet GET that closes on a reset is not an uncertain mutation", { timeout: 10000 }, async (t) => {
+  const requests = [];
+  const server = createServer((req) => {
+    requests.push([req.method, req.url]);
+    req.socket.destroy();
+  });
+  server.listen(0, "127.0.0.1"); await once(server, "listening");
+  t.after(async () => { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); });
+  const connect = (url, options, callback) => httpRequest({ ...options, hostname: "127.0.0.1", port: server.address().port,
+    path: url.pathname }, callback);
+  const run = providerTransport({ repo: resolve("."), spawn, connect });
+  await assert.rejects(run(exactGet, 3000, true), (error) => error.controlUncertain === undefined
+    && error.providerDiagnostic?.code === "get-request");
+  assert.deepEqual(requests, [["GET", "/v2/droplets/3164444"]]);
 });
