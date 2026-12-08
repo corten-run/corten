@@ -9,7 +9,7 @@ import { UpstreamAudit, reconcileUpstream, upstreamReadFailures } from "./upstre
 import { capturedLandingIconSettlement, reconcileRequests } from "./ledger.mjs";
 import { accountsForActionResources, astroEnhancedAction, cleanupObserved, cortenHoverReleaseAt, replayDocumentNavigation, replayJSReplacement,
   replayHotwireDocumentResources, replayLeptosDocumentResources, replaySvelteKitDocumentResources, unattributedCleanup,
-  usesReplacementDocumentResources } from "./document-navigation.mjs";
+  usesMarkedReplacementHome, usesReplacementDocumentResources } from "./document-navigation.mjs";
 import { comparePage } from "../marketplace/check.mjs";
 import { labels } from "../marketplace/records.mjs";
 import { leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, replacementHome, writeDestination } from "./navigation.mjs";
@@ -250,7 +250,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       ...(traceSvelteKit ? { svelteKitData: true } : {}), ...(traceHotwire ? { hotwireHome: true } : {}),
       ...(traceAstro ? { astroHistory: true } : {}),
       ...(app === "nuxt" ? { nuxtDocumentResources: true } : {}),
-      ...(app === "nuxt" || usesReplacementDocumentResources(app) ? { replacementHome: true } : {}) }); await lifecycle.enable();
+      ...(usesMarkedReplacementHome(app) ? { replacementHome: true } : {}) }); await lifecycle.enable();
     network.attachCDP(cdp, lifecycle);
     resources = new ResourceAudit(page, cdp, profile.js, lifecycle);
     await lifecycle.enableDomains(); await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
@@ -507,7 +507,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     const cleanupPhase = await upstream.begin("cleanup");
     evidence.nativeCleanup = await resources.cleanup({ timeoutMs: settings.maxCleanupMs, observationMs: settings.observationMs, network,
       runtimeErrors, leptosHome: traceLeptos, svelteKit: traceSvelteKit, hotwire: traceHotwire, nuxt: traceNuxt,
-      home: app === "nuxt" || usesReplacementDocumentResources(app) ? replacementHome : "/" });
+      home: usesMarkedReplacementHome(app) ? replacementHome : "/" });
     evidence.nativeCleanup.upstream = await upstream.end(cleanupPhase);
     const documentLanding = evidence.nativeCleanup.outcome === "unsupported" && evidence.nativeCleanup.retired?.owned === null
       && evidence.nativeCleanup.before?.realm !== evidence.nativeCleanup.after?.realm;

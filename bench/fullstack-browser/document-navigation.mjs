@@ -31,6 +31,7 @@ export const accountsForActionResources = (proof, action) => proof?.initialDocum
   || proof?.cortenDocumentResources?.includes(action) || proof?.replacementDocumentResources?.includes(action)
   || proof?.astroDocumentResources?.includes(action) || proof?.nuxtDocumentResources?.includes(action);
 export const usesReplacementDocumentResources = (app) => app === "tanstack-start" || app === "react-router";
+export const usesMarkedReplacementHome = (app) => ["nuxt", "nextjs", "next-pages"].includes(app) || usesReplacementDocumentResources(app);
 export function exactReplacementHome(journal, requests, retiring, path, at, landing) {
   if (journal.contextConfiguration?.replacementHome !== true || !retiring
     || !/^\/marketplace\/(en-US|fr-FR|de-DE)\/item_[1-9]\d*$/.test(path)
@@ -781,7 +782,7 @@ export function replayDocumentNavigation(e, profile, { observationMs, maxCleanup
         && docs.slice(0, -1).every((r) => r.terminal.event === "native-redirect"), "Expected one native document dispatch/redirect chain for this action");
       if (path === home) {
         need(docs.length === 1 && final.response?.status === 200, "Cleanup landing must be one successful HTML document");
-        if (nuxtLanding || usesReplacementDocumentResources(e.architecture))
+        if (usesMarkedReplacementHome(e.architecture))
           need(exactReplacementHome(j, network.requests, retiring, before.document.path, at, final.dispatch),
             "Exact Marketplace cleanup landing not observed");
         if (nuxtLanding) {
@@ -1068,7 +1069,7 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
         && docs[0]?.dispatch.method === method && final.terminal.event === "Network.loadingFinished"
         && statuses.includes(final.response?.status) && docs.every((r) => r.dispatch.request === final.dispatch.request)
         && docs.slice(0, -1).every((r) => r.terminal.event === "native-redirect"), "JS replacement requires one observed document chain to the action destination");
-      if (landing && (nuxtLanding || usesReplacementDocumentResources(e.architecture)))
+      if (landing && usesMarkedReplacementHome(e.architecture))
         need(docs.length === 1 && exactReplacementHome(j, network.requests, proof.binding, before.document.path, at, final.dispatch),
           "Exact Marketplace cleanup landing not observed");
       let canceled;
@@ -1134,7 +1135,7 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
         "Native request dispatched after JS cleanup landing settled");
       const cortenLanding = e.architecture === "corten" && Object.hasOwn(c, "cortenRuntimeLanding");
       const astroLanding = e.architecture === "astro";
-      const firstAfter = astroLanding || nuxtLanding || usesReplacementDocumentResources(e.architecture)
+      const firstAfter = astroLanding || usesMarkedReplacementHome(e.architecture)
         || observedLandingCancellation || lateHome ? c.after : null;
       if (firstAfter) {
         const otherCheckpoints = [e.resourceBaseline, ...rows.flatMap((row) => [row.dom, row.document, row.resourcesAtDOM, row.resources]),
