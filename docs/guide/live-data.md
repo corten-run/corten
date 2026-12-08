@@ -439,7 +439,9 @@ market.stocks.write(|tx| if let Some(s) = tx.get_mut("s1") { s.set_price(13_250)
 Keep a row's id stable while it is stored. To change it, remove the row under the old id and
 insert it under the new one in the same write. Changing a stored row's id through `get_mut`
 panics before publishing a patch. The feed refuses reads and further writes until you replace
-its rows with `Feed::reset` from a trusted source. With a Postgres-backed clustered feed,
+its rows from a trusted source. Use `Feed::reset` at a sequence later than the last
+published patch, or start a new feed generation. A client that missed the reset must not
+be able to resume at a cursor that names the old rows. With a Postgres-backed clustered feed,
 `Write::commit` rolls the transaction back if an upsert's key differs from its row's id.
 
 The row type goes from the feed to the script, checked at each step. `Feed<Stock>` answers

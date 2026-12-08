@@ -110,6 +110,8 @@ struct Inner<T> {
 
 struct State<T> {
     seq: u64,
+    // Mutex poisoning is not raised for a panic caught during an existing unwind.
+    write_interrupted: bool,
     rows: BTreeMap<String, T>,
     log: VecDeque<Arc<Batch>>,
     log_bytes: usize,
@@ -166,7 +168,8 @@ impl<T: Row> Feed<T> {
         );
         let rows = rows.into_iter().map(|r| (r.id().to_string(), r)).collect();
         let (tx, _) = broadcast::channel(BACKLOG);
-        let state = State { seq, rows, log: VecDeque::new(), log_bytes: 0, snapshot: Cached::default() };
+        let state =
+            State { seq, write_interrupted: false, rows, log: VecDeque::new(), log_bytes: 0, snapshot: Cached::default() };
         Feed { inner: Arc::new(Inner { epoch, state: Mutex::new(state), tx }) }
     }
 
@@ -176,14 +179,19 @@ impl<T: Row> Feed<T> {
     }
 
     fn lock(&self) -> MutexGuard<'_, State<T>> {
-        self.inner.state.lock().unwrap_or_else(|e| self.recover_state(e.into_inner()))
+        match self.inner.state.lock() {
+            Ok(state) if !state.write_interrupted => state,
+            Ok(state) => self.recover_state(state),
+            Err(error) => self.recover_state(error.into_inner()),
+        }
     }
 
     #[cold]
-    fn recover_state<'a>(&self, state: MutexGuard<'a, State<T>>) -> MutexGuard<'a, State<T>> {
+    fn recover_state<'a>(&self, mut state: MutexGuard<'a, State<T>>) -> MutexGuard<'a, State<T>> {
         // A panicking closure still leaves the rows as it changed them. Do not serve a
         // snapshot with keys different from the rows' own ids.
         assert!(state.rows.iter().all(|(id, row)| id == row.id()), "a feed with a changed row id must be reset");
+        state.write_interrupted = false;
         self.inner.state.clear_poison();
         state
     }
@@ -210,14 +218,17 @@ impl<T: Row> Feed<T> {
     /// # Panics
     ///
     /// If a row still in the feed returns a different id from its key, the write panics before
-    /// publishing. The feed will not serve those rows; replace them with [`Feed::reset`].
+    /// publishing. The feed will not serve those rows; replace them with [`Feed::reset`]
+    /// at a sequence later than the last published patch, or start a new generation.
     pub fn write<R>(&self, f: impl FnOnce(&mut Tx<'_, T>) -> R) -> R {
         let mut state = self.lock();
         let state = &mut *state;
+        state.write_interrupted = true;
         let mut tx = Tx { rows: &mut state.rows, snapshot: &mut state.snapshot, touched: Vec::new(), seen: HashSet::new() };
         let out = f(&mut tx);
         let Tx { rows, touched, .. } = tx;
         if touched.is_empty() {
+            state.write_interrupted = false;
             return out;
         }
         let changes: Vec<Change<'_, T>> = touched
@@ -233,6 +244,7 @@ impl<T: Row> Feed<T> {
         let seq = state.seq + 1;
         let json = patch_json(seq, &changes);
         self.publish(state, seq, &json);
+        state.write_interrupted = false;
         out
     }
 
@@ -259,12 +271,15 @@ impl<T: Row> Feed<T> {
     /// Replaces every row (after a gap, for example). Live clients get `sync` and load a snapshot.
     /// The new rows are indexed before the feed's lock is taken and the old ones freed after it is
     /// let go, so a large reset holds up readers and writers only for the swap.
+    /// To replace committed rows in this generation, pass a sequence later than the last
+    /// published sequence, so a disconnected client must fetch those rows too.
     pub fn reset(&self, seq: u64, rows: impl IntoIterator<Item = T>) {
         let rows: BTreeMap<String, T> = rows.into_iter().map(|r| (r.id().to_string(), r)).collect();
         let old = {
             let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
             let old = (std::mem::replace(&mut state.rows, rows), std::mem::take(&mut state.log));
             state.seq = seq;
+            state.write_interrupted = false;
             state.snapshot.stale();
             state.log_bytes = 0;
             self.inner.state.clear_poison();
@@ -785,13 +800,14 @@ mod tests {
         assert!(catch_unwind(AssertUnwindSafe(|| feed.snapshot())).is_err());
         assert!(catch_unwind(AssertUnwindSafe(|| feed.live(cursor(&feed, 0)))).is_err());
 
-        feed.reset(0, [Item { id: "restored".into(), n: 2 }]);
+        feed.reset(1, [Item { id: "restored".into(), n: 2 }]);
         let events = read_events(&mut live, 1).await;
         assert!(events.contains("event: sync"), "{events}");
         assert!(!events.contains("event: patch"), "{events}");
-        assert_eq!(snapshot_of(&feed).await, (0, vec![Item { id: "restored".into(), n: 2 }]));
+        assert!(body_text(feed.live(cursor(&feed, 0))).await.contains("cursor-expired"));
+        assert_eq!(snapshot_of(&feed).await, (1, vec![Item { id: "restored".into(), n: 2 }]));
         feed.write(|tx| tx.get_mut("restored").unwrap().n = 3);
-        assert_eq!(snapshot_of(&feed).await, (1, vec![Item { id: "restored".into(), n: 3 }]));
+        assert_eq!(snapshot_of(&feed).await, (2, vec![Item { id: "restored".into(), n: 3 }]));
     }
 
     #[test]
@@ -806,6 +822,35 @@ mod tests {
             })
         }));
         assert!(write.is_err());
+        assert!(catch_unwind(AssertUnwindSafe(|| feed.read(|rows| rows.len()))).is_err());
+    }
+
+    #[test]
+    fn changing_an_id_during_an_outer_unwind_still_refuses_the_split_row() {
+        use std::{
+            cell::Cell,
+            panic::{catch_unwind, AssertUnwindSafe},
+        };
+
+        struct WriteDuringUnwind<'a>(&'a Feed<Item>, &'a Cell<bool>);
+
+        impl Drop for WriteDuringUnwind<'_> {
+            fn drop(&mut self) {
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    self.0.write(|tx| tx.get_mut("i2").unwrap().id = "moved".into());
+                }));
+                self.1.set(result.is_err());
+            }
+        }
+
+        let feed = feed();
+        let refused = Cell::new(false);
+        let outer = catch_unwind(AssertUnwindSafe(|| {
+            let _during_unwind = WriteDuringUnwind(&feed, &refused);
+            panic!("outer unwind");
+        }));
+        assert!(outer.is_err());
+        assert!(refused.get(), "the split write must panic");
         assert!(catch_unwind(AssertUnwindSafe(|| feed.read(|rows| rows.len()))).is_err());
     }
 
