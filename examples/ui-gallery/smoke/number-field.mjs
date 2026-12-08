@@ -1,4 +1,4 @@
-import { base, check, engine } from "./helpers.mjs";
+import { base, check, engine, ReportedSmokeFailure } from "./helpers.mjs";
 
 /** @param {import("playwright").Browser} browser */
 export async function numberPrefills(browser) {
@@ -97,7 +97,7 @@ export async function integerSteps(browser) {
             readyState: document.readyState,
             buttonsDisabled: Array.from(i.parentElement?.querySelectorAll("button") ?? [], button => button.disabled),
           }));
-          throw new Error("Gallery integer steps: first End failed " + JSON.stringify({ ...state, status: [...status], failed: [...failed] }));
+          throw new ReportedSmokeFailure("Gallery integer steps: first End failed " + JSON.stringify({ ...state, status: [...status], failed: [...failed] }));
         }
         await near.evaluate(i => { i.value = "3e-1"; });
         await endTwice(near, "3e-1", "");
