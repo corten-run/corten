@@ -550,13 +550,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
         }
       } : undefined;
       evidence.platformLifecycle = await lifecycle.finishObservation({ observationMs: settings.observationMs, realms: [...lifecycle.realms.keys()] }, beforeSeal);
-      if (evidence.nativeCleanup?.landingResources) {
+      if (evidence.nativeCleanup?.landingResources)
         evidence.nativeCleanup.terminalResources = await resources.checkpoint();
-        // The existing document reads can deliver native-only network receipts
-        // after Playwright settles, but before terminal observation begins.
-        const icon = capturedLandingIconSettlement(evidence);
-        if (icon) evidence.nativeCleanup.landingIconSettlement = icon;
-      }
     }
     catch (error) { evidence.failures.push(`Platform terminal observation: ${error.message}`); }
     evidence.platformLifecycle ??= lifecycle?.snapshot() ?? null;
@@ -627,6 +622,11 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     // The replacement proofs may check the closure suffix for contradictions,
     // but the application journal and request ledger above stay sealed.
     evidence.harnessClosedLifecycle = lifecycle?.snapshot() ?? null;
+    // Derive from the sealed application journal without extending the observation.
+    if (evidence.nativeCleanup?.terminalResources && evidence.nativeCleanup.landingResources) {
+      const icon = capturedLandingIconSettlement(evidence, settings.maxCleanupMs);
+      if (icon) evidence.nativeCleanup.landingIconSettlement = icon;
+    }
     if (network && lifecycle && evidence.cleanup.contextClosed && profile.js && evidence.architecture === "corten"
       && evidence.nativeCleanup?.outcome === "unsupported")
       evidence.harnessClosedErrors = { at: performance.now(), runtime: runtimeErrors.length, network: network.failures.length };

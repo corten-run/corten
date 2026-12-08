@@ -332,10 +332,10 @@ function leptosHomeReplacement(journal, requests, { before, after, navigation })
     && commits.findLast((e) => e.receivedAt <= after.at) === to);
 }
 
-function landingIconSettlement(evidence, attempts) {
+function landingIconSettlement(evidence, attempts, maxCleanupMs) {
   const c = evidence.nativeCleanup, j = evidence.platformLifecycle;
   const start = c?.navigation?.at, settled = c?.landingSettledAt;
-  const end = Math.min(j?.boundaries?.terminalStartedAt, start + settings.maxCleanupMs);
+  const end = Math.min(j?.boundaries?.terminalStartedAt, start + maxCleanupMs);
   if (c?.outcome !== "unsupported" || c.navigation?.via !== "native-header-link" || c.navigation.path !== "/"
     || !text(c.before?.realm) || !text(c.after?.realm) || !text(c.after.scope) || c.before.realm === c.after.realm
     || !finite(start) || !finite(settled) || !(start <= settled && settled < end)
@@ -351,15 +351,15 @@ function landingIconSettlement(evidence, attempts) {
   return { request: dispatch.request, dispatchReceivedAt: dispatch.receivedAt, terminalReceivedAt: terminal.receivedAt };
 }
 
-export function capturedLandingIconSettlement(evidence) {
+export function capturedLandingIconSettlement(evidence, maxCleanupMs) {
   const j = evidence.platformLifecycle, settled = evidence.nativeCleanup?.landingSettledAt;
   if (!finite(settled) || !j?.events.some((r) => r.event === "Network.loadingFailed" && r.canceled === true
     && r.receivedAt > settled && r.receivedAt <= j.boundaries.terminalStartedAt)) return;
-  return landingIconSettlement(evidence, nativeNetworkRequests(j).browserAttempts);
+  return landingIconSettlement(evidence, nativeNetworkRequests(j).browserAttempts, maxCleanupMs);
 }
 
 // This is multiset conservation, not a guessed bijection between protocol IDs.
-export function reconcileNativeNetwork(evidence, documentNavigation = evidence.documentNavigationProof !== undefined) {
+export function reconcileNativeNetwork(evidence, documentNavigation = evidence.documentNavigationProof !== undefined, maxCleanupMs = settings.maxCleanupMs) {
   const result = { outcome: "unknown", reasons: [], namespace: null, requests: [] };
   try {
     const j = evidence.platformLifecycle, events = j?.events;
@@ -382,7 +382,7 @@ export function reconcileNativeNetwork(evidence, documentNavigation = evidence.d
     const network = nativeNetworkRequests(j, disabled); need(!network.reasons.length, network.reasons.join("; "));
     const c = evidence.nativeCleanup, lastAction = evidence.steps?.at(-1), last = lastAction?.resources, before = c?.before, target = c?.after;
     const lateIcon = c?.landingIconSettlement;
-    if (lateIcon !== undefined) need(isDeepStrictEqual(lateIcon, landingIconSettlement(evidence, network.browserAttempts)),
+    if (lateIcon !== undefined) need(isDeepStrictEqual(lateIcon, landingIconSettlement(evidence, network.browserAttempts, maxCleanupMs)),
       "Native landing icon settlement does not match the bounded cancellation");
     if (network.browserAttempts.length) {
       // The closure journal can contradict a sealed icon, but cannot supply

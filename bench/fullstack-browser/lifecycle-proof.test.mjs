@@ -333,11 +333,8 @@ test("Home's pre-wire icon needs the landing document and no later response", { 
         const undrained = structuredClone(saved);
         undrained.platformLifecycle.events = undrained.platformLifecycle.events.filter((r) => r.request !== icon.request || r.event !== terminal.event);
         assert.match(reconcileNativeNetwork(undrained, false).reasons.join("; "), /lacks an ordered terminal receipt/);
-        const maxCleanupMs = settings.maxCleanupMs;
-        try {
-          settings.maxCleanupMs = (cleanup.landingSettledAt + terminal.receivedAt) / 2 - cleanup.navigation.at;
-          assert.match(reconcileNativeNetwork(saved, false).reasons.join("; "), settlementRefusal);
-        } finally { settings.maxCleanupMs = maxCleanupMs; }
+        const maxCleanupMs = (cleanup.landingSettledAt + terminal.receivedAt) / 2 - cleanup.navigation.at;
+        assert.match(replayJSReplacement(saved, profile, { ...settings, maxCleanupMs }).reason, settlementRefusal);
       } else if (!lateReceipt && !earlyDetach) {
         const missingClose = structuredClone(saved);
         missingClose.harnessClosedLifecycle.observationFailures = [];
