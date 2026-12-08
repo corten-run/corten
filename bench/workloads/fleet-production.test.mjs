@@ -11,9 +11,9 @@ import { pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import { accountId, archive, commit, context, harness, metadata, syntheticCatalogProvider, syntheticDelivery, syntheticInspection, syntheticPlacement, userId } from "./cloud-fixtures.mjs";
-import { digest, durable, fileHash, treeHash } from "./cloud-local.mjs";
+import { digest, durable, extractArchive, fileHash, treeHash } from "./cloud-local.mjs";
 import { fleetCli, fleetMain, fleetWorkerPaths } from "./fleet.mjs";
-import { bootstrapMarker, bootstrapReadScript } from "./cloud-remote.mjs";
+import { bootstrapMarker, bootstrapReadScript, remoteFiles } from "./cloud-remote.mjs";
 import { providerTransport } from "./cloud-provider.mjs";
 import { productionPlan } from "./cloud-production.mjs";
 import { inspectCampaign } from "./cloud-validation.mjs";
@@ -996,7 +996,7 @@ function externalFailureFixture(p) {
     return [...args(r, g), "--detach", "--approve-reviewed-merged-ready", p.output.at(-1).approvalSha256];
   };
   async function seed(group = "json-api", round = "r20", posted = false, orphaned = false, auditSelection,
-    { stoppedAuditWait = false, source = commit, sshKeepalive = false } = {}) {
+    { stoppedAuditWait = false, collectedPreplan = false, source = commit, sshKeepalive = false } = {}) {
     const seedDeps = source === commit ? p.deps : { ...p.deps,
       spawn: (binary, argv) => binary === "git" && argv[0] === "rev-parse" && argv[1] === "HEAD"
         ? { status: 0, stdout: source } : p.deps.spawn(binary, argv),
@@ -1013,7 +1013,7 @@ function externalFailureFixture(p) {
     const at = "2026-11-23T00:00:00.000Z", monitorId = "a".repeat(32);
     const monitorBinding = { round, commit: source, token, helperSha256: guardianSha256 };
     const app = { ...registration, id: monitorId, binding: monitorBinding,
-      ...(orphaned || stoppedAuditWait ? { host: { ...registration.host, hostname: manifest.jobs[0].name } } : {}) }, closedAtMs = Date.parse(at);
+      ...(orphaned || stoppedAuditWait || collectedPreplan ? { host: { ...registration.host, hostname: manifest.jobs[0].name } } : {}) }, closedAtMs = Date.parse(at);
     const recoverAfterMs = closedAtMs + 2 * streamLimits.leaseMs;
     const initial = { ...reservation({ round, commit: source, group, token, fleet: manifest }, at),
       createIntentAt: at, provider: manifest.provider, fullGroupQualified: false };
@@ -1033,7 +1033,25 @@ function externalFailureFixture(p) {
         request: controlRequest(state, "ssh", [command], 60000, epoch, seal),
         localTerminal: code !== undefined, ...(code === undefined ? {} : { code }),
       });
-      add(`systemctl start ${state.unit}`, "bootstrap", stoppedAuditWait ? undefined : [], 0);
+      add(`systemctl start ${state.unit}`, "bootstrap", stoppedAuditWait || collectedPreplan ? undefined : [], 0);
+      if (collectedPreplan) {
+        const key = "synthetic launch key";
+        state.launchHostKeySha256 = digest(key);
+        fs.writeFileSync(path.join(local, "known_hosts"), key);
+        add(":", "bootstrap", state.control.ledger.map(({ request }) => request.invocation), 0);
+        const line = remoteFiles(state)["job.sh"].split("\n").findIndex((row) =>
+          row.startsWith("node 'bench/workloads/isolated/campaign-entry.mjs' ")) + 1;
+        assert.ok(line > 1);
+        const evidence = "evidence-test", tar = path.join(local, "results.tgz");
+        const wrapper = archive([{ name: "campaign/" }, { name: "host.txt", body: "synthetic host\n" },
+          { name: "run.log", body: `benchmark job failed: stage=native-entry line=${line} exit=2\n` },
+          { name: "exit-code", body: "2\n" }]);
+        fs.writeFileSync(tar, wrapper);
+        fs.writeFileSync(tar + ".download", wrapper);
+        fs.mkdirSync(path.join(local, evidence));
+        const archiveSha256 = digest(wrapper), evidenceSha256 = await extractArchive(tar, path.join(local, evidence), archiveSha256);
+        Object.assign(state, { evidence, evidenceSha256, archiveSha256, extractionAttempts: [evidence] });
+      }
       if (stoppedAuditWait) {
         state.bootstrapReady = { observedAt: at, sha256: "b".repeat(64) };
         const key = "synthetic launch key";
@@ -1044,7 +1062,7 @@ function externalFailureFixture(p) {
         add(unitQuery(state) + " --all --property=Job --property=SubState --property=ControlPID", "collection");
       }
       for (const [name, value] of Object.entries(orphaned ? { "monitor-registration.json": app } : { "monitor-registration.json": app,
-        "monitor-invalid.json": { id: monitorId, binding: monitorBinding, publicationRevoked: true, ...(stoppedAuditWait ? { remoteTerminal: false } : {}) },
+        "monitor-invalid.json": { id: monitorId, binding: monitorBinding, publicationRevoked: true, ...(stoppedAuditWait || collectedPreplan ? { remoteTerminal: false } : {}) },
         "monitor-local-closed.json": { id: monitorId, binding: monitorBinding, remoteDrained: false, closedAtMs, recoverAfterMs,
           ...(stoppedAuditWait ? { code: 255, signal: null } : {}) } }))
         fs.writeFileSync(path.join(local, name), JSON.stringify(value));
@@ -1097,7 +1115,7 @@ function externalFailureFixture(p) {
       fs.unlinkSync(outer); // Synthetic operator, after independent process-tree review.
       await assert.rejects(prepare("r21", "hardening"), /unresolved custody|ESRCH/);
     }
-    const binding = externalFailedHostBinding(fleet, { orphaned, stoppedAuditWait });
+    const binding = externalFailedHostBinding(fleet, { orphaned, stoppedAuditWait, collectedPreplan });
     if (orphaned) {
       assert.throws(() => externalFailedHostBinding(fleet), /invalid attempt/);
       const journal = path.join(local, "monitor-journal.jsonl"), original = fs.readFileSync(journal);
@@ -1174,7 +1192,7 @@ function externalFailureFixture(p) {
       fs.writeFileSync(detach, original);
     }
     const receiptFile = path.join(old, "receipts", "external-failed-host.json"), receipt = {
-      schema: stoppedAuditWait ? "benchmark-external-failed-host/v3"
+      schema: collectedPreplan ? "benchmark-external-failed-host/v4" : stoppedAuditWait ? "benchmark-external-failed-host/v3"
         : orphaned ? "benchmark-external-failed-host/v2" : "benchmark-external-failed-host/v1",
       binding, operatorProofSha256: "c".repeat(64), ...(orphaned || stoppedAuditWait ? { archiveSha256: "d".repeat(64) } : {}) };
     if (orphaned) {
@@ -1186,6 +1204,37 @@ function externalFailureFixture(p) {
   }
   return { prepare, approve, seed };
 }
+
+test("collected pre-campaign failure permits a higher attempt without reopening archived payloads", { timeout: 40000 }, async (t) => {
+  const group = "json-api", round = "r20", source = "b".repeat(40);
+  const p = fixture(t, "ssh-late", group);
+  p.deps.plan = (options, deps) => productionPlan(options, { ...deps, roleCheck: () => [] });
+  fs.writeFileSync(path.join(p.h.base, "index.json"), "[]");
+  const { seed, prepare, approve } = externalFailureFixture(p);
+  const { old, local, state, receiptFile } = await seed(group, round, false, false, undefined, { collectedPreplan: true, source });
+  const fleet = readFleet(old, round), bind = () => externalFailedHostBinding(fleet, { collectedPreplan: true });
+  assert.throws(() => externalFailedHostBinding(fleet), /uncollected invalid attempt/);
+  const receipt = fs.readFileSync(receiptFile), tar = path.join(local, "results.tgz"), payload = path.join(local, state.evidence);
+  const oldBytes = fs.readFileSync(tar);
+  fs.appendFileSync(tar, "not the reviewed archive");
+  assert.throws(bind, /original failed archive changed/);
+  fs.writeFileSync(tar, oldBytes);
+  // Admission is only a custody check; the separately approved evidence can be offline.
+  for (const file of [tar, tar + ".download", payload]) fs.renameSync(file, path.join(p.h.temp, path.basename(file)));
+  const verified = readExternalFailedHost(fleet);
+  assert.equal(verified.externalFailureSha256, digest(receipt));
+  const decision = await continuationAdmission(p.h.base, group, { repo: p.h.repo });
+  assert.equal(decision.rows.find((row) => row.group === group).outcome, "external-failed-needs-census");
+  assert.equal(decision.subject.unconfirmed[0].id, state.id);
+  await assert.rejects(prepare("r21", group, source), /different measured commit/);
+  assert.equal(await prepare("r21", group), 3);
+  const args = await approve("r21", group);
+  fs.writeFileSync(p.hosts, JSON.stringify([{ id: Number(state.id), name: "renamed", tags: [] }]));
+  assert.equal(await fleetMain(args, p.deps), 2);
+  assert.ok(p.events().every(({ boundary, method }) => boundary !== "provider" || method === "GET"));
+  fs.writeFileSync(path.join(local, "stream-recovery.lock"), "active");
+  assert.throws(() => readExternalFailedHost(fleet), /cannot supersede other evidence or custody/);
+});
 
 test("external stopped JSON audit wait requires exact query, closed journal and stopped lock custody", { timeout: 30000 }, async (t) => {
   const p = fixture(t, "ssh-late", "json-api"), group = "json-api", round = "r20";

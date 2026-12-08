@@ -905,6 +905,17 @@ check is a known unsent create: the controller clears the unchanged successor
 intent and a new round needs a new approval. This is not a way to retry
 collection or delete the old host.
 
+If the exact host was removed after an independently reviewed failure before
+the first campaign state, use `benchmark-external-failed-host/v4` with the v1
+fields and `externalFailedHostBinding(fleet, { collectedPreplan: true })`. This
+checks the one retained original wrapper and extraction, including exit 2 from
+the exact native-entry command and an empty campaign. Keep that archive and the
+operator proof. As with v1, the proof must bind the terminal host, stopped
+controller and exact absence, and the original locks stay untouched. Later
+admissions check the saved reservation, monitor, locks and receipt, and the
+same-account census, without reopening the archive or walking the extraction.
+This does not qualify the attempt, and does not authorize DELETE.
+
 The same receipt can record external cleanup of a monitored attempt that stopped
 after an accepted create but before binding the droplet. The original reservation
 must have the posted droplet and action IDs, the exact uncertain create-action
