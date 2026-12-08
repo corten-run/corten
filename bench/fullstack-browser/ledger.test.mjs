@@ -250,7 +250,7 @@ test("native document proof replays the producer's real no-JS receipts and rejec
   let browser;
   try {
     const base = await listen(app);
-    browser = await chromium.launch({ headless: true });
+    browser = await chromium.launch({ headless: true, args: ["--enable-automation", "--disable-back-forward-cache"] });
     const observe = () => runJourney({ browser, app: "react-router", base, profile, records: fixture, readback: { path: "/api/alerts" },
       counters: async () => (await fetch(source + "/__browser/counters")).json() });
     const cell = await observe(), e = cell.evidence;

@@ -10,6 +10,19 @@ The runner snapshots `native-browser-platform-lifetimes/v2` at the original cuto
 `harnessClosedLifecycle` is a separate journal after that closure and cannot certify native
 navigation cleanup. CDP sessions are local to the runner's owned Chromium browser.
 
+For new runs the launcher explicitly passes `--enable-automation` and
+`--disable-back-forward-cache`. Before enabling target discovery, the same
+browser CDP session reads Chromium's command line under a
+bounded deadline. The journal keeps only whether the required disable switch
+was observed without a contradictory enable, the observation timestamps, and
+the page target and context that replay matches to that inventory. It does not keep
+arguments or command errors. Missing, false, unbound or out-of-window startup
+evidence cannot prove document destruction: with the back-forward cache
+enabled, a cached realm can disappear from CDP yet be restored on Back.
+Same-document cleanup still needs its live retired-root observations. Replay
+historical evidence with its exact measured source; do not infer a startup
+observation for an older run.
+
 For a JS-enabled replacement Home with same-origin GET fetches after landing settled,
 the runner may retain a separate `lateHomeTail` receipt. It uses one native clock
 sample and one target census after the final request ledger and upstream read, within
@@ -126,6 +139,17 @@ its digest to the dispatch and commit. No raw URL is retained. The native dispat
 the start of exactly one original action or cleanup window and the matching document response;
 the cancellation must be received within that window. The attempt must match that phase's
 observed document and loader. An outgoing item cannot supply Home's icon even after the click.
+For Leptos same-document Home, the existing parser and history proof can bind the live Home
+URL to the original HTTP commit. The icon's document digest, frame and loader must match that
+transition on the continuously live default context. Its earliest possible native dispatch
+must be after the history event was received, and its cancellation must be received by the
+existing after-cleanup checkpoint within the cleanup deadline. A matching URL or an earlier
+history event alone is not enough. This accounts for a browser-only attempt, not what scheduled
+it or an HTTP request.
+For a replacement Home, new captures can bind one exact late icon cancellation received during
+the existing native landing observation, after Playwright settlement but before terminal observation
+and the original cleanup deadline. This adds no wait, changes no action or ordinary network cutoff,
+and does not admit a late icon on replay without the matching capture record.
 The evidence does not distinguish a declared icon from an implicit one. An `Other` dispatch
 to the icon pathname with a prefetch purpose or Chromium's Link-preload flag is not an icon
 candidate in either JS mode. Only true markers are saved, not header values or Link text.

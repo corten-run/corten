@@ -9,6 +9,11 @@ const kinds = ["container", "network", "image", "volume"];
 const idPattern = { container: /^[a-f0-9]{64}$/, network: /^[a-f0-9]{64}$/, image: /^sha256:[a-f0-9]{64}$/, volume: /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,254}$/ };
 const cases = definition("fullstack-browser").cases.map((c) => c.key);
 function time(at) { assert.ok(Number.isFinite(at) && at >= 0); }
+function monotonicBounds(window) {
+  exact(window, ["startedAt", "endedAt"]);
+  assert.ok(Number.isSafeInteger(window.startedAt) && Number.isSafeInteger(window.endedAt)
+    && window.startedAt >= 0 && window.startedAt <= window.endedAt, "Malformed monotonic Browser window");
+}
 function id(kind, value) { assert.ok(kinds.includes(kind)); assert.match(value, idPattern[kind]); }
 export function participantSnapshot(info, image) {
   const value = executionParticipant(info, image);
@@ -29,11 +34,11 @@ export async function collectDockerInventory(docker, kind, task, scope) {
   return { kind, scope, code: answer.code, ids };
 }
 
-function eventShape(e) {
+function eventShape(e, paired) {
   const keys = { participant: ["phase", "role", "app", "case", "snapshot"],
     created: ["kind", "id", "owned"], remove: ["kind", "id", "code"], inventory: ["kind", "scope", "code", "ids"],
     command: ["operation", "role", "app", "case", "id", "code"],
-    "browser-window": ["app", "case", "startedAt", "endedAt"] }[e.event];
+    "browser-window": ["app", "case", "startedAt", "endedAt", ...(paired ? ["monotonicWindow"] : [])] }[e.event];
   assert.ok(keys, "unknown native execution event"); exact(e, ["event", "seq", "at", ...keys]);
   time(e.at);
   if (e.event === "command") {
@@ -46,6 +51,7 @@ function eventShape(e) {
   }
   if (e.event === "browser-window") {
     assert.ok(candidates.includes(e.app) && cases.includes(e.case)); time(e.startedAt); time(e.endedAt);
+    if (paired) monotonicBounds(e.monotonicWindow);
     assert.ok(e.startedAt <= e.endedAt && e.endedAt <= e.at); return;
   }
   if (e.event === "participant") {
@@ -83,18 +89,22 @@ function eventShape(e) {
   if (e.event === "created") assert.equal(typeof e.owned, "boolean"); else assert.ok(Number.isInteger(e.code));
 }
 export class ExecutionLedger {
-  constructor(store, { task, commit, startedAt }) {
+  constructor(store, { task, commit, startedAt, monotonicStartedAt }) {
     assert.match(task, /^browser-[a-f0-9-]+$/); assert.match(commit, /^[a-f0-9]{40}$/); time(startedAt);
     this.store = store; this.value = { schema: "native-browser-execution/v2", task, commit, startedAt, endedAt: null, events: [] }; this.closed = false;
+    if (monotonicStartedAt !== undefined) this.value.monotonicWindow = { startedAt: monotonicStartedAt, endedAt: null };
   }
   append(event) {
     assert.equal(this.closed, false); assert.ok(this.value.events.length < 10000);
-    const e = structuredClone({ ...event, seq: this.value.events.length }); eventShape(e);
+    const e = structuredClone({ ...event, seq: this.value.events.length }); eventShape(e, this.value.monotonicWindow !== undefined);
     assert.ok(e.at >= (this.value.events.at(-1)?.at ?? this.value.startedAt));
     this.value.events.push(e); return e;
   }
-  finish({ endedAt }) {
+  finish({ endedAt, monotonicEndedAt }) {
     assert.equal(this.closed, false); time(endedAt); assert.ok(endedAt >= (this.value.events.at(-1)?.at ?? this.value.startedAt));
+    if (this.value.monotonicWindow) {
+      this.value.monotonicWindow.endedAt = monotonicEndedAt; monotonicBounds(this.value.monotonicWindow);
+    }
     this.value.endedAt = endedAt; this.closed = true; return this.store.record("execution", this.value);
   }
 }
@@ -109,7 +119,9 @@ const neverStarted = (stamp) => stamp === "" || typeof stamp === "string" && /^0
 const executionHistory = (snapshot) => snapshot.state.Running || snapshot.state.Pid > 0 || snapshot.restartCount > 0
   || !neverStarted(snapshot.state.StartedAt) || !neverStarted(snapshot.state.FinishedAt) || snapshot.state.Status !== "created";
 export function replayExecution(reader, receipt, { isolated = false } = {}) {
-  const value = reader.json(receipt); exact(value, ["schema", "task", "commit", "startedAt", "endedAt", "events"]);
+  const value = reader.json(receipt), paired = Object.hasOwn(value, "monotonicWindow");
+  exact(value, ["schema", "task", "commit", "startedAt", "endedAt", "events", ...(paired ? ["monotonicWindow"] : [])]);
+  if (paired) { assert.ok(isolated, "Unexpected paired Browser windows outside isolation"); monotonicBounds(value.monotonicWindow); }
   assert.equal(value.schema, "native-browser-execution/v2"); assert.match(value.task, /^browser-[a-f0-9-]+$/); assert.match(value.commit, /^[a-f0-9]{40}$/);
   time(value.startedAt); time(value.endedAt); assert.ok(value.endedAt >= value.startedAt);
   assert.ok(Array.isArray(value.events) && value.events.length <= 10000);
@@ -127,9 +139,10 @@ export function replayExecution(reader, receipt, { isolated = false } = {}) {
     const p = participants.get(id); assert.deepEqual([p.role, p.app, p.case], [e.role, e.app, e.case]);
     p.createdAt = Math.min(p.createdAt, e.at); return p;
   };
-  let at = value.startedAt;
+  const monotonic = paired ? { executionWindow: value.monotonicWindow, processWindows: [] } : null;
+  let at = value.startedAt, monotonicEnd = monotonic?.executionWindow.startedAt;
   value.events.forEach((e, seq) => {
-    eventShape(e); assert.equal(e.seq, seq); assert.ok(e.at >= at && e.at <= value.endedAt); at = e.at;
+    eventShape(e, paired); assert.equal(e.seq, seq); assert.ok(e.at >= at && e.at <= value.endedAt); at = e.at;
     if (e.event === "command") {
       if (["create", "build"].includes(e.operation)) {
         if (e.id === null && e.code === 0) { unidentifiedCreation = true; block("successful-creation-original-id-missing"); }
@@ -147,7 +160,14 @@ export function replayExecution(reader, receipt, { isolated = false } = {}) {
     }
     if (e.event === "browser-window") {
       assert.ok(e.startedAt >= value.startedAt); assert.ok(!processWindows.some((p) => p.app === e.app && p.case === e.case));
-      processWindows.push({ kind: "browser", app: e.app, case: e.case, startedAt: e.startedAt, endedAt: e.endedAt }); return;
+      const window = { kind: "browser", app: e.app, case: e.case, startedAt: e.startedAt, endedAt: e.endedAt };
+      processWindows.push(window);
+      if (monotonic) {
+        assert.ok(e.monotonicWindow.startedAt >= monotonicEnd && e.monotonicWindow.endedAt <= monotonic.executionWindow.endedAt,
+          "Monotonic case window outside Browser execution order");
+        monotonic.processWindows.push({ ...window, ...e.monotonicWindow }); monotonicEnd = e.monotonicWindow.endedAt;
+      }
+      return;
     }
     if (e.event === "participant") {
       const s = e.snapshot;
@@ -222,6 +242,7 @@ export function replayExecution(reader, receipt, { isolated = false } = {}) {
   }
   for (const reason of terminalBlocked) block(reason);
   return { executionWindow: { startedAt: value.startedAt, endedAt: value.endedAt }, processWindows,
+    ...(monotonic && { monotonic }),
     participants: [...participants.values()].map((p) => ({ id: p.id, role: p.role, app: p.app, case: p.case, imageId: p.imageId,
       // Cover the pre-start boundary too, not just the first post-start poll.
       window: p.role === "artifact" && p.createdObserved && p.terminal && !p.artifactExecuted || p.role !== "artifact" && commands.some((e) => e.operation === "start" && e.id === p.id && e.code !== 0)

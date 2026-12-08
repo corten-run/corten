@@ -7,7 +7,7 @@ import { createRequire } from "node:module";
 import { hostname, platform, release } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { browserContainers, browserCpus, candidates, emptyCells, parseOptions, publishPort, retainedFamilies, settings, sha256, validateTargets } from "./contract.mjs";
+import { browserContainers, browserCpus, candidates, emptyCells, evidenceEpochMs, parseOptions, publishPort, retainedFamilies, settings, sha256, validateTargets } from "./contract.mjs";
 import { records as fixtureRecords, writeFixture } from "../marketplace/fixtures.mjs";
 import { createBrowserPlan } from "../workloads/browser.mjs";
 import { runJourney } from "./journey.mjs";
@@ -70,6 +70,9 @@ export function imageEvidence(info, commit) {
     builtCommit, builtDirty, imageSourceVerified: builtCommit === commit && builtDirty === "false",
     buildContextSha256: labels["run.corten.browser.context-sha256"] ?? null };
 }
+// The isolated host sampler and Docker timestamps both use host wall time.
+const executionTime = (isolated) => isolated ? Date.now() : evidenceEpochMs();
+
 export class OwnedDocker {
   #retainedTeardownId;
   constructor(task, ledger = null, isolated = false, browserDockerGate) {
@@ -77,7 +80,7 @@ export class OwnedDocker {
     this.browserDockerGate = browserDockerGate;
     this.participants = new Map(); this.volumes = new Map(); this.imageIds = new Map();
   }
-  record(event) { return this.ledger?.append({ ...event, at: Date.now() }); }
+  record(event) { return this.ledger?.append({ ...event, at: executionTime(this.isolated) }); }
   async acknowledged(operation, meta, args) {
     const retainCreateId = (stdout) => {
       if (operation !== "create" || !/^[a-f0-9]{64}$/.test(stdout ?? "")) return null;
@@ -264,9 +267,9 @@ async function address(id) {
   assert.ok(port, "container's private host port missing"); return `http://127.0.0.1:${port}`;
 }
 async function ready(base, path, interrupted) {
-  const end = Date.now() + settings.startupTimeoutMs;
+  const end = evidenceEpochMs() + settings.startupTimeoutMs;
   let reason = "no response";
-  while (Date.now() < end) {
+  while (evidenceEpochMs() < end) {
     if (interrupted()) throw new Error("interrupted");
     try {
       const r = await fetch(base + path, { signal: AbortSignal.timeout(1000), redirect: "manual" }); await r.arrayBuffer();
@@ -310,7 +313,8 @@ export function groupQualificationPassed(summary, reports, readCell = (cell) => 
 export async function launchNativeChromium(chromium) {
   const executable = chromium.executablePath();
   // Playwright otherwise launches Headless Shell, not the executable we record.
-  const browser = await chromium.launch({ headless: true, executablePath: executable });
+  const browser = await chromium.launch({ headless: true, executablePath: executable,
+    args: ["--enable-automation", "--disable-back-forward-cache"] });
   return { browser, executable };
 }
 
@@ -334,7 +338,7 @@ export async function run(args) {
   const task = `browser-${randomUUID().slice(0, 12)}`;
   const commit = await command("git", ["rev-parse", "HEAD"]);
   const dirty = await command("git", ["status", "--porcelain", "--untracked-files=normal"]);
-  const summary = { schema: recordSchema, group: "fullstack-browser", startedAt: new Date().toISOString(), task, effectivePlan: plan, settings,
+  const summary = { schema: recordSchema, group: "fullstack-browser", startedAt: new Date(executionTime(options.isolated)).toISOString(), task, effectivePlan: plan, settings,
     code: { commit, dirty: Boolean(dirty), status: dirty,
       runnerFiles: Object.fromEntries(readdirSync(here).filter((p) => p.endsWith(".mjs")).sort().map((p) => [p, sha256(readFileSync(join(here, p)))])),
       runnerDiffSha256: sha256(await command("git", ["diff", "HEAD", "--", "bench/fullstack-browser"])) },
@@ -347,7 +351,8 @@ export async function run(args) {
       "No load, production HTTP, repeated timing, build, CPU, memory or instruction qualification"], cleanupFailures: [], failures: [] };
   const save = () => saveSummary(folder, summary);
   save();
-  const store = new EvidenceStore(folder), ledger = new ExecutionLedger(store, { task, commit, startedAt: Date.now() });
+  const store = new EvidenceStore(folder), ledger = new ExecutionLedger(store, { task, commit, startedAt: executionTime(options.isolated),
+    monotonicStartedAt: options.isolated ? evidenceEpochMs() : undefined });
   const readCell = (cell) => cell.evidence === null ? cell : { ...cell, evidence: store.readJSON(cell.evidence) };
   const owned = new OwnedDocker(task, ledger, options.isolated, browserDockerGate);
   const native = summary.native = { schema: "native-browser-run/v2", source: null, sourceBinding: null, inputsBefore: null, inputsAfter: null,
@@ -425,7 +430,7 @@ export async function run(args) {
     const { browser: launched, executable } = await launchNativeChromium(chromium);
     browser = launched;
     native.toolsBefore = store.record("tools-before", captureTools(store, { browserExecutable: executable }));
-    browser.on("disconnected", () => { if (native.browserTerminal) native.browserTerminal.disconnectedAt = Date.now(); });
+    browser.on("disconnected", () => { if (native.browserTerminal) native.browserTerminal.disconnectedAt = evidenceEpochMs(); });
     summary.browser = { engine: "chromium", version: browser.version(), playwright: JSON.parse(readFileSync(createRequire(import.meta.url).resolve("@playwright/test/package.json"))).version,
       executable, executableSha256: sha256(readFileSync(executable)), launch: { headless: true }, scope: "Local Playwright Chromium, no external browser service" };
     for (const app of candidates) {
@@ -461,10 +466,13 @@ export async function run(args) {
           const base = await address(id);
           const before = await inspect(id);
           await ready(base, profile.steps[0].path, () => interrupted);
-          const caseStartedAt = Date.now();
+          const caseStartedAt = executionTime(options.isolated);
+          const monotonicStartedAt = options.isolated ? evidenceEpochMs() : undefined;
           const cell = await runJourney({ browser, app, base, profile, records, readback: targets[app].readback, counters,
             bindingArtifact: summary.bindingArtifacts[app] ?? null, observation: { ...observation, app, case: profile.key, source: profile.source } });
-          owned.record({ event: "browser-window", app, case: profile.key, startedAt: caseStartedAt, endedAt: Date.now() });
+          const monotonicWindow = options.isolated ? { startedAt: monotonicStartedAt, endedAt: evidenceEpochMs() } : undefined;
+          owned.record({ event: "browser-window", app, case: profile.key, startedAt: caseStartedAt, endedAt: executionTime(options.isolated),
+            ...(monotonicWindow && { monotonicWindow }) });
           const after = await inspect(id);
           cell.evidence.provenance = { containerId: id, imageId: before.Image, startedAt: before.State.StartedAt, source: profile.source,
             stillSameProcess: after.State.Running && before.State.StartedAt === after.State.StartedAt && before.RestartCount === after.RestartCount,
@@ -502,8 +510,8 @@ export async function run(args) {
   finally {
     let browserClosed = !browser;
     if (browser) try {
-      native.browserTerminal = { closeStartedAt: Date.now(), contextsBefore: browser.contexts().map((c) => observation.byContext.get(c)?.id ?? null), disconnectedAt: null, closeCompletedAt: null, connectedAfter: null };
-      await browser.close(); native.browserTerminal.closeCompletedAt = Date.now(); native.browserTerminal.connectedAfter = browser.isConnected();
+      native.browserTerminal = { closeStartedAt: evidenceEpochMs(), contextsBefore: browser.contexts().map((c) => observation.byContext.get(c)?.id ?? null), disconnectedAt: null, closeCompletedAt: null, connectedAfter: null };
+      await browser.close(); native.browserTerminal.closeCompletedAt = evidenceEpochMs(); native.browserTerminal.connectedAfter = browser.isConnected();
       browserClosed = native.browserTerminal.connectedAfter === false;
     } catch (e) { summary.cleanupFailures.push(e.message); }
     summary.cleanupFailures.push(...await owned.cleanup(browserDockerGate && (browserClosed ? requestBrowserExecutableSeal : () => { throw new Error(browserSealRefusal); }),
@@ -521,9 +529,10 @@ export async function run(args) {
     try {
       if (source) native.inputsAfter = store.record("inputs-after", captureLiveInputs(store, source));
       if (summary.browser) native.toolsAfter = store.record("tools-after", captureTools(store, { browserExecutable: summary.browser.executable }));
-      native.execution = ledger.finish({ endedAt: Date.now() }); native.manifest = store.seal();
+      const monotonicEndedAt = options.isolated ? evidenceEpochMs() : undefined;
+      native.execution = ledger.finish({ endedAt: executionTime(options.isolated), monotonicEndedAt }); native.manifest = store.seal();
     } catch (error) { summary.failures.push(`Native evidence seal: ${error.message}`); summary.qualificationPassed = false; }
-    summary.finishedAt = new Date().toISOString(); save();
+    summary.finishedAt = new Date(executionTime(options.isolated)).toISOString(); save();
   }
   return summary;
 }

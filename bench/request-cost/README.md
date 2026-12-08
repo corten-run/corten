@@ -64,8 +64,8 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `post-chunked`, `post-chunked-own` | `api`, with `App::own_http1` off and on, respectively | Same route as `post`, with 123456789123456789 in 18 one-byte `text/plain` chunks | 123456789123456792 |
 | `post-chunked-extensions`, `post-chunked-extensions-own` | Same as `post-chunked` | The same chunks with whitespace before a `probe=sample` extension on every size line, including the last | 123456789123456792 |
 | `options-star`, `options-star-own` | `api`, with `App::own_http1` off and on, respectively | `OPTIONS *`, without calling a route | A bodyless 204 with the probe's `Allow`: GET, HEAD, POST, OPTIONS |
-| `connect-tunnel`, `connect-tunnel-own` | Same as `options-star` | An authority-form `CONNECT` to the local probe's address, not opening a tunnel | A length-framed 501, `Not implemented.` |
-| `connect-portless`, `connect-portless-own` | Same as `options-star` | `CONNECT localhost` without the target port | A length-framed 400, `Bad request.`, on the kept connection |
+| `connect-tunnel`, `connect-tunnel-own` | Same as `options-star` | One authority-form `CONNECT` per connection to a probe without a tunnel handler, asking for close on both builds | A length-framed 501, `Not implemented.`, then EOF |
+| `connect-portless`, `connect-portless-own` | Same as `connect-tunnel` | `CONNECT localhost` without the target port, asking for close | A length-framed 400, `Bad request.`, then EOF |
 | `empty-leading-lines`, `empty-leading-lines-own` | Same as `options-star` | 34 CRLFs before a `get` that asks for close | Hyper: length-framed 200 with `3`; Corten: empty 400. Both close |
 | `long-method-head`, `long-method-head-own` | `short-head`: `api` with a 300-byte request head limit | Exactly 300 method bytes, with no request-line suffix | Hyper: empty 431; Corten: empty 501. Both close |
 | `short-method-head`, `short-method-head-own` | Same as `long-method-head` | A 20-byte method and an unfinished target, stopping at the 300-byte head limit | An empty 431 followed by close |
@@ -412,8 +412,8 @@ cmp answers-off/pipeline-own.http answers-on/pipeline-own-strict.http
 
 For the off count, likewise omit `--strict-pipelining` and select `--cases get-own,pipeline-own`.
 Strict JSON readings, captures (including `.unsupported`), and capture digests use a `-strict`
-case suffix and are not ordinary comparison inputs. The hosted comparison uses the standard
-builds and does not select this mode.
+case suffix and are not ordinary comparison inputs. Hosted and release comparisons use the
+standard builds. The count command refuses strict mode with the historical release oracle.
 
 ### Allocator diagnostics
 
@@ -498,14 +498,25 @@ readings out of Git and record the report's conclusions and evidence in the
 release-preparation pull request. If a probe does not build, keep its build log
 and apply the separate documented release procedure; do not report a comparison.
 
+An older build with no `App::own_http1` may not recognize an own-connection-only
+probe mode. For `fin-reply`, the reader checks the switch against the same binary
+in its `check-mode`. The binary must still exit with the exact switch refusal;
+the build's `without` record alone does not count as evidence.
+
 For a case known to answer differently at a specific tag commit, the release
-oracle checks the exact historical expectation on the tag and the ordinary
-expectation on the candidate. It lists the reason and both normalized answer
-digests instead of comparing counts. The rest of the two answers must still
-agree after removing only the declared change and any verified build markers.
-This does not accept a different answer on
-another tag, or exclude a case merely because the tool failed. The exact
-`App::own_http1` capability record and the ordinary refusal still account for
+oracle selects each side's expectation from its exact source history before
+capture. Use a full clone, not a shallow checkout. For the known v0.3.1 responses,
+a candidate with the corresponding change uses the ordinary expectation; a
+patch descended from the tag without that change uses the same historical
+expectation as the tag. The saved pair binds those selections. If the
+expectations match, the collector checks the answers and counts the case on
+both sides. The CONNECT refusal cases use a fresh connection for each request,
+including when both builds keep the historical answer. If expectations differ,
+the report lists the reason and answer digests
+instead of comparing counts, and the remaining bytes must still agree after
+removing only the declared change and any verified build markers. A failed
+answer check never selects a different expectation.
+The exact `App::own_http1` capability record and the ordinary refusal still account for
 cases an older tag cannot run. A candidate that loses the tag's switch support
 refuses the comparison. Other cases must give the same complete answer with
 `Date` and `ETag` masked. To normalize a build-identity difference, the reader
@@ -818,12 +829,13 @@ can name it for these requests rather than write another: its binary is called `
 takes Corten from `../work/crates/corten`. It is started as `<bin> <port> <configuration>`, says
 `READY` on standard error once it listens, and `PROBE_ALLOCATOR` makes it refuse to start under
 another allocator, which a plan's `probe.start` would have to say. Three placement plans have
-been run with it, all on Corten's own HTTP/1.1 connection
-([design Choice 78](../../docs/design.md#choice-own-http1) gives their readings; their records
-are under the tag `evidence/own-http1-on-off-2361`), and each declared that it records no
-placement spread. So the spread such a run records has still not been recorded for this probe.
-Until one is, a difference between two commits of a few tens of instructions, as the 32 to 37
-above, may be where the code was placed and not the change.
+been run with it: the two [connection on/off plans](https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L14839-L14854)
+and the [header-name plan with Corten's connection enabled in both builds](https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L14581-L14589).
+Their records are under the tag `evidence/own-http1-on-off-2361`. None reported the placement
+spread needed to interpret differences in instruction counts between commits. The
+[header-name pilot's spread estimate](https://github.com/corten-run/corten/blob/4ef809bf642e65c7cefb774910d5db86c18018a3/own-http1-on-off-2361/own-http1-head-names/run/getbrowser-pilot/results/report.md#L9-L11)
+sized its cycle run; it does not settle that question. A difference of a few tens of
+instructions, as the 32 to 37 above, may be where the code was placed and not the change.
 
 ## The hosted job
 

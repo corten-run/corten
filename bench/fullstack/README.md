@@ -1493,7 +1493,9 @@ three runs:
    Browser's separate `bench/browser/results/<round>/` path and direct local runs are unchanged.
    The upload leaves out the working tree's own
    `results-<round>.progress` and `results-<round>.log` files, and `droplet.mjs` refuses an
-   archive that holds one, as the clear comes before the upload is unpacked.
+   archive that holds one, as the clear comes before the upload is unpacked. Each launch builds,
+   checks and sends its own temporary archive, even if another host launches from the same tree.
+   The launcher removes its archive after the transfer or on failure or Ctrl-C.
    Without custom `TAR_OPTIONS`, the launcher uses those case-sensitive exclusions for untracked
    files when checking image provenance. Tracked changes, staged changes and untracked files with
    a different case still count.

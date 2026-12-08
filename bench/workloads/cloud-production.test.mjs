@@ -1950,7 +1950,7 @@ for (const file of ["results.tgz", "failed-setup-host.json"]) {
 }
 
 test("an approved single-group POST uses the exact SSH policy already saved in the launch state", async (t) => {
-  for (const [group, policy, interval] of [["json-api", true, 10], ["fullstack-browser", "browser-5s", 5], ["catalog-page", undefined]]) {
+  for (const [group, policy, interval] of [["json-api", "browser-5s", 5], ["fullstack-browser", "browser-5s", 5], ["catalog-page", undefined]]) {
     const g = groupProduction(t, {}, group), { h, deps } = g.p, fake = deps.providerRequest, posts = [];
     deps.providerRequest = async (request) => {
       if (request.method !== "POST") return fake(request);

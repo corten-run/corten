@@ -36,7 +36,7 @@
 //!
 //! ```rust,ignore
 //! let said = refs();
-//! <dialog on:connect={dialog::modal(target)} on:corten:error={dialog::failed(event, target, said)}>
+//! <dialog on:connect={dialog::modal(target, signal)} on:corten:error={dialog::failed(event, target, said)}>
 //!     <FailedAlert said={said} emphasis={AlertEmphasis::Soft}>
 //!         <p>{t.not_saved()}</p>
 //!     </FailedAlert>
