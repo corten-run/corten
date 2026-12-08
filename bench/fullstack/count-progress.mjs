@@ -35,7 +35,7 @@ export function countRestartError(progress, bootId) {
 }
 const BOOT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-// Keep the entire observation small enough to pass back as one shell argument at the clear.
+// Bound what the controller and start guard read. The final clear compares a digest.
 export const journalBudget = 32_768;
 export const journalName = "results-[A-Za-z0-9._-]+\\.progress";
 

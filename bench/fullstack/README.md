@@ -1450,7 +1450,9 @@ three runs:
    conflicting launch and rereads all count journals before notifying systemd it is ready. An old
    checkout resumed with `--from` cannot substitute its own guard. A refused guard starts no
    workload and does not acknowledge readiness. Use a current controller for all launches on the
-   same host; older controllers do not share this launch reservation.
+   same host; older controllers do not share this launch reservation. A retained
+   `launch-<round>.lock` from an older controller refuses launch and automatic restart. Verify
+   the old controller and benchmark unit are stopped before clearing that legacy reservation.
    Reuse refuses a different installed or loaded standalone benchmark unit rather than assuming
    it uses the new lock. Use a fresh droplet or independently retire that service before reusing
    the checkout. The original unit can be relaunched after the existing stop and disable checks;

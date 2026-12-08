@@ -594,14 +594,27 @@ test("an installed round cannot start after the last journal scan and before the
       'printf "%s\\n" "$snapshot"',
     ].join("\n");
     const sh = (/** @type {string} */ command) => spawnSync("bash", ["-c", command], { encoding: "utf8", timeout: 5000 });
+    // The saved snapshot must not be duplicated into the shell command when it is large.
+    writeFileSync(join(checkout, "results-r3.progress"), "t end count\n".repeat(1_700));
     const first = sh(custody(false));
     assert.equal(first.status, 0, first.stderr);
+    assert.equal(relaunchError(first.stdout), null);
+    assert.ok(first.stdout.length > 27_000);
     const clear = (/** @type {string} */ clear, tryPeer = false) => sh(clearAfterCustody({ lock, token: "ours", custody: custody(tryPeer), expected: first.stdout, clear }));
     // Reverse ordering: a round that already owns the gate prevents even the final scan.
     const blocked = sh(`exec 8<${quote(state)}; flock -nx 8 || exit 99; bash -c ${quote(clearAfterCustody({ lock, token: "ours", custody: custody(true), expected: first.stdout, clear: "exit 99" }))}`);
     assert.equal(blocked.status, 4, blocked.stderr);
     assert.match(blocked.stderr, /the shared benchmark checkout is in use/);
     assert.ok(!existsSync(attempted));
+
+    const legacy = join(state, "launch-r4.lock");
+    symlinkSync("old-controller", legacy);
+    assert.match(sh(start).stderr, /legacy launch reservation/);
+    assert.ok(!existsSync(ready) && !existsSync(started));
+    assert.match(clear("exit 99").stderr, /legacy launch reservation/);
+    assert.ok(existsSync(checkout));
+    assert.equal(readlinkSync(legacy), "old-controller");
+    rmSync(legacy);
 
     // The same installed unit can run when the gate is free. A contention result must not be a
     // missing executable or an ordinary failure of the peer script.
@@ -663,6 +676,16 @@ test("journal inventory distinguishes a genuinely missing directory from a hidde
     if (existsSync(restricted)) chmodSync(restricted, 0o755);
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("the final clear of a large admitted journal inventory fits a Windows SSH argument", () => {
+  const boot = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+  const progress = Buffer.from("t end count\n".repeat(1_700)).toString("base64");
+  const expected = `${boot}\nprogress-v1\nresults-r1.progress ${progress}\nend progress\n`;
+  assert.equal(relaunchError(expected), null);
+  assert.ok(expected.length > 27_000);
+  const clear = clearAfterCustody({ lock: launchLock(), token: "ours", custody: "cat /tmp/snapshot", expected, clear: ":" });
+  assert.ok(clear.length < 8_192, `the final clear script embeds ${clear.length} characters`);
 });
 
 test("a launch's lock is taken by one launch at a time, and the clear runs only under it, after a custody check that reads as the first did", { skip: process.platform === "win32" && "needs ln -s and readlink" }, () => {
@@ -754,7 +777,7 @@ test("startUnit says its start settled only when systemctl start succeeded, and 
     const bin = join(root, "bin");
     mkdirSync(bin);
     writeFileSync(join(bin, "systemctl"), fakeSystemctl, { mode: 0o755 });
-    const lock = join(root, "launch-r1.lock");
+    const lock = join(root, "launch.lock");
     symlinkSync("launch-a", lock);
     const log = join(root, "systemctl.log");
     const run = (/** @type {Record<string, string>} */ fake, token = "launch-a") => {
@@ -1056,6 +1079,21 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
     assert.ok(!first.units.includes("start corten-bench-r2"));
     assert.equal(first.status, 0, first.stderr);
     assert.ok(first.started);
+
+    for (const oldName of ["launch-r1.lock", "launch-r2.lock"]) {
+      const setup = prepare({ fast: true, fake: { FAKE_LOAD: "not-found" } });
+      mkdirSync(dirname(lock));
+      const oldLock = join(dirname(lock), oldName);
+      symlinkSync("earlier-controller", oldLock);
+      const refused = outcome(spawnSync(process.execPath, setup.argv, { ...setup.options, timeout: 120_000 }));
+      assert.notEqual(refused.status, 0);
+      assert.match(refused.stderr, /legacy launch reservation/);
+      notStarted(refused, oldName);
+      assert.ok(!refused.downloaded && !refused.deleted);
+      assert.deepEqual(refused.units, [], "legacy custody must refuse before touching a unit");
+      assert.equal(readlinkSync(oldLock), "earlier-controller");
+      assert.equal(target(), null);
+    }
 
     const peer = launch({ peer: unfinished(bootId) });
     assert.notEqual(peer.status, 0, peer.stdout);

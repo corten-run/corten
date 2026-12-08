@@ -2,6 +2,7 @@
 // steps, run-all.mjs's calls with their time limits, where a stopped round goes on, and the systemd
 // unit a round runs under on a droplet. No side effects.
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { fstatSync, readSync, writeSync } from "node:fs";
 import { posix } from "node:path";
 import { HALT_EXIT } from "./count-perf.mjs";
@@ -541,6 +542,16 @@ export function uploadedSourceDirty(cwd, env = process.env) {
   return result.stdout.split("\0").some(row => row !== "" && (customTar || !row.startsWith("?? ") || !excludedRoundOutput(row.slice(3))));
 }
 
+/** Refuse unresolved per-round reservations from controllers predating the host-wide lock. */
+const legacyLaunchFence = (/** @type {string} */ lock) => {
+  const gate = quote(posix.dirname(lock));
+  return [
+    `[ -d ${gate} ] && [ ! -L ${gate} ] || { echo "standalone launch reservations could not be read" >&2; exit 4; }`,
+    `legacy=$(find ${gate} -mindepth 1 -maxdepth 1 -name 'launch-*.lock' -print -quit) || { echo "standalone launch reservations could not be read" >&2; exit 4; }`,
+    `[ -z "$legacy" ] || { echo "a legacy launch reservation remains; verify the old controller and unit are stopped before clearing it" >&2; exit 4; }`,
+  ].join("\n");
+};
+
 /**
  * Takes the launch lock for `token`, or exits 3 with how to clear it when another launch holds it
  * or something else is at its path (a directory or file, which `rm` alone may not remove). One this
@@ -551,6 +562,7 @@ export function uploadedSourceDirty(cwd, env = process.env) {
  */
 export const takeLaunch = (lock, token) => [
   `mkdir -p ${quote(lock.slice(0, lock.lastIndexOf("/")) || "/")} || exit 1`,
+  legacyLaunchFence(lock),
   `ln -sT ${quote(token)} ${quote(lock)} 2>/dev/null`,
   `if [ "$(readlink ${quote(lock)} 2>/dev/null)" != ${quote(token)} ]; then`,
   `  echo "the launch lock ${lock} is held ($(readlink ${quote(lock)} 2>/dev/null || echo 'not a link: something else is at its path')): another droplet.mjs is launching on this host, or one stopped part way through its launch. When none is and no benchmark unit is running or queued, remove it on the droplet (rm ${lock}) and launch again" >&2`,
@@ -590,7 +602,10 @@ export const startSettled = (output) => /^start settled 0$/m.test(output.replace
  * @param {string} lock
  * @param {string} token
  */
-export const ownsLaunch = (lock, token) => `[ "$(readlink ${quote(lock)} 2>/dev/null)" = ${quote(token)} ] || { echo "this launch no longer holds ${lock}: another launch may have started since, so this one stops" >&2; exit 4; }`;
+export const ownsLaunch = (lock, token) => [
+  `[ "$(readlink ${quote(lock)} 2>/dev/null)" = ${quote(token)} ] || { echo "this launch no longer holds ${lock}: another launch may have started since, so this one stops" >&2; exit 4; }`,
+  legacyLaunchFence(lock),
+].join("\n");
 
 /**
  * Releases the launch lock if `token` holds it (and the clear marker it left), then fails unless
@@ -618,7 +633,8 @@ export const releaseLaunch = (lock, token) => [
 export const clearAfterCustody = ({ lock, token, custody, expected, clear }) => {
   const marker = quote(`${lock}.cleared`);
   // A command substitution drops trailing line breaks, from both sides alike.
-  const want = Buffer.from(expected.replaceAll("\r\n", "\n").replace(/\n+$/, "")).toString("base64");
+  // Send a digest rather than the inventory back in an SSH argument.
+  const want = createHash("sha256").update(expected.replaceAll("\r\n", "\n").replace(/\n+$/, "")).digest("hex");
   return [
     ownsLaunch(lock, token),
     `if [ "$(cat ${marker} 2>/dev/null)" = ${quote(token)} ]; then exit 0; fi`,
@@ -626,8 +642,9 @@ export const clearAfterCustody = ({ lock, token, custody, expected, clear }) => 
     `exec 9<${quote(posix.dirname(lock))} || exit 4`,
     `flock -nx 9 || { echo "the shared benchmark checkout is in use or its lock could not be acquired, so nothing is cleared" >&2; exit 4; }`,
     `now=$(bash -c ${quote(custody)}) || { echo "the round's unit could not be confirmed stopped and disabled, as the launch's custody check read it, at its clear (above), so nothing is cleared" >&2; exit 4; }`,
-    `want=$(printf '%s' ${quote(want)} | base64 -d) || exit 1`,
-    `[ "$now" = "$want" ] || { echo "the round's unit or progress journal inventory changed between the launch's custody check and its clear, so nothing is cleared" >&2; exit 4; }`,
+    `actual=$(printf '%s' "$now" | sha256sum) || { echo "could not hash the custody observation, so nothing is cleared" >&2; exit 4; }`,
+    `[ "\${actual%% *}" = ${quote(want)} ] || { echo "the round's unit or progress journal inventory changed between the launch's custody check and its clear, so nothing is cleared" >&2; exit 4; }`,
+    ownsLaunch(lock, token),
     `(${clear}) || exit 1`,
     `printf '%s' ${quote(token)} > ${marker} || exit 1`,
   ].join("\n");
@@ -841,6 +858,7 @@ export function launchGuard({ token, progressDir = "/bench/bench/fullstack", gat
   ].join("\n");
   return [
     "set -eu -o pipefail",
+    legacyLaunchFence(launchLock(gate)),
     `if [ -L ${lock} ]; then`,
     `  owner=$(readlink -- ${lock}) || exit 4`,
     `  [ "$owner" = ${quote(token)} ] || { echo "standalone start refused: another launch owns the checkout" >&2; exit 4; }`,
