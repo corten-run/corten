@@ -11997,8 +11997,7 @@ rules something out.
     replace a final informational status other than `101` with an empty `500`: hyper writes that
     replacement as HTTP/1.1, and Corten's own connection uses the request's version. A `101`
     or a `2xx` to `CONNECT` so marked is then held to what one marked HTTP/1.1 is: a switch that
-    passes the checks under Protocol switches below starts, and Corten's own connection still
-    answers a tunnel with its `501`.
+    passes the checks under Protocol switches below starts, and a tunnel must still be admitted.
     Until then, to a request other than HTTP/1.0,
     it panicked the task of a connection hyper served (the switch off, or a connection handed
     to it); to an HTTP/1.0 request it did not, since hyper rewrites the version to HTTP/1.0
@@ -12014,9 +12013,11 @@ rules something out.
     the `500` need not end a kept connection at once
     ([#2391 A handler's answer marked with a version HTTP/1.1 cannot carry (HTTP/3, HTTP/0.9) panics hyper's connection task on the default connection, where Corten's own connection refuses it](https://github.com/corten-run/corten/issues/2391)).
     `a_response_version_http1_cannot_say_is_written_as_http11` compares each case with the same
-    answer marked HTTP/1.1 on that connection. Ordinary replies and a `101` from Corten's
-    `Upgrade` helper and a successful `App::connect` tunnel run on both connections. A raw
-    `101` runs only on hyper.
+    answer marked HTTP/1.1 on that connection. The test exercises ordinary replies, a `101` from
+    Corten's `Upgrade` helper and a successful `App::connect` tunnel on both connections. It
+    exercises a raw `101` only on hyper's reference. Corten never switches on a raw `101`:
+    without the helper's marker a switch offer gets a `500`; without an offer on HTTP/1.1 it
+    sends just the head and closes.
     Coercion costs every answer one comparison of its version, which on this connection replaces
     the same comparison in the head's writer.
 

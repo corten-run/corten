@@ -38,8 +38,8 @@
 //! What hyper does not refuse and the grammar has is not refused here either: a size with any
 //! number of zeros before it, and a trailer of any name (trailers are a frame of their own behind
 //! the body's bytes and are never made headers of the request, so `Content-Length` there frames
-//! nothing). A size line has no limit of its own on hyper's connection beyond its extensions' and
-//! a size that fits 64 bits. Here the zeros before a size's first other digit and the spaces and
+//! nothing). Hyper's reference parser requires the size to fit in 64 bits and limits extensions,
+//! but has no separate size-line limit. Here the zeros before a size's first other digit and the spaces and
 //! tabs before a `;` are counted with the extensions' bytes, against the same 16 KiB a body, so
 //! a client cannot send framing that brings no byte of the body without end. They are not kept as
 //! bytes of their own, but they are read into the same allocation as the pieces the app is given

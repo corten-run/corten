@@ -1344,7 +1344,9 @@ impl<M: Middleware> App<M> {
     /// so small answers can share one write. This does not change the read-ahead limits.
     ///
     /// Without strict ordering, handlers in a pipeline can run before earlier answers flush,
-    /// even for a client that reads nothing. Bound costly or state-changing work accordingly.
+    /// even for a client that reads nothing. Strict ordering is not a limit on how much work a
+    /// client can request. Even a single complete request can run after the client's clean TCP
+    /// half-close (FIN). Bound costly or state-changing work per client or by concurrency.
     /// A successful flush does not mean the client read the answer. This is not a guarantee
     /// that a retried request runs only once.
     pub fn strict_pipelining(mut self, enabled: bool) -> Self {

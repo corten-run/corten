@@ -434,13 +434,13 @@ merged code. The first placement runs predate the revised handoff and the readin
 here. Later plans measured cycles for a small fixed-length body, a body in small chunks and
 bodyless requests, and separately for the 16-answer flush limit. None measures latency.
 
-Corten's own connection now takes common browser header names by their bytes, without changing
-which names it accepts or how an app reads them. With the switch on in both builds,
-[`bench/request-cost`](../../bench/request-cost/README.md) measured `dfc2ea497` against
-`a68bf1b5c`: `get-browser-own` went from 23,497 to 22,172 instructions per request (5.64%
-fewer) and 16 to 13 allocations; the compressed `page-browser-own` went from 211,055 to
-209,734 instructions (0.63% fewer) and 23 to 20 allocations. The switch-off server does not
-use this path. The two earlier idle-memory misses stand as published in
+Corten's own connection takes common browser header names by their bytes, without changing
+which names it accepts or how an app reads them. In the historical comparison, both builds
+used Corten's connection. [`bench/request-cost`](../../bench/request-cost/README.md) measured
+`dfc2ea497` against `a68bf1b5c`: `get-browser-own` went from 23,497 to 22,172 instructions per
+request (5.64% fewer) and 16 to 13 allocations; the compressed `page-browser-own` went from
+211,055 to 209,734 instructions (0.63% fewer) and 23 to 20 allocations. The former hyper serving
+path did not use this code. The two earlier idle-memory misses stand as published in
 [Choice 78](../design.md#choice-own-http1); the current allocator live-byte medians were unchanged.
 The [maintainer's ruling on 2026-11-29](https://github.com/corten-run/corten/pull/2233#issuecomment-7253336178)
 decides the counted lane for the header-name change without reclassifying either reading.
@@ -548,8 +548,8 @@ first two are what HTTP requires, and the last two are Corten's choice where HTT
 4. by Corten's choice too, of the rest of a request-target, which HTTP says a server should
    answer with a `400` or a redirect when it is invalid: a byte outside ASCII in its path or
    query (`/café` from a client that sends it as typed; a browser sends `/caf%C3%A9`, which is
-   answered), which no URI holds (a fragment is taken off before the check reads the target, on
-   both connections, so `/spec#café` is answered as `/spec`), and `*` with any method but
+   answered), which no URI holds (Corten strips a fragment before the check reads the target,
+   so `/spec#café` is answered as `/spec`), and `*` with any method but
    `OPTIONS`, the one it is for
    ([RFC 9112](https://www.rfc-editor.org/rfc/rfc9112#section-3.2.4), 3.2.4).
 
