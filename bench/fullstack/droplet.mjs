@@ -17,7 +17,7 @@
 //     after; its droplet is destroyed only once a snapshot after the download still reads so.
 //   --attach: wait for a round already started and download it (then destroy its droplet).
 //   --from <step>: resume a stamped full-stack checkout on the droplet and keep its earlier results.
-//   --stall <minutes>: how long a droplet may not answer before it is power-cycled (default 15).
+//   --stall <minutes>: how long the watch waits for an unresponsive droplet (default 15).
 //   --suite live: run bench/live (run.mjs, then summarize.mjs) instead; results in bench/live/results.
 //   --apps <a,b,..>: a full-stack round of only these apps (BENCH_APPS on the droplet), to measure a
 //     few against each other without the hours all of them take (r14's eighteen: 6.3 from cold
@@ -43,14 +43,14 @@
 // only when that directory is absent. Its raw output is then packed into raw.tar.xz (pack.mjs).
 // A droplet this creates is destroyed once its
 // round has ended (finished or stopped short, after the download) or when it fails before the round
-// starts, unless --keep; a droplet passed with --host never is.
+// starts with host custody and an ended unit confirmed, unless --keep; a droplet passed with
+// --host never is.
 // The round does not need this machine once it has started: it runs on the droplet under a systemd
 // unit, corten-bench-<round>. A full-stack round runs run-all.mjs --unattended, which gives every
 // call a time limit, and the droplet's kernel reboots it when it locks up (r8's did, #466): the
 // unit starts again at boot and the round goes on from the step after the one it was in, which is
-// marked skipped (in the build step, it goes on with the app after the one that was building). A
-// droplet that stops answering for --stall minutes while this waits or collects is power-cycled,
-// which does the same.
+// marked skipped (in the build step, it goes on with the app after the one that was building).
+// A watcher that has lost contact cannot confirm exclusive custody and never power-cycles it.
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, rmSync } from "node:fs";
@@ -152,7 +152,7 @@ let dropletId = null;
 let runTag = null;
 // Whether this run may destroy the droplet when it stops: before the round starts, and once it has
 // ended. A round that is running is never destroyed from here (it goes on by itself).
-let mayDestroy = true;
+let mayDestroy = false;
 // Launch and collection reserve the same host, with distinct tokens.
 const lock = launchLock();
 let lockHeld = false;
@@ -214,7 +214,7 @@ const destroy = () => {
     let deleted = false;
     for (let i = 0; i < 3 && !deleted; i += 1) {
       if (i) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, minute);
-      if (watchedEnd && !stillEnded(watchedEnd, i ? "the failed deletion" : "the final pre-delete check")) {
+      if (!stillEnded(watchedEnd, i ? "the failed deletion" : "the final pre-delete check")) {
         mayDestroy = false;
         process.exitCode = 3;
         return;
@@ -223,7 +223,10 @@ const destroy = () => {
       deleteDispatched = true;
       deleted = run("doctl", ["compute", "droplet", "delete", dropletId, "--force"], { allowFail: true, timeout: minute }).status === 0;
     }
-    if (!deleted) console.log(`could not delete droplet ${dropletId}: delete it with doctl compute droplet delete ${dropletId} --force`);
+    if (!deleted) {
+      console.log(`could not delete droplet ${dropletId}: the reservation is retained; reconcile exact host custody and deletion before retrying`);
+      if (!process.exitCode) process.exitCode = 3;
+    }
     else dropletId = null;
   }
   // The run's own tag, once its droplet is gone (best effort: an empty tag costs nothing).
@@ -462,7 +465,8 @@ const launch = async () => {
     const created = run("doctl", ["compute", "droplet", "create", name, "--size", slug, "--region", flag("region", "sfo2") ?? "sfo2",
       "--image", "ubuntu-24-04-x64", "--ssh-keys", key, "--tag-names", `corten-bench,${runTag}`, "--wait", "--format", "ID,PublicIPv4", "--no-header"], { quiet: true, allowFail: true, timeout: 10 * minute });
     if (created.status !== 0) {
-      // The droplet may exist even though the call failed or timed out: find it so it is deleted.
+      // The droplet may exist even though the call failed or timed out. Identify it for the
+      // operator, but we have no host custody for an automatic deletion.
       const ours = run("doctl", ["compute", "droplet", "list", "--tag-name", runTag, "--format", "ID", "--no-header"], { quiet: true, allowFail: true, timeout: minute });
       const ids = ours.status === 0 ? ours.stdout.split("\n").map((l) => l.trim()).filter(Boolean) : [];
       if (ids.length === 1) dropletId = ids[0];
@@ -483,9 +487,9 @@ const launch = async () => {
   // From here until the round's unit has started, this launch holds the host's launch lock on the
   // droplet (round.mjs, launchLock): another launch on this host refuses there, and every step
   // below that changes the droplet first checks the lock is still this one's (but the upload, which
-  // only writes src.tgz for a step that does to unpack). A failure releases it; an interrupt
-  // (Ctrl-C), whose step may still be running there, or a start not acknowledged leaves it, with
-  // how to remove it.
+  // only writes src.tgz for a step that does to unpack). An ordinary pre-start failure keeps it
+  // through any deletion of a created droplet. After a live interrupt or unacknowledged start,
+  // the lock is left with instructions to check and reconcile it.
   const token = `${hostname().replace(/[^A-Za-z0-9._-]/g, "_")}-${process.pid}-${randomUUID()}`;
   const owns = ownsLaunch(lock, token);
   let started = false;
@@ -673,7 +677,19 @@ const launch = async () => {
       mayDestroy = false;
     }
     if (startUnknown) console.log(`the start of ${unitName} on the droplet at ${host} was not acknowledged, so whether round ${round} is running is not known and the launch lock ${lock} is left there, as is the droplet (below). Check read-only with ssh root@${host} systemctl status ${unitName} and ssh root@${host} systemctl list-jobs, and do not run --collect until the unit is running, or no start job for it is queued and it is inactive or failed: --collect waits for the unit to read inactive or failed with no job queued for it, but a start still waiting its turn at the droplet's flock, not yet queued, reads as a stopped round, and --collect then downloads partial results and deletes the droplet. Once no droplet.mjs is launching there and no standalone benchmark unit is running or queued, remove the lock with ssh root@${host} rm ${lock}`);
-    else if (!started) await releaseLock(token);
+    else if (!started) {
+      if (dropletId && !keep && !custodyRefused) {
+        // The launch has not sent a start. Keep its original token through the same ended-unit,
+        // peer-unit and ownership checks used by collection, including immediately before DELETE.
+        collectionToken = token;
+        watchedEnd = readEnded();
+        mayDestroy = watchedEnd !== null;
+        if (!mayDestroy) {
+          custodyRefused = true;
+          custodyUnconfirmed = "could not confirm the ended unit and original reservation for failed-launch cleanup";
+        }
+      } else await releaseLock(token);
+    }
     throw e;
   } finally {
     discardUpload();
@@ -705,15 +721,12 @@ const find = () => {
 // that has ended ended: a line printed before the unit's process exits, or one a round resumed
 // with --from kept from an earlier run, is read while the unit is still active, and is not taken
 // as the round's end.
-// A droplet that does not answer for `stall`
-// (and is not cut off from here: DigitalOcean answers) is power-cycled, at most twice; a full-stack
-// round goes on by itself after that. --collect waits that long too, and gives up (leaving the
-// droplet) only when DigitalOcean cannot be reached either.
+// A watch that loses contact for `stall` cannot distinguish a hung host from a transport fault
+// or confirm exclusive custody. It gives up without attempting an out-of-band reboot.
 const watch = async (/** @type {boolean} */ once) => {
   let shown = 0;
   let silentSince = /** @type {number | null} */ (null);
   let silentPolls = 0;
-  let cycles = 0;
   let stopped = 0;
   let unreadableSaid = false;
   for (let poll = 0; ; poll += 1) {
@@ -755,27 +768,11 @@ const watch = async (/** @type {boolean} */ once) => {
     silentSince ??= Date.now();
     silentPolls += 1;
     if (Date.now() - silentSince < stall || silentPolls < 3) continue;
-    if (collect || attach) throw new Error(`the droplet at ${host} did not answer the watch; this controller has no authority to reboot it`);
-    // A network problem here looks the same as a hung droplet: only a droplet that DigitalOcean
-    // can be reached past is restarted.
-    if (run("doctl", ["account", "get"], { quiet: true, allowFail: true, timeout: minute }).status !== 0) {
-      if (once || Date.now() - silentSince > 4 * 60 * minute) throw new Error(`neither the droplet at ${host} nor DigitalOcean answers from here`);
-      console.log("neither the droplet nor DigitalOcean answers from here: waiting for the network");
-      continue;
-    }
-    const why = `it has not answered for ${Math.round((Date.now() - silentSince) / minute)} minutes`;
-    if (suite !== "fullstack" || cycles >= 2) throw new Error(`the droplet at ${host} is stuck: ${why}`);
-    const id = dropletId ?? tagged().find(([, , ip]) => ip === host)?.[0];
-    if (!id) throw new Error(`the droplet at ${host} is stuck (${why}) and no corten-bench droplet has that address to power-cycle`);
-    cycles += 1;
-    console.log(`the droplet is stuck, ${why}: power-cycling droplet ${id}; the round goes on from the next step (or the next app's build)`);
-    run("doctl", ["compute", "droplet-action", "power-cycle", id, "--wait"], { quiet: true, allowFail: true, timeout: 10 * minute });
-    silentSince = null;
-    silentPolls = 0;
-    if (once && (await answers(60))) return { state: "running", end: null };
+    throw new Error(`the droplet at ${host} did not answer the watch; this controller has no authority to reboot it`);
   }
 };
 
+let watching = false;
 try {
   if (collect || attach) {
     mayDestroy = false;
@@ -787,6 +784,7 @@ try {
       process.exit(0);
     }
   }
+  watching = true;
   const { state, end } = await watch(collect);
   if (suite === "fullstack" && end) watchedEnd = end;
   // The watch has seen the round end: a start whose unit was not then read as active is settled.
@@ -864,7 +862,7 @@ try {
   // Only a round whose unit reads ended (inactive or failed with no job queued, in two snapshots
   // that agree) before the download and the same after it is downloaded from and destroyed: a
   // watch that lost the droplet for a while says nothing of whether the round is still running.
-  if (!collect && !mayDestroy && !startUnknown && !startUnconfirmed) {
+  if (watching && !collect && !mayDestroy && !startUnknown && !startUnconfirmed) {
     const why = String(/** @type {any} */ (e).message).split("\n")[0];
     const seen = endedNow();
     if (seen === null) console.log(`the round could not go on (${why}), and ${unitName} on the droplet at ${host} could not be confirmed ended (inactive or failed with no job queued, in two snapshots that agree): it is not ended, or could not be read, so nothing is downloaded and the droplet is left as it is${deleteHint()}`);
@@ -878,7 +876,10 @@ try {
       }
     }
   }
-  if (!mayDestroy) leftRunning();
+  if (!mayDestroy) {
+    if (dropletId && !watching && !startUnknown && !keep) console.log(`droplet ${dropletId} was not deleted; reconcile its exact host and reservation before cleanup`);
+    else leftRunning();
+  }
   throw e;
 } finally {
   destroy();

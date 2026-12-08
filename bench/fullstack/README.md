@@ -1522,9 +1522,12 @@ three runs:
    Without custom `TAR_OPTIONS`, the launcher uses those case-sensitive exclusions for untracked
    files when checking image provenance. Tracked changes, staged changes and untracked files with
    a different case still count.
-   A droplet that does not answer for 15 minutes during its original attached Fullstack launch
-   can be power-cycled with the same effect. Separate `--attach` and `--collect` commands do not
-   reboot an unresponsive host. If the unit restarts, the step it was in is skipped
+   If the watch stops receiving answers, the launcher, `--attach`, and `--collect` give up after
+   the `--stall` interval (15 minutes by default). None reboots the host: a lost reply does not
+   prove it hung or that this controller still holds it. After an ordinary pre-start failure,
+   deleting a created host still requires the original launch reservation and an ended unit at
+   each attempt. An unacknowledged deletion leaves the reservation and reports failure.
+   If the unit restarts, the step it was in is skipped
    (in the build step, only the app that was building; the full comparison only: `--suite live`
    and `--suite browser` start no further), named in `run.log` and in `summary.json`
    (`skipped`), and its results are partly or
