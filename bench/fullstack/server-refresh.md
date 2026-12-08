@@ -5,6 +5,15 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Laravel development tools, 2026-12-07
+
+Both Laravel Composer locks move [Pao](https://packagist.org/packages/laravel/pao)
+from 1.1.5 to 1.1.6, using the already-locked agent detector 2.0.5. Only that
+`packages-dev` entry changes in each lock. Both production images install with
+`--no-dev`, so their installed Composer package set is unchanged, though future
+builds record the new lockfile. PHPUnit stays on 12: the current PHPUnit 13
+requires PHP 8.4.1 or newer, while the Fullstack app still declares PHP 8.3 support.
+
 ## Base image re-pin, 2026-12-05
 
 The Docker Official Images' Linux/amd64 manifests show a newer Debian 13.8 base
