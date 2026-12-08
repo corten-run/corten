@@ -974,6 +974,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       'case "$*" in "compute droplet delete"*) if [ -n "$FAKE_CHANGE_ON_DELETE" ]; then printf "t finished %s\\n" "$FAKE_CHANGE_ON_DELETE" > "$FAKE_REMOTE/bench/bench/fullstack/results-r1.progress"; exit 1; fi ;; esac',
       'case "$*" in "compute droplet delete"*) if [ -f "$FAKE_DELETE_HOOK" ]; then sh "$FAKE_DELETE_HOOK"; rm -- "$FAKE_DELETE_HOOK"; exit 1; fi ;; esac',
       'case "$*" in "compute droplet delete"*) if [ -n "$FAKE_DELETE_OWNER" ]; then readlink "$FAKE_REMOTE/lock/launch.lock" > "$FAKE_DELETE_OWNER"; fi ;; esac',
+      'case "$*" in "compute droplet delete"*) if [ -n "$FAKE_DELETE_ALWAYS_FAIL" ]; then exit 1; fi ;; esac',
       'case "$*" in "account get"*|"compute droplet-action power-cycle"*) [ -n "$FAKE_DOCTL_ACCOUNT" ] && exit 0 ;; esac',
       'case "$*" in',
       '  "compute droplet list"*) [ -z "$FAKE_DOCTL_LIST" ] || echo "$FAKE_DOCTL_LIST" ;;',
@@ -999,7 +1000,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
     const lock = join(remote, "lock", "launch.lock");
     const target = () => { try { return readlinkSync(lock); } catch { return null; } };
     // With `fast`, droplet.mjs waits no minute between the tries of a step (its retry).
-    const fastTimers = `data:text/javascript,${encodeURIComponent("const wait = globalThis.setTimeout; globalThis.setTimeout = (f, ms, ...a) => wait(f, ms === 60_000 ? 0 : ms, ...a);")}`;
+    const fastTimers = `data:text/javascript,${encodeURIComponent("const wait = globalThis.setTimeout; globalThis.setTimeout = (f, ms, ...a) => wait(f, ms === 60_000 ? 0 : ms, ...a); const block = Atomics.wait; Atomics.wait = (a, i, v, ms) => block(a, i, v, ms === 60_000 ? 0 : ms);")}`;
     /** @typedef {{ progress?: string | null, peer?: string, extra?: string[], hook?: string, held?: string, fake?: Record<string, string>, fast?: boolean, create?: boolean, detach?: boolean, log?: string, collect?: boolean, stamped?: boolean }} Setup */
     // Lays out the droplet for a launch and returns droplet.mjs's arguments and environment. With
     // `create`, the launch creates its droplet (doctl's stand-in) rather than reusing it with --host.
@@ -1455,6 +1456,54 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       assert.equal(r.status, 3, r.stdout + r.stderr);
       assert.ok(r.downloaded && !r.deleted);
       assert.equal(target(), "other-controller");
+    });
+    const prepareSuiteCollection = (/** @type {"live" | "harden" | "browser"} */ suite) => {
+      const { argv, options } = prepare({ collect: true, fast: true, log: suite === "browser" ? "browser suite done\n" : done });
+      argv.push("--suite", suite);
+      for (const app of [suite === "live" ? "live" : "fullstack", ...(suite === "browser" ? ["browser"] : [])]) {
+        const dir = join(remote, "bench", "bench", app);
+        const result = join(dir, "results", "r1");
+        mkdirSync(result, { recursive: true });
+        writeFileSync(join(dir, "results-r1.log"), suite === "browser" ? "browser suite done\n" : done);
+        writeFileSync(join(result, "marker.txt"), app);
+        if (suite === "harden") writeFileSync(join(result, "hardening.json"), "{}\n");
+      }
+      const result = suite === "live" ? join(tree, "bench", "live", "results", "r1") : join(fullstack, "results", ".suites", suite, "r1");
+      const outputs = suite === "browser" ? [result, join(tree, "bench", "browser", "results", "r1")] : [result];
+      for (const output of outputs) rmSync(output, { recursive: true, force: true });
+      return { argv, options, outputs };
+    };
+    for (const suite of /** @type {const} */ (["live", "harden", "browser"])) {
+      await t.test(`${suite} saves a diagnostic archive but publishes nothing when the last copy loses custody`, () => {
+        const { argv, options, outputs } = prepareSuiteCollection(suite);
+        const hook = join(root, "replace-on-last-suite-copy");
+        writeFileSync(hook, `${suite === "browser" ? '[ -e "$FAKE_REMOTE/first-suite-copy" ] || { touch "$FAKE_REMOTE/first-suite-copy"; exit 0; }\n' : ""}ln -sfT suite-peer ${quote(lock)}\n`);
+        options.env.FAKE_COPY_HOOK = hook;
+        const r = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
+        assert.equal(r.status, 3, r.stdout + r.stderr);
+        assert.equal(r.calls.filter((c) => c.startsWith("scp ")).length, outputs.length);
+        assert.equal(target(), "suite-peer");
+        assert.ok(!r.deleted);
+        for (const output of outputs) assert.ok(!existsSync(output), "a result was published without custody");
+        assert.equal((r.stdout.match(/archive kept at /g) ?? []).length, outputs.length);
+      });
+      await t.test(`${suite} publishes after a complete download with unchanged custody`, () => {
+        const { argv, options, outputs } = prepareSuiteCollection(suite);
+        const r = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
+        assert.equal(r.status, 0, r.stdout + r.stderr);
+        assert.ok(r.deleted);
+        for (const output of outputs) assert.ok(existsSync(join(output, "marker.txt")));
+      });
+    }
+    await t.test("an unacknowledged delete reports failure and retains the collector's custody", () => {
+      const { argv, options, outputs } = prepareSuiteCollection("live");
+      options.env.FAKE_DELETE_ALWAYS_FAIL = "1";
+      const r = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
+      assert.equal(r.status, 3, r.stdout + r.stderr);
+      assert.equal(r.calls.filter((c) => c.startsWith("doctl compute droplet delete")).length, 3);
+      assert.match(target() ?? "", /^collect-[\da-f-]+$/);
+      assert.ok(existsSync(join(outputs[0], "marker.txt")));
+      assert.match(r.stdout, /could not delete droplet 4242: the reservation is retained/);
     });
     await t.test("an unanswered collect watch cannot reboot a host", () => {
       const { argv, options } = prepare({ log: done, collect: true, fast: true, held: "launching",
