@@ -2195,8 +2195,25 @@ test("path traversal, network/device/ADS paths and linked evidence cannot be rea
   assert.equal(validateSaved({ folder: alias, round: "w1", commit }).outcome, "invalid", "linked root forbidden"); unlinkSync(alias);
   const nested = join(f.folder, "captures", "nested-link");
   symlinkSync(dirname(f.folder), nested, process.platform === "win32" ? "junction" : "dir");
-  try { assert.equal(f.check().outcome, "invalid", "linked descendant cannot be enumerated"); }
+  try {
+    const result = f.check();
+    assert.equal(result.outcome, "invalid", "linked descendant cannot be enumerated");
+    if (process.platform === "win32") assert.deepEqual(result.invalid, ["Reparse evidence path forbidden"]);
+  }
   finally { unlinkSync(nested); }
+  if (process.platform === "win32") await t.test("Windows attribute scan refuses a file reparse point", (t) => {
+    const fileLink = join(f.folder, "captures", "linked-file.json");
+    try { symlinkSync(target, fileLink, "file"); }
+    catch (error) {
+      if (["EPERM", "EACCES"].includes(error.code)) return t.skip("Windows file symlinks need Developer Mode or elevated permission");
+      throw error;
+    }
+    try {
+      const result = f.check();
+      assert.equal(result.outcome, "invalid");
+      assert.deepEqual(result.invalid, ["Reparse evidence path forbidden"]);
+    } finally { unlinkSync(fileLink); }
+  });
   const rootLink = f.folder + "-link";
   symlinkSync(dirname(f.folder), rootLink, process.platform === "win32" ? "junction" : "dir");
   try { assert.equal(validateSaved({ folder: join(rootLink, basename(f.folder)), round: "w1", commit }).outcome, "invalid", "linked ancestor of an otherwise valid full inventory forbidden"); }
