@@ -585,8 +585,8 @@ pub(crate) struct Reading {
     /// The client waits to be told to send the body (`Expect: 100-continue`) and has not been.
     pub(crate) expects: bool,
     /// The piece the app was last given ended inside a chunk, or inside a body of a known
-    /// length, where a read that filled what it was offered did: more of that piece may wait in
-    /// the socket (`super::Conn::pass`).
+    /// length, where a read that filled what it was offered did: more of that piece may wait
+    /// unread, in the socket or in a transport that reads ahead (`super::Conn::pass`).
     pub(crate) cut: bool,
     /// The body has a known length, and its head and it are no longer than hyper's first read
     /// (`READ`): hyper, which reads that much at once, may have had all of it with the head.
