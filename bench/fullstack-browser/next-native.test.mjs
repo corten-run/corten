@@ -25,7 +25,9 @@ test("Next Pages proves document destruction without simulating retired events",
   const read = cellReader(summary, openEvidence(folder));
   for (const key of keys) {
     const { outcome, evidence: e } = read(summary.cells.nextjs.find((cell) => cell.case === key), "nextjs");
-    assert.equal(outcome, "captured", JSON.stringify({ key, failures: e.failures, gaps: e.gaps }));
+    assert.equal(outcome, "captured", JSON.stringify({ key, failures: e.failures, gaps: e.gaps,
+      resources: e.steps.map((row) => [row.action.kind, row.resources && Math.round(row.resources.at - row.dispatchStartedAt),
+        row.resourcesAtDOM?.unattributed.timers, row.resources?.unattributed.timers]) }));
     assert.equal(e.architecture, "next-pages");
     const c = e.nativeCleanup;
     assert.equal(c.retired.owned, null);

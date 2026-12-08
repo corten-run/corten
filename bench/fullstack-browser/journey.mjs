@@ -687,19 +687,24 @@ async function afterNextBootstrapClock(resources, sample, deadline) {
   const timers = sample.unattributedDetails.filter((r) => r.kind === "timers");
   // The reviewed Pages bootstrap's idle callback arms a 3,800 ms one-shot
   // timeout. The call site only bounds a wait; it never excuses an active timer.
-  const dwell = 3800;
   if (sample.unattributed.timers !== 1 || timers.length !== 1
-    || timers[0].source[1] !== "    at /_next/static/chunks/2341-gvujx0dq.js:1:17438"
-    || performance.now() + dwell >= deadline) return sample;
-  await new Promise((resolve) => setTimeout(resolve, dwell));
-  const settled = await resources.checkpoint();
-  assert.ok(settled.at <= deadline && settled.realm === sample.realm && settled.scope === sample.scope
-    && isDeepStrictEqual(settled.document, sample.document), "Next bootstrap resource checkpoint changed document or exceeded the action deadline");
-  if (!isDeepStrictEqual(settled.unattributed, { ...sample.unattributed, timers: 0 })
-    || !isDeepStrictEqual(settled.unattributedDetails, sample.unattributedDetails.filter((r) => r !== timers[0]))
-    || !isDeepStrictEqual(settled.scopes, sample.scopes)
-    || !isDeepStrictEqual(settled.unsupported, sample.unsupported)) return sample;
-  return settled;
+    || timers[0].source[1] !== "    at /_next/static/chunks/2341-gvujx0dq.js:1:17438") return sample;
+  const until = Math.min(deadline, sample.at + 3800);
+  const listeners = sample.unattributedDetails.filter((r) => r !== timers[0]);
+  while (performance.now() + 100 < until) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    if (performance.now() >= until) break;
+    const settled = await resources.checkpoint();
+    assert.ok(settled.at <= deadline && settled.realm === sample.realm && settled.scope === sample.scope
+      && isDeepStrictEqual(settled.document, sample.document), "Next bootstrap resource checkpoint changed document or exceeded the action deadline");
+    if (settled.at > until || !isDeepStrictEqual(settled.scopes, sample.scopes)
+      || !isDeepStrictEqual(settled.unsupported, sample.unsupported)) break;
+    if (isDeepStrictEqual(settled.unattributed, { ...sample.unattributed, timers: 0 })
+      && isDeepStrictEqual(settled.unattributedDetails, listeners)) return settled;
+    if (!isDeepStrictEqual(settled.unattributed, sample.unattributed)
+      || !isDeepStrictEqual(settled.unattributedDetails, sample.unattributedDetails)) break;
+  }
+  return sample;
 }
 
 export async function afterHotwireRenderFrame(page, resources, sample, deadline) {
