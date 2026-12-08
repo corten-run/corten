@@ -269,8 +269,9 @@ export function groupedPreplanFailure(local, state) {
 
 // Only v4 SOURCE binding needs to compare archive contents with the extraction.
 // The stopped-owner, receipt replay and admission checks keep their existing APIs.
-export async function verifyGroupedPreplanSourceArchive(local, state) {
-  const grouped = preplanGroup(local, state), archive = join(local, "results.tgz"), identity = evidenceFileIdentity(archive);
+export async function verifyGroupedPreplanSourceArchive(local, state, checkOwner) {
+  const grouped = preplanGroup(local, state, checkOwner && ((dir, saved) => groupedFailureEvidence(dir, saved, checkOwner)));
+  const archive = join(local, "results.tgz"), identity = evidenceFileIdentity(archive);
   const wrapper = originalFailedExtraction(local, state, verifiedEvidenceTree, 2);
   verifyPreplanArchive(wrapper, state);
   await verifyArchiveTree(archive, wrapper.extracted, state.archiveSha256);

@@ -1636,6 +1636,39 @@ test("retained orphan audit uses its sealed selection after the JSON registry gr
   assert.ok(p.events().every(({ boundary, method }) => boundary !== "provider" || method === "GET"));
 });
 
+test("pre-campaign receipt accepts only a reused PID that postdates its settled monitor and locks", async (t) => {
+  const p = fixture(t, "ssh-late", "json-api"), round = "r20";
+  fs.writeFileSync(path.join(p.h.base, "index.json"), "[]");
+  const { old, local } = await externalFailureFixture(p).seed("json-api", round, false, false,
+    undefined, { collectedPreplan: true, source: "b".repeat(40) });
+  const fleet = readFleet(old, round), batch = path.join(old, ".fleet-operation.lock");
+  const launch = path.join(path.dirname(local), ".groups-launch.lock"), operation = path.join(local, "operation.lock");
+  const close = path.join(local, "monitor-local-closed.json");
+  const { pid } = JSON.parse(fs.readFileSync(batch)), { recoverAfterMs } = JSON.parse(fs.readFileSync(close));
+  const cutoff = Math.max(recoverAfterMs, ...[batch, launch, operation, close].flatMap((file) => {
+    const s = fs.lstatSync(file, { bigint: true });
+    return [s.birthtimeMs, s.mtimeMs, s.ctimeMs].map(Number);
+  }));
+  await delay(Math.max(20, cutoff + 20 - Date.now()));
+  const present = Date.now(), originalKill = process.kill.bind(process);
+  t.mock.method(process, "kill", (id, signal) => id === pid && signal === 0 ? true : originalKill(id, signal));
+  const whole = treeHash(old), claim = (processStart) => collectedPreplanFailureBinding(fleet, { processStart });
+  for (const start of [undefined, cutoff - 1, cutoff, present + 60_000]) {
+    await assert.rejects(claim(() => start), /original stopped batch owner/);
+    assert.throws(() => readExternalFailedHost(fleet, { processStart: () => start }), /original stopped batch owner/);
+  }
+  const processStart = (id) => id === pid ? present : undefined;
+  assert.equal((await claim(processStart)).round, round);
+  assert.equal(readExternalFailedHost(fleet, { processStart }).collectedPreplan, true);
+  assert.equal(treeHash(old), whole);
+  await assert.rejects(claim(() => {
+    fs.appendFileSync(launch, "\n");
+    return present;
+  }), /custody changed/);
+  fs.renameSync(close, close + ".offline");
+  await assert.rejects(claim(processStart), /ENOENT|closed monitor lease/);
+});
+
 test("retained orphan receipt survives a proved reuse of its stopped Windows owner PID", { timeout: 60000 }, async (t) => {
   const p = fixture(t, "ssh-late", "hardening"), root = p.h.base;
   p.deps.plan = (options, deps) => productionPlan(options, { ...deps, roleCheck: () => [] });

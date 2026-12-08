@@ -62,11 +62,11 @@ export function windowsProcessStart(pid) {
   if (!result.error && result.status === 0 && !result.stderr && /^[1-9]\d{0,14}$/.test(result.stdout.trim())) return Number(result.stdout.trim());
 }
 
-// The ordinary process handle may be denied for a protected service. Only the
-// historical child reader can use this local, read-only CIM observation.
+// The ordinary process handle may be denied for a protected service.
 function windowsProtectedProcessStart(pid) {
   const root = process.env.SystemRoot;
-  if (!root || !/^[a-z]:[\\/]/i.test(root) || !Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff) return;
+  if (process.platform !== "win32" || !root || !/^[a-z]:[\\/]/i.test(root)
+      || !Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff) return;
   const script = String.raw`
 $ErrorActionPreference = 'Stop'
 Import-Module ([IO.Path]::Combine($PSHOME, 'Modules', 'CimCmdlets', 'CimCmdlets.psd1'))
@@ -102,13 +102,13 @@ function stillSame(first, last) {
 }
 
 // Read historical evidence only. Never acquire or release this owner's custody.
-function reportOwner(pid, locks, processStart, recordedAt = 0, historicalDestroyedAt) {
+function reportOwner(pid, locks, processStart, recordedAt = 0, protectedLookupAfter) {
   try { process.kill(pid, 0); }
   catch (error) {
     if (error.code === "ESRCH") return "absent";
-    if (error.code !== "EPERM" || process.platform !== "win32" || !Number.isFinite(historicalDestroyedAt)) return "busy";
-    if (locks.some((lock) => lock.at > historicalDestroyedAt)) return "busy";
-    recordedAt = Math.max(recordedAt, historicalDestroyedAt);
+    if (error.code !== "EPERM" || process.platform !== "win32" || !Number.isFinite(protectedLookupAfter)) return "busy";
+    if (locks.some((lock) => lock.at > protectedLookupAfter)) return "busy";
+    recordedAt = Math.max(recordedAt, protectedLookupAfter);
     processStart = windowsProtectedProcessStart;
   }
   if (!locks.every((lock) => lock.dated)) return "busy";
@@ -868,16 +868,17 @@ export function externalFailedHostBinding(fleet, { orphaned = false, stoppedAudi
   return externalFailureBinding(fleet, { orphaned, stoppedAuditWait });
 }
 
-export async function collectedPreplanFailureBinding(fleet) {
+export async function collectedPreplanFailureBinding(fleet, { processStart } = {}) {
   const scope = { collectedPreplan: true };
-  const before = externalFailureBinding(fleet, scope);
+  const check = () => externalFailureBinding(fleet, scope, undefined, processStart);
+  const before = check();
   const { local, state, stateSha256 } = readGroup(fleet, before.group);
   assert.ok(stateSha256 === before.stateSha256, "external pre-campaign state changed during source binding");
-  await verifyGroupedPreplanSourceArchive(local, state);
+  const unchanged = () => assert.ok(isDeepStrictEqual(check(), before), "external pre-campaign custody changed during source binding");
+  await verifyGroupedPreplanSourceArchive(local, state, unchanged);
   // Only receipt issuance opens the archive. Replay and dispatch pin metadata.
-  const after = externalFailureBinding(fleet, scope);
-  assert.ok(isDeepStrictEqual(after, before), "external pre-campaign custody changed during source binding");
-  return after;
+  unchanged();
+  return before;
 }
 
 function requireAuditWaitCollectionQuery(state) {
@@ -903,7 +904,8 @@ function requireAuditWaitCollectionQuery(state) {
   "external audit wait requires the one unacknowledged read-only unit query");
 }
 
-function externalFailureBinding(fleet, { orphaned, stoppedAuditWait, collectedPreplan }, historical) {
+function externalFailureBinding(fleet, { orphaned, stoppedAuditWait, collectedPreplan }, historical,
+  preplanProcessStart = windowsProtectedProcessStart) {
   const { root, manifest, manifestSha256 } = fleet, { round, provider, single } = manifest;
   assert.ok(single && !single.offlineHandoff, "external failure requires a monitored independent attempt");
   const { group, local, state, stateSha256, outcome } = readGroup(fleet, single.group);
@@ -985,6 +987,8 @@ function externalFailureBinding(fleet, { orphaned, stoppedAuditWait, collectedPr
     return [...audit, capture("monitor-registration.json", 131072), fileHash(journal, streamLimits.journalBytes)];
   };
   const monitorFiles = monitor();
+  const closePath = join(local, "monitor-local-closed.json");
+  const preplanClose = collectedPreplan ? lockEvidence(closePath, 8192) : undefined;
   let recoverAfterMs;
   if (orphaned) requireOrphanedAuditMonitor(local, state);
   else if (stoppedAuditWait) recoverAfterMs = requireStoppedJsonAuditWait(local, state);
@@ -998,7 +1002,7 @@ function externalFailureBinding(fleet, { orphaned, stoppedAuditWait, collectedPr
   }
   const batchPath = join(root, ".fleet-operation.lock");
   const readBatch = () => {
-    if (!historical) return reportBatch(fleet, () => undefined);
+    if (!historical && !collectedPreplan) return reportBatch(fleet, () => undefined);
     return present(batchPath) ? lockEvidence(batchPath) : null;
   };
   const intent = readLaunchIntent(fleet), batch = readBatch();
@@ -1028,15 +1032,24 @@ function externalFailureBinding(fleet, { orphaned, stoppedAuditWait, collectedPr
     stoppedAuditOwners = () => stoppedOwner(recoveryPid) && stoppedOwner(pid);
     assert.ok(stoppedAuditOwners(), "external audit wait requires both controller owners stopped");
   }
-  // Only replay of an existing external receipt may recognize a reused PID.
-  // The process must be newer than the receipt and every original lock.
-  const stopped = recovery || (historical
+  // This v4 route reads an already closed, unqualified attempt, not a live
+  // retirement. A later process can reuse the ID without acquiring the locks.
+  const preplanStopped = () => {
+    const { recoverAfterMs } = JSON.parse(preplanClose.bytes);
+    assert.ok(preplanClose.sha256 === capture("monitor-local-closed.json", 8192) && Number.isSafeInteger(recoverAfterMs)
+      && recoverAfterMs > 0 && recoverAfterMs <= Date.now(), "external pre-campaign closure differs");
+    const cutoff = Math.max(preplanClose.at, recoverAfterMs, Date.parse(owner.at));
+    return preplanClose.dated && reportOwner(pid, [batch, ...locks], preplanProcessStart, cutoff, cutoff) !== "busy"
+      && stillSame(preplanClose, lockEvidence(closePath, 8192));
+  };
+  const stopped = recovery || (collectedPreplan ? preplanStopped() : historical
     ? reportOwner(pid, [batch, ...locks, historical.receipt], historical.processStart, Date.parse(owner.at)) !== "busy"
     : !retainedInvalidOwner(local, state));
-  if (historical) assert.ok(stopped, "external failure requires the original stopped batch owner");
+  if (historical || collectedPreplan) assert.ok(stopped, "external failure requires the original stopped batch owner");
   if (recovery) assert.ok(stoppedAuditOwners(), "external audit wait custody changed during replay");
   assert.ok(stopped && (recovery ? locks.every((lock) => stillSame(lock, lockEvidence(lock.path))) : sameChildLocks(local, locks))
     && sameReportBatch(batch, readBatch())
+    && (!preplanClose || stillSame(preplanClose, lockEvidence(closePath, 8192)))
     && isDeepStrictEqual(monitorFiles, monitor()) && stateSha256 === readGroup(fleet, group).stateSha256
     && isDeepStrictEqual(interruptedCustody, interrupted()) && !hasConflict(),
     "external failure custody changed or recovery is active");
@@ -1053,7 +1066,7 @@ function externalFailureBinding(fleet, { orphaned, stoppedAuditWait, collectedPr
     nameSha256: digest(state.name), tagSha256: digest(state.tag) };
 }
 
-export function readExternalFailedHost(fleet, { processStart = windowsProcessStart } = {}) {
+export function readExternalFailedHost(fleet, { processStart } = {}) {
   const dir = join(fleet.root, "receipts"), path = join(dir, externalFailedHostFile);
   if (!present(path)) return;
   physical(dir);
@@ -1064,7 +1077,8 @@ export function readExternalFailedHost(fleet, { processStart = windowsProcessSta
   const schema = collectedPreplan ? "benchmark-external-failed-host/v4" : stoppedAuditWait ? "benchmark-external-failed-host/v3"
     : orphaned ? "benchmark-external-failed-host/v2" : "benchmark-external-failed-host/v1";
   assert.ok(record?.schema === schema, "external failure schema differs");
-  const binding = externalFailureBinding(fleet, { orphaned, stoppedAuditWait, collectedPreplan }, { processStart, receipt });
+  const binding = externalFailureBinding(fleet, { orphaned, stoppedAuditWait, collectedPreplan },
+    { processStart: processStart ?? windowsProcessStart, receipt }, processStart);
   const operatorProofSha256 = record?.operatorProofSha256;
   assert.ok(typeof operatorProofSha256 === "string" && /^[a-f0-9]{64}$/.test(operatorProofSha256), "external failure operator proof required");
   const archiveSha256 = record.archiveSha256;

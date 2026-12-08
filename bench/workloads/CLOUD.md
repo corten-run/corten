@@ -946,9 +946,12 @@ takeover, collection or deletion on the old host.
 For an existing monitored external failure receipt for a bound droplet, replay
 can also recognize a Windows process whose start time is strictly later than the
 saved receipt and all three original locks. Ambiguous identity still refuses.
-The checks for issuing a new receipt or replaying an unbound posted create are
-unchanged. Replay neither changes old custody records nor replaces the
-same-account absence check before a new allocation.
+For the closed pre-campaign failure route only, issuance and replay can instead
+use the exact local process start to prove reuse after the settled monitor and
+all three original locks, even when Windows denies a process handle. This is
+not a liveness exception for collecting or deleting the old host. Replay neither
+changes old custody records nor replaces the same-account absence check before a
+new allocation.
 
 When the launcher checkout advances or a measured checkout moves, use the
 optional sibling directory `ABSOLUTE_ROOT-checkouts/MEASURED_SHA` for that
