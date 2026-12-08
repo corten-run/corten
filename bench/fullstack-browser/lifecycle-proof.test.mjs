@@ -6,7 +6,7 @@ import { once } from "node:events";
 import { createHash, randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { chromium } from "@playwright/test";
-import { PlatformLifecycle, validatePlatformRetirement, classifyNoJSRequests } from "./lifecycle.mjs";
+import { PlatformLifecycle, validatePlatformRetirement, classifyNoJSRequests, nativeNetworkRequests } from "./lifecycle.mjs";
 import { replayWorkerAbsence } from "./native-lifetimes.mjs";
 import { launchNativeChromium } from "./run.mjs";
 import { ResourceAudit, installResourceObserver } from "./resources.mjs";
@@ -188,6 +188,142 @@ test("reconcile only Chromium's default icon attempt canceled before the HTTP st
         copy.events.find((x) => x.request === dispatch.request && x.event === dispatch.event).urlSha256 = forged;
         copy.events.find((x) => x.event === "Page.frameNavigated" && x.loader === dispatch.loader).defaultIconSha256 = forged;
         assert.equal(reconcileNativeNetwork({ ...e, platformLifecycle: copy }, !js).outcome, "unknown", "matching digests cannot admit a query-bearing icon");
+      } finally { await context.close(); }
+    });
+  } finally { await browser?.close(); server.close(); }
+});
+
+test("retained Home binds only its in-window pre-wire icon to the original HTTP commit", { timeout: 30000 }, async (t) => {
+  const item = "/marketplace/en-US/item_1", icon = "/favicon.ico", wire = [];
+  const server = createServer((req, res) => {
+    wire.push(req.url);
+    if (req.url === icon) { res.writeHead(204); res.end(); return; }
+    res.setHeader("content-type", "text/html");
+    res.end(`<!doctype html><link id="icon" rel="icon" href="data:,"><header><a href="/">Home</a></header>
+      <article class="marketplace">Item</article><script>
+        document.querySelector("header a").onclick = (event) => {
+          event.preventDefault();
+          history.pushState({}, "", "/");
+          document.querySelector("article").replaceWith(document.createElement("main"));
+        };
+      </script>`);
+  });
+  server.listen(0, "127.0.0.1"); await once(server, "listening");
+  let browser;
+  try {
+    ({ browser } = await launchNativeChromium(chromium));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const urlSha = (path) => createHash("sha256").update(base + path).digest("hex");
+    for (const mode of ["icon", "on-wire", "fetch", "prefetch", "late"]) await t.test(mode, async () => {
+      wire.length = 0;
+      const context = await browser.newContext({ serviceWorkers: "block" });
+      try {
+        await context.addInitScript(installResourceObserver);
+        if (mode !== "on-wire") await context.route("**/*", (r) => mode === "fetch" && r.request().url() === base + icon
+          ? r.abort("aborted") : r.continue());
+        const page = await context.newPage(), cdp = await context.newCDPSession(page), network = observeNetwork(page);
+        const lifecycle = new PlatformLifecycle(cdp, await browser.newBrowserCDPSession(), { javaScriptEnabled: true, leptosHome: true });
+        await lifecycle.enable(); network.attachCDP(cdp, lifecycle); await lifecycle.enableDomains();
+        await lifecycle.startObservation(); lifecycle.markApplicationStart();
+        const audit = new ResourceAudit(page, cdp, true, lifecycle);
+        const record = async (sample, history) => {
+          const dom = { observer: sample.observer, scope: sample.scope, url: sample.document, native: await page.evaluate(nativeDOM) };
+          await lifecycle.recordDocument(dom, sample, history);
+          return dom;
+        };
+        await page.goto(base + item, { timeout: 3000 });
+        const opening = await audit.checkpoint(), dom = await record(opening), before = await audit.checkpoint();
+        const changed = once(cdp, "Page.navigatedWithinDocument", { signal: AbortSignal.timeout(3000) });
+        const clickedAt = performance.now();
+        await page.locator("header a").click({ timeout: 3000 });
+        const [change] = await changed;
+        assert.equal(change.navigationType, "historyApi");
+        assert.equal(change.url, base + "/");
+        const trigger = async () => {
+          const terminal = once(cdp, mode === "on-wire" ? "Network.loadingFinished" : "Network.loadingFailed",
+            { signal: AbortSignal.timeout(3000) });
+          await page.evaluate((mode) => {
+            if (mode === "fetch") void fetch("/favicon.ico").catch(() => {});
+            else if (mode === "prefetch")
+              document.head.append(Object.assign(document.createElement("link"), { rel: "prefetch", href: "/favicon.ico" }));
+            else document.querySelector("#icon").href = "/favicon.ico";
+          }, mode);
+          await terminal;
+        };
+        if (mode !== "late") await trigger();
+        const after = await audit.checkpoint();
+        await record(after, { clickedAt, seenAt: after.at });
+        if (mode === "late") await trigger();
+        await network.drain();
+        const journal = await lifecycle.finishObservation({ observationMs: 50 }, () => network.drain());
+        const saved = JSON.parse(JSON.stringify({ architecture: "leptos", environment: { js: true }, platformLifecycle: journal,
+          requestLedger: network.rows, steps: [{ dispatchStartedAt: journal.boundaries.applicationStartedAt, resources: opening, dom }],
+          nativeCleanup: { before, after, navigation: { via: "native-header-link", path: "/", at: clickedAt } } }));
+        const [original, home] = journal.documents;
+        const history = journal.events.find((r) => r.event === "Page.navigatedWithinDocument");
+        const dispatches = journal.events.filter((r) => r.event === "Network.requestWillBeSent" && r.path === icon);
+        assert.equal(dispatches.length, 1);
+        const [dispatch] = dispatches, chain = journal.events.filter((r) => r.request === dispatch.request);
+        assert.equal(before.realm, after.realm);
+        assert.notEqual(before.scope, after.scope);
+        assert.equal(original.identityObservation.uniqueId, home.identityObservation.uniqueId);
+        assert.equal(original.loader, home.loader);
+        assert.deepEqual([dispatch.frame, dispatch.loader, dispatch.document.urlSha256], [history.frame, history.loader, urlSha("/")]);
+        const native = nativeNetworkRequests(saved.platformLifecycle);
+        assert.equal(native.historyHomes.length, 1);
+        assert.deepEqual(wire, mode === "on-wire" ? [item, icon] : [item]);
+        const result = reconcileNativeNetwork(saved);
+        if (mode === "on-wire") {
+          assert.ok(chain.some((r) => r.event === "Network.requestWillBeSentExtraInfo"));
+          assert.ok(chain.some((r) => r.event === "Network.responseReceivedExtraInfo"));
+          assert.equal(native.browserAttempts.length, 0);
+          assert.ok(native.requests.some(({ dispatch: row }) => row.request === dispatch.request));
+          return;
+        }
+        const [start, end] = chain;
+        assert.deepEqual(chain.map((r) => r.event), ["Network.requestWillBeSent", "Network.loadingFailed"]);
+        assert.ok(end.canceled && end.errorText === "net::ERR_ABORTED");
+        assert.ok(!network.rows.some((r) => r.path === icon));
+        if (mode !== "icon") {
+          if (mode === "late") assert.ok(start.receivedAt > after.at);
+          if (mode === "fetch") assert.equal(start.type, "Fetch");
+          if (mode === "prefetch") assert.equal(start.prefetchPurpose, true);
+          assert.deepEqual(result.reasons, ["Native/network-stack dispatch multiplicity differs"]);
+          assert.equal(result.outcome, "unknown");
+          return;
+        }
+        assert.deepEqual([start.method, start.type, start.initiator.type], ["GET", "Other", "other"]);
+        assert.ok(clickedAt <= history.receivedAt && history.receivedAt < start.receivedAt && end.receivedAt <= after.at);
+        assert.equal(result.outcome, "reconciled", result.reasons.join("; "));
+        assert.deepEqual(result.browserAttempts.map(({ dispatch: row }) => row.request), [dispatch.request]);
+        assert.ok(result.requests.every(({ dispatch: row }) => row.path !== icon));
+        assert.equal(reconcileNativeNetwork(saved, false, after.at - clickedAt - 1).outcome, "unknown",
+          "the retained checkpoint also has to meet the cleanup deadline");
+        const historyIndex = journal.events.indexOf(history), dispatchIndex = journal.events.indexOf(dispatch);
+        const [initialClock, terminalClock] = journal.events.filter((r) => r.event === "native-clock-sample"
+          && ["initial-native-clock", "terminal-native-clock"].includes(r.phase));
+        const offset = Math.max(...[initialClock, terminalClock].map((clock) => clock.startedAt - clock.at * 1000));
+        for (const [name, change] of [
+          ["missing history", (e) => e.platformLifecycle.events.splice(historyIndex, 1)],
+          ["different history digest", (e) => { e.platformLifecycle.events[historyIndex].urlSha256 = urlSha("/?other=1"); }],
+          ["foreign history loader", (e) => { e.platformLifecycle.events[historyIndex].loader = "other-loader"; }],
+          ["wrong dispatch frame", (e) => { e.platformLifecycle.events[dispatchIndex].frame = "other-frame"; }],
+          ["outgoing URL", (e) => { e.platformLifecycle.events[dispatchIndex].document = { scheme: "http:", path: item, urlSha256: urlSha(item) }; }],
+          ["dispatch can precede history delivery", (e) => { e.platformLifecycle.events[dispatchIndex].at = (history.receivedAt - offset - 0.01) / 1000; }],
+          ["wrong cleanup scope", (e) => { e.nativeCleanup.before.scope = "other-scope"; }],
+          ["cancellation after the saved checkpoint", (e) => {
+            const cutoff = (start.receivedAt + end.receivedAt) / 2;
+            e.nativeCleanup.after.at = cutoff;
+            e.platformLifecycle.documents.at(-1).historyHome.seenAt = cutoff;
+          }],
+        ]) {
+          const copy = structuredClone(saved); change(copy);
+          assert.equal(reconcileNativeNetwork(copy).outcome, "unknown", name);
+        }
+        const closed = structuredClone(saved.platformLifecycle);
+        closed.events.push({ event: "Network.responseReceivedExtraInfo", request: dispatch.request, receivedAt: closed.boundaries.endedAt + 1 });
+        assert.deepEqual(reconcileNativeNetwork({ ...saved, harnessClosedLifecycle: closed }).reasons,
+          ["Post-seal network receipt contradicts a pre-wire icon attempt"]);
       } finally { await context.close(); }
     });
   } finally { await browser?.close(); server.close(); }

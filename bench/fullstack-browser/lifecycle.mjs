@@ -1030,7 +1030,7 @@ function networkCoverage(journal, requests, sockets = [], routeReads = [], histo
               || e.frame === doc.frame && e.default === true)
             || e.event === "Runtime.executionContextDestroyed" && (e.context === binding.context || e.uniqueId === binding.uniqueId))))
         reasons.push("Leptos Home has no bound same-document history observation");
-      else historyHomes.push({ before, doc, document: prior.document });
+      else historyHomes.push({ before, doc, document: prior.document, landing });
     } else if (matched.length === 1 && documents.length === 1
       && (!prior || prior.document !== document || prior.doc.identityObservation.documentSha256 === identity.documentSha256)) {
       inventories.add(document);
@@ -1074,6 +1074,25 @@ export function defaultIconForDocument(dispatch, doc) {
     && dispatch.urlSha256 === urlHash(new URL(`http://127.0.0.1:${port}/favicon.ico`).href);
 }
 
+export function nativeRequestClock(events) {
+  // Network coverage validates the clock samples. A late delivery does not
+  // prove that the native event happened after a host-side boundary.
+  const clocks = events.filter((r) => r.event === "native-clock-sample" && ["initial-native-clock", "terminal-native-clock"].includes(r.phase));
+  const earliest = Math.max(...clocks.map((r) => r.startedAt - r.at * 1000));
+  const latest = Math.min(...clocks.map((r) => r.receivedAt - r.at * 1000));
+  if (clocks.length !== 2 || !(earliest <= latest)) return null;
+  const earliestHost = (row) => earliest + row.at * 1000;
+  const latestHost = (row) => Math.min(row.receivedAt, latest + row.at * 1000);
+  const observedAfterNativeStart = (row) => Number.isFinite(row.at) && row.at >= 0 && earliestHost(row) <= row.receivedAt;
+  const dispatchedAfter = (row, actionAt) => observedAfterNativeStart(row) && earliestHost(row) > actionAt;
+  // The response clock was matched to its independent network-stack receipt.
+  const startedAfter = ({ dispatch, response }, actionAt) => {
+    const at = response?.timing?.requestTime;
+    return Number.isFinite(at) && at >= 0 && earliestHost({ at }) > actionAt && dispatchedAfter(dispatch, actionAt);
+  };
+  return { dispatchedAfter, startedAfter, latestHost, observedAfterNativeStart };
+}
+
 // Playwright omits favicon URLs indiscriminately. Account separately for
 // an icon at the default URL, without guessing whether HTML declared it.
 const contradictsPreWireIcon = (event) => ["Network.requestWillBeSentExtraInfo", "Network.responseReceivedExtraInfo",
@@ -1082,8 +1101,8 @@ const contradictsPreWireIcon = (event) => ["Network.requestWillBeSentExtraInfo",
 export const nativeNetworkEvent = (row) => (typeof row?.event === "string" && row.event.startsWith("Network."))
   || row?.event === "native-response-body" || row?.event === "native-document-body";
 
-function canceledBrowserIcons(journal, requests) {
-  const candidates = new Set(), contradicted = new Set();
+function canceledBrowserIcons(journal, requests, home) {
+  const candidates = new Map(), contradicted = new Set(), bound = new Map();
   for (const { dispatch: d, response, terminal: t } of requests) {
     if (d.frame === journal.target?.target && d.scheme === "http:" && d.path === "/favicon.ico"
       && d.type === "Other" && d.method === "GET" && d.sameDocumentOrigin === true
@@ -1091,12 +1110,12 @@ function canceledBrowserIcons(journal, requests) {
       && d.redirectStatus === null && d.redirectResponse === null && d.redirectHasExtraInfo === false
       && isDeepStrictEqual(d.initiator, { type: "other", scheme: null, path: null, urlSha256: null, sameDocumentOrigin: false, line: null, request: null })
       && !response && t?.event === "Network.loadingFailed" && t.canceled === true && t.errorText === "net::ERR_ABORTED"
-      && t.blockedReason === null && t.receivedAt <= journal.boundaries?.endedAt) candidates.add(d);
+      && t.blockedReason === null && t.receivedAt <= journal.boundaries?.endedAt) candidates.set(d, t);
   }
-  if (!candidates.size) return new Set();
+  if (!candidates.size) return bound;
   const documents = requests.filter(({ dispatch, response, terminal }) =>
     dispatch.type === "Document" && response && terminal?.event === "Network.loadingFinished");
-  const seen = new Set(), bound = new Set();
+  const seen = new Set(), clock = home && nativeRequestClock(journal.events);
   let commit = null;
   for (const e of journal.events) {
     if (e.frame === journal.target?.target) {
@@ -1106,19 +1125,27 @@ function canceledBrowserIcons(journal, requests) {
     if (e.event === "Network.requestWillBeSent") {
       if (seen.has(e.request)) contradicted.add(e.request);
       seen.add(e.request);
-      if (candidates.has(e) && commit?.parent === null && commit.scheme === "http:" && commit.loader === e.loader
-        && e.document?.scheme === "http:" && e.document.path === commit.path
-        && /^[a-f0-9]{64}$/.test(commit.iconDocumentSha256 ?? "") && commit.iconDocumentSha256 === e.document.urlSha256
-        && commit.defaultIconSha256 === e.urlSha256
-        && documents.some(({ dispatch: d, response, terminal }) => d.frame === e.frame && d.loader === e.loader
-          && d.urlSha256 === commit.iconDocumentSha256 && d.path === commit.path && d.scheme === "http:"
-          && response.at <= e.at
-          && d.receivedAt <= response.receivedAt && response.receivedAt <= commit.receivedAt && commit.receivedAt <= terminal.receivedAt)
+      const canceled = candidates.get(e);
+      if (!canceled || commit?.parent !== null || commit.scheme !== "http:" || commit.loader !== e.loader
+        || e.document?.scheme !== "http:" || !/^[a-f0-9]{64}$/.test(commit.iconDocumentSha256 ?? "")
+        || commit.defaultIconSha256 !== e.urlSha256) continue;
+      const committed = documents.find(({ dispatch: d, response, terminal }) => d.frame === e.frame && d.loader === e.loader
+        && d.urlSha256 === commit.iconDocumentSha256 && d.path === commit.path && d.scheme === "http:"
+        && response.at <= e.at
+        && d.receivedAt <= response.receivedAt && response.receivedAt <= commit.receivedAt && commit.receivedAt <= terminal.receivedAt);
+      if (!committed) continue;
+      if (e.document.path === commit.path && e.document.urlSha256 === commit.iconDocumentSha256
         && journal.documents?.some((doc) => defaultIconForDocument(e, doc)
-          && doc.observedAt >= commit.receivedAt && doc.observedAt <= journal.boundaries.endedAt)) bound.add(e);
+          && doc.observedAt >= commit.receivedAt && doc.observedAt <= journal.boundaries.endedAt)) bound.set(e, null);
+      // The proved history URL is live on this commit's original loader and
+      // default context, not a second HTTP Document or an alias for the old URL.
+      else if (home?.document === committed && defaultIconForDocument(e, home.doc)
+        && clock?.dispatchedAfter(e, home.landing.receivedAt) && canceled.receivedAt <= home.doc.historyHome.seenAt)
+        bound.set(e, home.doc);
     } else if (contradictsPreWireIcon(e.event)) contradicted.add(e.request);
   }
-  return new Set([...bound].filter((d) => !contradicted.has(d.request)));
+  for (const d of bound.keys()) if (contradicted.has(d.request)) bound.delete(d);
+  return bound;
 }
 
 // Reuse the native redirect/clock/commit coverage rules without interpreting
@@ -1154,11 +1181,18 @@ export function nativeNetworkRequests(journal, preNetworkBlocks = new Set()) {
     if (!extras.has(e.request)) extras.set(e.request, []); extras.get(e.request).push(e);
   }
   for (const request of extras.keys()) if (!chains.has(request)) reasons.push("Orphan native network-stack dispatch receipt");
-  const icons = canceledBrowserIcons(journal, requests);
+  const coverage = networkCoverage(journal, requests, [], routeReads, historyHomes);
+  const home = !coverage.length && Array.isArray(journal.observationFailures) && !journal.observationFailures.length
+    && historyHomes.length === 1 ? historyHomes[0] : null;
+  const icons = canceledBrowserIcons(journal, requests, home);
   const clock = events.find((e) => e.event === "native-clock-sample" && e.phase === "initial-native-clock"), endClock = events.find((e) => e.event === "native-clock-sample" && e.phase === "terminal-native-clock");
   for (const [request, chain] of chains) {
     const stack = extras.get(request) ?? [];
-    if (chain.length === 1 && icons.has(chain[0].dispatch)) { browserAttempts.push(chain[0]); continue; }
+    if (chain.length === 1 && icons.has(chain[0].dispatch)) {
+      const retainedHome = icons.get(chain[0].dispatch);
+      browserAttempts.push(retainedHome ? { ...chain[0], retainedHome } : chain[0]);
+      continue;
+    }
     // A classified disabled preload can stop before it reaches the HTTP stack.
     // Only its independently observed browser-side dispatch/failure survives.
     if (preNetworkBlocks.has(request)) {
@@ -1173,7 +1207,7 @@ export function nativeNetworkRequests(journal, preNetworkBlocks = new Set()) {
         || requestTime !== undefined && requestTime !== e.at) reasons.push("Native/network-stack dispatch clock identity differs");
     });
   }
-  reasons.push(...networkCoverage(journal, requests, [], routeReads, historyHomes));
+  reasons.push(...coverage);
   return { requests: requests.filter((r) => !icons.has(r.dispatch)), browserAttempts, routeReads, historyHomes, reasons: [...new Set(reasons)] };
 }
 
