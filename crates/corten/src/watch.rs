@@ -5,8 +5,9 @@
 //! a write found the socket full or the socket last reported room while it waited.
 //! One thread per server ticks a coarse clock a few times a second and expires connections idle
 //! or stalled past their timeout. The connection's next watched read (for the next head, or of
-//! a body work still reads after its answer) or stalled send then fails, and Corten closes the
-//! connection. Hyper's own header timer was
+//! a body work still reads after its answer) or stalled send then fails. While Corten serves
+//! HTTP on it, Corten then closes the connection; after a committed switch the route owns the
+//! stream and gets the error (`TimedOut` for a stalled write). Hyper's own header timer was
 //! measured first: about 900 instructions a keep-alive request with a coarse timer of Corten's
 //! (1,400 with tokio's), since it sets up a sleep for every head and reads once more to start it.
 //! This costs about 300 (callgrind, keep-alive requests over TCP), which Corten's accept loop saved

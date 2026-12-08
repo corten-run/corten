@@ -381,9 +381,10 @@ impl crate::http::IntoResponse for BodyRejection {
 
 /// A body read as it arrives, one piece at a time, up to `max` bytes: for a body too large to
 /// hold (a file `PUT` as `application/octet-stream`), which the handler passes on to a disk or an
-/// object store as it comes, so the request holds a piece (what one read brought, which
-/// Corten's server usually keeps to 256 KiB), not the body. A body that fits in memory is
-/// [`bytes_up_to`]'s, and a file in a form is [`crate::Upload`]'s, whose
+/// object store as it comes, so the request holds a piece (what one read brought: up to
+/// 256 KiB from Corten's server, more only in the read that finishes a head when
+/// [`crate::App::max_request_head`] is raised past that), not the body. A body that fits in
+/// memory is [`bytes_up_to`]'s, and a file in a form is [`crate::Upload`]'s, whose
 /// [`crate::form::File::chunk`] this reads as.
 ///
 /// [`Pieces::chunk`] counts what arrives, whatever the `Content-Length` says, and refuses a body

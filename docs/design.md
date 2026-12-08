@@ -896,9 +896,10 @@ rules something out.
    card-market to 913 MiB of its 1 GiB. 32 KiB matches nginx's limit (four 8 KiB buffers, no line
    over 8 KiB) and Kestrel's for headers (with 8 KiB more for its request line), and it holds what
    Corten itself sends: its cookie (`corten-zone`) and headers (`corten`, the notice) are a few
-   hundred bytes, as is a route's URL. A head that reaches the limit before it ends gets an
-   empty 431, as does a complete head of more than 100 header lines; otherwise a complete head
-   whose target is over 65,534 bytes gets 414. These refusals never reach the app and carry none
+   hundred bytes, as is a route's URL. A head that reaches the limit before it ends, or ends past
+   it, gets an empty 431, as does one with more than 100 header lines, finished or not; where a
+   method alone fills the limit, the answer is a 501 instead. Otherwise a complete head whose
+   target is over 65,534 bytes gets 414. These refusals never reach the app and carry none
    of its headers, and a client still sending the rest of a head may see the connection reset
    instead, since the connection drains only briefly before it closes. The limit bounds memory and
    also bounds a chunked body's trailers. `App::max_request_head` raises it for an app whose
@@ -2023,13 +2024,13 @@ rules something out.
     `Allow`; 15.6.2: `501`, which requires no `Allow`; and 9.1 again, a method's name is
     case-sensitive; migration step 1); platform (Corten's HTTP/1 encoder, `h1::head::write`,
     writes `Content-Length` from the body's exact size where the status allows a length and the
-    answer is framed by none other, as hyper 1.12.0's did; hyper's encoder wrote
-    `Content-Length` from the body's exact size for an answer without the header, to an
-    HTTP/1.0 client too, and leaves it off a `1xx` and a `204`, as RFC 9110 8.6 requires, off a
-    `304`, which 8.6 allows only its `200`'s, and, for an HTTP/1.1 client, off an answer with
-    `Transfer-Encoding` (an HTTP/1.0 client, which reads no chunks, is sent the length and no
-    `Transfer-Encoding`): read in its `proto/h1/role.rs`, and held on the wire by the dispatch
-    suite's `HEAD` case and `tests::the_server_writes_an_answer_s_length_from_its_body`);
+    answer is framed by none other, held on the wire by the dispatch suite's `HEAD` case and
+    `tests::the_server_writes_an_answer_s_length_from_its_body`; hyper 1.12.0's encoder, read in
+    its `proto/h1/role.rs`, wrote it from the body's exact size for an answer without the
+    header, to an HTTP/1.0 client too, and left it off a `1xx` and a `204`, as RFC 9110 8.6
+    requires, off a `304`, which 8.6 allows only its `200`'s, and, for an HTTP/1.1 client, off
+    an answer with `Transfer-Encoding` (an HTTP/1.0 client, which reads no chunks, was sent the
+    length and no `Transfer-Encoding`));
     measured (callgrind, release, glibc's allocator, in a Linux container on Docker Desktop,
     the lean catalog page of `bench/catalog` over one kept-alive connection, a run of 1,300
     requests less one of 300, three runs of each build with the builds taking turns: 44,134

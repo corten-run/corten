@@ -1049,9 +1049,9 @@ async fn a_connection_is_held_only_as_long_and_as_many_as_the_app_allows() {
     server.await.unwrap().unwrap();
 }
 
-/// `App::max_request_head`: a head that reaches it is answered 431 and its connection closed,
-/// without waiting for the rest of it; one within it is answered; the app can raise it, here past
-/// the 408 KiB at which hyper's read buffer once stopped.
+/// `App::max_request_head`: a head that reaches it unfinished is answered 431 and its connection
+/// closed, without waiting for the rest of it; one within it is answered; the app can raise it,
+/// here past the 408 KiB at which hyper's read buffer once stopped.
 #[tokio::test]
 async fn a_request_head_is_held_only_as_large_as_the_app_allows() {
     use std::time::Duration;
