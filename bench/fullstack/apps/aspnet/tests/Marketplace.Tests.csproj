@@ -13,6 +13,6 @@
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" Version="11.0.0" />
     <PackageReference Include="xunit.v3.mtp-off" Version="4.0.4" />
     <PackageReference Include="xunit.runner.visualstudio" Version="4.0.2" />
-    <PackageReference Include="AngleSharp" Version="1.11.0" />
+    <PackageReference Include="AngleSharp" Version="1.11.1" />
   </ItemGroup>
 </Project>
