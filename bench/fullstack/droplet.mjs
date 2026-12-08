@@ -314,32 +314,50 @@ const fullstackResults = ["browser", "harden"].includes(suite) ? join(here, "res
 /** @type {End | null} */
 let watchedEnd = null;
 let lostEnd = false;
-const download = async (/** @type {string} */ remoteDir, /** @type {string} */ localName, /** @type {string} */ label, publish = false) => {
+const downloadArchive = async (/** @type {string} */ remoteDir, /** @type {string} */ localName) => {
   const local = localName === "fullstack" ? fullstackResults : join(here, "..", localName, "results");
   const result = join(local, round);
   mkdirSync(local, { recursive: true });
   if (!collectionToken) throw new Error("cannot download without a standalone collection reservation");
   const fence = collectionFence(lock, collectionToken, unitName);
   await retry(3, () => remote(`${fence}\ncd ${remoteDir} && mkdir -p results/${round} && (cp ${log} results/${round}/run.log 2>/dev/null || true) && ${hostInfo} > results/${round}/host.txt 2>&1; tar -czf /tmp/results.tgz -C results ${round}`, 5), lockLost);
+  const diagnostics = join(here, "diagnostics");
+  mkdirSync(diagnostics, { recursive: true });
+  const stage = mkdtempSync(join(diagnostics, `${round}-`));
+  const archive = join(stage, "results.tgz");
+  const extracted = join(stage, round);
+  await retry(3, () => scp(`root@${host}:/tmp/results.tgz`, archive));
+  run("tar", ["-tzf", archive], { stdio: ["ignore", "ignore", "pipe"], timeout: 5 * minute });
+  syncFile(archive);
+  syncDirectory(stage);
+  syncDirectory(diagnostics);
+  syncDirectory(here);
+  return { archive, stage, extracted, local, result };
+};
+/** @typedef {Awaited<ReturnType<typeof downloadArchive>>} Download */
+const unpackDownload = (/** @type {Download} */ { archive, stage, extracted }) => {
+  run("tar", ["-xzf", archive, "-C", stage], { timeout: 5 * minute });
+  return lstatSync(extracted, { throwIfNoEntry: false })?.isDirectory() === true;
+};
+const publishDownload = (/** @type {Download} */ { extracted, local, result }, /** @type {string} */ label) => {
+  renameSync(extracted, result);
+  syncDirectory(local);
+  syncDirectory(here);
+  console.log(`${label} in ${result}`);
+};
+const discardExtraction = (/** @type {Download} */ { extracted }) => {
+  if (lstatSync(extracted, { throwIfNoEntry: false })) rmSync(extracted, { recursive: true, force: true });
+};
+const downloadAll = async (/** @type {string} */ label, publish = false) => {
   if (suite === "fullstack") {
-    const diagnostics = join(here, "diagnostics");
-    mkdirSync(diagnostics, { recursive: true });
-    const stage = mkdtempSync(join(diagnostics, `${round}-`));
-    const archive = join(stage, "results.tgz");
-    const extracted = join(stage, round);
-    await retry(3, () => scp(`root@${host}:/tmp/results.tgz`, archive));
-    run("tar", ["-tzf", archive], { stdio: ["ignore", "ignore", "pipe"], timeout: 5 * minute });
-    syncFile(archive);
-    syncDirectory(stage);
-    syncDirectory(diagnostics);
-    syncDirectory(here);
+    const download = await downloadArchive(suiteDir, "fullstack");
+    const { archive, extracted, result } = download;
     console.log(`${label} archive kept at ${archive}`);
     // Never overlay an earlier replay directory, even if this archive proves a fresh count.
     const id = watchedEnd && countFinish(progressLine(watchedEnd.progress));
     if (!publish || !id || lstatSync(result, { throwIfNoEntry: false })) return false;
     try {
-      run("tar", ["-xzf", archive, "-C", stage], { timeout: 5 * minute });
-      if (!lstatSync(extracted, { throwIfNoEntry: false })?.isDirectory()) return false;
+      if (!unpackDownload(download)) return false;
       const count = checkCountCollection(extracted, id);
       if (!count) return false;
       // Unadmitted rows belong only in the retained archive, not beside a published summary.
@@ -351,25 +369,32 @@ const download = async (/** @type {string} */ remoteDir, /** @type {string} */ l
       syncDirectory(extracted);
       // An unloaded unit can look identical after a short intervening invocation.
       if (!endedNow() || lstatSync(result, { throwIfNoEntry: false })) return false;
-      renameSync(extracted, result);
-      syncDirectory(local);
-      syncDirectory(here);
-      console.log(`${label} in ${result}`);
+      publishDownload(download, label);
       return true;
     } finally {
-      if (lstatSync(extracted, { throwIfNoEntry: false })) rmSync(extracted, { recursive: true, force: true });
+      discardExtraction(download);
     }
   }
-  await retry(3, () => scp(`root@${host}:/tmp/results.tgz`, join(local, ".results.tgz")));
-  run("tar", ["-xzf", join(local, ".results.tgz"), "-C", local], { timeout: 5 * minute });
-  remove(join(local, ".results.tgz"));
-  console.log(`${label} in ${join(local, round)}`);
-  return true;
-};
-const downloadAll = async (/** @type {string} */ label, publish = false) => {
-  const published = await download(suiteDir, suite === "live" ? "live" : "fullstack", label, publish);
-  if (suite === "browser") await download("/bench/bench/browser", "browser", label);
-  return published;
+  // Browser has two downloads. Stage both before validating custody or publishing either.
+  const downloads = [await downloadArchive(suiteDir, suite === "live" ? "live" : "fullstack")];
+  let published = false;
+  try {
+    if (suite === "browser") downloads.push(await downloadArchive("/bench/bench/browser", "browser"));
+    if (!downloads.every(unpackDownload)) return false;
+    if (!endedNow() || downloads.some(({ result }) => lstatSync(result, { throwIfNoEntry: false }))) return false;
+    for (const download of downloads) publishDownload(download, label);
+    published = true;
+    return true;
+  } finally {
+    for (const download of downloads) {
+      discardExtraction(download);
+      if (!published) console.log(`${label} archive kept at ${download.archive}`);
+      else {
+        remove(download.archive);
+        try { rmdirSync(download.stage); } catch (e) { console.log(`could not remove ${download.stage}: ${/** @type {any} */ (e).code}`); }
+      }
+    }
+  }
 };
 // The ended unit snapshot and (Fullstack only) comparable progress read, or null if either
 // could not be confirmed.
@@ -800,7 +825,9 @@ try {
       console.log("downloading the results");
       const published = await downloadAll("results", true);
       if (!published) {
-        console.log("Fullstack result not published: missing or different count admission, changing unit, or occupied destination");
+        console.log(suite === "fullstack"
+          ? "Fullstack result not published: missing or different count admission, changing unit, or occupied destination"
+          : "result not published: missing round directory, unconfirmed custody, or occupied destination");
         process.exitCode = 1;
       }
       // A finished round keeps its summaries as files and its raw output in one archive (pack.mjs).

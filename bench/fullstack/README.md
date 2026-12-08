@@ -1510,6 +1510,10 @@ three runs:
    legacy rounds without a count ID. Confirmed absence can match confirmed absence; an unreadable
    progress file cannot. If either check fails, that collector leaves the host even if a later read
    would match again.
+   Live, Browser, and Hardening also stage downloads under `bench/fullstack/diagnostics/`,
+   and publish only into absent destinations after confirming the same ended unit and reservation.
+   Both Browser archives must finish staging before either result is published. If publication
+   is refused, keep the staged archives for diagnosis instead of replacing an existing result.
    New Browser and Hardening downloads put their Fullstack-side files in
    `bench/fullstack/results/.suites/<suite>/<round>/` (`browser` or `harden`), not in a managed
    Fullstack round. Read older downloads where they were saved; no migration is required.
