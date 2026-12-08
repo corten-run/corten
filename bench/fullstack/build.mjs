@@ -221,8 +221,12 @@ function step(name, image, command, { files = {}, take = {}, commit, cores: on }
  * @param {(id: string) => T} run
  */
 function withBuildContainer(name, image, command, pinned, run) {
-  const id = must(["create", "--pull=never", "--name", `bb-${name}`, ...pinned, image, "bash", "-c", command]).trim();
-  if (!/^[a-f0-9]{64}$/.test(id)) throw new Error("Docker did not return a full build container ID");
+  const dockerName = `bb-${name}`;
+  const created = docker(["create", "--pull=never", "--name", dockerName, ...pinned, image, "bash", "-c", command]);
+  const id = created.stdout?.trim() ?? "";
+  if (created.status !== 0 || !/^[a-f0-9]{64}$/.test(id)) {
+    throw new UnconfirmedBuildContainer(`Docker build container creation unconfirmed: ${dockerName}`);
+  }
   let cause;
   try {
     return run(id);
@@ -231,14 +235,14 @@ function withBuildContainer(name, image, command, pinned, run) {
     throw e;
   } finally {
     if (docker(["rm", "-f", "-v", id], { timeout: 30_000 }).status !== 0) {
-      throw new UnconfirmedBuildCleanup(id, cause);
+      throw new UnconfirmedBuildContainer(`Docker build container cleanup unconfirmed: ${id}`, cause);
     }
   }
 }
 
-class UnconfirmedBuildCleanup extends Error {
-  constructor(/** @type {string} */ id, /** @type {unknown} */ cause) {
-    super(`Docker build container cleanup unconfirmed: ${id}` +
+class UnconfirmedBuildContainer extends Error {
+  constructor(/** @type {string} */ message, /** @type {unknown} */ cause = undefined) {
+    super(message +
       (cause instanceof Error ? `\nOriginal failure: ${cause.message}` : ""), { cause });
   }
 }
@@ -249,6 +253,13 @@ function moldImage(/** @type {string} */ name, /** @type {string} */ deps, /** @
     must(["start", "-a", id], { timeout: hour });
     return buildImageId(must(["commit", "--change", 'ENV RUSTFLAGS="-C linker-features=-lld -C link-arg=-fuse-ld=mold"', id, tag]));
   });
+}
+
+/** Identify the linker from .comment on a successfully inspected development build. */
+function linker(/** @type {string} */ name, /** @type {string} */ image) {
+  const command = "set -e; files=$(find target/debug -maxdepth 1 -type f -executable); for f in $files; do readelf -p .comment \"$f\"; done";
+  const out = withBuildContainer(name, image, command, [], (id) => must(["start", "-a", id], { timeout: 30_000 }));
+  return /\bmold\b/.test(out) ? "mold" : /Linker: LLD/.test(out) ? "lld" : "another";
 }
 
 /** The runs' median wall time, CPU-seconds and peak memory, and each run. */
@@ -334,7 +345,7 @@ function build(/** @type {string} */ name, /** @type {string} */ source) {
     /** Runs one group, recording its failure without stopping the others. */
     const apart = (/** @type {string} */ group, /** @type {() => void} */ run) => {
       try { run(); } catch (e) {
-        if (e instanceof UnconfirmedBuildCleanup) throw e;
+        if (e instanceof UnconfirmedBuildContainer) throw e;
         keep("loopsFailed", { ...entry.loopsFailed, [group]: e instanceof Error ? e.message.slice(0, 2000) : String(e) });
         console.log(`${name} ${group}: ${entry.loopsFailed[group]}`);
       }
@@ -380,12 +391,8 @@ function build(/** @type {string} */ name, /** @type {string} */ source) {
         // The linker each development build used, from the names linkers write into a binary's
         // .comment section (mold's "mold", LLD's "Linker: LLD"): the mold build's must be mold's,
         // and the default's is recorded, since the toolchain image follows the latest Rust.
-        const linker = (/** @type {string} */ image) => {
-          const out = docker(["run", "--rm", "--pull=never", image, "bash", "-c", "for f in $(find target/debug -maxdepth 1 -type f -executable); do readelf -p .comment \"$f\"; done"]).stdout;
-          return /\bmold\b/.test(out) ? "mold" : /Linker: LLD/.test(out) ? "lld" : "another";
-        };
-        if (linker(image("mold-dev")) !== "mold") throw new Error(`${name}: the development build was not linked by mold`);
-        keep("linkers", { dev: linker(image("dev")), mold: "mold" });
+        if (linker(`${name}-mold-linker`, image("mold-dev")) !== "mold") throw new Error(`${name}: the development build was not linked by mold`);
+        keep("linkers", { dev: linker(`${name}-dev-linker`, image("dev")), mold: "mold" });
         const list = [];
         for (let i = 0; i < runs; i += 1) {
           list.push(rebuilt(measure(`mold-dev-rebuild-${i + 1}`, "mold-dev", again(r.dev), { files: edited }), "the mold dev rebuild"));
@@ -393,7 +400,7 @@ function build(/** @type {string} */ name, /** @type {string} */ source) {
         }
       }
     } catch (e) {
-      if (e instanceof UnconfirmedBuildCleanup) throw e;
+      if (e instanceof UnconfirmedBuildContainer) throw e;
       keep("scaleFailed", e instanceof Error ? e.message.slice(0, 2000) : String(e));
       console.log(`${name} scaling: ${entry.scaleFailed}`);
     }
@@ -409,16 +416,16 @@ function build(/** @type {string} */ name, /** @type {string} */ source) {
       keep("rustcStep", measure("rustc", "built", command, { take: { "/tmp/rustc.txt": log } }));
       keep("rustc", rustcPasses(readFileSync(log, "utf8")));
     } catch (e) {
-      if (e instanceof UnconfirmedBuildCleanup) throw e;
+      if (e instanceof UnconfirmedBuildContainer) throw e;
       keep("diagnosticsFailed", e instanceof Error ? e.message.slice(0, 2000) : String(e));
       console.log(`${name} diagnostics: ${entry.diagnosticsFailed}`);
     }
   } catch (e) {
     // The steps that finished stay; the entry says which one failed.
-    if (e instanceof UnconfirmedBuildCleanup) {
+    if (e instanceof UnconfirmedBuildContainer) {
       cleanupUnconfirmed = true;
       try { keep("failed", e.message.slice(0, 2000)); }
-      catch { console.error("Could not save the unconfirmed build cleanup"); }
+      catch { console.error("Could not save the unconfirmed build container state"); }
       throw e;
     }
     keep("failed", e instanceof Error ? e.message.slice(0, 2000) : String(e));
@@ -441,7 +448,7 @@ try {
   const source = snapshot(names);
   for (const name of names) build(name, source);
 } catch (e) {
-  if (!(e instanceof UnconfirmedBuildCleanup)) throw e;
+  if (!(e instanceof UnconfirmedBuildContainer)) throw e;
   console.error(e.message);
   process.exitCode = HALT_BUILD_EXIT;
 } finally {

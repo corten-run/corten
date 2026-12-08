@@ -8,8 +8,8 @@
 //   --unattended: how droplet.mjs runs a round on a droplet, under a systemd unit that starts it
 //     again when the droplet restarts. Each call has a time limit (round.mjs) and may not go an
 //     hour without printing anything; one that does is stopped and the rest of its step skipped
-//     (a build call is one app's, so a stopped one, or one that exits with an error, skips that
-//     app alone).
+//     (a stopped build ends the round because killing its client cannot confirm container cleanup;
+//     an ordinary error exit after settled cleanup skips only that app).
 //     Progress goes to results-<round>.progress: started again after a restart (a lockup panics
 //     the kernel, which reboots), the round skips the step that was running and goes on from the
 //     next; in the build step it skips the app that was building and goes on with the next app.
@@ -83,7 +83,7 @@ const skip = (/** @type {string} */ step, /** @type {string} */ why) => {
 
 // Runs one call and resolves to its exit code and, unattended, why it was stopped: past its
 // limit or quiet for too long, it is stopped with everything it started (its process group: perf,
-// the docker clients; the containers they started go in reset()), and an output something it
+// the docker clients; reset() only follows calls the round can safely continue past), and output something it
 // started holds open after it exits is released (round.mjs, superviseCall).
 const runCall = async (/** @type {number} */ limit, /** @type {string[]} */ args) => {
   console.log(now(), "node", args.join(" "));
@@ -270,7 +270,7 @@ try {
     progress,
     skip,
     reset: () => { if (unattended) reset(); },
-    // Each build is one app's: one stopped skips that app alone, and none starts past the budget.
+    // Each build is one app's. A forced stop ends the round; none starts past the budget.
     build: async (stepStarted) => { await buildStep(all, built, { minutes: () => (Date.now() - stepStarted) / minute, call, progress, skip, reset: () => { if (unattended) reset(); } }); },
     open: async (step) => (step === "browser" ? startEveryApp() : null),
     close: (step) => { if (step === "browser") stopEveryApp(); },

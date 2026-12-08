@@ -97,36 +97,60 @@ test("the build step starts no build past its budget and names the apps it did n
   assert.deepEqual(built, ["corten", "gin"]);
 });
 
-test("a build stopped at its limit skips its app alone, asks for a clean slate and goes on", async () => {
-  const { log } = await runBuilds([], { gin: { stopped: "build.mjs r13 gin ran past 90 minutes" } });
-  assert.deepEqual(log.slice(2, 6), [
-    "progress build gin", "call gin 90",
-    "skip build: build.mjs r13 gin ran past 90 minutes (gin; the next app's build goes on)", "reset",
-  ]);
-  assert.deepEqual(log.slice(6), ["progress build nextjs", "call nextjs 90", "progress build django", "call django 90"]);
-});
-
-test("a build.mjs that exits with an error or is killed skips that app's results and goes on", async () => {
-  const { log } = await runBuilds([], { corten: { code: 2 }, nextjs: { code: null } });
+test("a build.mjs that exits with an ordinary error skips that app's results and goes on", async () => {
+  const { log } = await runBuilds([], { corten: { code: 2 } });
   assert.deepEqual(log.filter((l) => l.startsWith("skip") || l === "reset"), [
     "skip build: build.mjs exited with 2 for corten, so its results may be missing; the next app's build goes on", "reset",
-    "skip build: build.mjs was killed by a signal for nextjs, so its results may be missing; the next app's build goes on", "reset",
   ]);
   assert.equal(log.filter((l) => l.startsWith("call")).length, 4);
 });
 
 test("a build with unconfirmed container cleanup stops before reset and the next app", async () => {
   const all = calls("r13", "1", ["corten", "gin"], ["u1", "u2"], ["django"]);
-  const log = [];
+  for (const [stopped, code, cause] of /** @type {const} */ ([
+    [null, 4, "build.mjs could not confirm container cleanup for corten"],
+    [null, null, "build.mjs was killed by a signal before container cleanup was confirmed for corten"],
+    ["build.mjs ran past 90 minutes", 0, "build.mjs ran past 90 minutes before container cleanup was confirmed for corten"],
+  ])) {
+    const log = [];
+    await assert.rejects(buildStep(all, [], {
+      minutes: () => 0,
+      call: async (_limit, args) => { log.push(`call ${args.at(-1)}`); return { stopped, code }; },
+      progress: (what) => log.push(what),
+      skip: (_step, why) => log.push(why),
+      reset: () => assert.fail("unknown build cleanup is not a clean slate"),
+    }), { message: cause });
+    assert.deepEqual(log, ["build corten", "call corten",
+      `${cause}, so the round stops here and nothing more runs on this host`]);
+  }
+});
+
+test("an unattended build deadline remains a custody halt even if the worker exits zero", async () => {
+  const all = calls("r13", "1", ["corten", "gin"], ["u1", "u2"]);
+  const child = fakeChild(), log = [];
   await assert.rejects(buildStep(all, [], {
     minutes: () => 0,
-    call: async (_limit, args) => { log.push(`call ${args.at(-1)}`); return { stopped: null, code: 4 }; },
+    call: async (_limit, args) => {
+      log.push(`call ${args.at(-1)}`);
+      return superviseCall(/** @type {any} */ (child), {
+        label: "build.mjs", limitMs: 0, idleMs: Infinity, tickMs: 10, graceMs: 500, releaseMs: 20,
+        write: () => {},
+        signalGroup: (_pid, signal) => {
+          log.push(signal);
+          setImmediate(() => {
+            child.exitCode = 0;
+            child.emit("exit", 0, null);
+            child.emit("close", 0, null);
+          });
+        },
+      });
+    },
     progress: (what) => log.push(what),
     skip: (_step, why) => log.push(why),
-    reset: () => assert.fail("unknown build cleanup is not a clean slate"),
-  }), /could not confirm container cleanup for corten/);
-  assert.deepEqual(log, ["build corten", "call corten",
-    "build.mjs could not confirm container cleanup for corten, so the round stops here and nothing more runs on this host"]);
+    reset: () => assert.fail("a stopped Docker client is not a clean slate"),
+  }), /before container cleanup was confirmed for corten/);
+  assert.deepEqual(log.slice(0, 3), ["build corten", "call corten", "SIGTERM"]);
+  assert.equal(log.length, 4);
 });
 
 /**
@@ -220,7 +244,7 @@ test("a call left running after its stop, in any step, ends the round: no clean 
   assert.ok(exited.log.includes("reset") && exited.log.includes("call count.mjs") && exited.log.includes("progress finished"));
 });
 
-test("a build left running after its stop ends the round; one stopped and seen to exit skips its app alone", async () => {
+test("a build left running after its stop ends the round and records why", async () => {
   const { log, run } = (() => {
     const all = calls("r13", "10", ["corten", "gin"], ["u1", "u2"], ["django"]);
     /** @type {string[]} */

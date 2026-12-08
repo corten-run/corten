@@ -1861,12 +1861,16 @@ three runs:
     tag just for its own inspect; the runner uses Docker's local image ID from that inspect, not
     the possibly different digest printed by Buildx. Once Docker returns a full
     container ID, the build uses it for every operation on that container, including cleanup.
-    If Docker does not return a full ID, the build stops rather than trying the name. The
-    untimed mold setup starts from the same exact dependency image as the default builds.
+    If Docker fails to acknowledge creation with a full ID, both runners stop rather than trying
+    the name. The untimed mold setup starts from the same exact dependency image as the default
+    builds; the linker comparison requires successful, exact-ID probes of its development builds.
     The deadline kills the attached Docker client; the runner then removes the container by its
     full ID. If removal is not confirmed, the failed step is not saved as measured, the ID is
     reported, and the standalone runner and unattended round both stop rather than trying the
-    next app. These are IDs from Docker's local image store, not downloadable registry
+    next app. An unattended deadline or signal also stops the round before reset: reaping the
+    client does not prove that a daemon-side build container ended. Reconcile any outstanding
+    containers independently before using that host again. These are IDs from Docker's local
+    image store, not downloadable registry
     digests or a receipt for the network, cache, or base image used to create them.
     Historical rows without the IDs remain readable;
     start a new build round to record them. The separate Docker/BuildKit rebuild and
@@ -1891,9 +1895,9 @@ three runs:
     times slower, roughly, so a round should take less: the Docker build took 25.4 minutes for
     Corten and 12.0 for axum + Maud, and rust-analyzer's ready and timed probes 0.5 to 3.7 minutes
     an app with the experimental diagnostics on, as a round runs it (its container's setup and the
-    untimed requests not counted). A stopped or crashed build skips
-    its app alone, a droplet restart in the step goes on with the next app, and past the budget the
-    apps not built are named in `skipped.txt`.
+    untimed requests not counted). An ordinary build error skips its app alone; a forced stop or
+    unconfirmed Docker cleanup stops the round. A droplet reboot in the step goes on with the
+    next app, and past the budget the apps not built are named in `skipped.txt`.
 
 ### The matched tier
 

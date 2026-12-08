@@ -747,13 +747,16 @@ function measuredStepSeconds(/** @type {string} */ source, /** @type {number} */
   assert.equal(source.split('spawnSync("docker", args, { encoding: "utf8", maxBuffer: 256 * 2 ** 20, timeout: options.timeout ?? hour, killSignal, input: options.input });').length, 2,
     "build.mjs's docker wrapper does not pass on the timeout it is given");
   const starts = [...source.matchAll(/docker\(\["start", "-a", container\], \{ timeout: (\d+) \* (hour|60_000) \}\);/g)];
-  // The only other start is the bounded untimed mold setup. It cannot start a measured step.
+  // The only other starts are bounded, untimed setup and linker identification.
   const mold = /function moldImage\([^\n]+\) \{\s*return withBuildContainer\(name, deps, "apt-get update -qq && apt-get install -y -qq mold > \/dev\/null", cpus, \(id\) => \{\s*must\(\["start", "-a", id\], \{ timeout: hour \}\);/;
   const moldSetup = mold.exec(source)?.[0];
   assert.ok(moldSetup, "build.mjs's untimed mold setup does not use its own bounded start");
+  const readLinker = /function linker\([^\n]+\) \{\s*const command = "set -e; files=\$\(find [^\n]+\n\s*const out = withBuildContainer\(name, image, command, \[\], \(id\) => must\(\["start", "-a", id\], \{ timeout: 30_000 \}\)\);/;
+  const linkerProbe = readLinker.exec(source)?.[0];
+  assert.ok(linkerProbe, "build.mjs's untimed linker probe does not use its own bounded start");
   const signal = 'const killSignal = args[0] === "start" || args[0] === "rm" ? "SIGKILL" : "SIGTERM";';
   assert.equal(source.split(signal).length, 2, "build.mjs no longer kills an attached client or bounded removal at its deadline");
-  assert.ok(starts.length === 1 && (source.replace(moldSetup, "").replace(signal, "").match(/"start"/g) ?? []).length === 1,
+  assert.ok(starts.length === 1 && (source.replace(moldSetup, "").replace(linkerProbe, "").replace(signal, "").match(/"start"/g) ?? []).length === 1,
     "build.mjs starts its measured steps other than in its one bounded call");
   const seconds = Number(starts[0][1]) * (starts[0][2] === "hour" ? 3600 : 60);
   assert.ok(imageSeconds <= seconds, "build.mjs's measured step stops before the image's Maven runs can");
@@ -1366,7 +1369,10 @@ if (a[0] === "build") {
 }
 if (a[0] === "image" && a[1] === "inspect") console.log(process.env.BAD_BUILD ? "PRIVATE-IMAGE-CANARY" : id("1"));
 if (a[0] === "create" && a.includes(id("f"))) { console.error("no such runnable image"); process.exit(1); }
-if (a[0] === "create") console.log(process.env.BAD_CONTAINER ? "PRIVATE-CONTAINER-CANARY" : cid());
+if (a[0] === "create" && process.env.LOST_CREATE) process.exit(19);
+if (a[0] === "create") {
+  if (process.env.BAD_CONTAINER !== "empty") console.log(process.env.BAD_CONTAINER ? "PRIVATE-CONTAINER-CANARY" : cid());
+}
 if (a[0] === "commit") {
   // Resolving a reused name after create commits the replacement, not the created container.
   const [container, tag] = a.slice(-2);
@@ -1374,6 +1380,13 @@ if (a[0] === "commit") {
     : { deps: "2", built: "3", dev: "4", tested: "5", checked: "6", mold: "7", "mold-dev": "8" }[tag.split(":")[1]]));
 }
 if (a[0] === "start" && process.env.BAD_START) { console.error("original attached-start failure"); process.exit(1); }
+if (a[0] === "start") {
+  const command = JSON.parse(fs.readFileSync(process.env.BUILD_TEST_TRACE, "utf8").split("\\n")[parseInt(a[2], 16) - 2]);
+  if (command.at(-1).includes("readelf")) {
+    console.log(command.includes(id("8")) ? "mold" : "Linker: LLD");
+    process.exit(process.env.BAD_LINKER ? 19 : 0);
+  }
+}
 if (a[0] === "start" && process.env.STALL_MARKER) {
   fs.writeFileSync(process.env.STALL_MARKER, "attached");
   process.on("SIGTERM", () => fs.writeFileSync(process.env.STALL_MARKER, "forwarded SIGTERM"));
@@ -1381,7 +1394,6 @@ if (a[0] === "start" && process.env.STALL_MARKER) {
 } else if (a[0] === "start") console.log("BENCH ms 2\\nBENCH cpuUsec 100000\\nBENCH anonPeakBytes 1048576\\n   Compiling itempage v1.0");
 if (a[0] === "rm" && process.env.BAD_REMOVE) { console.error("removal refused"); process.exit(1); }
 if (a[0] === "container") console.log(512);
-if (a[0] === "run") console.log(a.includes(id("8")) ? "mold" : "Linker: LLD");
 `, { mode: 0o700 });
     const env = { ...process.env, PATH: `${root}:${dirname(process.execPath)}:${process.env.PATH}`,
       BUILD_TEST_TRACE: trace, BAD_BUILD: "", BENCH_TIER: "defaults", BENCH_EDGE: "", BENCH_APPS: "corten",
@@ -1423,18 +1435,32 @@ if (a[0] === "run") console.log(a.includes(id("8")) ? "mold" : "Linker: LLD");
       if (a[0] === "commit") assert.ok(created.includes(a.at(-2)));
       if (a[0] === "cp") assert.ok(a.slice(1).some((v) => created.includes(v.split(":")[0])));
     }
-    const uncertain = run("malformed-container", { ...env, BAD_CONTAINER: "1" });
-    assert.equal(uncertain.row.complete, false);
-    assert.equal(uncertain.calls.filter(([verb]) => verb === "create").length, 1);
-    assert.ok(!uncertain.calls.some(([verb]) => ["start", "rm", "commit"].includes(verb)));
-    assert.ok(!JSON.stringify(uncertain.row).includes("PRIVATE-CONTAINER-CANARY"));
-    const molded = run("mold", { ...env, BENCH_BUILD_SCALE: "0-1", BENCH_BUILD_SCALE_APPS: "axum-maud" }, "axum-maud");
+    for (const [kind, extra] of [["malformed", { BAD_CONTAINER: "1" }], ["empty", { BAD_CONTAINER: "empty" }], ["lost", { LOST_CREATE: "1" }]]) {
+      const uncertain = run(`${kind}-container`, { ...env, ...extra }, "gin,axum-maud", 4);
+      assert.deepEqual(Object.keys(uncertain.rows), ["gin"]);
+      assert.equal(uncertain.row.complete, false);
+      assert.match(uncertain.row.failed, /container creation unconfirmed: bb-gin-deps/);
+      assert.equal(uncertain.calls.filter(([verb]) => verb === "create").length, 1);
+      assert.ok(!uncertain.calls.some(([verb]) => ["start", "rm", "commit"].includes(verb)));
+      assert.ok(!JSON.stringify(uncertain.row).includes("PRIVATE-CONTAINER-CANARY"));
+    }
+    const scale = { ...env, BENCH_BUILD_SCALE: "0-1", BENCH_BUILD_SCALE_APPS: "axum-maud" };
+    const molded = run("mold", scale, "axum-maud");
     assert.equal(molded.row.complete, true);
     const prep = molded.calls.find((a) => a[0] === "create" && a.at(-1).includes("apt-get install"));
     assert.equal(prep?.[prep.indexOf("bash") - 1], id("2"));
     assert.equal(molded.row.mold.clean.inputImageId, id("7"));
     assert.equal(molded.row.mold.rebuild.runs[0].inputImageId, id("8"));
     assert.deepEqual(molded.row.linkers, { dev: "lld", mold: "mold" });
+    const partial = run("partial-linker", { ...scale, BAD_LINKER: "1" }, "axum-maud");
+    assert.equal(partial.row.complete, true, "the optional probe does not discard completed ordinary builds");
+    assert.equal(partial.row.linkers, undefined, "a failed probe cannot classify its partial stdout");
+    assert.equal(partial.row.mold, undefined);
+    assert.match(partial.row.scaleFailed, /^docker start -a/);
+    const linkerCreate = partial.calls.findIndex(([verb, ...args]) => verb === "create" && args.at(-1).includes("readelf"));
+    assert.ok(linkerCreate >= 0);
+    const linkerId = (linkerCreate + 2).toString(16).padStart(64, "0");
+    assert.deepEqual(partial.calls.slice(linkerCreate + 1, linkerCreate + 3), [["start", "-a", linkerId], ["rm", "-f", "-v", linkerId]]);
     const marker = join(root, "attached");
     const stalled = run("stalled-client", { ...env, STALL_MARKER: marker });
     assert.equal(readFileSync(marker, "utf8"), "attached", "Docker was killed, not left waiting after SIGTERM");

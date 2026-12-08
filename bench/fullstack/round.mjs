@@ -21,7 +21,7 @@ export const steps = ["cold-start", "fixture", "api", "count", "conform", "brows
  */
 export const buildBudgetMinutes = 240;
 
-/** build.mjs could not confirm removal of a container it created. Do not reset or continue. */
+/** build.mjs could not confirm container creation or removal. Do not reset or continue. */
 export const HALT_BUILD_EXIT = 4;
 
 /**
@@ -677,9 +677,10 @@ export const buildsLeft = (all, built) => all.filter(([step]) => step === "build
  * `buildBudgetMinutes`, when it skips the rest, naming them. A call stopped at its limit, or one
  * whose build.mjs exited with an error (build.mjs records an app's failed step itself and exits 0,
  * so an error exit means it could not), skips that app alone and asks for `reset` (a clean slate:
- * the containers and images it left); the next app's build goes on. A call left running after its
- * stop or whose output was released (superviseCall's `live`) stops the round instead (leftRunning):
- * no clean slate and no next build. `built` gets each app as its
+ * the containers and images it left); the next app's build goes on. A call with unconfirmed
+ * container custody, stopped by the supervisor, killed by a signal, or left running or with
+ * output released (superviseCall's `live`) stops the round instead: a local exit cannot prove
+ * the daemon-side containers ended. No clean slate and no next build. `built` gets each app as its
  * build starts, after `progress` has recorded it, so a restart during it skips that app. The
  * effects are run-all.mjs's, passed in, so round.test.mjs runs this loop itself.
  * @param {ReturnType<typeof calls>} all
@@ -706,16 +707,14 @@ export async function buildStep(all, built, { minutes, call, progress, skip, res
     const result = await call(limit, args);
     leftRunning("build", result, skip);
     const { stopped, code } = result;
-    if (code === HALT_BUILD_EXIT) {
-      const why = `build.mjs could not confirm container cleanup for ${app}`;
+    if (code === HALT_BUILD_EXIT || stopped || code === null) {
+      const why = code === HALT_BUILD_EXIT ? `build.mjs could not confirm container cleanup for ${app}`
+        : `${stopped ?? "build.mjs was killed by a signal"} before container cleanup was confirmed for ${app}`;
       skip("build", `${why}, so the round stops here and nothing more runs on this host`);
       throw new Error(why);
     }
-    if (stopped) {
-      skip("build", `${stopped} (${app}; the next app's build goes on)`);
-      reset();
-    } else if (code !== 0) {
-      skip("build", `build.mjs ${code === null ? "was killed by a signal" : `exited with ${code}`} for ${app}, so its results may be missing; the next app's build goes on`);
+    if (code !== 0) {
+      skip("build", `build.mjs exited with ${code} for ${app}, so its results may be missing; the next app's build goes on`);
       reset();
     }
   }
