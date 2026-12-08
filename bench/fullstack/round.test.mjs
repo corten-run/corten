@@ -932,7 +932,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       'case "$last" in *"systemctl start corten-bench-r1"*|*"start settled"*) if [ -n "$FAKE_DROP_START" ]; then bash -c "$script" >/dev/null 2>&1; echo "Connection to 203.0.113.9 closed by remote host." >&2; exit 255; fi ;; esac',
       // FAKE_DROP_WATCH: the watch's look at the round (its script reads /proc/uptime) gets no
       // answer, as from a droplet that stopped answering; other calls go through.
-      'case "$last" in */proc/uptime*) if [ -n "$FAKE_DROP_WATCH" ]; then echo "ssh: connect to host 203.0.113.9 port 22: Connection timed out" >&2; exit 255; fi ;; esac',
+      'case "$last" in */proc/uptime*) if [ -n "$FAKE_DROP_WATCH" ]; then if [ -n "$FAKE_PEER_WATCH" ]; then ln -s "$FAKE_PEER_WATCH" "$FAKE_REMOTE/lock/launch.lock" 2>/dev/null || :; fi; echo "ssh: connect to host 203.0.113.9 port 22: Connection timed out" >&2; exit 255; fi ;; esac',
       'script=$(printf "%s" "$script" | sed "s#/proc/uptime#$FAKE_REMOTE/uptime#g")',
       'if [ -f "$FAKE_REMOTE/progress-read-error" ]; then script="$(printf "%s\\n%s" \'tail() { command tail "$@"; return 1; }; export -f tail\' "$script")"; fi',
       'if [ -f "$FAKE_REMOTE/progress-lookup-error" ]; then script="$(printf "%s\\n%s" \'find() { if [ "$1" = -H ]; then return 1; fi; command find "$@"; }; export -f find\' "$script")"; fi',
@@ -1396,17 +1396,16 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
     assert.match(flockBusy.stdout, /delete it with doctl compute droplet delete 4242 --force/);
     assert.equal(flockBusy.progress, unfinished(other));
     assert.equal(target(), null);
-    // The control: a custody step that ran and failed for another reason (its docker build exits
-    // 1) is an ordinary failure, as before: the lock released and the created droplet destroyed.
-    const buildFailed = launch({ progress: unfinished(other), fake: { FAKE_DOCKER_RC: "1" }, fast: true, create: true });
-    assert.notEqual(buildFailed.status, 0, buildFailed.stdout);
-    assert.match(buildFailed.stderr, /docker build/);
-    assert.ok(!buildFailed.started, buildFailed.units.join("; "));
-    assert.ok(!buildFailed.downloaded, buildFailed.calls.join("\n---\n").slice(0, 2000));
-    assert.ok(buildFailed.deleted, buildFailed.calls.join("\n---\n").slice(0, 2000));
-    assert.ok(!buildFailed.stdout.includes("was refused"), buildFailed.stdout);
-    assert.ok(buildFailed.calls.some((c) => c.includes("launch release")), "a failed build kept the lock");
-    assert.equal(target(), null);
+    await t.test("a failed build destroys its own empty droplet only while retaining host custody", () => {
+      const owner = join(root, "failed-build-delete-owner");
+      const r = launch({ progress: unfinished(other), fake: { FAKE_DOCKER_RC: "1", FAKE_DELETE_OWNER: owner }, fast: true, create: true });
+      assert.notEqual(r.status, 0, r.stdout);
+      assert.match(r.stderr, /docker build/);
+      assert.ok(!r.started && !r.downloaded);
+      assert.ok(r.deleted, r.stdout + r.stderr);
+      const heldAtDelete = readFileSync(owner, "utf8").trim();
+      assert.ok(heldAtDelete && heldAtDelete === target(), "a failed build dispatched DELETE without its held reservation");
+    });
     // The watch collects a round only once its unit reads inactive or failed with no job queued
     // for it: the log's "all done" alone, printed before the unit's process exits or kept by a
     // round resumed with --from, is not the round's end. A --collect that finds the unit active, a
@@ -1657,18 +1656,15 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
     assert.match(firstQueued.stdout, refusal);
     assert.match(firstQueued.stdout, /delete it with doctl compute droplet delete 4242 --force/);
     assert.equal(target(), null);
-    // A launch that waits loses the droplet (no answer to the watch, though DigitalOcean answers,
-    // so it is power-cycled twice and taken as stuck) while its unit is active: the round may be
-    // running, so nothing is downloaded and the droplet is left, with how to delete it.
-    const lostWatch = launch({ progress: unfinished(other), extra: ["--stall", "0.00001"], fake: { FAKE_STARTED: startedFile, FAKE_DROP_WATCH: "1", FAKE_DOCTL_ACCOUNT: "1" }, create: true, detach: false, fast: true });
-    assert.ok(lostWatch.started, lostWatch.units.join("; "));
-    assert.equal(lostWatch.calls.filter((c) => c.startsWith("doctl compute droplet-action power-cycle")).length, 2, lostWatch.calls.join("\n---\n").slice(0, 2000));
-    assert.ok(!lostWatch.deleted, "a watch that lost the droplet deleted it while its unit was active");
-    assert.ok(!lostWatch.downloaded, "a watch that lost the droplet downloaded results from a running round");
-    assert.notEqual(lostWatch.status, 0, lostWatch.stdout);
-    assert.match(lostWatch.stdout, /the round could not go on \(the droplet at 203\.0\.113\.9 is stuck/);
-    assert.match(lostWatch.stdout, /corten-bench-r1 on the droplet at 203\.0\.113\.9 could not be confirmed ended/);
-    assert.match(lostWatch.stdout, /delete it with doctl compute droplet delete 4242 --force/);
+    await t.test("an unanswered launch watch does not reboot under another controller's custody", () => {
+      const r = launch({ progress: unfinished(other), extra: ["--stall", "0.00001"], fake: { FAKE_STARTED: startedFile, FAKE_DROP_WATCH: "1", FAKE_DOCTL_ACCOUNT: "1", FAKE_PEER_WATCH: "peer-watch" }, create: true, detach: false, fast: true });
+      assert.ok(r.started, r.units.join("; "));
+      assert.equal(target(), "peer-watch");
+      assert.equal(r.calls.filter((c) => c.startsWith("doctl compute droplet-action power-cycle")).length, 0, "a detached launch watcher rebooted a host it no longer holds");
+      assert.ok(!r.deleted && !r.downloaded);
+      assert.notEqual(r.status, 0, r.stdout);
+      assert.match(r.stdout, /corten-bench-r1 on the droplet at 203\.0\.113\.9 could not be confirmed ended/);
+    });
     // The control: the same, but the unit then reads ended: what the round has is downloaded and
     // the droplet destroyed, as before.
     const lostEnded = launch({ progress: unfinished(other), extra: ["--stall", "0.00001"], fake: { FAKE_STARTED: startedFile, FAKE_STARTED_STATE: "inactive", FAKE_DROP_WATCH: "1", FAKE_DOCTL_ACCOUNT: "1" }, create: true, detach: false, fast: true });
