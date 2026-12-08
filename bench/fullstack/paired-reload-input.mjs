@@ -242,7 +242,7 @@ export async function verifyShelf(page, expected, app, timeoutMs, edit) {
     };
     const headings = edit ? [...document.querySelectorAll("h1")]
       .filter(visible)
-      .map((h) => h.textContent?.trim()) : [];
+      .map((h) => h.innerText.trim()) : [];
     const headingMatches = !edit || (headings.includes(edit.after) && !headings.includes(edit.before));
     const rendered = Array.from(document.querySelectorAll('main a[href^="/items/"]'), (link) => {
       const title = link.querySelector("strong");

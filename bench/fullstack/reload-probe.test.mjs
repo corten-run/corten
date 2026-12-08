@@ -619,6 +619,31 @@ test("a paired save only yields its visibility time if the observed shelf still 
   assert.equal(await attempt(shelf), 7, "the check does not extend the saved time");
 });
 
+test("a paired save refuses a heading hidden inside its visible box after timing", { timeout: 15_000 }, async () => {
+  await withProbePage(await chromium.launch({ timeout: 5000 }), 5000, async (page) => {
+    await page.setContent('<main><h1 style="min-height:2em">Old</h1><a href="/items/item_5"><strong>Card Name 5</strong></a></main>');
+    const input = {
+      getByRole: page.getByRole.bind(page), locator: page.locator.bind(page), url: page.url.bind(page),
+      async evaluate(read, edit) {
+        await page.getByRole("heading", { name: "New", exact: true }).waitFor({ state: "visible", timeout: 5000 });
+        await page.locator("h1").evaluate((h) => {
+          const hidden = document.createElement("span");
+          hidden.hidden = true;
+          hidden.textContent = h.textContent;
+          h.replaceChildren(hidden);
+        });
+        assert.equal(await page.locator("h1").isVisible(), true);
+        return page.evaluate(read, edit);
+      },
+    };
+    const shelf = [{ href: "/items/item_5", title: "Card Name 5" }];
+    await assert.rejects(observePairedSave(input, {
+      app: "control", shelf, before: "Old", after: "New", timeoutMs: 5000,
+      save: () => page.locator("h1").evaluate((h) => { h.textContent = "New"; }),
+    }), /did not retain the edited heading/);
+  });
+});
+
 test("a stalled browser preflight cannot hold source cleanup open", { timeout: 1000 }, async () => {
   const page = fakePage(() => new Promise(() => {}));
   await assert.rejects(observeSave(page, {
