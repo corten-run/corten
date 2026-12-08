@@ -269,6 +269,15 @@ impl<S: Source> Hub<S> {
                 );
                 false
             }
+            Err(ApplyError::RowIdMismatch) => {
+                tracing::warn!(
+                    target: "corten::feed",
+                    instance = %self.options.instance,
+                    feed = %key,
+                    "feed upsert key does not match the row id: reloading it"
+                );
+                false
+            }
             Err(e) => {
                 tracing::warn!(target: "corten::feed", instance = %self.options.instance, feed = %key, error = %e, "patch dropped");
                 true
@@ -527,8 +536,11 @@ mod tests {
     use serde::{Deserialize, Serialize};
     use sqlx::{postgres::PgPoolOptions, PgConnection};
 
-    use super::{Hub, Message, Update};
-    use crate::{tests::Capture, Error, Options, Source};
+    use super::{Hub, Message, Slot, Update};
+    use crate::{
+        tests::{key, new_feed, pool, set, Capture, Items},
+        Error, Options, Source,
+    };
 
     #[derive(Clone, Debug, Serialize, Deserialize, Row)]
     struct Item {
@@ -584,5 +596,69 @@ mod tests {
         assert!(hub.apply(&feed, "k1", &Message { generation: "g1".into(), update: Update::Reload(10) }));
         assert!(!hub.apply(&feed, "k1", &Message { generation: "g1".into(), update: Update::Reload(11) }));
         assert!(!hub.apply(&feed, "k1", &Message { generation: "g2".into(), update: Update::Reload(1) }));
+    }
+
+    #[tokio::test]
+    async fn a_single_split_id_update_starts_the_reload_but_unparseable_input_does_not() {
+        let pool = PgPoolOptions::new().connect_lazy("postgres://localhost/unused").unwrap();
+        let hub = Hub::new(pool, NoRows, Arc::new(Options::default()));
+        let feed = Feed::<Item>::follow("g1", 10, []);
+        hub.slots().insert("k1".into(), Slot::Ready(feed.clone()));
+        hub.on_message("k1", Message { generation: "g1".into(), update: Update::Patch(String::new()) });
+        assert!(matches!(hub.slots().get("k1"), Some(Slot::Ready(_))));
+
+        let item = Item { id: "new".into(), n: 1 };
+        let split = patch_json(11, &[Change::Upsert { id: "old", value: &item }]);
+        hub.on_message("k1", Message { generation: "g1".into(), update: Update::Patch(split) });
+        // This single-threaded test makes no database connection: the reload task has not run yet.
+        let slots = hub.slots();
+        assert!(matches!(slots.get("k1"), Some(Slot::Loading { current: Some(current), buffer, .. })
+            if super::same(current, &feed) && buffer.is_empty()));
+        assert_eq!(feed.seq(), 10);
+        assert!(feed.read(|rows| rows.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn a_rejected_split_id_tail_reloads_postgres_without_a_later_message() {
+        let Ok(db) = std::env::var("CORTEN_TEST_DATABASE_URL") else {
+            return eprintln!("skipped: set CORTEN_TEST_DATABASE_URL");
+        };
+        let pool = pool(&db).await;
+        let key = key("splitidtail");
+        new_feed(&pool, &key).await;
+        let hub = Hub::new(pool.clone(), Items, Arc::new(Options::default()));
+        let feed = hub.feed(&key).await.unwrap().unwrap();
+        assert_eq!(feed.seq(), 0);
+
+        let committed = set(&pool, &key, 7, None).await.seq.unwrap();
+        let item = Item { id: "a".into(), n: 7 };
+        let split = patch_json(committed, &[Change::Upsert { id: "old", value: &item }]);
+        let changed = sqlx::query("UPDATE corten_outbox SET body = $1 WHERE feed = $2")
+            .bind(&split)
+            .bind(&key)
+            .execute(&pool)
+            .await
+            .unwrap()
+            .rows_affected();
+        assert_eq!(changed, 1, "the retained fixture contains exactly one legacy split patch");
+
+        hub.on_message(&key, Message { generation: feed.generation().into(), update: Update::Patch(split) });
+        let mut done = match hub.slots().get(&key) {
+            Some(Slot::Loading { done, .. }) => done.subscribe(),
+            _ => panic!("rejection did not schedule a reload"),
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), done.wait_for(|loaded| *loaded)).await.unwrap().unwrap();
+        assert_eq!(feed.seq(), committed);
+        assert!(feed.read(|rows| rows.len() == 1 && rows.get("a").is_some_and(|row| row.n == 7)));
+        let cursor = corten::feed::Cursor::new(feed.generation(), 0);
+        let response = feed.live(corten::feed::Since(Some(cursor)));
+        let mut stream = corten::http::Body::new(response.into_body()).into_data_stream();
+        let bytes = tokio::time::timeout(std::time::Duration::from_secs(5), futures_util::StreamExt::next(&mut stream))
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let text = std::str::from_utf8(&bytes).unwrap();
+        assert!(text.contains("event: sync") && !text.contains("event: patch"), "{text}");
     }
 }

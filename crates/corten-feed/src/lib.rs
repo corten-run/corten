@@ -144,7 +144,7 @@ struct Batch {
 
 fn check_patch_row_ids<T: Row>(patch: &Patch<T>) -> Result<(), ApplyError> {
     if patch.changes.iter().any(|op| matches!(op, Op::Upsert { id, value } if id != value.id())) {
-        return Err(ApplyError::Invalid("upsert key does not match the row id".into()));
+        return Err(ApplyError::RowIdMismatch);
     }
     Ok(())
 }
@@ -1279,7 +1279,7 @@ mod tests {
         let good = Item { id: "i1".into(), n: 20 };
         let split = Item { id: "new".into(), n: 21 };
         let invalid = patch_json(11, &[Change::Upsert { id: "i1", value: &good }, Change::Upsert { id: "old", value: &split }]);
-        assert!(matches!(feed.apply(&invalid), Err(ApplyError::Invalid(_))));
+        assert_eq!(feed.apply(&invalid), Err(ApplyError::RowIdMismatch));
         assert_eq!(snapshot_of(&feed).await, before);
         assert_eq!(
             feed.read(|rows| rows.get("i1").map(|row| row.n)),
@@ -1298,7 +1298,7 @@ mod tests {
         let newest = patch(13, "i1", 13);
         assert_eq!(feed.apply(&newest), Ok(Applied::Applied));
         let split = patch_json(12, &[Change::Upsert { id: "old", value: &Item { id: "new".into(), n: 12 } }]);
-        assert!(matches!(feed.backfill([patch(11, "i1", 11), split]), Err(ApplyError::Invalid(_))));
+        assert_eq!(feed.backfill([patch(11, "i1", 11), split]), Err(ApplyError::RowIdMismatch));
         assert_eq!(snapshot_of(&feed).await, (13, vec![Item { id: "i1".into(), n: 13 }]));
         assert!(body_text(feed.live(cursor(&feed, 10))).await.contains("cursor-expired"));
         let mut replay = feed.live(cursor(&feed, 12)).into_body();

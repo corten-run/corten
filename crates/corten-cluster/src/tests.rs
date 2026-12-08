@@ -71,14 +71,14 @@ fn nats_header_line_breaks_do_not_panic() {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Row)]
-struct Item {
+pub(super) struct Item {
     #[row(id)]
     id: String,
-    n: i64,
+    pub(super) n: i64,
 }
 
 /// Rows live in `test_items` (feed key, id, n).
-struct Items;
+pub(super) struct Items;
 
 impl Source for Items {
     type Row = Item;
@@ -94,7 +94,7 @@ fn urls() -> Option<(String, String)> {
     Some((std::env::var("CORTEN_TEST_DATABASE_URL").ok()?, std::env::var("CORTEN_TEST_NATS_URL").ok()?))
 }
 
-async fn pool(url: &str) -> PgPool {
+pub(super) async fn pool(url: &str) -> PgPool {
     let pool = PgPoolOptions::new().max_connections(8).connect(url).await.unwrap();
     migrate(&pool).await.unwrap();
     test_items(&pool).await;
@@ -108,11 +108,11 @@ async fn test_items(pool: &PgPool) {
         .unwrap();
 }
 
-fn key(name: &str) -> String {
+pub(super) fn key(name: &str) -> String {
     format!("{name}{:x}", now_ms())
 }
 
-async fn new_feed(pool: &PgPool, key: &str) {
+pub(super) async fn new_feed(pool: &PgPool, key: &str) {
     let mut tx = pool.begin().await.unwrap();
     assert!(create_feed(&mut tx, key).await.unwrap());
     sqlx::query("INSERT INTO test_items VALUES ($1, 'a', 0)").bind(key).execute(&mut *tx).await.unwrap();
@@ -120,7 +120,7 @@ async fn new_feed(pool: &PgPool, key: &str) {
 }
 
 /// Sets item `a` of feed `key` to `n` as one patch, with an optional idempotency key.
-async fn set(pool: &PgPool, key: &str, n: i64, idem: Option<&str>) -> Written {
+pub(super) async fn set(pool: &PgPool, key: &str, n: i64, idem: Option<&str>) -> Written {
     let mut write = match begin(pool, key, idem).await.unwrap() {
         Begin::Done(written) => return written,
         Begin::New(write) => write,

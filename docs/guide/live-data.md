@@ -447,9 +447,11 @@ the first and a disconnected client cannot resume on the old rows. At Rust's las
 This is not a browser cursor guarantee: the JavaScript client accepts only safe integer sequences.
 With a Postgres-backed clustered feed, `Write::commit` rolls the transaction back if an upsert's
 key differs from its row's id. A follower also refuses a live or retained patch with mismatched
-ids. `Feed::backfill` now requires rows that can be deserialized so it can check older patch
-values before admitting them to replay. If a clustered feed loads rows successfully but refuses
-the retained patch batch, clients needing that history load a new snapshot instead.
+ids, reporting `ApplyError::RowIdMismatch`. A mismatched next patch makes the clustered follower
+reload from Postgres even if no later update arrives. `Feed::backfill` requires rows that can be
+deserialized so it can check older patch values before admitting them to replay. If a clustered
+feed loads rows successfully but refuses the retained patch batch, clients needing that history
+load a new snapshot instead.
 
 The row type goes from the feed to the script, checked at each step. `Feed<Stock>` answers
 `FeedResponse<Stock>`; the route says `rows = Stock`, and a handler that answers with other rows

@@ -144,6 +144,8 @@ pub enum ApplyError {
         have: u64,
         got: u64,
     },
+    /// A server follower found an upsert whose key disagrees with the row's id.
+    RowIdMismatch,
     Invalid(String),
 }
 
@@ -151,6 +153,7 @@ impl fmt::Display for ApplyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ApplyError::Gap { have, got } => write!(f, "feed gap: have {have}, got {got}"),
+            ApplyError::RowIdMismatch => f.write_str("invalid patch: upsert key does not match the row id"),
             ApplyError::Invalid(e) => write!(f, "invalid patch: {e}"),
         }
     }
