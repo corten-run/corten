@@ -110,8 +110,9 @@ struct Inner<T> {
 
 struct State<T> {
     seq: u64,
-    // Mutex poisoning is not raised for a panic caught during an existing unwind.
-    write_interrupted: bool,
+    // Keep the touched keys until commit, including on a panic during an existing unwind
+    // that does not poison the mutex.
+    write_keys: Option<Vec<String>>,
     rows: BTreeMap<String, T>,
     log: VecDeque<Arc<Batch>>,
     log_bytes: usize,
@@ -168,8 +169,7 @@ impl<T: Row> Feed<T> {
         );
         let rows = rows.into_iter().map(|r| (r.id().to_string(), r)).collect();
         let (tx, _) = broadcast::channel(BACKLOG);
-        let state =
-            State { seq, write_interrupted: false, rows, log: VecDeque::new(), log_bytes: 0, snapshot: Cached::default() };
+        let state = State { seq, write_keys: None, rows, log: VecDeque::new(), log_bytes: 0, snapshot: Cached::default() };
         Feed { inner: Arc::new(Inner { epoch, state: Mutex::new(state), tx }) }
     }
 
@@ -180,7 +180,7 @@ impl<T: Row> Feed<T> {
 
     fn lock(&self) -> MutexGuard<'_, State<T>> {
         match self.inner.state.lock() {
-            Ok(state) if !state.write_interrupted => state,
+            Ok(state) if state.write_keys.is_none() => state,
             Ok(state) => self.recover_state(state),
             Err(error) => self.recover_state(error.into_inner()),
         }
@@ -190,8 +190,12 @@ impl<T: Row> Feed<T> {
     fn recover_state<'a>(&self, mut state: MutexGuard<'a, State<T>>) -> MutexGuard<'a, State<T>> {
         // A panicking closure still leaves the rows as it changed them. Do not serve a
         // snapshot with keys different from the rows' own ids.
-        assert!(state.rows.iter().all(|(id, row)| id == row.id()), "a feed with a changed row id must be reset");
-        state.write_interrupted = false;
+        let ids_agree = match &state.write_keys {
+            Some(keys) => keys.iter().all(|id| state.rows.get(id).is_none_or(|row| id == row.id())),
+            None => state.rows.iter().all(|(id, row)| id == row.id()),
+        };
+        assert!(ids_agree, "a feed with a changed row id must be reset");
+        state.write_keys = None;
         self.inner.state.clear_poison();
         state
     }
@@ -223,12 +227,16 @@ impl<T: Row> Feed<T> {
     pub fn write<R>(&self, f: impl FnOnce(&mut Tx<'_, T>) -> R) -> R {
         let mut state = self.lock();
         let state = &mut *state;
-        state.write_interrupted = true;
-        let mut tx = Tx { rows: &mut state.rows, snapshot: &mut state.snapshot, touched: Vec::new(), seen: HashSet::new() };
+        let mut tx = Tx {
+            rows: &mut state.rows,
+            snapshot: &mut state.snapshot,
+            touched: state.write_keys.insert(Vec::new()),
+            seen: HashSet::new(),
+        };
         let out = f(&mut tx);
         let Tx { rows, touched, .. } = tx;
         if touched.is_empty() {
-            state.write_interrupted = false;
+            state.write_keys = None;
             return out;
         }
         let changes: Vec<Change<'_, T>> = touched
@@ -244,7 +252,7 @@ impl<T: Row> Feed<T> {
         let seq = state.seq + 1;
         let json = patch_json(seq, &changes);
         self.publish(state, seq, &json);
-        state.write_interrupted = false;
+        state.write_keys = None;
         out
     }
 
@@ -279,7 +287,7 @@ impl<T: Row> Feed<T> {
             let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
             let old = (std::mem::replace(&mut state.rows, rows), std::mem::take(&mut state.log));
             state.seq = seq;
-            state.write_interrupted = false;
+            state.write_keys = None;
             state.snapshot.stale();
             state.log_bytes = 0;
             self.inner.state.clear_poison();
@@ -623,7 +631,7 @@ fn snapshot_response(body: Bytes) -> Response<FeedBody> {
 pub struct Tx<'a, T> {
     rows: &'a mut BTreeMap<String, T>,
     snapshot: &'a mut Cached,
-    touched: Vec<String>,
+    touched: &'a mut Vec<String>,
     seen: HashSet<String>,
 }
 
@@ -852,6 +860,50 @@ mod tests {
         assert!(outer.is_err());
         assert!(refused.get(), "the split write must panic");
         assert!(catch_unwind(AssertUnwindSafe(|| feed.read(|rows| rows.len()))).is_err());
+    }
+
+    #[test]
+    fn an_interrupted_write_rechecks_only_its_touched_keys() {
+        use std::{
+            panic::{catch_unwind, AssertUnwindSafe},
+            sync::atomic::{AtomicUsize, Ordering::Relaxed},
+        };
+
+        #[derive(Clone, serde::Serialize)]
+        struct CheckedRow {
+            key: &'static str,
+            #[serde(skip)]
+            checks: Arc<AtomicUsize>,
+        }
+
+        impl Row for CheckedRow {
+            fn id(&self) -> &str {
+                self.checks.fetch_add(1, Relaxed);
+                self.key
+            }
+        }
+
+        let touched = Arc::new(AtomicUsize::new(0));
+        let untouched = Arc::new(AtomicUsize::new(0));
+        let feed = Feed::new([
+            CheckedRow { key: "touched", checks: touched.clone() },
+            CheckedRow { key: "untouched", checks: untouched.clone() },
+        ]);
+        touched.store(0, Relaxed);
+        untouched.store(0, Relaxed);
+        assert!(catch_unwind(AssertUnwindSafe(|| feed.write(|_| panic!("before a change")))).is_err());
+        assert_eq!(feed.seq(), 0);
+        assert_eq!(touched.load(Relaxed), 0);
+        assert!(catch_unwind(AssertUnwindSafe(|| feed.write(|tx| {
+            assert!(tx.get_mut("touched").is_some());
+            panic!("after borrowing a row");
+        })))
+        .is_err());
+        assert_eq!(feed.seq(), 0);
+        assert_eq!(touched.load(Relaxed), 1);
+        assert_eq!(untouched.load(Relaxed), 0);
+        assert_eq!(feed.seq(), 0);
+        assert_eq!(touched.load(Relaxed), 1, "a successful recovery clears the interrupted write");
     }
 
     #[tokio::test]
