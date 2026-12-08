@@ -1297,8 +1297,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// Check for the end of a dropped body without waiting. Keep the connection only if the
     /// body ends within the piece budget and [`PASSED`] bytes. A read or decoder step can
     /// go past that threshold. Otherwise the connection ends with this request's answer, which
-    /// says so if its head is not written yet. The remaining bytes are no longer parsed. As in hyper
-    /// (`poll_drain_or_close_read`), any later reads go through a separate discard path.
+    /// says so if its head is not written yet. The remaining bytes are no longer parsed. Any
+    /// later reads on Corten's connection go through a separate discard path.
     ///
     /// A piece is what had arrived of the body, to the body's end or its chunk's; the line that
     /// ends a chunked body, with its trailers, is a piece of its own. Where a read of this
