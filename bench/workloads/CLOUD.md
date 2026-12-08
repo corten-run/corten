@@ -3302,8 +3302,10 @@ daemons, including fwupd, and application leaks still fail. Container, network,
 boot, participant and lifetime/resource gates are unchanged. Old inventories do
 not acquire proof from later observations: failed historical r21 stays invalid.
 
-Collection hashes the remote archive, reserves a download destination, preserves
-interrupted bytes and verifies SHA256 before extraction. A separate synced copy is
+Ordinary collection hashes the remote archive, checks the exact host for the
+transfer, then reserves a download destination before SFTP can start. A failed
+host lookup does not leave a download file. Collection preserves interrupted
+bytes and verifies SHA256 before extraction. A separate synced copy is
 kept as `results.tgz`. The original download remains retained too. A retry never
 replaces an unexplained download/archive. For an ordinary collect of a terminal
 unit with a closed monitor, the controller retains the original boot-bound hash
