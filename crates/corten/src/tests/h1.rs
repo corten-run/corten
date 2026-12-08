@@ -4204,6 +4204,23 @@ async fn an_answers_trailers_are_dropped_and_its_trailer_line_with_them() {
     own.stop().await;
 }
 
+/// Hyper's reference writes the response's custom reason phrase; Corten writes the status's own.
+#[tokio::test]
+async fn an_answer_uses_the_status_codes_standard_reason_phrase() {
+    let answer = || async {
+        let mut response = Response::new(Body::from("hi"));
+        response.extensions_mut().insert(hyper::ext::ReasonPhrase::from_static(b"Custom Reason"));
+        response
+    };
+    let request = format!("GET / HTTP/1.1\r\n{HOST}connection: close\r\n\r\n");
+    for (own, expected) in [(false, "HTTP/1.1 200 Custom Reason"), (true, "HTTP/1.1 200 OK")] {
+        let served = Served::start(App::new(Routes::from(Table::new().route("/", get(answer)))), own).await;
+        let wire = served.closed(&request).await;
+        served.stop().await;
+        assert_eq!(wire.split_once("\r\n").unwrap().0, expected, "{wire}");
+    }
+}
+
 /// How long the handlers and the streamed body of [`half_closing_app`] wait: long enough that a
 /// client's end sent with its request has come before anything is answered.
 const HALF_CLOSE_WAIT: Duration = Duration::from_millis(200);
