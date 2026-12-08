@@ -1869,7 +1869,8 @@ three runs:
     reported, and the standalone runner and unattended round both stop rather than trying the
     next app. A direct build writes `.build-pending` in the round's results directory before
     changing Docker. It keeps the marker if the client is lost or its cleanup is unconfirmed.
-    A build, round reset or droplet relaunch refuses a pending marker in any round in that checkout,
+    A build or round runner accepts a single directory name, never a path. A build, round reset
+    or droplet relaunch refuses a pending marker in any round directly under the checkout's results,
     rather than using a completed result or a reboot of the client as proof about Docker. A lock
     beside the checkout excludes competing local builds, round runners and remote replacement of
     the source. A build reads its source identity only after it has custody.

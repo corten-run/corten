@@ -1464,6 +1464,29 @@ if (a[0] === "container") console.log(512);
       const rows = JSON.parse(readFileSync(join(fullstack, "results", round, "build.json"), "utf8"));
       return { calls, row: rows[appName.split(",")[0]], rows, output: child.stdout };
     };
+    const existing = join(fullstack, "results", "existing");
+    mkdirSync(existing, { recursive: true });
+    const existingPending = join(existing, PENDING_DIRECT_BUILD);
+    writeFileSync(existingPending, "unconfirmed prior build\n");
+    for (const [round, diagnostic] of /** @type {const} */ ([
+      ["nested/elsewhere", /round must be a single directory name/],
+      ["nested\\elsewhere", /round must be a single directory name/],
+      ["../elsewhere", /round must be a single directory name/],
+      ["NUL", /round must be a single directory name/],
+      ["ordinary", /build container custody is unresolved/],
+    ])) {
+      writeFileSync(trace, "");
+      const child = spawnSync(process.execPath, [join(fullstack, "build.mjs"), round, "gin", "1"],
+        { cwd: root, env: { ...env, BUILD_TEST_PENDING: join(fullstack, "results", round, PENDING_DIRECT_BUILD) },
+          encoding: "utf8", timeout: 20_000 });
+      assert.equal(child.error, undefined);
+      assert.notEqual(child.status, 0);
+      assert.match(child.stderr, diagnostic, round);
+      assert.equal(readFileSync(trace, "utf8"), "", String(round));
+      assert.equal(readFileSync(existingPending, "utf8"), "unconfirmed prior build\n");
+    }
+    assert.deepEqual(readdirSync(join(fullstack, "results")), ["existing"]);
+    unlinkSync(existingPending);
     const { calls, row } = run("positive", env), id = (digit) => `sha256:${digit.repeat(64)}`;
     assert.equal(row.complete, true);
     assert.equal(existsSync(join(fullstack, "results", "positive", PENDING_DIRECT_BUILD)), false);

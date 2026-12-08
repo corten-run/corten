@@ -38,7 +38,7 @@ import { hasPendingBuild, offerBuild, ROUND_BUILD_ARG, ROUND_BUILD_TICKET, settl
 import { admitCount, beginCount, COUNT_OUTPUT, COUNT_OUTPUT_ARG, countBoot, readCount, syncDirectory } from "./count-admission.mjs";
 import { edgeBase, reachApp, startEdge, stopEdge } from "./edge.mjs";
 import { passesOf } from "./passes.mjs";
-import { HALT_BUILD_EXIT, JOURNALED_BUILD_ARG, appendLine, buildRestartError, buildStep, calls, countRestartError, idleMinutes, mayStart, resumeAt, roundNameError, runSteps, startMinutes, steps, stepsUntil, superviseCall } from "./round.mjs";
+import { HALT_BUILD_EXIT, JOURNALED_BUILD_ARG, appendLine, buildRestartError, buildStep, calls, countRestartError, idleMinutes, mayStart, resumeAt, roundDirectory, roundNameError, runSteps, startMinutes, steps, stepsUntil, superviseCall } from "./round.mjs";
 import { EVERY_EVENT } from "./count-perf.mjs";
 import { k6Image } from "./load-tool.mjs";
 
@@ -49,6 +49,7 @@ let custody;
 let buildUnsettled = false;
 const unattended = process.argv.includes("--unattended");
 const [round = "r1", browserRuns = "10", from = steps[0], until = steps.at(-1)] = process.argv.slice(2).filter((a) => a !== "--unattended");
+if (!roundDirectory(round)) throw new Error("the round must be a single directory name using letters, digits, - or _ (r10)");
 if (!steps.includes(from)) throw new Error(`from must be one of ${steps.join(", ")}`);
 const untilError = stepsUntil(from, until).error;
 if (untilError) throw new Error(untilError);
@@ -61,9 +62,10 @@ const now = () => new Date().toISOString();
 const docker = (/** @type {string[]} */ ...args) => spawnSync("docker", args, { encoding: "utf8", timeout: 5 * minute });
 const sleep = (/** @type {number} */ ms) => new Promise((r) => setTimeout(r, ms));
 const progressFile = join(here, `results-${round}.progress`);
-const results = join(here, "results", round);
+const resultsRoot = join(here, "results");
+const results = join(resultsRoot, round);
 const refusePendingBuild = () => {
-  if (hasPendingBuild(dirname(results))) {
+  if (hasPendingBuild(resultsRoot)) {
     throw new Error("build container custody is unresolved; reconcile the pending round on its original Docker host before continuing");
   }
 };

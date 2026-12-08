@@ -56,7 +56,7 @@ import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
 import { tier, viaEdge } from "./apps.mjs";
 import { acceptBuild, BuildCustodyError, hasPendingBuild, ROUND_BUILD_ARG, takeBuildCustody } from "./build-custody.mjs";
 import { buildImageId, buildRow, cargoBuilds, changeOf, contextOf, crateCost, median, oomKills, readStep, recipes, rustcPasses, sourceDockerfile, stepScript, timingUnits, touchThen } from "./builds.mjs";
-import { HALT_BUILD_EXIT, JOURNALED_BUILD_ARG, PENDING_DIRECT_BUILD, journalOwnsBuild, unfinishedBuildStart } from "./round.mjs";
+import { HALT_BUILD_EXIT, JOURNALED_BUILD_ARG, PENDING_DIRECT_BUILD, journalOwnsBuild, roundDirectory, unfinishedBuildStart } from "./round.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, "..", "..");
@@ -65,6 +65,7 @@ const journaled = args.at(-1) === JOURNALED_BUILD_ARG;
 const handedOff = journaled || args.at(-1) === ROUND_BUILD_ARG;
 if (handedOff) args.pop();
 const [round = "r1", appsArg = Object.keys(recipes).join(","), runsArg = "3"] = args;
+if (!roundDirectory(round)) throw new Error("the round must be a single directory name using letters, digits, - or _ (r10)");
 const runs = Number(runsArg);
 if (!Number.isSafeInteger(runs) || runs < 1) throw new Error("runs must be a positive integer");
 const git = (/** @type {string[]} */ args, { timeout = 15_000, env = fixtureGitEnv() } = {}) => {
@@ -95,8 +96,9 @@ const must = (/** @type {string[]} */ args, /** @type {{ input?: string, timeout
   if (r.status !== 0) throw new Error(`docker ${args.slice(0, 3).join(" ")}: ${(r.stderr || r.error?.message || "").trim().slice(-2000)}`);
   return r.stdout;
 };
-const outFile = join(here, "results", round, "build.json");
-const buildDir = dirname(outFile);
+const resultsRoot = join(here, "results");
+const buildDir = join(resultsRoot, round);
+const outFile = join(buildDir, "build.json");
 const pending = join(buildDir, PENDING_DIRECT_BUILD);
 const progressFile = join(here, `results-${round}.progress`);
 const pendingMessage = "build container custody is unresolved; reconcile the pending round on its original Docker host before continuing";
@@ -112,7 +114,7 @@ function syncDirectory(/** @type {string} */ path) {
 // claim this round exclusively, before changing Docker or build.json. A killed client or
 // uncertain Docker reply leaves this marker, not just a failure message in a result row.
 function claimBuild() {
-  if (hasPendingBuild(dirname(buildDir))) throw new UnconfirmedBuildContainer(pendingMessage);
+  if (hasPendingBuild(resultsRoot)) throw new UnconfirmedBuildContainer(pendingMessage);
   const progress = lstatSync(progressFile, { throwIfNoEntry: false }) ? readFileSync(progressFile, "utf8") : "";
   if (journaled) {
     let boot = null;
@@ -135,7 +137,7 @@ function claimBuild() {
   }
   try { writeFileSync(fd, token); fsyncSync(fd); } finally { closeSync(fd); }
   syncDirectory(buildDir);
-  syncDirectory(dirname(buildDir));
+  syncDirectory(resultsRoot);
   syncDirectory(here);
   return token;
 }

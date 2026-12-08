@@ -31,6 +31,11 @@ export const HALT_BUILD_EXIT = 4;
  */
 export const compiledFirst = ["corten", "leptos", "topcoat", "axum-maud", "gin", "drogon"];
 
+/** A round that names a direct child of results on every supported filesystem. */
+export const roundDirectory = (/** @type {string} */ round) =>
+  /^[A-Za-z0-9]/.test(round) && !/[^A-Za-z0-9_-]/.test(round) &&
+  !/^(?:aux|con|nul|prn|com[0-9]|lpt[0-9])$/i.test(round);
+
 /**
  * Why a round's name does not fit its tier, or null. A full round of the defaults tier is r<n>,
  * the rounds trend.mjs reads; a full round of the matched tier is m<n>, so its numbers, measured
