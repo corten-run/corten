@@ -210,7 +210,6 @@ const tagged = () => run("doctl", ["compute", "droplet", "list", "--tag-name", "
   .stdout.split("\n").map((l) => l.trim().split(/\s+/)).filter(([id]) => id);
 const destroy = () => {
   if (dropletId && !keep && mayDestroy) {
-    console.log(`destroying droplet ${dropletId}`);
     // Three tries a minute apart (synchronous: this also runs on SIGINT).
     let deleted = false;
     for (let i = 0; i < 3 && !deleted; i += 1) {
@@ -220,6 +219,7 @@ const destroy = () => {
         process.exitCode = 3;
         return;
       }
+      if (!i) console.log(`destroying droplet ${dropletId}`);
       deleteDispatched = true;
       deleted = run("doctl", ["compute", "droplet", "delete", dropletId, "--force"], { allowFail: true, timeout: minute }).status === 0;
     }

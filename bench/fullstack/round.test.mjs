@@ -934,8 +934,8 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       // answer, as from a droplet that stopped answering; other calls go through.
       'case "$last" in */proc/uptime*) if [ -n "$FAKE_DROP_WATCH" ]; then echo "ssh: connect to host 203.0.113.9 port 22: Connection timed out" >&2; exit 255; fi ;; esac',
       'script=$(printf "%s" "$script" | sed "s#/proc/uptime#$FAKE_REMOTE/uptime#g")',
-      'if [ -f "$FAKE_REMOTE/progress-read-error" ]; then script="$(printf "%s\\n%s" \'tail() { command tail "$@"; return 1; }\' "$script")"; fi',
-      'if [ -f "$FAKE_REMOTE/progress-lookup-error" ]; then script="$(printf "%s\\n%s" \'find() { return 1; }\' "$script")"; fi',
+      'if [ -f "$FAKE_REMOTE/progress-read-error" ]; then script="$(printf "%s\\n%s" \'tail() { command tail "$@"; return 1; }; export -f tail\' "$script")"; fi',
+      'if [ -f "$FAKE_REMOTE/progress-lookup-error" ]; then script="$(printf "%s\\n%s" \'find() { if [ "$1" = -H ]; then return 1; fi; command find "$@"; }; export -f find\' "$script")"; fi',
       // FAKE_START_IN_DOWNLOAD: a download's archive step makes that file, as a start of the unit
       // that ran while the results were packed (the systemctl stand-in then reads it active).
       'case "$last" in *"tar -czf /tmp/results.tgz"*) if [ -n "$FAKE_START_IN_DOWNLOAD" ]; then : > "$FAKE_START_IN_DOWNLOAD"; fi ;; esac',
@@ -973,6 +973,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       '[ -n "$FAKE_DOCTL_CREATE$FAKE_DOCTL_LIST" ] || exit 1',
       'case "$*" in "compute droplet delete"*) if [ -n "$FAKE_CHANGE_ON_DELETE" ]; then printf "t finished %s\\n" "$FAKE_CHANGE_ON_DELETE" > "$FAKE_REMOTE/bench/bench/fullstack/results-r1.progress"; exit 1; fi ;; esac',
       'case "$*" in "compute droplet delete"*) if [ -f "$FAKE_DELETE_HOOK" ]; then sh "$FAKE_DELETE_HOOK"; rm -- "$FAKE_DELETE_HOOK"; exit 1; fi ;; esac',
+      'case "$*" in "compute droplet delete"*) if [ -n "$FAKE_DELETE_OWNER" ]; then readlink "$FAKE_REMOTE/lock/launch.lock" > "$FAKE_DELETE_OWNER"; fi ;; esac',
       'case "$*" in "account get"*|"compute droplet-action power-cycle"*) [ -n "$FAKE_DOCTL_ACCOUNT" ] && exit 0 ;; esac',
       'case "$*" in',
       '  "compute droplet list"*) [ -z "$FAKE_DOCTL_LIST" ] || echo "$FAKE_DOCTL_LIST" ;;',
@@ -1468,10 +1469,12 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
     });
     // The control: the unit inactive with no job queued and the log all done is a finished round,
     // downloaded and its droplet destroyed.
-    const finished = (() => { const { argv, options } = prepare({ log: done, collect: true }); return outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 })); })();
+    const deleteOwner = join(root, "delete-owner");
+    const finished = launch({ log: done, collect: true, fake: { FAKE_DELETE_OWNER: deleteOwner } });
     assert.match(finished.stdout, /downloading the results/, `${finished.stdout}${finished.stderr}`);
     assert.ok(finished.downloaded, finished.calls.join("\n---\n").slice(0, 2000));
     assert.ok(finished.deleted, finished.calls.join("\n---\n").slice(0, 2000));
+    assert.match(readFileSync(deleteOwner, "utf8"), /^collect-[a-f0-9-]+\n$/);
     assert.equal(finished.status, 1);
     assert.ok(!existsSync(join(fullstack, "results", "r1")));
     const legacy = (/** @type {string} */ timestamp) => timestamp + " finished\n";
@@ -1498,6 +1501,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       assert.ok(!existsSync(join(fullstack, "results", "r1")), out);
       assert.equal(callsOf().filter((c) => c.startsWith("doctl compute droplet delete")).length, deletes, out);
       assert.equal(r.status, status, out);
+      if (phase === "DELETE" && deletes === 1) assert.match(target() ?? "", /^collect-/, "uncertain deletion must leave custody intact");
     });
     for (const mode of ["failed", "plain finish", "torn finish", "different run", "occupied", "new start", "new finish", "archive replacement", "legacy replacement", "after publish", "after delete error", "no count", "new count", "stale summary"]) {
       const local = join(fullstack, "results", "r1");
@@ -1525,7 +1529,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
         mkdirSync(local, { recursive: true });
         writeFileSync(join(local, "instructions.json"), old);
       }
-      if (mode === "new start") Object.assign(options.env, { FAKE_FLIP: join(root, "flips"), FAKE_FLIP_AT: "3" });
+      if (mode === "new start") Object.assign(options.env, { FAKE_FLIP: join(root, "flips"), FAKE_FLIP_AT: "5" });
       if (["new finish", "archive replacement", "legacy replacement"].includes(mode)) Object.assign(options.env, { FAKE_PROGRESS_AFTER_COPY: "0".repeat(32) });
       if (mode === "new finish") Object.assign(options.env, { FAKE_RESTORE_FINISH: id });
       if (mode === "after publish") Object.assign(options.env, { FAKE_PROGRESS_AFTER_PUBLISH: remoteProgress });
