@@ -60,7 +60,7 @@ export function serveProviderWorker(dependencies = {}) {
   if (stdinEntry) assert.equal(process.argv[2], join(directory, "cloud-provider-worker.mjs"));
   assert.ok(Object.keys(process.env).every((name) => !diagnosticEnv.test(name) || name === "NODE_CHANNEL_FD" || name === "NODE_CHANNEL_SERIALIZATION_MODE"));
   let nonce, sequence = 0, active = false, closing = false, failed = false, terminal, run, host, catalogCommand, providerFailure, pendingCreate, quarantineCensusTargets;
-  let isSettledAccountFailure, isSettledCatalogFailure;
+  let isSettledAccountFailure, isSettledCatalogFailure, isSettledGetFailure;
   const stop = () => { closing = true; if (!active) process.exit(terminal ? 2 : 0); };
   process.on("disconnect", stop);
   process.on("SIGTERM", stop);
@@ -71,7 +71,7 @@ export function serveProviderWorker(dependencies = {}) {
     }
     if (active || failed || closing || terminal) { failed = true; process.exit(2); return; }
     active = true;
-    let ok = false, result = null, account = false, catalog = false, create = false, posted, deadline;
+    let ok = false, result = null, account = false, catalog = false, get = false, create = false, posted, deadline;
     try {
       if (nonce === undefined) {
         exact(message, ["schema", "nonce", "sources", "createMode"]); assert.equal(message.schema, "cloud-provider-init/v2");
@@ -99,12 +99,13 @@ export function serveProviderWorker(dependencies = {}) {
         const contract = await import(pathToFileURL(join(directory, "cloud-contract.mjs")).href);
         host = contract.providerCreateHost(options.providerBaseMode(message.createMode)); catalogCommand = contract.fleetCatalogCommand;
         const { createProviderEngine } = engine;
-        ({ isSettledAccountFailure, isSettledCatalogFailure } = engine);
+        ({ isSettledAccountFailure, isSettledCatalogFailure, isSettledGetFailure } = engine);
         run = createProviderEngine({ ...dependencies, repo: process.cwd(), interrupted: () => closing, createMode: message.createMode }); result = "ready";
       } else {
         action(message, host, catalogCommand, quarantineCensusTargets); assert.equal(message.schema, "cloud-provider-action/v1"); assert.equal(message.sequence, sequence + 1); sequence++;
         account = message.args[0] === "account"; create = message.args[2] === "create" && message.allowFail === true;
         catalog = message.args[1] === "placement" && message.allowFail === true;
+        get = message.args[1] === "droplet" && message.args[2] === "get" && message.allowFail === true;
         deadline = Date.now() + message.timeout;
         result = await run(message.args, message.timeout, message.allowFail, message.deleteProofExpiresAtMs);
         // Never serialize exceptions, provider error bodies or native stderr.
@@ -120,6 +121,7 @@ export function serveProviderWorker(dependencies = {}) {
       if (!closing && Date.now() < deadline) {
         if (account && isSettledAccountFailure(error)) terminal = "cloud-provider-account-failed/v2";
         if (catalog && isSettledCatalogFailure(error)) terminal = "cloud-provider-catalog-failed/v1";
+        if (get && isSettledGetFailure(error)) terminal = "cloud-provider-get-failed/v1";
       }
       failed = !terminal;
     }

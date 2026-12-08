@@ -99,6 +99,25 @@ async function fixtureApp(profile, run, env = {}, npmStart = false) {
   }
 }
 
+test("only the marked cleanup request returns the scriptless Home shelf", { timeout: 45000 }, async () => {
+  await fixtureApp(profile, async (base) => {
+    const marked = await fetch(base + "/?marketplace-cleanup=1");
+    assert.equal(marked.status, 200);
+    const html = await marked.text();
+    assert.match(html, /<h1>Popular items<\/h1>/);
+    assert.equal((html.match(/href="\/items\/item_\d+"/g) ?? []).length, 50);
+    assert.doesNotMatch(html, /<script\b|<link\b[^>]*(?:rel="(?:prefetch|modulepreload)"|as="script")/i);
+
+    for (const path of ["/", "/?marketplace-cleanup=1&extra=1", "/?marketplace-cleanup=2"]) {
+      const ordinary = await fetch(base + path);
+      assert.equal(ordinary.status, 200);
+      const html = await ordinary.text();
+      assert.match(html, /<h1>Popular items<\/h1>/);
+      assert.match(html, /<script\b/);
+    }
+  });
+});
+
 test("enhanced alert POST returns JSON source failures without changing its session", { timeout: 45000 }, async (t) => {
   const record = { id: "item_1", title: "Synthetic item", subtitle: null, description: "",
     categories: [], badges: [], tags: [], images: [], fields: [], summary: null,

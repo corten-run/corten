@@ -47,7 +47,7 @@ that is not in this table is refused, so a misspelled field is not read as one l
 | `workloads[].K` | `"pilot"`, the smallest K the sizing check passes from this plan's pilot, or a number from 5 to 254. |
 | `workloads[].sizedFrom` | With a number for K, and only then: which eligible A/A the number was sized from, in words a reader can follow to it (where it is kept, its run, its comparison). The declaration and the report print it. |
 | `workloads[].seed` | The seed of the order its placements run in. |
-| `workloads[].reads` | The thresholds this run reads across placements: `["margin"]`, `["reduction"]` or both. In a pull request's comparison, one a single build already read outside its band is left out and stays as that build read it, but for the margin of a workload read for the catalog's `page` or `json`: see [what it does not do](#what-it-does-not-do), item 14. The reading before `App::own_http1` becomes the default reads the margin on every workload, with the reduction too on one read for a CPU-cost win, and a workload held to the margin alone declares `reduction: null`, since no single build decides it ([design Choice 78](../../docs/design.md#choice-own-http1)), so the report's line for a threshold left out never prints for it. |
+| `workloads[].reads` | The thresholds this run reads across placements: `["margin"]`, `["reduction"]` or both. In a pull request's comparison, one a single build already read outside its band is left out and stays as that build read it, but for the margin of a workload read for the catalog's `page` or `json`: see [what it does not do](#what-it-does-not-do), item 14. The former requirement for making `App::own_http1` the default asked for the margin on every workload, with the reduction too on one read for a CPU-cost win; no single build would decide it. The maintainer waived that reading, not the kit's checks ([design Choice 78](../../docs/design.md#choice-own-http1)). |
 | `workloads[].reduction` | The smallest worthwhile reduction as a fraction (`0.02`), or `null` when the plan declares no benefit side. |
 | `workloads[].recordsSpread` | Whether the plan declares, before the run, that its A/A records a placement spread. Must be `false` with `balancedPhase`. |
 | `workloads[].balancedPhase` | Optional, `true` or absent. Read this workload in [balanced-phase blocks](#balanced-phase-blocks); K, including the pilot's K, counts blocks for this workload alone. |
@@ -56,7 +56,11 @@ that is not in this table is refused, so a misspelled field is not read as one l
 
 With no method, body, chunk sizes or batch specified, the single GET still uses curl for its
 answer check. Timed turns use [`get.lua`](get.lua) unless the plan counts an exact refusal
-with [`refusal.lua`](refusal.lua). To read a POST, for
+with [`refusal.lua`](refusal.lua). To time a 304, set `status` and `request.countStatus` both to
+304, declare `request.method: "GET"` and `If-None-Match` or `If-Modified-Since`, and omit the request body.
+[`not-modified.lua`](not-modified.lua) then counts each 304 and refuses a different status or
+incomplete accounting. Historical uncounted 304 plans are still readable as saved, but do not
+establish the status of each timed reply. To read a POST, for
 example, declare `{"path":"/post","headers":["Content-Type: text/plain"],"method":"POST","body":"ok"}`.
 To send it with `Transfer-Encoding: chunked` instead of `Content-Length`, add `"chunked":[1,1]`.
 The list must be nonempty and add up to the UTF-8 byte length of `body`. The kit prefixes each
@@ -71,10 +75,16 @@ can reconnect without counting the unanswered requests as failures.
 
 For each capture, the checker makes one loopback connection, writes the complete batch at once
 and reads all its replies in order. It uses the request-cost kit's length-framed reader: each
-reply must be a final HTTP/1.0 or HTTP/1.1 response with one `Content-Length` and a status
-that allows content. Declarative plans cannot name 1xx, 204, 205 or 304; observing any of these
-statuses cannot pass either. Chunked and close-delimited responses are also unsupported in this
-mode.
+reply normally must be a final HTTP/1.0 or HTTP/1.1 response with one `Content-Length` and a status
+that allows content. An exact 304 is the exception: one reply ends at its headers (at most 64 KiB)
+and the comparison seals two empty bodies. A 304 can carry a representation length in HTTP, but
+this workload refuses a nonzero length or transfer coding because `wrk` can wait for content that
+won't arrive. Declarative plans still do not support 1xx, 204 or 205, or chunked and close-delimited
+responses.
+The one-reply 304 capture rejects surplus bytes already received with the headers. It closes
+at the message boundary and does not assert that a kept connection would never send later bytes.
+For an exact 304, replay verifies the three captured header blocks against the comparison's
+seal and re-derives the counted CSV from the raw turns.
 The whole batch has 10 seconds and a 16 MiB receive limit. Every reply must have the plan's
 status; comparison and the mask checks run at each reply position. For a batch, the kept
 response files are numbered in order. The header diff labels each block `reply N:` and
@@ -348,8 +358,10 @@ one of the commands above with its output under `<run dir>/log`:
    answer with early hints differs from one without. The mask's checks (every masked header sent
    once, different in two starts, and within its stated range) read the final response's header
    block alone, from its status line to the blank line that ends it, so a masked header only an
-   interim response or a chunked trailer sends is sent 0 times. The comparison masks a header in
-   that final block alone, so an interim block and any trailers are compared with no header
+   interim response or a chunked trailer sends is sent 0 times. A value with a control byte
+   other than horizontal tab stops the check for any final header named in the mask, even without
+   a stated range and even if another line gives a valid value. The comparison masks well-formed values
+   in that final block alone, so an interim block and any trailers are compared with no header
    masked (every block, the final one included, is compared with each line's CR before its LF
    taken off and every `Date` line left out): two answers whose early hints preload different files differ, even when the plan masks
    `Link`, because nothing shows an interim block's value may differ between starts. Both scripts run `answers.mjs` with an
@@ -543,7 +555,9 @@ side's aligned sections, its list and the second pads' lines.
     sends that value; whether a range may stand on the plan's word when two starts agree is a
     question for the rule, which the kit does not answer.
 13. `report.mjs` takes each recorded turn's counters and `wrk` result from the counts `turns.sh`
-    wrote after checking them; it does not read the raw turn logs again.
+    wrote after checking them. For exact 304 workloads it also derives those counts from the raw
+    turn logs and requires the counts and order to match the CSV; it does not reread raw turn
+    logs for other workloads.
 14. It neither declares nor takes the counts of the catalog's `page` and `json` that item 2 asks
     of a plan that reads a probe across placements. The plan file has no field for them, so they
     go in the posted plan, before the plan's first turn and before either count is taken. Nor

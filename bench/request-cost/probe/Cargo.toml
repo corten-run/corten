@@ -19,6 +19,7 @@ path = "src/main.rs"
 # commit's Corten has that method, so the probe still builds against one that does not.
 [features]
 own-http1 = []
+strict-pipelining = ["own-http1"]
 
 # Features: the template's (the defaults and compress) and json.
 [dependencies]

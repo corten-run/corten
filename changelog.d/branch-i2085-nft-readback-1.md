@@ -1,0 +1,1 @@
+- Offline benchmark handoff verifies the same SSH fence on nftables 1.1.3 and 1.1.6 without changing 1.0.9 replay. [#2085 The offline SSH fence's readback check accepts only nftables 1.0.9's JSON, so a newer host refuses its own fence](https://github.com/corten-run/corten/issues/2085)

@@ -3,7 +3,7 @@
 // The hosted job runs it (.github/workflows/request-cost.yml); nothing here is that job's, so it
 // reads two builds counted on a host of one's own as well (README.md, The hosted job).
 //
-// Usage: node compare.mjs --readings [--allocator]
+// Usage: node compare.mjs --readings [--allocator | --part kept|turnover]
 //          the runs to take on each build, a line each: the file a run's output goes to, then
 //          the kit's script and its options (all but the probe's binary, --cpu and --port)
 //        node compare.mjs <base's directory> <head's directory> [--description <file>] [--base <name>] [--head <name>]
@@ -62,7 +62,12 @@ import { parseArgs } from "node:util";
 import { allocatorTotals, isAllocatorCalls, nonRequestCalls, watchSweep } from "./allocations.mjs";
 import { COUNTED, FLOOR_WORD, TURNOVER_ALLOCATION_PACE, WARM, checkIdleSample, idleRise, median, sent } from "./figures.mjs";
 import { REFUSAL, builtWithoutOwnHttp1 } from "./own-http1.mjs";
-import { cases, postReadBounds, recorded } from "./requests.mjs";
+import { cases, OFFER_REPLIES, postReadBounds, recorded } from "./requests.mjs";
+import { POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
+import { discardPlan } from "./abandoned-upload.mjs";
+import { closingDrainPlan } from "./closing-drain.mjs";
+import { resetPlan } from "./body-reset.mjs";
+import { witnessedQuiet } from "./fin-reply.mjs";
 
 /** Idle readings taken on each build, and the counts of a case `count.mjs` takes in a run. */
 export const RUNS = 3;
@@ -116,10 +121,14 @@ function checksum(directory) {
  * allocations. Each is one run of a kit's script for one case, so a run the kit
  * refuses costs that case's figure alone. `expect` is what the run's JSON must say it is of.
  * With `allocator`, only the separate observer-on idle runs, with no request-count work.
- * @param {{ allocator?: boolean }} [options]
+ * With `part`, only the corresponding hosted collection; the comparison still uses all readings.
+ * @param {{ allocator?: boolean, part?: "kept" | "turnover" }} [options]
  * @returns {{ file: string, script: "count.mjs" | "idle.mjs", options: string[], expect: Record<string, string | number> }[]}
  */
-export function readings({ allocator = false } = {}) {
+export function readings({ allocator = false, part } = {}) {
+  if (part !== undefined && (allocator || (part !== "kept" && part !== "turnover"))) {
+    throw new Error("use kept or turnover for an ordinary reading plan");
+  }
   const idle = idleReadings(allocator).map(({ file, script, options, expect }) => ({ file, script, options, expect }));
   if (allocator) return idle;
   const names = Object.keys(cases);
@@ -133,14 +142,17 @@ export function readings({ allocator = false } = {}) {
     options: ["--json", ...(kind === "allocations" ? ["--allocations"] : depth === 1 ? [] : ["--depth", String(depth)]), "--cases", name],
     expect: { kind, case: name, depth, requests: sent(COUNTED, depth) },
   });
-  return [
+  const keptRuns = [
     ...kept.map((name) => count(name, "instructions")),
     ...DEEP.map((name) => count(name, "instructions", 16)),
     ...kept.map((name) => count(name, "allocations")),
     ...idle,
+  ];
+  const turnoverRuns = [
     ...turnover.map((name) => count(name, "instructions")),
     ...turnover.map((name) => count(name, "allocations")),
   ];
+  return part === "kept" ? keptRuns : part === "turnover" ? turnoverRuns : [...keptRuns, ...turnoverRuns];
 }
 
 /**
@@ -162,12 +174,46 @@ export function figure(text, expect, refused) {
   const whole = (/** @type {unknown} */ n) => Number.isSafeInteger(n) && /** @type {number} */ (n) >= 0;
   const scenario = cases[String(expect.case)];
   const turnover = scenario?.turnover;
-  const witnessed = (/** @type {any} */ receipt) => {
-    if (!scenario?.afterPost) return true;
-    if (receipt?.case !== expect.case || !Number.isSafeInteger(receipt.port) || receipt.port < 1 || receipt.port > 65535) return false;
-    const { head, bodyEnd, end } = postReadBounds(scenario.request(receipt.port));
+  const fin = scenario?.quiet || scenario?.replyAfterFin;
+  const validPort = (/** @type {number} */ port) => Number.isSafeInteger(port) && port >= 1 && port <= 65535;
+  const witnessed = (/** @type {any} */ reading) => {
+    const refusal = reading.refusalClose;
+    const connections = WARM + found.requests;
+    if (turnover === "reset") return refusal === undefined && reading.resetReads === connections;
+    if (!scenario?.bodyReset && reading.resetReads !== undefined) return false;
+    if (scenario?.parkedFin) {
+      return refusal?.case === expect.case && validPort(refusal.port) &&
+        refusal.close === REFUSAL_CLOSE_SEQUENCE && refusal.end === scenario.request(refusal.port).length &&
+        refusal.drained === connections;
+    }
+    if (refusal !== undefined) return false;
+    const receipt = scenario?.stalledOffer ? reading.offerReads : scenario?.bodyReset ? reading.resetReads : scenario?.closingDrain ? reading.drainReads : scenario?.discardUpload ? reading.discardReads
+      : fin ? reading.finReply : scenario?.afterPost ? reading.postReads : null;
+    if (!scenario?.afterPost && !fin && !scenario?.discardUpload && !scenario?.closingDrain && !scenario?.bodyReset && !scenario?.stalledOffer) return true;
+    if (receipt?.case !== expect.case || !validPort(receipt.port)) return false;
+    if (scenario.discardUpload) {
+      const { head, first, tail } = discardPlan(receipt.port);
+      return receipt.head === head && receipt.first === first && receipt.tail === tail && receipt.connections === WARM + found.requests;
+    }
+    if (scenario.closingDrain) {
+      const { head, tail } = closingDrainPlan(receipt.port);
+      return receipt.head === head && receipt.tail === tail && receipt.connections === WARM + found.requests;
+    }
+    if (scenario.bodyReset) {
+      const { head, first } = resetPlan(receipt.port);
+      return receipt.head === head && receipt.first === first && receipt.connections === WARM + found.requests;
+    }
+    const request = scenario.request(receipt.port);
+    if (scenario.stalledOffer) return receipt.requestBytes === request.length && receipt.replies === OFFER_REPLIES &&
+      receipt.connections === WARM + found.requests && receipt.offers?.warm === WARM && receipt.offers?.counted === found.requests;
+    if (fin) return receipt.requestBytes === request.length && receipt.connections === WARM + found.requests &&
+      witnessedQuiet(receipt.bound?.warm, WARM, Boolean(scenario.quiet)) &&
+      witnessedQuiet(receipt.bound?.counted, found.requests, Boolean(scenario.quiet));
+    const { head, bodyEnd, end } = postReadBounds(request);
+    if (scenario.own ? receipt.close !== POST_CLOSE_SEQUENCE || receipt.drained !== connections
+      : Object.hasOwn(receipt, "close") || Object.hasOwn(receipt, "drained")) return false;
     return receipt.head === head && receipt.end === end && Array.isArray(receipt.starts) &&
-      receipt.starts.length === WARM + found.requests && receipt.starts.every((/** @type {unknown} */ offset) => whole(offset) && Number(offset) < bodyEnd - head);
+      receipt.starts.length === connections && receipt.starts.every((/** @type {unknown} */ offset) => whole(offset) && Number(offset) < bodyEnd - head);
   };
   const swept = (/** @type {any} */ reading) => {
     const proof = watchSweep(reading.watchProfiles, found.requests);
@@ -177,7 +223,7 @@ export function figure(text, expect, refused) {
     const sound = ["allocations", "frees"].every((kind) => whole(found[kind]) && (!turnover || (
       whole(found.serving?.[kind]) && whole(found.others?.[kind]) && found[kind] === found.serving[kind] + found.others[kind]
     )));
-    if (!sound || found.allocations < found.requests || !witnessed(found.postReads)) return null;
+    if (!sound || found.allocations < found.requests || !witnessed(found)) return null;
     if (turnover) {
       if (found.pace?.batch !== TURNOVER_ALLOCATION_PACE.batch || found.pace?.pauseMs !== TURNOVER_ALLOCATION_PACE.pauseMs) return null;
       const sweep = swept(found);
@@ -218,7 +264,7 @@ export function figure(text, expect, refused) {
   if (!Array.isArray(counts) || !Array.isArray(windows) || counts.length !== RUNS || windows.length !== RUNS || found.median !== median(counts)) return null;
   const sound = windows.every((window, at) => {
     if (!window || !whole(window.instructions) || window.instructions < found.requests || counts[at] !== Math.round(window.instructions / found.requests) || !Number.isFinite(window.seconds) || window.seconds < 0 || !whole(window.others) || !whole(window.threads)) return false;
-    if (!witnessed(window.postReads)) return false;
+    if (!witnessed(window)) return false;
     if (!turnover) return true;
     const sweep = swept(window);
     return whole(window.serving) && window.serving >= found.requests && window.instructions === window.serving + window.others &&
@@ -309,8 +355,8 @@ function taken(directory, { file, expect }, digest) {
 }
 
 /**
- * A case's capture: one whole answer the case must get, or the probe's exact refusal and no
- * capture at all. A directory with both files has contradictory evidence.
+ * A case's capture: the bytes the case must get (empty for a silent close), or the probe's
+ * exact refusal and no capture at all. A directory with both files has contradictory evidence.
  * @param {string} directory @param {string} name
  * @returns {{ bytes: Buffer, why: string | null, unsupported?: string }}
  */
@@ -325,7 +371,7 @@ function captured(directory, name) {
     return { bytes, why: "the refusal is not the probe's own line" };
   }
   try {
-    if (bytes.length === 0) return { bytes, why: "no capture" };
+    if (!present || (bytes.length === 0 && cases[name]?.turnover !== "no-answer")) return { bytes, why: "no capture" };
     return { bytes, why: recorded(name, bytes).why };
   } catch (error) {
     return { bytes, why: /** @type {Error} */ (error).message };
@@ -503,7 +549,8 @@ export function compare(base, head, { description = "", names = { base: "base", 
     return [found.base?.figure ?? null, found.head.figure];
   };
 
-  const labelFor = (/** @type {string} */ name) => cases[name]?.afterPost ? `${code(name)} (per connection)` : code(name);
+  const perConnection = (/** @type {string} */ name) => cases[name]?.afterPost || cases[name]?.stalledOffer;
+  const labelFor = (/** @type {string} */ name) => perConnection(name) ? `${code(name)} (per connection)` : code(name);
   const instructions = [...namesOfCases.map((name) => ({ name, file: `count-${name}.json`, label: labelFor(name) })), ...DEEP.map((name) => ({ name, file: `count-16-${name}.json`, label: `${code(name)}, 16 at a time` }))].map(({ name, file, label }) => {
     const [b, h] = figuresFor(file, `${label}'s instructions`);
     const waived = waiveComparison(name, h !== null);
@@ -519,7 +566,7 @@ export function compare(base, head, { description = "", names = { base: "base", 
     if (!b || !h) return [label, b ? whole(b.median) : "none", h ? whole(h.median) : "none", "", "", runs(b), runs(h), waived ? "not compared" : "no figure"];
     const high = over(b.median, h.median);
     // The budget in instructions is the most a case may rise by: 0.5% of base's, rounded down.
-    if (high) against.push(`${label} runs ${whole(h.median - b.median)} more instructions ${cases[name]?.afterPost ? "per connection" : "a request"} than base's ${whole(b.median)}, over the budget of ${whole(Math.floor(b.median / 200))} (+0.5%)`);
+    if (high) against.push(`${label} runs ${whole(h.median - b.median)} more instructions ${perConnection(name) ? "per connection" : "a request"} than base's ${whole(b.median)}, over the budget of ${whole(Math.floor(b.median / 200))} (+0.5%)`);
     return [label, whole(b.median), whole(h.median), signed(h.median - b.median), percent(b.median, h.median, 3), runs(b), runs(h), high ? "over the budget" : ""];
   });
 
@@ -539,7 +586,7 @@ export function compare(base, head, { description = "", names = { base: "base", 
     const after = h.allocations;
     const more = after - before;
     const difference = `in ${whole(h.requests)}`;
-    if (more > 0) against.push(`${code(name)} makes ${whole(more)} more allocations ${difference} ${cases[name]?.afterPost ? "connections" : "requests"} (${whole(before)} to ${whole(after)})`);
+    if (more > 0) against.push(`${code(name)} makes ${whole(more)} more allocations ${difference} ${perConnection(name) ? "connections" : "requests"} (${whole(before)} to ${whole(after)})`);
     return [labelFor(name), each(b), each(h), `${signed(more)} ${difference}`, percent(before, after), calls(b), calls(h), more > 0 ? "rose" : ""];
   });
 
@@ -677,12 +724,14 @@ export function compare(base, head, { description = "", names = { base: "base", 
   }
 
   const pairs = namesOfCases.filter((name) => cases[name]?.afterPost);
+  const offers = namesOfCases.filter((name) => cases[name]?.stalledOffer);
   const markdown = [
     `## What a request costs: ${code(short(names.head))} against ${code(short(names.base))}`,
     verdict,
     ...(single ? ["The tables show one set of observed readings, not a comparison."] : oneBinary === undefined ? [] : ["The tables below show the available readings from two runs of one binary, not a comparison of two binaries."]),
     answered,
     ...(pairs.length > 0 ? [`For ${pairs.map(code).join(", ")}, the instructions and allocations are per connection and include both requests, not just the refusal.`] : []),
+    ...(offers.length > 0 ? [`For ${offers.map(code).join(", ")}, the instructions and allocations are per connection and include all ${OFFER_REPLIES} requests, not just the offer.`] : []),
     "### Instructions per request or connection",
     table(single ? ["Case", "Observed median", "Counts"] : ["Case", "Base", "Head", "Difference", "Percent", "Base's counts", "Head's counts", "Rule"], instructions),
     "### Allocations per request or connection",
@@ -700,21 +749,23 @@ export function compare(base, head, { description = "", names = { base: "base", 
 function main() {
   let parsed;
   try {
-    parsed = parseArgs({ allowPositionals: true, options: { readings: { type: "boolean", default: false }, allocator: { type: "boolean", default: false }, description: { type: "string" }, base: { type: "string" }, head: { type: "string" }, collection: { type: "string" } } });
+    parsed = parseArgs({ allowPositionals: true, options: { readings: { type: "boolean", default: false }, allocator: { type: "boolean", default: false }, part: { type: "string" }, description: { type: "string" }, base: { type: "string" }, head: { type: "string" }, collection: { type: "string" } } });
   } catch (error) {
     parsed = null;
     console.error(/** @type {Error} */ (error).message);
   }
-  const usage = "usage: node compare.mjs --readings [--allocator] | node compare.mjs <base's directory> <head's directory> [--description <file>] [--base <name>] [--head <name>] [--collection <receipt>] | node compare.mjs <diagnostic directory> --allocator";
-  if (parsed?.values.readings && parsed.positionals.length === 0 && parsed.values.collection === undefined) {
-    for (const { file, script, options } of readings({ allocator: parsed.values.allocator })) console.log([file, script, ...options].join(" "));
+  const usage = "usage: node compare.mjs --readings [--allocator] | node compare.mjs <base's directory> <head's directory> [--description <file>] [--base <name>] [--head <name>] [--collection <receipt>] | node compare.mjs <diagnostic directory> --allocator; --readings may instead use --part kept|turnover";
+  const part = parsed?.values.part;
+  if (parsed?.values.readings && parsed.positionals.length === 0 && parsed.values.collection === undefined &&
+      (part === undefined || (!parsed.values.allocator && (part === "kept" || part === "turnover")))) {
+    for (const { file, script, options } of readings({ allocator: parsed.values.allocator, part })) console.log([file, script, ...options].join(" "));
     return;
   }
   const [base, head] = parsed?.positionals ?? [];
   const valid = parsed?.values.allocator
     ? parsed.positionals.length === 1 && [parsed.values.description, parsed.values.base, parsed.values.head, parsed.values.collection].every((value) => value === undefined)
     : head && parsed?.positionals.length === 2;
-  if (!parsed || !base || !valid || parsed.values.readings) {
+  if (!parsed || !base || !valid || parsed.values.readings || part !== undefined) {
     console.error(usage);
     process.exitCode = 2;
     return;

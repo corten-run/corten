@@ -1,0 +1,1 @@
+- Fullstack Browser can account for a canceled Home icon Chromium reports after Playwright settles, without extending the cleanup deadline or changing ordinary request checks. [Fullstack Browser records Home settled before Chromium reports its canceled icon](https://github.com/corten-run/corten/issues/2958)

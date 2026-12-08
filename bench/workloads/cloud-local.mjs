@@ -48,10 +48,11 @@ export function physical(path) {
   assert.ok(stat.isDirectory() && !stat.isSymbolicLink(), "physical directory required");
   assert.equal(realpathSync(path), path, "directory alias changed");
 }
-function opened(path, limit) {
+function opened(path, limit, links = 1n) {
   physical(dirname(path));
   const before = lstatSync(path, { bigint: true });
-  assert.ok(before.isFile() && !before.isSymbolicLink() && before.nlink === 1n && before.size <= BigInt(limit), "bounded regular unlinked file required");
+  assert.ok(before.isFile() && !before.isSymbolicLink() && before.nlink === links && before.size <= BigInt(limit),
+    links === 1n ? "bounded regular unlinked file required" : "interrupted publication links differ");
   const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try { assert.ok(same(before, fstatSync(fd, { bigint: true })), "file replaced before read"); }
   catch (error) { closeSync(fd); throw error; }
@@ -165,6 +166,22 @@ export async function withReservedDownload(path, action) {
 // found. If `beforePublish` throws, nothing is published and the stage is removed only if
 // it is still the one this call wrote; a replaced stage is kept and the error says so.
 export const publicationStage = (path) => `${path}.stage`;
+// The caller holds custody and supplies the expected digest from outside the pair.
+export function finishLinkedPublication(path, sha256, limit, fence) {
+  const stage = publicationStage(path);
+  if (!lstatSync(stage, { throwIfNoEntry: false })) return;
+  bounded(limit, smallLimit);
+  const file = opened(path, limit, 2n);
+  try {
+    assert.ok(openedHash(file) === sha256, "interrupted publication digest differs");
+    fence();
+    file.unchanged();
+    const linked = lstatSync(stage, { bigint: true });
+    const held = fstatSync(file.fd, { bigint: true });
+    assert.ok(linked.isFile() && sameFile(held, linked) && same(held, linked), "interrupted publication links differ");
+    unlinkSync(stage); syncDirectory(dirname(path));
+  } finally { closeSync(file.fd); }
+}
 export function discardPublicationStage(path) {
   const stage = publicationStage(path);
   if (!lstatSync(stage, { throwIfNoEntry: false })) return;

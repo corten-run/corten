@@ -1,0 +1,1 @@
+- Refresh the FastAPI benchmark app to [FastAPI 0.165.2](https://github.com/fastapi/fastapi/releases/tag/0.165.2) for its OpenTelemetry logging compatibility fix.

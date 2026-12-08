@@ -1510,7 +1510,9 @@ three runs:
    Browser's separate `bench/browser/results/<round>/` path and direct local runs are unchanged.
    The upload leaves out the working tree's own
    `results-<round>.progress` and `results-<round>.log` files, and `droplet.mjs` refuses an
-   archive that holds one, as the clear comes before the upload is unpacked.
+   archive that holds one, as the clear comes before the upload is unpacked. Each launch builds,
+   checks and sends its own temporary archive, even if another host launches from the same tree.
+   The launcher removes its archive after the transfer or on failure or Ctrl-C.
    Without custom `TAR_OPTIONS`, the launcher uses those case-sensitive exclusions for untracked
    files when checking image provenance. Tracked changes, staged changes and untracked files with
    a different case still count.
@@ -1751,7 +1753,9 @@ three runs:
     `nproc` and Node's `availableParallelism()` see four, though `os.cpus()` lists the host's),
     with up to 12 GiB of memory, from its toolchain image with its source copied in (its own build context and
     `.dockerignore`). The commands, image, directory, environment and fetched files are its
-    Dockerfile's (`builds.mjs`; `builds.test.mjs` checks each against the Dockerfile):
+    Dockerfile's (`builds.mjs`; `builds.test.mjs` checks each against the Dockerfile). Each step
+    keeps its log and peak memory sample in a private temporary directory and removes them when it
+    exits, so overlapping host-side checks cannot read one another's files.
     - Dependencies: the Dockerfile's dependency layer, the one Docker keeps while only the app's
       files change (`npm install`, `dotnet restore`, `mix deps.get` and `deps.compile`,
       `bundle install`, `go mod download`, Drogon's own build from source). The Rust
@@ -2911,6 +2915,10 @@ those writes; discard the disposable checkout afterward. Keep receipts outside G
 probe is not scheduled by any official workload or included in a production ranking.
 
 ## What the repository keeps
+
+The Fullstack browser summary takes the median from available JS heap samples only.
+If no sample is available, the summary records `null` and prints `heap unavailable`, not `0 MB`.
+This does not rewrite previously saved summaries.
 
 1. A round keeps its summaries and its log as files: `summary.json`, which the tables above come
    from, and `run.log`, `commit.txt`, `host.txt`, `skipped.txt`, `build.json`,

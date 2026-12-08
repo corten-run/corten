@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { PassThrough, Writable } from "node:stream";
 import fs from "node:fs";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { registerHooks, syncBuiltinESMExports } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -16,14 +16,15 @@ import { createProviderEngine } from "./cloud-engine-test-fixture.mjs";
 import { fleetPlan, preloginUserData, reservation, savedPlacement } from "./cloud-contract.mjs";
 import { groupNames } from "./registry.mjs";
 import { bootstrapReadScript, remoteFiles, sourceUrl } from "./cloud-remote.mjs";
-import { preloginUserDataFor, providerFailure } from "./cloud-options.mjs";
+import { preloginUserDataFor, providerFailure, unitQuery } from "./cloud-options.mjs";
 import { registration as streamRegistration } from "./test-fixtures/control-stream-fixture.mjs";
-import { controlRegistration, controlRequest, guardianSha256 } from "./cloud-control-runtime.mjs";
+import { controlRegistration, controlRequest, guardianSha256, guardianSource } from "./cloud-control-runtime.mjs";
 import { deploymentSha256 } from "./deployments.mjs";
 import { digest, extractArchive } from "./cloud-local.mjs";
 import { idleArchiveScript } from "./cloud-sealed-collection.mjs";
 import { fleetOperationPlan } from "./fleet.mjs";
 import { continuationAdmission, continuationLock } from "./group-continuation.mjs";
+import { verifyFleet } from "./fleet-verify.mjs";
 import { fixtureGitEnv, withFixtureGitEnv } from "../../scripts/fixture-git.mjs";
 
 function productionHarness(t, flags = {}) {
@@ -1540,7 +1541,7 @@ function groupProduction(t, flags = {}, singleGroup) {
     assert.equal(await productionMain([...values, "--print-approval"], p.deps), 3);
     const continuation = singleGroup ? await continuationAdmission(continuationRoot, group, { repo: p.h.repo }) : undefined;
     const { subject, approvalSha256 } = await fleetOperationPlan({ root, round: "r21", detach: true }, { repo: p.h.repo,
-      plan: (options, deps) => productionPlan(options, { ...deps, roleCheck: p.deps.roleCheck }),
+      plan: (options, deps) => productionPlan(options, { ...deps, roleCheck: p.deps.roleCheck, compiler: p.deps.compiler }),
       run: (binary, argv, timeout = 60000) => p.deps.spawn(binary, argv, { timeout }), continuation });
     const childApproval = p.stdout.at(-1).approvalSha256;
     assert.equal(subject.jobs[0].approvalSha256, childApproval);
@@ -1552,8 +1553,404 @@ function groupProduction(t, flags = {}, singleGroup) {
   } };
 }
 
+test("Browser marker recovery binds a fresh descendant approval and does not dispatch from preview", async (t) => {
+  const flags = { active: true }, g = groupProduction(t, flags, "fullstack-browser"), { h, deps, stdout } = g.p;
+  deps.compiler = () => true;
+  const launch = await g.approval();
+  const spawn = deps.spawn;
+  let markerReads = 0;
+  deps.spawn = (binary, argv, options) => {
+    if (binary === "ssh" && options.input?.endsWith(bootstrapReadScript + "\n"))
+      return { status: null, error: new Error("synthetic marker deadline") };
+    if (binary === "ssh" && options.input?.includes("CORTEN_MARKER_RECOVERY")) {
+      markerReads++;
+      assert.equal(argv.at(-1), "/bin/bash -s");
+      assert.ok(argv.includes("StrictHostKeyChecking=yes") && argv.includes("GlobalKnownHostsFile=none"));
+      return { status: 1, stdout: "", stderr: "" };
+    }
+    return spawn(binary, argv, options);
+  };
+  await assert.rejects(productionMain(launch, deps), (error) => providerFailure(error)?.detail === "local-control-uncertain");
+  const collect = [...g.p.args(), "--recover-bootstrap-marker"];
+  const preview = () => productionMain([...collect, "--print-approval"], deps);
+  await assert.rejects(preview(), /retained custody/);
+  const root = dirname(h.base);
+  for (const path of [join(h.local, "operation.lock"), join(h.base, ".groups-launch.lock"),
+    join(root, ".fleet-operation.lock"), join(dirname(root), continuationLock)]) unlinkSync(path);
+  await assert.rejects(preview(), /merged repair controller required/);
+  flags.wrongHead = true;
+  deps.compiler = () => false; // This mode cannot run native replay.
+  const keyPath = join(h.local, "known_hosts"), key = readFileSync(keyPath);
+  writeFileSync(keyPath, "changed launch key\n");
+  await assert.rejects(preview(), /saved host key differs from launch/);
+  assert.equal(markerReads, 0);
+  writeFileSync(keyPath, key);
+  assert.equal(await preview(), 3);
+  const view = stdout.at(-1), state = readFileSync(h.statePath);
+  assert.equal(view.controllerCommit, "b".repeat(40));
+  assert.equal(view.recovery.measuredCommit, commit);
+  assert.equal(view.recovery.invocation, h.saved().control.ledger.at(-1).request.invocation.id);
+  assert.equal(view.reservationSha256, digest(state));
+  assert.equal(view.launchHostKeySha256, digest(key));
+  assert.match(view.declaration, /local-process-tree-gone/);
+  assert.equal(markerReads, 0);
+  await assert.rejects(productionMain([...collect, "--approve-reviewed-merged-ready", "d".repeat(64)], deps), /exact action required/);
+  assert.equal(markerReads, 0);
+  await assert.rejects(productionMain([...collect, "--approve-reviewed-merged-ready", view.approvalSha256], deps), /marker recovery proof unavailable/);
+  assert.equal(markerReads, 1);
+  assert.equal(h.deletes, 0);
+  assert.deepEqual(readFileSync(h.statePath), state);
+});
+
+for (const lastFault of ["replaced-lock", "unknown-exit"]) test(`settled Browser bootstrap recovery preserves exact custody (${lastFault})`, async (t) => {
+  const flags = { active: true }, g = groupProduction(t, flags, "fullstack-browser"), { h, deps, stdout } = g.p;
+  deps.compiler = () => true;
+  const launch = await g.approval(), spawn = deps.spawn, factory = deps.providerFactory;
+  const lock = join(h.local, "operation.lock");
+  let polls = 0, providerCalls = 0, launching = true, fault, checksWithPending = 0;
+  deps.spawn = (binary, argv, options) => {
+    if (binary === "ssh" && options.input?.endsWith(unitQuery(h.saved()) + "\n")) {
+      assert.ok(argv.includes("StrictHostKeyChecking=yes") && argv.includes("GlobalKnownHostsFile=none"));
+      polls++;
+      const { id } = h.saved().control.ledger.at(-1).request.invocation;
+      if (fault === "failed-exit") return { status: 1, stdout: "",
+        stderr: `CORTEN_CONTROL ${id} ${"d".repeat(64)}\nCORTEN_RESULT ${id} 1\n` };
+      if (fault === "unknown-exit") return { status: 255, stdout: "", stderr: "" };
+    }
+    return spawn(binary, argv, options);
+  };
+  deps.interrupted = () => {
+    if ((fault === "cancelled" || fault === "replaced-lock") && existsSync(h.statePath)
+      && h.saved().control.ledger.at(-1)?.localTerminal === false && ++checksWithPending === 2) {
+      // The first check sees the pending row in execute(); the second is
+      // inside the production dispatcher immediately before SSH.
+      if (fault === "cancelled") return true;
+      renameSync(lock, lock + ".held");
+      writeFileSync(lock, "competing owner\n");
+    }
+    return false;
+  };
+  deps.providerFactory = (options) => {
+    const run = factory(options);
+    return Object.assign((argv, ...rest) => {
+      providerCalls++;
+      if (launching && polls === 2 && argv[0] === "account") throw new Error("synthetic account stop");
+      return run(argv, ...rest);
+    }, { close: run.close });
+  };
+  await assert.rejects(productionMain(launch, deps), /synthetic account stop/);
+  launching = false;
+  const collect = [...g.p.args(), "--recover-settled-bootstrap"], count = providerCalls;
+  const preview = () => productionMain([...collect, "--print-approval"], deps);
+  await assert.rejects(preview(), /retained custody/);
+  assert.equal(existsSync(join(h.local, "operation.lock")), false);
+  const root = dirname(h.base);
+  unlinkSync(join(root, ".fleet-operation.lock"));
+  unlinkSync(join(dirname(root), continuationLock));
+  await assert.rejects(preview(), /merged repair controller required/);
+  flags.wrongHead = true;
+  deps.compiler = () => false; // Neither active nor terminal setup invokes native replay.
+  assert.equal(await preview(), 3);
+  const view = stdout.at(-1), bytes = readFileSync(h.statePath);
+  const apply = (hash = stdout.at(-1).approvalSha256) =>
+    productionMain([...collect, "--approve-reviewed-merged-ready", hash], deps);
+  assert.equal(view.recovery.policy, "failed-settled-bootstrap-only");
+  assert.equal(view.recovery.measuredCommit, commit);
+  assert.equal(view.recovery.invocation, h.saved().control.ledger.at(-1).request.invocation.id);
+  assert.equal(view.reservationSha256, digest(bytes));
+  assert.equal(view.launchHostKeySha256, digest(readFileSync(join(h.local, "known_hosts"))));
+  assert.match(view.declaration, /local-process-tree-gone/);
+  await assert.rejects(productionMain([...collect, "--approve-reviewed-merged-ready", "d".repeat(64)], deps), /exact action required/);
+  assert.equal(providerCalls, count);
+  assert.deepEqual(readFileSync(h.statePath), bytes);
+  fault = "cancelled";
+  await assert.rejects(apply(), /cancelled/);
+  assert.equal(checksWithPending, 2);
+  assert.equal(polls, 2);
+  assert.deepEqual(readFileSync(h.statePath), bytes, "a positively unsent probe leaves no row");
+  assert.equal(existsSync(lock), false);
+  fault = "failed-exit";
+  await assert.rejects(apply(), /settled bootstrap unit read failed/);
+  assert.equal(h.saved().control.ledger.at(-1).code, 1);
+  assert.equal(h.saved().control.ledger.at(-1).localTerminal, true);
+  assert.equal(await preview(), 3);
+  fault = undefined;
+  assert.equal(await apply(), 3);
+  assert.equal(polls, 4);
+  assert.equal(h.saved().preBootstrapTerminal, undefined);
+  assert.equal(await preview(), 3);
+  fault = lastFault; checksWithPending = 0;
+  if (fault === "replaced-lock") {
+    await assert.rejects(apply(), /lock.*(?:changed|replaced)/);
+    assert.equal(checksWithPending, 2);
+    assert.equal(polls, 4, "replaced lock refuses before SSH spawn");
+    assert.equal(readFileSync(lock, "utf8"), "competing owner\n");
+  } else {
+    await assert.rejects(apply(), /remote control completion uncertain/);
+    assert.equal(polls, 5);
+    assert.ok(existsSync(lock), "uncertain transport retains its lock");
+  }
+  assert.equal(h.saved().control.ledger.at(-1).localTerminal, false);
+  await assert.rejects(preview(), /exact pre-registration Browser custody/);
+  assert.equal(h.creates, 1);
+  assert.equal(h.deletes, 0);
+});
+
+async function absentBrowserLaunch(t) {
+  const flags = { active: true }, { p, approval } = groupProduction(t, flags, "fullstack-browser");
+  const { h, deps, stdout } = p;
+  deps.compiler = () => true;
+  const launch = await approval(), spawn = deps.spawn;
+  deps.spawn = (binary, argv, options) => binary === "ssh" && options.input?.endsWith(bootstrapReadScript + "\n")
+    ? { status: null, error: new Error("synthetic marker deadline") } : spawn(binary, argv, options);
+  await assert.rejects(productionMain(launch, deps), (error) => providerFailure(error)?.detail === "local-control-uncertain");
+  const slot = dirname(h.base), root = dirname(slot), group = "fullstack-browser";
+  for (const path of [join(h.local, "operation.lock"), join(h.base, ".groups-launch.lock"),
+    join(slot, ".fleet-operation.lock"), join(root, continuationLock)]) unlinkSync(path);
+  const admit = () => continuationAdmission(root, group, { repo: h.repo });
+  assert.equal((await admit()).rows.find((row) => row.group === group).unresolved, true);
+
+  flags.wrongHead = true;
+  deps.compiler = () => false;
+  const s = h.saved(), { request } = s.control.ledger.at(-1), id = request.invocation.id;
+  const line = remoteFiles(s)["job.sh"].split("\n").findIndex((line) => line.startsWith("node 'bench/workloads/isolated/campaign-entry.mjs' ")) + 1;
+  const input = join(h.temp, "operator-results.tgz");
+  const bindings = { round: s.round, commit: s.commit, token: s.token, helperSha256: s.control.helperSha256 };
+  const { request: earlier, code } = s.control.ledger[0], earlierFile = `control/request-${earlier.invocation.id}.json`;
+  const host = { hostname: s.name, bootId: "11111111-2222-3333-4444-555555555555" };
+  const registration = { invocation: earlier.invocation, host };
+  const result = (code) => ({ transport: "exited", code, releasedMonoNs: "10", completedMonoNs: "20" });
+  // Earlier receipts can contain hundreds of census rows, unlike the small request and registration.
+  const processes = Array.from({ length: 16 }, (_, pid) => ({ pid, executable: "/usr/bin/python3", commandSha256: "a".repeat(64) }));
+  const samples = Array.from({ length: 112 }, () => ({ processes }));
+  const receipt = { schema: "benchmark-control-session/v2", ...registration, samples, result: result(code) };
+  const acknowledged = s.control.ledger.filter((entry) => entry.localTerminal).flatMap(({ request, code }) => {
+    const id = request.invocation.id;
+    return [
+      { name: `control/request-${id}.json`, body: JSON.stringify(request) },
+      { name: `control/registration-${id}.json`, body: JSON.stringify({ invocation: request.invocation, host }) },
+      { name: `control/result-${id}.json`, body: JSON.stringify(result(code)) },
+    ];
+  });
+  const entries = [{ name: "campaign/" }, { name: "control/" }, { name: "host.txt", body: `source-commit=${s.commit}\n` },
+    { name: "exit-code", body: "2\n" }, { name: "run.log", body: `benchmark job failed: stage=native-entry line=${line} exit=2\n` },
+    { name: "control/binding.json", body: JSON.stringify(bindings) },
+    { name: "control/helper.py", body: guardianSource },
+    ...acknowledged,
+    { name: `control/receipt-${earlier.invocation.id}.json`, body: JSON.stringify(receipt) },
+    { name: `control/request-${id}.json`, body: JSON.stringify(request) },
+    { name: `control/watch-failure-${id}.json`, body: '{"helperLine":255}\n' }];
+  const bytes = archive(entries), sha = digest(bytes), before = readFileSync(h.statePath);
+  writeFileSync(input, bytes);
+  const argv = (host = s.id, hash = sha) => [...p.args(), "--absent-launch-archive", input, "--absent-launch-sha256", hash, "--absent-launch-id", host];
+  async function approve(args = argv()) {
+    assert.equal(await productionMain([...args, "--print-approval"], deps), 3);
+    return [...args, "--approve-reviewed-merged-ready", stdout.at(-1).approvalSha256];
+  }
+  const counts = () => h.calls.filter(([binary]) => binary === "doctl").length;
+  return { h, deps, slot, group, s, request, earlierFile, entries, input, bytes, before, argv, approve, counts, admit };
+}
+
+test("a failed Browser launch blocks admission until approved exact absence is recorded", async (t) => {
+  const { h, deps, slot, group, s, entries, input, bytes, before, argv, approve, counts, admit } = await absentBrowserLaunch(t);
+  const initial = counts();
+  await assert.rejects(approve(argv("999")), /exact saved droplet ID/);
+  await assert.rejects(approve(argv(s.id, "f".repeat(64))), /archive digest differs/);
+  assert.equal(counts(), initial);
+  const apply = await approve();
+  assert.equal(counts(), initial);
+  await assert.rejects(productionMain(apply, deps), /host still present/);
+  h.hosts([]);
+  const fake = deps.providerRequest;
+  let readAbsent = false;
+  deps.providerRequest = async (request) => {
+    assert.equal(request.method, "GET");
+    if (request.path === "/v2/account" && readAbsent)
+      return { status: 200, value: { account: { uuid: "different-synthetic-account" } } };
+    if (request.path === `/v2/droplets/${s.id}`) readAbsent = true;
+    return fake(request);
+  };
+  await assert.rejects(productionMain(apply, deps), /provider account identity changed/);
+  assert.ok(readAbsent);
+  deps.providerRequest = async (request) => request.path === `/v2/droplets/${s.id}`
+    ? { status: 200, value: { droplet: { ...h.host(), id: 999 } } } : fake(request);
+  await assert.rejects(productionMain(apply, deps), /provider control failed/);
+  deps.providerRequest = fake;
+  const timed = archive([...entries, { name: "campaign/manifest.json", body: "{}" }]);
+  writeFileSync(input, timed);
+  await assert.rejects(productionMain(await approve(argv(s.id, digest(timed))), deps), /empty archived campaign/);
+  assert.deepEqual(readFileSync(h.statePath), before);
+  writeFileSync(input, bytes);
+  assert.equal(await productionMain(apply, deps), 1);
+  const saved = h.saved();
+  assert.equal(saved.status, "retired");
+  assert.equal(saved.retirement.kind, "setup-failed");
+  assert.ok(saved.destroyedAt);
+  assert.equal(saved.deletionIntentAt, undefined);
+  assert.equal(saved.fullGroupQualified, false);
+  assert.deepEqual(readFileSync(join(h.local, "results.tgz")), bytes);
+  assert.equal(h.deletes, 0);
+  const fleet = await verifyFleet({ root: slot, round: s.round, commit: s.commit }, { compiler: () => true });
+  assert.equal(fleet.groups[0].outcome, "setup-failed-retired");
+  const admission = await admit(), row = admission.rows.find((item) => item.group === group);
+  assert.equal(row.attempts.at(-1).outcome, "setup-failed-retired");
+  assert.equal(row.retryable, true);
+  admission.recheck();
+  writeFileSync(join(h.local, "results.tgz"), "replaced");
+  assert.throws(() => admission.recheck(), /setup archive changed/);
+});
+
+for (const field of ["helper", "earlier request"]) {
+  test(`absent Browser launch refuses a substituted ${field} even with its exact archive digest`, async (t) => {
+    const { h, deps, s, request, earlierFile, entries, input, before, argv, approve, counts } = await absentBrowserLaunch(t);
+    h.hosts([]);
+    const file = field === "helper" ? "control/helper.py" : earlierFile;
+    const body = field === "helper" ? "# substituted helper\n" : JSON.stringify(request);
+    const altered = archive(entries.map((entry) => entry.name === file ? { name: file, body } : entry));
+    writeFileSync(input, altered);
+    const apply = await approve(argv(s.id, digest(altered))), initial = counts();
+    await assert.rejects(productionMain(apply, deps), /archived (helper digest|request) differs/);
+    assert.equal(counts(), initial);
+    assert.deepEqual(readFileSync(h.statePath), before);
+  });
+}
+
+test("absent Browser launch refuses contradictory archived control identity or source provenance", async (t) => {
+  const { h, deps, s, entries, input, before, argv, approve, counts } = await absentBrowserLaunch(t);
+  h.hosts([]);
+  const original = entries.find(({ name }) => name.startsWith("control/receipt-"));
+  const receipt = JSON.parse(original.body);
+  const cases = [
+    [original.name, { ...receipt, invocation: { ...receipt.invocation, token: "e".repeat(16) } }, /archived control invocation differs/],
+    [original.name, { ...receipt, host: { ...receipt.host, hostname: "other-host" } }, /archived control host differs/],
+    [original.name, { ...receipt, host: { ...receipt.host, bootId: "22222222-2222-3333-4444-555555555555" } }, /archived control boot differs/],
+    [original.name, { ...receipt, result: { ...receipt.result, code: 7 } }, /archived control result differs/],
+    ["host.txt", `source-commit=${"f".repeat(40)}\n`, /archived source commit differs/],
+    ["host.txt", `source-commit=${s.commit}\nsource-commit=${s.commit}\n`, /archived source commit differs/],
+  ];
+  for (const [file, body, error] of cases) {
+    const altered = archive(entries.map((entry) => entry.name === file
+      ? { name: file, body: typeof body === "string" ? body : JSON.stringify(body) } : entry));
+    writeFileSync(input, altered);
+    const apply = await approve(argv(s.id, digest(altered))), initial = counts();
+    await assert.rejects(productionMain(apply, deps), error);
+    assert.equal(counts(), initial);
+    assert.deepEqual(readFileSync(h.statePath), before);
+  }
+});
+
+test("absent Browser launch requires acknowledged registrations and consistent command results", async (t) => {
+  const cases = [
+    ["missing registrations", /archived acknowledged registration missing/],
+    ["missing request", /archived acknowledged request missing/],
+    ["missing result", /archived acknowledged result missing/],
+    ["different exit code", /archived control result differs/],
+    ["different completion", /archived control result differs/],
+  ];
+  for (const [label, error] of cases) await t.test(label, async (t) => {
+    const { h, deps, s, entries, input, before, argv, approve, counts } = await absentBrowserLaunch(t);
+    h.hosts([]);
+    const id = s.control.ledger[0].request.invocation.id, resultPath = `control/result-${id}.json`;
+    const next = entries.flatMap((entry) => {
+      if (label === "missing registrations" && /^control\/(registration|receipt)-/.test(entry.name)
+        || label === "missing request" && entry.name === `control/request-${id}.json`
+        || label === "missing result" && entry.name === resultPath) return [];
+      if (entry.name !== resultPath || label.startsWith("missing")) return [entry];
+      const result = JSON.parse(entry.body);
+      if (label === "different exit code") result.code = 7;
+      else result.completedMonoNs = "21";
+      return [{ ...entry, body: JSON.stringify(result) }];
+    });
+    const altered = archive(next);
+    writeFileSync(input, altered);
+    const apply = await approve(argv(s.id, digest(altered))), initial = counts();
+    await assert.rejects(productionMain(apply, deps), error);
+    assert.equal(counts(), initial);
+    assert.deepEqual(readFileSync(h.statePath), before);
+  });
+});
+
+test("absent Browser launch preview refuses an already recovered marker without writing custody", async (t) => {
+  const { h, deps, argv, counts } = await absentBrowserLaunch(t);
+  h.change((s) => {
+    const last = s.control.ledger.at(-1);
+    last.localTerminal = true; last.code = 3;
+    s.status = "starting";
+    s.preBootstrapTerminal = { hostId: s.id, ip: s.ip, monitorId: s.control.monitor.id,
+      invocation: last.request.invocation.id, markerReceiptSha256: "f".repeat(64),
+      stdout: `Id=${s.unit}\nLoadState=loaded\nFragmentPath=/etc/systemd/system/${s.unit}\nActiveState=failed\nRestart=no\nMainPID=0\nExecMainCode=1\nExecMainStartTimestamp=synthetic-start\n` };
+  });
+  const initial = counts(), before = readFileSync(h.statePath), files = readdirSync(h.local).sort();
+  await assert.rejects(productionMain([...argv(), "--print-approval"], deps), /unregistered failed Browser launch required/);
+  assert.equal(counts(), initial);
+  assert.deepEqual(readFileSync(h.statePath), before);
+  assert.deepEqual(readdirSync(h.local).sort(), files);
+});
+
+test("absent Browser launch refuses a receipt without a saved pending digest", async (t) => {
+  const { h, deps, before, approve } = await absentBrowserLaunch(t);
+  h.hosts([]);
+  const apply = await approve();
+  assert.equal(await productionMain(apply, deps), 1);
+  const path = join(h.local, "failed-setup-host.json"), record = JSON.parse(readFileSync(path));
+  writeFileSync(h.statePath, before);
+  writeFileSync(path, JSON.stringify({ ...record, controllerCommit: "e".repeat(40), destroyedAt: "2000-01-01T00:00:00.000Z" }));
+  await assert.rejects(productionMain(apply, deps), /unbound absence receipt/);
+  assert.deepEqual(readFileSync(h.statePath), before);
+  assert.equal(h.deletes, 0);
+});
+
+for (const file of ["results.tgz", "failed-setup-host.json"]) {
+  test(`absent Browser launch retries after linking ${file} before removing its stage`, async (t) => {
+    const { h, deps, approve, admit } = await absentBrowserLaunch(t);
+    h.hosts([]);
+    const path = join(h.local, file), stage = `${path}.stage`, unlink = fs.unlinkSync;
+    const mock = t.mock.method(fs, "unlinkSync", (...args) => {
+      if (args[0] === stage && existsSync(path)) throw new Error("synthetic stop after publication link");
+      return unlink(...args);
+    });
+    syncBuiltinESMExports();
+    try { await assert.rejects(productionMain(await approve(), deps), /synthetic stop after publication link/); }
+    finally { mock.mock.restore(); syncBuiltinESMExports(); }
+    assert.equal(lstatSync(path).nlink, 2);
+    assert.equal(lstatSync(path).ino, lstatSync(stage).ino);
+    // The interrupted operation is now settled; simulate the operator clearing its lock.
+    unlinkSync(join(h.local, "operation.lock"));
+    const before = readFileSync(h.statePath), original = readFileSync(path);
+    if (file === "failed-setup-host.json")
+      assert.equal(h.saved().pendingRetirement?.evidenceSha256, digest(original));
+    const apply = await approve();
+    h.hosts();
+    await assert.rejects(productionMain(apply, deps), /host still present/);
+    assert.deepEqual(readFileSync(h.statePath), before);
+    assert.ok(existsSync(stage));
+    h.hosts([]);
+    // Two links to the final inode still exist, but neither is the named stage.
+    renameSync(stage, `${stage}.retained`);
+    writeFileSync(stage, original);
+    await assert.rejects(productionMain(apply, deps), /interrupted publication links differ/);
+    assert.deepEqual(readFileSync(stage), original);
+    assert.deepEqual(readFileSync(h.statePath), before);
+    unlinkSync(join(h.local, "operation.lock"));
+    unlinkSync(stage);
+    renameSync(`${stage}.retained`, stage);
+    // Matching identities do not authorize unlinking either name if bytes changed.
+    writeFileSync(path, "changed");
+    await assert.rejects(productionMain(apply, deps), /interrupted publication digest differs/);
+    assert.equal(readFileSync(stage, "utf8"), "changed");
+    assert.deepEqual(readFileSync(h.statePath), before);
+    unlinkSync(join(h.local, "operation.lock"));
+    writeFileSync(path, original);
+    assert.equal(await productionMain(apply, deps), 1);
+    assert.equal(existsSync(stage), false);
+    assert.deepEqual(readFileSync(path), original);
+    assert.equal(h.deletes, 0);
+    (await admit()).recheck();
+  });
+}
+
 test("an approved single-group POST uses the exact SSH policy already saved in the launch state", async (t) => {
-  for (const [group, marked] of [["json-api", true], ["fullstack-browser", true], ["catalog-page", false]]) {
+  for (const [group, policy, interval] of [["json-api", "browser-5s", 5], ["fullstack-browser", "browser-5s", 5], ["catalog-page", undefined]]) {
     const g = groupProduction(t, {}, group), { h, deps } = g.p, fake = deps.providerRequest, posts = [];
     deps.providerRequest = async (request) => {
       if (request.method !== "POST") return fake(request);
@@ -1567,9 +1964,9 @@ test("an approved single-group POST uses the exact SSH policy already saved in t
     assert.equal(path, "/v2/droplets");
     assert.equal(state.group, group);
     assert.equal(state.status, "creating");
-    assert.equal(state.sshKeepalive, marked || undefined, group);
-    assert.equal(body.user_data, marked ? preloginUserDataFor(true) : preloginUserData, group);
-    if (marked) assert.notEqual(body.user_data, preloginUserData);
+    assert.equal(state.sshKeepalive, policy, group);
+    assert.equal(body.user_data, policy ? preloginUserDataFor(policy) : preloginUserData, group);
+    if (policy) assert.ok(body.user_data.includes(`'ClientAliveInterval ${interval}' 'ClientAliveCountMax 2'`));
   }
 });
 
