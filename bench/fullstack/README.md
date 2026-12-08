@@ -1868,8 +1868,10 @@ three runs:
     full ID. If removal is not confirmed, the failed step is not saved as measured, the ID is
     reported, and the standalone runner and unattended round both stop rather than trying the
     next app. An unattended deadline or signal also stops the round before reset: reaping the
-    client does not prove that a daemon-side build container ended. Reconcile any outstanding
-    containers independently before using that host again. These are IDs from Docker's local
+    client does not prove that a daemon-side build container ended. The unattended build step
+    records its boot ID before any app starts. Restarting or relaunching the same round cannot
+    clear an unfinished build step unless the recorded and current boot IDs prove a reboot.
+    With a missing boot ID, start on a different host. These are IDs from Docker's local
     image store, not downloadable registry
     digests or a receipt for the network, cache, or base image used to create them.
     Historical rows without the IDs remain readable;

@@ -332,6 +332,29 @@ export function countRestartError(progress, bootId) {
 const BOOT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /**
+ * An unfinished build may have left daemon-side containers. The start is written and synced
+ * before the first app; only its end or a known different boot permits automatic reset.
+ * The caller checks countRestartError first, including the torn progress-line check.
+ * @param {string} progress
+ * @param {string | null} bootId
+ */
+export function buildRestartError(progress, bootId) {
+  /** @type {string | undefined | null} */
+  let started = null;
+  for (const line of progress.split("\n")) {
+    const [, what, step, boot] = line.trim().split(" ");
+    if (step !== "build") continue;
+    if (what === "start") started = boot;
+    if (what === "end") started = null;
+  }
+  if (started === null) return null;
+  const why = !started || !BOOT_ID.test(started) ? "its build step's start recorded no boot ID"
+    : !bootId || !BOOT_ID.test(bootId) ? "this boot's ID cannot be read"
+    : started === bootId ? "it started again in the boot its build step started in" : null;
+  return why && `the round stopped in its build step and ${why}, so Docker build containers may still run; nothing more runs on this host`;
+}
+
+/**
  * What is read of a round's unit to tell whether it has ended, in one `systemctl show` (one
  * GetAll of the unit's properties, which systemd answers in one reply, so its state and its queued
  * job cannot come from different moments): its state, a job queued for it (Job, empty when none;
@@ -625,9 +648,8 @@ export const clearAfterCustody = ({ lock, token, custody, expected, clear }) => 
 
 /**
  * Why a round may not start again on a droplet it ran on, read from relaunchCustody's output, or
- * null: countRestartError on the progress file as the droplet holds it, before anything clears it,
- * so a count step that started in this boot and did not end (a perf it started may still run) is
- * refused as run-all.mjs would refuse it. Output that does not read as relaunchCustody's is
+ * null: the same restart checks as run-all.mjs on the progress file as the droplet holds it,
+ * before anything clears it. Output that does not read as relaunchCustody's is
  * refused too: what the progress file holds is then not known.
  * @param {string} output
  */
@@ -635,9 +657,10 @@ export function relaunchError(output) {
   const read = /^([^\n]*)\n(?:absent|present ([A-Za-z0-9+/]*={0,2}))\n?$/.exec(output.replaceAll("\r\n", "\n"));
   const bytes = read?.[2] === undefined ? Buffer.alloc(0) : Buffer.from(read[2], "base64");
   if (!read || (read[2] !== undefined && bytes.toString("base64") !== read[2])) {
-    return "the droplet's boot ID and the round's progress file could not be read, so whether a perf or probe its count step started may still run is not known";
+    return "the droplet's boot ID and the round's progress file could not be read, so count or build work may still be running";
   }
-  return countRestartError(bytes.toString("utf8"), read[1].trim() || null);
+  const progress = bytes.toString("utf8"), boot = read[1].trim() || null;
+  return countRestartError(progress, boot) ?? buildRestartError(progress, boot);
 }
 
 /**

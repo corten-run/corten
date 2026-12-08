@@ -13,9 +13,9 @@
 //     Progress goes to results-<round>.progress: started again after a restart (a lockup panics
 //     the kernel, which reboots), the round skips the step that was running and goes on from the
 //     next; in the build step it skips the app that was building and goes on with the next app.
-//     In the count step it goes on only where it started in another boot, by the boot's ID on the
-//     step's start line: a start again in the same boot, which cannot tell its perf is gone, ends
-//     the round (round.mjs, countRestartError), as does a progress file whose last line was cut
+//     In the count or build step it goes on only if the step started in another boot, by the ID
+//     on the start line. A start again in the same boot cannot tell that perf or Docker build
+//     containers are gone, and ends the round, as does a progress file whose last line was cut
 //     short, checked before the start writes anything; a cut file is left as it is, so every start
 //     refuses on it again. Each line is written whole and synced before its step starts (appendLine).
 //     A skipped step is written to the log and to results/<round>/skipped.txt
@@ -37,7 +37,7 @@ import { apiContainer, apps, network, pageApps, pageOnly, runArgs, tier, viaEdge
 import { admitCount, beginCount, COUNT_OUTPUT, COUNT_OUTPUT_ARG, countBoot, readCount, syncDirectory } from "./count-admission.mjs";
 import { edgeBase, reachApp, startEdge, stopEdge } from "./edge.mjs";
 import { passesOf } from "./passes.mjs";
-import { appendLine, buildStep, calls, countRestartError, idleMinutes, mayStart, resumeAt, roundNameError, runSteps, startMinutes, steps, stepsUntil, superviseCall } from "./round.mjs";
+import { appendLine, buildRestartError, buildStep, calls, countRestartError, idleMinutes, mayStart, resumeAt, roundNameError, runSteps, startMinutes, steps, stepsUntil, superviseCall } from "./round.mjs";
 import { EVERY_EVENT } from "./count-perf.mjs";
 import { k6Image } from "./load-tool.mjs";
 
@@ -62,13 +62,13 @@ let countId = "";
 const bootId = () => { try { return readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() || null; } catch { return null; } };
 // Written whole or not at all (appendLine throws, and the step is not started), then synced to disk
 // (the file and, when it is new, its directory), so a line written just before a kernel panic is
-// still there after the reboot. The count step's start names the boot it started in, so a start
-// again in that boot does not go on past it (countRestartError).
+// still there after the reboot. The count and build steps' starts name their boot, so a start
+// again in that boot does not go on past an unfinished step.
 const progress = (/** @type {string} */ what) => {
   if (!unattended) return;
   const created = !existsSync(progressFile);
   const fd = openSync(progressFile, "a+");
-  const line = what === "start count" ? `${what} ${bootId() ?? ""}`.trimEnd()
+  const line = what === "start count" || what === "start build" ? `${what} ${bootId() ?? ""}`.trimEnd()
     : what === "boot" || what === "finished" ? `${what} ${countId}` : what;
   try { appendLine(fd, `${now()} ${line}`); fsyncSync(fd); } finally { closeSync(fd); }
   if (created) syncDirectory(here);
@@ -229,15 +229,16 @@ try {
     const text = existsSync(progressFile) ? readFileSync(progressFile, "utf8") : "";
     const state = resumeAt(text, from);
     if (state.ended && text.endsWith("\n")) process.exit(0);
-    // Before anything is written or cleaned: a count step whose perf may still run ends the round,
-    // as a halt does. A progress file whose last line was cut short is left as it is: appending
+    // Before anything is written or cleaned: an unfinished count or build may still hold the
+    // host. A progress file whose last line was cut short is left as it is: appending
     // ends that line first, and a start stopped part way through the append would leave the next
     // one no cut line to read, so every start refuses on it again instead. Otherwise the refusal
     // is recorded as the round's failure, which no later start goes on past.
-    const halted = countRestartError(text, bootId());
+    const boot = bootId(), countHalted = countRestartError(text, boot);
+    const halted = countHalted ?? buildRestartError(text, boot);
     if (halted) {
       if (text.length && !text.endsWith("\n")) recordFailure = false;
-      skip("count", halted);
+      skip(countHalted ? "count" : "build", halted);
       throw new Error(halted);
     }
     const prior = countBoot(text);

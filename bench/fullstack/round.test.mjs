@@ -356,6 +356,15 @@ test("a relaunch on a droplet reads the round's progress file there as run-all.m
   // The controls: a count step that started in another boot or ended, an empty file and none.
   assert.equal(relaunchError(answer(unfinished, other)), null);
   assert.equal(relaunchError(answer(`${unfinished}t end count\nt start conform\n`)), null);
+  const unfinishedBuild = `t boot\nt start build ${boot}\nt build corten\n`;
+  for (const tail of ["", "t failed\n"]) {
+    assert.match(relaunchError(answer(unfinishedBuild + tail)) ?? "", /stopped in its build step.*Docker build containers may still run/);
+  }
+  assert.match(relaunchError(answer(unfinishedBuild, "")) ?? "", /this boot's ID cannot be read/);
+  assert.match(relaunchError(answer("t boot\nt start build\nt build corten\n")) ?? "", /build step's start recorded no boot ID/);
+  assert.match(relaunchError(answer(unfinishedBuild + "t end build")) ?? "", /line cut short/);
+  assert.equal(relaunchError(answer(unfinishedBuild, other)), null);
+  assert.equal(relaunchError(answer(unfinishedBuild + "t end build\nt start summary\n")), null);
   assert.equal(relaunchError(answer("")), null);
   assert.equal(relaunchError(answer(null)), null);
   // An answer that is not relaunchCustody's leaves the file's content unknown: refused.
@@ -940,6 +949,13 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       assert.ok(!r.started, what);
       assert.ok(!r.calls.some((c) => c.startsWith("scp ")), what);
     };
+    const failedBuild = `t boot\nt start build ${bootId}\nt build corten\nt failed\n`;
+    const stranded = launch({ progress: failedBuild, extra: ["--from", "build"] });
+    assert.notEqual(stranded.status, 0, stranded.stdout);
+    assert.match(stranded.stderr, /stopped in its build step.*Docker build containers may still run/);
+    notStarted(stranded, "unfinished build on the same boot");
+    assert.equal(stranded.progress, failedBuild);
+    assert.equal(target(), null);
     for (const extra of [["--from", "count"], []]) {
       // The same boot: refused, with the progress file as it was, nothing uploaded or started, and
       // the lock released.
@@ -1970,6 +1986,49 @@ test("an unattended run-all.mjs that starts again in the boot its count step sta
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("an unattended build restart refuses before Docker reset unless the boot changed", { skip: process.platform !== "linux" && "an unattended round runs on Linux only" }, () => {
+  const bench = resolve(import.meta.dirname, "..");
+  const root = mkdtempSync(join(tmpdir(), "run-all-build-restart-"));
+  try {
+    const copy = join(root, "bench");
+    for (const file of importClosure(join(import.meta.dirname, "run-all.mjs"))) {
+      const destination = join(copy, relative(bench, file));
+      mkdirSync(dirname(destination), { recursive: true });
+      copyFileSync(file, destination);
+    }
+    const here = join(copy, "fullstack"), marker = join(root, "docker-calls");
+    writeFileSync(join(root, "docker"), "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$DOCKER_CALLS\"\n", { mode: 0o700 });
+    writeFileSync(join(here, "summarize.mjs"), 'console.log("finished test summary")');
+    const rebuilt = join(root, "rebuilt");
+    writeFileSync(join(here, "build.mjs"), `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(rebuilt)}, "built again");`);
+    const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+    const other = boot === "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" ? "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee" : "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    const progressFile = join(here, "results-r1.progress");
+    for (const first of [boot, other]) {
+      writeFileSync(progressFile, `t boot\nt start build ${first}\nt build corten\n`);
+      const child = spawnSync(process.execPath, [join(here, "run-all.mjs"), "r1", "10", "build", "build", "--unattended"], {
+        cwd: here, encoding: "utf8", timeout: 20_000,
+        env: { PATH: `${root}:${dirname(process.execPath)}`, DOCKER_CALLS: marker, HOME: root, TMPDIR: root,
+          BENCH_APP_CPUS: "1", BENCH_APPS: "corten", BENCH_API_CONTAINER: "fixture-api" },
+      });
+      const progress = readFileSync(progressFile, "utf8");
+      assert.ok(!existsSync(rebuilt), "the previously started app was not built again");
+      if (first === boot) {
+        assert.equal(child.status, 1, child.stdout + child.stderr);
+        assert.match(child.stdout, /stopped in its build step.*Docker build containers may still run/);
+        assert.ok(!existsSync(marker), "no Docker command was reached");
+        assert.match(progress, / failed\n$/);
+      } else {
+        assert.equal(child.status, 0, child.stdout + child.stderr);
+        assert.match(child.stdout, /finished test summary/);
+        assert.ok(existsSync(marker), "reset was reached after a known different boot");
+        assert.match(progress, / finished [a-f0-9]+\n$/);
+        assert.equal(progress.split("\n").filter((line) => line.endsWith(`start build ${boot}`)).length, 1);
+      }
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 /** A child process as superviseCall reads it, with outputs that never close unless told to. */

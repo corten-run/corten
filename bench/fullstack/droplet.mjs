@@ -4,7 +4,7 @@
 // Usage (from the repository root or anywhere):
 //   node bench/fullstack/droplet.mjs <round> --ssh-key <DO key id> [--size c-8 (c-16 for --tier matched)] [--region sfo2]
 //   node bench/fullstack/droplet.mjs <round> --host <ip> [--keep]   (reuse a droplet; a round
-//     whose count step started in this boot and did not end is refused there, as run-all.mjs
+//     whose count or build step started in this boot and did not end is refused there, as run-all.mjs
 //     refuses it, before anything it left is cleared: start it on a new droplet, or reboot this one.
 //     A launch holds /var/lib/corten-bench/launch-<round>.lock there until the round's unit starts;
 //     another launch of the round refuses while it is held. A launch whose unit's start was not
@@ -486,16 +486,16 @@ const launch = async () => {
     // A round of this name already there (a reused droplet): its unit is disabled and stopped, and
     // must then be known not to start at boot and to have nothing left running, or the launch
     // fails. Then, before anything that round left is removed (its progress file below, or all of
-    // /bench), its progress file is read as run-all.mjs reads it at a start: a count step that
-    // started in this boot and did not end may have left a perf in the kernel, which only a reboot
-    // ends, and removing that file would leave run-all.mjs nothing to refuse on (round.mjs,
-    // relaunchError). The full-stack round's file is read whatever the suite, as every suite's unit
+    // /bench), its progress file is read as run-all.mjs reads it at a start: an unfinished count
+    // or build may still have a perf in the kernel or work in Docker. Clearing the file would
+    // leave run-all.mjs nothing to refuse on (round.mjs, relaunchError). The full-stack round's
+    // file is read whatever the suite, as every suite's unit
     // has this name and clears /bench. A lock another launch holds is not tried again.
     const progressFile = `/bench/bench/fullstack/results-${round}.progress`;
     const check = relaunchCustody(unitName, progressFile);
     const custody = /** @type {{ stdout?: string }} */ (await custodyStep(() => retry(3, () => remote(`${takeLaunch(lock, token)}\n${check}`, 2, { quiet: true }), lockHeldElsewhere)));
     const refused = relaunchError(String(custody.stdout ?? ""));
-    if (refused) throw new Error(`round ${round} may not start again on the droplet at ${host}: ${refused}. Start it on a new droplet, or, for a count step that started in this boot, reboot this one first (a new boot ID)`);
+    if (refused) throw new Error(`round ${round} may not start again on the droplet at ${host}: ${refused}. Start it on a new droplet, or, for a count or build step with this boot's ID, reboot this one first (a new boot ID)`);
 
     const from = flag("from");
     const resumeFullstack = Boolean(from && suite === "fullstack" && !dropletId);
