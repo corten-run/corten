@@ -205,7 +205,7 @@ impl<T: Row> Feed<T> {
         f(&self.lock().rows)
     }
 
-    /// The last published sequence, available even if an interrupted write requires a reset.
+    /// The last committed sequence, available even if an interrupted write requires recovery.
     pub fn seq(&self) -> u64 {
         self.inner.state.lock().unwrap_or_else(|error| error.into_inner()).seq
     }
@@ -222,8 +222,8 @@ impl<T: Row> Feed<T> {
     /// # Panics
     ///
     /// If a row still in the feed returns a different id from its key, the write panics before
-    /// publishing. The feed will not serve those rows; replace them with [`Feed::reset`]
-    /// at a sequence later than [`Feed::seq`], or start a new generation.
+    /// publishing. The feed will not serve those rows; replace them with [`Feed::recover`]
+    /// or start a new generation.
     pub fn write<R>(&self, f: impl FnOnce(&mut Tx<'_, T>) -> R) -> R {
         let mut state = self.lock();
         let state = &mut *state;
@@ -285,16 +285,43 @@ impl<T: Row> Feed<T> {
         let rows: BTreeMap<String, T> = rows.into_iter().map(|r| (r.id().to_string(), r)).collect();
         let old = {
             let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-            let old = (std::mem::replace(&mut state.rows, rows), std::mem::take(&mut state.log));
-            state.seq = seq;
-            state.write_keys = None;
-            state.snapshot.stale();
-            state.log_bytes = 0;
-            self.inner.state.clear_poison();
-            let _ = self.inner.tx.send(Arc::new(Batch { seq, frame: sync_frame(SyncReason::CursorExpired), ends: true }));
-            old
+            self.replace_rows(&mut state, seq, rows)
         };
         drop(old);
+    }
+
+    /// Replaces the rows after an interrupted write and advances the cursor. Take `expected`
+    /// from [`Feed::seq`] before loading trusted replacement rows. Returns false without changing
+    /// the feed if no write is interrupted, the sequence differs, or it cannot be advanced.
+    /// Two recovery calls for the same sequence cannot install different rows at the same cursor.
+    pub fn recover(&self, expected: u64, rows: impl IntoIterator<Item = T>) -> bool {
+        let Some(next) = expected.checked_add(1) else { return false };
+        let rows: BTreeMap<String, T> = rows.into_iter().map(|r| (r.id().to_string(), r)).collect();
+        let old = {
+            let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.seq != expected || state.write_keys.is_none() {
+                return false;
+            }
+            self.replace_rows(&mut state, next, rows)
+        };
+        drop(old);
+        true
+    }
+
+    fn replace_rows(
+        &self,
+        state: &mut State<T>,
+        seq: u64,
+        rows: BTreeMap<String, T>,
+    ) -> (BTreeMap<String, T>, VecDeque<Arc<Batch>>) {
+        let old = (std::mem::replace(&mut state.rows, rows), std::mem::take(&mut state.log));
+        state.seq = seq;
+        state.write_keys = None;
+        state.snapshot.stale();
+        state.log_bytes = 0;
+        self.inner.state.clear_poison();
+        let _ = self.inner.tx.send(Arc::new(Batch { seq, frame: sync_frame(SyncReason::CursorExpired), ends: true }));
+        old
     }
 
     /// Adds patches the rows already include (as [`patch_json`] wrote them, oldest first) to the
@@ -811,7 +838,7 @@ mod tests {
         assert!(catch_unwind(AssertUnwindSafe(|| feed.snapshot())).is_err());
         assert!(catch_unwind(AssertUnwindSafe(|| feed.live(cursor(&feed, committed)))).is_err());
 
-        feed.reset(committed + 1, [Item { id: "restored".into(), n: 2 }]);
+        assert!(feed.recover(committed, [Item { id: "restored".into(), n: 2 }]));
         let events = read_events(&mut live, 1).await;
         assert!(events.contains("event: sync"), "{events}");
         assert!(!events.contains("event: patch"), "{events}");
@@ -819,6 +846,40 @@ mod tests {
         assert_eq!(snapshot_of(&feed).await, (2, vec![Item { id: "restored".into(), n: 2 }]));
         feed.write(|tx| tx.get_mut("restored").unwrap().n = 3);
         assert_eq!(snapshot_of(&feed).await, (3, vec![Item { id: "restored".into(), n: 3 }]));
+    }
+
+    #[tokio::test]
+    async fn two_recoveries_do_not_use_the_same_cursor_for_different_rows() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let feed = feed();
+        assert!(catch_unwind(AssertUnwindSafe(|| {
+            feed.write(|tx| tx.get_mut("i2").unwrap().id = "moved".into());
+        }))
+        .is_err());
+        let first = feed.seq();
+        let second = feed.seq();
+        assert!(!feed.recover(first + 1, [Item { id: "stale".into(), n: 0 }]));
+        assert!(feed.recover(first, [Item { id: "first".into(), n: 1 }]));
+        let (seq, rows) = snapshot_of(&feed).await;
+        assert_eq!(seq, first + 1);
+        assert!(!feed.recover(second, [Item { id: "second".into(), n: 2 }]));
+        let (after, current) = snapshot_of(&feed).await;
+        assert_eq!((seq, rows), (after, current));
+    }
+
+    #[test]
+    fn recovery_refuses_when_the_cursor_cannot_advance() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let feed = Feed::follow("test", u64::MAX, [Item { id: "old".into(), n: 0 }]);
+        assert!(catch_unwind(AssertUnwindSafe(|| {
+            feed.write(|tx| tx.get_mut("old").unwrap().id = "moved".into());
+        }))
+        .is_err());
+        assert!(!feed.recover(u64::MAX, [Item { id: "replacement".into(), n: 1 }]));
+        assert_eq!(feed.seq(), u64::MAX);
+        assert!(catch_unwind(AssertUnwindSafe(|| feed.read(|rows| rows.len()))).is_err());
     }
 
     #[derive(Clone, Serialize)]
