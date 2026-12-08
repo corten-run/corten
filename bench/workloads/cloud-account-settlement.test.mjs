@@ -29,13 +29,18 @@ async function api(t, mode, h, failureReady = () => !h || beforeProvisioning(h.l
     res.writeHead = (status, ...rest) => { responses.push({ method, path, status }); return writeHead(status, ...rest); };
     if (mode.startsWith("catalog-") && method !== "GET") { res.writeHead(405); res.end(); return; }
     if (mode === "refused-create" && method === "POST") { res.writeHead(503); res.end(raw); return; }
+    if (mode === "get-reset-create-pending" && method === "POST") {
+      res.writeHead(202); res.end(JSON.stringify({ droplet: { id: 123 }, links: { actions: [] } })); return;
+    }
     const mutation = mode === "action" && path === "/v2/actions/456" || mode === "post" && method === "POST" || mode === "delete" && method === "DELETE";
     const failingRead = method === "GET" && path === (mode.startsWith("catalog-") ? "/v2/regions?page=1&per_page=200"
-      : mode === "get-reset" ? "/v2/droplets/123" : "/v2/account");
+      : mode.startsWith("get-reset") ? "/v2/droplets/123" : "/v2/account");
     const fail = armed && (firstFailure === -1 || mode === "reset-repeat") && (mutation || failingRead && failureReady());
     if (fail && mode !== "success") {
       if (firstFailure === -1) firstFailure = calls.length - 1;
-      if (["action", "post", "delete", "reset", "reset-repeat", "get-reset", "refused-create", "catalog-reset"].includes(mode)) { req.socket.destroy(); return; }
+      if (mode.startsWith("get-reset") || ["action", "post", "delete", "reset", "reset-repeat", "refused-create", "catalog-reset"].includes(mode)) {
+        req.socket.destroy(); return;
+      }
       if (["hang", "cancel", "catalog-hang"].includes(mode)) return;
       if (["aborted", "catalog-aborted"].includes(mode)) {
         res.writeHead(200); res.flushHeaders(); res.write('{"partial":'); setImmediate(() => res.destroy()); return;
@@ -292,6 +297,17 @@ test("account clock rollback at the first handoff or retry timer cannot send the
 
 const create = ["compute", "droplet", "create", "corten-bench-groups-r21-0123456789abcdef", "--size", "c-8", "--region", "sfo2", "--image", "ubuntu-24-04-x64",
   "--ssh-keys", "42", "--tag-names", "corten-bench,corten-bench-groups,corten-bench-groups-run-0123456789abcdef", "--wait", "--output", "json", "--context", context];
+test("exact droplet GET failure cannot settle a worker with a prior unresolved create", { timeout: 10000 }, async (t) => {
+  const a = await api(t, "get-reset-create-pending"), w = worker(t, a);
+  const created = await w.run(create, 3000, true);
+  assert.equal(created.status, 1);
+  assert.deepEqual(providerFailure(created), { code: "create-link-count" });
+  await assert.rejects(w.run(exactGet, 3000, true), (error) => error.controlUncertain === true && error.controlTreeUncertain === true);
+  await assert.rejects(w.run.close(), (error) => error.controlUncertain === true);
+  assert.deepEqual(a.calls, [{ method: "POST", path: "/v2/droplets" }, { method: "GET", path: "/v2/droplets/123" }]);
+  assert.equal(w.messages.some(({ schema }) => schema === "cloud-provider-get-failed/v1"), false);
+});
+
 test("native account settlement cannot erase preceding create ambiguity or authorize other command replies", { timeout: 15000 }, async (t) => {
   const a = await api(t, "refused-create"), w = worker(t, a);
   assert.equal((await w.run(create, 2000, true)).status, 1);
