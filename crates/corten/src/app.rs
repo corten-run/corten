@@ -1302,8 +1302,9 @@ impl<M: Middleware> App<M> {
     /// instead, as HTTP asks of a method longer than any the server implements ([the guide's
     /// rule](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#cortens-own-connection),
     /// item 18). It also bounds a chunked body's trailers. This limit is not a connection
-    /// memory limit: Corten's own connection can retain a read buffer grown for a previous
-    /// body (up to 256 KiB for body reads) while waiting for the rest of the next head.
+    /// memory limit: body traffic can grow Corten's read buffer to 256 KiB, and the
+    /// connection can retain it while waiting for the rest of the next head. Body reads
+    /// can reuse a larger buffer already allocated for a head.
     /// [`App::header_timeout`] counts the idle wait after the previous answer flushes, not
     /// the full time the next head's buffer can be retained.
     /// [`App::max_connections`] bounds how many connections can wait. Raise the head limit for

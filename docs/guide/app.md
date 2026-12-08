@@ -117,12 +117,12 @@ counts until it closes. A relayed switch's connection to its upstream is not cou
 there is at most one per client connection, which is. Other connections the app opens itself (to
 a database, an API) are not counted.
 The head limit bounds the request line and headers, not all memory held by a connection.
-Corten's own connection can retain a read buffer grown for a previous body while waiting
-for the rest of the next head. Budget for a 256 KiB body read buffer or the configured head
-limit, whichever is larger, per waiting connection, plus other memory such as TLS buffers
-and allocator overhead. The next header timeout runs after the preceding answer flushes.
-The buffer can already be retained while that answer is waiting for room to send, so
-the header timeout alone does not bound the full retention time.
+On Corten's own HTTP/1 connection (the default), budget for a read buffer of 256 KiB or
+the configured head limit, whichever is larger, per waiting connection, plus other memory
+such as TLS buffers and allocator overhead. The buffer can keep room grown for a previous
+body while waiting for the rest of the next head. The next header timeout runs after the
+preceding answer flushes. The buffer can already be retained while that answer is waiting
+for room to send, so the header timeout alone does not bound the full retention time.
 
 In the earlier hyper measurement, 4,000 connections each holding a head just under 32 KiB took
 card-market from 3.4 to 225 MiB (measured, about 57 KiB a connection), and it was still at
@@ -149,9 +149,10 @@ With the background thread, repeated hyper head floods reached 187 to 197 MiB fo
 connections, about 48 KiB each (sampled a second before each flood's hold ended). That
 compares allocator behavior on the old path; it is not a sizing figure for Corten's own connection.
 An app that faces clients directly sets `max_connections` from its container's memory with
-room to spare, using the read-buffer budget above and measuring peak memory under its
-own traffic, not just the first peak. An app with WebSockets or tunnels counts the ones it keeps open within the
-same cap, each holding what its route keeps for it (a WebSocket library's read and write
+room to spare and measures peak memory under its own traffic, not just the first peak.
+Use the read-buffer budget above for Corten's own connection. If you set `own_http1(false)`,
+size for hyper's read buffer instead. An app with WebSockets or tunnels counts the ones it
+keeps open within the same cap, each holding what its route keeps for it (a WebSocket library's read and write
 buffers, which these floods did not measure), so it sizes the cap from that too, with room left
 for the platform's health probes: they wait behind a full cap like any other connection, and a
 platform restarts an app whose liveness probe keeps timing out. Past the cap,
@@ -364,15 +365,12 @@ answers any other ([below](#host-names)). What differs:
    more than that without a wait and then fails has an answer cut short here (its head and some
    of its body, then a closed connection) where hyper would have sent none of it. A client takes
    neither for a whole answer.
-5. A request whose body its handler did not read. hyper keeps such a connection only if one more
-   read of the socket finishes the body, and otherwise closes it behind the answer. Corten's
-   connection has the same rule, but its reads do not end where hyper's do: hyper's are of
-   8 KiB, then 16 KiB and so on, counted from the connection's first byte. Corten counts
-   up to two pieces and uses 24 KiB (hyper's first two reads together) as a reuse threshold,
-   not a cap on the bytes returned by the last read or consumed by the last decoder step.
-   So behind an unread body of more than about 24 KiB, or one that follows 8 KiB of other
-   requests, a connection may be kept with the switch on
-   where it would have been closed with it off, or closed where it would have been kept. Nothing
+5. A request whose body its handler did not read. For its reuse check, hyper polls the body
+   decoder once and closes behind the answer if the body is not finished. That poll can use
+   buffered bytes or make more than one socket read. Corten makes an analogous reuse check,
+   but counts up to two pieces and uses 24 KiB as a threshold, not a cap on the bytes returned
+   by the last read or consumed by the last decoder step.
+   The two paths can therefore make different decisions about keeping a connection. Nothing
    is answered twice or out of order, and a client that sends its next request again on a new
    connection, as HTTP has it do when a connection is closed on it, sees no difference. For
    the same reason an answer to such a request may say `connection: close` on one and close
@@ -436,12 +434,13 @@ answers any other ([below](#host-names)). What differs:
    stream that must end. Corten's own live streams and feeds write a keep-alive every
    15 seconds, so they find a departed viewer by those writes 15 to 30 seconds later.
 
-   An upload its handler gave up on is read past only as hyper would (item 5); if it does
-   not end there, nothing more is parsed, and while the answer waits the connection reads
-   and drops at most 24 KiB more as it comes, to see the client's end. That is 55,808 bytes
-   read in all for a short head and a large body sent at once. On reaching that limit it
-   stops reading and starts the same bound, with no FIN seen, since a FIN behind that input
-   could not be seen otherwise. So a client still sending such an upload, whose answer takes
+   If an upload its handler gave up on does not end in Corten's reuse check (item 5), no
+   more of it is parsed. While the answer waits, Corten can read and discard up to 24 KiB
+   of additional input to see the client's end. The test with a short head and a large body
+   sent at once reads 55,808 bytes in all; that total depends on what the preceding reads
+   brought in. On reaching the discard limit Corten stops reading and starts the same bound,
+   with no FIN seen, since a FIN behind that input could not be seen otherwise. So a client
+   still sending such an upload, whose answer takes
    longer than the bound after that, gets the `503` (or a cut answer) rather than the
    handler's answer, even though it is still there. That `503` is a best effort: the
    connection closes right behind it with the rest of the upload unread, which can turn the
