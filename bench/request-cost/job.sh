@@ -193,6 +193,24 @@ read|read-release|diagnose)
     fi
     return "$status"
   }
+  # A native-only probe has no hyper control. Run the same native cases on both sides.
+  unset REQUEST_COST_NATIVE
+  for side in base head; do
+    binary=$(probe "$side")
+    if [ -n "$binary" ] && printf 'native\n' | cmp -s -- - "$binary.own-http1"; then
+      export REQUEST_COST_NATIVE=1
+    fi
+  done
+  if [ "${REQUEST_COST_NATIVE:-}" = 1 ]; then
+    for side in base head; do
+      binary=$(probe "$side")
+      if [ -n "$binary" ] && ! { printf 'with\n' | cmp -s -- - "$binary.own-http1" || printf 'native\n' | cmp -s -- - "$binary.own-http1"; }; then
+        echo "::error::both probes must support the native connection for a native-only comparison" >&2
+        exit 1
+      fi
+    done
+    echo "Both probes use Corten's native connection in all reading slots."
+  fi
   output=$builds
   sides=(base head)
   if [ "$mode" = read ]; then
@@ -267,7 +285,7 @@ read|read-release|diagnose)
         # Both probes use the same kit, CPU, allocator and environment in this job.
         capability=$builds/head/own-http1
         if ! cmp -s -- "$builds/base/own-http1" "$capability" ||
-           ! { printf 'with\n' | cmp -s -- - "$capability" || printf 'without\n' | cmp -s -- - "$capability"; }; then
+           ! { printf 'with\n' | cmp -s -- - "$capability" || printf 'without\n' | cmp -s -- - "$capability" || printf 'native\n' | cmp -s -- - "$capability"; }; then
           echo "::error::identical probes do not have matching valid HTTP/1 capability records" >&2
           exit 1
         fi

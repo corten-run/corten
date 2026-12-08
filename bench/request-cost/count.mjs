@@ -36,7 +36,10 @@ import { parseArgs } from "node:util";
 import { allocatorCalls, nonRequestCalls } from "./allocations.mjs";
 import { COUNTED, WARM, each, median, sent } from "./figures.mjs";
 import { WithoutOwnHttp1, connect, counted, send, sendEach, start } from "./probe.mjs";
-import { cases, countCases, screenDocument, unexpectedScreenDocument } from "./requests.mjs";
+import { cases, selectConnection, countCases, screenDocument, unexpectedScreenDocument } from "./requests.mjs";
+
+const nativeConnection = process.env.REQUEST_COST_NATIVE === "1";
+selectConnection(nativeConnection);
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -115,7 +118,7 @@ async function count() {
     const most = windows.reduce((a, b) => (b.others > a.others ? b : a));
     const measured = { ...of("instructions", name), counts, median: median(counts), windows: readings };
     const split = turnover ? ` (serving + others per window; warm/count watch frees: ${windows.map(({ serving, others, watchFrees }) => `${serving} + ${others}; ${watchFrees?.warm}/${watchFrees?.counted}`).join(", ")})` : "";
-    console.log(values.json ? JSON.stringify(measured) : row([label(name), median(counts), Math.min(...counts), Math.max(...counts), seconds, `${most.others} in ${most.threads}`, ...counts]) + split);
+    console.log(values.json ? JSON.stringify({ ...measured, ...(nativeConnection && { connection: "native" }) }) : row([label(name), median(counts), Math.min(...counts), Math.max(...counts), seconds, `${most.others} in ${most.threads}`, ...counts]) + split);
   });
 }
 
@@ -166,7 +169,7 @@ async function allocations() {
     const byCall = Object.entries(calls).sort().map(([call, count]) => `${call}=${two(count)}`).join(" ");
     const unit = postReads || offerReads ? "connection" : "request";
     const split = turnover ? ` (${allocations} allocation calls in ${measured.requests} ${unit}s; allocations/frees per ${unit}: serving ${two(serving.allocations)}/${two(serving.frees)}, others ${two(others.allocations)}/${two(others.frees)}; warm/count watch frees: ${watchFrees?.warm}/${watchFrees?.counted})` : "";
-    console.log(values.json ? JSON.stringify(measured) : label(name).padEnd(width) + two(allocations).padStart(12) + two(frees).padStart(10) + "  " + byCall + split);
+    console.log(values.json ? JSON.stringify({ ...measured, ...(nativeConnection && { connection: "native" }) }) : label(name).padEnd(width) + two(allocations).padStart(12) + two(frees).padStart(10) + "  " + byCall + split);
   });
 }
 

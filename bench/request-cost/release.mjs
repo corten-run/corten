@@ -10,7 +10,7 @@ import { figure, readings, unsupported } from "./compare.mjs";
 import { checkIdleSample } from "./figures.mjs";
 import { REFUSAL } from "./own-http1.mjs";
 import { connect, sendEach, start } from "./probe.mjs";
-import { cases, masked } from "./requests.mjs";
+import { cases, selectConnection, masked } from "./requests.mjs";
 import { differences, normalizedReleaseAnswer, releaseAnswer, releaseMarkers, verifyDeclaredDifference } from "./release-differences.mjs";
 
 const SHA = /^[0-9a-f]{40}$/;
@@ -33,7 +33,7 @@ export function pair(tag, head) {
   return { tag, base, head, kit: git("rev-parse", "HEAD") };
 }
 
-export const releaseReadings = (base) => readings().filter(({ expect }) => !differences(base).has(expect.case));
+export const releaseReadings = (base, native = false) => readings({ native }).filter(({ expect }) => !differences(base).has(expect.case));
 
 /** Read the build's actual binary and switch record; a stale directory cannot supply evidence. */
 export function buildBinding(root, side, commit) {
@@ -44,15 +44,22 @@ export function buildBinding(root, side, commit) {
   const sum = sha256(readFileSync(binary));
   assert.equal(readFileSync(join(directory, "sha256"), "utf8"), `${sum}\n`, `${side} probe checksum changed`);
   const own = readFileSync(`${binary}.own-http1`, "utf8");
-  assert.ok(own === "with\n" || own === "without\n", `${side} probe has no valid switch record`);
+  assert.ok(own === "with\n" || own === "without\n" || own === "native\n", `${side} probe has no valid switch record`);
   assert.equal(readFileSync(join(directory, "own-http1"), "utf8"), own, `${side} switch receipt changed`);
-  return { binary, sum, own: own === "with\n" };
+  return { binary, sum, own: own !== "without\n", capability: own.trim() };
 }
 
-const bindings = (root, identity) => Object.fromEntries(SIDES.map((side) => [side, buildBinding(root, side, identity[side])]));
-const probeReceipts = (builds) => Object.fromEntries(SIDES.map((side) => [side, {
-  sha256: builds[side].sum, ownHttp1: builds[side].own,
-}]));
+function bindings(root, identity) {
+  const builds = Object.fromEntries(SIDES.map((side) => [side, buildBinding(root, side, identity[side])]));
+  const native = SIDES.some((side) => builds[side].capability === "native");
+  assert.ok(!native || SIDES.every((side) => builds[side].own), "both probes must support the native connection for a native-only comparison");
+  selectConnection(native);
+  return builds;
+}
+const probeReceipt = ({ sum, own, capability }) => ({
+  sha256: sum, ownHttp1: own, ...(capability === "native" && { nativeOnly: true }),
+});
+const probeReceipts = (builds) => Object.fromEntries(SIDES.map((side) => [side, probeReceipt(builds[side])]));
 const collectionHeader = (identity, probes, collectionId) => ({ format: "release-request-cost-readings/v2", identity, probes, collectionId });
 const answerHeader = (identity, probes, collectionId) => ({ format: "release-request-cost-answers/v2", identity, probes, collectionId });
 const ANSWER_GROUPS = ["historical", "kept", "turnover"];
@@ -77,11 +84,12 @@ export function beginReleaseReadings(root, identity) {
 /** Admit the bytes while finishing the capture, never from the later seal. */
 export function recordReleaseAnswers(root, identity, side, group, collectionId, digests) {
   assert.ok(SIDES.includes(side), "unknown release answer side");
-  const { sum, own } = buildBinding(root, side, identity[side]);
+  const binding = bindings(root, identity)[side];
+  const { own } = binding;
   const journal = join(root, "release-answers");
   const header = JSON.parse(readFileSync(journal, "utf8").split("\n", 1)[0]);
   assert.ok(isDeepStrictEqual(header, answerHeader(identity, header.probes, header.collectionId)) &&
-    isDeepStrictEqual(header.probes?.[side], { sha256: sum, ownHttp1: own }), "answer record is for different builds");
+    isDeepStrictEqual(header.probes?.[side], probeReceipt(binding)), "answer record is for different builds");
   const reading = JSON.parse(readFileSync(join(root, "release-readings"), "utf8").split("\n", 1)[0]);
   assert.ok(typeof collectionId === "string" && COLLECTION.test(collectionId) && header.collectionId === collectionId &&
     isDeepStrictEqual(reading, collectionHeader(identity, header.probes, collectionId)), "answer record is for a different collection");
@@ -111,6 +119,9 @@ export async function captureChanges(base, side, binary, cpu, directory, collect
   assert.ok(SIDES.includes(side));
   mkdirSync(directory, { recursive: true });
   const digests = [];
+  // A native-only comparison cannot use an exception defined for a hyper answer.
+  assert.ok(!Object.values(cases).every((scenario) => scenario.own) || differences(base).size === 0,
+    "historical wire exceptions are not defined for this native-only pair");
   for (const name of differences(base).keys()) {
     const { configuration, request } = cases[name];
     const deadline = AbortSignal.timeout(10_000);
@@ -152,7 +163,7 @@ export async function captureChanges(base, side, binary, cpu, directory, collect
 function checkedRelease(root, identity, expectedCollectionId) {
   const builds = bindings(root, identity);
   const sameProbe = builds.base.sum === builds.head.sum;
-  if (sameProbe) assert.equal(builds.base.own, builds.head.own, "identical probes have different switch records");
+  if (sameProbe) assert.equal(builds.base.capability, builds.head.capability, "identical probes have different switch records");
   assert.ok(!builds.base.own || builds.head.own, "candidate lost App::own_http1");
   const probes = probeReceipts(builds);
   const collection = readFileSync(join(root, "release-readings"));
@@ -162,7 +173,7 @@ function checkedRelease(root, identity, expectedCollectionId) {
   assert.ok(typeof collectionId === "string" && COLLECTION.test(collectionId) &&
     isDeepStrictEqual(started, collectionHeader(identity, probes, collectionId)), "release collection is for different builds");
   assert.ok(expectedCollectionId === undefined || expectedCollectionId === collectionId, "sealer is for a different collection");
-  const plan = releaseReadings(identity.base);
+  const plan = releaseReadings(identity.base, SIDES.some((side) => builds[side].capability === "native"));
   const changed = differences(identity.base);
   assert.ok(!sameProbe || changed.size === 0, "identical probes cannot prove declared wire differences");
   for (const { file, expect } of readings()) {
@@ -320,8 +331,8 @@ async function main([mode, first, ...rest]) {
     console.log([...differences(identity.base).keys()].join(","));
   } else if (mode === "capture" && rest.length === 5 && SIDES.includes(rest[0]) && COLLECTION.test(rest[4])) {
     const [side, cpu, expectedSum, expectedSwitch, collectionId] = rest;
-    const { binary, sum, own } = buildBinding(root, side, identity[side]);
-    assert.ok(sum === expectedSum && (own ? "with" : "without") === expectedSwitch, `${side} probe no longer matches release collection`);
+    const { binary, sum, capability } = bindings(root, identity)[side];
+    assert.ok(sum === expectedSum && capability === expectedSwitch, `${side} probe no longer matches release collection`);
     const digests = await captureChanges(identity.base, side, binary, cpu, join(root, side, "answers"), collectionId);
     recordReleaseAnswers(root, identity, side, "historical", collectionId, digests);
   } else if (mode === "record-answers" && rest.length === 3 && ["kept", "turnover"].includes(rest[1])) {
@@ -331,7 +342,7 @@ async function main([mode, first, ...rest]) {
   } else if (mode === "begin" && rest.length === 0) {
     const { collectionId, probes } = beginReleaseReadings(root, identity);
     console.log(collectionId);
-    for (const side of SIDES) console.log(side, identity[side], probes[side].sha256, probes[side].ownHttp1 ? "with" : "without");
+    for (const side of SIDES) console.log(side, identity[side], probes[side].sha256, probes[side].nativeOnly ? "native" : probes[side].ownHttp1 ? "with" : "without");
   } else if (mode === "seal" && rest.length === 1) {
     sealRelease(root, identity, rest[0]);
   } else if (mode === "report" && rest.length === 0) {

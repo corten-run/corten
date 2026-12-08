@@ -27,7 +27,10 @@ import { parseArgs } from "node:util";
 import { spawnSync } from "node:child_process";
 import { held, resident } from "./figures.mjs";
 import { Connection, WithoutOwnHttp1, connect, send, start } from "./probe.mjs";
-import { cases, named } from "./requests.mjs";
+import { cases, selectConnection, named } from "./requests.mjs";
+
+const nativeConnection = process.env.REQUEST_COST_NATIVE === "1";
+selectConnection(nativeConnection);
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -137,7 +140,7 @@ try {
   // In JSON a connection that was sent nothing answered 0 requests. The growth and the page size
   // describe resident memory; only allocator live growth decides the gate.
   const measured = { kind: diagnostic ? "idle-allocator" : "idle", case: name, requests: values.silent ? 0 : requests, connections, addresses, bytes, before, after, grown: after - before, page, seconds, ...diagnostic };
-  if (values.json) json = JSON.stringify(measured);
+  if (values.json) json = JSON.stringify({ ...measured, ...(nativeConnection && { connection: "native" }) });
   else {
     const rss = `${bytes} bytes a connection (${connections} that ${what}, opened in ${took}; ${before} before, ${after} after, ${after - before} grown, in ${page}-byte pages)`;
     const allocator = diagnostic?.allocator;

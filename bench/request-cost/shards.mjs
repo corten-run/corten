@@ -73,7 +73,7 @@ function buildPair(/** @type {string} */ builds, /** @type {Identity} */ id) {
     const sha256 = hash(/** @type {Buffer} */ (bytes(builds, `bin/${commit}`)));
     assert.ok(read(builds, `${side}/sha256`) === `${sha256}\n`, `${side} probe checksum differs from its build`);
     const capability = read(builds, `bin/${commit}.own-http1`);
-    assert.ok(capability === "with\n" || capability === "without\n", "invalid HTTP/1 capability");
+    assert.ok(capability === "with\n" || capability === "without\n" || capability === "native\n", "invalid HTTP/1 capability");
     probes.push({ commit, sha256, capability });
   }
   const [base, head] = probes;

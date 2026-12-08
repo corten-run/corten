@@ -15,11 +15,13 @@ export LC_ALL=C
 
 usage() { echo "usage: sh build.sh <commit> <directory> [--strict-pipelining]" >&2; exit 2; }
 features=own-http1
+native_features=native-http1
 suffix=
 case $# in
     2) ;;
     3) [ "$3" = --strict-pipelining ] || usage
-       features=strict-pipelining
+       features=own-http1,strict-pipelining
+       native_features=native-http1,strict-pipelining
        suffix=-strict ;;
     *) usage ;;
 esac
@@ -73,11 +75,19 @@ diagnostic=0
 rm "$directory/probe/build.json"
 if [ "$status" = 0 ] && [ "$diagnostic" = 0 ]; then
     capability=with
-elif [ -z "$suffix" ] && [ "$status" = 101 ] && [ "$diagnostic" = 10 ]; then
+elif [ "$status" = 101 ] && [ "$diagnostic" = 10 ]; then
     echo "the commit's Corten has no App::own_http1: retrying without the probe's own-http1 feature"
     cp "$directory/work/Cargo.lock" "$directory/probe/Cargo.lock"
     build
-    capability=without
+    capability=$(
+        unset HOSTS PROBE_ALLOCATOR PROBE_IDLE_MEMORY PROBE_OWN_HTTP1 PROBE_ACCESS_LOG
+        "$directory/target/release/probe" 0 detect-mode
+    )
+    case "$capability" in
+        native) build --features "$native_features" ;;
+        without) [ -z "$suffix" ] || { echo "strict pipelining needs the native connection" >&2; exit 1; } ;;
+        *) echo "build.sh: invalid default connection proof" >&2; exit 1 ;;
+    esac
 else
     if [ -n "$suffix" ]; then
         echo "build.sh: --strict-pipelining build failed (requires App::strict_pipelining); not retrying" >&2
@@ -100,7 +110,7 @@ rm "$directory/locked.txt"
 
 # Check the actual connection on each setting before publishing a capable probe for counting.
 # The strict check also requires its flush-boundary assertion to reject default batching.
-if [ "$capability" = with ]; then
+if [ "$capability" != without ]; then
     (
         unset HOSTS PROBE_ALLOCATOR PROBE_IDLE_MEMORY PROBE_OWN_HTTP1 PROBE_ACCESS_LOG
         "$directory/target/release/probe" 0 check-mode

@@ -116,7 +116,16 @@ in one does not cancel a saving in another. The kit requires each build's answer
 the expected input in the probe's only main content. It reports full-answer differences
 for review; it does not measure native submission or browser work.
 
-**The cases with the switch on.** The probe explicitly selects the connection, regardless of
+**Choosing the connection.** When either build is native-only, the hosted and release
+collectors run both builds on Corten's connection in every slot. The unsuffixed cases use
+the native twin's answer and I/O checks where a twin exists. Both names remain in the plan
+so every slot has a reading; the duplicates are not independent workloads. The other
+unsuffixed cases run their unchanged requests natively. A historical probe without any
+native support cannot be paired this way. For manual comparisons set
+`REQUEST_COST_NATIVE=1` for both builds' `count.mjs` and `idle.mjs` commands, and keep the
+verified capability files with the readings. Native JSON receipts record `connection: "native"`.
+
+**Historical switchable comparisons.** The probe explicitly selects the connection, regardless of
 the app default: every case without `-own` runs on hyper. All but `get-handed-own`,
 `reset-own`, `unsendable-head-own`, `quiet-timeout-own`, `quiet-timeout-10-own`, `half-close-reply-own`,
 `abandoned-upload-cap-own`, `closing-drain-own`, `body-reset-own` and
@@ -182,7 +191,9 @@ that the probe's guarded call in `switched` has no such method. The diagnostic m
 that call in the copied source; moving it keeps the match, but changing the guard, signature
 or call requires updating the matcher. Before saving a build with the switch, `build.sh` checks
 both modes on the compiled probe with an uncounted loopback GET: only hyper sends the test
-answer's `Trailer` header. The build records `with` or `without` beside the binary.
+answer's `Trailer` header. After the absent-method diagnostic, the same wire check identifies the default. A
+verified always-native probe is rebuilt with its native cases and records `native`. A verified
+hyper-only probe records `without`; a probe with both modes records `with`.
 The launcher accepts the probe's exact `NO own_http1:` line only with exit status 1, the
 switch requested and a `without` build record. Any other stop before `READY` fails the run.
 For an accepted refusal, `count.mjs` and `idle.mjs` print the line in place of a figure, as
@@ -506,8 +517,8 @@ agree after removing only the declared change and any verified build markers.
 This does not accept a different answer on
 another tag, or exclude a case merely because the tool failed. The exact
 `App::own_http1` capability record and the ordinary refusal still account for
-cases an older tag cannot run. A candidate that loses the tag's switch support
-refuses the comparison. Other cases must give the same complete answer with
+cases an older tag cannot run. A candidate that loses native support refuses the comparison; a verified native-only
+candidate does not lose that support. Other cases must give the same complete answer with
 `Date` and `ETag` masked. To normalize a build-identity difference, the reader
 checks each probe's shell key and versioned runtime URLs against its own page,
 and the import-map hash in its CSP against that page's actual map. It reports

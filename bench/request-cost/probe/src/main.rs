@@ -164,7 +164,12 @@ fn switched(app: App, own: bool) -> Result<(App, bool), Box<dyn std::error::Erro
     Ok((app.own_http1(own), own))
 }
 
-#[cfg(not(feature = "own-http1"))]
+#[cfg(feature = "native-http1")]
+fn switched(app: App, _: bool) -> Result<(App, bool), Box<dyn std::error::Error>> {
+    Ok((app, true))
+}
+
+#[cfg(not(any(feature = "own-http1", feature = "native-http1")))]
 fn switched(app: App, own: bool) -> Result<(App, bool), Box<dyn std::error::Error>> {
     if !own {
         return Ok((app, false));
@@ -216,7 +221,7 @@ async fn trailed() -> ([(&'static str, &'static str); 2], &'static str) {
 }
 
 /// Hyper announces the trailer; Corten's own connection drops the header (guide, The server).
-async fn check_mode(address: std::net::SocketAddr, own: bool) -> std::io::Result<()> {
+async fn check_mode(address: std::net::SocketAddr) -> std::io::Result<bool> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut client = tokio::net::TcpStream::connect(address).await?;
     client.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await?;
@@ -224,13 +229,13 @@ async fn check_mode(address: std::net::SocketAddr, own: bool) -> std::io::Result
     client.read_to_string(&mut answer).await?;
     let (head, body) = answer.split_once("\r\n\r\n").unwrap_or_default();
     let trailer = head.lines().any(|line| line.eq_ignore_ascii_case("trailer: x-probe-mode"));
-    if !head.starts_with("HTTP/1.1 200 ") || body != "2\r\nok\r\n0\r\n\r\n" || trailer == own {
-        return Err(std::io::Error::other(format!("connection check failed with own_http1={own}: {answer:?}")));
+    if !head.starts_with("HTTP/1.1 200 ") || body != "2\r\nok\r\n0\r\n\r\n" {
+        return Err(std::io::Error::other(format!("connection check did not get the expected wire answer: {answer:?}")));
     }
-    Ok(())
+    Ok(!trailer)
 }
 
-#[cfg(feature = "own-http1")]
+#[cfg(any(feature = "own-http1", feature = "native-http1"))]
 mod fin_reply;
 mod stalled_offer;
 #[cfg(feature = "strict-pipelining")]
@@ -247,11 +252,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(_) => return Err("--strict-pipelining is supported only with the api and check-mode configurations".into()),
     };
     if args.get(2).is_some_and(|name| name == "rebuilt") {
-        if own_http1()? {
-            return Err("rebuilt is counted on hyper's connection alone".into());
-        }
-        // Select hyper before the middleware changes the app's type, as every other row does.
-        let (app, own) = switched(App::new(rebuilt::router()), false)?;
+        // Select the connection before the middleware changes the app's type.
+        let (app, own) = switched(App::new(rebuilt::router()), own_http1()?)?;
         let listener = listen(port, "rebuilt", own, false)?;
         return Ok(corten::serve_on(vec![listener], app.middleware(Rebuild)).await?);
     }
@@ -264,10 +266,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("answers") => App::new(answers::router()),
         Some("screen") => App::new(screens::router()),
         Some("prefills") => App::new(prefills_routes::router()),
-        Some("check-mode") => App::new(mode_check::router()),
+        Some("check-mode" | "detect-mode") => App::new(mode_check::router()),
         Some("switch") => App::new(socket_switch::router()),
         Some("unsendable-head") => App::new(unsendable::router()),
-        #[cfg(feature = "own-http1")]
+        #[cfg(any(feature = "own-http1", feature = "native-http1"))]
         Some("fin-reply") => App::new(fin_reply_routes::router()),
         Some("discard") => App::new(discard_routes::router()).send_timeout(std::time::Duration::from_millis(4)),
         _ => return Err(usage.into()),
@@ -286,11 +288,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = access_log(app)?;
     #[cfg(feature = "strict-pipelining")]
     if strict && args[2] == "check-mode" {
-        strict_check::check(app, App::new(mode_check::router()).own_http1(true)).await?;
+        strict_check::check(app, switched(App::new(mode_check::router()), true)?.0).await?;
         eprintln!("connection check passed (strict_pipelining=on; batching rejected by the strict check)");
         return Ok(());
     }
-    #[cfg(feature = "own-http1")]
+    #[cfg(any(feature = "own-http1", feature = "native-http1"))]
     if args[2] == "fin-reply" {
         if !own {
             return Err("fin-reply requires Corten's own HTTP/1.1 connection".into());
@@ -310,12 +312,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = listen(port, &args[2], own, strict)?;
     let address = listener.local_addr()?;
     let serve = corten::serve_on(vec![listener], app);
-    if args[2] == "check-mode" {
-        tokio::select! {
+    if matches!(args[2].as_str(), "check-mode" | "detect-mode") {
+        let native = tokio::select! {
             result = serve => { result?; return Err("probe stopped during the connection check".into()); }
-            result = tokio::time::timeout(std::time::Duration::from_secs(5), check_mode(address, requested)) => result??,
+            result = tokio::time::timeout(std::time::Duration::from_secs(5), check_mode(address)) => result??,
+        };
+        if args[2] == "detect-mode" {
+            println!("{}", if native { "native" } else { "without" });
+        } else if native == own {
+            eprintln!("connection check passed (own_http1={})", if own { "on" } else { "off" });
+        } else {
+            return Err(format!("connection check failed with own_http1={own}").into());
         }
-        eprintln!("connection check passed (own_http1={})", if own { "on" } else { "off" });
     } else {
         serve.await?;
     }

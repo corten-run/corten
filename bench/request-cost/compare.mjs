@@ -61,8 +61,8 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { allocatorTotals, isAllocatorCalls, nonRequestCalls, watchSweep } from "./allocations.mjs";
 import { COUNTED, FLOOR_WORD, TURNOVER_ALLOCATION_PACE, WARM, checkIdleSample, idleRise, median, sent } from "./figures.mjs";
-import { REFUSAL, builtWithoutOwnHttp1 } from "./own-http1.mjs";
-import { cases, OFFER_REPLIES, postReadBounds, recorded } from "./requests.mjs";
+import { REFUSAL, builtNativeOnly, builtWithoutOwnHttp1 } from "./own-http1.mjs";
+import { cases, selectConnection, OFFER_REPLIES, postReadBounds, recorded } from "./requests.mjs";
 import { POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
 import { discardPlan } from "./abandoned-upload.mjs";
 import { closingDrainPlan } from "./closing-drain.mjs";
@@ -122,14 +122,15 @@ function checksum(directory) {
  * refuses costs that case's figure alone. `expect` is what the run's JSON must say it is of.
  * With `allocator`, only the separate observer-on idle runs, with no request-count work.
  * With `part`, only the corresponding hosted collection; the comparison still uses all readings.
- * @param {{ allocator?: boolean, part?: "kept" | "turnover" }} [options]
+ * @param {{ allocator?: boolean, native?: boolean, part?: "kept" | "turnover" }} [options]
  * @returns {{ file: string, script: "count.mjs" | "idle.mjs", options: string[], expect: Record<string, string | number> }[]}
  */
-export function readings({ allocator = false, part } = {}) {
+export function readings({ allocator = false, native = false, part } = {}) {
   if (part !== undefined && (allocator || (part !== "kept" && part !== "turnover"))) {
     throw new Error("use kept or turnover for an ordinary reading plan");
   }
-  const idle = idleReadings(allocator).map(({ file, script, options, expect }) => ({ file, script, options, expect }));
+  const connection = native ? { connection: "native" } : {};
+  const idle = idleReadings(allocator).map(({ file, script, options, expect }) => ({ file, script, options, expect: { ...expect, ...connection } }));
   if (allocator) return idle;
   const names = Object.keys(cases);
   const kept = names.filter((name) => !cases[name]?.turnover);
@@ -140,7 +141,7 @@ export function readings({ allocator = false, part } = {}) {
     file: `${kind === "allocations" ? "allocations" : depth === 1 ? "count" : `count-${depth}`}-${name}.json`,
     script: "count.mjs",
     options: ["--json", ...(kind === "allocations" ? ["--allocations"] : depth === 1 ? [] : ["--depth", String(depth)]), "--cases", name],
-    expect: { kind, case: name, depth, requests: sent(COUNTED, depth) },
+    expect: { kind, case: name, depth, requests: sent(COUNTED, depth), ...connection },
   });
   const keptRuns = [
     ...kept.map((name) => count(name, "instructions")),
@@ -471,7 +472,12 @@ export function allocatorReport(directory) {
  */
 export function compare(base, head, { description = "", names = { base: "base", head: "head" }, collection } = {}) {
   const at = { base, head };
-  const runs = readings();
+  const native = SIDES.some((side) => builtNativeOnly(join(at[side], "own-http1")));
+  if (native && SIDES.some((side) => builtWithoutOwnHttp1(join(at[side], "own-http1")))) {
+    throw new Error("both probes must support the native connection for a native-only comparison");
+  }
+  selectConnection(native);
+  const runs = readings({ native });
   const namesOfCases = Object.keys(cases);
   const plan = Object.fromEntries(runs.map((reading) => [reading.file, reading]));
   /**
@@ -491,7 +497,7 @@ export function compare(base, head, { description = "", names = { base: "base", 
         return existsSync(file) ? readFileSync(file, "utf8") : null;
       };
       const recorded = capability(head);
-      if ((recorded !== "with\n" && recorded !== "without\n") || capability(base) !== recorded) {
+      if ((recorded !== "with\n" && recorded !== "without\n" && recorded !== "native\n") || capability(base) !== recorded) {
         throw new Error("collection receipt requires matching valid HTTP/1 capability records");
       }
       expected = `single ${oneBinary} ${recorded}`;
