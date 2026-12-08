@@ -2230,9 +2230,9 @@ pub(crate) struct Unnamed;
 /// looked at first, and only a request without one is given the mark. Where `Host` is not
 /// first it is most often near it, so the names are read in turn and not searched by hash.
 ///
-/// Inlined always: it has two callers, the service of hyper's connection and the one of Corten's
-/// own (`crate::h1`), and a function with two the compiler may keep out of line on hyper's path,
-/// as it did the router's future (`crate::router::RouterFuture`).
+/// Inlined always: a function with two callers the compiler may keep out of line, as it did the
+/// router's future (`crate::router::RouterFuture`) when hyper's connection also served apps. Test
+/// builds still call it from hyper's reference connection as well as Corten's own (`crate::h1`).
 #[inline(always)]
 pub(crate) fn mark_unnamed(req: &mut Request) {
     if req.headers().keys().next() != Some(&header::HOST) {

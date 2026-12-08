@@ -607,8 +607,9 @@ impl tracing::Subscriber for Logged {
 
 /// An answer marked with a version HTTP/1.1 cannot say (HTTP/3, HTTP/0.9) panicked hyper's
 /// connection task, and Corten's own connection refused it. On both connections, compare ordinary
-/// replies and a `101` from Corten's helper. On hyper alone, also compare a raw `101`. A successful
-/// `CONNECT` opens a tunnel on hyper and becomes an empty, closing `501` on the own connection.
+/// replies, a `101` from Corten's helper and a successful `CONNECT` to a tunnel the app registers
+/// with `App::connect`, which both connections hand the socket. On hyper alone, also compare a raw
+/// `101`.
 /// A `103` to HTTP/1.0 becomes an empty `500`, written as HTTP/1.1 by hyper and as HTTP/1.0 by
 /// the own connection. In each case the HTTP/3 and HTTP/0.9 markers give the same bytes,
 /// transport shutdowns and access events as the HTTP/1.1 marker on that connection, with the

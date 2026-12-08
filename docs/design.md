@@ -11988,13 +11988,14 @@ rules something out.
     whenever unread input is buffered, even if all it holds is an incomplete head.
 
     An answer marked with a version HTTP/1.1 cannot say (`Version::HTTP_09`, `Version::HTTP_3`)
-    is marked HTTP/1.1 in one place both connections take every answer through, the future it
+    is marked HTTP/1.1 in one place Corten's connection (and hyper's reference in tests) takes
+    every answer through, the future it
     comes back by (`watch::Answer`), with a `debug!` as hyper's for HTTP/2: an answer's version
     is a marker, and hyper's encoder writes one marked HTTP/2 as HTTP/1.1 and panics at any
     version but HTTP/1.0 and HTTP/1.1. This only normalizes the marker before the answer is
-    encoded; the encoding that follows is the one an answer marked HTTP/1.1 gets on either
-    connection. An ordinary answer to an HTTP/1.0 request is written as HTTP/1.0. Both writers
-    replace a final informational status other than `101` with an empty `500`: hyper writes that
+    encoded; the encoding that follows is the one an answer marked HTTP/1.1 gets. An ordinary
+    answer to an HTTP/1.0 request is written as HTTP/1.0. Corten's writer, like hyper's,
+    replaces a final informational status other than `101` with an empty `500`: hyper writes that
     replacement as HTTP/1.1, and Corten's own connection uses the request's version. A `101`
     or a `2xx` to `CONNECT` so marked is then held to what one marked HTTP/1.1 is: a switch that
     passes the checks under Protocol switches below starts, and a tunnel must still be admitted.
@@ -12015,9 +12016,10 @@ rules something out.
     `a_response_version_http1_cannot_say_is_written_as_http11` compares each case with the same
     answer marked HTTP/1.1 on that connection. The test exercises ordinary replies, a `101` from
     Corten's `Upgrade` helper and a successful `App::connect` tunnel on both connections. It
-    exercises a raw `101` only on hyper's reference. Corten never switches on a raw `101`:
-    without the helper's marker a switch offer gets a `500`; without an offer on HTTP/1.1 it
-    sends just the head and closes.
+    exercises a raw `101` only on hyper's reference. Corten never switches on a raw `101`: to
+    `CONNECT` it is replaced with a `501` (only a `2xx` opens a tunnel); to HTTP/1.0 it is an
+    empty `500`; otherwise, without the helper's marker a switch offer gets a `500`, and without
+    an offer on HTTP/1.1 it sends just the head and closes.
     Coercion costs every answer one comparison of its version, which on this connection replaces
     the same comparison in the head's writer.
 
@@ -12603,7 +12605,7 @@ rules something out.
     before a size, and a trailer of any name. Trailers are given to the app as a frame of their own
     behind the body's bytes and are never made headers of the request, so a trailer named
     `Content-Length`, `Transfer-Encoding` or `Host` frames nothing and routes nothing (a case
-    of that test). A size line has no limit of its own on hyper's connection beyond its
+    of that test). A size line has no limit of its own in hyper's parser beyond its
     extensions' and 64 bits: hyper counts neither the zeros before a size nor the spaces behind
     it, so a client can send framing that brings no byte of the body without end, and only the
     app's deadline, where it has one, cuts it. Here the zeros before a size's first other digit

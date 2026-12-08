@@ -80,9 +80,9 @@ use super::Inbox;
 /// other digit and the spaces and tabs before a `;` are counted with them (the module's comment).
 pub(crate) const EXTENSIONS: u32 = 16 * 1024;
 /// How many trailers a body may have, as hyper's (`DEFAULT_MAX_HEADERS`). How many bytes they may
-/// be is the app's limit on a head ([`crate::App::max_request_head`]), as it is hyper's on a
-/// server of Corten's, which gives hyper that limit for both: they are kept until the body's
-/// end, so that is what a body's trailers can make the connection hold.
+/// be is the app's limit on a head ([`crate::App::max_request_head`]), as the test reference gives
+/// hyper that limit for both: they are kept until the body's end, so that is what a body's
+/// trailers can make the connection hold.
 const TRAILER_LINES: u8 = 100;
 
 #[cfg(test)]

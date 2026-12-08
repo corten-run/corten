@@ -1,7 +1,6 @@
 //! `corten::serve_on` against real sockets and a real `SIGTERM`, in a process of its own (the
 //! shutdown it starts is the process's): a listener type of the app's own, two of them, a live
-//! stream that shutdown ends, then both listeners closed, for an app on hyper's HTTP/1.1
-//! connection and one on Corten's, each set explicitly, under the same signal.
+//! stream that shutdown ends, then both listeners closed.
 #![cfg(unix)]
 
 use std::{
@@ -62,8 +61,8 @@ async fn get_text(addr: SocketAddr, path: &str) -> TcpStream {
     stream
 }
 
-/// An app served on two listeners of its own type, with hyper's HTTP/1.1 connection or Corten's
-/// (`own`), and a live stream open on its second listener once each listener has answered.
+/// An app served on two listeners of its own type, and a live stream open on its second listener
+/// once each listener has answered.
 struct Served {
     addrs: Vec<SocketAddr>,
     live: TcpStream,
@@ -96,8 +95,7 @@ async fn served() -> Served {
     Served { addrs, live, server }
 }
 
-/// On each HTTP/1.1 connection an app can choose, served side by side in this process, so that
-/// the one `SIGTERM` the process can take ends both.
+/// The one `SIGTERM` the process can take ends the live stream, then every listener.
 #[tokio::test]
 async fn shutdown_ends_live_streams_then_every_listener() {
     let Served { addrs, mut live, server } = served().await;

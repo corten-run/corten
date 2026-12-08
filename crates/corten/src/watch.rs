@@ -256,9 +256,9 @@ pub(crate) fn bounded<F: Future>(watch: Option<&Watch>, step: Pin<&mut F>, cx: &
 
 /// A connection's IO, whose reads fail once its [`Watch`] has expired idle, and whose writes
 /// fail once one has waited past the send timeout. It holds the connection's place under
-/// [`crate::App::max_connections`] too: hyper hands the IO to the route when the connection
+/// [`crate::App::max_connections`] too: the connection hands the IO to the route when it
 /// switches (a WebSocket, a tunnel), so the place is given back when the route drops the socket,
-/// not when hyper's connection ends.
+/// not when the connection's serving ends.
 pub(crate) struct Watched<I> {
     pub io: I,
     pub watch: Option<Arc<Watch>>,
@@ -487,7 +487,8 @@ pub(crate) struct Answer<F> {
 
 /// Returns HTTP/1.1 for an answer of a version HTTP/1.1 cannot say (HTTP/0.9, HTTP/3), as hyper writes
 /// one marked HTTP/2, with a `debug!` as hyper's for that: an answer's version is a marker, and
-/// either connection writes it as HTTP/1.1, or as HTTP/1.0 to an HTTP/1.0 request.
+/// Corten's connection (and hyper's reference in tests) writes it as HTTP/1.1, or as HTTP/1.0 to
+/// an HTTP/1.0 request.
 #[cold]
 #[inline(never)]
 pub(crate) fn said_as_http11(version: http::Version) -> http::Version {
@@ -508,7 +509,7 @@ where
             Err(never) => match never {},
         };
         // hyper writes an answer marked HTTP/2 as HTTP/1.1 and panics at any version but these
-        // three, so either connection is given one of them.
+        // three, so Corten's connection and hyper's reference in tests are given one of them.
         let version = res.version();
         if !matches!(version, http::Version::HTTP_10 | http::Version::HTTP_11 | http::Version::HTTP_2) {
             *res.version_mut() = said_as_http11(version);
