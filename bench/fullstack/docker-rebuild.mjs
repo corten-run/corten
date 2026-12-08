@@ -28,6 +28,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { compiledIn, contextOf, copyFilter, dockerfileOf, median, ranARun, ranSteps, rebuildTimeoutMs, recipes, runChange } from "./builds.mjs";
+import { withRebuildBuilder } from "./docker-rebuild-builder.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, "..", "..");
@@ -65,12 +66,6 @@ const scratch = mkdtempSync(join(tmpdir(), "corten-docker-rebuild-"));
 // What the root's .dockerignore leaves out anyway, and what is large and never in a context.
 const skip = new Set([".git", "node_modules", "target", "tmp", "results"]);
 
-/** A new builder pinned to the build cores; its container is `buildx_buildkit_<name>0`. */
-const builder = (/** @type {string} */ name) => {
-  run("docker", ["buildx", "rm", "-f", name]);
-  must(["buildx", "create", "--name", name, "--driver", "docker-container", "--driver-opt", `cpuset-cpus=${cores}`, "--driver-opt", `memory=${memoryCap}`, "--bootstrap"]);
-  return name;
-};
 const usec = (/** @type {string} */ name) => {
   const stat = must(["exec", `buildx_buildkit_${name}0`, "cat", "/sys/fs/cgroup/cpu.stat"]);
   const m = /^usage_usec (\d+)$/m.exec(stat);
@@ -94,8 +89,6 @@ const summary = (/** @type {{ ms: number, cpuS: number, ran: number, compiled?: 
 const buildx = run("docker", ["buildx", "version"]).stdout.trim();
 for (const name of apps) {
   const r = recipes[name];
-  const kept = `bb-dr-${name}`;
-  const fresh = `bb-dr-${name}-fresh`;
   const ctx = join(scratch, name);
   const cache = join(scratch, `${name}-cache`);
   const relContext = contextOf(name);
@@ -118,33 +111,31 @@ for (const name of apps) {
       if (original.split(from).length !== 2) throw new Error(`${name}: ${r.edit} does not have exactly one ${from}`);
       writeFileSync(editFile, original.replace(from, to));
     };
-    builder(kept);
-    keep("cold", build(kept, context, dockerfile, ["--cache-to", `type=local,dest=${cache},mode=max`], false));
-    console.log(name, "cold", JSON.stringify(entry.cold));
-    const keptRuns = [];
-    for (let i = 1; i <= runs; i += 1) {
-      at(i);
-      keptRuns.push(build(kept, context, dockerfile, [], true));
-      console.log(name, `kept ${i}`, JSON.stringify(keptRuns.at(-1)));
-      keep("kept", summary(keptRuns));
-    }
-    run("docker", ["buildx", "rm", "-f", kept]);
+    withRebuildBuilder(must, cores, memoryCap, (kept) => {
+      keep("cold", build(kept, context, dockerfile, ["--cache-to", `type=local,dest=${cache},mode=max`], false));
+      console.log(name, "cold", JSON.stringify(entry.cold));
+      const keptRuns = [];
+      for (let i = 1; i <= runs; i += 1) {
+        at(i);
+        keptRuns.push(build(kept, context, dockerfile, [], true));
+        console.log(name, `kept ${i}`, JSON.stringify(keptRuns.at(-1)));
+        keep("kept", summary(keptRuns));
+      }
+    });
     const importedRuns = [];
     for (let i = 1; i <= runs; i += 1) {
       at(runs + i);
-      builder(fresh);
-      importedRuns.push(build(fresh, context, dockerfile, ["--cache-from", `type=local,src=${cache}`], true));
-      console.log(name, `imported ${i}`, JSON.stringify(importedRuns.at(-1)));
-      keep("imported", summary(importedRuns));
-      run("docker", ["buildx", "rm", "-f", fresh]);
+      withRebuildBuilder(must, cores, memoryCap, (fresh) => {
+        importedRuns.push(build(fresh, context, dockerfile, ["--cache-from", `type=local,src=${cache}`], true));
+        console.log(name, `imported ${i}`, JSON.stringify(importedRuns.at(-1)));
+        keep("imported", summary(importedRuns));
+      });
     }
     keep("complete", true);
   } catch (e) {
     keep("error", e instanceof Error ? e.message : String(e));
     console.log(`${name} failed: ${entry.error}`);
   } finally {
-    run("docker", ["buildx", "rm", "-f", kept]);
-    run("docker", ["buildx", "rm", "-f", fresh]);
     rmSync(ctx, { recursive: true, force: true });
     rmSync(cache, { recursive: true, force: true });
   }

@@ -1,0 +1,1 @@
+- The standalone Docker rebuild diagnostic no longer removes another run's BuildKit builder and does not mark an app complete if builder cleanup is unconfirmed. [#1321 Benchmark groups: retain cold, efficiency, build, instruction and browser evidence by capability](https://github.com/corten-run/corten/issues/1321)

@@ -1806,7 +1806,11 @@ three runs:
       Maud unless it names others), after the rest of the app's results are saved: its
       Dockerfile, cache mounts and all, on a builder of its own (`docker buildx create --driver
       docker-container`) pinned to the build cores with the same memory cap, since BuildKit
-      takes no core pinning. Cold (nothing cached, its base images pulled, so the network is in
+      takes no core pinning. Each builder has a fresh name and is removed only after its creation
+      is acknowledged. Unconfirmed removal leaves the app's diagnostic incomplete. Standalone
+      runs still need distinct result directories and must not share a host with the unattended
+      full-round reset, which sweeps the dedicated host's rebuild builders. Cold
+      (nothing cached, its base images pulled, so the network is in
       it), then three builds after the edit, each with the run's number in the button's title
       so none finds itself in the cache: on the builder that built it, with its layers and its
       cache mounts (cargo's `target/`), as a CI runner that keeps its builder or a developer's
