@@ -232,11 +232,23 @@ export function expectedShelf(fixture) {
 }
 
 /** @param {import('@playwright/test').Page} page @param {ReturnType<typeof expectedShelf>} expected
- * @param {string} app @param {number} timeoutMs */
-export async function verifyShelf(page, expected, app, timeoutMs) {
-  const rendered = await bounded(() => page.locator('main a[href^="/items/"]').evaluateAll((links) => links.map((link) =>
-    ({ href: link.getAttribute("href"), title: link.querySelector("strong")?.textContent }))),
+ * @param {string} app @param {number} timeoutMs @param {{before: string, after: string}} [edit] */
+export async function verifyShelf(page, expected, app, timeoutMs, edit) {
+  const { rendered, headingMatches } = await bounded(() => page.evaluate((edit) => {
+    // Both real home fixtures use a plain h1. Read it and the shelf in one browser turn.
+    const headings = edit ? [...document.querySelectorAll("h1")]
+      .filter((h) => {
+        const { width, height } = h.getBoundingClientRect();
+        return width > 0 && height > 0 && h.checkVisibility({ visibilityProperty: true });
+      })
+      .map((h) => h.textContent?.trim()) : [];
+    const headingMatches = !edit || (headings.includes(edit.after) && !headings.includes(edit.before));
+    const rendered = Array.from(document.querySelectorAll('main a[href^="/items/"]'), (link) =>
+      ({ href: link.getAttribute("href"), title: link.querySelector("strong")?.textContent }));
+    return { rendered, headingMatches };
+  }, edit ? { before: edit.before, after: edit.after } : null),
   timeoutMs, `Reading the ${app} fixture shelf timed out`);
+  if (!headingMatches) throw new Error(`${app} did not retain the edited heading with the matched fixture shelf`);
   if (rendered.length !== expected.length || rendered.some(({ href, title }, i) =>
     href !== expected[i].href || title !== expected[i].title)) {
     throw new Error(`${app} did not render the matched fixture shelf`);
@@ -248,6 +260,6 @@ export async function verifyShelf(page, expected, app, timeoutMs) {
  * @param {() => number} [now] */
 export async function observePairedSave(page, { app, shelf, ...edit }, now) {
   const elapsedMs = await observeSave(page, edit, now);
-  await verifyShelf(page, shelf, app, edit.timeoutMs);
+  await verifyShelf(page, shelf, app, edit.timeoutMs, edit);
   return elapsedMs;
 }

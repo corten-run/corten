@@ -313,10 +313,10 @@ test("a stalled shelf read rejects the pair and restores both edited sources", {
   const paths = pair.map((input) => join(dir, input.app));
   paths.forEach((path, i) => writeFileSync(path, originals[i]));
   let didRead = false;
-  const stalled = { locator: () => ({ evaluateAll: () => {
+  const stalled = { evaluate: () => {
     didRead = true;
     return new Promise(() => {});
-  } }) };
+  } };
   await assert.rejects(withProbeLock(lock, async (owned) => {
     const [corten, next] = pair.map((input, i) => sourceEdit(input, originals[i], () => paths[i], owned));
     return withPairedSaves(corten, next, async () => {
@@ -341,6 +341,11 @@ test("the matched shelf rejects a different fixture that still has Card Name 5",
     await verifyShelf(page, expected, "control", 5000);
     await page.setContent(`<main>${expectedCard}<a href="/items/item_6"><strong>Extra item</strong></a></main>`);
     await assert.rejects(verifyShelf(page, expected, "control", 5000), /did not render the matched fixture shelf/);
+    const edit = { before: "Old", after: "New" };
+    await page.setContent(`<main><h1>Old</h1><h1 hidden>New</h1>${expectedCard}</main>`);
+    await assert.rejects(verifyShelf(page, expected, "control", 5000, edit), /did not retain the edited heading/);
+    await page.setContent(`<main><h1>New</h1>${expectedCard}</main>`);
+    await verifyShelf(page, expected, "control", 5000, edit);
   });
 });
 
@@ -593,19 +598,20 @@ const fakePage = (waitFor) => ({
 
 test("a paired save only yields its visibility time if the observed shelf still matches", async () => {
   const shelf = [{ href: "/items/item_5", title: "Card Name 5" }];
-  const attempt = (rendered) => {
+  const attempt = (rendered, observedHeading = "New") => {
     let ms = 0;
     const page = fakePage(async () => { if (ms) ms = 7; });
-    const { locator } = page;
-    page.locator = (selector) => selector === 'main a[href^="/items/"]' ? { evaluateAll: async () => {
-      assert.equal(ms, 7, "the fixture is checked after heading visibility");
+    page.evaluate = async (_, edit) => {
+      assert.equal(ms, 7, "the DOM is checked after heading visibility");
+      assert.deepEqual(edit, { before: "Old", after: "New" });
       ms = 25;
-      return rendered;
-    } } : locator();
+      return { rendered, headingMatches: observedHeading === edit.after };
+    };
     return observePairedSave(page, { app: "control", shelf, before: "Old", after: "New", timeoutMs: 100,
       save() { ms = 1; } }, () => ms);
   };
   await assert.rejects(attempt([...shelf, { href: "/items/item_6", title: "Extra item" }]), /did not render the matched fixture shelf/);
+  await assert.rejects(attempt(shelf, "Old"), /did not retain the edited heading with the matched fixture shelf/);
   assert.equal(await attempt(shelf), 7, "the check does not extend the saved time");
 });
 
