@@ -325,6 +325,14 @@ recorded results. The locks that already used the new versions are unchanged.
 New builds from these locks have different dependency inputs. This refresh
 does not change workload definitions, update old results, or imply a speedup.
 
+### Avoid the yanked pin-project-lite releases
+
+New Rust builds use [`pin-project-lite` 0.2.19](https://github.com/taiki-e/pin-project-lite/releases/tag/v0.2.19)
+in place of yanked 0.2.17 and 0.2.18. Corten requires at least 0.2.19; the
+workspace, standalone apps and current HTTP/2 probe lock it. No other registry
+pin, measured workflow or saved result changes. Reproduce an earlier run at its
+recorded commit rather than using these dependencies to compare with its result.
+
 ## React Router and TanStack bot detection
 
 Both benchmark apps now lock [`isbot` 5.2.5](https://registry.npmjs.org/isbot/5.2.5).

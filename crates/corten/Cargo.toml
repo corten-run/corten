@@ -32,7 +32,7 @@ http = "1"
 http-body = "1"
 # Already in hyper's tree: the projections `Body`'s wrappers and the event stream's pacing need,
 # without `unsafe` in Corten.
-pin-project-lite = "0.2"
+pin-project-lite = "0.2.19"
 # HTTP/1.1 on each connection (`corten::serve`), and a connection that switches protocols
 # (`corten::upgrade`). 1.12 is the first release that appends `close` to a response's
 # `Connection` when keep-alive is off; earlier ones replace it, dropping the `upgrade` a 426 must
