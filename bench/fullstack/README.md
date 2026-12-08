@@ -2873,9 +2873,9 @@ allowed. The saved samples include the write, native development rebuild/update,
 visibility polling through acquisition of the matching document element. They do not use the
 earlier visibility-wait-only endpoint, and are not first-paint timestamps, production timings, or measurements of
 equal build work. Each heading observation, including the warm-up, retains the document that
-matched the heading. Immediately after the clock stops, before any app-specific readiness wait,
+matched the home `h1` inside `main`. Immediately after the clock stops, before any app-specific readiness wait,
 the same untimed DOM read checks both apps. It checks that the observed document is still active
-at its configured home URL and that the edited heading and expected fixture links and titles
+at its configured home URL and that the only `h1` inside `main` and the expected fixture links and titles
 are visible together, with nonzero text geometry and nontransparent text color. A replacement
 at the same URL or a mismatch refuses the entire receipt. This checks DOM layout and text paint
 settings, not screen pixels, contrast, or every intervening frame.

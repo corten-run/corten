@@ -176,9 +176,13 @@ export async function withProbeBrowser(browser, timeoutMs, run) {
   );
 }
 
-/** @param {import('@playwright/test').Page} page @param {string} present @param {string} absent */
-function documentWith(page, present, absent) {
-  const heading = (/** @type {string} */ name) => page.getByRole("heading", { name, exact: true });
+/** @param {import('@playwright/test').Page} page @param {string} present @param {string} absent
+ * @param {string} [headingSelector] */
+function documentWith(page, present, absent, headingSelector) {
+  const heading = (/** @type {string} */ name) => {
+    const named = page.getByRole("heading", { name, exact: true });
+    return headingSelector ? named.and(page.locator(headingSelector)) : named;
+  };
   return page.locator("html").filter({ has: heading(present).and(page.locator(":visible")), hasNot: heading(absent) });
 }
 
@@ -285,14 +289,14 @@ export async function watchDevStream(page, url, timeoutMs) {
  * @param {import('@playwright/test').Page} page
  * @param {{before: string, after: string, save: () => void, timeoutMs: number, stream?: ReturnType<typeof watchDevStream>}} edit
  * @param {() => number} now
- * @param {{observe?: typeof waitVisible, confirm?: () => Promise<void>}} hooks
+ * @param {{headingSelector?: string, observe?: typeof waitVisible, confirm?: () => Promise<void>}} hooks
  */
 export async function observeSave(page, { before, after, save, timeoutMs, stream }, now = () => performance.now(),
-    { observe = waitVisible, confirm } = {}) {
+    { headingSelector, observe = waitVisible, confirm } = {}) {
   if (!before || !after || before === after || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     throw new Error("Save observation needs two distinct headings and a positive timeout");
   }
-  await waitVisible(documentWith(page, before, after), timeoutMs, "Expected only the original visible heading before the save");
+  await waitVisible(documentWith(page, before, after, headingSelector), timeoutMs, "Expected only the original visible heading before the save");
   const url = page.url();
   const previous = stream?.beforeSave() ?? "";
 
@@ -300,7 +304,7 @@ export async function observeSave(page, { before, after, save, timeoutMs, stream
   save();
   const remaining = timeoutMs - (now() - start);
   if (remaining <= 0) throw new Error("Save observation deadline expired during the write");
-  const document = documentWith(page, after, before);
+  const document = documentWith(page, after, before, headingSelector);
   let changed = "";
   if (stream) changed = await stream.visibleAfter(previous, document, remaining, observe);
   else await observe(document, remaining, "The edit did not replace the heading before the deadline");

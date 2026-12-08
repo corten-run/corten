@@ -8,6 +8,7 @@ import { bounded, observeSave, probeSourcePath, replaceProbeSource, withProbeCle
 // The smallest common edit on the two real home pages. The untimed first edit
 // makes both headings literals before any timed save, without changing the titles.
 export const heading = "Popular items";
+const homeHeading = "main h1";
 export const fixturePath = "examples/card-market/fixtures/smoke.json";
 export const nextConfig = "bench/fullstack/apps/nextjs/tsconfig.json";
 const nextLock = "bench/fullstack/apps/nextjs/package-lock.json";
@@ -236,7 +237,7 @@ export function expectedShelf(fixture) {
  * @param {{before: string, after: string}} [edit]
  * @param {import('@playwright/test').ElementHandle | null} [observedRoot] */
 export async function verifyShelf(page, expected, app, timeoutMs, home, edit, observedRoot = null) {
-  const { rendered, headingMatches, homeMatches, sameDocument } = await bounded(() => page.evaluate(({ home, edit, observedRoot }) => {
+  const { rendered, headingMatches, homeMatches, sameDocument } = await bounded(() => page.evaluate(({ home, homeHeading, edit, observedRoot }) => {
     // Read the URL and the plain-text heading and shelf in one browser turn.
     const homeMatches = location.href === home;
     const visible = (/** @type {Element} */ element) => {
@@ -263,17 +264,18 @@ export async function verifyShelf(page, expected, app, timeoutMs, home, edit, ob
       }
       return colors.get(color);
     };
-    const headings = edit ? [...document.querySelectorAll("h1")]
-      .filter(visible)
-      .map((h) => h.childElementCount === 0 && visibleText(h) ? h.innerText.trim() : null) : [];
-    const headingMatches = !edit || (!headings.includes(null) && headings.includes(edit.after) && !headings.includes(edit.before));
+    const headings = edit ? document.querySelectorAll(homeHeading) : [];
+    const [heading] = headings;
+    const headingText = heading instanceof HTMLHeadingElement && heading.childElementCount === 0 && visibleText(heading)
+      ? heading.innerText.trim() : null;
+    const headingMatches = !edit || (headings.length === 1 && headingText === edit.after && headingText !== edit.before);
     const rendered = Array.from(document.querySelectorAll('main a[href^="/items/"]'), (link) => {
       const title = link.querySelector("strong");
       return { href: link.getAttribute("href"), title: title && title.childElementCount === 0 && visible(link) && visibleText(title)
         ? title.innerText : undefined };
     });
     return { rendered, headingMatches, homeMatches, sameDocument: !observedRoot || observedRoot.ownerDocument === document };
-  }, { home, edit: edit ? { before: edit.before, after: edit.after } : null, observedRoot }).catch((error) => {
+  }, { home, homeHeading, edit: edit ? { before: edit.before, after: edit.after } : null, observedRoot }).catch((error) => {
     if (!observedRoot) throw error;
     throw new Error(`${app} could not read the observed document for the fixture check`, { cause: error });
   }),
@@ -294,6 +296,7 @@ export async function observePairedSave(page, { app, home, shelf, ...edit }, now
   /** @type {import('@playwright/test').ElementHandle | null} */
   let root = null;
   return withProbeCleanup(() => observeSave(page, edit, now, {
+    headingSelector: homeHeading,
     async observe(matched, timeout, message) {
       let abandoned = false;
       try {

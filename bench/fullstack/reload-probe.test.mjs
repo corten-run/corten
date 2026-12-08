@@ -595,7 +595,7 @@ test("a replaced staged file is left alone under the same lock", async (t) => {
 });
 
 const fakePage = (waitFor) => ({
-  getByRole: () => ({ and: () => ({}) }),
+  getByRole: () => ({ and() { return this; } }),
   locator: () => ({ filter: () => ({
     waitFor,
     and() { return this; },
@@ -626,6 +626,38 @@ test("a paired save only yields its visibility time if the observed shelf still 
   await assert.rejects(attempt([...shelf, { href: "/items/item_6", title: "Extra item" }]), /did not render the matched fixture shelf/);
   await assert.rejects(attempt(shelf, "Old"), /did not retain the edited heading with the matched fixture shelf/);
   assert.equal(await attempt(shelf), 7, "the check does not extend the saved time");
+});
+
+test("a paired save does not stop its clock at an edited heading outside main", { timeout: 15_000 }, async () => {
+  await withProbePage(await chromium.launch({ timeout: 5000 }), 5000, async (page) => {
+    await page.setContent('<header><h1>Decoy</h1></header><main><h1>Old</h1><a href="/items/item_5"><strong>Card Name 5</strong></a></main>');
+    let saved;
+    await assert.rejects(observePairedSave(page, {
+      app: "control", home: "about:blank", shelf: [{ href: "/items/item_5", title: "Card Name 5" }],
+      before: "Old", after: "New", timeoutMs: 1000,
+      save() {
+        saved = page.evaluate(() => {
+          document.querySelector("header h1").textContent = "New";
+          document.querySelector("main h1").textContent = "Wrong";
+        });
+      },
+    }), /heading before the deadline/);
+    await saved;
+    assert.equal(await page.locator("header h1").textContent(), "New");
+    assert.equal(await page.locator("main h1").textContent(), "Wrong");
+  });
+});
+
+test("the matched shelf does not confirm an edited heading outside main", { timeout: 15_000 }, async () => {
+  await withProbePage(await chromium.launch({ timeout: 5000 }), 5000, async (page) => {
+    await page.setContent('<header><h1>New</h1></header><main><h1>Wrong</h1><a href="/items/item_5"><strong>Card Name 5</strong></a></main>');
+    const shelf = [{ href: "/items/item_5", title: "Card Name 5" }];
+    const edit = { before: "Old", after: "New" };
+    await assert.rejects(verifyShelf(page, shelf, "control", 5000, "about:blank", edit), /did not retain the edited heading/);
+    await page.locator("main h1").evaluate((h) => { h.textContent = "New"; });
+    await page.locator("header h1").evaluate((h) => { h.textContent = "Old"; });
+    await verifyShelf(page, shelf, "control", 5000, "about:blank", edit);
+  });
 });
 
 test("a paired save refuses a heading hidden inside its visible box after timing", { timeout: 15_000 }, async () => {
