@@ -188,12 +188,12 @@ impl<T: Row> Feed<T> {
 
     #[cold]
     fn recover_state<'a>(&self, mut state: MutexGuard<'a, State<T>>) -> MutexGuard<'a, State<T>> {
-        // A panicking closure still leaves the rows as it changed them. Do not serve a
-        // snapshot with keys different from the rows' own ids.
-        let ids_agree = match &state.write_keys {
-            Some(keys) => keys.iter().all(|id| state.rows.get(id).is_none_or(|row| id == row.id())),
-            None => state.rows.iter().all(|(id, row)| id == row.id()),
-        };
+        // An interrupted write can leave changed rows behind. Without a write marker,
+        // recovering a poisoned lock does not need to call Row::id.
+        let ids_agree = state
+            .write_keys
+            .as_ref()
+            .is_none_or(|keys| keys.iter().all(|id| state.rows.get(id).is_none_or(|row| id == row.id())));
         assert!(ids_agree, "a feed with a changed row id must be reset");
         state.write_keys = None;
         self.inner.state.clear_poison();
@@ -205,9 +205,9 @@ impl<T: Row> Feed<T> {
         f(&self.lock().rows)
     }
 
-    /// The sequence number of the last write.
+    /// The last published sequence, available even if an interrupted write requires a reset.
     pub fn seq(&self) -> u64 {
-        self.lock().seq
+        self.inner.state.lock().unwrap_or_else(|error| error.into_inner()).seq
     }
 
     /// Open live streams on this feed.
@@ -223,7 +223,7 @@ impl<T: Row> Feed<T> {
     ///
     /// If a row still in the feed returns a different id from its key, the write panics before
     /// publishing. The feed will not serve those rows; replace them with [`Feed::reset`]
-    /// at a sequence later than the last published patch, or start a new generation.
+    /// at a sequence later than [`Feed::seq`], or start a new generation.
     pub fn write<R>(&self, f: impl FnOnce(&mut Tx<'_, T>) -> R) -> R {
         let mut state = self.lock();
         let state = &mut *state;
@@ -374,8 +374,8 @@ impl<T: Row> Feed<T> {
 
     /// Keeps a snapshot body written from the rows at `version`, unless they changed since.
     fn keep_snapshot(&self, version: u64, body: &Bytes) {
-        let mut state = self.lock();
-        if state.snapshot.version == version {
+        let mut state = self.inner.state.lock().unwrap_or_else(|error| error.into_inner());
+        if state.write_keys.is_none() && state.snapshot.version == version {
             state.snapshot.body = Some(body.clone());
         }
     }
@@ -798,24 +798,54 @@ mod tests {
         use std::panic::{catch_unwind, AssertUnwindSafe};
 
         let feed = feed();
+        feed.write(|tx| tx.get_mut("i1").unwrap().n = 10);
         let _ = body_text(feed.snapshot()).await;
-        let mut live = feed.live(cursor(&feed, 0)).into_body();
+        let mut live = feed.live(cursor(&feed, 1)).into_body();
         assert_eq!(read_events(&mut live, 1).await, "retry: 1000\n\n");
         let write = catch_unwind(AssertUnwindSafe(|| {
             feed.write(|tx| tx.get_mut("i2").unwrap().id = "moved".into());
         }));
         assert!(write.is_err(), "an in-place id change must be refused");
+        let committed = feed.seq();
+        assert_eq!(committed, 1);
         assert!(catch_unwind(AssertUnwindSafe(|| feed.snapshot())).is_err());
-        assert!(catch_unwind(AssertUnwindSafe(|| feed.live(cursor(&feed, 0)))).is_err());
+        assert!(catch_unwind(AssertUnwindSafe(|| feed.live(cursor(&feed, committed)))).is_err());
 
-        feed.reset(1, [Item { id: "restored".into(), n: 2 }]);
+        feed.reset(committed + 1, [Item { id: "restored".into(), n: 2 }]);
         let events = read_events(&mut live, 1).await;
         assert!(events.contains("event: sync"), "{events}");
         assert!(!events.contains("event: patch"), "{events}");
-        assert!(body_text(feed.live(cursor(&feed, 0))).await.contains("cursor-expired"));
-        assert_eq!(snapshot_of(&feed).await, (1, vec![Item { id: "restored".into(), n: 2 }]));
+        assert!(body_text(feed.live(cursor(&feed, committed))).await.contains("cursor-expired"));
+        assert_eq!(snapshot_of(&feed).await, (2, vec![Item { id: "restored".into(), n: 2 }]));
         feed.write(|tx| tx.get_mut("restored").unwrap().n = 3);
-        assert_eq!(snapshot_of(&feed).await, (2, vec![Item { id: "restored".into(), n: 3 }]));
+        assert_eq!(snapshot_of(&feed).await, (3, vec![Item { id: "restored".into(), n: 3 }]));
+    }
+
+    #[derive(Clone, Serialize)]
+    struct CheckedRow {
+        key: &'static str,
+        #[serde(skip)]
+        checks: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl Row for CheckedRow {
+        fn id(&self) -> &str {
+            self.checks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.key
+        }
+    }
+
+    #[test]
+    fn a_panicking_read_does_not_recheck_row_ids() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+        let checks = Arc::new(AtomicUsize::new(0));
+        let feed = Feed::new(["a", "b"].map(|key| CheckedRow { key, checks: checks.clone() }));
+        assert!(catch_unwind(AssertUnwindSafe(|| feed.read(|_| panic!("read failed")))).is_err());
+        let before = checks.load(Relaxed);
+        assert_eq!(feed.read(|rows| rows.len()), 2);
+        assert_eq!(checks.load(Relaxed), before);
     }
 
     #[test]
@@ -869,20 +899,6 @@ mod tests {
             sync::atomic::{AtomicUsize, Ordering::Relaxed},
         };
 
-        #[derive(Clone, serde::Serialize)]
-        struct CheckedRow {
-            key: &'static str,
-            #[serde(skip)]
-            checks: Arc<AtomicUsize>,
-        }
-
-        impl Row for CheckedRow {
-            fn id(&self) -> &str {
-                self.checks.fetch_add(1, Relaxed);
-                self.key
-            }
-        }
-
         let touched = Arc::new(AtomicUsize::new(0));
         let untouched = Arc::new(AtomicUsize::new(0));
         let feed = Feed::new([
@@ -892,17 +908,17 @@ mod tests {
         touched.store(0, Relaxed);
         untouched.store(0, Relaxed);
         assert!(catch_unwind(AssertUnwindSafe(|| feed.write(|_| panic!("before a change")))).is_err());
-        assert_eq!(feed.seq(), 0);
+        assert_eq!(feed.read(|rows| rows.len()), 2);
         assert_eq!(touched.load(Relaxed), 0);
         assert!(catch_unwind(AssertUnwindSafe(|| feed.write(|tx| {
             assert!(tx.get_mut("touched").is_some());
             panic!("after borrowing a row");
         })))
         .is_err());
-        assert_eq!(feed.seq(), 0);
+        assert!(feed.read(|rows| rows.contains_key("touched")));
         assert_eq!(touched.load(Relaxed), 1);
         assert_eq!(untouched.load(Relaxed), 0);
-        assert_eq!(feed.seq(), 0);
+        assert_eq!(feed.read(|rows| rows.len()), 2);
         assert_eq!(touched.load(Relaxed), 1, "a successful recovery clears the interrupted write");
     }
 
@@ -958,6 +974,23 @@ mod tests {
         let version = feed.lock().snapshot.version;
         feed.keep_snapshot(version, &Bytes::from_static(b"current rows"));
         assert!(kept(&feed));
+    }
+
+    #[test]
+    fn an_in_flight_snapshot_is_not_kept_after_a_refused_write() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let feed = feed();
+        let version = feed.lock().snapshot.version;
+        // The write lands after the snapshot has cloned valid rows but before it keeps the body.
+        assert!(catch_unwind(AssertUnwindSafe(|| {
+            feed.write(|tx| tx.get_mut("i1").unwrap().id = "moved".into());
+        }))
+        .is_err());
+        feed.keep_snapshot(version, &Bytes::from_static(b"old rows"));
+        let state = feed.inner.state.lock().unwrap_or_else(|error| error.into_inner());
+        assert!(state.snapshot.body.is_none());
+        assert!(state.write_keys.is_some());
     }
 
     #[test]
