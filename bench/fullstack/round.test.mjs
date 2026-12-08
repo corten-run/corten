@@ -815,7 +815,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       // that ran while the results were packed (the systemctl stand-in then reads it active).
       'case "$last" in *"tar -czf /tmp/results.tgz"*) if [ -n "$FAKE_START_IN_DOWNLOAD" ]; then : > "$FAKE_START_IN_DOWNLOAD"; fi ;; esac',
       // FAKE_DROP: a step whose script holds that text runs there, and then every reply is lost.
-      'if [ -n "$FAKE_DROP" ]; then case "$last" in *"$FAKE_DROP"*) bash -c "$script" >/dev/null 2>&1; echo "Connection to 203.0.113.9 closed by remote host." >&2; exit 255 ;; esac; fi',
+      'if [ -n "$FAKE_DROP" ]; then case "$last" in *"$FAKE_DROP"*) bash -c "$script" >/dev/null 2>&1; exit "${FAKE_DROP_STATUS:-255}" ;; esac; fi',
       'p="$FAKE_REMOTE/bench/bench/fullstack/results-r1.progress"; if [ -n "$FAKE_RESTORE_FINISH" ] && grep -qx "t finished $FAKE_PROGRESS_AFTER_COPY" "$p"; then case "$last" in *"tail -n 1 -- "*) bash -c "$script"; rc=$?; printf "t finished %s\\n" "$FAKE_RESTORE_FINISH" > "$p"; exit "$rc" ;; esac; fi',
       'exec bash -c "$script"',
       "",
@@ -1432,6 +1432,17 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
     assert.ok(bootLog.startsWith(oldLog));
     assert.equal(interruptedSetup.calls.filter((call) => call.includes("systemctl enable --quiet corten-bench-r1")).length, 1,
       "a lost enable reply must not commit a second log boundary");
+    for (const status of ["124", "255"]) {
+      const ambiguousEnable = launch({ progress: unfinished(other), extra: ["--from", "count"], log: oldLog,
+        fake: { FAKE_DROP: "systemctl enable --quiet corten-bench-r1", FAKE_DROP_STATUS: status },
+        create: true, fast: true });
+      assert.notEqual(ambiguousEnable.status, 0);
+      assert.ok(!ambiguousEnable.started && !ambiguousEnable.downloaded && !ambiguousEnable.deleted,
+        `an unacknowledged enable (${status}) must retain the host without collecting or sending start`);
+      assert.ok(target(), "the launch reservation must be retained");
+      assert.equal(ambiguousEnable.calls.filter((call) => call.includes("systemctl enable --quiet corten-bench-r1")).length, 1);
+      assert.match(ambiguousEnable.stdout, /boot enable.*was not acknowledged/);
+    }
     const finishedResume = launch({ progress: unfinished(other), extra: ["--from", "count"], log: done, fake: { FAKE_STARTED: startedFile, FAKE_STARTED_STATE: "inactive", FAKE_START_DONE: remoteLog }, create: true, detach: false, fast: true });
     assert.ok(finishedResume.started && finishedResume.downloaded, finishedResume.stdout + finishedResume.stderr);
     assert.match(finishedResume.stdout, /downloading the results/);
