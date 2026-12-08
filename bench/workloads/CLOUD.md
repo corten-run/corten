@@ -2070,6 +2070,9 @@ a reason to strand a terminal host whose entry failed before writing any data.
 If the job writes its exit marker before publishing its first campaign state,
 the monitor invalidates the stream rather than renewing an idle connection.
 This is a failure signal, not a terminal result or proof that deletion is safe.
+When native entry exits with a fixed `isolated-campaign-failed; stage=...`
+line, it identifies the last startup step entered, not the underlying cause.
+The diagnostic does not include the exception or any guest details.
 If an SSH or SFTP watcher raises an exception, its archived
 `control/watch-failure-<id>.json` records only the line in the archive's
 `control/helper.py`. Match the ID to the sealed ledger to find the failed check.

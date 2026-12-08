@@ -1205,9 +1205,12 @@ function externalFailureFixture(p) {
   return { prepare, approve, seed };
 }
 
-test("collected pre-campaign failure permits a higher attempt without reopening archived payloads", { timeout: 40000 }, async (t) => {
+for (const mode of ["renamed old host", "absent", "receipt at dispatch"]) test(
+  `collected pre-campaign failure without reopening archived payloads: ${mode}`, { timeout: 40000 }, async (t) => {
   const group = "json-api", round = "r20", source = "b".repeat(40);
-  const p = fixture(t, "ssh-late", group);
+  const p = fixture(t, "ssh-late", group, mode === "receipt at dispatch" ? {
+    path: [group, "receipts", "external-failed-host.json"], retainedReceipt: true, group, round: "r21",
+  } : undefined);
   p.deps.plan = (options, deps) => productionPlan(options, { ...deps, roleCheck: () => [] });
   fs.writeFileSync(path.join(p.h.base, "index.json"), "[]");
   const { seed, prepare, approve } = externalFailureFixture(p);
@@ -1215,10 +1218,12 @@ test("collected pre-campaign failure permits a higher attempt without reopening 
   const fleet = readFleet(old, round), bind = () => externalFailedHostBinding(fleet, { collectedPreplan: true });
   assert.throws(() => externalFailedHostBinding(fleet), /uncollected invalid attempt/);
   const receipt = fs.readFileSync(receiptFile), tar = path.join(local, "results.tgz"), payload = path.join(local, state.evidence);
-  const oldBytes = fs.readFileSync(tar);
-  fs.appendFileSync(tar, "not the reviewed archive");
-  assert.throws(bind, /original failed archive changed/);
-  fs.writeFileSync(tar, oldBytes);
+  if (mode === "renamed old host") {
+    const oldBytes = fs.readFileSync(tar);
+    fs.appendFileSync(tar, "not the reviewed archive");
+    assert.throws(bind, /original failed archive changed/);
+    fs.writeFileSync(tar, oldBytes);
+  }
   // Admission is only a custody check; the separately approved evidence can be offline.
   for (const file of [tar, tar + ".download", payload]) fs.renameSync(file, path.join(p.h.temp, path.basename(file)));
   const verified = readExternalFailedHost(fleet);
@@ -1229,11 +1234,28 @@ test("collected pre-campaign failure permits a higher attempt without reopening 
   await assert.rejects(prepare("r21", group, source), /different measured commit/);
   assert.equal(await prepare("r21", group), 3);
   const args = await approve("r21", group);
-  fs.writeFileSync(p.hosts, JSON.stringify([{ id: Number(state.id), name: "renamed", tags: [] }]));
-  assert.equal(await fleetMain(args, p.deps), 2);
-  assert.ok(p.events().every(({ boundary, method }) => boundary !== "provider" || method === "GET"));
-  fs.writeFileSync(path.join(local, "stream-recovery.lock"), "active");
-  assert.throws(() => readExternalFailedHost(fleet), /cannot supersede other evidence or custody/);
+  if (mode === "renamed old host") fs.writeFileSync(p.hosts, JSON.stringify([{ id: Number(state.id), name: "renamed", tags: [] }]));
+  assert.equal(await fleetMain(args, p.deps), mode === "absent" ? 3 : 2, JSON.stringify(p.refusals()));
+  const calls = p.events().filter(({ boundary }) => boundary === "provider");
+  assert.ok(calls.some(({ method, path }) => method === "GET" && path === "/v2/droplets?page=1&per_page=200"));
+  assert.deepEqual(calls.filter(({ method }) => method !== "GET").map(({ method }) => method), mode === "absent" ? ["POST"] : []);
+  if (mode === "receipt at dispatch") {
+    assert.notDeepEqual(fs.readFileSync(receiptFile), receipt, "fixture changed custody after intent");
+    const successor = JSON.parse(fs.readFileSync(path.join(p.h.base, `${group}--r21`, group, "groups-r21", "state.json")));
+    assert.equal(successor.status, "reserved");
+    assert.equal(successor.createIntentAt, undefined);
+    assert.ok(p.refusals().flat().some((message) => /local custody or cancellation refused create before dispatch/.test(message)));
+  }
+  if (mode === "renamed old host") {
+    const name = "stream-recovery.lock";
+    fs.writeFileSync(path.join(local, name), "active");
+    assert.throws(() => readExternalFailedHost(fleet), /cannot supersede other evidence or custody/);
+    const rebound = JSON.stringify({ ...state, evidence: name, extractionAttempts: [name] });
+    fs.writeFileSync(path.join(local, "state.json"), rebound);
+    const changed = JSON.parse(receipt); changed.binding.stateSha256 = digest(rebound);
+    fs.writeFileSync(receiptFile, JSON.stringify(changed));
+    assert.throws(() => readExternalFailedHost(fleet), /invalid extraction directory/);
+  }
 });
 
 test("external stopped JSON audit wait requires exact query, closed journal and stopped lock custody", { timeout: 30000 }, async (t) => {

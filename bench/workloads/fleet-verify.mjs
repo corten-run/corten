@@ -927,20 +927,21 @@ function externalFailureBinding(fleet, { orphaned, stoppedAuditWait, collectedPr
     requireAuditWaitCollectionQuery(state);
   }
   const auditDir = `monitor-audit-${group}`, ready = `${auditDir}-ready.json`, delivery = `monitor-delivery-${group}.json`;
-  const conflicts = ["results.tgz", "monitor-terminal.json", "audit-delivery.lock", "state.json.tmp"];
-  const reviewedPayloads = collectedPreplan ? ["results.tgz", "results.tgz.download", state.evidence] : [];
+  const conflicts = ["monitor-terminal.json", "audit-delivery.lock", "state.json.tmp"];
+  if (!collectedPreplan) conflicts.push("results.tgz");
   if (orphaned) {
     assert.ok(["json-api", "mixed-production"].includes(group) && state.id, "orphaned failure requires a bound audit group");
     conflicts.push("monitor-invalid.json", "monitor-local-closed.json", "stream-recovery.lock");
   }
-  const hasConflict = () => conflicts.some((name) => !reviewedPayloads.includes(name) && present(join(local, name)))
-    || readdirSync(local).some((name) => !reviewedPayloads.includes(name) && (/^(?:failed-native-|failed-setup-|evidence-|results\.tgz\.)/i.test(name)
+  const allowedPayload = (name) => collectedPreplan && (name === state.evidence || name === "results.tgz.download");
+  const hasConflict = () => conflicts.some((name) => present(join(local, name)))
+    || readdirSync(local).some((name) => /^(?:failed-native-|failed-setup-|evidence-|results\.tgz\.)/i.test(name) && !allowedPayload(name)
       || /^monitor-audit-/i.test(name) && !((orphaned || stoppedAuditWait) && [auditDir, ready].includes(name))
       || orphaned && /^monitor-delivery-/i.test(name) && name !== delivery
       || stoppedAuditWait && /^(?:monitor-delivery-|(?:json|mixed)-audit-delivery\.|state\.json\.|monitor-terminal\.json|results\.tgz(?: |$))/i.test(name)
       || stoppedAuditWait && /\.lock[. ]*$/i.test(name) && !["operation.lock", "stream-recovery.lock"].includes(name)
-      || collectedPreplan && (/^(?:monitor-delivery-|(?:json|mixed)-audit-delivery\.|state\.json\.|results\.tgz(?: |$))/i.test(name)
-        || /\.lock[. ]*$/i.test(name) && name !== "operation.lock")))
+      || collectedPreplan && (/^(?:monitor-delivery-|(?:json|mixed)-audit-delivery\.|state\.json\.|results\.tgz )/i.test(name)
+        || /\.lock[. ]*$/i.test(name) && name !== "operation.lock"))
     || [createQuarantineFile, quarantineWitnessFile].some((name) => present(join(root, "receipts", name)));
   assert.ok(!hasConflict(), "external failure cannot supersede other evidence or custody");
   const capture = (name, max) => digest(regular(join(local, name), max));
