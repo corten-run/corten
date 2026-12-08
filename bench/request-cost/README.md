@@ -818,12 +818,12 @@ can name it for these requests rather than write another: its binary is called `
 takes Corten from `../work/crates/corten`. It is started as `<bin> <port> <configuration>`, says
 `READY` on standard error once it listens, and `PROBE_ALLOCATOR` makes it refuse to start under
 another allocator, which a plan's `probe.start` would have to say. Three placement plans have
-been run with it, all on Corten's own HTTP/1.1 connection
-([design Choice 78](../../docs/design.md#choice-own-http1) gives their readings; their records
-are under the tag `evidence/own-http1-on-off-2361`), and each declared that it records no
-placement spread. So the spread such a run records has still not been recorded for this probe.
-Until one is, a difference between two commits of a few tens of instructions, as the 32 to 37
-above, may be where the code was placed and not the change.
+been run with it: the two [connection on/off plans](https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L14839-L14854)
+and the [header-name plan with Corten's connection enabled in both builds](https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L14581-L14589).
+Their records are under the tag `evidence/own-http1-on-off-2361`. None measured placement
+spread for this probe.
+Until a run measures it, a difference between two commits of a few tens of instructions, as
+the 32 to 37 above, may be where the code was placed and not the change.
 
 ## The hosted job
 

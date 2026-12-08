@@ -11841,8 +11841,9 @@ rules something out.
     rule for verified reuse. The audited Request Cost tooling scope requires both long gate
     steps and the release suite green on the exact base push; candidate Rust checks and Request
     Cost still run. The tree that makes this connection the default must pass at
-    its candidate merge and on `main` at that merge. If the latter fails, turn the default
-    off before release. Do not release from a `main` tip without a passing long run on that tip.
+    its candidate merge and on `main` at that merge, without adding a difference class.
+    If the latter fails, turn the default off before release. Do not release from a `main`
+    tip without a passing long run on that tip.
 
     **Gate limits.** Generated streams do not cover all framing compositions, splits, head
     limits, long bodies, failed or malformed app responses, body-bearing committed switches or
@@ -11960,7 +11961,10 @@ rules something out.
     little; or hyper flushes a 101 before it fulfills the upgrade, which takes the sentence on
     hyper's hand-over off [Limit 13](#limit-protocol-switch) once its fixed test reads so.
 
-    Last checked: 2026-12-02, the dedicated host HttpArena runs at `4614847263`, including
+    Last checked: 2026-11-27, [request framing against RFC 9112](https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L15406-L15412)
+    at `a5496b2f8`; 2026-11-29, [upgrade and tunnel boundaries against RFC 9110 and RFC 9112](https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L15466-L15475)
+    at `74fa66f5e` and `d170f412a`;
+    2026-12-02, the dedicated host HttpArena runs at `4614847263`, including
     the separate liveness observations (the preceding source retains the
     [full dated evidence and earlier premises](https://github.com/corten-run/corten/blob/58d5a53290183c0ae31d467e77f671fc899f8b36/docs/design.md#L14839-L15582));
     2026-12-05, for the waiver at `3064be1fda`, the maintainer's decision record linked above:
@@ -11975,7 +11979,8 @@ rules something out.
     tests at `595d2d4704`: with ready, blocked, partial and failed writes and blocked and failed
     flushes, the tests recorded 16 starts in default mode and one in strict mode or on hyper
     before the first successful flush. This is an ordering check, not a flood or TLS measurement.
-    2026-12-06, paired CONNECT wire tests at `1fae14c577`: a 407 closed and both
+    2026-12-06, [refused CONNECT against RFC 9931 section 8](https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L13174-L13177)
+    and paired CONNECT wire tests at `1fae14c577`: a 407 closed and both
     accepted tunnels echoed early bytes. Invalid framing and a replaced success did not hand
     over a socket. At `34e81b5b06` browser-mode headers still produced ordinary 301 or 303
     redirects with no handoff. At `c2f38ece1d` CONNECT retained document mode after a method
