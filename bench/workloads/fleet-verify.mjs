@@ -13,7 +13,7 @@ import { digest, durable, evidenceFileIdentity, fileHash, physical, pinEvidenceT
 import { inspectCampaign } from "./cloud-validation.mjs";
 import { localCompiler, localCompilerMissing } from "./cloud-validation-snapshot.mjs";
 import { absentLaunchLocks, createContradiction, createErroredCustody, failedSetupRetirementFile, readRetainedInvalidLocks, retainedInvalidOwner, verifyCreateErrored, verifyFailedNativeRetirement, verifyFailedSetupRetirement,
-  exitOneEvidenceFingerprint, exitOneReadLocks, exitOneTerminalSha256, failedExitOneCandidate, failedExitOneScope, groupedFailure, handoffLocks, verifyFailedExitOneRetirement, verifyHistoricalFailedNativeRetirement,
+  exitOneReadLocks, exitOneTerminalSha256, failedExitOneCandidate, failedExitOneScope, handoffLocks, verifyFailedExitOneRetirement, verifyHistoricalFailedNativeRetirement,
   verifySettledNativeRetirement, verifyUnusedEvidence } from "./cloud-retirement.mjs";
 
 export const outside = (root, path) => { const r = relative(root, path); return isAbsolute(r) || r === ".." || r.startsWith(`..${sep}`); };
@@ -1123,19 +1123,16 @@ export function recheckOrdinaryScopedRetirement(root, row, indexedCustody) {
     "prior scoped native retirement changed: terminal observation differs from approval; do not create");
 }
 
-// Other groups need only the exact retirement binding and account census.
-// A same-group retry also rechecks the metadata of the evidence replayed at admission.
-export function observeExitOneRetirement(root, row, { evidence = false } = {}) {
+// Admission needs the exact retirement binding, not the failed result payload.
+export function observeExitOneRetirement(root, row) {
   try {
     const { state, local } = scopedRetirementSlot(root, row);
-    const { record, grouped } = evidence ? { record: settledExitOneRetirementReceipt(local, state), grouped: groupedFailure(local, state) }
-      : verifyFailedExitOneRetirement(local, state, row.receiptSha256, false, true);
+    const { record, grouped } = verifyFailedExitOneRetirement(local, state, row.receiptSha256, false, true);
     assert.ok(record, "exit-one retirement receipt required");
     assert.equal(record.fleetManifestSha256, row.manifestSha256);
     assert.equal(record.launchIntentSha256, row.launch);
     assert.equal(record.reservationSha256, row.reservationSha256);
     assert.equal(digest(regular(join(local, "failed-native-reservation.json"), 1024 * 1024)), row.reservationSha256);
-    if (evidence) assert.equal(exitOneEvidenceFingerprint(local, state), record.evidenceFingerprint);
     exitOneReadLocks(local);
     return exitOneTerminalSha256(grouped.terminal);
   } catch (cause) {
@@ -1143,8 +1140,8 @@ export function observeExitOneRetirement(root, row, { evidence = false } = {}) {
   }
 }
 
-export function recheckExitOneRetirement(root, row, { evidence = true } = {}) {
-  assert.ok(observeExitOneRetirement(root, row, { evidence }) === row.terminalSha256,
+export function recheckExitOneRetirement(root, row) {
+  assert.ok(observeExitOneRetirement(root, row) === row.terminalSha256,
     "prior exit-one retirement changed: terminal observation differs from approval; do not create");
 }
 // A posted create is contradicted by a recorded reappearance, a witness or reappearance stage

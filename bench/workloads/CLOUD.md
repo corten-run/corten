@@ -2254,8 +2254,8 @@ operator inspection, never automatic takeover. Fleet and continuation treat
 the attempt as unqualified and do not admit a successor before confirmed
 absence. A successor approval binds the retired attempt's exact state, launch
 intent and retirement receipt. The state-bound receipt, not the extracted exit
-marker, distinguishes exit-one retirement from ordinary retirement. For a
-different group, admission and dispatch check those records, the original
+marker, distinguishes exit-one retirement from ordinary retirement. For any
+successor group, admission and dispatch check those records, the original
 reservation, and the custody locks without opening the archive or walking the
 extraction. The first and last frames of the retained monitor journal must
 match the state-bound registration and terminal campaign and seal. This
@@ -2271,11 +2271,9 @@ A sibling's settled named replacement also binds its sealed terminal without
 opening the replacement's archive. A retry of that replacement's own group
 still checks the relevant archive when it grants authority to retry.
 The saved ID must still be absent from the same-account census.
-A same-group retry after exit-one retirement still replays
-the retirement evidence at admission, and its child rechecks the archive and
-extraction fingerprint; keep those files in place for that retry. Result
-verification still reads the evidence. No timings or result are accepted by
-the retirement route.
+Keep the archive and extraction for strict reporting and evidence verification,
+not launch admission. The actual retirement still verifies the evidence. No
+timings or result are accepted by the retirement route.
 
 ### Retire The Sealed Fullstack Browser Exit 1
 
