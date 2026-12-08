@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { zstdDecompressSync } from "node:zlib";
-import { cases, prefill, recorded } from "./requests.mjs";
+import { Answers, casesFor, prefill, recorded } from "./requests.mjs";
+
+const cases = casesFor(false);
 
 // Only the response observed on this exact published commit, never a fallback on a mismatch.
 const V031 = "907da923b9088fde5f433be20d61613e41d91777";
@@ -37,6 +39,26 @@ const prior = new Map([
     source: targets,
   }],
 ]);
+const nativeRemoval = change(2959, "Serve every HTTP/1 connection with Corten's own connection and drop hyper as a runtime dependency");
+const transport = new Map([
+  ["empty-leading-lines", {
+    base: "200 OK with 3 and the staged API headers", candidate: "empty 400 Bad Request before routing",
+    reason: "Corten bounds the leading empty lines before routing, so the API does not add its headers or body.", source: nativeRemoval,
+  }],
+  ["long-method-head", {
+    base: "empty 431 Request Header Fields Too Large", candidate: "empty 501 Not Implemented",
+    reason: "Corten distinguishes an unfinished method that fills the head limit from a large head.", source: nativeRemoval,
+  }],
+  ["post-long-many-fields", {
+    base: "kept POST 200 with 23, then empty 431", candidate: "same POST answer, then empty 501",
+    reason: "Corten classifies the over-limit method before the fields beyond the head limit.", source: nativeRemoval,
+  }],
+  ["post-long-method-byte", {
+    base: "kept POST 200 with 23, then empty 400", candidate: "same POST answer, then empty 501",
+    reason: "Corten classifies the over-limit method before the invalid byte beyond the head limit.", source: nativeRemoval,
+  }],
+]);
+const nativeTagDifferences = new Map([...prior, ...transport]);
 const none = new Map();
 const prefillChanges = {
   "prefill-f32": ["gauge", "335545.09", "335545.10"],
@@ -48,7 +70,7 @@ const targetStatus = {
   "connect-portless": "HTTP/1.1 400 Bad Request",
 };
 
-export function differences(base) {
+export function differences(base, mixed = false) {
   if (base === V031) {
     for (const name of prior.keys()) {
       const row = cases[name];
@@ -57,12 +79,13 @@ export function differences(base) {
         !row.hosts && !row.accessLog, `${name}: unexpected request shape for this release oracle`);
     }
   }
-  return base === V031 ? prior : none;
+  return base === V031 ? (mixed ? nativeTagDifferences : prior) : none;
 }
 
-export function releaseAnswer(base, side, name, bytes) {
-  const historical = side === "base" && differences(base).get(name);
-  return recorded(name, bytes, historical ? { ...cases[name], ...historical.expected } : cases[name]);
+export function releaseAnswer(base, side, name, bytes, { native = false, mixed = false } = {}) {
+  const historical = side === "base" && differences(base, mixed).get(name);
+  const scenario = casesFor(native)[name];
+  return recorded(name, bytes, historical?.expected ? { ...scenario, ...historical.expected } : scenario);
 }
 
 const DOCUMENTS = new Set(["page", "page-public", "page-browser", "page-browser-own", "prefill-f32-exact", ...Object.keys(prefillChanges)]);
@@ -97,6 +120,34 @@ export function verifyDeclaredDifference(name, base, head, markers) {
       const [a, b] = markers();
       assert.equal(normalize(normalizedReleaseAnswer(name, base, a), before, parts(base)[1].length),
         normalize(normalizedReleaseAnswer(name, head, b), after, parts(head)[1].length));
+    } else if (transport.has(name)) {
+      const afterPost = cases[name].afterPost;
+      const [oldStatus, newStatus] = name === "empty-leading-lines" ? ["200 OK", "400 Bad Request"]
+        : [name === "post-long-method-byte" ? "400 Bad Request" : "431 Request Header Fields Too Large", "501 Not Implemented"];
+      const unaffected = (bytes, old) => {
+        const frames = new Answers().push(bytes);
+        const [header, body] = parts(frames.at(-1));
+        const [status, ...fields] = header.split("\r\n");
+        assert.equal(status, `HTTP/1.1 ${old ? oldStatus : newStatus}`);
+        let kept = "\r\n" + fields.join("\r\n") + "\r\n";
+        if (name === "empty-leading-lines") {
+          kept = once(kept, `\r\ncontent-length: ${body.length}\r\n`, "\r\n");
+          if (old) {
+            for (const field of [
+              "content-type: text/plain; charset=utf-8",
+              "content-security-policy: default-src 'none'; frame-ancestors 'none'",
+              "x-content-type-options: nosniff",
+              "referrer-policy: strict-origin-when-cross-origin",
+              "x-frame-options: DENY",
+              "cross-origin-opener-policy: same-origin",
+              "cache-control: private, no-cache",
+              "vary: accept-encoding",
+            ]) kept = once(kept, `\r\n${field}\r\n`, "\r\n");
+          }
+        }
+        return (afterPost ? frames[0].latin1Slice() : "") + kept;
+      };
+      assert.equal(unaffected(base, true), unaffected(head, false));
     } else {
       const unaffected = (bytes, old) => {
         const [header, body] = parts(bytes);

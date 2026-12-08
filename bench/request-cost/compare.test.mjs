@@ -17,7 +17,7 @@ import { WARM, median } from "./figures.mjs";
 import { REFUSAL } from "./own-http1.mjs";
 import * as release from "./release.mjs";
 import { differences, releaseAnswer } from "./release-differences.mjs";
-import { cases, postReadBounds } from "./requests.mjs";
+import { cases, casesFor, postReadBounds } from "./requests.mjs";
 import { assembleShards, buildSeconds, compilerVersion, restoreProbes, sealShard } from "./shards.mjs";
 import { POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
 import { discardPlan } from "./abandoned-upload.mjs";
@@ -74,7 +74,7 @@ function diagnostics(runs) {
       const digest = existsSync(at) ? createHash("sha256").update(readFileSync(at)).digest("hex") : "-";
       return `${side} ${file} ${digest}`;
     }));
-    writeFileSync(join(directory, "complete"), ["a".repeat(40), "b".repeat(40), ...entries, ""].join("\n"));
+    writeFileSync(join(directory, "complete"), ["a".repeat(40), "b".repeat(40), "historical", ...entries, ""].join("\n"));
   };
   const seed = () => {
     for (const side of sides) for (const { file } of diagnosticPlan) observer(side, file);
@@ -99,15 +99,15 @@ const figures = () => ({
  * run's growth in pages of `page` bytes.
  * @param {string} file @param {number[] | number} measured
  */
-function printed(file, measured, page = 4_096) {
-  const of = /** @type {Record<string, any>} */ (expect[file]);
-  const turnover = cases[of.case]?.turnover;
+function printed(file, measured, page = 4_096, native = false) {
+  const of = /** @type {Record<string, any>} */ ({ ...expect[file], connection: native ? "native" : "historical" });
+  const scenario = casesFor(native)[of.case];
+  const turnover = scenario?.turnover;
   const watchFrees = { warm: 240, counted: of.requests };
   const watchProfiles = {
     warm: [{ thread: 2, instructions: 24_243, free: 244, watch: 240 }],
     counted: [{ thread: 2, instructions: 100_243, free: of.requests, watch: of.requests }],
   };
-  const scenario = cases[of.case];
   const port = 8080;
   const { head, end } = scenario?.afterPost ? postReadBounds(scenario.request(port)) : { head: 0, end: 0 };
   const connections = WARM + of.requests;
@@ -155,8 +155,9 @@ function printed(file, measured, page = 4_096) {
  * `edit` changes the figures before they are written; a figure set to null leaves no file.
  * @param {import("node:test").TestContext} t
  * @param {(base: ReturnType<typeof figures>, head: ReturnType<typeof figures>) => void} [edit]
+ * @param {string[]} [nativeSides]
  */
-function builds(t, edit = () => {}) {
+function builds(t, edit = () => {}, nativeSides = []) {
   const directory = mkdtempSync(join(tmpdir(), "request-cost-compare-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const [base, head] = [figures(), figures()];
@@ -164,8 +165,9 @@ function builds(t, edit = () => {}) {
   for (const [side, build] of /** @type {const} */ ([["base", base], ["head", head]])) {
     const at = join(directory, side);
     mkdirSync(join(at, "answers"), { recursive: true });
-    for (const name of names) writeFileSync(join(at, "answers", `${name}.http`), answer(name));
-    const write = (/** @type {string} */ file, /** @type {number[] | number | null} */ measured) => measured !== null && writeFileSync(join(at, file), printed(file, measured, build.page));
+    const native = nativeSides.includes(side);
+    for (const name of names) writeFileSync(join(at, "answers", `${name}.http`), answer(name, native));
+    const write = (/** @type {string} */ file, /** @type {number[] | number | null} */ measured) => measured !== null && writeFileSync(join(at, file), printed(file, measured, build.page, native));
     for (const [name, counts] of Object.entries(build.count)) write(`count-${name}.json`, counts);
     for (const [name, counts] of Object.entries(build.deep)) write(`count-16-${name}.json`, counts);
     for (const [name, calls] of Object.entries(build.allocations)) write(`allocations-${name}.json`, calls);
@@ -194,23 +196,32 @@ const legacy = (name) => {
   return Buffer.from(`${head.replace(/content-length: \d+/, `content-length: ${body.length}`)}\r\n\r\n${body}`, "latin1");
 };
 
-function releaseBuilds(t, { baseOwn = false, headOwn = true, baseGet = null, headGet = null,
+function releaseBuilds(t, { baseOwn = false, headOwn = true, headNative = false, baseGet = null, headGet = null,
   sameProbe = false, identity = RELEASE, beforeAnswers = () => {}, afterDigests = () => {} } = {}) {
-  const paths = builds(t);
+  const paths = builds(t, undefined, headNative ? ["head"] : []);
+  const mixed = headNative && !baseOwn;
+  const changes = differences(identity.base, mixed);
   const root = dirname(paths.base);
   const bin = join(root, "bin");
   mkdirSync(bin);
   for (const side of ["base", "head"]) {
     const built = Buffer.from(sameProbe ? "same probe" : side);
-    const capability = (side === "base" ? baseOwn : headOwn) ? "with\n" : "without\n";
+    const capability = side === "head" && headNative ? "native\n" : (side === "base" ? baseOwn : headOwn) ? "with\n" : "without\n";
     writeFileSync(join(bin, identity[side]), built);
     writeFileSync(join(bin, identity[side] + ".own-http1"), capability);
     writeFileSync(join(paths[side], "commit"), identity[side] + "\n");
     writeFileSync(join(paths[side], "own-http1"), capability);
     writeFileSync(join(paths[side], "sha256"), createHash("sha256").update(built).digest("hex") + "\n");
   }
-  for (const name of differences(identity.base).keys()) {
-    writeFileSync(join(paths.base, "answers", name + ".http"), legacy(name));
+  for (const [name, change] of changes) {
+    if (change.expected) writeFileSync(join(paths.base, "answers", name + ".http"), legacy(name));
+    if (name === "empty-leading-lines") {
+      const staged = ["content-type: text/plain; charset=utf-8", "content-security-policy: default-src 'none'; frame-ancestors 'none'",
+        "x-content-type-options: nosniff", "referrer-policy: strict-origin-when-cross-origin", "x-frame-options: DENY",
+        "cross-origin-opener-policy: same-origin", "cache-control: private, no-cache", "vary: accept-encoding"];
+      const wire = answer(name).toString("latin1").replace("\r\ndate:", `\r\n${staged.join("\r\n")}\r\ndate:`);
+      writeFileSync(join(paths.base, "answers", name + ".http"), wire, "latin1");
+    }
     if (name.startsWith("connect-")) {
       const extra = name === "connect-tunnel" ? "content-type: text/plain; charset=utf-8\r\n" : "";
       const captured = answer(name).toString("latin1").replace("\r\ndate:", `\r\n${extra}vary: accept-encoding\r\ndate:`);
@@ -234,7 +245,7 @@ function releaseBuilds(t, { baseOwn = false, headOwn = true, baseGet = null, hea
   if (headGet) writeFileSync(join(paths.head, "count-get.json"), printed("count-get.json", headGet));
   beforeAnswers(paths);
   const { collectionId } = release.beginReleaseReadings(root, identity);
-  const historic = [...differences(identity.base).keys()];
+  const historic = [...changes.keys()];
   const groups = [
     ["historical", historic],
     ["kept", names.filter((name) => !historic.includes(name) && !cases[name].turnover)],
@@ -251,13 +262,51 @@ function releaseBuilds(t, { baseOwn = false, headOwn = true, baseGet = null, hea
     }
   }
   const record = join(root, "release-readings");
-  const rows = releaseReadings(identity.base).flatMap(({ file }) => ["base", "head"].map((side) => {
+  const rows = releaseReadings(identity.base, headNative, mixed).flatMap(({ file }) => ["base", "head"].map((side) => {
     const sum = createHash("sha256").update(readFileSync(join(paths[side], file))).digest("hex");
     return `${collectionId} ${side} ${file} ${sum}\n`;
   }));
   writeFileSync(record, rows.join(""), { flag: "a" });
   return { root, ...paths, collectionId, seal: () => release.sealRelease(root, identity, collectionId) };
 }
+
+test("only a release can pair a hyper-only tag with a native-only candidate", (t) => {
+  const at = releaseBuilds(t, { headNative: true });
+  at.seal();
+  const report = release.sealedReleaseReport(at.root, RELEASE);
+  assert.match(report.connectionComparison, /tag on hyper.*candidate on Corten's native connection/);
+  assert.ok(report.casesCompared.includes("get"));
+  assert.ok(report.notCompared.some((row) => row.case === "get-own" && row.unavailable?.join() === "base"));
+  assert.ok(report.notCompared.some((row) => row.case === "long-method-head" && row.answers?.length === 2));
+  assert.throws(() => compare(at.base, at.head), /both probes must support the native connection/);
+  const extraHeader = releaseBuilds(t, { headNative: true, beforeAnswers({ head }) {
+    const at = join(head, "answers", "post-long-many-fields.http");
+    writeFileSync(at, readFileSync(at, "utf8").replace("\r\ndate:", "\r\nx-example: unexpected\r\ndate:"));
+  } });
+  assert.throws(() => extraHeader.seal(), /post-long-many-fields: response differs outside the declared wire change/);
+});
+
+test("ordinary switchable pairs reject missing or mixed collection modes", (t) => {
+  const { base, head } = builds(t);
+  for (const side of [base, head]) writeFileSync(join(side, "own-http1"), "with\n");
+  assert.equal(compare(base, head).status, 0);
+  for (const mode of ["native", undefined]) {
+    const row = JSON.parse(printed("count-get.json", [20_000, 20_000, 20_001]));
+    writeFileSync(join(head, "count-get.json"), JSON.stringify({ ...row, connection: mode }));
+    const found = compare(base, head);
+    assert.equal(found.status, 1);
+    assert.match(found.markdown, /`get` .*no figure/);
+  }
+});
+
+test("a native-only verdict distinguishes answer slots from configurations", (t) => {
+  const { base, head } = builds(t, undefined, ["base", "head"]);
+  writeFileSync(join(base, "own-http1"), "with\n");
+  writeFileSync(join(head, "own-http1"), "native\n");
+  const found = compare(base, head);
+  assert.equal(found.status, 0, found.markdown);
+  assert.match(found.markdown, /all 77 slots \(55 distinct configurations\)/);
+});
 
 test("the release tag alone selects the five exact historical answers, not the ordinary PR oracle", () => {
   const changed = ["prefill-f32", "prefill-f64", "options-star", "connect-tunnel", "connect-portless"];
@@ -320,7 +369,7 @@ test("a published maintenance-branch tag and a newer main candidate bind as exac
     writeFileSync(join(files, "commit"), `${commit}\n`);
     writeFileSync(join(files, "sha256"), `${sum}\n`);
     writeFileSync(join(files, "own-http1"), `${capability}\n`);
-    expectedPins.push(`${side} ${commit} ${sum} ${capability}`);
+    expectedPins.push(`${side} ${commit} ${sum} ${capability} 0`);
   }
   const begin = run(process.execPath, [join(checkout, "release.mjs"), "begin", out]);
   assert.equal(begin.status, 0, begin.stderr);
@@ -371,8 +420,7 @@ test("release comparisons refuse missing counts, changed probe identity and unex
 });
 
 test("the release candidate cannot lose the tag's own HTTP/1 capability", (t) => {
-  const at = releaseBuilds(t, { baseOwn: true, headOwn: false });
-  assert.throws(() => releaseReport(at.root, RELEASE), /candidate lost App::own_http1/);
+  assert.throws(() => releaseBuilds(t, { baseOwn: true, headOwn: false }), /candidate lost App::own_http1/);
 });
 
 test("a sealed release binds figures and answers to their exact probe", (t) => {
@@ -606,7 +654,7 @@ test("the runs to take are every case's instructions, five at a depth of 16, eve
       [`allocations-${name}.json`, "allocations", 1, 1000],
     ]);
   }
-  assert.deepEqual(all[0], { file: "count-get.json", script: "count.mjs", options: ["--json", "--cases", "get"], expect: { kind: "instructions", case: "get", depth: 1, requests: 1000 } });
+  assert.deepEqual(all[0], { file: "count-get.json", script: "count.mjs", options: ["--json", "--cases", "get"], expect: { kind: "instructions", case: "get", depth: 1, requests: 1000, connection: "historical" } });
   assert.deepEqual(all.filter(({ options }) => options.includes("--depth")).map(({ file, options, expect: of }) => [file, options.join(" "), of.requests]), [
     ["count-16-pipeline.json", "--json --depth 16 --cases pipeline", 992],
     ["count-16-get.json", "--json --depth 16 --cases get", 992],

@@ -118,13 +118,13 @@ async function count() {
     const most = windows.reduce((a, b) => (b.others > a.others ? b : a));
     const measured = { ...of("instructions", name), counts, median: median(counts), windows: readings };
     const split = turnover ? ` (serving + others per window; warm/count watch frees: ${windows.map(({ serving, others, watchFrees }) => `${serving} + ${others}; ${watchFrees?.warm}/${watchFrees?.counted}`).join(", ")})` : "";
-    console.log(values.json ? JSON.stringify({ ...measured, ...(nativeConnection && { connection: "native" }) }) : row([label(name), median(counts), Math.min(...counts), Math.max(...counts), seconds, `${most.others} in ${most.threads}`, ...counts]) + split);
+    console.log(values.json ? JSON.stringify(measured) : row([label(name), median(counts), Math.min(...counts), Math.max(...counts), seconds, `${most.others} in ${most.threads}`, ...counts]) + split);
   });
 }
 
 /** What a line of `--json` opens with: the run it is of. @param {string} kind @param {string} name */
 function of(kind, name) {
-  return { kind, case: caseName(name), depth, requests: sent(COUNTED, depth) };
+  return { kind, case: caseName(name), depth, requests: sent(COUNTED, depth), connection: nativeConnection ? "native" : "historical" };
 }
 
 /** Says that the probe could not run a case, which has no figure. @param {string} kind @param {string} name @param {Error} error */
@@ -169,7 +169,7 @@ async function allocations() {
     const byCall = Object.entries(calls).sort().map(([call, count]) => `${call}=${two(count)}`).join(" ");
     const unit = postReads || offerReads ? "connection" : "request";
     const split = turnover ? ` (${allocations} allocation calls in ${measured.requests} ${unit}s; allocations/frees per ${unit}: serving ${two(serving.allocations)}/${two(serving.frees)}, others ${two(others.allocations)}/${two(others.frees)}; warm/count watch frees: ${watchFrees?.warm}/${watchFrees?.counted})` : "";
-    console.log(values.json ? JSON.stringify({ ...measured, ...(nativeConnection && { connection: "native" }) }) : label(name).padEnd(width) + two(allocations).padStart(12) + two(frees).padStart(10) + "  " + byCall + split);
+    console.log(values.json ? JSON.stringify(measured) : label(name).padEnd(width) + two(allocations).padStart(12) + two(frees).padStart(10) + "  " + byCall + split);
   });
 }
 

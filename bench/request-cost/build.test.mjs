@@ -227,6 +227,12 @@ test("a missing selector requires positive native wire proof, including in stric
       assert.equal(readFileSync(`${binary}${extra.length ? "-strict" : ""}.own-http1`, "utf8"), "native\n");
     }
     assert.match(readFileSync(join(directory, "target", "cargo-args"), "utf8"), /--features native-http1,strict-pipelining/);
+    for (const mode of ["off", "1"]) {
+      const refused = stand.build(directory, { ...requested, STAND_IN_BAD_MODE: mode });
+      assert.equal(refused.status, 1, refused.stderr);
+      assert.match(refused.stderr, /expected native connection proof, got unknown/);
+      assert.ok(!existsSync(binary) && !existsSync(`${binary}.own-http1`));
+    }
     for (const bad of ["unknown", ""]) {
       const refused = stand.build(directory, { ...requested, STAND_IN_DEFAULT: bad || "without" }, "--strict-pipelining");
       assert.notEqual(refused.status, 0);

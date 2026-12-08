@@ -116,14 +116,15 @@ in one does not cancel a saving in another. The kit requires each build's answer
 the expected input in the probe's only main content. It reports full-answer differences
 for review; it does not measure native submission or browser work.
 
-**Choosing the connection.** When either build is native-only, the hosted and release
-collectors run both builds on Corten's connection in every slot. The unsuffixed cases use
-the native twin's answer and I/O checks where a twin exists. Both names remain in the plan
-so every slot has a reading; the duplicates are not independent workloads. The other
-unsuffixed cases run their unchanged requests natively. A historical probe without any
-native support cannot be paired this way. For manual comparisons set
-`REQUEST_COST_NATIVE=1` for both builds' `count.mjs` and `idle.mjs` commands, and keep the
-verified capability files with the readings. Native JSON receipts record `connection: "native"`.
+**Choosing the connection.** When either build is native-only, ordinary comparisons run
+both builds on Corten's connection in every slot. The unsuffixed cases use the native twin's
+answer and I/O checks where a twin exists. Both names remain in the plan so every slot has a
+reading: 77 slots, 55 distinct configurations. The other unsuffixed cases run their unchanged
+requests natively. A probe without native support cannot be paired this way. For a manual
+native comparison, set `REQUEST_COST_NATIVE=1` on both builds' `count.mjs` and `idle.mjs`
+commands and on `compare.mjs`, and keep the verified capability files with the readings.
+Every JSON receipt must name the collection mode: `connection: "native"` or
+`connection: "historical"`. Read receipts without that field with their original kit.
 
 **Historical switchable comparisons.** The probe explicitly selects the connection, regardless of
 the app default: every case without `-own` runs on hyper. All but `get-handed-own`,
@@ -446,8 +447,8 @@ match the SHA-256 records left by their successful builds. Use a trusted local h
 build directory. Do not rebuild either probe or edit the build or collection files while
 collection runs.
 This runs the same six idle readings three times per build, with the switch off and on, without capturing answers
-or repeating the instruction or allocation counts. The completion record holds the commits
-and the SHA-256 of each receipt in its base or head run slot. The report checks the exact bytes
+or repeating the instruction or allocation counts. The completion record holds the commits,
+collection mode and the SHA-256 of each receipt in its base or head run slot. The report checks the exact bytes
 it reads, so moving or substituting a receipt with different bytes refuses the match even if it
 describes the same case. An interrupted collection, a record without the digests, or a missing
 or mismatched diagnostic pair leaves the report incomplete and it exits 1. Read a retained
@@ -519,8 +520,12 @@ agree after removing only the declared change and any verified build markers.
 This does not accept a different answer on
 another tag, or exclude a case merely because the tool failed. The exact
 `App::own_http1` capability record and the ordinary refusal still account for
-cases an older tag cannot run. A candidate that loses native support refuses the comparison; a verified native-only
-candidate does not lose that support. Other cases must give the same complete answer with
+cases an older tag cannot run. A candidate that loses native support refuses the comparison.
+For a hyper-only tag and a native-only candidate, the report explicitly says that unsuffixed
+slots compare two different connections, hyper on the tag and Corten on the candidate.
+The tag refuses the `-own` slots as usual. This pairing is for releases only. The release's
+oracle checks both sides of any declared connection-dependent wire difference; an
+unexplained difference fails. Other cases must give the same complete answer with
 `Date` and `ETag` masked. To normalize a build-identity difference, the reader
 checks each probe's shell key and versioned runtime URLs against its own page,
 and the import-map hash in its CSP against that page's actual map. It reports

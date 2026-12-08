@@ -1,5 +1,5 @@
 import zlib from "node:zlib";
-import { cases, CONTINUE, OFFER_REPLIES } from "./requests.mjs";
+import { casesFor, CONTINUE, OFFER_REPLIES } from "./requests.mjs";
 
 const page = "<!DOCTYPE html><table><tr><td>119</td><td>A row of the page, about as long as a row of a listing is</td><td>833</td></tr></table></main></body></html>";
 
@@ -10,8 +10,8 @@ const prefills = {
 };
 
 /** The answer a case must get, as `count.mjs --answers` writes it. @param {string} name */
-export function answer(name) {
-  const { body, encoding, keep10, turnover, quiet, replyAfterFin, discardUpload, bodyReset, stalledOffer, type, status, allow, afterPost } = /** @type {typeof cases[string]} */ (cases[name]);
+export function answer(name, native = false) {
+  const { body, encoding, keep10, turnover, quiet, replyAfterFin, discardUpload, bodyReset, stalledOffer, type, status, allow, afterPost } = casesFor(native)[name];
   if (turnover === "no-answer") return Buffer.alloc(0);
   if (turnover === "switch") return Buffer.from("HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: websocket\r\nsec-websocket-accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\ndate: -\r\n\r\n\x88\x00", "latin1");
   if (status === 204) return Buffer.from(`HTTP/1.1 204 No Content\r\nallow: ${allow}\r\ndate: -\r\n\r\n`);

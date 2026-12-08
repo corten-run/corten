@@ -312,11 +312,13 @@ const historicalCases = {
 const nativeCases = Object.fromEntries(Object.entries(historicalCases).map(([name, scenario]) => [
   name, scenario.own ? scenario : historicalCases[`${name}-own`] ?? { ...scenario, own: /** @type {const} */ (true) },
 ]));
+/** @param {boolean} native */
+export const casesFor = (native) => native ? nativeCases : historicalCases;
 export let cases = historicalCases;
 
 /** @param {boolean} native */
 export function selectConnection(native) {
-  cases = native ? nativeCases : historicalCases;
+  cases = casesFor(native);
 }
 
 /** At pipeline depth, omit incompatible defaults but refuse an explicitly named incompatible case.
