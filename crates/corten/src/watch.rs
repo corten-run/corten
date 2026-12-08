@@ -1,10 +1,12 @@
 //! [`crate::App::header_timeout`]: how long a connection may wait for a request's head, and
 //! [`crate::App::send_timeout`]: how long a write may wait for the client to take more of an
-//! answer. A [`Watch`] tracks when a connection goes idle after flushing an answer, and when
+//! answer. A [`Watch`] tracks when a connection went idle (from accept, and after flushing an
+//! answer; it is busy from a head's service call until then), and when
 //! a write found the socket full or the socket last reported room while it waited.
 //! One thread per server ticks a coarse clock a few times a second and expires connections idle
-//! or stalled past their timeout. A read for the next head or a stalled send then fails, and
-//! Corten closes the connection. Hyper's own header timer was
+//! or stalled past their timeout. The connection's next watched read (for the next head, or of
+//! a body work still reads after its answer) or stalled send then fails, and Corten closes the
+//! connection. Hyper's own header timer was
 //! measured first: about 900 instructions a keep-alive request with a coarse timer of Corten's
 //! (1,400 with tokio's), since it sets up a sleep for every head and reads once more to start it.
 //! This costs about 300 (callgrind, keep-alive requests over TCP), which Corten's accept loop saved

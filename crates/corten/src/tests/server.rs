@@ -1050,8 +1050,8 @@ async fn a_connection_is_held_only_as_long_and_as_many_as_the_app_allows() {
 }
 
 /// `App::max_request_head`: a head that reaches it is answered 431 and its connection closed,
-/// without waiting for the rest of it; one within it is answered; the app can raise it, past
-/// hyper's own read buffer too.
+/// without waiting for the rest of it; one within it is answered; the app can raise it, here past
+/// the 408 KiB at which hyper's read buffer once stopped.
 #[tokio::test]
 async fn a_request_head_is_held_only_as_large_as_the_app_allows() {
     use std::time::Duration;
@@ -1097,7 +1097,7 @@ async fn a_request_head_is_held_only_as_large_as_the_app_allows() {
 
     let (addr, stop, server) = serve(App::new(routes()).max_request_head(512 * 1024)).await;
     assert!(send(addr, 40 * 1024, true).await.ends_with("hi"), "a raised limit holds a 40 KiB head");
-    // Past hyper's own 408 KiB buffer, which would refuse it there unless raised: a head held
+    // Past 408 KiB, where hyper's read buffer once refused a head unless raised: a head held
     // unfinished at 450 KiB gets no answer until it is finished, then the page.
     let mut held = tokio::net::TcpStream::connect(addr).await.unwrap();
     let start = "GET / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\ncookie: c=";

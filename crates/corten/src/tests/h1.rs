@@ -2885,7 +2885,7 @@ async fn a_request_with_a_body_is_not_hypers() {
                 String::from_utf8(got).unwrap()
             };
             let (handed, got) = tokio::join!(serving, asking);
-            assert!(handed.is_none(), "{request:?}: the connection is not hyper's");
+            assert!(handed.is_none(), "{request:?}: the connection did not switch");
             let answered: Vec<u16> = statuses(&got).into_iter().filter(|status| *status != 100).collect();
             assert_eq!(answered.len(), handled.load(SeqCst), "{request:?}: {got}");
             assert!(!answered.is_empty() && answered.iter().all(|status| *status == 200), "{request:?}: {got}");
@@ -3717,7 +3717,7 @@ async fn the_buffer_of_answers_holds_what_is_unsent_and_no_more() {
     };
     let both = async { tokio::join!(serving, asking) };
     let (handed, (each, unread)) = tokio::time::timeout(Duration::from_secs(60), both).await.expect("the client is done");
-    assert!(handed.is_none(), "no request here is hyper's");
+    assert!(handed.is_none(), "no request here switches");
     assert_eq!(handled.load(SeqCst), 1 + unread + ROUNDS, "every request was answered");
     let (most, room) = OUT.get();
     assert!(most >= 4_000, "answers waited in the buffer for their client: {most} bytes at the most");
@@ -4143,7 +4143,7 @@ async fn a_head_that_comes_a_byte_a_read_is_copied_a_bounded_number_of_times() {
     MOVED.set((0, 0));
     let serving = crate::h1::serve(io, Hi(handled.clone()), OwnHttp1 { head: 256 * 1024, ..HTTP }, None, false, &ending);
     let handed = tokio::time::timeout(Duration::from_secs(300), serving).await.expect("the head is read and answered");
-    assert!(handed.is_none(), "no request here is hyper's");
+    assert!(handed.is_none(), "no request here switches");
     let answers = String::from_utf8(output.lock().unwrap().clone()).unwrap();
     assert_eq!((handled.load(SeqCst), statuses(&answers)), (1, vec![200]), "{answers}");
     let (moves, copied) = MOVED.get();

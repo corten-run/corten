@@ -1155,11 +1155,12 @@ impl Dispatch {
 /// `Transfer-Encoding` too.
 ///
 /// The length of any other answer is left to the server, which writes it from the body's exact
-/// size into the head it sends (hyper 1.12's HTTP/1 encoder, `content-length: 0` included where
-/// a status may have one). Setting the header here as well made the value in two allocations
-/// and put it in the map for the encoder to find again, 803 instructions a request on the lean
-/// catalog page (docs/design.md#choice-axum-router). So an answer taken from the router without
-/// Corten's server, by a test or an app's own loop, says its length in its body's `size_hint`,
+/// size into the head it sends (Corten's HTTP/1 encoder, `content-length: 0` included where a
+/// status may have one and nothing else frames the answer, as hyper 1.12's did). Setting the
+/// header here as well made the value in two allocations and put it in the map for the encoder
+/// to find again, 803 instructions a request on the lean catalog page
+/// (docs/design.md#choice-axum-router). So an answer taken from the router without Corten's
+/// server, by a test or an app's own loop, says its length in its body's `size_hint`,
 /// not in a header, unless its handler set the header itself.
 struct Fix {
     method: Asked,
@@ -1192,9 +1193,9 @@ impl Fix {
         if self.method == Asked::Connect && res.status().is_success() {
             // RFC 9110 9.3.6: a `2xx` to `CONNECT` switches the connection to a tunnel, so it has no
             // content, and a server must not send `Content-Length` or `Transfer-Encoding` in it.
-            // hyper refuses to send a head with either (hyper 1.12's HTTP/1 encoder), which would
-            // close the connection with no answer at all (#1915), so both go with the body. Its
-            // other headers are left as they are.
+            // hyper 1.12's HTTP/1 encoder refused to send a head with either and closed the
+            // connection with no answer at all (#1915), so both go with the body, for whatever
+            // server sends it. Its other headers are left as they are.
             let headers = res.headers_mut();
             headers.remove(header::CONTENT_LENGTH);
             headers.remove(header::TRANSFER_ENCODING);

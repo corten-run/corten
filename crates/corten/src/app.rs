@@ -1423,7 +1423,7 @@ impl<M: Middleware> App<M> {
     /// app's [tasks](App::task). A connection loop of the app's own gives each request the client's
     /// address as a [`crate::PeerAddr`] in its extensions, which [`crate::ClientIp`] starts from,
     /// and supplies `Content-Length` from the body's exact size when the answer allows a length
-    /// and does not already specify framing. The router can supply it for `HEAD`, whose body it
+    /// and the loop frames it by none other. The router can supply it for `HEAD`, whose body it
     /// drops.
     pub fn router(mut self) -> Router {
         let dev = self.dev.unwrap_or_else(|| std::env::var_os("CORTEN_DEV").is_some());

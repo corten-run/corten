@@ -381,10 +381,8 @@ it cannot prevent that merge. A local run does not replace the hosted check.
 The long run tests both connections on the tree as it stands. A pass on `main` is evidence about
 the tested tip's tree, not about each change in it: a difference one change brings and a later
 one removes before a tip is tested is never seen. It does not
-cover an untested tip. The pull request making Corten's connection the default must pass the
-long run on its candidate before merging, and the long run on `main` must pass at that exact
-merge commit. If the long run fails on `main`, fix Corten's connection or revert the change that
-introduced the failure before release.
+cover an untested tip. The pull request that made Corten's connection the default had to pass
+the long run on its candidate before merging, and on `main` at its exact merge commit.
 Do not cut a release from `main` without a passing long run on that exact tip
 ([Prepare the candidate](RELEASING.md#prepare-the-candidate)).
 

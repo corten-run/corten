@@ -896,9 +896,11 @@ rules something out.
    card-market to 913 MiB of its 1 GiB. 32 KiB matches nginx's limit (four 8 KiB buffers, no line
    over 8 KiB) and Kestrel's for headers (with 8 KiB more for its request line), and it holds what
    Corten itself sends: its cookie (`corten-zone`) and headers (`corten`, the notice) are a few
-   hundred bytes, as is a route's URL. Corten normally answers a head over the limit with an
-   empty 431, and also answers 431 for more than 100 headers. A target over 65,534 bytes in a head
-   within the limit gets 414. These refusals never reach the app. The limit bounds memory and
+   hundred bytes, as is a route's URL. A head that reaches the limit before it ends gets an
+   empty 431, as does a complete head of more than 100 header lines; otherwise a complete head
+   whose target is over 65,534 bytes gets 414. These refusals never reach the app and carry none
+   of its headers, and a client still sending the rest of a head may see the connection reset
+   instead, since the connection drains only briefly before it closes. The limit bounds memory and
    also bounds a chunked body's trailers. `App::max_request_head` raises it for an app whose
    requests carry more. In the original measurements on hyper at 32 KiB, 4,000 unfinished heads
    took card-market (one CPU, 1 GiB) from 3.4 to 225 MiB, about 57 KiB a connection, since its
@@ -1706,10 +1708,10 @@ rules something out.
     length its `GET`'s body has, where its `GET` says one (none for a `1xx`, a `204` or a
     `304`, nor for an answer that says `Transfer-Encoding`), and drops the body. It leaves
     every other answer's `Content-Length` to the server. Corten's HTTP/1 encoder writes it from
-    the body's exact size, including `content-length: 0` for an empty body where the status may
-    have one. Hyper's encoder did so too: a header the router set as well was made in two
-    allocations and inserted only for the encoder to find again: 803 instructions and two
-    allocations of the lean catalog page's
+    the body's exact size where the status allows a length and the answer is framed by none
+    other, including `content-length: 0` for an empty body. Hyper's encoder did so too: a
+    header the router set as well was made in two allocations and inserted only for the
+    encoder to find again: 803 instructions and two allocations of the lean catalog page's
     44,134 and 22 a request (Stands on has the runs, and that the cycles a request under load
     did not tell the two builds apart). Three answers differ on the wire from when the router
     set it, each as HTTP asks: a `204` or a `304` given a body with bytes said that body's
@@ -2019,7 +2021,9 @@ rules something out.
     not recognize or implement, and every server implements `GET` and `HEAD`; 15.5.6: `405` is
     for a method the server knows that the target resource does not support, and MUST carry
     `Allow`; 15.6.2: `501`, which requires no `Allow`; and 9.1 again, a method's name is
-    case-sensitive; migration step 1); platform (hyper 1.12.0's HTTP/1 encoder writes
+    case-sensitive; migration step 1); platform (Corten's HTTP/1 encoder, `h1::head::write`,
+    writes `Content-Length` from the body's exact size where the status allows a length and the
+    answer is framed by none other, as hyper 1.12.0's did; hyper's encoder wrote
     `Content-Length` from the body's exact size for an answer without the header, to an
     HTTP/1.0 client too, and leaves it off a `1xx` and a `204`, as RFC 9110 8.6 requires, off a
     `304`, which 8.6 allows only its `200`'s, and, for an HTTP/1.1 client, off an answer with
@@ -2191,11 +2195,11 @@ rules something out.
     counts more than axum's on any request measured in step 2 (that step then waits, and this
     Choice says why); a `Response<Body>` grows past 128 bytes (step 4); Corten's server uses an
     encoder other than its HTTP/1 encoder ([Choice 78](#choice-own-http1)), or that encoder stops
-    writing the length from the body's size. If the wire test
-    `tests::the_server_writes_an_answer_s_length_from_its_body` fails, the router sets the length
-    again unless the sender is shown not to need it. When an app serves a `Router` with another
-    library, that server writes the length ([the app guide](guide/app.md)). For HTTP/2, an upstream
-    active-stream count exposed through Hyper reopens the idle design, and a per-stream send-wait
+    writing a length an answer needs from the body's size (the wire test
+    `tests::the_server_writes_an_answer_s_length_from_its_body` checks it): the router then sets
+    the length again unless the sender is shown not to need it. When an app serves a `Router`
+    with another library, that server writes the length ([the app guide](guide/app.md)). For
+    HTTP/2, an upstream active-stream count exposed through Hyper reopens the idle design, and a per-stream send-wait
     signal covering queued data after the body ends reopens the send design. The
     [isolated controls](../bench/http2/README.md#follow-up-acceptance) qualify each detector
     with the other disabled. The probe's combined mode held both bounds with the socket watch
@@ -13283,8 +13287,9 @@ rules something out.
     may not be, and the second connection gave functions on hyper's path a second caller. Sharing
     its types with hyper's path cost 64 to 156 a request in all (`f92fb906d` against `main` at
     `ba6a7fe56`); the 2 to 12 were what was left with distinct types for Corten's connection
-    and the former handoff. Corten's connection still uses its distinct IO and future wrapper
-    (`crates/corten/src/h1/apart.rs`). Those 2 to 12 were measured with the router's future, its fix and the mark for a
+    and the former handoff. With hyper's serving path removed, Corten's connection takes each
+    answer through `watch::Answer` around the router's future (`OwnAnswer` in
+    `crates/corten/src/app.rs`). Those 2 to 12 were measured with the router's future, its fix and the mark for a
     missing `Host` inlined always: the drop of the router's future, kept out of
     line, and hyper's connection future laid out otherwise. Since then `main` has put hyper's
     connection inside the wrapper that keeps its deadline timer
