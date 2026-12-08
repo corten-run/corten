@@ -820,10 +820,11 @@ takes Corten from `../work/crates/corten`. It is started as `<bin> <port> <confi
 another allocator, which a plan's `probe.start` would have to say. Three placement plans have
 been run with it: the two [connection on/off plans](https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L14839-L14854)
 and the [header-name plan with Corten's connection enabled in both builds](https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L14581-L14589).
-Their records are under the tag `evidence/own-http1-on-off-2361`. None measured placement
-spread for this probe.
-Until a run measures it, a difference between two commits of a few tens of instructions, as
-the 32 to 37 above, may be where the code was placed and not the change.
+Their records are under the tag `evidence/own-http1-on-off-2361`. None reported the placement
+spread needed to interpret differences in instruction counts between commits. The
+[header-name pilot's spread estimate](https://github.com/corten-run/corten/blob/4ef809bf642e65c7cefb774910d5db86c18018a3/own-http1-on-off-2361/own-http1-head-names/run/getbrowser-pilot/results/report.md#L9-L11)
+sized its cycle run; it does not settle that question. A difference of a few tens of
+instructions, as the 32 to 37 above, may be where the code was placed and not the change.
 
 ## The hosted job
 

@@ -295,7 +295,7 @@ pub(crate) fn scan(bytes: &[u8], limit: usize, indices: &mut Vec<Indices>) -> Re
 /// constant for, an allocation of their own; every other name and spelling is `http`'s to read,
 /// and to refuse. The [archived header-name observations] name who sends each spelling.
 ///
-/// [archived header-name observations]: https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L14491-L14525
+/// [archived header-name observations]: https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L14491-L14526
 fn field_name(name: &[u8]) -> Result<HeaderName, Refusal> {
     let taken = match name {
         b"host" | b"Host" => header::HOST,
