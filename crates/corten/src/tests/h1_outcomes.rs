@@ -718,7 +718,7 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
                     .route("/before", tagged_route("before"))
                     .route("/case", case)
                     .route("/after", tagged_route("after"));
-                let app = App::new(Routes::from(table)).own_http1(own).max_request_head(HEAD_LIMIT).access_log(true);
+                let app = App::new(Routes::from(table)).test_connection(own).max_request_head(HEAD_LIMIT).access_log(true);
                 let app = if then == Then::Tunnel {
                     let (ran, switched) = (ran.clone(), switched.clone());
                     app.connect(move |mut req: Request<Body>| {
@@ -915,7 +915,7 @@ impl AsyncWrite for Scripted {
 
 async fn written_exchange(own: bool, fail: Option<Fail>) -> (Vec<u8>, Ledger, Arc<Mutex<Written>>) {
     let ran = Ledger::default();
-    let app = app(&ran, || reply("case", Body::from(Bytes::from_static(&WRITE_BODY)))).own_http1(own);
+    let app = app(&ran, || reply("case", Body::from(Bytes::from_static(&WRITE_BODY)))).test_connection(own);
     let written = Arc::new(Mutex::new(Written::default()));
     let wrap = {
         let written = written.clone();

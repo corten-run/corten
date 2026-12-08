@@ -48,16 +48,11 @@ pub fn app(source: Source) -> App {
     let app = app_with(source, Keys { partners: Partners::parse(&keys("API_KEYS")), agents: &keys("AGENT_TOKENS") }, writes);
     // The most connections held open at once (`MAX_CONNECTIONS`), so many idle or slow clients
     // cannot hold every socket the process may open; no limit unless set.
-    let app = match std::env::var("MAX_CONNECTIONS") {
+    match std::env::var("MAX_CONNECTIONS") {
         Ok(n) => {
             app.max_connections(n.trim().parse().ok().filter(|&n| n > 0).expect("MAX_CONNECTIONS is a whole number above zero"))
         }
         Err(_) => app,
-    };
-    // The smoke checks both the app default and the explicit opt-out to hyper.
-    match std::env::var_os("OWN_HTTP1") {
-        Some(value) => app.own_http1(value != "0"),
-        None => app,
     }
 }
 

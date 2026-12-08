@@ -760,8 +760,7 @@ mod tests {
                     let chunks = [Ok::<_, std::io::Error>(crate::http::Bytes::from_static(b"not content"))];
                     crate::http::Body::from_stream(futures_util::stream::iter(chunks))
                 })
-                .access_log(true)
-                .own_http1(false);
+                .access_log(true);
             let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
             let addr = listeners[0].local_addr().unwrap();
             let (stop, stopped) = tokio::sync::oneshot::channel::<()>();

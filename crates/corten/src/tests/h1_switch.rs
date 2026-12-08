@@ -134,7 +134,7 @@ impl Server {
         let stopped = async {
             let _ = stopped.await;
         };
-        let app = app.own_http1(own);
+        let app = app.test_connection(own);
         let task = if let Some(flush) = flush {
             let wrap = move |io| {
                 std::future::ready(Ok::<_, std::convert::Infallible>((
@@ -1389,7 +1389,7 @@ async fn per_core_serves_connect_tunnels_on_both_connections() {
         let addr = listener.local_addr().unwrap();
         // Which connection handed the tunnel off, as the stream itself says.
         let (seen, mut handed) = mpsc::unbounded_channel();
-        let app = App::new(Routes::new()).per_core().own_http1(own).connect(move |mut req| {
+        let app = App::new(Routes::new()).per_core().test_connection(own).connect(move |mut req| {
             let seen = seen.clone();
             async move {
                 assert!(super::server::on_per_core_worker());
@@ -2636,7 +2636,7 @@ async fn access_logging_counts_a_switch_once_on_each_connection() {
     let (mut expected, mut switches) = (0, 0);
     for (own, data) in [(false, false), (false, true), (true, false), (true, true)] {
         let route = get(|upgrade: Upgrade| async move { upgrade.switch(HeaderMap::new(), |_, _| async {}) });
-        let app = routes(Table::new().route("/switch", route)).access_log(true).own_http1(own);
+        let app = routes(Table::new().route("/switch", route)).access_log(true).test_connection(own);
         let (connect, accepted) = mpsc::unbounded_channel();
         let (stop, stopped) = oneshot::channel::<()>();
         let stopped = async {

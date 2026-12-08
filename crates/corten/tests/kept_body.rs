@@ -105,16 +105,13 @@ async fn get(stream: &mut TcpStream, read: &mut Vec<u8>, path: &str) -> (bool, V
 /// own: the count is of what one app holds at a time.
 #[tokio::test]
 async fn a_page_made_in_a_larger_buffer_is_kept_at_its_length() {
-    for own in [false, true] {
-        kept_at_its_length(own).await;
-    }
+    kept_at_its_length().await;
 }
 
-/// The check for an app served with hyper's HTTP/1.1 connection or Corten's (`own`).
-async fn kept_at_its_length(own: bool) {
+async fn kept_at_its_length() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let app = App::new(url::router()).dev(false).kept_answers(64 << 20).own_http1(own);
+    let app = App::new(url::router()).dev(false).kept_answers(64 << 20);
     let server = tokio::spawn(corten::serve_on(vec![listener], app));
     let mut stream = TcpStream::connect(addr).await.unwrap();
     let mut read = Vec::with_capacity(512 << 10);
@@ -138,10 +135,7 @@ async fn kept_at_its_length(own: bool) {
     drop(stream);
     server.abort();
     let _ = server.await;
-    println!(
-        "own_http1({own}): {PAGES} pages of {length} bytes, each made after one of {} bytes, hold {held} bytes",
-        large.len()
-    );
+    println!("{PAGES} pages of {length} bytes, each made after one of {} bytes, hold {held} bytes", large.len());
     // Each page's bytes and what holds them, and not the buffer of the large page before it.
-    assert!(held < PAGES * length * 2, "own_http1({own}): {PAGES} pages of {length} bytes hold {held} bytes");
+    assert!(held < PAGES * length * 2, "{PAGES} pages of {length} bytes hold {held} bytes");
 }

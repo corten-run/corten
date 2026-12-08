@@ -140,7 +140,7 @@ async fn on_the_wire<M: crate::Middleware>(
 #[tokio::test]
 async fn a_host_refusal_does_not_advertise_the_routes_methods() {
     for own in [false, true] {
-        let app = App::new(wire_url::router()).policy(crate::security::Policy::new().host("shop.example")).own_http1(own);
+        let app = App::new(wire_url::router()).policy(crate::security::Policy::new().host("shop.example")).test_connection(own);
         let (addr, stop, server) = on_the_wire(app).await;
         for path in ["/spec", "/lane/spec"] {
             for (host, expected_status, expected_allow) in [("shop.example", 405, Some("GET,HEAD")), ("other.example", 421, None)]
@@ -183,7 +183,7 @@ async fn http_does_not_allow(own: bool) {
     use std::sync::atomic::Ordering::Relaxed;
     const GOOD: &[u8] = b"GET /spec HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n";
     WIRE_RUNS.store(0, Relaxed);
-    let app = App::new(wire_url::router()).error_page(test_error_page, ()).own_http1(own);
+    let app = App::new(wire_url::router()).error_page(test_error_page, ()).test_connection(own);
     let (addr, stop, server) = on_the_wire(app).await;
     let refused: &[&[u8]] = &[
         // No `Host` line; two that differ; two the same.
@@ -395,7 +395,7 @@ async fn http_does_not_allow(own: bool) {
 
     // An app that answers to any host reads the same rules: what it gives up is the names.
     WIRE_RUNS.store(0, Relaxed);
-    let any = App::new(wire_url::router()).policy(crate::security::Policy::new().any_host()).own_http1(own);
+    let any = App::new(wire_url::router()).policy(crate::security::Policy::new().any_host()).test_connection(own);
     let (addr, stop, server) = on_the_wire(any).await;
     let mut wire = Wire::to(addr).await;
     for request in [
@@ -435,7 +435,7 @@ async fn http_does_not_allow(own: bool) {
             let req = req.map(|body| Body::new(http_body_util::Limited::new(body, 1 << 20)));
             tokio::spawn(next.oneshot(req)).await.unwrap().unwrap()
         }))
-        .own_http1(own);
+        .test_connection(own);
     let (addr, stop, server) = on_the_wire(layered).await;
     let mut wire = Wire::to(addr).await;
     for request in [&b"GET /spec HTTP/1.1\r\n\r\n"[..], b"GET /lane/spec HTTP/1.1\r\nAccept: */*\r\n\r\n"] {
@@ -475,7 +475,7 @@ async fn only_the_answer_to_options_star_says_what_the_server_allows() {
             .route("/", get(|| async { "home" }))
             .route("/save", crate::router::post(|| async { "saved" }))
             .route("/swap", crate::router::put(|| async { "swapped" }));
-        let app = App::new(Routes::from(routes)).middleware(Flood).own_http1(own);
+        let app = App::new(Routes::from(routes)).middleware(Flood).test_connection(own);
         let (addr, stop, server) = on_the_wire(app).await;
         let mut wire = Wire::to(addr).await;
         for (request, status) in [

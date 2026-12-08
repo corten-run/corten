@@ -477,17 +477,12 @@ impl<I: AsyncWrite + Unpin> AsyncWrite for Watched<I> {
 /// A request's answer, whose body marks its connection as sending its last bytes when hyper has
 /// taken it ([`Watch::idle`]), idle once they are flushed ([`Watch::flushed`]). A switched
 /// connection (a 101, or a 2xx to `CONNECT`: a tunnel) stays busy: it is the route's from then on.
-pub(crate) struct Answer<F, H = ()> {
+pub(crate) struct Answer<F> {
     pub inner: F,
     /// The connection's watch and the head's number.
     pub watch: Option<(Arc<Watch>, u64)>,
     /// The request is a `CONNECT`, which a 2xx switches (RFC 9110 9.3.6).
     pub connect: bool,
-    /// On hyper's connection, the request's offer, if hyper keeps an upgrade for it: this is
-    /// where hyper is handed the final response, so the only place a helper's switch can start
-    /// ([`crate::upgrade::finish_hyper`]). Dropped with this future, it drops a switch that did
-    /// not start. `()` on the own connection, which starts its switches itself.
-    pub hyper_offer: H,
 }
 
 /// Returns HTTP/1.1 for an answer of a version HTTP/1.1 cannot say (HTTP/0.9, HTTP/3), as hyper writes
@@ -495,40 +490,14 @@ pub(crate) struct Answer<F, H = ()> {
 /// either connection writes it as HTTP/1.1, or as HTTP/1.0 to an HTTP/1.0 request.
 #[cold]
 #[inline(never)]
-fn said_as_http11(version: http::Version) -> http::Version {
+pub(crate) fn said_as_http11(version: http::Version) -> http::Version {
     tracing::debug!(?version, "corten: response version coerced to HTTP/1.1");
     http::Version::HTTP_11
 }
 
-/// What [`Answer`] does with a final 101 or CONNECT response before it is handed on.
-pub(crate) trait FinishSwitch {
-    fn finish(&self, res: &mut crate::response::Response);
-
-    fn finish_connect(&self, res: &mut crate::response::Response) -> bool {
-        res.status().is_success() || res.status() == http::StatusCode::SWITCHING_PROTOCOLS
-    }
-}
-
-impl FinishSwitch for () {
-    #[inline]
-    fn finish(&self, _: &mut crate::response::Response) {}
-}
-
-impl FinishSwitch for (Option<crate::upgrade::HyperOffer>, http::Version) {
-    #[inline]
-    fn finish(&self, res: &mut crate::response::Response) {
-        crate::upgrade::finish_hyper(self.0.as_ref(), res, |body| *body = Body::empty());
-    }
-
-    fn finish_connect(&self, res: &mut crate::response::Response) -> bool {
-        crate::upgrade::finish_hyper_connect(self.0.as_ref(), self.1, res)
-    }
-}
-
-impl<F, H> Future for Answer<F, H>
+impl<F> Future for Answer<F>
 where
     F: Future<Output = Result<crate::response::Response, std::convert::Infallible>> + Unpin,
-    H: FinishSwitch + Unpin,
 {
     type Output = Result<http::Response<Answered>, std::convert::Infallible>;
 
@@ -545,14 +514,7 @@ where
             *res.version_mut() = said_as_http11(version);
         }
         let status = res.status();
-        let switched = if this.connect {
-            this.hyper_offer.finish_connect(&mut res)
-        } else if status == http::StatusCode::SWITCHING_PROTOCOLS {
-            this.hyper_offer.finish(&mut res);
-            res.status() == status
-        } else {
-            false
-        };
+        let switched = status == http::StatusCode::SWITCHING_PROTOCOLS || (this.connect && status.is_success());
         let watch = this.watch.take().filter(|_| !switched);
         Poll::Ready(Ok(res.map(|body| Answered { body, watch })))
     }
@@ -560,8 +522,8 @@ where
 
 /// An answer's body, for [`Answer`].
 pub(crate) struct Answered {
-    body: Body,
-    watch: Option<(Arc<Watch>, u64)>,
+    pub(crate) body: Body,
+    pub(crate) watch: Option<(Arc<Watch>, u64)>,
 }
 
 impl Answered {

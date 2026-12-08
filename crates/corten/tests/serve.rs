@@ -65,60 +65,59 @@ async fn get_text(addr: SocketAddr, path: &str) -> TcpStream {
 /// An app served on two listeners of its own type, with hyper's HTTP/1.1 connection or Corten's
 /// (`own`), and a live stream open on its second listener once each listener has answered.
 struct Served {
-    own: bool,
     addrs: Vec<SocketAddr>,
     live: TcpStream,
     server: tokio::task::JoinHandle<std::io::Result<()>>,
 }
 
-async fn served(own: bool) -> Served {
+async fn served() -> Served {
     let accepted = Arc::new(AtomicUsize::new(0));
     let mut listeners = Vec::new();
     for _ in 0..2 {
         listeners.push(Counted(TcpListener::bind("127.0.0.1:0").await.unwrap(), accepted.clone()));
     }
     let addrs: Vec<SocketAddr> = listeners.iter().map(|l| l.0.local_addr().unwrap()).collect();
-    let server = tokio::spawn(corten::serve_on(listeners, App::new(url::router()).own_http1(own)));
+    let server = tokio::spawn(corten::serve_on(listeners, App::new(url::router())));
 
     // Each listener serves the app.
     for addr in &addrs {
         let mut stream = get_text(*addr, "/").await;
         let mut head = [0u8; 15];
         stream.read_exact(&mut head).await.unwrap();
-        assert_eq!(&head, b"HTTP/1.1 200 OK", "{addr}, own_http1({own})");
+        assert_eq!(&head, b"HTTP/1.1 200 OK", "{addr}");
     }
-    assert_eq!(accepted.load(Ordering::SeqCst), 2, "the app's own listener type accepted them, own_http1({own})");
+    assert_eq!(accepted.load(Ordering::SeqCst), 2, "the app's own listener type accepted them");
 
     // A live stream that would never end by itself.
     let mut live = get_text(addrs[1], "/live").await;
     let mut head = [0u8; 15];
     live.read_exact(&mut head).await.unwrap();
-    assert_eq!(&head, b"HTTP/1.1 200 OK", "own_http1({own})");
-    Served { own, addrs, live, server }
+    assert_eq!(&head, b"HTTP/1.1 200 OK");
+    Served { addrs, live, server }
 }
 
 /// On each HTTP/1.1 connection an app can choose, served side by side in this process, so that
 /// the one `SIGTERM` the process can take ends both.
 #[tokio::test]
 async fn shutdown_ends_live_streams_then_every_listener() {
-    let mut apps = vec![served(false).await, served(true).await];
+    let Served { addrs, mut live, server } = served().await;
 
     let killed = std::process::Command::new("kill").args(["-TERM", &std::process::id().to_string()]).status().unwrap();
     assert!(killed.success());
 
-    for Served { own, addrs, live, server } in &mut apps {
+    {
         let mut rest = Vec::new();
         tokio::time::timeout(Duration::from_secs(5), live.read_to_end(&mut rest))
             .await
-            .unwrap_or_else(|_| panic!("shutdown did not end the live stream, own_http1({own})"))
+            .unwrap_or_else(|_| panic!("shutdown did not end the live stream"))
             .unwrap();
         tokio::time::timeout(Duration::from_secs(5), server)
             .await
-            .unwrap_or_else(|_| panic!("serve_on did not return after the live stream ended, own_http1({own})"))
+            .unwrap_or_else(|_| panic!("serve_on did not return after the live stream ended"))
             .unwrap()
             .unwrap();
         for addr in addrs.iter() {
-            assert!(TcpStream::connect(addr).await.is_err(), "{addr} still accepts after shutdown, own_http1({own})");
+            assert!(TcpStream::connect(addr).await.is_err(), "{addr} still accepts after shutdown");
         }
     }
 }

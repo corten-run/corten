@@ -1,5 +1,5 @@
 //! Corten's default HTTP/1.1 server connection. An app can select hyper's instead
-//! ([`crate::App::own_http1`]). Why it is the default and what would take it out again:
+//! ([`crate::serve`]). Why Corten uses it:
 //! `docs/design.md#choice-own-http1`.
 //!
 //! [`serve`] is one connection: a loop that reads a request's head ([`head`]), calls the
@@ -122,7 +122,6 @@
 //! **What it does not do**: send an answer's trailers (they are dropped, and `Trailer` with
 //! them), or send a custom reason phrase (`hyper::ext::ReasonPhrase`).
 
-mod apart;
 pub(crate) mod body;
 pub(crate) mod head;
 
@@ -140,7 +139,6 @@ use bytes::{Buf, Bytes, BytesMut};
 use http::{header, HeaderMap, Method, StatusCode, Version};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-pub(crate) use apart::Apart;
 use body::{Asks, Broken, Feed, Step};
 use head::{Asked, Coding, Head, Known, Refusal};
 
@@ -582,7 +580,9 @@ const QUIET: Duration = Duration::from_secs(60);
 const DRAIN: Duration = Duration::from_millis(50);
 
 /// A connection's bound on a quiet wait ([`Conn::poll_quiet`]) and on its closing drain
-/// ([`Conn::start_drain`]): as large as a [`Duration`], the timer allocated only when one runs.
+/// ([`Conn::start_drain`]). The timer is allocated only when one runs. The enum uses
+/// `Duration`'s niches to stay 16 bytes on x86-64 Linux, keeping the request-cost probe
+/// connection task in jemalloc's 1,536-byte class.
 enum Quiet {
     /// The runtime the server runs on has no clock, as it found once when it started
     /// ([`has_clock`]): no timer is made, no quiet wait is bounded, and the connection closes
@@ -593,6 +593,9 @@ enum Quiet {
     /// A timer runs.
     Timed(Pin<Box<Timed>>),
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const _: () = assert!(std::mem::size_of::<Quiet>() == 16);
 
 impl Quiet {
     /// The quiet bound, where the runtime has a clock.
@@ -2006,8 +2009,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// nothing unread its error is returned as it is, as the close goes no further either way.
     fn try_close_read(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<usize>> {
         let io = &mut self.io as &mut dyn std::any::Any;
-        if let Some(tcp) = io.downcast_mut::<crate::watch::Watched<Apart<tokio::net::TcpStream>>>() {
-            return match socket2::SockRef::from(&tcp.io.0).recv(&mut [std::mem::MaybeUninit::uninit()]) {
+        if let Some(tcp) = io.downcast_mut::<crate::watch::Watched<tokio::net::TcpStream>>() {
+            return match socket2::SockRef::from(&tcp.io).recv(&mut [std::mem::MaybeUninit::uninit()]) {
                 Err(error) if !self.inbox.is_empty() && error.kind() == io::ErrorKind::WouldBlock => Poll::Pending,
                 read => Poll::Ready(read),
             };
@@ -2295,7 +2298,7 @@ mod tests {
         assert_eq!(client.try_write(b"next").unwrap(), 4);
         let mut peek = [MaybeUninit::uninit(); 1];
         assert_eq!(socket2::SockRef::from(&server).peek(&mut peek).unwrap(), 1, "the byte is queued in the kernel");
-        let io = crate::watch::Watched { io: Apart(server), watch: None, _open: None };
+        let io = crate::watch::Watched { io: server, watch: None, _open: None };
         let mut conn = Conn::new(io, 32 * 1024, None, true);
         let result = poll_fn(|cx| Poll::Ready(conn.try_close_read(cx))).await;
         assert!(matches!(result, Poll::Ready(Ok(1))), "{result:?}");

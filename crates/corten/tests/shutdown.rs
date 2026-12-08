@@ -75,13 +75,13 @@ async fn the_app_begins_the_shutdown_a_signal_would() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (told, mut heard) = mpsc::unbounded_channel();
-    let app = App::new(url::router()).own_http1(false).task("watch", move |signal: Signal| async move {
+    let app = App::new(url::router()).task("watch", move |signal: Signal| async move {
         let _ = told.send(signal.aborted().await);
     });
     let server = tokio::spawn(corten::serve_on(vec![listener], app));
     let native = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let native_addr = native.local_addr().unwrap();
-    let native_server = tokio::spawn(corten::serve_on(vec![native], App::new(url::router()).own_http1(true)));
+    let native_server = tokio::spawn(corten::serve_on(vec![native], App::new(url::router())));
 
     let mut switched = Vec::new();
     for addr in [addr, native_addr] {

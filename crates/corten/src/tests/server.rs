@@ -1,20 +1,5 @@
 use super::*;
 
-#[test]
-fn only_one_forces_the_own_http1_test_default() {
-    use crate::app::own_http1_test_override;
-    use std::ffi::OsStr;
-
-    assert!(!own_http1_test_override(None));
-    for value in ["", "0", "true", "01", "1 "] {
-        assert!(!own_http1_test_override(Some(OsStr::new(value))), "{value:?}");
-    }
-    assert!(own_http1_test_override(Some(OsStr::new("1"))));
-
-    let forced = std::env::var_os("CORTEN_TEST_OWN_HTTP1").as_deref() == Some(OsStr::new("1"));
-    assert_eq!(crate::app::Connections::default().own, forced);
-}
-
 #[cfg(target_os = "linux")]
 const PER_CORE_WAIT: Duration = Duration::from_secs(5);
 
@@ -107,7 +92,7 @@ async fn per_core_strict_pipelining_flushes_before_the_next_handler() {
         }
     };
     let router = App::new(Routes::from(Table::new().route("/", get(answer)))).router();
-    let connections = Connections { own: true, strict_pipelining: true, ..Connections::default() };
+    let connections = Connections { strict_pipelining: true, ..Connections::default() };
     let pool = WorkerPool::start(1, |_| WorkerPool::runtime()).unwrap();
     let handles = pool.handles.clone();
     let (mut client, pipe) = tokio::io::duplex(8 * 1024);
@@ -507,9 +492,6 @@ async fn per_core_public_serve_stops_its_own_socket_before_a_blocked_worker_retu
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        if let Some(engine) = std::env::var_os("CORTEN_TEST_OWN_HTTP1") {
-            command.env("CORTEN_TEST_OWN_HTTP1", engine);
-        }
         let mut child = command.spawn().unwrap();
         let mut stdout = BufReader::new(child.stdout.take().unwrap()).lines();
         let mut stderr = child.stderr.take().unwrap();
@@ -2237,7 +2219,6 @@ async fn a_connect_tunnel_outlives_the_header_timeout_and_a_refused_connect_clos
     let timeout = Duration::from_millis(600);
     let app = App::new(Routes::new())
         .connect(tunnel)
-        .own_http1(false)
         .header_timeout(timeout)
         .send_timeout(Duration::from_millis(300))
         .max_connections(1);
@@ -2348,7 +2329,7 @@ async fn a_tunnel_answered_with(name: http::HeaderName, value: &'static str) {
     let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
     let addr = listeners[0].local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let app = App::new(Routes::new()).connect(tunnel).own_http1(false);
+    let app = App::new(Routes::new()).connect(tunnel);
     let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
         let _ = stopped.await;
     }));

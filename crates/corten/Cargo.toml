@@ -33,19 +33,8 @@ http-body = "1"
 # Already in hyper's tree: the projections `Body`'s wrappers and the event stream's pacing need,
 # without `unsafe` in Corten.
 pin-project-lite = "0.2"
-# HTTP/1.1 on each connection (`corten::serve`), and a connection that switches protocols
-# (`corten::upgrade`). 1.12 is the first release that appends `close` to a response's
-# `Connection` when keep-alive is off; earlier ones replace it, dropping the `upgrade` a 426 must
-# keep (RFC 9110, 7.8).
-hyper = { version = "1.12", default-features = false, features = ["http1", "server"] }
-hyper-util = { version = "0.1", default-features = false, features = ["tokio", "service"] }
-# The parser hyper reads a request's head with, already in its tree at this version: Corten's own
-# HTTP/1.1 connection (`App::own_http1`) reads heads with it too, so the two refuse the same ones
-# (docs/design.md#choice-own-http1).
+# HTTP/1.x request heads and answer dates (Choice 78).
 httparse = "1.9"
-# The formatter hyper writes an answer's `Date` with, already in its tree at this version: Corten's
-# own connection writes its `Date` with it too, once a second a thread, and has no calendar code
-# of its own.
 httpdate = "1"
 # The layer and service traits `App::layer` takes and `corten::Router` implements, so a tower
 # layer (a rate limit, a trace span) goes around the app.
@@ -68,10 +57,10 @@ zmij = "1"
 # send timeout reads so a wake from the task's budget does not count as a client making room.
 # 1.47, the first whose `net` feature takes `socket2` 0.6, so the `socket2` below is the one in
 # its tree in every build. `io-util` for `AsyncReadExt::read_buf`, which reads into a buffer's
-# spare room without `unsafe` in Corten (`App::own_http1`'s read buffer).
+# spare room without `unsafe` in Corten (the HTTP/1.1 read buffer).
 tokio = { version = "1.47", default-features = false, features = ["io-util", "macros", "net", "rt", "signal", "sync", "time"] }
 # The one in Tokio's tree (its `net` feature, from the version above): the one read Corten's own
-# connection makes as it closes a TCP connection (`App::own_http1`) asks the kernel with a
+# connection makes as it closes a TCP connection asks the kernel with a
 # non-blocking `recv`, where Tokio's `try_read` answers from cached readiness and can miss bytes
 # queued behind the last request, so the socket would close unread and reset the answer. Without
 # it, that read needs `unsafe` or a duplicated descriptor on every close
@@ -124,6 +113,9 @@ zones = ["dep:jiff"]
 all-features = true
 
 [dev-dependencies]
+# The HTTP/1.1 differential gate and its Tokio adapter.
+hyper = { version = "1.12", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "rt-multi-thread", "test-util", "time"] }
 http-body-util = "0.1"
 tower = { version = "0.5", features = ["util"] }
