@@ -3,10 +3,7 @@ use super::*;
 use crate::{body::Body, watch::Answered};
 use bytes::Bytes;
 use http_body::Body as HttpBody;
-use std::{
-    pin::Pin,
-    task::{Context, Poll},
-};
+use std::{pin::Pin, task::Poll};
 
 /// hyper's read buffer unless set (`DEFAULT_MAX_BUFFER_SIZE`), which also ends a head: a larger
 /// [`App::max_request_head`] raises it to match.

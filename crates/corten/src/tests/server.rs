@@ -3050,17 +3050,14 @@ async fn finished_work_releases_what_it_holds_when_the_handler_is_dropped() {
         }
     };
 
-    // The client leaves mid-call, closing the connection. hyper's connection reads its end and
-    // drops the handler. Corten's own cannot tell that end from a client that closed only its
-    // sending side, which is answered (RFC 9112 9.6, `docs/design.md#own-http1-half-close`), so
-    // the call runs on until the deadline, and the work still releases.
+    // The client leaves mid-call. A clean close looks like closing only the sending side,
+    // which HTTP can still answer (RFC 9112 9.6, `docs/design.md#own-http1-half-close`).
+    // The call runs until the deadline and the work still releases.
     let mut left = tokio::net::TcpStream::connect(addr).await.unwrap();
     left.write_all(b"GET /left HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
     drop(left);
-    let own = crate::app::Connections::default().own;
-    let reason = if own { crate::Abort::Deadline } else { crate::Abort::Disconnected };
-    assert_eq!(wait_for("left").await, reason, "own: {own}");
+    assert_eq!(wait_for("left").await, crate::Abort::Deadline);
 
     // The deadline passes: the client gets 503 and the work still releases.
     let answer = raw_get(addr, "/late", "").await;

@@ -1819,11 +1819,11 @@ async fn closing_a_refused_tunnel_offer_releases_its_live_hyper_receiver() {
     assert!(head(&mut peer).await.starts_with("HTTP/1.1 101 "));
     let mut req = Request::connect("localhost:443").body(Body::empty()).unwrap();
     req.extensions_mut().insert(handles.try_recv().unwrap());
-    let offer = crate::upgrade::HyperOffer::for_request(&mut req, true).unwrap();
+    let offer = crate::upgrade::oracle::HyperOffer::for_request(&mut req, true).unwrap();
     let retained = req.extensions().clone();
     drop(req);
     let mut refusal = StatusCode::FORBIDDEN.into_response();
-    assert!(!crate::upgrade::finish_hyper_connect(Some(&offer), ::http::Version::HTTP_11, &mut refusal));
+    assert!(!crate::upgrade::oracle::finish_hyper_connect(Some(&offer), ::http::Version::HTTP_11, &mut refusal));
     assert!(
         tokio::time::timeout(Duration::from_millis(10), peer.read_u8()).await.is_err(),
         "the receiver still owns the open transport"

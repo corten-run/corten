@@ -676,7 +676,7 @@ impl<W, H: Default> Offer<W, H> {
 
     fn register(&self, work: W) -> bool {
         let mut pending = self.pending.lock().expect("never poisoned");
-        if matches!(*pending, Pending::Open(None)) {
+        if matches!(*pending, Pending::Open(_)) {
             *pending = Pending::Work(work);
             true
         } else {
