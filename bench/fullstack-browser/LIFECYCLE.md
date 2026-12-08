@@ -126,6 +126,10 @@ its digest to the dispatch and commit. No raw URL is retained. The native dispat
 the start of exactly one original action or cleanup window and the matching document response;
 the cancellation must be received within that window. The attempt must match that phase's
 observed document and loader. An outgoing item cannot supply Home's icon even after the click.
+For a replacement Home, new captures can bind one exact late icon cancellation received during
+the existing native landing observation, after Playwright settlement but before terminal observation
+and the original cleanup deadline. This adds no wait, changes no action or ordinary network cutoff,
+and does not admit a late icon on replay without the matching capture record.
 The evidence does not distinguish a declared icon from an implicit one. An `Other` dispatch
 to the icon pathname with a prefetch purpose or Chromium's Link-preload flag is not an icon
 candidate in either JS mode. Only true markers are saved, not header values or Link text.

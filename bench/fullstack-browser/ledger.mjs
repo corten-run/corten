@@ -4,6 +4,7 @@ import { classifyNoJSRequests, defaultIconForDocument, nativeNetworkEvent, nativ
 import { astroClientRouterPath, astroClientRouterSha256, svelteKitDataProof, svelteKitDataType } from "./navigation.mjs";
 import { nativeOriginId } from "./cancellations.mjs";
 import { encodedSha256 } from "./json-records.mjs";
+import { settings } from "./contract.mjs";
 
 const hash = /^[a-f0-9]{64}$/;
 const text = (v) => typeof v === "string" && v.length > 0;
@@ -331,6 +332,32 @@ function leptosHomeReplacement(journal, requests, { before, after, navigation })
     && commits.findLast((e) => e.receivedAt <= after.at) === to);
 }
 
+function landingIconSettlement(evidence, attempts) {
+  const c = evidence.nativeCleanup, j = evidence.platformLifecycle;
+  const start = c?.navigation?.at, settled = c?.landingSettledAt;
+  const end = Math.min(j?.boundaries?.terminalStartedAt, start + settings.maxCleanupMs);
+  if (c?.outcome !== "unsupported" || c.navigation?.via !== "native-header-link" || c.navigation.path !== "/"
+    || !text(c.before?.realm) || !text(c.after?.realm) || !text(c.after.scope) || c.before.realm === c.after.realm
+    || !finite(start) || !finite(settled) || !(start <= settled && settled < end)
+    || !text(c.landingResources?.observer)) return;
+  const docs = j.documents.filter((d) => d.observer === c.landingResources.observer && d.realm === c.after.realm
+    && d.scope === c.after.scope && d.path === c.navigation.path);
+  if (docs.length !== 1) return;
+  const clock = nativeRequestClock(j.events);
+  const matches = attempts.filter(({ dispatch, terminal }) => settled < terminal.receivedAt && terminal.receivedAt <= end
+    && clock?.dispatchedAfter(dispatch, start) && defaultIconForDocument(dispatch, docs[0]));
+  if (matches.length !== 1) return;
+  const [{ dispatch, terminal }] = matches;
+  return { request: dispatch.request, dispatchReceivedAt: dispatch.receivedAt, terminalReceivedAt: terminal.receivedAt };
+}
+
+export function capturedLandingIconSettlement(evidence) {
+  const j = evidence.platformLifecycle, settled = evidence.nativeCleanup?.landingSettledAt;
+  if (!finite(settled) || !j?.events.some((r) => r.event === "Network.loadingFailed" && r.canceled === true
+    && r.receivedAt > settled && r.receivedAt <= j.boundaries.terminalStartedAt)) return;
+  return landingIconSettlement(evidence, nativeNetworkRequests(j).browserAttempts);
+}
+
 // This is multiset conservation, not a guessed bijection between protocol IDs.
 export function reconcileNativeNetwork(evidence, documentNavigation = evidence.documentNavigationProof !== undefined) {
   const result = { outcome: "unknown", reasons: [], namespace: null, requests: [] };
@@ -354,6 +381,9 @@ export function reconcileNativeNetwork(evidence, documentNavigation = evidence.d
       .map((r) => r.dispatch.request));
     const network = nativeNetworkRequests(j, disabled); need(!network.reasons.length, network.reasons.join("; "));
     const c = evidence.nativeCleanup, lastAction = evidence.steps?.at(-1), last = lastAction?.resources, before = c?.before, target = c?.after;
+    const lateIcon = c?.landingIconSettlement;
+    if (lateIcon !== undefined) need(isDeepStrictEqual(lateIcon, landingIconSettlement(evidence, network.browserAttempts)),
+      "Native landing icon settlement does not match the bounded cancellation");
     if (network.browserAttempts.length) {
       // The closure journal can contradict a sealed icon, but cannot supply
       // dispatch, cancellation, or document observations to its proof.
@@ -381,12 +411,15 @@ export function reconcileNativeNetwork(evidence, documentNavigation = evidence.d
       const phases = (evidence.steps ?? []).map((step) => ({
         start: step.dispatchStartedAt, end: step.resources?.at, sample: step.resources, observer: step.dom?.observer, path: step.dom?.url?.path,
       }));
-      if (finite(c?.landingSettledAt)) phases.push({
-        start: c.navigation?.at, end: c.landingSettledAt, sample: c.after, observer: c.landingResources?.observer, path: c.navigation?.path,
-      });
       const iconClock = network.browserAttempts.length ? nativeRequestClock(events) : null;
       for (const { dispatch, terminal } of network.browserAttempts) {
-        const matches = phases.filter(({ start, end }) => finite(start) && finite(end) && iconClock?.dispatchedAfter(dispatch, start)
+        // Only this exact cancellation can use the later native cutoff. The
+        // action and ordinary Playwright landing windows do not move.
+        const landingEnd = lateIcon?.request === dispatch.request ? lateIcon.terminalReceivedAt : c?.landingSettledAt;
+        const windows = finite(landingEnd) ? [...phases, {
+          start: c.navigation?.at, end: landingEnd, sample: c.after, observer: c.landingResources?.observer, path: c.navigation?.path,
+        }] : phases;
+        const matches = windows.filter(({ start, end }) => finite(start) && finite(end) && iconClock?.dispatchedAfter(dispatch, start)
           && terminal.receivedAt <= end && end <= j.boundaries.terminalStartedAt);
         const { sample, observer, path } = matches[0] ?? {};
         // Home can begin before the old document leaves. The time window
@@ -397,7 +430,7 @@ export function reconcileNativeNetwork(evidence, documentNavigation = evidence.d
         need(matches.length === 1 && documents.length === 1 && defaultIconForDocument(dispatch, doc)
           && finite(sample.at) && sample.at <= doc.observedAt && doc.identityObservation.finishedAt <= j.boundaries.terminalStartedAt
           && j.realms.some((r) => r.realm === doc.realm && r.frame === doc.frame && r.loader === doc.loader && r.uniqueId === doc.identityObservation.uniqueId)
-          && (!finite(c?.landingSettledAt) || terminal.receivedAt <= c.landingSettledAt),
+          && (!finite(landingEnd) || terminal.receivedAt <= landingEnd),
         "Native-only icon attempt lacks an in-window action or landing document assignment");
       }
     }

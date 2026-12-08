@@ -6,7 +6,7 @@ import { settings, alertsFromReadback, nativeFailures, sha256 } from "./contract
 import { architecture, classifyDisabledPreloads, LeptosSubmitTeardownError, nativeDOM, nativeForm, NuxtSubmitTeardownError, observeLeptosSubmit, observeNuxtSubmit, observeNetwork, responseDocument,
   sanitizeNative, visibleDOM, observedContext, closeObservedContext } from "./observe.mjs";
 import { UpstreamAudit, reconcileUpstream, upstreamReadFailures } from "./upstream.mjs";
-import { reconcileRequests } from "./ledger.mjs";
+import { capturedLandingIconSettlement, reconcileRequests } from "./ledger.mjs";
 import { accountsForActionResources, astroEnhancedAction, cleanupObserved, cortenHoverReleaseAt, replayDocumentNavigation, replayJSReplacement,
   replayHotwireDocumentResources, replayLeptosDocumentResources, replaySvelteKitDocumentResources, unattributedCleanup,
   usesReplacementDocumentResources } from "./document-navigation.mjs";
@@ -550,7 +550,13 @@ export async function runJourney({ browser, app, base, profile, records, readbac
         }
       } : undefined;
       evidence.platformLifecycle = await lifecycle.finishObservation({ observationMs: settings.observationMs, realms: [...lifecycle.realms.keys()] }, beforeSeal);
-      if (evidence.nativeCleanup?.landingResources) evidence.nativeCleanup.terminalResources = await resources.checkpoint();
+      if (evidence.nativeCleanup?.landingResources) {
+        evidence.nativeCleanup.terminalResources = await resources.checkpoint();
+        // The existing document reads can deliver native-only network receipts
+        // after Playwright settles, but before terminal observation begins.
+        const icon = capturedLandingIconSettlement(evidence);
+        if (icon) evidence.nativeCleanup.landingIconSettlement = icon;
+      }
     }
     catch (error) { evidence.failures.push(`Platform terminal observation: ${error.message}`); }
     evidence.platformLifecycle ??= lifecycle?.snapshot() ?? null;
