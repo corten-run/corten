@@ -12,7 +12,7 @@ import { controlRequest, guardianSha256 } from "./cloud-control-runtime.mjs";
 import { digest, extractArchive } from "./cloud-local.mjs";
 import { remoteFiles } from "./cloud-remote.mjs";
 import { failedNativeArchive, failedNativeScript, groupedFailure, groupedPreplanFailure, verifyFailedNativeCustody,
-  retainedInvalidOwner, verifyFailedNativeRetirement } from "./cloud-retirement.mjs";
+  retainedInvalidOwner, verifyFailedNativeRetirement, verifyGroupedPreplanSourceArchive } from "./cloud-retirement.mjs";
 import { fleetChildOptions, historicalChildLocks, readFleet, reportBatch, verifyFleet } from "./fleet-verify.mjs";
 import { continuationAdmission } from "./group-continuation.mjs";
 import { registration } from "./test-fixtures/control-stream-fixture.mjs";
@@ -78,6 +78,30 @@ test("only explicit grouped preplan validation admits the empty wrapper and bind
   assert.equal(grouped.preplan, true);
   assert.deepEqual(failedNativeArchive(local, state, grouped), { retirementAllowed: true, roots });
   assert.throws(() => failedNativeArchive(local, state, { ...grouped, roots: roots.slice(0, 1) }), /preplan identity differs/);
+});
+
+test("preplan source binds the complete saved extraction to the exact archive", async (t) => {
+  const { local, state, metadata, wrapper } = await setup(t);
+  const path = join(local, "results.tgz");
+  const expected = groupedPreplanFailure(local, state);
+  assert.deepEqual(await verifyGroupedPreplanSourceArchive(local, state), expected);
+  for (const [label, entries, error] of [
+    ["exit 1 and a populated campaign", [...metadata.map((e) => e.name === "exit-code" ? { ...e, body: "1\n" } : e),
+      { name: "campaign/" }, { name: "campaign/plan.json", body: "{}" }], /archive member differs/],
+    ["exit 2 but a populated campaign", [...metadata, { name: "campaign/" }, { name: "campaign/plan.json", body: "{}" }], /ENOENT/],
+    ["a different failure line", [...metadata.map((e) => e.name === "run.log" ? { ...e, body: e.body.replace("native-entry", "remote-entry") } : e),
+      { name: "campaign/" }], /archive member differs/],
+    ["unextracted control evidence", [...metadata, { name: "campaign/" }, { name: "control/extra.json", body: "{}" }], /ENOENT/],
+    ["no campaign member", metadata, /extra archive members/],
+  ]) {
+    const mismatched = archive(entries);
+    writeFileSync(path, mismatched);
+    state.archiveSha256 = digest(mismatched);
+    assert.deepEqual(groupedPreplanFailure(local, state), expected, "legacy separate hashes still match");
+    await assert.rejects(verifyGroupedPreplanSourceArchive(local, state), error, label);
+  }
+  writeFileSync(path, wrapper.bytes); state.archiveSha256 = wrapper.sha;
+  assert.deepEqual(await verifyGroupedPreplanSourceArchive(local, state), expected);
 });
 
 for (const [label, options, error] of [

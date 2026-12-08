@@ -558,6 +558,23 @@ not sent can withdraw a saved intent and allow a fresh proof. Only this path
 can retire the exact host. It cannot qualify an attempt or make an unsettled
 attempt retryable.
 
+If the account check stops a monitored independent Fullstack Browser launch
+after its start and both initial unit reads settled, but before any marker
+request was sent, use the same collect preview and exact approval with
+`--recover-settled-bootstrap` instead. It requires the original local process
+tree to be gone, the recorded bootstrap calls to have exited zero, and the
+exact launch key. It runs one deadline-bound, registered read of the same
+unit. A cancellation that prevented SSH from starting withdraws only that
+unsent read; an acknowledged nonzero exit is recorded, and an unacknowledged
+exit retains custody and cannot retry. If the unit is live, collect returns
+without packing or deleting. If the unit is terminal, ordinary failed-setup
+collection still verifies the original archive, the exact unit, and fresh host
+proof before deleting. As with marker recovery, the DELETE account check
+precedes the intent, so a failed account check leaves a receipt that can be
+replaced on a fresh proof. A pending collection command or a definitive
+setup-proof refusal prevents another approval even in preview.
+This option does not retry startup, read the marker or register a monitor.
+
 For `offline-never-started` and `create-errored-contradicted` it adds fixed text
 naming the pinned route, `--collect --unused-bootstrap-known-hosts`; for
 `create-contradiction-unpublished` it names the custody step and the
@@ -887,6 +904,18 @@ to exclude the old ID, name and tag. A v3 receipt refusal at the last local
 check is a known unsent create: the controller clears the unchanged successor
 intent and a new round needs a new approval. This is not a way to retry
 collection or delete the old host.
+
+If the exact host was removed after an independently reviewed failure before
+the first campaign state, use `benchmark-external-failed-host/v4` with the v1
+fields and `await collectedPreplanFailureBinding(fleet)`. It verifies that the
+digest-pinned original wrapper matches its saved extraction, including exit 2
+from the exact native-entry command and an empty campaign. The complete monitor
+journal must match the saved registration and local closure. Keep the archive and
+operator proof. As with v1, the proof must bind the terminal host, stopped
+controller and exact absence, and the original locks stay untouched. Later
+admissions check the saved reservation, monitor, locks and receipt, and the
+same-account census, without reopening the archive or walking the extraction.
+This does not qualify the attempt, and does not authorize DELETE.
 
 The same receipt can record external cleanup of a monitored attempt that stopped
 after an accepted create but before binding the droplet. The original reservation
@@ -2042,6 +2071,9 @@ a reason to strand a terminal host whose entry failed before writing any data.
 If the job writes its exit marker before publishing its first campaign state,
 the monitor invalidates the stream rather than renewing an idle connection.
 This is a failure signal, not a terminal result or proof that deletion is safe.
+When native entry exits with a fixed `isolated-campaign-failed; stage=...`
+line, it identifies the last startup step entered, not the underlying cause.
+The diagnostic does not include the exception or any guest details.
 If an SSH or SFTP watcher raises an exception, its archived
 `control/watch-failure-<id>.json` records only the line in the archive's
 `control/helper.py`. Match the ID to the sealed ledger to find the failed check.
@@ -2306,6 +2338,15 @@ must either match or both match the pinned source digests for the opt-in Live
 runtime receipt change. The unmarked r191 job, packer and unit are identical
 across that change. All archive, launch, monitor and retirement checks still
 apply; this does not make r191 a result.
+
+For [#2956 Retire the sealed failed Fullstack Browser r196 host after the replay deadline](https://github.com/corten-run/corten/issues/2956),
+the same procedure admits the dedicated monitored Browser r196 measured at
+`dc8e204b97584b7bae75183cc4f0d3583e49f1e9`. Preview for r196 and require policy
+`r196-fullstack-browser-sealed-exit-one-retirement-only`, operation
+`observe-terminal-and-retire` and the exact `w196` root. Its replay deadline is
+not a terminal proof: the original archive and the two host observations must
+still agree on exit 1 and inactive work before DELETE. This retires the host
+without qualifying the run. No source-compatibility exception is granted.
 
 ### Earlier Failed Native Migrations
 
@@ -3017,6 +3058,15 @@ and unusedness. No POST/DELETE or failed enclosing operation is retried, and an
 existing deletion intent still permits only fresh absence reconciliation. Other
 commands, including a create's action GET, cannot use the account terminal reply.
 
+A failed exact `GET /v2/droplets/{id}` can also release the collect lock after
+an observed request or response failure closes all native provider resources
+and the owned worker exits cleanly within the original deadline. The parent
+binds the terminal reply to the pending exact GET, not to a create action or
+DELETE. The failed GET is neither proof of absence nor authority to delete.
+No provider call is retried here. A saved deletion intent stays in force and
+permits only absence confirmation on the next collect. An unconfirmed close,
+pending mutation, cancellation or deadline still retains custody.
+
 In the grouped launch worker, the fixed placement catalog GETs use the same private closure evidence for
 `request-error`, `response-error` and `response-aborted`. The failure must occur
 inside the original catalog deadline, all native requests, assigned sockets and
@@ -3106,11 +3156,15 @@ file's bytes, type, ownership and mode, atomically replaces it with the conditio
 on the binding, and reloads systemd. Neither condition stops an existing
 manager or changes SSH, PAM or session ownership.
 
-New monitored single-group continuation launches for JSON API and Fullstack
-Browser use fixed cloud-config with `ClientAliveInterval 10` and
-`ClientAliveCountMax 2` to help OpenSSH close connections whose clients no
-longer answer. This does not close healthy idle connections, and the job still
-requires zero root sessions. The operating system's running listener determines
+New monitored single-group continuation launches use fixed cloud-config with
+`ClientAliveInterval 10` for JSON API and `ClientAliveInterval 5` for Fullstack
+Browser. Both use `ClientAliveCountMax 2` to help OpenSSH close connections whose
+clients no longer answer. In a local Noble OpenSSH control, a suspended client
+left its session process for about 30 seconds at interval 10 and 15 seconds at
+interval 5 after the command finished. A responsive peer stayed open with
+either setting. The shorter Browser interval leaves room for the existing
+30-second bootstrap watcher; it does not replace a drain receipt or relax
+the root-session guard. The operating system's running listener determines
 whether keepalives take effect. The optional step follows the root-manager
 step in early `bootcmd`. Ubuntu orders that cloud-init service before `sshd.service`.
 The hook only runs while both the service and socket report inactive. It checks
@@ -3120,9 +3174,11 @@ installs them without replacing an existing file only after that check. A
 different include layout, a `Match` block, an unsupported directive spelling,
 an earlier drop-in or an unsuccessful check warns but does not fail cloud-init.
 The hook does not reload SSH or remove a published drop-in.
-The new host state records `sshKeepalive: true` so retirement binds the create
-payload, not whether the listener applied it. Existing hosts, offline handoff,
-and benchmark job, packer and unit bytes are unchanged.
+Host state records `sshKeepalive: "browser-5s"` for new monitored Browser
+allocations and `sshKeepalive: true` for the original 10-second policy, including
+existing Browser hosts. Retirement binds the corresponding create payload,
+not whether the listener applied it. Offline handoff and benchmark job, packer
+and unit bytes are unchanged.
 
 Both this handoff and the preceding `"after-start"` handoff keep the same
 quiet interval. The last login before the drain starts the
@@ -3279,8 +3335,10 @@ daemons, including fwupd, and application leaks still fail. Container, network,
 boot, participant and lifetime/resource gates are unchanged. Old inventories do
 not acquire proof from later observations: failed historical r21 stays invalid.
 
-Collection hashes the remote archive, reserves a download destination, preserves
-interrupted bytes and verifies SHA256 before extraction. A separate synced copy is
+Ordinary collection hashes the remote archive, checks the exact host for the
+transfer, then reserves a download destination before SFTP can start. A failed
+host lookup does not leave a download file. Collection preserves interrupted
+bytes and verifies SHA256 before extraction. A separate synced copy is
 kept as `results.tgz`. The original download remains retained too. A retry never
 replaces an unexplained download/archive. For an ordinary collect of a terminal
 unit with a closed monitor, the controller retains the original boot-bound hash

@@ -310,7 +310,8 @@ export function groupQualificationPassed(summary, reports, readCell = (cell) => 
 export async function launchNativeChromium(chromium) {
   const executable = chromium.executablePath();
   // Playwright otherwise launches Headless Shell, not the executable we record.
-  const browser = await chromium.launch({ headless: true, executablePath: executable });
+  const browser = await chromium.launch({ headless: true, executablePath: executable,
+    args: ["--enable-automation", "--disable-back-forward-cache"] });
   return { browser, executable };
 }
 

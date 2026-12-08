@@ -4,7 +4,8 @@ import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, readdirSync, readSync } from "node:fs";
 import { dirname, join, posix, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { digest, evidenceEnvelope, evidenceFileIdentity, fileHash, physical, pinEvidenceTree, regular, scanEvidenceLines, treeHash, verifiedEvidenceTree } from "./cloud-local.mjs";
+import { digest, evidenceEnvelope, evidenceFileIdentity, fileHash, physical, pinEvidenceTree, regular, scanEvidenceLines, treeHash,
+  verifiedEvidenceTree, verifyArchiveTree } from "./cloud-local.mjs";
 import { bootstrapMarker, remoteFiles } from "./cloud-remote.mjs";
 import { bootstrapWorkspaceScript, portableEvidenceSegment, savedLoadLayout, savedPlacement, stagedFleet, terminalUnit } from "./cloud-contract.mjs";
 import { absentLaunchRow, beforeAbsentLaunch, preloginUserDataFor, unitQuery } from "./cloud-options.mjs";
@@ -231,6 +232,10 @@ function preplanGroup(local, state, readGrouped = groupedFailure) {
 
 function originalFailedWrapper(local, state, verifyTree = verifyEvidenceTree, exit = 2) {
   assert.equal(fileHash(join(local, "results.tgz")), state.archiveSha256, "original failed archive changed");
+  return originalFailedExtraction(local, state, verifyTree, exit);
+}
+
+function originalFailedExtraction(local, state, verifyTree, exit) {
   const extracted = join(local, state.evidence); physical(extracted);
   const subtrees = verifyTree(extracted, state.evidenceSha256, "original failed extraction changed");
   assert.ok(regular(join(extracted, "exit-code"), 16).equals(Buffer.from(`${exit}\n`)), "custody requires the saved failure exit, not a successful report");
@@ -261,6 +266,18 @@ export function groupedPreplanFailure(local, state) {
   return grouped;
 }
 
+// Only v4 SOURCE binding needs to compare archive contents with the extraction.
+// The stopped-owner, receipt replay and admission checks keep their existing APIs.
+export async function verifyGroupedPreplanSourceArchive(local, state) {
+  const grouped = preplanGroup(local, state), archive = join(local, "results.tgz"), identity = evidenceFileIdentity(archive);
+  const wrapper = originalFailedExtraction(local, state, verifiedEvidenceTree, 2);
+  verifyPreplanArchive(wrapper, state);
+  await verifyArchiveTree(archive, wrapper.extracted, state.archiveSha256);
+  wrapper.subtrees.unchanged();
+  assert.ok(evidenceFileIdentity(archive) === identity, "original failed archive changed during source binding");
+  return grouped;
+}
+
 export const handoffRetirementPolicy = "grouped-handoff-failure-existing-custody-only";
 export const failedExitOneAttempts = Object.freeze([
   Object.freeze({ round: "r78", group: "client-heavy", commit: "7c13920f87b6baa6c7f967027d2eff9358201e4c",
@@ -269,6 +286,8 @@ export const failedExitOneAttempts = Object.freeze([
     policy: "r175-fullstack-browser-sealed-exit-one-retirement-only" }),
   Object.freeze({ round: "r191", group: "fullstack-browser", commit: "b89c0b7d9d480ff69c54859276441c42c110bf3b",
     policy: "r191-fullstack-browser-sealed-exit-one-retirement-only" }),
+  Object.freeze({ round: "r196", group: "fullstack-browser", commit: "dc8e204b97584b7bae75183cc4f0d3583e49f1e9",
+    policy: "r196-fullstack-browser-sealed-exit-one-retirement-only" }),
 ]);
 export const isFailedExitOnePolicy = (policy) => failedExitOneAttempts.some((attempt) => attempt.policy === policy);
 export function failedExitOneScope(s) {
@@ -1822,6 +1841,23 @@ export function setupWatcherFailures(state, local) {
     failures.push({ sequence: rows[0].request.sequence, id, failureSha256: digest(bytes) });
   }
   return failures.sort((a, b) => a.sequence - b.sequence).map(({ id, failureSha256 }) => ({ id, failureSha256 }));
+}
+
+// Preview may classify the last command from the saved marker and watcher
+// records. Only collect verifies the archive and uses a fresh proof to retire.
+export function setupProofRefused(state, local, exit, failures) {
+  const rows = state.control.ledger, last = rows.at(-1);
+  if (last?.setupProofRejected) return true;
+  if (!(last?.localTerminal && last.code > 0 && last.code < 255 && last.request.epoch === "collection"
+    && last.request.invocation.channel === "ssh" && state.evidence)) return false;
+  if (exit === undefined) {
+    const extracted = join(local, state.evidence); physical(extracted);
+    const marker = regular(join(extracted, "exit-code"), 16).toString("utf8");
+    exit = Number(marker.trim());
+    assert.ok(Number.isInteger(exit) && exit >= 1 && exit <= 255 && marker === `${exit}\n`, "nonzero setup exit required");
+    failures = setupWatcherFailures(state, local);
+  }
+  return last.request.invocation.requestSha256 === digest(`set -euo pipefail\n${terminalSetupScript(state, exit, rows.length - 1, failures)}\n`);
 }
 
 // The common tooling marker does not prove native entry. Retirement still
