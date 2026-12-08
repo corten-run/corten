@@ -1314,10 +1314,11 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// A piece is what had arrived of the body, to the body's end or its chunk's; the line that
     /// ends a chunked body, with its trailers, is a piece of its own. Where a read of this
     /// connection's filled what it was offered and ended inside a chunk, or inside a body of a
-    /// known length, so that more of it may wait unread (`cut`), what follows to the chunk's end
-    /// (or the body's) is the same piece: hyper, whose reads are longer, would have had it in one.
-    /// hyper's pieces end where its own reads do too, which this does not follow: the bound in
-    /// bytes is in their place.
+    /// known length, so that more of it may wait unread (`cut`), what the next read brings of the
+    /// chunk (or the body) is the same piece, as hyper's longer reads could have had it in one;
+    /// the piece goes on while reads are cut, and one that is not ends it. hyper's pieces end
+    /// where its own reads do too, which this does not follow: the bound in bytes is in their
+    /// place.
     ///
     /// A body found wrong, or cut short by its client's end, in the piece hyper would have read
     /// ahead of the app (the first of two) ends the connection without a word in the answer:
