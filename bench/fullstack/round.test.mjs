@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -797,7 +797,13 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       'printf "scp %s\\n=====\\n" "$*" >> "$FAKE_LOG"',
       "for last; do :; done",
       'eval "src=\\${$(($# - 1))}"',
-      'case "$src" in *:/tmp/results.tgz) cp "$FAKE_REMOTE/results.tgz" "$last" ;; *) cp "$src" "$FAKE_REMOTE$(printf "%s" "${last#*:}")" ;; esac',
+      'case "$src" in',
+      '  *:/tmp/results.tgz) cp "$FAKE_REMOTE/results.tgz" "$last" ;;',
+      '  *) if [ -n "$FAKE_UPLOAD_HOOK" ]; then sh "$FAKE_UPLOAD_HOOK" || exit 1; fi',
+      '     if [ -n "$FAKE_UPLOAD_INTERRUPT" ]; then kill -s INT "$PPID"; exit 23; fi',
+      '     [ -z "$FAKE_UPLOAD_FAIL" ] || exit 23',
+      '     cp "$src" "$FAKE_REMOTE$(printf "%s" "${last#*:}")" || exit 1 ;;',
+      'esac',
       'if [ -n "$FAKE_PROGRESS_AFTER_COPY" ]; then printf "t finished %s\\n" "$FAKE_PROGRESS_AFTER_COPY" > "$FAKE_REMOTE/bench/bench/fullstack/results-r1.progress"; fi',
       'if [ -n "$FAKE_COPY_HOOK" ]; then sh "$FAKE_COPY_HOOK" || exit 1; fi',
       'if [ -d "$FAKE_READY_RESULT" ]; then mkdir -p "$(dirname "$FAKE_RESULT")" && mv "$FAKE_READY_RESULT" "$FAKE_RESULT" || exit 1; fi',
@@ -902,6 +908,39 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       assert.ok(!r.started, what);
       assert.ok(!r.calls.some((c) => c.startsWith("scp ")), what);
     };
+    // On another host the launch lock does not apply. Run its controller against the same
+    // local checkout after the first archive was checked, but before its transfer reads it.
+    const peerHost = join(root, "other-host"), localResults = join(fullstack, "results");
+    const uploadHook = join(root, "other-host-while-uploading"), peerOutput = join(root, "other-host-output");
+    const sentinel = "source-for-upload.txt", source = join(tree, sentinel);
+    const sharing = prepare({ fast: true, fake: { FAKE_UPLOAD_HOOK: uploadHook } });
+    cpSync(remote, peerHost, { recursive: true });
+    writeFileSync(source, "first archive\n");
+    writeFileSync(uploadHook, [
+      `printf 'second archive\\n' > ${quote(source)}`,
+      `env -u FAKE_UPLOAD_HOOK FAKE_REMOTE=${quote(peerHost)} FAKE_LOG=${quote(join(root, "other-host-calls"))} FAKE_SYSTEMCTL_LOG=${quote(join(root, "other-host-units"))} ${quote(process.execPath)} ${quote(join(fullstack, "droplet.mjs"))} r1 --host 203.0.113.10 --detach > ${quote(peerOutput)} 2>&1`,
+    ].join("\n"));
+    const uploaded = outcome(spawnSync(process.execPath, sharing.argv, { ...sharing.options, timeout: 120_000 }));
+    assert.match(readFileSync(peerOutput, "utf8"), /running round r1/);
+    assert.equal(uploaded.status, 0, uploaded.stdout + uploaded.stderr);
+    assert.ok(uploaded.started);
+    assert.equal(readFileSync(join(remote, "bench", sentinel), "utf8"), "first archive\n");
+    assert.equal(readFileSync(join(peerHost, "bench", sentinel), "utf8"), "second archive\n");
+    assert.deepEqual(readdirSync(localResults).filter((name) => name.startsWith(".upload")), []);
+
+    const failedUpload = launch({ fast: true, fake: { FAKE_UPLOAD_FAIL: "1" } });
+    assert.notEqual(failedUpload.status, 0, failedUpload.stdout);
+    assert.equal(failedUpload.calls.filter((c) => c.startsWith("scp ")).length, 3);
+    assert.ok(!failedUpload.started);
+    assert.deepEqual(readdirSync(localResults).filter((name) => name.startsWith(".upload")), []);
+
+    const cancelled = launch({ fast: true, fake: { FAKE_UPLOAD_INTERRUPT: "1" } });
+    assert.equal(cancelled.status, 130, cancelled.stdout + cancelled.stderr);
+    assert.ok(!cancelled.started);
+    assert.ok(target(), "the SIGINT path must retain the remote launch lock");
+    assert.deepEqual(readdirSync(localResults).filter((name) => name.startsWith(".upload")), []);
+    rmSync(source);
+
     for (const extra of [["--from", "count"], []]) {
       // The same boot: refused, with the progress file as it was, nothing uploaded or started, and
       // the lock released.
