@@ -1054,8 +1054,9 @@ function externalFailureBinding(fleet, { orphaned, stoppedAuditWait, collectedPr
     : !retainedInvalidOwner(local, state));
   if (historical || collectedPreplan) assert.ok(stopped, "external failure requires the original stopped batch owner");
   if (recovery) assert.ok(stoppedAuditOwners(), "external audit wait custody changed during replay");
-  assert.ok(stopped && (collectedPreplan || sameReportBatch(batch, readBatch())
-    && (recovery ? locks.every((lock) => stillSame(lock, lockEvidence(lock.path))) : sameChildLocks(local, locks)))
+  assert.ok(stopped && (collectedPreplan
+    || (recovery ? locks.every((lock) => stillSame(lock, lockEvidence(lock.path))) : sameChildLocks(local, locks))
+    && sameReportBatch(batch, readBatch()))
     && isDeepStrictEqual(monitorFiles, monitor()) && stateSha256 === readGroup(fleet, group).stateSha256
     && isDeepStrictEqual(interruptedBytes, interrupted()) && !hasConflict(),
     "external failure custody changed or recovery is active");

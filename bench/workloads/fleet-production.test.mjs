@@ -1817,6 +1817,34 @@ test("pre-campaign receipt accepts only a reused PID that postdates its settled 
   await assert.rejects(claim(processStart), /ENOENT|closed monitor lease/);
 });
 
+test("orphaned receipt refuses a batch-owner change during the final child-lock rescan", async (t) => {
+  const p = fixture(t, "ssh-late", "json-api"), round = "r20";
+  p.deps.plan = (options, deps) => productionPlan(options, { ...deps, roleCheck: () => [] });
+  fs.writeFileSync(path.join(p.h.base, "index.json"), "[]");
+  const { old, local } = await externalFailureFixture(p).seed("json-api", round, false, true);
+  const fleet = readFleet(old, round), batch = path.join(old, ".fleet-operation.lock"), child = path.join(local, "operation.lock");
+  const original = fs.readFileSync(batch);
+  const open = fs.openSync;
+  for (const [lastRead, read] of [[3, () => externalFailedHostBinding(fleet, { orphaned: true })],
+    [2, () => readExternalFailedHost(fleet)]]) {
+    let reads = 0;
+    const mock = t.mock.method(fs.default, "openSync", (file, ...args) => {
+      if (file === child && ++reads === lastRead)
+        fs.writeFileSync(batch, JSON.stringify({ ...JSON.parse(original), pid: process.pid }));
+      return open(file, ...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      assert.throws(read, /external failure custody changed or recovery is active/);
+      assert.equal(reads, lastRead);
+    } finally {
+      mock.mock.restore();
+      syncBuiltinESMExports();
+      fs.writeFileSync(batch, original);
+    }
+  }
+});
+
 test("retained orphan receipt survives a proved reuse of its stopped Windows owner PID", { timeout: 60000 }, async (t) => {
   const p = fixture(t, "ssh-late", "hardening"), root = p.h.base;
   p.deps.plan = (options, deps) => productionPlan(options, { ...deps, roleCheck: () => [] });
