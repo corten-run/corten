@@ -2193,6 +2193,10 @@ test("path traversal, network/device/ADS paths and linked evidence cannot be rea
   symlinkSync(join(f.folder, "captures"), alias, process.platform === "win32" ? "junction" : "dir");
   assert.equal(f.check().outcome, "invalid", "junction/reparse subtree forbidden");
   assert.equal(validateSaved({ folder: alias, round: "w1", commit }).outcome, "invalid", "linked root forbidden"); unlinkSync(alias);
+  const nested = join(f.folder, "captures", "nested-link");
+  symlinkSync(dirname(f.folder), nested, process.platform === "win32" ? "junction" : "dir");
+  try { assert.equal(f.check().outcome, "invalid", "linked descendant cannot be enumerated"); }
+  finally { unlinkSync(nested); }
   const rootLink = f.folder + "-link";
   symlinkSync(dirname(f.folder), rootLink, process.platform === "win32" ? "junction" : "dir");
   try { assert.equal(validateSaved({ folder: join(rootLink, basename(f.folder)), round: "w1", commit }).outcome, "invalid", "linked ancestor of an otherwise valid full inventory forbidden"); }
