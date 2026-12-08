@@ -1460,6 +1460,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
     const prepareSuiteCollection = (/** @type {"live" | "harden" | "browser"} */ suite) => {
       const { argv, options } = prepare({ collect: true, fast: true, log: suite === "browser" ? "browser suite done\n" : done });
       argv.push("--suite", suite);
+      options.env.FAKE_DOCTL_LIST = `4242 corten-bench-${suite}-r1 203.0.113.9`;
       for (const app of [suite === "live" ? "live" : "fullstack", ...(suite === "browser" ? ["browser"] : [])]) {
         const dir = join(remote, "bench", "bench", app);
         const result = join(dir, "results", "r1");
