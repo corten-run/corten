@@ -913,8 +913,10 @@ rules something out.
    `App::max_connections` stays unbounded unless set, as Kestrel's is: Corten cannot tell how much
    memory the process has to spare or how many connections its traffic needs, and a cap chosen for
    one host refuses real visitors on a larger one or does not protect a smaller one. The guide gives
-   what each connection may hold and the peak repeated floods reach, so an app exposed directly sets
-   it from its container's memory; a proxy in front bounds connections and heads before they reach
+   what each connection may hold and the peak repeated floods reach. The historical hyper head
+   measurements do not cover Corten's own connection retaining a buffer grown for an earlier
+   request body (see [the connection budget](guide/app.md#connection-budget)). An app exposed
+   directly sets the cap from its container's memory; a proxy in front bounds connections and heads before they reach
    the app. The process's file-descriptor limit is not a memory budget and includes the app's own
    files and outbound sockets. The starter does not choose a cap without a deployment budget
    ([#2603 Decide whether serve caps connections by default: slow readers and undeadlined bodies are bounded only by max_connections](https://github.com/corten-run/corten/issues/2603)).

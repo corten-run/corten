@@ -57,9 +57,10 @@
 //! given and not taken, which is a part of a read. hyper reads one piece further: it keeps a
 //! piece ready beyond what the app has taken. A body the app drops unfinished is the one case in
 //! which the connection reads with nobody asking, to find whether the body ends within what its
-//! client has already sent (`super::Conn::pass`): at most two pieces and 24 KiB, never waiting.
-//! If it does not, nothing more is parsed, and while that request's answer waits the connection
-//! reads and drops at most 24 KiB more as it comes, to learn of its client's end or a reset
+//! client has already sent (`super::Conn::pass`). Reuse requires finding the end within two
+//! pieces and 24 KiB without waiting. The last read may bring in more than that threshold.
+//! If reuse is refused, nothing more is parsed. While that request's answer waits, the
+//! connection reads and drops at most 24 KiB more as it comes, to learn of its client's end or a reset
 //! (`super::Conn::poll_left`). For a 4 MiB body sent at once that is 55,808 bytes read in all,
 //! its head's reads included (a test holds the count).
 

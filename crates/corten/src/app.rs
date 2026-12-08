@@ -1301,10 +1301,12 @@ impl<M: Middleware> App<M> {
     /// lines before it, and is longer than any registered method gets `501 Not Implemented`
     /// instead, as HTTP asks of a method longer than any the server implements ([the guide's
     /// rule](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#cortens-own-connection),
-    /// item 18). It also bounds a chunked body's trailers. With [`App::header_timeout`] and [`App::max_connections`] it
-    /// bounds what clients that never finish a request can hold. Raise it for an app whose
-    /// requests carry more (many or large cookies, long query strings); a request also has at
-    /// most 100 headers.
+    /// item 18). It also bounds a chunked body's trailers. This limit is not a connection
+    /// memory limit: Corten's own connection can retain a read buffer grown for a previous
+    /// body (up to 256 KiB for body reads) while waiting for the rest of the next head.
+    /// [`App::header_timeout`] bounds that wait and [`App::max_connections`] bounds how many
+    /// connections can wait. Raise the head limit for an app whose requests carry more
+    /// (many or large cookies, long query strings); a request also has at most 100 headers.
     pub fn max_request_head(mut self, bytes: usize) -> Self {
         assert!(bytes > 0, "corten: max_request_head is at least 1 byte");
         self.connections.head = bytes;

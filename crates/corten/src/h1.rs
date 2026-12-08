@@ -19,10 +19,11 @@
 //! from the answer's body (an echo), or from a task that outlived both, in which case the next
 //! request is read only when that body has ended. A client that waits to be told to send
 //! (`Expect: 100-continue`) is told when the app first asks, and never once any of the answer
-//! is written. A body the app dropped unfinished is read past only as far as [`PASSED`] bytes
-//! and two pieces that had arrived, without waiting ([`Conn::pass`], hyper's rule); otherwise
-//! the connection ends with that request's answer, and nothing more is parsed: while that answer
-//! waits, at most [`PASSED`] bytes more are read and dropped, to learn of the client's end or a
+//! is written. Without waiting, [`Conn::pass`] checks whether a body the app dropped ends
+//! within [`PASSED`] bytes and two pieces, so it can keep the connection. The last read
+//! can bring more than the reuse threshold. If the check does not find an end within the
+//! limits, the connection ends with that request's answer, and nothing more is parsed: while
+//! that answer waits, at most [`PASSED`] bytes more are read and dropped, to learn of the client's end or a
 //! reset ([`Conn::poll_left`]): 55,808 bytes read in all, head included, for a short head and a
 //! large body sent at once. A body that is not framed as its head said, or whose client
 //! closed its side before its end, fails the app's read, and the connection ends with that
@@ -569,9 +570,9 @@ impl SwitchRequest {
 /// What a client that waits to be told to send its body is told (`Expect: 100-continue`), as
 /// hyper writes it.
 const GO_ON: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
-/// How many bytes of a body its app dropped are read past, at the most, to keep the connection
-/// ([`Conn::pass`]): as many as hyper's first two reads hold (8 KiB, then 16 KiB), which is what
-/// hyper reads past for a request sent whole on a new connection.
+/// How many bytes of a dropped body [`Conn::pass`] can parse and still keep the connection.
+/// The last read can bring more bytes than this. The threshold equals hyper's first two
+/// reads (8 KiB, then 16 KiB).
 const PASSED: usize = 8_192 + 16_384;
 /// How long an answer may wait with nothing written once its client's end is known, or an
 /// abandoned upload has been read past as far as it is ([`Conn::poll_quiet`]), where
