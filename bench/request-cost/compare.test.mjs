@@ -187,7 +187,7 @@ const { releaseReadings, releaseReport } = release;
 const legacy = (name) => {
   if (!name.startsWith("prefill-")) {
     const body = '{"title":"Not Found","status":404}';
-    return Buffer.from(`HTTP/1.1 404 Not Found\r\ncontent-type: application/problem+json\r\ncontent-length: ${body.length}\r\nvary: accept-encoding\r\ndate: -\r\n\r\n${body}`);
+    return Buffer.from(`HTTP/1.1 404 Not Found\r\ncontent-type: application/problem+json\r\ncontent-length: ${body.length}\r\n${name.startsWith("connect-") ? "connection: close\r\n" : ""}vary: accept-encoding\r\ndate: -\r\n\r\n${body}`);
   }
   const [head, doc] = answer(name).toString("latin1").split("\r\n\r\n");
   const body = name === "prefill-f32" ? doc.replace('value="335545.10"', 'value="335545.09"') : doc.replace('value="0.35"', 'value="0"');

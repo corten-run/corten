@@ -9,7 +9,7 @@ import { isDeepStrictEqual } from "node:util";
 import { figure, readings, unsupported } from "./compare.mjs";
 import { checkIdleSample } from "./figures.mjs";
 import { REFUSAL } from "./own-http1.mjs";
-import { connect, start } from "./probe.mjs";
+import { connect, sendEach, start } from "./probe.mjs";
 import { cases, masked } from "./requests.mjs";
 import { differences, normalizedReleaseAnswer, releaseAnswer, releaseMarkers, verifyDeclaredDifference } from "./release-differences.mjs";
 
@@ -118,20 +118,24 @@ export async function captureChanges(base, side, binary, cpu, directory, collect
     const probe = await start(binary, configuration, { cpu, port, deadline });
     let first;
     try {
-      const connection = await connect(name, port, undefined, deadline);
-      try {
-        for (let i = 0; i < 3; i += 1) {
-          connection.write(request(port));
-          const bytes = await connection.answer();
-          const { why } = releaseAnswer(base, side, name, bytes);
-          assert.equal(why, null, `${side} ${name}: ${why}`);
-          const clean = masked(bytes);
-          first ??= clean;
-          assert.ok(first.equals(clean), `${side} ${name}: answer not repeatable`);
+      if (cases[name].turnover) {
+        first = await sendEach(name, port, 3, 10_000, { deadline, check: (n, bytes) => releaseAnswer(base, side, n, bytes) });
+      } else {
+        const connection = await connect(name, port, undefined, deadline);
+        try {
+          for (let i = 0; i < 3; i += 1) {
+            connection.write(request(port));
+            const bytes = await connection.answer();
+            const { why } = releaseAnswer(base, side, name, bytes);
+            assert.equal(why, null, `${side} ${name}: ${why}`);
+            const clean = masked(bytes);
+            first ??= clean;
+            assert.ok(first.equals(clean), `${side} ${name}: answer not repeatable`);
+          }
+          await connection.finishCapture();
+        } finally {
+          connection.socket.destroy();
         }
-        await connection.finishCapture();
-      } finally {
-        connection.socket.destroy();
       }
     } finally {
       await probe.stop();

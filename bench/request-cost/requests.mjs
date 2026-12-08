@@ -212,12 +212,12 @@ const off = {
     request: (port) => Buffer.from(`OPTIONS * HTTP/1.1\r\nHost: localhost:${port}\r\n\r\n`),
   },
   "connect-tunnel": {
-    configuration: "api", status: 501, body: "Not implemented.",
-    request: (port) => Buffer.from(`CONNECT localhost:${port} HTTP/1.1\r\nHost: localhost:${port}\r\n\r\n`),
+    configuration: "api", turnover: "close", status: 501, body: "Not implemented.",
+    request: (port) => Buffer.from(`CONNECT localhost:${port} HTTP/1.1\r\nHost: localhost:${port}\r\nConnection: close\r\n\r\n`),
   },
   "connect-portless": {
-    configuration: "api", status: 400, body: "Bad request.", type: "text/plain; charset=utf-8",
-    request: (port) => Buffer.from(`CONNECT localhost HTTP/1.1\r\nHost: localhost:${port}\r\n\r\n`),
+    configuration: "api", turnover: "close", status: 400, body: "Bad request.", type: "text/plain; charset=utf-8",
+    request: (port) => Buffer.from(`CONNECT localhost HTTP/1.1\r\nHost: localhost:${port}\r\nConnection: close\r\n\r\n`),
   },
   "empty-leading-lines": {
     configuration: "api", turnover: "close", body: "3",

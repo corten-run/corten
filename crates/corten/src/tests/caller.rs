@@ -1181,6 +1181,23 @@ async fn a_sign_in_page_that_needs_a_caller_is_an_error_not_a_loop() {
     assert!(!res.contains_key("location") && !body.contains("itself"), "the message stays in the log: {body}");
 }
 
+#[tokio::test]
+async fn a_connect_sign_in_refusal_always_uses_an_http_redirect() {
+    for (mode, destination) in [("action", "/sign-in"), ("nav", "https://login.example/sign-in"), ("page", "/sign-in#again")] {
+        let refused = crate::router::any(move || async move {
+            let mut res = StatusCode::UNAUTHORIZED.into_response();
+            res.extensions_mut().insert(crate::caller::SignIn(http::HeaderValue::from_static(destination)));
+            res
+        });
+        // Exercise error formatting in the router, without an upgrade or a network peer.
+        let router = App::new(Routes::from(Table::new().route("/private", refused))).router();
+        let (status, headers, _) = guarded(&router, "CONNECT", "/private", None, &[("corten", mode)]).await;
+        assert_eq!(status, StatusCode::SEE_OTHER, "{mode}");
+        assert_eq!(headers["location"], destination);
+        assert!(!headers.contains_key("corten-location"));
+    }
+}
+
 /// A handler's own refusal is answered as an extractor's is (#890): a sign-in is a redirect for a
 /// browser, a `corten-location` for the runtime's form and a 401 problem for a data client.
 /// `with_status` makes it a plain failure at that status, which says the refusal's message.

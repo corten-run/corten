@@ -42,7 +42,7 @@
 //!
 //! An HTTP/1.0 request opts in to keeping the connection with an exact `keep-alive` token.
 //! A `close` token in any `Connection` line takes precedence. Only HTTP/1.1 can offer a
-//! protocol switch, and this connection does not open `CONNECT` tunnels.
+//! protocol switch or open a tunnel for a registered [`crate::App::connect`] endpoint.
 //!
 //! The answer's head is written as hyper 1.12 writes it (`proto/h1/role.rs`, `Server::encode`,
 //! and `proto/h1/conn.rs`, `enforce_version`): names in lower case in the order the map gives
@@ -163,6 +163,17 @@ pub(crate) struct Head {
     pub parts: http::request::Parts,
     /// The connection may go on to another request after this one.
     pub keep_alive: bool,
+    /// A possible protocol switch, and whether the client still expects 100 Continue.
+    offer: Option<bool>,
+}
+
+impl Head {
+    #[inline]
+    pub(crate) fn offer(&mut self, switch: &mut Option<super::SwitchRequest>, tunnels: bool) {
+        if let Some(expects) = self.offer {
+            switch_request(switch, &mut self.parts, expects, tunnels);
+        }
+    }
 }
 
 /// What a head says of its request's body.
@@ -324,7 +335,6 @@ pub(crate) fn build(
     indices: &[Indices],
     cached: &mut Option<HeaderMap>,
     body: &mut Option<Said>,
-    switch: &mut Option<super::SwitchRequest>,
 ) -> Result<Head, Refusal> {
     let Scanned { method, target, http11, .. } = scanned;
     let target = bytes.slice(target.0..target.1);
@@ -421,20 +431,22 @@ pub(crate) fn build(
         Version::HTTP_10
     };
     parts.headers = headers;
-    if may_switch {
-        switch_request(switch, &mut parts, expects && framing != Framing::None);
-    }
-    Ok(Head { parts, keep_alive })
+    Ok(Head { parts, keep_alive, offer: may_switch.then_some(expects && framing != Framing::None) })
 }
 
 #[cold]
 #[inline(never)]
-fn switch_request(switch: &mut Option<super::SwitchRequest>, parts: &mut http::request::Parts, expects: bool) {
+fn switch_request(switch: &mut Option<super::SwitchRequest>, parts: &mut http::request::Parts, expects: bool, tunnels: bool) {
     *switch = if parts.method == Method::CONNECT {
-        parts.extensions.insert(crate::access::NativeConnect);
-        Some(super::SwitchRequest::Connect)
+        parts.extensions.insert(crate::access::WireConnect);
+        if tunnels && parts.version == Version::HTTP_11 && parts.uri.authority().is_some() && parts.uri.scheme().is_none() {
+            let refusal = crate::upgrade::tunnel_framing(&parts.headers);
+            Some(super::SwitchRequest::Offered(crate::upgrade::Offered::for_tunnel(&mut parts.extensions, refusal)))
+        } else {
+            Some(super::SwitchRequest::Connect)
+        }
     } else if parts.method == Method::GET && parts.version == Version::HTTP_11 {
-        crate::upgrade::Offered::from_upgrade(&parts.headers, &mut parts.extensions, expects).map(super::SwitchRequest::Upgrade)
+        crate::upgrade::Offered::from_upgrade(&parts.headers, &mut parts.extensions, expects).map(super::SwitchRequest::Offered)
     } else {
         None
     };
@@ -948,7 +960,7 @@ mod tests {
             let bytes = Bytes::from(format!("{method} {target} HTTP/1.1\r\nHost: localhost\r\n\r\n"));
             let mut indices = Vec::new();
             let scanned = scan(&bytes, 1024, &mut indices).unwrap().unwrap();
-            let result = build(&bytes, scanned, &indices, &mut None, &mut None, &mut None);
+            let result = build(&bytes, scanned, &indices, &mut None, &mut None);
             let expected = http::Uri::from_maybe_shared(Bytes::from_static(target.as_bytes())).map_err(|_| Refusal::Bad);
             let text = |uri: &http::Uri| uri.path_and_query().map(|both| both.as_str().to_owned());
             let expected = expected.map(|uri| (Method::from_bytes(method.as_bytes()).unwrap(), text(&uri), uri));
@@ -1017,6 +1029,22 @@ mod tests {
     }
 
     #[test]
+    fn only_an_opted_in_app_builds_a_tunnel_offer() {
+        let bytes = Bytes::from_static(b"CONNECT peer.example:443 HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        for tunnels in [false, true] {
+            let mut indices = Vec::new();
+            let scanned = scan(&bytes, 1024, &mut indices).unwrap().unwrap();
+            let mut switch = None;
+            build(&bytes, scanned, &indices, &mut None, &mut None).unwrap().offer(&mut switch, tunnels);
+            assert!(if tunnels {
+                matches!(switch, Some(super::super::SwitchRequest::Offered(offer)) if offer.tunnel)
+            } else {
+                matches!(switch, Some(super::super::SwitchRequest::Connect))
+            });
+        }
+    }
+
+    #[test]
     fn only_an_http_1_1_get_can_offer_a_switch() {
         for method in ["GET", "POST", "CONNECT"] {
             for version in ["HTTP/1.0", "HTTP/1.1"] {
@@ -1025,10 +1053,18 @@ mod tests {
                     let mut indices = Vec::new();
                     let scanned = scan(&sent, 1024, &mut indices).unwrap().unwrap();
                     let mut switch = None;
-                    build(&sent, scanned, &indices, &mut None, &mut None, &mut switch).unwrap();
+                    build(&sent, scanned, &indices, &mut None, &mut None).unwrap().offer(&mut switch, true);
                     let offers = method == "GET" && version == "HTTP/1.1" && name != "x-upgrade";
-                    assert_eq!(matches!(switch, Some(super::super::SwitchRequest::Upgrade(_))), offers, "{sent:?}");
-                    assert_eq!(matches!(switch, Some(super::super::SwitchRequest::Connect)), method == "CONNECT", "{sent:?}");
+                    assert_eq!(
+                        matches!(&switch, Some(super::super::SwitchRequest::Offered(offer)) if !offer.tunnel),
+                        offers,
+                        "{sent:?}"
+                    );
+                    assert_eq!(
+                        switch.as_ref().is_some_and(super::super::SwitchRequest::connect),
+                        method == "CONNECT",
+                        "{sent:?}"
+                    );
                 }
             }
         }
@@ -1043,7 +1079,7 @@ mod tests {
             let mut indices = Vec::new();
             let scanned = scan(&head, 1 << 16, &mut indices).unwrap().unwrap();
             let mut body = None;
-            build(&head, scanned, &indices, &mut None, &mut body, &mut None).map(|head| {
+            build(&head, scanned, &indices, &mut None, &mut body).map(|head| {
                 let lengths = head.parts.headers.get_all(header::CONTENT_LENGTH).iter().count();
                 let (framing, expects) = body.map_or((Framing::None, false), |said| (said.framing, said.expects));
                 (framing, head.keep_alive, expects, lengths)
