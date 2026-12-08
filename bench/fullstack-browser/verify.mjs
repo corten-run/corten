@@ -9,17 +9,19 @@ import { isDeepStrictEqual } from "node:util";
 import { alertsFromReadback, candidates, nativeFailures, parseOptions, retainedFamilies, schema, settings, sha256, validateTargets } from "./contract.mjs";
 import { exportBrowserCaptures } from "./capture.mjs";
 import { recordSchema, cellReader, cellRecordName } from "./cell-records.mjs";
-import { reconcileNativeNetwork, reconcileRequests, semanticRequestKey } from "./ledger.mjs";
-import { cleanupObserved, replayDocumentNavigation, replayJSReplacement } from "./document-navigation.mjs";
+import { readbackEntries, reconcileNativeNetwork, reconcileRequests, semanticRequestKey } from "./ledger.mjs";
+import { lateHomeFailure, replayCanceledHomeClose, replayLateHomeTail } from "./late-home.mjs";
+import { accountsForActionResources, cleanupObserved, oldHomeCancellation, replayDocumentNavigation, replayJSReplacement,
+  replayHotwireDocumentResources, replayLeptosDocumentResources, replaySvelteKitDocumentResources, usesReplacementDocumentResources } from "./document-navigation.mjs";
 import { reconcileUpstream } from "./upstream.mjs";
 import { classifyNoJSRequests, replacedRealm, validatePlatformRetirement } from "./lifecycle.mjs";
-import { navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, writeDestination } from "./navigation.mjs";
+import { expectedMutationBaseline, fallbackProbeKinds, leptosActionProbesProved, leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtSubmitMissing, writeDestination } from "./navigation.mjs";
 import { records as fixtureRecords } from "../marketplace/fixtures.mjs";
 import { comparePage } from "../marketplace/check.mjs";
 import { labels } from "../marketplace/records.mjs";
 import { createBrowserPlan } from "../workloads/browser.mjs";
 import { validateBindingArtifact } from "./binding-artifact.mjs";
-import { replayActionBinding, validateBindingWindow, validateBindingClockPhase } from "./binding-window.mjs";
+import { nuxtActionWriteEndpoint, replayActionBinding, validateBindingWindow, validateBindingClockPhase } from "./binding-window.mjs";
 import { openEvidence, encoded } from "./native-evidence.mjs";
 import { replaySource, replayBuildContext, replayTools } from "./native-source.mjs";
 import { replayExecution } from "./native-execution.mjs";
@@ -232,7 +234,7 @@ function storeReads(e, profile, summary, app, endpoints, block, nativeProof) {
   if (!nativeProof?.readbacks) block("Independent readback endpoint/context/source binding is not independently bundled; custom target paths are never opened");
 }
 
-function observationTiming(e, block, caseKey) {
+function observationTiming(e, block, profile, app, interruptedAt) {
   let latest = e.clock.startedAt, previous = e.clock.startedAt;
   const windows = [];
   const durationKeys = ["dispatchMs", "visibleChangeObservedMs", "settledObservedMs"];
@@ -286,10 +288,10 @@ function observationTiming(e, block, caseKey) {
       latest = Math.max(latest, at);
     }
   }
-  return Math.max(latest, receiptChronology(e, windows, block, caseKey));
+  return Math.max(latest, receiptChronology(e, windows, block, profile, app, interruptedAt));
 }
 
-function receiptChronology(e, windows, block, caseKey) {
+function receiptChronology(e, windows, block, { key: caseKey, js }, app, interruptedAt) {
   const origin = e.clock.startedAt, missing = (v) => v === null || v === undefined;
   for (const row of e.steps.filter((r) => r.formBefore?.enhancement?.bindingProof)) {
     if (!validateBindingWindow(row.formBefore.enhancement, e, row, row.bindingWindow?.case))
@@ -333,7 +335,13 @@ function receiptChronology(e, windows, block, caseKey) {
     cleanupEnd = Math.max(cleanupEnd, ...points.filter((v) => !missing(v)));
   }
   const j = e.platformLifecycle, b = j?.boundaries ?? {};
-  if (c?.terminalResources) order(b.endedAt, time(c.terminalResources.at, "terminal landing resource"), "Terminal lifecycle/landing resource");
+  if (c?.terminalResources) {
+    const at = time(c.terminalResources.at, "terminal landing resource");
+    if (e.architecture === "leptos" && e.environment.js === true && !c.landingResources && c.probe
+      && text(c.before?.realm) && c.before.realm === c.after?.realm)
+      sequence([b.terminalStartedAt, at, b.endedAt], "Leptos terminal resource/lifecycle seal");
+    else order(b.endedAt, at, "Terminal lifecycle/landing resource");
+  }
   if (j) {
     for (const key of ["startedAt", "applicationStartedAt", "terminalStartedAt", "endedAt"]) time(b[key], "lifecycle boundary");
     sequence([b.startedAt, baseline, b.applicationStartedAt, windows[0]?.start], "Pre-baseline/application lifecycle");
@@ -352,8 +360,15 @@ function receiptChronology(e, windows, block, caseKey) {
           if (r.phase?.startsWith("initial")) order(received, b.startedAt, "Initial lifecycle inventory/clock");
           else if (r.phase?.startsWith("terminal")) order(b.terminalStartedAt, started, "Terminal lifecycle inventory/clock");
           else if (r.event === "native-clock-sample" && r.phase?.startsWith("binding-"))
-            need(validateBindingClockPhase(r, e, caseKey, saved), "Unbound or inconsistent native binding-clock phase");
-          else need(false, "Unknown lifecycle inventory/clock phase");
+            need(validateBindingClockPhase(r, e, caseKey, saved, interruptedAt), "Unbound or inconsistent native binding-clock phase");
+          else if (r.event === "native-clock-sample" && r.phase?.startsWith("leptos-")) {
+            const rows = e.steps.filter((row) => row.action?.input && r.phase === `leptos-${row.action.id}-native-clock`);
+            need((application || saved.events.indexOf(r) < j.events.length) && app === "leptos" && js && rows.length === 1
+              && saved.events.filter((clock) => clock.event === r.event && clock.phase === r.phase).length === 1,
+              "Unbound native Leptos submit-clock phase");
+            order(origin + rows[0].at, started, "Leptos submit-clock/action");
+            order(received, rows[0].dispatchStartedAt, "Leptos submit-clock/action");
+          } else need(false, "Unknown lifecycle inventory/clock phase");
         }
         if (r.event === "unique-context-read-probe" && missing(finished)) block("Lifecycle probe completion unavailable");
         if (r.event === "domain-enabled") order(received, b.startedAt, "Pre-baseline lifecycle domain");
@@ -508,7 +523,18 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
   if (e.functionalChecksPassed === undefined) block("Functional checks interrupted before aggregate observation");
   same(e.environment, { ...settings.profiles[profile.device], js: profile.js }, "Native environment differs from profile");
   need(e.clock?.origin === "node.performance.now" && finite(e.clock.startedAt), "Native observation clock missing/malformed");
-  const latestObservation = observationTiming(e, block, profile.key);
+  const last = e.steps.at(-1), journal = e.platformLifecycle, teardown = "Nuxt submit observer teardown unconfirmed";
+  // Closing a possibly armed listener takes precedence over collecting a terminal clock.
+  // The exact page target's destruction bounds receipts only for this interrupted failure.
+  const destroyed = app === "nuxt" && profile.js && cell.outcome === "failed" && cell.qualificationPassed === false
+    && e.functionalChecksPassed !== true && !e.domChecksPassed && e.failures.includes(teardown) && e.cleanup?.contextClosed === true
+    && e.steps.length < profile.steps.length && last?.action?.input && last.failures?.includes(teardown) && last.dom === null && last.readback === null
+    && !last.resourcesAtDOM && !e.mutationProbes && !e.nativeCleanup && journal?.boundaries?.terminalStartedAt === undefined
+    && journal?.boundaries?.endedAt === undefined && text(journal?.target?.target) && Array.isArray(journal.events)
+    ? journal.events.filter((r) => r?.event === "Target.targetDestroyed" && r.target === journal.target.target) : [];
+  const interruptedAt = destroyed.length === 1 && finite(destroyed[0].receivedAt) && finite(last.dispatchStartedAt)
+    && destroyed[0].receivedAt >= last.dispatchStartedAt ? destroyed[0].receivedAt : null;
+  const latestObservation = observationTiming(e, block, profile, app, interruptedAt);
   storeReads(e, profile, summary, app, endpoints, block, nativeProof);
   if (e.resourceBaseline) { resource(e.resourceBaseline); same(e.resourceBaseline.scriptExecutionEnabled, profile.js, "Baseline JS configuration differs from profile"); }
   else block("Native resource baseline missing");
@@ -564,7 +590,8 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
             need(!e.functionalChecksPassed && row.failures.length, "Stored Next native pass lacks replayable binding effects");
           }
         }
-        if (app === "nuxt" && profile.js) need(nuxtWriteEndpoint(row.formBefore, posts[0], step.path), nuxtSubmitMissing);
+        if (app === "nuxt" && profile.js) need(nuxtActionWriteEndpoint(row, posts[0], e, profile.key), nuxtSubmitMissing);
+        else if (app === "leptos" && profile.js) need(leptosWriteEndpoint(row, posts[0], step, e), leptosWriteMissing);
         else {
           const endpoint = profile.js && posts[0].transport === "livewire" ? row.formBefore?.updatePath : enhancement?.path ?? row.formBefore?.action;
           need(endpoint && writeDestination(posts[0], { app, architecture: e.architecture, js: profile.js, form: row.formBefore }) === endpoint, "Native write lacks independent form binding");
@@ -593,10 +620,11 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
     const m = e.mutationProbes;
     need(list(m.failures) && Array.isArray(m.attempts), "Malformed mutation probe ledger");
     if (!m.failures.length) {
-      same(m.attempts.map((a) => a.kind), ["cross-site-origin", "cross-site-fetch-metadata", "no-record"], "Missing/duplicate mutation rejection probes");
+      const enhanced = app === "leptos" && profile.js;
+      if (enhanced) need(leptosActionProbesProved(m, profile), "Missing or invalid Leptos server-action rejection probes");
+      else same(m.attempts.map((a) => a.kind), fallbackProbeKinds, "Missing/duplicate mutation rejection probes");
       for (const read of [m.otherContext?.before, m.otherContext?.after]) if (read?.outcome === "read" && Array.isArray(read.alerts)) same(read.alerts, [], "Other context starts nonempty or mutation state crossed contexts");
-      const accepted = profile.steps.find((s) => s.kind === "accepted-write");
-      if (m.before?.outcome === "read" && Array.isArray(m.before.alerts)) same(m.before.alerts, [{ item_id: accepted.itemId, email: accepted.input.email, target_minor: 125 }], "Mutation baseline differs from independently observed accepted store");
+      if (!enhanced && m.before?.outcome === "read" && Array.isArray(m.before.alerts)) same(m.before.alerts, expectedMutationBaseline(profile), "Mutation baseline differs from independently observed accepted store");
       for (const row of m.attempts) {
         need(!row.failure && row.method === "POST" && (row.kind === "no-record" ? [404] : [400, 403, 419, 422]).includes(row.status), "Mutation probe did not reject");
         if (row.readback?.outcome === "read" && Array.isArray(row.readback.alerts) && Array.isArray(m.before?.alerts)) same(row.readback.alerts, m.before.alerts, "Rejected mutation changed store");
@@ -612,15 +640,33 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
     if (navigation.outcome !== "proved") block(`Native document navigation unproved: ${navigation.reason}`);
   }
   const jsNavigation = e.jsDocumentNavigationProof === undefined ? null : replayJSReplacement(e, profile, settings);
+  const leptos = app === "leptos" && profile.js ? replayLeptosDocumentResources(e, profile, settings, app) : null;
+  const svelteKit = app === "sveltekit" && profile.js ? replaySvelteKitDocumentResources(e, profile, settings, app) : null;
+  const hotwire = app === "rails" && profile.js ? replayHotwireDocumentResources(e, profile, settings, app) : null;
   let provedActions = jsNavigation;
   if (jsNavigation) {
     same(e.jsDocumentNavigationProof, jsNavigation, "Stored JS document replacement proof differs from native receipts");
   }
   if (profile.js && cell.outcome === "captured" && e.steps.some((row) => row.retired?.owned === null))
     need(jsNavigation?.outcome === "proved", "Captured JS replacement lacks native proof");
-  if (cell.outcome === "captured") for (const row of e.steps) if (row.resources)
-    need(Object.values(row.resources.unattributed).every((n) => n === 0)
-      || jsNavigation?.initialDocumentResources?.includes(row.action.id), "Captured case retains unattributed native resources");
+  if (cell.outcome === "captured") {
+    if (app === "astro" && profile.js)
+      need(jsNavigation?.astroDocumentResources?.length === profile.steps.length, "Astro document registration proof unavailable");
+    else if (app === "nuxt" && profile.js)
+      need(jsNavigation?.nuxtDocumentResources?.length === profile.steps.length && jsNavigation.cleanup,
+        "Nuxt document registration and retirement proof unavailable");
+    else if (leptos) need(leptos.actions.length === profile.steps.length, "Leptos Window listener proof unavailable");
+    else if (svelteKit) need(svelteKit.actions.length === profile.steps.length, "SvelteKit document registration proof unavailable");
+    else if (usesReplacementDocumentResources(app) && profile.js)
+      need(jsNavigation?.replacementDocumentResources?.length === profile.steps.length, "Document resource proof unavailable");
+    else if (hotwire) {
+      need(hotwire.actions.length === profile.steps.length && hotwire.cleanup, hotwire.reason ?? "Hotwire resource proof unavailable");
+      need(jsNavigation?.outcome === "proved", "Hotwire document replacement proof unavailable");
+    }
+    else for (const row of e.steps) if (row.resources)
+      need(Object.values(row.resources.unattributed).every((n) => n === 0)
+        || accountsForActionResources(jsNavigation, row.action.id), "Captured case retains unattributed native resources");
+  }
   const replaced = navigation?.outcome === "proved" || jsNavigation?.outcome === "proved" && jsNavigation.cleanup;
   if (c !== null && c !== undefined) need(object(c) && ["observed", "failed", "unsupported"].includes(c.outcome) && list(c.failures), "Malformed native cleanup outcome");
   if (c?.before && c.after) { resource(c.before); resource(c.after); same(c.retired, retired(c.before, c.released ?? c.after), "Cleanup retirement differs from raw ledger"); }
@@ -628,6 +674,34 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
   if (e.cleanup?.nativePageScope !== undefined) same(e.cleanup.nativePageScope, c ?? null, "Harness/native cleanup sidecars differ");
   const retainedFailure = nativeProof?.allowObservedCleanupFailure === true && profile.js && cell.outcome === "failed"
     && retainedCleanupFailure(e, e.steps.at(-1), profile, records, nativeProof.domObservers);
+  const observedLandingFailure = nativeProof?.allowObservedCleanupFailure === true && profile.js && cell.outcome === "unsupported"
+    && cell.qualificationPassed === false && jsNavigation?.outcome === "unknown" && e.functionalChecksPassed === true
+    && e.domChecksPassed === true && !e.failures.length && e.cleanup?.contextClosed === true;
+  const homeTail = observedLandingFailure && nativeProof.lateHomes?.has(`${app}/${profile.key}`) && replayLateHomeTail(e, settings.maxCleanupMs);
+  const home = homeTail?.network && replayJSReplacement(e, profile, settings, { lateHome: homeTail });
+  const lateFailure = home?.outcome === "proved" && home.cleanup;
+  const canceledHome = observedLandingFailure && app === "corten" && !e.lateHomeTail
+    && replayJSReplacement(e, profile, settings, { observedLandingCancellation: true });
+  const diagnosedCancellation = canceledHome?.outcome === "proved" && canceledHome.cleanup && canceledHome.landingCancellation;
+  const canceledFailure = diagnosedCancellation && nativeProof.closedCancellations?.has(`${app}/${profile.key}`);
+  if (diagnosedCancellation && !canceledFailure) block(oldHomeCancellation);
+  let replacementResourcesProved = false;
+  if (lateFailure || canceledFailure) {
+    provedActions = lateFailure ? home : canceledHome;
+    const exactResources = usesReplacementDocumentResources(app);
+    const replacementResources = lateFailure && exactResources
+      && isDeepStrictEqual(provedActions.replacementDocumentResources, profile.steps.map((step) => step.id));
+    const documentBound = (action) => replacementResources || provedActions.cortenDocumentResources?.includes(action);
+    const earlyFailure = (sample, documentBound = false) => !sample
+      || resourceFailure(documentBound ? { ...sample, unattributed: {} } : sample);
+    if ((exactResources && !replacementResources) || earlyFailure(e.resourceBaseline)
+      || earlyFailure(c.before, replacementResources || Boolean(provedActions.cortenDocumentResources))
+      || e.steps.some((row) => [row.resourcesAtDOM, row.resources].some((sample) => earlyFailure(sample, documentBound(row.action.id))))
+      || e.steps.some((row) => row.lifecycleFailures.length || (row.retired?.owned
+        ? Object.values(row.retired.owned).some(Boolean) : row.retired?.owned === null && !provedActions.actions.includes(row.action.id))))
+      block("Observed landing failure cannot cover an earlier native resource failure");
+    else replacementResourcesProved = replacementResources;
+  }
   if (retainedFailure) {
     nativeProof.domObservers?.add(c.probe.observer);
     nativeProof.domObservers?.add(c.dom.observer);
@@ -643,14 +717,16 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
   if (retainedFailure && jsNavigation?.outcome === "unknown")
     provedActions = replayJSReplacement(e, profile, settings, { observedCleanupFailure: true });
   if (jsNavigation && provedActions.outcome !== "proved") block(`Native JS document replacement unproved: ${jsNavigation.reason}`);
-  if ((!replaced && !retainedFailure && (c?.outcome !== "observed" || !c?.probe || !c?.dom)) || e.cleanup?.contextClosed !== true)
+  if ((!replaced && !retainedFailure && !lateFailure && !canceledFailure && (c?.outcome !== "observed" || !c?.probe || !c?.dom)) || e.cleanup?.contextClosed !== true)
     block("Native closed-scope DOM/probe cleanup proof unavailable");
   if (c?.outcome === "observed") {
     need(c.probe && c.dom && c.retired?.probeAvailable && c.retired.owned, "Claimed native cleanup lacks fresh observations");
     counts(c.probe.afterResources); counts(c.retired.owned); counts(c.probe.owned);
     need([...Object.values(c.probe.afterResources), ...Object.values(c.retired.owned), ...Object.values(c.probe.owned)].every((n) => n === 0), "Claimed cleanup retains resources");
+    const documentResources = leptos ?? svelteKit ?? hotwire;
     need(c.retired.connected === false && c.retired.scope === c.before?.scope && c.probe.scope === c.before.scope
-      && Object.values(c.after.unattributed).every((n) => n === 0) && !c.after.unsupported.length, "Claimed cleanup lacks attributed native retirement");
+      && (documentResources ? documentResources.cleanup : Object.values(c.after.unattributed).every((n) => n === 0)) && !c.after.unsupported.length,
+    "Claimed cleanup lacks attributed native retirement");
     need(finite(c.navigation?.at) && c.before.at <= c.navigation.at && c.navigation.at <= c.after.at
       && c.after.at <= c.released?.at && c.released.at <= c.probe.at, "Cleanup observation boundaries out of order");
     need(hash.test(c.probe.beforeSha256) && c.probe.beforeSha256 === c.probe.immediateSha256 && c.probe.beforeSha256 === c.probe.afterSha256
@@ -663,7 +739,7 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
   else need(finite(e.requestLedgerEndedAt) && e.requestLedgerEndedAt >= latestObservation, "Final browser request boundary predates retained observations or is malformed");
   if (e.requestReconciliation !== undefined) same(e.requestReconciliation, requestProof, "Stored final request reconciliation differs from raw ledger");
   else block("Final request reconciliation not retained by producer");
-  if (requestProof.outcome !== "reconciled") block(`Final request coverage unknown: ${requestProof.reasons.join("; ")}`);
+  if (!lateFailure && !canceledFailure && requestProof.outcome !== "reconciled") block(`Final request coverage unknown: ${requestProof.reasons.join("; ")}`);
   const upstream = reconcileUpstream(e.upstreamLedger, { source: profile.source, actions: profile.steps.map((s) => s.id),
     steps: profile.steps.map((action) => ({ action, requests: e.steps.find((s) => s.action.id === action.id)?.requests ?? [] })), observationMs: settings.observationMs });
   if (e.upstreamLedger !== undefined) {
@@ -693,6 +769,7 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
       && j.events.every((v) => object(v) && text(v.event) && finite(v.receivedAt))
       && Array.isArray(j.realms) && j.realms.every((v) => object(v) && text(v.realm)), "Malformed native platform journal");
     same(j.contextConfiguration?.javaScriptEnabled, profile.js, "Native context JS configuration differs from profile");
+    same(j.contextConfiguration?.hotwireHome, app === "rails" && profile.js ? true : undefined, "Native Hotwire Home observation differs from app/profile");
     retirement = e.steps.filter((s) => s.platformRetirement).map((s) => ({ action: s.action.id,
       proof: validatePlatformRetirement(j, { ...s.platformRetirement, observationMs: settings.observationMs }) }));
     if (e.platformRetirementProofs !== undefined) same(e.platformRetirementProofs, retirement, "Stored retirement proofs differ from native receipts");
@@ -701,10 +778,12 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
       const proof = validatePlatformRetirement(j, { realm: c.before.realm, retiredAt: c.navigation.at, observationMs: settings.observationMs });
       if (e.platformCleanupProof !== undefined) same(e.platformCleanupProof, proof, "Stored cleanup proof differs from native receipts");
       else block("Native platform cleanup proof unavailable");
-      if (proof.outcome !== "proved") block("Native platform cleanup receipts remain unknown/failed");
+      if (proof.outcome !== "proved" && !lateFailure) block("Native platform cleanup receipts remain unknown/failed");
     }
     if (!profile.js) { noJS = classifyNoJSRequests(j); if (e.noJSRequestProof !== undefined) same(e.noJSRequestProof, noJS, "Stored no-JS proof differs from native receipts"); else block("Native no-JS classification unavailable"); if (noJS.outcome !== "classified") block("Native no-JS coverage remains unknown"); }
-    if (retirement.some((r) => r.proof.outcome !== "proved")) block("Native realm retirement remains unknown/failed");
+    if (retirement.some((r) => r.proof.outcome !== "proved") && (!lateFailure
+      || e.steps.some((s) => s.platformRetirement && validatePlatformRetirement(homeTail.retirementJournal,
+        { ...s.platformRetirement, observationMs: settings.observationMs }).outcome !== "proved"))) block("Native realm retirement remains unknown/failed");
     const lifetime = nativeProof?.lifetimes.get(`${app}/${profile.key}`);
     if (profile.js && !retirement.length && !e.platformCleanupProof && lifetime?.peer.status !== "verified") block("No native realm-retirement network replay boundary retained for this JS cell");
     if (lifetime?.workers.status !== "verified" && (j.coverage?.workerNetwork !== true || j.coverage?.sharedWorkerOwnership !== true)) block("Native worker-network/ownership coverage unproved; no zero inferred");
@@ -724,6 +803,15 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
   // Runner can downgrade a captured case when clean image labels are unavailable.
   same(cell.qualificationPassed, qualified && image?.imageSourceVerified === true, "Cell qualification flag differs from raw outcome/image");
   const explained = new Set();
+  if (lateFailure || canceledFailure) {
+    semanticFailures.push(lateFailure ? lateHomeFailure : oldHomeCancellation);
+    for (const reason of [...c.failures, ...requestProof.reasons, jsNavigation.reason]) explained.add(reason);
+    for (const row of e.steps) if (row.retired?.owned === null && provedActions.actions.includes(row.action.id)) explained.add(row.retired.reason);
+    if (replacementResourcesProved) explained.add("Document resource proof unavailable");
+    if (e.steps.every((row) => !Object.values(row.resources?.unattributed ?? {}).some(Boolean)
+      || provedActions.cortenDocumentResources?.includes(row.action.id)))
+      explained.add("Native resources without provable marketplace ownership remain in the document-start ledger");
+  }
   if (retainedFailure) {
     semanticFailures.push(retainedResourcesFailure);
     explained.add(retainedResourcesFailure);
@@ -734,7 +822,7 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
   }
   if (e.gaps.some((gap) => !explained.has(gap)) || e.failures.length && (!nativeProof || !semanticFailures.length))
     block("Native case retains failures or evidence gaps");
-  return { requestOutcome: requestProof.outcome, upstreamOutcome: upstream.outcome, retirement: retirement.map((r) => ({ action: r.action, outcome: r.proof.outcome })), noJS: noJS?.outcome ?? null,
+  return { requestOutcome: lateFailure || canceledFailure ? "reconciled" : requestProof.outcome, upstreamOutcome: upstream.outcome, retirement: retirement.map((r) => ({ action: r.action, outcome: r.proof.outcome })), noJS: noJS?.outcome ?? null,
     ...(nativeProof ? { semanticFailures, completeActions: e.steps.length === profile.steps.length } : {}) };
 }
 
@@ -807,13 +895,6 @@ export function validateCaseParticipant(app, caseKey, evidence, execution) {
   return true;
 }
 
-function readbackEntries(e) {
-  const m = e.mutationProbes;
-  return [[e.storeBefore, "initial-store", "application"], ...e.steps.filter((r) => r.action.input).map((r) => [r.readback, r.action.id, "application"]),
-    [m?.before, "mutation-baseline", "application"], [m?.otherContext?.before, "other-initial", "mutation-other"],
-    [m?.otherContext?.after, "other-final", "mutation-other"], ...(m?.attempts ?? []).map((r) => [r.readback, `rejection-${r.kind}`, "application"])];
-}
-
 // The bench lock (the binding parser's compiler) is proved here; the handoff keeps the root lock.
 export function nativeToolIdentities(tools, canonicalLock, canonicalBenchLock) {
   need([tools?.node, tools?.browser, tools?.lockSha256, tools?.benchLockSha256, canonicalLock, canonicalBenchLock]
@@ -827,7 +908,7 @@ export { reconcileNativeNetwork } from "./ledger.mjs";
 
 // This checks observational identities only; the installed leaf decodes reads.
 // Missing linkage stays unknown, while contradictory retained linkage rejects.
-export function validateDOMIdentity(dom, row, evidence, context, caseKey, observers, parser = false) {
+export function validateDOMIdentity(dom, row, evidence, context, caseKey, observers, parser = false, verifiedNetwork = null) {
   if (!dom?.responseEvidence || !context || !dom.readInterval || !dom.readWindow || !finite(evidence.clock?.timeOrigin)) return null;
   need(context.role === (parser ? "ssr-parser" : "application") && context.case === caseKey, "Wrong native DOM context role/case");
   same(dom.context, context.id, "Native DOM context differs");
@@ -845,7 +926,7 @@ export function validateDOMIdentity(dom, row, evidence, context, caseKey, observ
   same(dom.url?.path, row.action.path, "Native DOM route differs from action");
   const j = evidence.platformLifecycle, origin = dom.originatingResponse;
   if (!origin || !j?.events || !j.realms) return null;
-  const network = reconcileNativeNetwork(evidence); if (network.outcome !== "reconciled") return null;
+  const network = verifiedNetwork ?? reconcileNativeNetwork(evidence); if (network.outcome !== "reconciled") return null;
   const origins = network.requests.filter((r) => r.dispatch.type === "Document" && r.body?.originId === origin.requestId);
   need(origins.length === 1, "Missing/ambiguous originating native document");
   const { dispatch: d, response, terminal, body } = origins[0];
@@ -919,8 +1000,8 @@ function nativeDOMDocument(dom, row, evidence, context, parser) {
   return { frameId: realm.frame, loaderId: realm.loader };
 }
 
-export function replayDOMObservation(reader, dom, row, evidence, context, caseKey, observers, parser = false) {
-  const identity = validateDOMIdentity(dom, row, evidence, context, caseKey, observers, parser);
+export function replayDOMObservation(reader, dom, row, evidence, context, caseKey, observers, parser = false, verifiedNetwork = null) {
+  const identity = validateDOMIdentity(dom, row, evidence, context, caseKey, observers, parser, verifiedNetwork);
   const nativeDocument = identity ? nativeDOMDocument(dom, row, evidence, context, parser) : null;
   if (!identity || !nativeDocument) {
     // Retained bytes still belong to the attempt, but without the native link
@@ -1053,7 +1134,8 @@ async function validateNativeV2(input) {
     }
     const contextsComplete = validateContextReceipts(n.contexts, n.browserTerminal, execution);
     if (!contextsComplete) block("native-context-terminal-incomplete");
-    const proof = { files, summary, manifest: reader.manifest, sources, tools, targets, execution, readCell, readbacks: true, responses: true, lifetimes: new Map(), prerequisites: new Map() };
+    const proof = { files, summary, manifest: reader.manifest, sources, tools, targets, execution, readCell, readbacks: true, responses: true,
+      lifetimes: new Map(), lateHomes: new Set(), closedCancellations: new Set(), prerequisites: new Map() };
     const contextIds = new Set(), readIds = new Set(), domObservers = new Set();
     proof.domObservers = domObservers;
     for (const app of candidates) for (const saved of summary.cells[app]) {
@@ -1071,8 +1153,28 @@ async function validateNativeV2(input) {
       const windows = execution.processWindows.filter((w) => w.app === app && w.case === cell.case), j = e.platformLifecycle;
       if (windows.length !== 1 || !finite(e.clock?.timeOrigin) || !j || Math.floor(e.clock.timeOrigin + j.boundaries.startedAt) < windows[0].startedAt
         || Math.ceil(e.clock.timeOrigin + j.boundaries.endedAt) > windows[0].endedAt + 1) block("native-case-process-window-unbound");
-      const network = reconcileNativeNetwork(e);
-      const workers = replayWorkerAbsence(j), peer = replayPeerApplicability(j, workers, network); proof.lifetimes.set(`${app}/${cell.case}`, { workers, peer });
+      const key = `${app}/${cell.case}`, tail = e.lateHomeTail;
+      const epoch = (at) => e.clock?.timeOrigin + at;
+      if (e.cleanup?.closeStartedAt !== undefined || e.cleanup?.closeCompletedAt !== undefined) {
+        const { closeStartedAt, closeCompletedAt } = e.cleanup;
+        if (!context || !finite(closeStartedAt) || !finite(closeCompletedAt) || closeStartedAt > closeCompletedAt
+          || Math.floor(epoch(closeStartedAt)) !== context.closeStartedAt
+          || Math.floor(epoch(closeCompletedAt)) !== context.closeCompletedAt) block("native-context-close-clock-unbound");
+      }
+      const lateHome = tail && cell.outcome === "unsupported" && context && windows.length === 1
+        && epoch(tail.sealedAt) <= context.closeStartedAt + 1 && context.closeCompletedAt <= windows[0].endedAt
+        && e.harnessClosedLifecycle?.observationFailures?.every((r) => context.closeStartedAt <= epoch(r.at) + 1
+          && epoch(r.at) <= context.closeCompletedAt + 1)
+        && Number.isSafeInteger(tail.eventCount) && e.harnessClosedLifecycle?.events?.slice(tail.eventCount).every((r) =>
+          context.closeStartedAt <= epoch(r.receivedAt) + 1 && epoch(r.receivedAt) <= windows[0].endedAt + 1)
+        && replayLateHomeTail(e, settings.maxCleanupMs);
+      // Keep the cell-local replay bounded: the second pass reopens the same sealed cell.
+      if (lateHome?.network) proof.lateHomes.add(key);
+      if (app === "corten" && cell.outcome === "unsupported" && windows.length === 1 && replayCanceledHomeClose(e, context, windows[0]))
+        proof.closedCancellations.add(key);
+      const network = lateHome?.network ?? reconcileNativeNetwork(e);
+      const workers = lateHome?.workers ?? replayWorkerAbsence(j), peer = lateHome?.peer ?? replayPeerApplicability(j, workers, network);
+      proof.lifetimes.set(key, { workers, peer });
       if (workers.status !== "verified" || peer.status !== "verified") block("native-worker-or-peer-proof-missing");
       if (network.outcome !== "reconciled") { proof.responses = false; block("native-semantic-network-proof-missing"); }
       for (const [r, phase, role] of readbackEntries(e)) {
@@ -1094,7 +1196,7 @@ async function validateNativeV2(input) {
             need(c?.role === "ssr-parser" && c.app === app && c.case === cell.case && c.id !== context?.id, "Independent parser context differs");
             need(!contextIds.has(c.id), "Reused independent parser context"); contextIds.add(c.id);
           }
-          const response = replayDOMObservation(reader, dom, row, e, c, cell.case, domObservers, parser);
+          const response = replayDOMObservation(reader, dom, row, e, c, cell.case, domObservers, parser, lateHome?.network);
           if (!response) {
             replayUnboundDOM(reader, dom, row, cell.case);
             proof.responses = false; block("public-dom-native-binding-missing"); continue;

@@ -3,12 +3,509 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { chromium } from "@playwright/test";
 import { PlatformLifecycle, validatePlatformRetirement, classifyNoJSRequests } from "./lifecycle.mjs";
+import { replayWorkerAbsence } from "./native-lifetimes.mjs";
+import { launchNativeChromium } from "./run.mjs";
 import { ResourceAudit, installResourceObserver } from "./resources.mjs";
-import { nativeDOM } from "./observe.mjs";
+import { closeObservedContext, nativeDOM, observeNetwork, observedContext } from "./observe.mjs";
+import { reconcileNativeNetwork } from "./ledger.mjs";
+import { runJourney } from "./journey.mjs";
+import { replayJSReplacement } from "./document-navigation.mjs";
+import { settings } from "./contract.mjs";
+import { records as fixtureRecords } from "../marketplace/fixtures.mjs";
+import { labels } from "../marketplace/records.mjs";
+import { referenceHtml } from "../marketplace/reference.mjs";
+import { createBrowserPlan } from "../workloads/browser.mjs";
+
+test("context closure records both clocks at the same boundaries", async (t) => {
+  const { browser } = await launchNativeChromium(chromium);
+  t.after(() => browser.close());
+  const observation = { contexts: [], byContext: new Map(), byRequest: new Map() };
+  const context = await observedContext(browser, {}, observation, "application");
+  await context.newPage();
+  const { closeStartedAt, closeCompletedAt } = await closeObservedContext(browser, context, observation);
+  const [row] = observation.contexts;
+  assert.equal(row.closeStartedAt, Math.floor(performance.timeOrigin + closeStartedAt));
+  assert.equal(row.closeCompletedAt, Math.floor(performance.timeOrigin + closeCompletedAt));
+  assert.ok(row.closeStartedAt <= row.closeEventAt && row.closeEventAt <= row.closeCompletedAt && row.absentAfter);
+});
+
+test("reconcile only Chromium's default icon attempt canceled before the HTTP stack", { timeout: 30000 }, async (t) => {
+  let receivedIcons = 0;
+  const server = createServer((req, res) => {
+    if (req.url === "/favicon.ico") { receivedIcons++; res.writeHead(204); res.end(); return; }
+    res.setHeader("content-type", "text/html");
+    const link = { "/header-prefetch": "prefetch", "/header-preload": "preload; as=fetch" }[req.url];
+    if (link) res.setHeader("link", `</favicon.ico>; rel=${link}`);
+    const explicit = {
+      "/image": '<img src="/favicon.ico" alt="">',
+      "/fetch": '<script>fetch("/favicon.ico").catch(() => {});</script>',
+      "/prefetch": '<link rel="prefetch" href="/favicon.ico">',
+    };
+    const head = link || req.url === "/late-icon" ? '<head><link id="late" rel="icon" href="data:,"></head>' : "";
+    res.end(`<!doctype html>${head}<h1>Icon fixture</h1>${explicit[req.url] ?? ""}`);
+  });
+  server.listen(0, "127.0.0.1"); await once(server, "listening");
+  let browser;
+  try {
+    ({ browser } = await launchNativeChromium(chromium));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    for (const [path, route, js, explicitType] of [
+      ["/js", true, true], ["/no-js", true, false], ["/image", true, false, "Image"],
+      ["/fetch", true, true, "Fetch"], ["/prefetch", true, false, "Other"], ["/on-wire", false, true], ["/late-icon", true, true],
+      ["/response-only", true, true],
+      ["/header-prefetch", true, true], ["/header-prefetch", true, false],
+      ["/header-preload", true, true], ["/header-preload", true, false],
+    ]) await t.test(path.startsWith("/header-") ? `${path} js=${js}` : path, async () => {
+      const context = await browser.newContext({ javaScriptEnabled: js, serviceWorkers: "block" });
+      try {
+        await context.addInitScript(installResourceObserver);
+        if (route) await context.route("**/*", (r) => r.continue());
+        const page = await context.newPage(), cdp = await context.newCDPSession(page), network = observeNetwork(page);
+        const lifecycle = new PlatformLifecycle(cdp, await browser.newBrowserCDPSession(), { javaScriptEnabled: js });
+        await lifecycle.enable(); network.attachCDP(cdp, lifecycle); await lifecycle.enableDomains();
+        await lifecycle.startObservation(); lifecycle.markApplicationStart();
+        const audit = new ResourceAudit(page, cdp, js, lifecycle), before = receivedIcons;
+        const header = path.startsWith("/header-");
+        const normal = path === "/js" || path === "/no-js" || path === "/response-only" || header;
+        const [, canceled] = await Promise.all([page.goto(base + path),
+          ...(normal ? [once(cdp, "Network.loadingFailed", { signal: AbortSignal.timeout(2500) })] : [])]);
+        if (path === "/response-only") cdp.emit("Network.responseReceivedExtraInfo", {
+          requestId: canceled[0].requestId, statusCode: 204, headers: { "set-cookie": "must-not-be-retained" },
+        });
+        const resources = await audit.checkpoint();
+        const dom = { observer: randomUUID(), scope: resources.scope, url: { path }, native: await page.evaluate(nativeDOM) };
+        await lifecycle.recordDocument(dom, resources);
+        await network.drain();
+        let landingSettledAt;
+        if (path === "/late-icon") landingSettledAt = performance.now();
+        await lifecycle.finishObservation({ observationMs: 250 }, async () => {
+          if (path === "/late-icon") {
+            const canceled = once(cdp, "Network.loadingFailed", { signal: AbortSignal.timeout(2500) });
+            await page.evaluate(() => { document.getElementById("late").href = "/favicon.ico"; });
+            await canceled;
+          }
+          await network.drain();
+        });
+        await network.drain();
+        const j = JSON.parse(JSON.stringify(lifecycle.snapshot()));
+        const dispatch = j.events.find((e) => e.event === "Network.requestWillBeSent" && e.path === "/favicon.ico"
+          && e.type === (explicitType ?? "Other") && (e.initiator.type === "other") === !explicitType);
+        assert.ok(dispatch, "real Chromium dispatched the control");
+        assert.equal(receivedIcons > before, !route, "HTTP server independently witnesses the wire boundary");
+        assert.ok(!network.rows.some((r) => r.path === "/favicon.ico"), "Playwright omitted this URL");
+        const e = { platformLifecycle: j, requestLedger: network.rows,
+          steps: [{ dispatchStartedAt: j.boundaries.applicationStartedAt, resources, dom }],
+          ...(landingSettledAt === undefined ? {} : { nativeCleanup: { navigation: { at: j.boundaries.applicationStartedAt }, landingSettledAt } }) };
+        const result = reconcileNativeNetwork(e, !js);
+        if (header) {
+          const terminal = j.events.find((row) => row.event === "Network.loadingFailed" && row.request === dispatch.request);
+          assert.equal(terminal?.canceled, true);
+          assert.ok(!j.events.some((row) => row.request === dispatch.request
+            && ["Network.requestWillBeSentExtraInfo", "Network.responseReceivedExtraInfo", "Network.responseReceived"].includes(row.event)));
+          assert.equal(result.outcome, "unknown", "a canceled Link request is not the default icon");
+          assert.equal(dispatch[path === "/header-prefetch" ? "prefetchPurpose" : "linkPreload"], true);
+          return;
+        }
+        if (explicitType || !route) { assert.equal(result.outcome, "unknown"); return; }
+        if (path === "/response-only") {
+          const receipt = j.events.find((row) => row.event === "Network.responseReceivedExtraInfo" && row.request === dispatch.request);
+          assert.deepEqual(Object.keys(receipt ?? {}).sort(), ["event", "receivedAt", "request"]);
+          assert.equal(result.outcome, "unknown", "a response on the wire replaces the pre-wire interpretation");
+          return;
+        }
+        if (path === "/late-icon") {
+          assert.ok(dispatch.receivedAt > j.boundaries.terminalStartedAt && dispatch.receivedAt > landingSettledAt);
+          assert.equal(result.outcome, "unknown");
+          return;
+        }
+        assert.equal(result.outcome, "reconciled", result.reasons.join("; "));
+        assert.equal(result.browserAttempts.length, 1);
+        assert.equal(result.browserAttempts[0].dispatch.request, dispatch.request);
+        assert.ok(result.requests.every((x) => x.dispatch.path !== "/favicon.ico"));
+        const clocks = j.events.filter((r) => r.event === "native-clock-sample"
+          && ["initial-native-clock", "terminal-native-clock"].includes(r.phase));
+        const earliestDispatch = Math.max(...clocks.map((r) => r.startedAt - r.at * 1000)) + dispatch.at * 1000;
+        assert.ok(earliestDispatch < dispatch.receivedAt);
+        // Leave the native document/dispatch order intact; only move the action inside the delivery gap.
+        const latestDispatch = Math.min(dispatch.receivedAt, Math.min(...clocks.map((r) => r.receivedAt - r.at * 1000)) + dispatch.at * 1000);
+        assert.ok(earliestDispatch < latestDispatch);
+        for (const upper of [dispatch.receivedAt, latestDispatch]) {
+          const delayed = reconcileNativeNetwork({ ...e, steps: [{ ...e.steps[0], dispatchStartedAt: (earliestDispatch + upper) / 2 }] }, !js);
+          assert.match(delayed.reasons.join("; "), /in-window action or landing document assignment/);
+        }
+        const documentRequest = result.requests.find((r) => r.dispatch.type === "Document").dispatch.request;
+        for (const matching of [false, true]) {
+          cdp.emit("Network.responseReceivedExtraInfo", { requestId: matching ? dispatch.request : documentRequest,
+            statusCode: 204, headers: { "set-cookie": "must-not-be-retained" } });
+          const closed = lifecycle.snapshot(), receipt = closed.events.at(-1);
+          assert.ok(receipt.receivedAt >= j.boundaries.endedAt);
+          assert.deepEqual(Object.keys(receipt).sort(), ["event", "receivedAt", "request"]);
+          const replay = reconcileNativeNetwork({ ...e, harnessClosedLifecycle: closed }, !js);
+          assert.equal(replay.outcome, matching ? "unknown" : "reconciled", "only a matching late response contradicts the icon");
+          if (matching) assert.deepEqual(replay.reasons, ["Post-seal network receipt contradicts a pre-wire icon attempt"]);
+          if (!matching) assert.deepEqual(replay, result, "late evidence cannot add admitted observations");
+        }
+        const otherObserver = { ...dom, observer: randomUUID() };
+        assert.equal(reconcileNativeNetwork({ ...e, steps: [{ ...e.steps[0], dom: otherObserver }] }, !js).outcome, "unknown",
+          "The phase cannot use a matching loader observed by a different DOM read");
+        for (const mutate of [
+          (copy) => { copy.events.find((x) => x.request === dispatch.request && x.event === dispatch.event).at =
+            copy.events.find((x) => x.event === "native-clock-sample" && x.phase === "initial-native-clock").at; },
+          (copy) => { copy.events.find((x) => x.request === dispatch.request && x.event === dispatch.event).prefetchPurpose = true; },
+          (copy) => { copy.events.find((x) => x.request === dispatch.request && x.event === dispatch.event).linkPreload = true; },
+          (copy) => { copy.events.find((x) => x.request === dispatch.request && x.event === dispatch.event).urlSha256 = "0".repeat(64); },
+          (copy) => { copy.events.find((x) => x.request === dispatch.request && x.event === "Network.loadingFailed").canceled = false; },
+          (copy) => { copy.events.find((x) => x.request === dispatch.request && x.event === dispatch.event).loader = "another-loader"; },
+          (copy) => { delete copy.events.find((x) => x.event === "Page.frameNavigated" && x.loader === dispatch.loader).defaultIconSha256; },
+          (copy) => { delete copy.documents[0].identityObservation.loopbackPort; },
+          (copy) => {
+            const forged = "0".repeat(64);
+            copy.events.find((x) => x.event === "Page.frameNavigated" && x.loader === dispatch.loader).iconDocumentSha256 = forged;
+            copy.events.find((x) => x.request === dispatch.request && x.event === dispatch.event).document.urlSha256 = forged;
+          },
+          (copy) => {
+            const i = copy.events.findIndex((x) => x.request === dispatch.request && x.event === dispatch.event);
+            copy.events.splice(i + 1, 0, { event: "Network.requestWillBeSentExtraInfo", request: dispatch.request, at: dispatch.at, receivedAt: dispatch.receivedAt });
+          },
+          (copy) => {
+            const i = copy.events.findIndex((x) => x.request === dispatch.request && x.event === dispatch.event);
+            copy.events.splice(i + 1, 0, { event: "Network.responseReceivedExtraInfo", request: dispatch.request, receivedAt: dispatch.receivedAt });
+          },
+          (copy) => {
+            const terminal = copy.events.findIndex((x) => x.request === dispatch.request && x.event === "Network.loadingFailed");
+            copy.events.push({ ...copy.events.splice(terminal, 1)[0], receivedAt: copy.boundaries.endedAt + 1 });
+          },
+        ]) {
+          const copy = structuredClone(j); mutate(copy);
+          assert.equal(reconcileNativeNetwork({ ...e, platformLifecycle: copy }, !js).outcome, "unknown");
+        }
+        const copy = structuredClone(j);
+        const forged = createHash("sha256").update(base + "/favicon.ico?not-default=1").digest("hex");
+        copy.events.find((x) => x.request === dispatch.request && x.event === dispatch.event).urlSha256 = forged;
+        copy.events.find((x) => x.event === "Page.frameNavigated" && x.loader === dispatch.loader).defaultIconSha256 = forged;
+        assert.equal(reconcileNativeNetwork({ ...e, platformLifecycle: copy }, !js).outcome, "unknown", "matching digests cannot admit a query-bearing icon");
+      } finally { await context.close(); }
+    });
+  } finally { await browser?.close(); server.close(); }
+});
+
+test("Home's pre-wire icon needs the landing document and no later response", { timeout: 60000 }, async (t) => {
+  const records = fixtureRecords(), planned = createBrowserPlan({ records }).cases.find((c) => c.key === "fixture-en-US-desktop-js");
+  const initial = planned.steps[0];
+  const accepted = { ...planned.steps.find((s) => s.kind === "accepted-write"), path: initial.path, itemId: initial.itemId };
+  const profile = { ...planned, steps: [initial, accepted] };
+  const counters = async () => ({ schema: "native-browser-upstream-counters/v1", ledger: "icon-control", events: [] });
+  let receivedIcons = 0, outgoing, alert = null, message = "";
+  const server = createServer((req, res) => {
+    if (req.url === "/favicon.ico") { receivedIcons++; res.writeHead(204); res.end(); return; }
+    if (req.url === "/api/alerts") {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify(alert && req.headers.cookie?.includes("fixture=1") ? [alert] : []));
+      return;
+    }
+    if (req.method === "POST") {
+      if (req.url !== initial.path) { res.writeHead(404); res.end(); return; }
+      if (req.headers.origin !== base || req.headers["sec-fetch-site"] === "cross-site") { res.writeHead(403); res.end(); return; }
+      alert = { item_id: initial.itemId, email: accepted.input.email, target_minor: 125 };
+      message = labels[profile.locale].alert_set.replace(/\{(email|title|price)\}/g, (_, key) =>
+        ({ email: alert.email, title: records[initial.itemId].title, price: "$1.25" })[key]);
+      res.writeHead(303, { location: initial.path, "set-cookie": "fixture=1; Path=/" }); res.end(); return;
+    }
+    res.setHeader("content-type", "text/html");
+    if (req.url === "/") {
+      res.end(`<!doctype html>${outgoing ? '<link rel="icon" href="data:,">' : ""}<h1>Home</h1>`);
+      return;
+    }
+    const click = outgoing ? ` onclick="event.preventDefault();document.getElementById('late').href='/favicon.ico';setTimeout(() => location.assign('/'), 200)"` : "";
+    res.end(referenceHtml(records[initial.itemId], profile.locale, { message })
+      .replace(/<base [^>]+>/, '<link id="late" rel="icon" href="data:,"><script type="application/json">{"corten":{}}</script>')
+      .replace("<body>", `<body><header><a href="/"${click}>Home</a></header>`));
+  });
+  server.listen(0, "127.0.0.1"); await once(server, "listening");
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let browser;
+  try {
+    ({ browser } = await launchNativeChromium(chromium));
+    const cases = [["landing Home", false], ["outgoing item", true],
+      ["late request extra info", false, "Network.requestWillBeSentExtraInfo"],
+      ["late response extra info", false, "Network.responseReceivedExtraInfo"],
+      ["late response", false, "Network.responseReceived"],
+      ["late contradictory terminal", false, "Network.loadingFailed"],
+      ["late redirect with same request ID", false, "Network.requestWillBeSent"],
+      ["late redirect with unrelated request ID", false, "Network.requestWillBeSent", true],
+      ["early observer detach", false]];
+    for (const [name, old, lateReceipt, unrelated] of cases) await t.test(name, { timeout: 10000 }, async (control) => {
+      outgoing = old; alert = null; message = "";
+      const earlyDetach = name === "early observer detach";
+      if (lateReceipt || earlyDetach) {
+        const { finishObservation } = PlatformLifecycle.prototype;
+        control.mock.method(PlatformLifecycle.prototype, "finishObservation", async function (...args) {
+          const sealed = await finishObservation.apply(this, args);
+          const icon = sealed.events.find((e) => e.event === "Network.requestWillBeSent" && e.path === "/favicon.ico");
+          assert.ok(icon);
+          if (earlyDetach) { await this.cdp.detach(); return sealed; }
+          this.cdp.emit(lateReceipt, { requestId: unrelated ? "unrelated-redirect" : icon.request, frameId: icon.frame, loaderId: icon.loader,
+            type: icon.type, timestamp: icon.at, statusCode: 204, headers: {}, response: { status: 204, headers: {} },
+            canceled: false, errorText: "net::ERR_CONNECTION_RESET",
+            ...(lateReceipt === "Network.requestWillBeSent" ? { wallTime: icon.wall / 1000, documentURL: base + icon.document.path,
+              request: { method: "GET", url: base + "/redirected-test-icon", headers: {} }, initiator: { type: "other" },
+              redirectResponse: { url: base + "/favicon.ico", status: 302 } } : {}) });
+          return sealed;
+        });
+      }
+      const { evidence } = await runJourney({ browser, app: "corten", base, profile, records, readback: { path: "/api/alerts" }, counters });
+      const { nativeCleanup: cleanup, platformLifecycle: j } = evidence;
+      assert.deepEqual(evidence.failures, []);
+      assert.ok(cleanup.before.realm !== cleanup.after.realm);
+      const icons = j.events.filter((e) => e.event === "Network.requestWillBeSent" && e.path === "/favicon.ico");
+      assert.equal(icons.length, 1);
+      const [icon] = icons;
+      const terminal = j.events.find((e) => e.event === "Network.loadingFailed" && e.request === icon.request);
+      const doc = j.documents.findLast((d) => d.realm === (old ? cleanup.before : cleanup.after).realm);
+      assert.ok(doc);
+      assert.deepEqual([icon.frame, icon.loader, icon.document.urlSha256], [doc.frame, doc.loader, doc.identityObservation.documentSha256]);
+      assert.ok(cleanup.navigation.at <= icon.receivedAt && terminal?.canceled && terminal.receivedAt <= cleanup.landingSettledAt);
+      const landing = j.documents.findLast((d) => d.realm === cleanup.after.realm);
+      const commit = j.events.find((e) => e.event === "Page.frameNavigated" && e.frame === landing.frame && e.loader === landing.loader);
+      assert.ok(old ? terminal.receivedAt < commit.receivedAt : commit.receivedAt <= icon.receivedAt);
+      assert.equal(receivedIcons, 0);
+      assert.ok(!evidence.requestLedger.some((r) => r.path === "/favicon.ico"));
+      const expected = old || earlyDetach || lateReceipt && !unrelated ? "unknown" : "proved";
+      const saved = JSON.parse(JSON.stringify(evidence));
+      delete saved.jsDocumentNavigationProof;
+      const replay = replayJSReplacement(saved, profile, settings);
+      if (earlyDetach) assert.ok(saved.harnessClosedLifecycle.observationFailures.some((r) =>
+        r.phase === "page-session-closed" && r.at >= j.boundaries.endedAt));
+      if (lateReceipt) {
+        const request = unrelated ? "unrelated-redirect" : icon.request;
+        assert.equal(j.events.filter((r) => r.event === lateReceipt && r.request === request).length,
+          Number(!unrelated && ["Network.requestWillBeSent", "Network.loadingFailed"].includes(lateReceipt)));
+        const receipt = evidence.harnessClosedLifecycle.events.slice(j.events.length).find((r) =>
+          r.event === lateReceipt && r.request === request);
+        assert.ok(receipt?.receivedAt >= j.boundaries.endedAt);
+        if (lateReceipt === "Network.requestWillBeSent") assert.equal(receipt.redirectStatus, 302);
+        assert.equal(replayJSReplacement({ ...saved, harnessClosedLifecycle: undefined }, profile, settings).outcome, "unknown");
+      }
+      assert.deepEqual({ live: evidence.jsDocumentNavigationProof.outcome, saved: replay.outcome }, { live: expected, saved: expected },
+        JSON.stringify({ reason: replay.reason, seal: j.boundaries.endedAt, started: saved.cleanup.closeStartedAt,
+          completed: saved.cleanup.closeCompletedAt, failures: saved.harnessClosedLifecycle.observationFailures.map(({ phase, at }) => ({ phase, at })) }));
+      assert.equal(reconcileNativeNetwork(saved, false).outcome, expected === "unknown" ? "unknown" : "reconciled");
+      if (old) assert.match(replay.reason, /Native-only icon attempt lacks an in-window/);
+      else if (!lateReceipt && !earlyDetach) {
+        const missingClose = structuredClone(saved);
+        missingClose.harnessClosedLifecycle.observationFailures = [];
+        assert.equal(replayJSReplacement(missingClose, profile, settings).outcome, "unknown");
+        const earlyDispatch = structuredClone(saved);
+        for (const copy of [earlyDispatch.platformLifecycle, earlyDispatch.harnessClosedLifecycle]) {
+          const opening = copy.events.find((r) => r.event === "native-clock-sample" && r.phase === "initial-native-clock");
+          copy.events.find((r) => r.event === icon.event && r.request === icon.request).at = opening.at;
+        }
+        assert.equal(replayJSReplacement(earlyDispatch, profile, settings).outcome, "unknown",
+          "a native dispatch before the action does not gain ownership from late event delivery");
+        const journal = saved.platformLifecycle, end = journal.boundaries.terminalStartedAt, start = cleanup.landingSettledAt;
+        assert.ok(start < end);
+        const moved = journal.events.filter((e) => e.request === icon.request && [icon.event, terminal.event].includes(e.event));
+        assert.equal(moved.length, 2);
+        journal.events = journal.events.filter((e) => !moved.includes(e));
+        for (let i = 0; i < moved.length; i++) {
+          const receivedAt = start + (end - start) * (i + 1) / 3;
+          assert.ok(start < receivedAt && receivedAt < end);
+          const index = journal.events.findIndex((e) => e.receivedAt > receivedAt);
+          assert.ok(index >= 0);
+          journal.events.splice(index, 0, { ...moved[i], receivedAt });
+        }
+        const late = reconcileNativeNetwork(saved, false);
+        assert.equal(late.outcome, "unknown");
+        assert.ok(late.reasons.some((reason) => reason.includes("in-window action or landing document assignment")));
+      }
+    });
+  } finally {
+    await browser?.close();
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("pinned full Chromium accounts for its startup omnibox across a document replacement", { timeout: 30000 }, async () => {
+  const server = createServer((req, res) => {
+    if (req.url === "/favicon.ico") { res.writeHead(204); res.end(); return; }
+    res.setHeader("content-type", "text/html");
+    res.end("<!doctype html><h1>Apparatus fixture</h1>");
+  });
+  server.listen(0, "127.0.0.1"); await once(server, "listening");
+  let browser;
+  try {
+    ({ browser } = await launchNativeChromium(chromium));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    let observedStartup = false;
+    for (const [javaScriptEnabled, transientWorker] of [[true, false], [false, false], [true, true]]) {
+      const context = await browser.newContext({ javaScriptEnabled, serviceWorkers: "block" });
+      try {
+        await context.addInitScript(installResourceObserver);
+        const page = await context.newPage(), cdp = await context.newCDPSession(page);
+        const targets = await browser.newBrowserCDPSession();
+        const journal = new PlatformLifecycle(cdp, targets, { javaScriptEnabled });
+        await journal.enable(); await journal.enableDomains();
+        let workerId;
+        if (transientWorker) {
+          const created = once(targets, "Target.targetCreated");
+          await page.evaluate(() => new Promise((resolve, reject) => {
+            const script = URL.createObjectURL(new Blob(["postMessage('ready')"], { type: "text/javascript" }));
+            const worker = new Worker(script);
+            worker.onmessage = () => {
+              globalThis.stopFixtureWorker = () => { worker.terminate(); URL.revokeObjectURL(script); };
+              resolve();
+            };
+            worker.onerror = reject;
+          }));
+          const [{ targetInfo }] = await created;
+          assert.equal(targetInfo.type, "worker"); workerId = targetInfo.targetId;
+          const destroyed = once(targets, "Target.targetDestroyed");
+          await page.evaluate(() => globalThis.stopFixtureWorker());
+          assert.equal((await destroyed)[0].targetId, workerId);
+        }
+        await journal.startObservation(); journal.markApplicationStart();
+        const audit = new ResourceAudit(page, cdp, javaScriptEnabled, journal);
+        const observe = async (path) => {
+          await page.goto(base + path);
+          const resources = await audit.checkpoint();
+          await journal.recordDocument({ observer: randomUUID(), scope: resources.scope, url: { path }, native: await page.evaluate(nativeDOM) }, resources);
+          return resources.realm;
+        };
+        const realm = await observe("/before"), retiredAt = performance.now();
+        await observe("/after");
+        await journal.finishObservation({ observationMs: 100, realms: [realm] });
+        const saved = JSON.parse(JSON.stringify(journal.snapshot())), options = { realm, retiredAt, observationMs: 100 };
+        const startup = saved.events.find((e) => e.event === "Target.targetCreated" && e.type === "browser_ui" && e.context === saved.target.context);
+        if (startup) assert.equal(startup.startupOmnibox, true);
+        const workers = replayWorkerAbsence(saved), platform = validatePlatformRetirement(saved, options);
+        if (transientWorker) {
+          const initial = saved.events.findIndex((e) => e.event === "Target.getTargets" && e.phase === "initial");
+          assert.ok(saved.events.slice(0, initial).some((e) => e.event === "Target.targetCreated" && e.target === workerId && e.context === saved.target.context));
+          assert.ok(saved.events.slice(0, initial).some((e) => e.event === "Target.targetDestroyed" && e.target === workerId));
+          assert.ok(saved.events.filter((e) => e.event === "Target.getTargets").every((e) => e.targets.every((t) => t.target !== workerId)));
+          assert.ok(workers.blocked.includes("worker-present-proof-missing"));
+          assert.equal(platform.outcome, "unknown");
+          assert.ok(platform.reasons.some((reason) => reason.includes("lacks complete owned page coverage")));
+          continue;
+        }
+        assert.equal(workers.status, "verified", workers.blocked.join("; "));
+        assert.equal(platform.outcome, "proved", platform.reasons.join("; "));
+        if (startup) observedStartup = true;
+
+        const startupMutations = [
+          ["unidentified browser UI", (j, row, inventories) => { delete row.startupOmnibox; inventories.forEach((t) => { delete t.startupOmnibox; }); }],
+          ["missing discovery", (j, row) => { j.events.splice(j.events.indexOf(row), 1); }],
+          ["filtered discovery", (j) => { j.events.find((e) => e.event === "Target.setDiscoverTargets").params.filter = []; }],
+          ["late discovery", (j, row) => {
+            j.events.splice(j.events.indexOf(row), 1);
+            row.receivedAt = j.boundaries.applicationStartedAt;
+            j.events.splice(j.events.findIndex((e) => e.receivedAt >= row.receivedAt), 0, row);
+          }],
+          ["creation after acknowledgement on a tied timestamp", (j, row) => {
+            j.events.splice(j.events.indexOf(row), 1);
+            const ack = j.events.findIndex((e) => e.event === "Target.setDiscoverTargets");
+            row.receivedAt = j.events[ack].receivedAt;
+            j.events.splice(ack + 1, 0, row);
+          }],
+          ["acknowledgement after initial inventory on a tied timestamp", (j) => {
+            const [ack] = j.events.splice(j.events.findIndex((e) => e.event === "Target.setDiscoverTargets"), 1);
+            const initial = j.events.findIndex((e) => e.event === "Target.getTargets" && e.phase === "initial");
+            ack.receivedAt = j.events[initial].receivedAt = j.events[initial].startedAt;
+            j.events.splice(initial + 1, 0, ack);
+          }],
+          ["changed identity", (j, row, inventories) => { inventories[1].target = "replacement-ui"; }],
+          ["app opener", (j, row) => { row.opener = j.target.target; }],
+          ["same-ID change", (j, row) => { j.events.splice(j.events.indexOf(row) + 1, 0, { ...row, event: "Target.targetInfoChanged" }); }],
+          ...["browser_ui", "page", "service_worker"].map((type) => [`additional ${type}`, (j, row) => {
+            const initial = j.events.find((e) => e.phase === "initial" && e.event === "Target.getTargets");
+            initial.targets.push({ target: "extra-target", context: row.context, type });
+          }]),
+        ];
+        for (const [name, change] of [
+          ...(startup ? startupMutations : []),
+          ["destruction with no creation between discovery and initial inventory", (j) => {
+            const i = j.events.findIndex((e) => e.event === "Target.setDiscoverTargets");
+            j.events.splice(i + 1, 0, { event: "Target.targetDestroyed", receivedAt: j.events[i].receivedAt, target: "never-discovered" });
+          }],
+          ["change with no creation between inventories", (j) => {
+            const i = j.events.findIndex((e) => e.event === "Target.getTargets" && e.phase === "initial");
+            const receivedAt = j.events[i].receivedAt, target = "never-discovered";
+            j.events.splice(i + 1, 0,
+              { event: "Target.targetInfoChanged", receivedAt, target, context: "other-context", type: "page" },
+              { event: "Target.targetDestroyed", receivedAt, target });
+          }],
+          ...["Page.frameNavigated", "Runtime.executionContextCreated"].flatMap((event) =>
+            ["tied terminal inventory", "at the seal"].map((when) => [`${event} after ${when}`, (j) => {
+              const i = j.events.findIndex((e) => e.event === "Target.getTargets" && e.phase === "terminal");
+              const row = { event, frame: "unobserved-child", receivedAt: when === "at the seal" ? j.boundaries.endedAt : j.events[i].receivedAt };
+              if (when === "at the seal") j.events.push(row); else j.events.splice(i + 1, 0, row);
+            }])),
+          ["owned page destroyed after terminal inventory but before seal", (j) => {
+            const terminal = j.events.findLast((e) => e.event === "Target.getTargets" && e.phase === "terminal");
+            assert.ok(terminal.receivedAt < j.boundaries.endedAt);
+            j.events.push({ event: "Target.targetDestroyed", receivedAt: j.boundaries.endedAt, target: j.target.target });
+          }],
+          ...[null, "never-discovered"].map((target) => [`unmatched destruction before seal (${target})`, (j) => {
+            j.events.push({ event: "Target.targetDestroyed", receivedAt: j.boundaries.endedAt, target });
+          }]),
+        ]) {
+          const copy = structuredClone(saved), row = copy.events.find((e) => e.event === "Target.targetCreated" && e.target === startup?.target);
+          const inventories = copy.events.filter((e) => e.event === "Target.getTargets").map((e) => e.targets.find((t) => t.target === row?.target));
+          change(copy, row, inventories);
+          assert.equal(replayWorkerAbsence(copy).status, "blocked", name);
+          assert.equal(validatePlatformRetirement(copy, options).outcome, "unknown", name);
+        }
+        const afterSeal = structuredClone(saved);
+        afterSeal.events.push({ event: "Target.targetDestroyed", receivedAt: afterSeal.boundaries.endedAt + 1, target: afterSeal.target.target });
+        assert.equal(replayWorkerAbsence(afterSeal).status, "verified", "teardown after sealing is not a workload event");
+        assert.equal(validatePlatformRetirement(afterSeal, options).outcome, "proved", "teardown after sealing is not a workload event");
+      } finally { await context.close(); }
+    }
+    assert.ok(observedStartup, "at least one real worker-free context must expose the Chromium startup omnibox");
+  } finally { await browser?.close(); server.close(); }
+});
+
+test("filtered full Chromium discovery cannot hide a real application worker", { timeout: 30000 }, async () => {
+  const { browser } = await launchNativeChromium(chromium);
+  try {
+    const page = await browser.newPage(), cdp = await page.context().newCDPSession(page);
+    const witness = await browser.newBrowserCDPSession();
+    const { targetInfo } = await cdp.send("Target.getTargetInfo");
+    await page.evaluate(() => new Promise((resolve, reject) => {
+      const worker = new Worker(URL.createObjectURL(new Blob(["postMessage('ready')"], { type: "text/javascript" })));
+      globalThis.workerUnderTest = worker;
+      worker.onmessage = resolve; worker.onerror = reject;
+    }));
+    const workers = async () => (await witness.send("Target.getTargets")).targetInfos.filter((t) =>
+      t.browserContextId === targetInfo.browserContextId && t.type === "worker").map((t) => t.targetId);
+    const before = await workers();
+    assert.equal(before.length, 1);
+    for (const popupVisible of [true, false]) {
+      const targets = await browser.newBrowserCDPSession(), pageSession = await page.context().newCDPSession(page);
+      try {
+        const excluded = popupVisible ? ["worker"] : ["worker", "browser_ui"];
+        const filter = [...excluded.map((type) => ({ type, exclude: true })), {}];
+        const send = targets.send.bind(targets);
+        targets.send = (method, params) => send(method, method === "Target.setDiscoverTargets" ? Object.assign(params, { filter }) : params);
+        const journal = new PlatformLifecycle(pageSession, targets, { javaScriptEnabled: true });
+        await journal.enable(); await journal.enableDomains(); await journal.startObservation(); journal.markApplicationStart();
+        await journal.finishObservation({ observationMs: 25, realms: [] });
+        const saved = journal.snapshot();
+        assert.deepEqual(await workers(), before);
+        const inventories = saved.events.filter((e) => e.event === "Target.getTargets");
+        assert.equal(inventories.length, 2);
+        assert.ok(inventories.every((e) => e.targets.some((t) => t.startupOmnibox) === popupVisible
+          && e.targets.every((t) => t.target !== before[0])));
+        assert.equal(replayWorkerAbsence(saved).status, "blocked", `popup visible: ${popupVisible}`);
+      } finally { await targets.detach(); await pageSession.detach(); }
+    }
+  } finally { await browser.close(); }
+});
 
 test("real no-JS document replacement proves only platform retirement and journals parser failures", { timeout: 30000 }, async (t) => {
   const server = createServer((req, res) => {
@@ -16,7 +513,14 @@ test("real no-JS document replacement proves only platform retirement and journa
     else if (req.url === "/r2") { res.writeHead(307, { location: "/before?secret=SECRET" }); res.end(); }
     else if (req.url === "/site.css") { res.setHeader("content-type", "text/css"); res.end("body{color:black}"); }
     else if (req.url === "/module.js") { res.setHeader("content-type", "text/javascript"); res.end('throw new Error("must not execute")'); }
-    else { res.setHeader("content-type", "text/html"); res.end('<!doctype html><html lang="en-US"><head><link rel="stylesheet" href="/site.css"><link rel="modulepreload" href="/module.js"></head><body>Actual native document</body></html>'); }
+    else if (req.url === "/page.wasm?secret=WASM-CANARY") {
+      res.setHeader("content-type", "application/wasm"); res.end(Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]));
+    }
+    else {
+      res.setHeader("content-type", "text/html");
+      if (req.url.startsWith("/before?")) res.setHeader("Link", "</site.css>; rel=preload; as=style; nopush, </alternate?token=HEADER-CANARY>; rel=alternate");
+      res.end('<!doctype html><html lang="en-US"><head><link rel="icon" href="data:,"><link rel="stylesheet" href="/site.css"><link rel="modulepreload" href="/module.js"><link rel="preload" as="fetch" type="application/wasm" href="/page.wasm?secret=WASM-CANARY" crossorigin></head><body>Actual native document</body></html>');
+    }
   });
   server.listen(0, "127.0.0.1"); await once(server, "listening");
   let browser, journal;
@@ -38,18 +542,108 @@ test("real no-JS document replacement proves only platform retirement and journa
       await page.goto(base + "/after"); await observe();
       await journal.finishObservation({ observationMs: 25, realms: [before.realm] });
       const snapshot = journal.snapshot(), options = { realm: before.realm, retiredAt, observationMs: 25 }, original = JSON.stringify(snapshot);
+      for (const doc of snapshot.documents) {
+        assert.deepEqual(doc.preloads.map((p) => p.path), ["/module.js", "/page.wasm"]);
+        assert.ok(doc.assets.some((a) => a.type === "Stylesheet" && a.path === "/site.css"));
+      }
+      assert.ok(!snapshot.events.some((e) => e.event === "Network.requestWillBeSent" && e.path === "/favicon.ico"));
       const proof = validatePlatformRetirement(snapshot, options);
       assert.equal(proof.outcome, "proved", JSON.stringify(proof.reasons));
+      assert.ok(snapshot.events.every((row) => row.startupOmnibox !== true && !row.targets?.some((target) => target.startupOmnibox === true)));
+      const unidentified = structuredClone(snapshot);
+      const earlier = unidentified.events.findIndex((e) => e.event === "Target.getTargets" && e.phase === "initial");
+      const receivedAt = unidentified.events[earlier + 1].receivedAt;
+      unidentified.events.splice(earlier + 1, 0,
+        { event: "Target.targetCreated", type: "worker", context: unidentified.target.context, target: null, receivedAt },
+        { event: "Target.targetDestroyed", target: null, receivedAt });
+      assert.equal(replayWorkerAbsence(unidentified).status, "blocked");
+      assert.equal(validatePlatformRetirement(unidentified, options).outcome, "unknown", "missing target identity is not a proved startup popup");
       assert.equal(proof.binding.realm, before.realm); assert.notEqual(proof.binding.loader, proof.replacement.binding.loader);
       assert.ok(proof.nativeFailures.length > 0, "Native blocked preloads stay failed receipts");
       assert.ok(proof.requests.some((r) => r.terminal.event === "Network.loadingFailed"));
       assert.equal(Object.hasOwn(proof, "owned"), false); assert.equal(Object.hasOwn(proof, "dom"), false);
       const classified = classifyNoJSRequests(snapshot);
-      assert.equal(classified.outcome, "classified", JSON.stringify(classified));
+      assert.equal(classified.outcome, "classified", classified.reasons.join("; "));
+      const wasm = classified.requests.filter((r) => r.dispatch.path === "/page.wasm");
+      assert.equal(wasm.length, 2);
+      assert.ok(wasm.every((r) => r.dispatch.type === "Other" && r.dispatch.initiator.type === "parser"
+        && r.classification === "parser-asset" && r.response.mime === "application/wasm" && r.proof.wasmPreload.path === "/page.wasm"));
+      const erasedWasm = structuredClone(snapshot), wasmId = wasm[0].dispatch.request;
+      erasedWasm.events = erasedWasm.events.filter((event) => event.request !== wasmId);
+      const erased = classifyNoJSRequests(erasedWasm);
+      assert.equal(erased.outcome, "unknown");
+      assert.ok(erased.reasons.includes("Observed Wasm preload lacks a matched non-speculative native request"));
+      const embellished = structuredClone(snapshot);
+      const declared = embellished.documents.find((doc) => doc.loader === wasm[0].dispatch.loader).preloads.find((p) => p.urlSha256 === wasm[0].dispatch.urlSha256);
+      declared.rel += " RELTOKENCANARY"; declared.unknown = "SAVEDKEYCANARY";
+      const derived = classifyNoJSRequests(embellished).requests.find((r) => r.dispatch.request === wasmId);
+      assert.deepEqual(derived.proof.wasmPreload, { path: "/page.wasm", urlSha256: wasm[0].dispatch.urlSha256 });
+      for (const [name, alter] of [
+        ["missing declaration", (decl, doc) => { doc.preloads = doc.preloads.filter((p) => p !== decl); }],
+        ["ambiguous declaration", (decl, doc) => { doc.preloads.push(decl); }],
+        ["uppercase duplicate", (decl, doc) => { doc.preloads.push({ ...decl, rel: "PRELOAD" }); }],
+        ["multi-token duplicate", (decl, doc) => { doc.preloads.push({ ...decl, rel: "noop\tpreload" }); }],
+        ["conditional declaration", (decl) => { decl.unconditional = false; }],
+        ["cross-origin declaration", (decl) => { decl.sameOrigin = false; }],
+        ["changed declaration URL", (decl) => { decl.urlSha256 = "0".repeat(64); }],
+        ["different destination", (decl) => { decl.as = "image"; }],
+        ["different initiator", (decl, doc, request) => { request.initiator.type = "script"; }],
+        ["redirect arrival", (decl, doc, request) => { request.redirectStatus = 302; }],
+        ["contradictory redirect arrival", (decl, doc, request) => { request.redirectHasExtraInfo = true; request.redirectResponse = { status: 302 }; }],
+        ["application fetch", (decl, doc, request, response) => { request.type = response.type = "Fetch"; }],
+        ["unavailable response", (decl, doc, request, response) => { response.status = 404; }],
+        ["different media type", (decl, doc, request, response) => { response.mime = "application/octet-stream"; }],
+      ]) {
+        const copy = structuredClone(snapshot);
+        const request = copy.events.find((row) => row.event === "Network.requestWillBeSent" && row.request === wasm[0].dispatch.request);
+        const response = copy.events.find((row) => row.event === "Network.responseReceived" && row.request === request.request);
+        const doc = copy.documents.find((row) => row.loader === request.loader), decl = doc.preloads.find((p) => p.urlSha256 === request.urlSha256);
+        alter(decl, doc, request, response);
+        const replay = classifyNoJSRequests(copy);
+        assert.equal(replay.outcome, "unknown", name);
+        assert.notEqual(replay.requests.find((r) => r.dispatch.request === request.request)?.classification, "parser-asset", name);
+      }
+      for (const alter of [
+        (j, i) => { j.events.splice(i, 1); },
+        (j, i) => { j.events[i].noSpeculativePurpose = false; },
+        (j, i) => { j.events[i].at -= 0.01; },
+        (j, i) => { j.events.splice(i, 0, { ...j.events[i] }); },
+      ]) {
+        const copy = structuredClone(snapshot);
+        const i = copy.events.findIndex((r) => r.event === "Network.requestWillBeSentExtraInfo" && r.request === wasmId);
+        assert.ok(i >= 0);
+        alter(copy, i);
+        assert.equal(classifyNoJSRequests(copy).requests.find((r) => r.dispatch.request === wasmId).classification, "unknown");
+      }
       assert.deepEqual(classified.requests.filter((r) => r.terminal?.event === "native-redirect").map((r) => [r.dispatch.path, r.terminal.status]), [["/r1", 302], ["/r2", 307]]);
-      assert.ok(classified.requests.some((r) => r.classification === "parser-asset" && r.dispatch.path === "/site.css"));
+      const headerStyle = classified.requests.find((r) => r.dispatch.path === "/site.css" && r.dispatch.document.path === "/before");
+      assert.equal(headerStyle?.dispatch.initiator.type, "other");
+      assert.equal(headerStyle.classification, "parser-asset");
+      assert.equal(headerStyle.proof.stylesheetHeaderPreload, true);
+      assert.ok(classified.requests.some((r) => r.classification === "parser-asset" && r.dispatch.path === "/site.css" && r.dispatch.document.path === "/after"));
       assert.ok(classified.requests.some((r) => r.classification === "intentionally-disabled-preload" && r.dispatch.path === "/module.js" && r.terminal.event === "Network.loadingFailed"));
-      assert.equal(JSON.stringify(snapshot), original); assert.ok(!original.includes("SECRET"));
+      assert.equal(JSON.stringify(snapshot), original); assert.ok(!original.includes("SECRET")); assert.ok(!original.includes("HEADER-CANARY"));
+      assert.ok(!original.includes("WASM-CANARY"));
+
+      for (const [label, alter] of [
+        ["missing header", (doc) => { delete doc.stylePreloadSha256; }],
+        ["different stylesheet", (doc) => { doc.stylePreloadSha256 = ["0".repeat(64)]; }],
+        ["ambiguous header digest", (doc) => { doc.stylePreloadSha256.push(...doc.stylePreloadSha256); }],
+        ["wrong frame", (doc) => { doc.frame = "unrelated"; }],
+        ["different native response URL", (doc) => { doc.stylePreloadDocumentSha256 = "a".repeat(64); }],
+        ["missing native response URL", (doc) => { delete doc.stylePreloadDocumentSha256; }],
+        ["response timestamp after CSS dispatch", (doc, css) => { doc.at = css.at + 0.01; }],
+        ["wrong stylesheet media type", (doc, css, j) => { j.events.find((row) => row.event === "Network.responseReceived" && row.request === css.request).mime = "text/plain"; }],
+        ["stylesheet absent from DOM", (doc, css, j) => { j.documents.find((row) => row.loader === css.loader).assets = []; }],
+      ]) {
+        const altered = structuredClone(snapshot);
+        const css = altered.events.find((e) => e.event === "Network.requestWillBeSent" && e.request === headerStyle.dispatch.request);
+        const doc = altered.events.find((e) => e.event === "Network.responseReceived" && e.type === "Document" && e.loader === css.loader);
+        alter(doc, css, altered);
+        const replay = classifyNoJSRequests(altered);
+        assert.equal(replay.outcome, "unknown", label);
+        assert.notEqual(replay.requests.find((r) => r.dispatch.request === css.request)?.classification, "parser-asset", label);
+      }
 
       const cssIds = new Set(snapshot.events.filter((e) => e.event === "Network.requestWillBeSent" && e.type === "Stylesheet").map((e) => e.request));
       const deletionProbes = [
@@ -214,10 +808,23 @@ test("real no-JS document replacement proves only platform retirement and journa
 
 test("same-URL redirect dispatches and query-distinct parser assets retain independent coverage", { timeout: 30000 }, async (t) => {
   let loops = 0, browser;
+  const wasmPurposes = [];
   const server = createServer((req, res) => {
     if (req.url === "/loop") { res.writeHead(302, { location: ++loops === 1 ? "/loop" : "/before" }); res.end(); return; }
     if (req.url.startsWith("/site.css")) { res.setHeader("content-type", "text/css"); res.end("body{color:black}"); return; }
+    if (["/prefetched.wasm", "/asset.wasm"].includes(req.url)) {
+      wasmPurposes.push([req.url, req.headers["sec-purpose"] ?? null]);
+      res.setHeader("content-type", "application/wasm"); res.end(Buffer.from([0, 97, 115, 109, 1, 0, 0, 0])); return;
+    }
     res.setHeader("content-type", "text/html");
+    if (req.url === "/prefetch") {
+      res.end('<!doctype html><link rel="preload" as="fetch" media="not all" href="/prefetched.wasm" crossorigin><link rel="prefetch" href="/prefetched.wasm"><p>Prefetch is not preload</p>');
+      return;
+    }
+    if (req.url === "/prefetch-before-base") {
+      res.end('<!doctype html><link rel="prefetch" href="asset.wasm" crossorigin><base href="/other/"><link rel="preload" as="fetch" href="/asset.wasm" crossorigin><p>Late base does not change the dispatched URL</p>');
+      return;
+    }
     res.end(`<!doctype html><html><head>${req.url.startsWith("/query")
       ? '<link rel="stylesheet" href="/site.css?one=SECRET_ONE"><link rel="stylesheet" href="/site.css?two=SECRET_TWO"><link rel="stylesheet" href="/site.css?one=SECRET_ONE">'
       : '<link rel="stylesheet" href="/site.css">'}</head><body>Observed native document</body></html>`);
@@ -226,7 +833,7 @@ test("same-URL redirect dispatches and query-distinct parser assets retain indep
   try {
     browser = await chromium.launch({ headless: true });
     const outcomes = [];
-    for (const kind of ["same-url-redirect", "query-assets"]) {
+    for (const kind of ["same-url-redirect", "query-assets", "prefetch", "prefetch-before-base"]) {
       const context = await browser.newContext({ javaScriptEnabled: false, serviceWorkers: "block" });
       let journal;
       try {
@@ -240,11 +847,39 @@ test("same-URL redirect dispatches and query-distinct parser assets retain indep
           await journal.recordDocument({ observer: randomUUID(), scope: resources.scope, url: { path: new URL(page.url()).pathname }, native: await page.evaluate(nativeDOM) }, resources);
           return resources;
         };
-        await page.goto(base + (kind === "same-url-redirect" ? "/loop" : "/query-before"));
+        if (kind === "prefetch") {
+          const [response] = await Promise.all([page.waitForResponse(base + "/prefetched.wasm"), page.goto(base + "/prefetch")]);
+          assert.equal(await response.finished(), null);
+        } else if (kind === "prefetch-before-base") {
+          const fetched = [];
+          page.on("response", (response) => { if (response.url() === base + "/asset.wasm") fetched.push(response); });
+          await page.goto(base + "/prefetch-before-base");
+          await page.waitForLoadState("networkidle");
+          assert.equal(fetched.length, 2);
+          await Promise.all(fetched.map((response) => response.finished()));
+        } else await page.goto(base + (kind === "same-url-redirect" ? "/loop" : "/query-before"));
         const before = await observe(), retiredAt = performance.now();
-        await page.goto(base + (kind === "same-url-redirect" ? "/after" : "/query-after")); await observe();
+        await page.goto(base + (kind === "query-assets" ? "/query-after" : "/after")); await observe();
         await journal.finishObservation({ observationMs: 25, realms: [before.realm] });
         const snapshot = journal.snapshot(), options = { realm: before.realm, retiredAt, observationMs: 25 };
+        if (kind === "prefetch") {
+          const replay = classifyNoJSRequests(snapshot);
+          const request = replay.requests.find((row) => row.dispatch.path === "/prefetched.wasm");
+          assert.deepEqual(wasmPurposes, [["/prefetched.wasm", "prefetch"]]);
+          assert.equal(request?.terminal?.event, "Network.loadingFinished");
+          assert.equal(request?.classification, "unknown", "The inactive preload did not issue the prefetched request");
+          assert.equal(replay.outcome, "unknown");
+          continue;
+        }
+        if (kind === "prefetch-before-base") {
+          const replay = classifyNoJSRequests(snapshot);
+          const pair = replay.requests.filter((r) => r.dispatch.path === "/asset.wasm");
+          assert.ok(snapshot.documents.some((doc) => doc.preloads.some((p) => p.rel === "prefetch" && p.path === "/other/asset.wasm")));
+          assert.deepEqual(wasmPurposes.filter(([path]) => path === "/asset.wasm").map(([, purpose]) => purpose ?? "preload").sort(), ["prefetch", "preload"]);
+          assert.deepEqual(pair.map((r) => r.classification).sort(), ["parser-asset", "unknown"]);
+          assert.equal(replay.outcome, "unknown");
+          continue;
+        }
         const intact = { retirement: validatePlatformRetirement(snapshot, options).outcome, noJS: classifyNoJSRequests(snapshot).outcome };
         const reduced = structuredClone(snapshot);
         if (kind === "same-url-redirect") {

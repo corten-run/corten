@@ -163,6 +163,11 @@ node bench/workloads/run.mjs fullstack-browser w1 --build --out bench/fullstack-
 ```
 
 The first command only prints the exact native invocation and pending deployment intent.
+The separate read-only group plan (`node bench/workloads/plan.mjs json-api`) lists
+`execution.groupedFleet` for every group and points to the [cloud runbook](CLOUD.md).
+It does not check provider availability, reserve a host, authorize a launch, or validate
+a result. Catalog's fixed grouped placement is shown separately from standalone Catalog;
+for other groups use the exact placement and options saved by the fleet controller.
 Execution delegates to the group's own runner, preserving its defaults, native exit status
 and raw evidence. The browser example requires a new output directory and the native runner's
 explicit development round (`wN`).
@@ -204,9 +209,17 @@ browser captures, independent deployment review or a complete measured matrix.
 ```sh
 node bench/workloads/plan.mjs catalog-page
 node bench/workloads/plan.mjs localized-marketplace
-node bench/workloads/plan.mjs fullstack-browser --evidence cells.json
+node bench/workloads/plan.mjs live-delivery --evidence bench/live/evidence/native-delivery/coverage.json
 node --test bench/workloads/*.test.mjs
 ```
+
+The optional `--evidence` input takes a full versioned `coverage.json` ledger, not a bare
+array of cells. Use the measured checkout: the ledger's group, contract hash, adapter
+roster and cases must match the plan's, and every adapter/case cell must be present.
+The plan displays supplied cells as
+`supplied-ledger-not-replayed`. It keeps only known coverage fields, including artifact
+references; it does not carry forward extra verdict or provenance fields. It does not
+check source, images or raw artifacts; use the native verifier for those checks.
 
 Planning is read-only and never creates cloud work. For an authorized official localized
 round use the [marketplace launch and collection procedure](../marketplace/nightly.md), with
@@ -296,12 +309,55 @@ ASP.NET Core. Unit tests use a deliberately small test server, not a comparative
 
 ## Retained evidence
 
-`retainedFamilies` in the registry keeps existing runner/test entry points for cold start, CPU/memory/
-latency, HTML/CSS/JS/WASM bytes, browser readiness/actions, clean/incremental/development builds,
-editor/test-build/disk/core scaling and supported hardware instruction counts. Save-to-reload
-is retained as explicitly not implemented: no save-to-browser-reload harness exists yet.
-Each needs a workload-specific port or an explicit historical/unsupported/not-run label;
-grouping never removes it or invents new measurements. No new cadence is defined here.
+The [registry](registry.mjs) keeps these references even when no adapter qualifies.
+A registry entry is not evidence of a current result. Keep historical, unsupported and not-run
+results distinct from measured zero, and use the registry at the measured commit for replay.
+
+<!-- retained:start -->
+| Evidence family | Registry entry | Scope |
+|---|---|---|
+| `cold-efficiency-latency` | [run.mjs](../marketplace/run.mjs) | Retained suite |
+| `html-css-js-wasm-bytes` | [bytes.mjs](../fullstack/bytes.mjs) | Retained suite |
+| `browser-readiness-actions` | [browser.mjs](../fullstack/browser.mjs) | Retained suite |
+| `clean-incremental-dev-build` | [build.mjs](../fullstack/build.mjs) | Retained suite |
+| `test-build-disk-core-scaling` | [build.mjs](../fullstack/build.mjs) | Retained suite |
+| `editor-diagnostics` | [rust-analyzer.mjs](../fullstack/rust-analyzer.mjs) | Retained suite |
+| `docker-rebuild` | [docker-rebuild.mjs](../fullstack/docker-rebuild.mjs) | Retained suite |
+| `save-to-reload` | None | Not implemented in grouped runs |
+| `hardware-instructions` | [count.mjs](../fullstack/count.mjs) | Retained suite |
+| `client-runtime` | [README.md](../browser/README.md) | Retained suite |
+| `default-cost` | [cost-by-default.mjs](../fullstack/cost-by-default.mjs) | Corten-only diagnostic |
+| `render-allocation-and-json-cost` | [app.rs](../../examples/card-market/src/app.rs) | Corten-only diagnostic |
+| `cost-under-load` | [cost-under-load.mjs](../fullstack/cost-under-load.mjs) | Corten-only diagnostic |
+| `tcp-nodelay` | [README.md](../nodelay/README.md) | Corten-only diagnostic |
+| `watchlist-save-to-reload` | [watchlist-reload.mjs](../fullstack/watchlist-reload.mjs) | Corten-only diagnostic |
+| `distributed-reliability` | [run.mjs](../../examples/listings-feed/bench/run.mjs) | Corten-only diagnostic |
+| `distributed-failover` | [failover.mjs](../../examples/listings-feed/bench/failover.mjs) | Corten-only diagnostic |
+| `paired-save-to-reload` | [paired-reload.mjs](../fullstack/paired-reload.mjs) | Standalone; not part of grouped runs |
+<!-- retained:end -->
+
+Use the [Fullstack command guide](../fullstack/README.md#running-it) and its
+[historical results](../fullstack/README.md#results) for the legacy build, browser, bytes and
+hardware-count suites. The [Marketplace command guide](../marketplace/README.md#running) and
+[saved evidence](../marketplace/README.md#saved-raw-evidence) cover cold and request efficiency;
+the [client runtime guide](../browser/README.md) keeps its own commands and results.
+For official groups, use the [group matrix](#workload-specific-benchmark-groups) and the
+per-group commands in [Implementation status](#implementation-status), not these historical tables.
+
+No grouped `save-to-reload` implementation or qualified result is recorded. The
+[standalone paired probe](../fullstack/README.md#paired-save-to-visible-reload) covers one warm
+source edit in Corten Card Market and Next.js; the registry lists it separately in
+`standaloneDiagnostics`, outside the campaign contract. The read-only `plan.mjs` output lists
+those diagnostics in the same separate field, not as group coverage or results. Its
+`retainedFamiliesNote` marks the historical wording in both copies of the group inventory,
+which is unchanged for compatible replay. The registry lists the
+[standalone Watchlist diagnostic](../fullstack/README.md#watchlist-save-to-visible-reload)
+separately as `watchlist-save-to-reload`, scoped to Corten. It observes a Rust edit in
+`corten dev` only; it supplies no comparative or grouped result.
+For Listings Feed, use the [documented command and prerequisites](../../examples/listings-feed/README.md#failover-benchmark);
+`failover.mjs` is an internal worker, not a command to run directly. These tests stay separate
+from single-application live recovery and supply no competitor or grouped result.
+No new cadence is defined here.
 
 A group's published result commits its report and provenance, and a summary only if it fits
 and is approved for disclosure. The collected archive and other raw output stay outside the

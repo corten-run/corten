@@ -25,6 +25,9 @@ test("Evidence scopes the full diff on pull requests and main without fail-open 
   const dockerExit = workflow.on.workflow_dispatch.inputs.docker_exit_control;
   assert.equal(dockerExit.type, "boolean");
   assert.equal(dockerExit.default, false);
+  const cold = workflow.on.workflow_dispatch.inputs.cold_tools;
+  assert.equal(cold.type, "boolean");
+  assert.equal(cold.default, false);
   assert.deepEqual(workflow.permissions, { contents: "read" });
   const scope = workflow.jobs.scope;
   assert.equal(scope.if, undefined);
@@ -35,12 +38,17 @@ test("Evidence scopes the full diff on pull requests and main without fail-open 
   assert.equal(selector.run, "node scripts/benchmark-scope.mjs evidence-cumulative-v1");
   assert.equal(selector.env.GITHUB_TOKEN, "${{ github.event_name == 'push' && github.token || '' }}");
   assert.equal(scope.steps.find((step) => step.uses?.startsWith("actions/checkout@")).with["fetch-depth"], 0);
+  const tools = workflow.jobs["evidence-tools"];
+  assert.equal(tools.needs, "scope");
+  assert.equal(tools.if, "needs.scope.outputs.run == 'true' && !(github.event_name == 'workflow_dispatch' && (inputs.native_only || inputs.cold_tools))");
   const job = workflow.jobs.evidence;
   assert.deepEqual(job.strategy.matrix.suite, ["core", "contracts", "browser"]);
   assert.equal(job.strategy["fail-fast"], false);
   assert.equal(job["continue-on-error"], undefined);
-  assert.equal(job.needs, "scope");
-  assert.equal(job.if, "needs.scope.outputs.run == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.native_only)");
+  assert.deepEqual(job.needs, ["scope", "evidence-tools"]);
+  // Only scope must succeed. Skipped, expired, or unavailable tooling cannot skip a suite.
+  assert.equal(job.if, "${{ !cancelled() && needs.scope.result == 'success' && needs.scope.outputs.run == 'true'"
+    + " && !(github.event_name == 'workflow_dispatch' && inputs.native_only) }}");
   const step = job.steps.find((step) => step.env?.SUITE);
   assert.equal(step.if, undefined);
   assert.equal(step["continue-on-error"], undefined);

@@ -493,12 +493,34 @@ including retry behavior. The bundle may use `json-api-native-audits/v2`. No pos
 audit is generated here. V1 audits still admit successful phases but cannot establish
 failed-API bounds. Audit truth/independence remains the operator's source-review boundary.
 
+Corten's native Catalog and Marketplace record routes use one direct HTTP/1.1 GET
+and drive its connection in the request future. The existing ten-second deadline
+covers connecting and reading. A 404 denotes a missing record only after its HTTP
+body is complete; other unsuccessful statuses likewise consume and discard their
+bodies. The request return or deadline drops the local socket without waiting for
+a background task. This does not prove the peer finished its own work. Page and
+form reads keep their existing pooled clients.
+
+Express's native Catalog and Marketplace record routes discard an upstream 404's
+body without buffering it. Only a complete response denotes a missing record;
+an incomplete one fails as a source error without retrying.
+
 ASP.NET and ASP.NET AOT's native JSON routes use HTTP/1.1 GETs with explicit empty
 content, no Expect handshake and no redirect follow. This keeps connection pooling
 but prevents the pinned .NET runtime's automatic replay when the upstream received
 the GET and closed before sending response headers. The native controls count
 received requests on both a redirect and such a disconnect. HTML routes and saved
 results keep their original behavior and inputs.
+
+FastAPI's Catalog and Marketplace record clients pin HTTP Core, retain HTTPX's
+proxy selection and disable redirects. FastAPI checks that a refused connection
+is attempted once, with or without a configured proxy. The FastAPI and Drogon
+fault controls also check that the upstream observes one GET when it closes
+before sending headers; a second attempt would get a response.
+Before independently approving Drogon v2 receipts, run
+`node bench/fullstack/apps/drogon/tests/json-http.mjs IMAGE` on the candidate
+production build and check both API payloads. Catalog parity does not run
+that control. It supplements, not replaces, the source and image audit.
 
 For v2 the runner preloads a JSON-only observer in the two upstream Node processes.
 The original control body reports request starts and configured status. On the same

@@ -1,1 +1,1 @@
-granian==2.8.9
+granian==2.8.10

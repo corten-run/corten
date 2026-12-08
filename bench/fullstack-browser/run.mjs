@@ -22,7 +22,8 @@ import { ExecutionLedger, participantSnapshot, participantLimitsMatch, collectDo
 import { readRegular } from "../workloads/isolated/evidence.mjs";
 import { browserDockerGateChildFd, browserDockerGateEnv, browserDockerGateIdentity, lockBrowserDocker,
   requireBrowserCommandCpuSet, requireBrowserContainerCpuSet } from "../workloads/isolated/host-lifetime.mjs";
-import { browserSealRefusal, requestBrowserExecutableSeal } from "../workloads/isolated/process.mjs";
+import { browserMonotonicMs, browserSealRefusal, browserTeardownRefusal, requestBrowserExecutableSeal,
+  requestBrowserTeardownSlot } from "../workloads/isolated/process.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../..");
@@ -52,6 +53,7 @@ const docker = (args) => command("docker", args);
 const inspect = async (id) => JSON.parse(await docker(["inspect", id]))[0];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 class BrowserIsolationError extends Error {}
+const browserTeardownUnsettled = "Browser Docker teardown CLI unsettled at cutoff";
 export function captureLiveInputs(store, source) {
   return source.files.map((file) => {
     const body = readRegular(join(repo, file.path)), text = body.toString("utf8");
@@ -69,6 +71,7 @@ export function imageEvidence(info, commit) {
     buildContextSha256: labels["run.corten.browser.context-sha256"] ?? null };
 }
 export class OwnedDocker {
+  #retainedTeardownId;
   constructor(task, ledger = null, isolated = false, browserDockerGate) {
     this.task = task; this.ledger = ledger; this.isolated = isolated; this.containers = new Set(); this.images = new Set(); this.network = null;
     this.browserDockerGate = browserDockerGate;
@@ -99,10 +102,11 @@ export class OwnedDocker {
       throw error;
     }
   }
-  async participant(id, phase) {
-    const meta = this.participants.get(id), info = await inspect(id);
-    const image = JSON.parse(await docker(["image", "inspect", info.Image]))[0];
+  async participant(id, phase, budget = () => 30000) {
+    const meta = this.participants.get(id), info = JSON.parse(await command("docker", ["inspect", id], budget()))[0];
+    const image = JSON.parse(await command("docker", ["image", "inspect", info.Image], budget()))[0];
     const snapshot = participantSnapshot(info, image);
+    if (phase === "terminal") budget();
     this.record({ event: "participant", phase, ...meta, snapshot });
     this.volumes.set(id, snapshot.mounts.filter((m) => m.type === "volume").map((m) => m.volume));
     if (this.isolated && meta.role !== "artifact" && phase !== "terminal") {
@@ -141,8 +145,9 @@ export class OwnedDocker {
     for (const kind of ["container", "network", "image", "volume"])
       this.record({ event: "inventory", ...await collectDockerInventory((args) => commandResult("docker", args), kind, this.task, scope) });
   }
-  async remove(id) {
+  async remove(id, unpaced = false) {
     assert.ok(this.containers.has(id), "refusing cleanup of an unowned container");
+    if (this.#retainedTeardownId) throw new BrowserIsolationError(browserTeardownUnsettled);
     let info, observationError;
     try { info = await inspect(id); } catch (error) { observationError = error; }
     if (info) {
@@ -150,33 +155,85 @@ export class OwnedDocker {
     }
     // An own create registered any returned original full ID before inspect.
     // Lost terminal evidence blocks replay, but must not strand that resource.
-    const unlock = this.browserDockerGate && lockBrowserDocker(this.browserDockerGate, true);
-    let removed;
+    let deadline, unlock;
     try {
-      // A refused gate must not publish a terminal transition that a cleanup retry repeats.
-      try { if (info && this.ledger) await this.participant(id, "terminal"); } catch (error) { observationError = error; }
-      removed = await commandResult("docker", ["rm", "-f", "-v", id]);
+      if (this.browserDockerGate && !unpaced) deadline = await requestBrowserTeardownSlot();
+      if (this.browserDockerGate) unlock = lockBrowserDocker(this.browserDockerGate, true,
+        deadline === undefined ? undefined : performance.now() + deadline - browserMonotonicMs());
+    } catch (error) {
+      if (!unpaced) throw new BrowserIsolationError(error.message, { cause: error });
+      throw error;
     }
-    finally { unlock?.(); }
+    const budget = () => {
+      if (this.#retainedTeardownId) throw new BrowserIsolationError(browserTeardownUnsettled);
+      const remaining = deadline === undefined ? 30000 : deadline - browserMonotonicMs();
+      if (remaining < 1) throw new BrowserIsolationError(browserTeardownRefusal);
+      return remaining;
+    };
+    const unsettled = () => {
+      this.#retainedTeardownId = id;
+      return new BrowserIsolationError(browserTeardownUnsettled);
+    };
+    const closing = (async () => {
+      // A refused gate must not publish a terminal transition that a cleanup retry repeats.
+      try { if (info && this.ledger) await this.participant(id, "terminal", budget); } catch (error) { observationError = error; }
+      const result = await commandResult("docker", ["rm", "-f", "-v", id], { timeout: budget() });
+      if (deadline !== undefined && (result.timedOut || browserMonotonicMs() >= deadline)) throw unsettled();
+      return result;
+    })().finally(() => unlock?.());
+    let timer, removed;
+    try {
+      if (deadline === undefined) removed = await closing;
+      else removed = await Promise.race([closing, new Promise((_, reject) => {
+        // Report the cutoff independently of close. Only closing owns the lock.
+        timer = setTimeout(() => reject(unsettled()), Math.max(0, deadline - browserMonotonicMs()));
+      })]);
+    } finally {
+      clearTimeout(timer);
+    }
     if (!removed.timedOut && !removed.spawnError && !removed.signal && Number.isInteger(removed.code)) this.record({ event: "remove", kind: "container", id, code: removed.code });
     assert.ok(!removed.timedOut && !removed.spawnError && !removed.signal && removed.code === 0, "Owned Docker removal not acknowledged");
     this.containers.delete(id); await this.inventories("all");
     if (observationError) throw observationError;
   }
-  async cleanup(seal) {
+  async cleanup(seal, unpaced = false) {
     const errors = [];
-    for (const id of [...this.containers]) try { await this.remove(id); } catch (e) { errors.push(e.message); }
+    const finish = async () => {
+      try { await this.inventories("all"); await this.inventories("owned"); } catch (error) { errors.push(error.message); }
+      return errors;
+    };
+    for (const id of [...this.containers]) {
+      if (this.#retainedTeardownId) break;
+      try { await this.remove(id, unpaced); } catch (e) {
+        errors.push(e.message);
+        if (!this.#retainedTeardownId && !unpaced && e instanceof BrowserIsolationError && this.containers.has(id)) {
+          // The attempt already failed. Still try the existing exact-ID cleanup
+          // when a faulted observer can no longer grant a slot.
+          unpaced = true;
+          try { await this.remove(id, true); } catch (failure) { errors.push(failure.message); }
+        }
+      }
+    }
+    if (this.#retainedTeardownId) {
+      // A late daemon effect is possible even after CLI close. Keep custody
+      // instead of retrying the removal or mutating the remaining resources.
+      if (!errors.includes(browserTeardownUnsettled)) errors.push(browserTeardownUnsettled);
+      return finish();
+    }
     if (this.network) try {
       const info = JSON.parse(await docker(["network", "inspect", this.network]))[0];
       assert.equal(info.Labels["agent.task"], this.task);
       await docker(["network", "rm", this.network]);
       this.record({ event: "remove", kind: "network", id: this.network, code: 0 }); this.network = null;
     } catch (e) { errors.push(e.message); }
+    let removeImages = true;
     if (seal) try {
       assert.equal(this.containers.size, 0);
       await seal(this.task, [...new Set(this.imageIds.values())], [...this.participants.keys()]);
-    } catch { errors.push(browserSealRefusal); }
-    for (const tag of this.images) try {
+    } catch { errors.push(browserSealRefusal); removeImages = false; }
+    // Keep the original IDs and run the final label inventories even when the
+    // checkpoint refuses. Removing image layers could invalidate pinned inodes.
+    if (removeImages) for (const tag of this.images) try {
       const originalId = this.imageIds.get(tag);
       if (originalId) {
         const removed = await commandResult("docker", ["image", "rm", originalId]);
@@ -193,8 +250,7 @@ export class OwnedDocker {
         this.record({ event: "remove", kind: "image", id: image.Id, code: 0 });
       }
     } catch (e) { errors.push(e.message); }
-    try { await this.inventories("all"); await this.inventories("owned"); } catch (error) { errors.push(error.message); }
-    return errors;
+    return finish();
   }
 }
 export function browserDockerLimits(role, isolated) {
@@ -249,6 +305,13 @@ export function groupQualificationPassed(summary, reports, readCell = (cell) => 
         && checked[0].outcome === "captured" && checked[0].functionalPassed === true;
     });
   });
+}
+
+export async function launchNativeChromium(chromium) {
+  const executable = chromium.executablePath();
+  // Playwright otherwise launches Headless Shell, not the executable we record.
+  const browser = await chromium.launch({ headless: true, executablePath: executable });
+  return { browser, executable };
 }
 
 export async function run(args) {
@@ -359,8 +422,8 @@ export async function run(args) {
     };
     const { chromium } = await import("@playwright/test");
     if (options.isolated) requireBrowserCommandCpuSet(browserCpus.browser);
-    browser = await chromium.launch({ headless: true });
-    const executable = chromium.executablePath();
+    const { browser: launched, executable } = await launchNativeChromium(chromium);
+    browser = launched;
     native.toolsBefore = store.record("tools-before", captureTools(store, { browserExecutable: executable }));
     browser.on("disconnected", () => { if (native.browserTerminal) native.browserTerminal.disconnectedAt = Date.now(); });
     summary.browser = { engine: "chromium", version: browser.version(), playwright: JSON.parse(readFileSync(createRequire(import.meta.url).resolve("@playwright/test/package.json"))).version,
@@ -374,9 +437,13 @@ export async function run(args) {
         summary.images[app] = { ...imageEvidence(image, commit), sourceTreeSha256: sha256(await command("git", ["ls-tree", "-r", "HEAD", "--", app === "corten" ? "bench/marketplace/corten" : `bench/fullstack/apps/${app}`])) };
         if (app === "nextjs") {
           try { summary.bindingArtifacts[app] = await bindingArtifactFromImage(command, { imageId: image.Id, sourceCommit: commit, task, owned }); }
-          catch (error) { summary.images[app].bindingArtifactError = error.message; }
+          catch (error) {
+            if (error instanceof BrowserIsolationError) throw error;
+            summary.images[app].bindingArtifactError = error.message;
+          }
         }
       } catch (e) {
+        if (e instanceof BrowserIsolationError) throw e;
         for (const cell of summary.cells[app]) if (!options.cases || options.cases.includes(cell.case)) Object.assign(cell, { outcome: "failed", reason: e.message });
         save(); continue;
       }
@@ -385,6 +452,7 @@ export async function run(args) {
         if (interrupted) throw new Error("interrupted");
         let id;
         const index = summary.cells[app].findIndex((c) => c.case === profile.key);
+        const contextStart = native.contexts.length;
         try {
           const name = `${task}-${app}-${plan.cases.indexOf(profile)}`;
           id = await owned.start(name, ["--network", network, ...browserDockerLimits("application", options.isolated), "-p", publishPort(app),
@@ -414,8 +482,18 @@ export async function run(args) {
           summary.cells[app][index] = { case: profile.key, outcome: "failed", reason: e.message, qualificationPassed: false, evidence: null };
         }
         finally {
-          if (id) try { await owned.remove(id); } catch (e) { summary.cleanupFailures.push(e.message); }
-          save();
+          try {
+            if (id) try { await owned.remove(id, interrupted); } catch (e) {
+              summary.cleanupFailures.push(e.message);
+              if (e instanceof BrowserIsolationError) throw e;
+            }
+            save();
+          } finally {
+            // The browser is private to the run. Check every context even if
+            // the journey, post-journey inspect, or evidence write failed.
+            if (browser.contexts().length || native.contexts.slice(contextStart).some((r) => r.absentAfter !== true))
+              throw new BrowserIsolationError("Browser context closure unconfirmed; refusing another case");
+          }
         }
       }
     }
@@ -428,7 +506,8 @@ export async function run(args) {
       await browser.close(); native.browserTerminal.closeCompletedAt = Date.now(); native.browserTerminal.connectedAfter = browser.isConnected();
       browserClosed = native.browserTerminal.connectedAfter === false;
     } catch (e) { summary.cleanupFailures.push(e.message); }
-    summary.cleanupFailures.push(...await owned.cleanup(browserDockerGate && (browserClosed ? requestBrowserExecutableSeal : () => { throw new Error(browserSealRefusal); })));
+    summary.cleanupFailures.push(...await owned.cleanup(browserDockerGate && (browserClosed ? requestBrowserExecutableSeal : () => { throw new Error(browserSealRefusal); }),
+      interrupted || summary.failures.length > 0 || summary.cleanupFailures.length > 0));
     let qualificationReports;
     try {
       const exported = exportBrowserCaptures(summary, records, readCell), captureDir = join(folder, "captures"); mkdirSync(captureDir);

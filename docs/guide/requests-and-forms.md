@@ -23,9 +23,18 @@ axum's compiles against them with its `use` changed; `Request` and `Response` ar
 crate's with Corten's `Body`, and `IntoResponse` is Corten's, so the app imports one crate and
 Corten depends on no web framework ([design Choice 21](../design.md#choice-own-extractors)).
 A body read whole (`Bytes`, `String`, `Json`, `Form`) is refused over its limit with a 413 (the
-rest read past until twice the limit has arrived, at most 64 MiB past it, so a browser still
-sending reads it, and refused unread when its length says it is longer than that), or with a 400
-when it cannot be read. The limit is 2 MiB unless the app, an area or an API sets its own, as it
+rest read past until more than twice the limit has arrived, or the limit and 64 MiB if that is
+less, the piece that crosses it read whole, so a browser still sending reads it; refused unread
+when its length says it is longer than that), or with a 400 when it cannot be read. A
+`Body::empty()` or a body Corten already holds in memory needs no frame polls when it fits the limit. Corten's
+own connection hands over a fixed-length body received whole with its request head that way,
+unless the request expects `100 Continue` or may switch protocols (`CONNECT` or an `Upgrade`
+header), whether or not it does.
+A streamed read that succeeds within the limit reads to the end; reaching the declared length
+alone does not finish it. A body received in one piece is copied under 64 KiB so keeping it
+never keeps the socket's larger read buffer, and is kept without that copy at 64 KiB or more.
+A body received in several pieces is joined.
+The limit is 2 MiB unless the app, an area or an API sets its own, as it
 sets a deadline: `App::body_limit`, `Area::body_limit`, `Api::body_limit` (in bytes; the
 innermost area or API that sets one decides), so `.api(|api| api.body_limit(16 << 20))` takes
 large documents there while every page keeps 2 MiB, and an `Upload` keeps the same limit unless
@@ -68,7 +77,7 @@ service is a server of the test's own, not Corten ([Testing an app](app.md#testi
 | `POST` with `corten: action` | runtime, `<form data-patch>` | `req.patch_or(view, page)`, or `action.patch(view)` from `Some(action) = req.action()` ([where a form posts](#where-a-form-posts)) | replaces each element by `id`; `view::Remove(id)` removes one, `view::Append(id, rows)` adds rows at its end (ids are `#[derive(Id)]` types) |
 | `POST` with `corten: action` and `Prefer: corten-draws=whole`, answered with a page | runtime, a write that draws its own page (a refused form, a partial result) | `req.page(doc)`: the whole document, its layout reads started, as without JavaScript (`<main>` alone for a runtime that does not prefer it) | swaps the page and draws its layout again |
 | `POST`, no header | a form without JavaScript | `req.page(..)` or `req.redirect(&route)` | renders the page |
-| any, `Accept: application/json` | native screen, agent, a page's script ([`read()`](scripts.md#a-screens-data)), test | `req.screen(&data, doc)` (`data` a `ToJson`): `{"title", "data"}`, the title from the document's `<title>` | renders natively, or reasons over it |
+| any method except `CONNECT`, `Accept: application/json` | native screen, agent, a page's script ([`read()`](scripts.md#a-screens-data)), test | `req.screen(&data, doc)` (`data` a `ToJson`): `{"title", "data"}`, the title from the document's `<title>` | renders natively, or reasons over it |
 | any, under an `App::api` prefix | a webhook, a service, a partner's site | JSON (`corten::Json`), errors as Problem Details (`application/problem+json`) | reads the JSON |
 | SSE | `<corten-live src>` | `corten::live(stream_of_views)` | applies each like a patch |
 | `GET {feed}`, `{feed}/live` | a handler's `subscribe()`, or `Replica` | `feed.snapshot()`, `feed.live(since)` | snapshot, then ordered patches |
@@ -76,6 +85,7 @@ service is a server of the test's own, not Corten ([Testing an app](app.md#testi
 For a page request without a recognized `corten` mode, put `application/json` first in
 `Accept` to ask for data. The media type ignores ASCII case: `Application/JSON` asks for the
 same data, but `text/html, application/json` still asks for the document.
+A [CONNECT request](app.md#connect-tunnels) always uses document mode, regardless of `Accept` or `corten`.
 
 One handler serves every mode, and `req.mode` says which. A `data-patch` form's handler answers
 both of its rows with `req.patch_or(view, || async { req.page(..) }).await`: the patch with
@@ -190,6 +200,9 @@ its address changes (the Navigation API's `precommitHandler`; the runtime checks
 not for a browser). Elsewhere, and for back and forward, the address changes at the click while
 the old page is shown busy until the new one comes; `main[aria-busy]` is the hook for styling
 that wait.
+
+The address wait stops listening for abort on commit or failure. A prefetched answer stays tied to
+the visit's abort only until the visit ends.
 
 Back and forward draw the page again from the server, as a link does, and put back what the user
 typed or chose in it, as the browser does for a page it loaded: each field of `<main>` the user
@@ -518,8 +531,15 @@ It still draws submitted text as typed after a refusal. Standalone `Entry` attri
 existing formatting. See [Choice 64](../design.md#choice-exclusive-ends) for when to revisit this choice.
 
 Bounds with a step stay off an end by starting a step inside it: above 0 in tenths is
-`Bounds::new(0.1, 16.0).step(0.1)`. Stepped fields keep their existing formatting. Integers
-cannot opt into any step: a number input that allows `2.5` cannot feed an integer.
+`Bounds::new(0.1, 16.0).step(0.1)`. A stepped float normally shows the step's decimals.
+`Bounds::input_value` can use a finer minimum's decimal places or choose a different spelling of
+a large `f32` when ordinary rounding misses the step. The decimal point must be on the drawn
+grid and read back as the same stored float. For example, a zero minimum and a `0.05` step can
+show `335545.10` rather than `335545.09`. If the bounds or the point need
+more precision than native decimal validation retains, it uses the ordinary step formatting,
+which may round the displayed value or leave it off the grid. Browsers can disagree on whether
+a finely spaced value is valid even when the server reads it on a step.
+Integers cannot opt into any step: a number input that allows `2.5` cannot feed an integer.
 
 A typed number field (`copies: u32`) that does not read is a 422 and the error page before the
 handler runs, and the user loses the form: a blank field, `two`, a count past the type, or
@@ -2030,8 +2050,10 @@ async fn export(caller: Caller<Viewer>) -> corten::Result<Media> {
 An export too large to hold (every order as CSV, an archive) is `Media::stream(type, chunks)`,
 with `chunks` a stream of `Result<Bytes, E>`: each chunk goes out as it is made, so the client
 has the first before the last exists, and the stream is pulled only as fast as the client reads,
-so memory stays at a few chunks. When the client leaves, the stream is dropped, and with it what
-makes it: a cursor closes, a channel's sender fails. Read what can fail before returning it (the
+so memory stays at a few chunks. When the connection drops the stream, it also drops what makes
+it: a cursor closes, a channel's sender fails. With `own_http1`, a clean close can look like a
+half-close, so this need not happen as soon as the client leaves
+([connection behavior](app.md#cortens-own-connection)). Read what can fail before returning it (the
 first page of rows, the file being there), since that error is still an error page; once the
 stream starts, the status and headers are sent, and an `Err` chunk ends the connection without
 the body's end, so the browser reports the download failed, and the error is logged with each
@@ -2045,9 +2067,9 @@ the connection ends there as for a failure. A text type is compressed a chunk at
 else gzip, never brotli, ended when the stream ends; uncompressed for a client that takes neither
 zstd nor gzip), so make chunks of some kilobytes, a few hundred rows, not a row each. No `ETag`
 is made for a stream, and the request's deadline bounds the handler, not the download:
-`App::send_timeout` closes the connection of a client that stops reading, but nothing bounds a
-source that stops making chunks while the client waits, so give each page's read a time
-limit (a query timeout). A failed chunk is logged with the media type only, so its error should
+`App::send_timeout` bounds a stalled write (and a quiet wait after a FIN with `own_http1`),
+but a client that keeps its sending side open can still wait on a source that has stopped making
+chunks. Give each page's read a time limit (a query timeout). A failed chunk is logged with the media type only, so its error should
 say which export it was.
 auction-room's bid history (`examples/auction-room/src/app.rs`, `history`) reads a lot's bids a
 page at a time this way.

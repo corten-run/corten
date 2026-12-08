@@ -258,13 +258,15 @@ impl<T: Numeric, S: Spacing<T>> Bounds<T, S> {
     }
 
     /// The `value` of an `<input type="number">` using these bounds. Text sent back by a form
-    /// stays as typed. A programmatic value is shown with the step's decimals, or with any step,
-    /// uses exponent notation if writing it out would take more than 18 digits. This avoids
-    /// native validation problems with long fixed spellings. Like [`super::Entry`], this leaves
-    /// out an unset value.
+    /// stays as typed. A programmatic float can use a finer minimum's decimals or a different
+    /// `f32` spelling to put the same value on the grid within native decimal precision.
+    /// A spelling that already submits the stored value on that grid is kept.
+    /// With any step, it uses exponent notation if writing it out would take more
+    /// than 18 digits. This avoids native validation problems with long fixed spellings.
+    /// Like [`super::Entry`], this leaves out an unset value.
     #[inline]
     pub fn input_value<'a>(&self, entry: &'a super::Entry<T>) -> impl AttrValue + use<'a, T, S> {
-        InputValue { entry, step: self.step }
+        InputValue { entry, bounds: *self }
     }
 
     /// What a typed field reads as when it is a number these bounds hold: `None` when it is blank,
@@ -284,7 +286,7 @@ impl<T: Numeric, S: Spacing<T>> Bounds<T, S> {
 
 struct InputValue<'a, T, S> {
     entry: &'a super::Entry<T>,
-    step: S,
+    bounds: Bounds<T, S>,
 }
 
 impl<T: Numeric, S: Spacing<T>> AttrValue for InputValue<'_, T, S> {
@@ -293,7 +295,7 @@ impl<T: Numeric, S: Spacing<T>> AttrValue for InputValue<'_, T, S> {
         if let Some(text) = self.entry.text() {
             text.write_attr(name, out);
         } else if let Some(value) = self.entry.value() {
-            self.step.write_value_attr(name, value, out);
+            S::write_value_attr(&self.bounds, name, value, out);
         }
     }
 }
@@ -326,7 +328,7 @@ pub trait Spacing<T: Numeric>: Copy + sealed::Sealed + 'static {
     #[doc(hidden)]
     fn render_attrs(bounds: &Bounds<T, Self>, out: &mut String);
     #[doc(hidden)]
-    fn write_value_attr(self, name: &str, value: T, out: &mut String);
+    fn write_value_attr(bounds: &Bounds<T, Self>, name: &str, value: T, out: &mut String);
 }
 
 impl<T: Numeric> Spacing<T> for T {
@@ -354,8 +356,11 @@ impl<T: Numeric> Spacing<T> for T {
         quoted(" step", &bounds.step, out);
     }
 
-    fn write_value_attr(self, name: &str, value: T, out: &mut String) {
-        quoted(name, &value.shown(self), out);
+    fn write_value_attr(bounds: &Bounds<T>, name: &str, value: T, out: &mut String) {
+        out.push_str(name);
+        out.push_str("=\"");
+        value.write_stepped_value(bounds, out);
+        out.push('"');
     }
 }
 
@@ -383,7 +388,7 @@ impl<T: Float> Spacing<T> for AnyStep {
         out.push_str(r#" step="any""#);
     }
 
-    fn write_value_attr(self, name: &str, value: T, out: &mut String) {
+    fn write_value_attr(_bounds: &Bounds<T, Self>, name: &str, value: T, out: &mut String) {
         number_attr(name, value, out);
     }
 }
@@ -437,7 +442,7 @@ pub trait Numeric: Copy + PartialOrd + Render + std::fmt::Debug + sealed::Sealed
     /// `self` as an input's value, with the decimals of `step`: `12.5` in steps of `0.01` is
     /// `12.50`. A whole number as it is.
     #[doc(hidden)]
-    fn shown(self, step: Self) -> String;
+    fn write_stepped_value(self, bounds: &Bounds<Self>, out: &mut String);
 }
 
 mod sealed {
@@ -488,8 +493,8 @@ macro_rules! whole {
             fn wide_integer(self) -> bool {
                 size_of::<Self>() > 4 && (self as f64).abs() >= 9_007_199_254_740_992.0
             }
-            fn shown(self, _: Self) -> String {
-                self.to_string()
+            fn write_stepped_value(self, _: &Bounds<Self>, out: &mut String) {
+                self.render(out);
             }
         }
     )*};
@@ -574,10 +579,139 @@ macro_rules! float {
                         })
                 })
             }
-            fn shown(self, step: Self) -> String {
-                let text = step.to_string();
-                let decimals = text.split_once('.').map_or(0, |(_, fraction)| fraction.len());
-                format!("{self:.decimals$}")
+            fn write_stepped_value(self, bounds: &Bounds<Self>, out: &mut String) {
+                use std::fmt::Write;
+                let Bounds { min, max, step } = *bounds;
+                let start = out.len();
+                step.render(out);
+                let step_end = out.len();
+                let places = fraction_places(&out[start..step_end]);
+                let min_uses_step_places = || {
+                    if !(1..=6).contains(&places) {
+                        return false;
+                    }
+                    let scale = 10_u32.pow(places as u32);
+                    let digits = ((min as f64) * f64::from(scale)).round();
+                    // Within six digits, both integer operands are exact, and
+                    // no shorter decimal spelling can use more places at
+                    // this magnitude. A miss still checks the drawn minimum.
+                    digits.abs() < 1e6 && (digits as Self / scale as Self).to_bits() == min.to_bits()
+                };
+                // Below this magnitude the binary32 spacing is smaller than the drawn decimal
+                // unit, so rounding an on-grid value to that unit recovers its grid point.
+                let scaled = if <$t>::MANTISSA_DIGITS == f32::MANTISSA_DIGITS && places <= NATIVE_DECIMAL_PLACES {
+                    (self as f64) * (10_u64.pow(places as u32) as f64)
+                } else {
+                    0.0
+                };
+                let may_lose_digit = scaled.abs() >= 8_388_608.0;
+                if may_lose_digit && min == 0.0 && self < max
+                    && places <= 12 && (0.0..NATIVE_DECIMAL_LIMIT as f64).contains(&scaled)
+                {
+                    if let Some(digits) = Decimal::from_display(&out[start..step_end])
+                        .and_then(|gap| zero_grid_coefficient(self as f32, scaled, places, gap.digits))
+                    {
+                        out.truncate(start);
+                        Decimal { digits: i128::from(digits), exponent: -(places as i32) }.write_fixed(out).unwrap();
+                        return;
+                    }
+                }
+                if (may_lose_digit || min != step && min.fract() != 0.0 && !min_uses_step_places())
+                    && min <= self && self <= max && step > 0.0
+                {
+                    let zero_origin = min == 0.0;
+                    let min_places = if zero_origin { 0 } else {
+                        min.render(out);
+                        fraction_places(&out[step_end..])
+                    };
+                    let min_end = out.len();
+                    let grid_places = places.max(min_places);
+                    // Native decimal validators can truncate long fixed spellings and
+                    // disagree on the equivalent exponent spelling. Do not synthesize
+                    // a point if the drawn minimum cannot be used at full precision.
+                    if (places < min_places || may_lose_digit) && grid_places <= NATIVE_DECIMAL_PLACES {
+                        if self == max { max.render(out); }
+                        let point = (|| {
+                            let from = if zero_origin { Decimal { digits: 0, exponent: 0 } }
+                            else { Decimal::from_display(&out[step_end..min_end])? };
+                            let gap = Decimal::from_display(&out[start..step_end])?;
+                            let exponent = -(grid_places as i32);
+                            let from_digits = from.at(exponent)?;
+                            let step_digits = gap.at(exponent)?;
+                            if from_digits.unsigned_abs() >= NATIVE_DECIMAL_LIMIT as u128 || step_digits >= NATIVE_DECIMAL_LIMIT {
+                                return None;
+                            }
+                            let cap = if self == max { Some(Decimal::from_display(&out[min_end..])?) } else { None };
+                            // With a spare decimal digit there is no shortest-spelling tie with
+                            // the handler's LowerExp operands. Otherwise also check its grid.
+                            let limit = 10u128.pow(<$t>::DIGITS - 1);
+                            let check_handler = from.digits.unsigned_abs() >= limit || gap.digits.unsigned_abs() >= limit;
+                            let round_trips = |shown: &str| shown.parse::<Self>().is_ok_and(|v| v.to_bits() == self.to_bits());
+                            let native_point = |digits: i128, distance: i128| {
+                                // The browser subtracts min before checking the step. Both
+                                // the point and this distance must fit its decimal arithmetic.
+                                if !(0..NATIVE_DECIMAL_LIMIT).contains(&distance) || digits.unsigned_abs() >= NATIVE_DECIMAL_LIMIT as u128 {
+                                    return None;
+                                }
+                                let point = Decimal { digits, exponent };
+                                cap.is_none_or(|cap| point.at_most(cap)).then_some(point)
+                            };
+                            let witness = |k| {
+                                let distance = step_digits.checked_mul(k)?;
+                                let digits = from_digits.checked_add(distance)?;
+                                let point = native_point(digits, distance)?;
+                                let mut text = Buf { bytes: [0; 64], len: 0 };
+                                point.write_fixed(&mut text).ok()?;
+                                let shown = std::str::from_utf8(&text.bytes[..text.len]).ok()?;
+                                round_trips(shown).then_some(text)
+                            };
+                            // Keep valid ordinary ties-to-even spellings. When scaling was
+                            // exact and the operands fit, a nonzero remainder proves the
+                            // formatted coefficient could not be on the grid.
+                            if may_lose_digit && places == grid_places
+                                && !(places <= 12 && scaled.abs() < NATIVE_DECIMAL_LIMIT as f64
+                                    && (scaled.round_ties_even() as i64 - from_digits as i64) % step_digits as i64 != 0)
+                            {
+                                let ordinary = (|| {
+                                    let mut text = Buf { bytes: [0; 64], len: 0 };
+                                    write!(text, "{self:.places$}").ok()?;
+                                    let shown = std::str::from_utf8(&text.bytes[..text.len]).ok()?;
+                                    let digits = Decimal::from_display(shown)?.at(exponent)?;
+                                    let distance = digits.checked_sub(from_digits)?;
+                                    native_point(digits, distance)?;
+                                    (distance % step_digits == 0 && round_trips(shown)).then_some(text)
+                                })();
+                                if let Some(text) = ordinary {
+                                    return (!check_handler || self.on_step(min, step)).then_some(text);
+                                }
+                            }
+                            if !check_handler {
+                                if let Some(text) = estimate_step_index(self as f64, grid_places, from_digits as i64, step_digits as i64).and_then(witness) {
+                                    return Some(text);
+                                }
+                            }
+                            let near = Decimal::of(self)?.steps_from(from, gap)?;
+                            let text = [near, near.checked_sub(1)?, near.checked_add(1)?].into_iter().find_map(witness).or_else(|| {
+                                if !may_lose_digit { return None; }
+                                // Several native grid steps can read as this f32. When the
+                                // nearest step is too wide, try the closest admissible one.
+                                let last = NATIVE_DECIMAL_LIMIT - 1;
+                                let last_point = if let Some(cap) = cap { last.min(cap.floor_at(exponent)?) } else { last };
+                                let room = last.min(last_point.checked_sub(from_digits)?);
+                                if room < 0 { return None; }
+                                witness(near.clamp(0, room / step_digits))
+                            })?;
+                            (!check_handler || self.on_step(min, step)).then_some(text)
+                        })();
+                        if let Some(point) = point {
+                            out.truncate(start);
+                            out.push_str(std::str::from_utf8(&point.bytes[..point.len]).unwrap());
+                            return;
+                        }
+                    }
+                }
+                out.truncate(start);
+                write!(out, "{self:.places$}").unwrap();
             }
         }
     )*};
@@ -592,7 +726,111 @@ struct Decimal {
     exponent: i32,
 }
 
+// The number of decimal digits Blink keeps in fixed fractional input and arithmetic.
+const NATIVE_DECIMAL_PLACES: usize = 18;
+const NATIVE_DECIMAL_LIMIT: i128 = 1_000_000_000_000_000_000;
+
+fn fraction_places(text: &str) -> usize {
+    text.split_once('.').map_or(0, |(_, fraction)| fraction.len())
+}
+
+// A positive f32 below the maximum, scaled by at most 10^12 on a zero-based grid.
+fn zero_grid_coefficient(value: f32, scaled: f64, places: usize, step: i128) -> Option<i64> {
+    // With a spare digit, the drawn step is also the handler's step.
+    if !(1..100_000).contains(&step) {
+        return None;
+    }
+    let step = step as i64;
+    // Scaling a 24-bit significand by 5^12 is exact in f64. Prefer the ordinary
+    // fixed spelling when on grid; otherwise use the same index as estimate_step_index.
+    let ordinary = scaled.round_ties_even() as i64;
+    let digits = if ordinary % step == 0 {
+        if ordinary as f64 == scaled {
+            return Some(ordinary);
+        }
+        ordinary
+    } else {
+        (scaled / step as f64).round() as i64 * step
+    };
+    // The caller bounds scaled below 10^18 and step below 10^5, so the
+    // estimated product fits i64. Compare only exactly representable coefficients.
+    if digits > 1 << 53 {
+        return None;
+    }
+    let digits_f64 = digits as f64;
+    // Each midpoint has at most 25 significant bits; 25 bits times 5^12
+    // still fits the 53-bit significand. Equality belongs to the even f32.
+    let half_scale = 0.5 * 10_u64.pow(places as u32) as f64;
+    let midpoint = |neighbor| (f64::from(value) + f64::from(neighbor)) * half_scale;
+    let (lo, hi) = (midpoint(value.next_down()), midpoint(value.next_up()));
+    let inside = if value.to_bits() & 1 == 0 { (lo..=hi).contains(&digits_f64) } else { lo < digits_f64 && digits_f64 < hi };
+    inside.then_some(digits)
+}
+
+/// Only proposes an index; the caller checks the exact point, range and float bits.
+/// A nonzero witness is at least one grid unit away from zero. A shortest float spelling of
+/// those bits can need at most 17 more places than the grid, so the 18-digit operands still
+/// align in i128. A zero witness is already exact.
+/// With matching drawn and handler operands, a step nearest that spelling must
+/// read to the same bits if a checked witness does.
+fn estimate_step_index(value: f64, places: usize, from: i64, step: i64) -> Option<i128> {
+    let scale = 10_u64.pow(places as u32) as f64;
+    let near = ((value * scale - from as f64) / step as f64).round();
+    (0.0..NATIVE_DECIMAL_LIMIT as f64).contains(&near).then(|| i128::from(near as i64))
+}
+
 impl Decimal {
+    fn from_display(text: &str) -> Option<Self> {
+        let written = super::number::written(text)?;
+        if written.exponent != 0 {
+            return None;
+        }
+        let digits = written
+            .whole
+            .iter()
+            .chain(written.fraction)
+            .skip_while(|&&b| b == b'0')
+            .try_fold(0_i128, |n, b| n.checked_mul(10)?.checked_add(i128::from(b - b'0')))?;
+        Some(Self { digits: if written.negative { -digits } else { digits }, exponent: -(written.fraction.len() as i32) })
+    }
+
+    fn at_most(self, cap: Self) -> bool {
+        let scale = self.exponent.min(cap.exponent);
+        self.at(scale).zip(cap.at(scale)).is_some_and(|(value, max)| value <= max)
+    }
+
+    fn floor_at(self, exponent: i32) -> Option<i128> {
+        if exponent <= self.exponent {
+            return self.at(exponent);
+        }
+        let cut = (exponent - self.exponent) as u32;
+        Some(10i128.checked_pow(cut).map_or(-i128::from(self.digits < 0), |scale| self.digits.div_euclid(scale)))
+    }
+
+    /// Write a point already checked against the native fixed-width limits.
+    fn write_fixed(self, out: &mut impl std::fmt::Write) -> std::fmt::Result {
+        let magnitude = self.digits.unsigned_abs();
+        if self.digits < 0 {
+            out.write_char('-')?;
+        }
+        let mut buffer = [0; 20];
+        let digits = std::str::from_utf8(crate::ascii::digits(magnitude as u64, &mut buffer)).unwrap();
+        let places = (-self.exponent) as usize;
+        if places < digits.len() {
+            let (whole, fraction) = digits.split_at(digits.len() - places);
+            out.write_str(whole)?;
+            if places != 0 {
+                out.write_char('.')?;
+                out.write_str(fraction)?;
+            }
+        } else {
+            out.write_str("0.")?;
+            out.write_str(&"00000000000000000"[..places - digits.len()])?;
+            out.write_str(digits)?;
+        }
+        Ok(())
+    }
+
     fn of(value: impl std::fmt::LowerExp) -> Option<Self> {
         use std::fmt::Write;
         // `{:e}` is the shortest decimal in one form, `-4.915205e3`, which fits 32 bytes for an f64.
@@ -922,6 +1160,329 @@ mod tests {
     }
 
     #[test]
+    fn a_finer_minimum_prefills_a_submittable_step() {
+        for (bounds, value, expected) in [
+            (Bounds::new(0.5f64, 10.0).step(1.0), 1.5, "1.5"),
+            (Bounds::new(0.25, 10.0).step(0.5), 0.75, "0.75"),
+            (Bounds::new(-0.25, 10.0).step(0.5), -0.25, "-0.25"),
+            (Bounds::new(0.05, 10.0).step(0.2), 0.65, "0.65"),
+        ] {
+            let mut out = String::new();
+            bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
+            assert_eq!(out, format!(r#" value="{expected}""#));
+            assert_eq!(bounds.read(&Entry::typed(expected)), Some(value));
+        }
+    }
+
+    #[test]
+    fn a_finer_minimum_can_prefill_another_spelling_of_the_same_f32() {
+        let bounds = Bounds::new(0.025f32, 2e6).step(0.12);
+        let value = 1_000_000.0_f32 + 0.125;
+        let mut out = String::new();
+        bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
+        assert_eq!(out, r#" value="1000000.105""#);
+        assert_eq!(bounds.read(&Entry::typed("1000000.105")).unwrap().to_bits(), value.to_bits());
+    }
+
+    #[test]
+    fn a_zero_minimum_prefills_an_f32_at_the_step_decimal() {
+        let bounds = Bounds::new(0.0f32, 1_000_000.0).step(0.05);
+        let value = "335545.10".parse::<f32>().unwrap();
+        assert!(bounds.holds(value));
+        assert_eq!(bounds.read(&Entry::typed("335545.10")).unwrap().to_bits(), value.to_bits());
+        let mut out = String::new();
+        bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
+        assert_eq!(out, r#" value="335545.10""#);
+        out.clear();
+        bounds.input_value(&Entry::typed("335545.1000")).write_attr(" value", &mut out);
+        assert_eq!(out, r#" value="335545.1000""#);
+        out.clear();
+        let off_grid = 335_545.0f32.next_up();
+        assert!(!bounds.holds(off_grid));
+        bounds.input_value(&Entry::from(off_grid)).write_attr(" value", &mut out);
+        assert_eq!(out, r#" value="335545.03""#);
+    }
+
+    #[test]
+    fn a_large_exact_f32_spelling_stays_only_if_it_is_on_grid() {
+        for (step, value, expected) in
+            [(0.05, 335_545.0_f32, "335545.00"), (0.05, 335_545.0_f32 + 0.25, "335545.25"), (0.03, 335_545.0_f32, "335544.99")]
+        {
+            let bounds = Bounds::new(0.0f32, 1_000_000.0).step(step);
+            let mut out = String::new();
+            bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
+            assert_eq!(out, format!(r#" value="{expected}""#));
+            assert_eq!(bounds.read(&Entry::typed(expected)).unwrap().to_bits(), value.to_bits());
+        }
+    }
+
+    #[test]
+    fn exact_scaled_f32_grid_coefficients_match_fixed_precision_formatting() {
+        for (step, places, value) in [
+            (1.0, 0, 8_388_608.0_f32),
+            (0.05, 2, 335_545.25),
+            (1e-12, 12, 1.0 / 4096.0),
+            (1.0, 0, 1e18_f32.next_down()),
+            (0.05, 2, -0.0),
+        ] {
+            for min in [0.0, -0.0] {
+                let bounds = Bounds::new(min, f32::MAX).step(step);
+                let mut out = String::new();
+                value.write_stepped_value(&bounds, &mut out);
+                assert_eq!(out, format!("{value:.places$}"));
+                assert_eq!(bounds.read(&Entry::typed(&out)).unwrap().to_bits(), value.to_bits());
+            }
+        }
+    }
+
+    #[test]
+    fn a_zero_grid_witness_takes_both_midpoints_only_for_the_even_float() {
+        let even = 33_554_432.0_f32; // The spacing below this power of two is half that above it.
+        let odd = even.next_up();
+        for (value, step, midpoint, accepted) in [
+            (even, 31, 33_554_431, true),
+            (even, 97, 33_554_434, true),
+            (odd, 97, 33_554_434, false),
+            (odd, 1549, 33_554_438, false),
+        ] {
+            assert_eq!(midpoint.to_string().parse::<f32>().unwrap().to_bits() == value.to_bits(), accepted);
+            assert_eq!(zero_grid_coefficient(value, f64::from(value), 0, step), accepted.then_some(midpoint));
+        }
+    }
+
+    #[test]
+    fn a_large_f32_prefill_checks_the_other_grid_neighbor() {
+        let bounds = Bounds::new(0.0f32, 10_000_000.0).step(0.67);
+        let value = 8_388_608.0_f32;
+        assert_eq!(bounds.read(&Entry::typed("8388607.70")), Some(value.next_down()));
+        let mut out = String::new();
+        bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
+        assert_eq!(out, r#" value="8388608.37""#);
+        assert_eq!(bounds.read(&Entry::typed("8388608.37")), Some(value));
+    }
+
+    #[test]
+    fn zero_grid_witnesses_match_fixed_spelling_and_decimal_parse() {
+        for places in 0..=12 {
+            let scale = 10_u64.pow(places as u32) as f64;
+            for power in -20..=54 {
+                let center = 2.0_f32.powi(power);
+                for value in [center.next_down(), center, center.next_up()] {
+                    let scaled = f64::from(value) * scale;
+                    if !(8_388_608.0..(1_u64 << 52) as f64).contains(&scaled) {
+                        continue;
+                    }
+                    let ordinary = Decimal::from_display(&format!("{value:.places$}")).unwrap().digits;
+                    for step in [1, 3, 5, 97, 99_999] {
+                        let digits = if ordinary % step == 0 {
+                            ordinary
+                        } else {
+                            estimate_step_index(f64::from(value), places, 0, step as i64).unwrap() * step
+                        };
+                        let mut text = String::new();
+                        Decimal { digits, exponent: -(places as i32) }.write_fixed(&mut text).unwrap();
+                        let expected = (text.parse::<f32>().unwrap().to_bits() == value.to_bits()).then_some(digits as i64);
+                        assert_eq!(zero_grid_coefficient(value, scaled, places, step), expected, "{value} {places} {step}");
+                    }
+                }
+            }
+        }
+        let wide = 2.0_f32.powi(54);
+        assert_eq!(zero_grid_coefficient(wide, f64::from(wide), 0, 3), None);
+        assert_eq!(zero_grid_coefficient(wide, f64::from(wide), 0, 100_000), None);
+    }
+
+    #[test]
+    fn a_large_exact_f32_prefill_respects_the_drawn_maximum() {
+        let max = 1_000_000.0_f32 + 0.0625;
+        for min in [0.0, -0.0] {
+            let bounds = Bounds::new(min, max).step(0.0001);
+            let mut out = String::new();
+            bounds.input_value(&Entry::from(max)).write_attr(" value", &mut out);
+            assert_eq!(out, r#" value="1000000.0600""#);
+            assert_eq!(bounds.read(&Entry::typed("1000000.0600")).unwrap().to_bits(), max.to_bits());
+        }
+    }
+
+    #[test]
+    fn negative_zero_origin_keeps_the_same_f32_prefills() {
+        let bounds = Bounds::new(-0.0f32, 1_000_000.0).step(0.05);
+        for (value, expected) in
+            [("335545.10".parse().unwrap(), r#" value="335545.10""#), (335_545.0f32.next_up(), r#" value="335545.03""#)]
+        {
+            let mut out = String::new();
+            bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
+            assert_eq!(out, expected);
+        }
+    }
+
+    #[test]
+    fn a_finer_minimum_prefills_an_f32_on_a_sparse_step_grid() {
+        let bounds = Bounds::new(0.35f32, 2_000_000.0).step(1.0);
+        let value = "1234567.35".parse::<f32>().unwrap();
+        assert!(bounds.holds(value));
+        assert_eq!(bounds.read(&Entry::typed("1234567.35")).unwrap().to_bits(), value.to_bits());
+        let mut out = String::new();
+        bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
+        assert_eq!(out, r#" value="1234567.35""#);
+    }
+
+    #[test]
+    fn the_native_precision_limit_still_prefills_an_f32_on_grid() {
+        let bounds = Bounds::new(-0.100001f32, 2_000.0).step(7e-15);
+        let value = 999.9f32;
+        assert!(bounds.holds(value));
+        assert_eq!(bounds.read(&Entry::typed("999.899998999999999")).unwrap().to_bits(), value.to_bits());
+        let mut out = String::new();
+        bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
+        assert_eq!(out, r#" value="999.899998999999999""#);
+    }
+
+    #[test]
+    fn a_valid_ties_to_even_f32_prefill_keeps_its_spelling() {
+        for (step, value, expected) in [(0.1, 1_234_567.0_f32 + 0.25, "1234567.2"), (0.01, 335_545.0_f32 + 0.125, "335545.12")] {
+            let bounds = Bounds::new(0.0f32, 2_000_000.0).step(step);
+            assert_eq!(bounds.read(&Entry::typed(expected)).unwrap().to_bits(), value.to_bits());
+            let mut out = String::new();
+            bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
+            assert_eq!(out, format!(r#" value="{expected}""#));
+        }
+    }
+
+    #[test]
+    fn a_negative_halfway_f32_prefill_keeps_its_non_unit_grid_point() {
+        let bounds = Bounds::new(-17_000.0f32, 0.0).step(0.000100003);
+        let value = -8_686_085.0f32 / 1024.0;
+        let expected = "-8482.504882812";
+        assert_eq!(bounds.read(&Entry::typed(expected)).unwrap().to_bits(), value.to_bits());
+        let mut out = String::new();
+        bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
+        assert_eq!(out, format!(r#" value="{expected}""#));
+    }
+
+    #[test]
+    fn an_estimate_can_choose_a_point_on_a_dense_grid() {
+        let bounds = Bounds::new(0.005f32, 2e6).step(0.01);
+        let value = 1_000_000.0_f32 + 0.125;
+        assert_eq!("1000000.105".parse(), Ok(value));
+        let mut out = String::new();
+        bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
+        assert_eq!(out, r#" value="1000000.125""#);
+        assert_eq!(bounds.read(&Entry::typed("1000000.125")).unwrap().to_bits(), value.to_bits());
+    }
+
+    #[test]
+    fn a_prefill_does_not_choose_a_grid_point_with_different_bits() {
+        let bounds = Bounds::new(0.025f32, 2e6).step(0.12);
+        let value = 1_000_000.0_f32 + 0.0625;
+        let mut out = String::new();
+        bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
+        // The two nearest grid points are 999999.985 and 1000000.105. Neither rounds to value.
+        assert_eq!(out, r#" value="1000000.06""#);
+    }
+
+    #[test]
+    fn a_nearby_minimum_with_more_places_is_not_the_ordinary_minimum() {
+        for min in [0.3f32, 0.3f32.next_up(), 0.3f32.next_down(), -0.3, -0.3f32.next_up(), -0.3f32.next_down()] {
+            let bounds = Bounds::new(min, 10.0).step(0.1);
+            let mut out = String::new();
+            bounds.input_value(&Entry::from(min)).write_attr(" value", &mut out);
+            let written = min.to_string();
+            assert_eq!(out, format!(r#" value="{written}""#));
+            assert_eq!(bounds.read(&Entry::typed(&written)).unwrap().to_bits(), min.to_bits());
+        }
+        for min in [0.3f64, 0.3f64.next_up(), 0.3f64.next_down()] {
+            let bounds = Bounds::new(min, 10.0).step(0.1);
+            let mut out = String::new();
+            bounds.input_value(&Entry::from(min)).write_attr(" value", &mut out);
+            let written = min.to_string();
+            assert_eq!(out, format!(r#" value="{written}""#));
+            assert_eq!(bounds.read(&Entry::typed(&written)).unwrap().to_bits(), min.to_bits());
+        }
+    }
+
+    #[test]
+    fn a_prefill_point_still_respects_the_drawn_cap_and_preserves_typed_text() {
+        let cap = 1_000_000.0_f32;
+        assert_eq!("1000000.03125".parse(), Ok(cap));
+        let bounds = Bounds::new(0.03125f32, cap).step(1.0);
+        let mut out = String::new();
+        bounds.input_value(&Entry::from(cap)).write_attr(" value", &mut out);
+        bounds.input_value(&Entry::typed("001.2500")).write_attr(" value", &mut out);
+        assert_eq!(out, r#" value="1000000" value="001.2500""#);
+    }
+
+    #[test]
+    fn a_prefill_keeps_the_ordinary_spelling_when_grid_digits_exceed_browser_precision() {
+        let bounds = Bounds::new(-5e-19f64, 2.0).step(1e-11);
+        let value = 1.0f64;
+        assert_eq!("9999999999999999995e-19".parse::<f64>().unwrap().to_bits(), value.to_bits());
+        let mut out = String::new();
+        bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
+        assert_eq!(out, r#" value="1.00000000000""#);
+        assert_eq!(bounds.read(&Entry::typed("1.00000000000")).unwrap().to_bits(), value.to_bits());
+    }
+
+    #[test]
+    fn a_prefill_does_not_replace_a_fixed_spelling_with_an_exponent() {
+        let bounds = Bounds::new(1e-19f64, 2.0).step(1e-18);
+        let value = 0.009007199254740991f64;
+        assert_eq!("90071992547409911e-19".parse::<f64>().unwrap().to_bits(), value.to_bits());
+        let mut out = String::new();
+        bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
+        assert_eq!(out, r#" value="0.009007199254740991""#);
+        assert_eq!(bounds.read(&Entry::typed("0.009007199254740991")).unwrap().to_bits(), value.to_bits());
+    }
+
+    #[test]
+    fn a_prefill_at_a_tiny_minimum_outside_fixed_precision_keeps_step_formatting() {
+        let bounds = Bounds::new(1e-20f64, 2.0).step(1e-19);
+        let mut out = String::new();
+        bounds.input_value(&Entry::from(1e-20)).write_attr(" value", &mut out);
+        assert_eq!(out, r#" value="0.0000000000000000000""#);
+        assert_eq!(bounds.read(&Entry::typed("1e-20")), Some(1e-20));
+    }
+
+    #[test]
+    fn a_prefill_can_reach_the_fixed_precision_boundary_or_cross_zero() {
+        for (bounds, value, expected) in [
+            (Bounds::new(1e-18f64, 2.0).step(1e-17), 11e-18f64, "0.000000000000000011"),
+            (Bounds::new(-0.5, 2.0).step(1.0), 0.5, "0.5"),
+            (Bounds::new(-1.5, 2.0).step(1.0), -0.5, "-0.5"),
+        ] {
+            let mut out = String::new();
+            bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
+            assert_eq!(out, format!(r#" value="{expected}""#));
+            assert_eq!(bounds.read(&Entry::typed(expected)).unwrap().to_bits(), value.to_bits());
+        }
+    }
+
+    #[test]
+    fn a_prefill_checks_native_precision_of_the_distance_as_well_as_the_point() {
+        let bounds = Bounds::new(-500.00000000000006f64, 10_000.0).step(1e-13);
+        let value = 9_501.0f64;
+        assert_eq!("9500.99999999999994".parse::<f64>().unwrap().to_bits(), value.to_bits());
+        let mut out = String::new();
+        bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
+        assert_eq!(out, r#" value="9501.0000000000000""#);
+    }
+
+    #[test]
+    fn a_prefill_does_not_search_a_grid_outside_fixed_precision() {
+        let value = "17.014118346046924".parse::<f64>().unwrap();
+        let bounds = Bounds::new(1e-37, 20.0).step(1e-15);
+        let from = Decimal::of(1e-37f64).unwrap();
+        let gap = Decimal::of(1e-15f64).unwrap();
+        assert!(Decimal::of(value).unwrap().steps_from(from, gap).is_none());
+        let shown = "170141183460469230000000000000000000001e-37";
+        assert_eq!(shown.parse::<f64>().unwrap().to_bits(), value.to_bits());
+        let mut out = String::new();
+        bounds.input_value(&Entry::from(value)).write_attr(" value", &mut out);
+        assert_eq!(out, r#" value="17.014118346046924""#);
+        assert_eq!(bounds.read(&Entry::typed("17.014118346046924")).unwrap().to_bits(), value.to_bits());
+    }
+
+    #[test]
     fn a_number_past_18_digits_written_out_is_written_with_an_exponent() {
         let written = |v: &dyn Fn(&mut String)| {
             let mut out = String::new();
@@ -953,9 +1514,16 @@ mod tests {
 
     #[test]
     fn a_value_is_shown_with_its_steps_decimals() {
-        assert_eq!(12.5f64.shown(0.01), "12.50");
-        assert_eq!(0.5f64.shown(0.1), "0.5");
-        assert_eq!(3.0f64.shown(1.0), "3");
-        assert_eq!(7u32.shown(1), "7");
+        let shown = |value: f64, step| {
+            let mut out = String::new();
+            value.write_stepped_value(&Bounds::new(0.0, 100.0).step(step), &mut out);
+            out
+        };
+        assert_eq!(shown(12.5, 0.01), "12.50");
+        assert_eq!(shown(0.5, 0.1), "0.5");
+        assert_eq!(shown(3.0, 1.0), "3");
+        let mut integer = String::new();
+        7u32.write_stepped_value(&Bounds::new(0, 10), &mut integer);
+        assert_eq!(integer, "7");
     }
 }

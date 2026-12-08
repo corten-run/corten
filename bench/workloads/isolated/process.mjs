@@ -6,6 +6,45 @@ import { fileURLToPath } from "node:url";
 export const limits = Object.freeze({ readyMs: 30000, browserSealMs: 5 * 60 * 1000,
   runMs: 36 * 60 * 60 * 1000, stopMs: 120000, killMs: 5000 });
 const sealRequest = "browser-executable-seal", sealAck = "browser-executable-seal-ack";
+const teardownRequest = "browser-teardown-slot", teardownAck = "browser-teardown-slot-ack";
+const teardownWaiters = new Map();
+let teardownSequence = 0;
+export const browserDockerGateEnv = "CORTEN_BROWSER_DOCKER_GATE";
+export const browserMonotonicMs = () => Number(process.hrtime.bigint() / 1000000n);
+export const browserTeardownRefusal = "Browser Docker teardown slot unavailable";
+
+export function publishBrowserTeardownSample(identity, deadline) {
+  const ready = teardownWaiters.get(identity);
+  teardownWaiters.delete(identity);
+  ready?.(deadline);
+}
+
+export function waitForBrowserTeardownSample(identity, ready) {
+  assert.ok(!teardownWaiters.has(identity));
+  teardownWaiters.set(identity, ready);
+  return () => { if (teardownWaiters.get(identity) === ready) teardownWaiters.delete(identity); };
+}
+
+export function requestBrowserTeardownSlot(channel = process) {
+  return new Promise((resolve, reject) => {
+    const id = ++teardownSequence;
+    const cutoff = browserMonotonicMs() + 2000;
+    const refuse = () => finish();
+    const timer = setTimeout(refuse, 2000);
+    function finish(deadline) {
+      clearTimeout(timer); channel.off("message", ack); channel.off("disconnect", refuse);
+      const now = browserMonotonicMs();
+      if (Number.isSafeInteger(deadline) && now < Math.min(cutoff, deadline)) resolve(deadline);
+      else reject(new Error(browserTeardownRefusal));
+    }
+    function ack(message) { if (message?.type === teardownAck && message.id === id) finish(message.deadline); }
+    channel.on("message", ack); channel.once("disconnect", refuse);
+    try {
+      if (!channel.connected) return refuse();
+      channel.send({ type: teardownRequest, id }, (error) => { if (error) refuse(); });
+    } catch { refuse(); }
+  });
+}
 export const browserSealRefusal = "Browser executable cleanup checkpoint unconfirmed";
 export const browserSealTask = (task) => typeof task === "string" && /^browser-[a-f0-9]{8}-[a-f0-9]{3}$/.test(task);
 export function validBrowserSeal(task, images, containers) {
@@ -49,7 +88,7 @@ export function supervise(invocation, { cwd, env, log, signal, onStart, onStartu
     let child, ready = false, settled = false, cancelled = false, forced = false, error = null, exited = false;
     let code = null, exitSignal = null, timer, stopTimer, killTimer, setupTimer, pendingTerminal;
     let started = false, sealController, sealComplete = false, sealTimer, sealJoinTimer, sealJoinCutoff, sealTerminal;
-    let sealPending = false, acknowledgeSeal, browserRunCutoff;
+    let sealPending = false, acknowledgeSeal, browserRunCutoff, stopTeardownWait;
     const browserRuntimeElapsed = () => browserRunCutoff !== undefined && performance.now() >= browserRunCutoff;
     function refuseSeal() { error ??= browserSealRefusal; }
     function stopSeal() { clearTimeout(sealTimer); sealController?.abort(); }
@@ -132,6 +171,7 @@ export function supervise(invocation, { cwd, env, log, signal, onStart, onStartu
       }
       rejectStartup();
       stopSeal();
+      stopTeardownWait?.();
       if (started && onBrowserExecutableSeal && !sealComplete) refuseSeal();
       clearTimeout(timer); clearTimeout(stopTimer); clearTimeout(killTimer); clearTimeout(setupTimer);
       signal?.removeEventListener("abort", cancel);
@@ -172,6 +212,7 @@ export function supervise(invocation, { cwd, env, log, signal, onStart, onStartu
       if (settled || cancelled) return;
       cancelled = true;
       rejectStartup();
+      stopTeardownWait?.();
       if (ready) send({ type: "cancel", signal: "SIGTERM" });
       stopTimer = setTimeout(() => {
         if (settled) return;
@@ -215,6 +256,16 @@ export function supervise(invocation, { cwd, env, log, signal, onStart, onStartu
       for (const stream of [child.stdout, child.stderr]) stream?.on("error", (failure) => { error ??= failure.message; cancel(); });
       child.on("message", (message) => {
         if (message?.type === sealRequest) return browserSeal(message);
+        if (message?.type === teardownRequest) {
+          const { id } = message, gate = env?.[browserDockerGateEnv];
+          if (started && !settled && !exited && onBrowserExecutableSeal && gate && Number.isSafeInteger(id)) {
+            stopTeardownWait?.();
+            if (cancelled || browserRuntimeElapsed()) send({ type: teardownAck, id });
+            else stopTeardownWait = waitForBrowserTeardownSample(gate,
+              (deadline) => send({ type: teardownAck, id, deadline }));
+          }
+          return;
+        }
         if (settled || message?.type !== "ready" || ready) return;
         ready = true;
         if (cancelled) send({ type: "cancel", signal: "SIGTERM" });

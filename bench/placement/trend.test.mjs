@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve as path, sep } from "node:path";
@@ -14,6 +14,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { sha256 } from "./answers.mjs";
 import { problems as planProblems } from "./plan.mjs";
+import { wireProof } from "./request.mjs";
 import { ANSWERS, bodies, history, insert, issue, latest, merged, PAGE, PLAN, problems, reading, resolved, row, rows, run, seed, stray, TABLE, verdict } from "./trend.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url)), root = path(here, "..", "..");
@@ -370,8 +371,16 @@ function git(args, { tags = TAGS, shallow = { status: 0, text: "false\n" }, prom
 const DIFF = `5c5\n< corten-shell: 618f77240fa962cf\n---\n> corten-shell: c21cf50c33ce3fc2\nbodies differ: 6124 and 6124 bytes, sha256 ${DIGEST.base.repeat(4)} and ${DIGEST.head.repeat(4)}\n`;
 const DIFFERS = (w) => `turns: ${w}: A and B answer differently; both servers ended and nothing accepted on either port when checked\n`;
 let made = 0;
-function command({ reports = {}, differ = ["plain"], real = false, silent = {}, late = [], differed = {}, build = {}, sizes = {}, ended = {}, written = {}, placed = {}, short = [], undiffed = {}, piped = {}, swapped = {}, forms = {}, diffs = {}, before = null, dry = false, date = "2026-12-02", ...asked } = {}) {
+function command({ reports = {}, differ = ["plain"], real = false, silent = {}, late = [], differed = {}, build = {}, sizes = {}, ended = {}, written = {}, placed = {}, short = [], undiffed = {}, piped = {}, swapped = {}, forms = {}, diffs = {}, before = null, dry = false, date = "2026-12-02", trendPlan, ...asked } = {}) {
   const dir = join(tmp, `run-${++made}`), page = join(tmp, `page-${made}.md`), calls = [], said = [];
+  const plan = trendPlan ? join(tmp, `plan-${made}.json`) : PLAN;
+  if (trendPlan) {
+    const fixture = structuredClone(trendPlan);
+    const probe = `probe-${made}`;
+    cpSync(path(dirname(PLAN), fixture.plan.probe.dir), join(tmp, probe), { recursive: true });
+    fixture.plan.probe.dir = probe;
+    writeFileSync(plan, JSON.stringify(fixture));
+  }
   writeFileSync(page, before ? insert(BLANK, before) : BLANK);
   const env = { ...process.env, ...(dry ? { DRYRUN: "1" } : {}) };
   if (!dry) delete env.DRYRUN;
@@ -402,6 +411,10 @@ function command({ reports = {}, differ = ["plain"], real = false, silent = {}, 
       return out(b.status, b.text);
     }
     const mine = differ.includes(w) ? DIGEST.head : DIGEST.base;
+    const workload = trendPlan?.plan.workloads.find(x => x.name === w);
+    const empty = sha256("").slice(0, 16);
+    const answerBody = (digest) => workload?.status === 304
+      ? `body 0 bytes as received, sha256 ${empty} A and ${empty} B\n` : BODY(DIGEST.base, digest);
     if (script === "answers") {
       // The check is bounded as a placement is, and timeout's status is the step's.
       assert.ok(args[1].includes(' exec timeout -k 30 "$PLACEMENT_SECONDS" taskset -c "$CPU_DRIVER" sh "$KIT/turns.sh" '));
@@ -412,11 +425,18 @@ function command({ reports = {}, differ = ["plain"], real = false, silent = {}, 
       const given = join(work, /turns\.sh" "\$1\/([a-z]+)" "\$W" 0 /.exec(args[1])[1], "answers");
       mkdirSync(given, { recursive: true });
       const found = diffs[w] ?? (differ.includes(w) ? DIFF : "");
-      writeFileSync(join(given, "bodies.txt"), BODY(DIGEST.base, mine));
+      const body = answerBody(mine);
+      writeFileSync(join(given, "bodies.txt"), body);
       // The same answers leave an empty diff.txt (undiffed: none, or with "dir" one that cannot be read).
       if (undiffed[w] === "dir") mkdirSync(join(given, "diff.txt")); else if (!undiffed[w]) writeFileSync(join(given, "diff.txt"), found);
       // As answers.mjs seals the comparison, and turns.sh then names the seal after its stop.
-      const sealing = { outcome: swapped[w]?.outcome ?? (found.length ? "differ" : "same"), diff: sha256(found), bodies: sha256(BODY(DIGEST.base, mine)) };
+      const sealing = { outcome: swapped[w]?.outcome ?? (found.length ? "differ" : "same"), diff: sha256(found), bodies: sha256(body) };
+      if (workload?.status === 304) {
+        const headers = 'HTTP/1.1 304 Not Modified\r\nETag: "v1"\r\n\r\n';
+        for (const name of ["A", "A-again", "B"]) writeFileSync(join(given, `${name}.raw-headers`), headers);
+        sealing.wire = wireProof(workload.request);
+        sealing.headers304 = Array(3).fill(sha256(headers));
+      }
       const handoff = forms[w] ? forms[w](sealing) : `${JSON.stringify(sealing)}\n`;
       writeFileSync(join(given, "handoff.json"), handoff);
       if (swapped[w]?.at) writeFileSync(join(given, swapped[w].at), swapped[w].text);
@@ -441,13 +461,13 @@ function command({ reports = {}, differ = ["plain"], real = false, silent = {}, 
       const at = join(res, c, `p${String(i).padStart(3, "0")}`, "answers");
       mkdirSync(at, { recursive: true });
       if (i === 2 && piped[key]) fifo(join(at, "bodies.txt"));
-      else writeFileSync(join(at, "bodies.txt"), i === 2 && c !== `aa-${w}` && placed[key] ? placed[key] : BODY(DIGEST.base, c === `change-${w}` ? mine : DIGEST.base));
+      else writeFileSync(join(at, "bodies.txt"), i === 2 && c !== `aa-${w}` && placed[key] ? placed[key] : answerBody(c === `change-${w}` ? mine : DIGEST.base));
     }
     const left = written[key] ?? (part === "pilot" ? piloted(w, reports[w]?.K ?? 69, dry ? { dry, pilot: { sizing: { ok: false, K: null } } } : {}) : reports[w]);
     leave(stamped(left));
     return out(0, "RUN-ENDED complete: every comparison complete; results/report.md\nALL-DONE\n");
   };
-  const result = run({ dir, page, date, env, exec, say: (l) => said.push(l) });
+  const result = run({ dir, plan, page, date, env, exec, say: (l) => said.push(l) });
   return { ...result, dir, page: readFileSync(page, "utf8"), calls, said: said.join("\n"), file: (f) => readFileSync(join(dir, f), "utf8") };
 }
 const PASS = { plain: report("plain", 0.004, 0.011), unstaged: report("unstaged", -0.002, 0.003, { K: 91 }) };
@@ -688,6 +708,20 @@ test("what the check before any turn left is read as its handoff sealed it: a re
     const r = command({ reports: PASS, differ });
     assert.ok(r.line.includes(differ.length ? `${PLAIN}, answers differ as recorded;` : `${PLAIN};`), r.line);
   }
+});
+
+test("the trend admits a planned 304 only with the sealed comparison headers", () => {
+  const trendPlan = trend(t => Object.assign(t.plan.workloads[0], {
+    status: 304, request: { method: "GET", path: "/asset", headers: ['If-None-Match: "v1"'], countStatus: 304 },
+  }));
+  const options = { trendPlan, reports: PASS, differ: [], real: true };
+  const accepted = command(options);
+  assert.equal(accepted.exit, 0, accepted.line);
+  assert.deepEqual(accepted.calls, [...CHECKS("plain"), ...CHECKS("unstaged"), ...PARTS("plain"), ...PARTS("unstaged")]);
+  const refused = command({ ...options, swapped: { plain: { at: "B.raw-headers", text: "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n" } } });
+  assert.equal(refused.exit, 3, refused.line);
+  assert.match(refused.line, /B's headers do not match the 304 seal/);
+  assert.deepEqual(refused.calls, [...CHECKS("plain"), ...CHECKS("unstaged"), ...PARTS("unstaged")]);
 });
 
 test("a handoff in another form than the kit writes, a key given twice say, leaves the workload not read, though its line names its bytes", () => {
@@ -1168,7 +1202,7 @@ require("node:http").createServer((q, s) => { if (${readied} && q.url === "/") n
  * turns.sh has exited, to wait for its output to close before returning; pairs: turns.sh's;
  * delay: how long after when holds a line to send signal.
  */
-async function stopping(t, name, { base, head, path = "/page", signal = null, when = null, servers = {}, before = null, first = null, closing = 12000, pairs = 0, delay = 0 }) {
+async function stopping(t, name, { base, head, path = "/page", signal = null, when = null, servers = {}, before = null, first = null, closing = 12000, pairs = 0, delay = 0, stderr = "pipe", limitMs = 60000 }) {
   const cpu = /: *(\d+)/.exec(spawnSync("taskset", ["-cp", String(process.pid)], { encoding: "utf8" }).stdout)?.[1];
   assert.ok(cpu, "taskset names no CPU this process may run on");
   for (const port of [18081, 18082]) assert.ok(!taken(port), `port ${port} is in use, and the kit's ports are fixed: this test needs 18081 and 18082 free`);
@@ -1186,13 +1220,13 @@ async function stopping(t, name, { base, head, path = "/page", signal = null, wh
   });
   if (before !== null) await before(work);
   const env = { ...process.env, KIT: here, PORT_A: "18081", PORT_B: "18082", START: "$BIN $PORT", REQ_PATH: path, STATUS: "200", EVENTS: "cycles:u", CPU_SERVER: cpu, CPU_LOAD: cpu, WRK_T: "1", WRK_C: "1", TURN: "1", WARMUP: "0", EXPECT: "", HEADERS: join(plan, "headers.txt"), SCRIPT: join(plan, "request.lua"), MASK_JSON: join(plan, "mask.json"), ...(first ? { PATH: `${first}:${process.env.PATH}` } : {}) };
-  const began = Date.now(), child = spawn("sh", [join(here, "turns.sh"), join(work, "compare"), "plain", String(pairs), join(work, "bin", "base"), join(work, "bin", "head")], { stdio: ["ignore", "pipe", "pipe"], env });
+  const began = Date.now(), child = spawn("sh", [join(here, "turns.sh"), join(work, "compare"), "plain", String(pairs), join(work, "bin", "base"), join(work, "bin", "head")], { stdio: ["ignore", "pipe", stderr], env });
   let said = "";
   child.stdout.on("data", (d) => { said += d; });
-  child.stderr.on("data", (d) => { said += d; });
+  child.stderr?.on("data", (d) => { said += d; });
   const exited = new Promise((done) => child.on("exit", (status, sig) => done({ status, signal: sig })));
   const closed = new Promise((done) => child.on("close", done));
-  const limit = setTimeout(() => child.kill("SIGKILL"), 60000);
+  const limit = setTimeout(() => child.kill("SIGKILL"), limitMs);
   let sent = false, sentTime = null;
   if (signal !== null) {
     while (noted(join(work, when)).length === 0 && child.exitCode === null && child.signalCode === null && Date.now() - began < 30000) await wait(20);
@@ -1331,7 +1365,7 @@ test("turns.sh, killed outright while B's start waits to open its log (a FIFO th
  * writes perf, and wrk prints wrk, each as given (bytes, a NUL included). Returns what stopping()
  * does and the raw log's bytes and the CSV's text, or null for one that is not there.
  */
-async function turned(t, name, perf, wrk, { once = false } = {}) {
+async function turned(t, name, perf, wrk, { once = false, stall = null, signal = null, exits = null } = {}) {
   const dir = join(tmp, `${name}-tools`);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "perf.out"), perf);
@@ -1339,14 +1373,143 @@ async function turned(t, name, perf, wrk, { once = false } = {}) {
   const cat = spawnSync("sh", ["-c", "command -v cat"], { encoding: "utf8" }).stdout.trim();
   // once: perf writes its output for the first turn alone, and for the next writes nothing.
   const first = once ? `[ -e '${join(dir, "wrote")}' ] && exit 0; : >'${join(dir, "wrote")}'; ` : "";
-  stand(`${name}-tools`, "perf", `${first}while [ $# -gt 0 ]; do [ "$1" = -o ] && { '${cat}' '${join(dir, "perf.out")}' >"$2"; exit 0; }; shift; done; exit 2`);
-  stand(`${name}-tools`, "wrk", `exec '${cat}' '${join(dir, "wrk.out")}'`);
+  // Write a valid captured row before stalling. The stand-in eventually ends by itself on
+  // unpatched code, without needing to signal a fixture by PID. Ignore TERM for deadline cases.
+  const linger = `exec '${process.execPath}' -e '${signal ? "" : 'process.on("SIGTERM", () => {}); '}`
+    + `const path = process.argv[1]; require("node:net").createServer(c => c.destroy()).listen(path + "/alive-" + process.pid + ".sock", () => `
+    + `require("node:fs").writeFileSync(path + "/stalled", "1\\n")); setTimeout(() => { `
+    + `require("node:fs").writeFileSync(path + "/self-exited", "1\\n"); process.exit(0); }, 12000)' '${join(tmp, name)}'`;
+  stand(`${name}-tools`, "perf", `${first}while [ $# -gt 0 ]; do [ "$1" = -o ] && { '${cat}' '${join(dir, "perf.out")}' >"$2"; ${stall === "perf" ? linger : "exit 0"}; }; shift; done; exit 2`);
+  stand(`${name}-tools`, "wrk", stall === "wrk" ? `'${cat}' '${join(dir, "wrk.out")}'; ${linger}` : `exec '${cat}' '${join(dir, "wrk.out")}'`);
+  const signals = join(dir, "signals");
+  if (exits) {
+    // Only the supervisor sees this preload. Put both exits in one delivery batch, or
+    // report a zero exit after its monotonic deadline without letting the timer run first.
+    const preload = join(dir, "exits.mjs");
+    writeFileSync(signals, "");
+    writeFileSync(preload, `
+      import childProcess from "node:child_process";
+      import { EventEmitter } from "node:events";
+      import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      let perf, now = 0;
+      Object.defineProperty(performance, "now", { value: () => now });
+      childProcess.spawn = (cmd, args, options) => {
+        const child = new EventEmitter();
+        child.kill = signal => {
+          appendFileSync(${JSON.stringify(signals)}, cmd + " " + signal + "\\n");
+          queueMicrotask(() => child.emit("exit", null, signal));
+          return true;
+        };
+        queueMicrotask(() => child.emit("spawn"));
+        if (cmd === "perf") {
+          perf = child;
+          writeFileSync(args[args.indexOf("-o") + 1], readFileSync(${JSON.stringify(join(dir, "perf.out"))}));
+        } else {
+          writeFileSync(options.stdio[1], readFileSync(${JSON.stringify(join(dir, "wrk.out"))}));
+          setImmediate(() => {
+            const mode = ${JSON.stringify(exits)};
+            perf.emit("exit", mode === "late" ? 0 : 1, null);
+            if (mode === "late") now += 6001;
+            if (mode !== "live") child.emit("exit", 0, null);
+          });
+        }
+        return child;
+      };
+      syncBuiltinESMExports();`);
+    stand(`${name}-tools`, "node", `case "\${1##*/}" in turn-tools.mjs) exec '${process.execPath}' --import '${preload}' "$@";; esac; exec '${process.execPath}' "$@"`);
+  }
   const yielding = stubborn("aaaa", false, { yields: true });
-  const r = await stopping(t, name, { base: "aaaa", head: "aaaa", servers: { base: yielding, head: yielding }, first: dir, pairs: 1 });
+  const r = await stopping(t, name, { base: "aaaa", head: "aaaa", servers: { base: yielding, head: yielding }, first: dir, pairs: 1, signal, when: "stalled", delay: 200 });
   const at = (f) => (existsSync(join(r.work, "compare", f)) ? readFileSync(join(r.work, "compare", f)) : null);
-  return { ...r, raw: at("raw-plain.log"), csv: at("counts-plain.csv")?.toString() ?? null };
+  return {
+    ...r, raw: at("raw-plain.log"), csv: at("counts-plain.csv")?.toString() ?? null,
+    tools: at("turn-1-base.perf.tools.log")?.toString() ?? "", signals: exits && readFileSync(signals, "utf8"),
+  };
 }
 const RESULTS = "RESULT 100 0 0 0 0 0\n", COUNTED = "12345,,cycles:u,1000,100.00,,\n";
+
+for (const [exits, diagnostic, signals] of [
+  ["late", "wrk did not finish within 6 s", ""],
+  ["paired", "perf ended with status 1", ""],
+  ["live", "perf ended with status 1", "taskset SIGTERM\n"],
+]) test(`turns.sh refuses ${exits} tool completion and signals only a remaining child`, LINUX, async (t) => {
+  const r = await turned(t, `turn-exits-${exits}`, COUNTED, RESULTS, { exits });
+  assert.equal(r.status, 1, r.said);
+  assert.ok(r.tools.includes(diagnostic), r.tools);
+  assert.equal(r.signals, signals);
+  assert.equal(r.csv, "pair,version,requests,cycles_u\n");
+  assert.equal(r.raw.length, 0);
+});
+
+for (const stall of ["wrk", "perf"]) {
+  test(`turns.sh bounds a stalled ${stall} and records no row`, LINUX, async (t) => {
+    const r = await turned(t, `turn-deadline-${stall}`, COUNTED, RESULTS, { stall });
+    assert.equal(r.status, 1, r.said);
+    assert.match(r.tools, new RegExp(`${stall} did not finish within`));
+    assert.equal(r.csv, "pair,version,requests,cycles_u\n");
+    assert.equal(r.raw.length, 0);
+    assert.ok(!existsSync(join(r.work, "self-exited")), `${stall} finished by itself before the supervisor stopped it`);
+    assert.deepEqual(r.running, []);
+    assert.deepEqual(r.busy, []);
+  });
+  test(`turns.sh handles shell-only TERM while it waits for ${stall}`, LINUX, async (t) => {
+    const r = await turned(t, `turn-term-${stall}`, COUNTED, RESULTS, { stall, signal: "SIGTERM" });
+    assert.ok(r.sent, r.said);
+    assert.equal(r.status, 1, r.said);
+    assert.ok(r.endedTime - r.sentTime < 5000, `shell took ${r.endedTime - r.sentTime} ms after TERM: ${r.said}`);
+    assert.equal(r.csv, "pair,version,requests,cycles_u\n");
+    assert.equal(r.raw.length, 0);
+    assert.deepEqual(r.running, []);
+    assert.deepEqual(r.busy, []);
+  });
+}
+
+for (const replace of [false, true]) test(`turns.sh retains tool and cleanup failures with stderr full and unread${replace ? " and the diagnostic path replaced by a FIFO" : ""}`, LINUX, async (t) => {
+  const name = `turn-blocked-stderr-${replace}`, fixture = `${name}-tools`, dir = join(tmp, fixture);
+  const failed = join(dir, "tool-failed"), preload = join(dir, "cleanup.mjs");
+  stand(fixture, "perf", `: >'${failed}'; exit 1`);
+  // Leave the real server teardown in place. Make successfully draining the servers report a
+  // nonzero result after perf fails; the shell's refusal should reach the same note as perf's.
+  writeFileSync(preload, `import { existsSync } from "node:fs";
+    const exit = process.exit;
+    process.exit = code => exit(code === 0 && existsSync(${JSON.stringify(failed)}) ? 9 : code);`);
+  stand(fixture, "node", `case "\${1##*/}" in serve.mjs) exec '${process.execPath}' --import '${preload}' "$@";; esac; exec '${process.execPath}' "$@"`);
+  const fifo = join(dir, "stderr");
+  assert.equal(spawnSync("mkfifo", [fifo]).status, 0);
+  const fill = openSync(fifo, constants.O_RDWR | constants.O_NONBLOCK);
+  const stderr = openSync(fifo, constants.O_WRONLY);
+  try {
+    const chunk = Buffer.alloc(4096);
+    assert.throws(() => { for (let i = 0; i < 1024; i++) writeSync(fill, chunk); }, { code: "EAGAIN" });
+    const yielding = stubborn("aaaa", false, { yields: true });
+    const base = replace ? stubborn("aaaa", false, { yields: true, start: `
+      const fs = require("node:fs"), log = at("compare/turn-1-base.perf.tools.log");
+      if (fs.existsSync(log)) {
+        fs.renameSync(log, log + ".kept");
+        require("node:child_process").execFileSync("mkfifo", [log]);
+      }` }) : yielding;
+    const r = await stopping(t, name, { base: "aaaa", head: "aaaa", servers: { base, head: yielding }, first: dir, pairs: 1, stderr, limitMs: 12000 });
+    assert.equal(r.signal, null, r.said);
+    assert.equal(r.status, 1, r.said);
+    const note = readFileSync(join(r.work, "compare", `turn-1-base.perf.tools.log${replace ? ".kept" : ""}`), "utf8");
+    assert.match(note, /turn tools: perf ended with status 1\n/);
+    assert.match(note, /serve\.mjs, stopping A's server, ended with status 9\n/);
+    assert.equal(readFileSync(join(r.work, "compare", "counts-plain.csv"), "utf8"), "pair,version,requests,cycles_u\n");
+    assert.deepEqual(r.running, []);
+    assert.deepEqual(r.busy, []);
+  } finally { closeSync(stderr); closeSync(fill); }
+});
+
+test("killing turns.sh closes the leases for the tools and the server", LINUX, async (t) => {
+  const r = await turned(t, "turn-kill-wrk", COUNTED, RESULTS, { stall: "wrk", signal: "SIGKILL" });
+  assert.ok(r.sent, r.said);
+  assert.equal(r.signal, "SIGKILL", r.said);
+  assert.match(r.tools, /cancelled because the turn shell's input closed/);
+  assert.equal(r.csv, "pair,version,requests,cycles_u\n");
+  assert.equal(r.raw.length, 0);
+  assert.deepEqual(await left(r.work), { running: [], busy: [] });
+});
 
 test("turns.sh records a turn from its perf and wrk output as they are, a NUL byte included, in the raw log", LINUX, async (t) => {
   const perf = Buffer.from(`# started\n\0 a NUL\n${COUNTED}`, "latin1");

@@ -75,6 +75,9 @@ node bench/live/apps/laravel/test/browser.mjs BASE native-feed normal,expired-cu
 
 Run `php test/store.php` and `php test/broker.php` inside the production image
 (mount the local `test/` directory when testing an already-built image).
+The recipe pins the [Composer 2.11.3 security release](https://github.com/composer/composer/releases/tag/2.11.3)
+by image digest. This changes the build tool for new images, not the app's
+package lock or the inputs recorded by earlier runs.
 Test-only Event faking is confined to the store unit suite. The broker unit suite
 uses the installed native channel manager/server with a low-level socket double
 and checks actual pre-allocation bounds; the browser cap probe uses real sockets.
@@ -100,6 +103,11 @@ Production inputs were checked against official Packagist, npm, PHP, FrankenPHP,
 Node and Docker metadata on 2026-11-13: Laravel 13.42.0, Livewire 4.4.8, Reverb
 1.13.0, Octane 2.24.0, PHP 8.5.12, FrankenPHP 1.13.5, Node 26.13.1, Echo 2.6.3
 and Pusher 8.6.0. The new image needs its own checks; old-image passes do not apply.
+
+The current recipe uses PHP 8.6.0 ZTS on FrankenPHP 1.14.1 and explicitly
+installs `mbstring`. The [security patch note](../../../fullstack/server-refresh.md#django-frankenphp-and-nuxt-security-patches-2026-12-03)
+describes the runtime image change. The [Livewire security refresh](../../../fullstack/server-refresh.md#livewire-4411-security-refresh-2026-12-03)
+also changes the package lock to Livewire 4.4.11. Earlier rounds remain on their recorded images.
 
 ## Unreleased
 

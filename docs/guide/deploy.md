@@ -20,6 +20,22 @@ header-timeout guarantee. The idle h2 case and a connection-level body-stall det
 untried. [Choice 25](../design.md#choice-axum-router) and the
 [partial weighing](../../bench/http2/README.md) record the evidence and reopening tests.
 
+## Connection budget
+
+`corten::serve` and the starter from `corten new` leave `App::max_connections` unset. For a
+directly exposed app, set it before serving public traffic. Size it for the memory your app
+has under representative peak load, including in-flight request bodies and responses. A
+send timeout limits how long a write can make no progress, not the total time to deliver
+the response, and the head timeout does not cover body reads. A file-descriptor limit is a
+separate constraint: leave descriptors for listeners, files and outbound connections. Behind a
+proxy, coordinate its upstream connection limit with the app's budget.
+
+Each listener reserves a slot while waiting to accept a connection. Set the cap at least as
+high as the number of listeners; a smaller cap can leave a listener waiting even when no
+connections are open. Within the same budget, count long-lived WebSockets, tunnels and live
+streams, and leave capacity for ordinary requests and health probes. See
+[the app guide's sizing notes](app.md#connection-budget).
+
 ## Client certificates
 
 An app that ends TLS itself can pass a verified client certificate from the handshake to
@@ -114,6 +130,19 @@ in 25 seconds when the header was ignored. With the header honored, both deliver
 the app wrote them. A CDN must not cache a stream either; Corten sends it `no-cache`. A `Relay`
 passes the upstream's headers on, so a stream without the header can be buffered. Set
 `proxy_buffering off` in its `location` to turn buffering off there.
+
+### Corten's own connection
+
+A proxy tells the app that a browser left by closing its connection to the app (nginx does unless
+[`proxy_ignore_client_abort`](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_ignore_client_abort)
+is on). With `App::own_http1` that clean close looks the same as a client that closed only its
+sending side and still reads, so the request is not cancelled by it: a handler or stream that has
+written nothing since is dropped after `App::send_timeout` (60 seconds, also when it is `None`),
+and a live stream or feed finds the departed viewer by its next keep-alive writes, 15 to 30
+seconds later. When the read for the next request's head finds a TCP reset, the server offers
+already-complete answers once and does not wait for the peer. Unread input can hide a reset.
+A failed write alone does not trigger the offer. Keep `App::deadline` set so handlers end sooner
+([Corten's own connection](app.md#cortens-own-connection), item 8).
 
 ## nginx
 

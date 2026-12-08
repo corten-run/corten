@@ -21,6 +21,9 @@ systemd unit and archive namespace. There are no adapter, provider, workload,
 deployment, environment or numeric-settings CLI overrides. Popular/performance
 views share evidence; they do not launch a second campaign.
 
+To run a group or refresh a comparison, start with
+[Independent Group Continuation](#independent-group-continuation).
+
 ## Public Source Permissions
 
 New reservations save `gitSource: true`. Their guests build Git 2.56.1 from the
@@ -530,6 +533,48 @@ The first two retain custody and never poll again. Only an acknowledged exit 3
 uses the existing bounded poll. These labels do not attest to monitor
 registration, establish a cause for r64, or grant a recovery action.
 
+For a monitored independent Fullstack Browser launch with only the final marker
+read unsettled, ordinary collect stays pending even after the guest's 45-minute
+bootstrap-admission wait ends. The guest can pack a failed-setup archive; it
+does not update the controller's local ledger. The marker's own SSH and guest
+watcher have a separate bound of at most 30 seconds.
+
+After accounting for the original local process tree and preserving and releasing
+its locks by the [custody step below](#failed-allocation-retirement), preview
+`cloud-production.mjs ROUND --state-dir ABSOLUTE_GROUP_STATE_ROOT --collect
+--recover-bootstrap-marker --print-approval` from a clean merged descendant with
+the same measured job generators. Review the round, exact host, launch,
+invocation and saved key digest; approval also attests the original local tree
+is gone. Replace the preview flag with `--approve-reviewed-merged-ready HASH`.
+This mode only reads the original request, exit and drained session receipt over
+launch-pinned SSH. A missing receipt, a mismatched marker or boot, a live unit,
+or any evidence of native admission refuses. It neither retries the marker nor
+registers a monitor. It records the original receipt's digest alongside the
+terminal observation, then uses the existing failed-setup archive and fresh
+host proof, which must see the same receipt. Each state write and the DELETE
+recheck the saved bytes and operation lock. The proof expires 60 seconds
+after its query starts; only a positive acknowledgement that the DELETE was
+not sent can withdraw a saved intent and allow a fresh proof. Only this path
+can retire the exact host. It cannot qualify an attempt or make an unsettled
+attempt retryable.
+
+If the account check stops a monitored independent Fullstack Browser launch
+after its start and both initial unit reads settled, but before any marker
+request was sent, use the same collect preview and exact approval with
+`--recover-settled-bootstrap` instead. It requires the original local process
+tree to be gone, the recorded bootstrap calls to have exited zero, and the
+exact launch key. It runs one deadline-bound, registered read of the same
+unit. A cancellation that prevented SSH from starting withdraws only that
+unsent read; an acknowledged nonzero exit is recorded, and an unacknowledged
+exit retains custody and cannot retry. If the unit is live, collect returns
+without packing or deleting. If the unit is terminal, ordinary failed-setup
+collection still verifies the original archive, the exact unit, and fresh host
+proof before deleting. As with marker recovery, the DELETE account check
+precedes the intent, so a failed account check leaves a receipt that can be
+replaced on a fresh proof. A pending collection command or a definitive
+setup-proof refusal prevents another approval even in preview.
+This option does not retry startup, read the marker or register a monitor.
+
 For `offline-never-started` and `create-errored-contradicted` it adds fixed text
 naming the pinned route, `--collect --unused-bootstrap-known-hosts`; for
 `create-contradiction-unpublished` it names the custody step and the
@@ -617,12 +662,25 @@ unbound recovery require a complete census.
 
 ## Independent Group Continuation
 
-For an incomplete round, retain the original fleet and use a separate physical
-continuation root outside the checkout. Its `index.json` is an array of original
-fleet references. Each reference names an absolute fleet root, the original
-round and commit, a clean checkout at that commit with its original npm installs,
-and the reviewed SHA-256 of `results.tgz` for every verified replayed group in
-that fleet. Use `[]` when starting without retained evidence. For example:
+For a fresh comparison, create one physical continuation root outside the
+checkout with an `index.json` containing `[]`. Use the prepare, preview and
+approved detach commands below for each ready group. Start the next ready
+group when the previous monitored launch has registered and released the
+shared lock; do not wait for that group to finish. Collect each terminal
+group and confirm its host was deleted without waiting for the others.
+Run the full report before publication, not as a gate between launches.
+
+For day-to-day decisions about a particular change, use the
+[per-change checks](../../CONTRIBUTING.md#pull-requests) and the relevant
+workload instead of waiting for a refresh of all nine groups. A partial run
+does not stand in for the full comparison.
+
+When completing an incomplete round, keep the original evidence and use a
+separate physical continuation root outside the checkout. Its `index.json`
+is an array of original fleet references. Each reference names an absolute fleet
+root, the original round and commit, a clean checkout at that commit with its
+original npm installs, and the reviewed SHA-256 of `results.tgz` for every
+verified replayed group in that fleet. For example:
 
 ```json
 [{"root":"/bench-state/original","checkout":"/src/measured","round":"r24","commit":"MEASURED_SHA","archives":{"catalog-page":"REVIEWED_ARCHIVE_SHA256"}}]
@@ -638,7 +696,8 @@ another host. Only Catalog can launch a higher monitored round for a different
 current app membership beside one indexed result. The original must be
 verified, with confirmed deletion, and its exact indexed archive and extracted
 tree must pass strict replay at its measured commit. Admission replays this
-archive only when selecting Catalog. Approval binds the original host ID,
+archive only for this explicit Catalog roster replacement, not to start another
+group. Approval binds the original host ID,
 state, archive and tree. Before handing off the create, dispatch rechecks
 their hashes, then checks the archive and tree identities, indexed locks and
 intent bytes again without rereading payloads. The complete same-account
@@ -746,6 +805,24 @@ The old attempt remains `retained-download`, not retired or a result. Nothing
 here authorizes collecting, repacking or deleting it, or running offline. Only
 the new round's own collected and verified evidence can qualify the group.
 
+If separate operator cleanup has already removed the exact original allocation
+after the named replacement launched, an independent review can record that
+absence without modifying the retained records. The review binds the old
+reservation, stopped collector tree, original guest and terminal archive hash,
+the unchanged replacement launch, and an exact-ID 404 plus a complete
+same-account inventory. Keep the reviewed operator proof and raw archive
+outside Git and the attempt. While dispatch is stopped, publish an exclusive
+`receipts/retained-download-retired.json` in the original slot:
+`{ schema: "benchmark-retained-download-retired/v1", retainedReceiptSha256,
+abandonmentSha256, replacementLaunchSha256, archiveSha256, operatorProofSha256 }`.
+Use the new review's proof hash, not either earlier review's. If the original
+collector saved an archive hash, the new record must match it.
+This is only an allocation-custody record. It grants no collect, DELETE,
+same-group retry, publication or qualification. The original stays in the
+history, but does not count as a live peer. Before a later allocation the
+controller rechecks this record and its original bindings and requires a fresh
+complete same-account census without the old ID, name or owner tag.
+
 If the exact named replacement consumed that unchanged proof and was
 subsequently retired with verified native-failure evidence and confirmed
 destruction, a still-unqualified group can prepare a normal higher monitored
@@ -812,9 +889,12 @@ delivery or terminal frame. The acknowledged
 unit start and sealed bootstrap may be followed only by the unacknowledged SSH
 unit-status query.
 The original three locks and the distinct stopped recovery lock must all remain
-unchanged. The reader pins their bytes and file identities and does not infer
-that either PID was reused. The external archive and proof hashes bind reviewed
-evidence; the receipt does not replay the archive or qualify the attempt.
+unchanged. Recording the receipt requires both owner PIDs to be absent. The reader
+pins the locks' bytes and file identities. When replaying an existing receipt, a
+present PID is historical only if its observed process start is strictly newer
+than the recorded owner times, every original lock and the receipt. An ambiguous
+PID still refuses. The external archive and proof hashes bind reviewed evidence;
+the receipt does not replay the archive or qualify the attempt.
 Other groups use normal approval. A JSON API replacement must be monitored and
 needs a higher round and a different reviewed merged commit. Preparation and
 approval both refuse offline mode, including a previously saved reservation.
@@ -840,8 +920,12 @@ The next launch still checks the old ID, name and tag in its pre-create census.
 
 When retrying a group on a new host, a proved Windows PID reuse on a destroyed
 host does not make its old monitor active again. Preparation reads the original
-retirement evidence and rechecks the unchanged locks; it never removes them or
-authorizes collection or deletion on the old host.
+retirement evidence and rechecks the unchanged locks. If Windows denies the
+signal-zero probe with `EPERM`, only this read of a destroyed, invalid monitored
+native-failed attempt may check the exact PID's local `Win32_Process` creation
+time. It must be unambiguous and strictly later than both original locks and
+the saved destruction time. This neither removes locks nor authorizes batch
+takeover, collection or deletion on the old host.
 
 For an existing monitored external failure receipt for a bound droplet, replay
 can also recognize a Windows process whose start time is strictly later than the
@@ -890,10 +974,12 @@ refuses collection as a qualified result.
 
 If prepare or detach refuses before writing intent, `fleet-operation-failed`
 can name the failing stage: `continuation-admission`, `prepare-reservation`,
-`initial-plan` or `locked-plan` (including exact approval checks), or
-`final-pre-intent-recheck`. On independent detach, `attempt-lock` names the
-exclusive creation of the attempt's `.fleet-operation.lock` after initial approval.
-It does not establish who owns that lock or authorize removing it or retrying.
+`initial-plan` (including exact approval mismatch), `locked-plan`, or
+`final-pre-intent-recheck`. On approved independent detach, `attempt-lock`
+names exclusive acquisition of the attempt's `.fleet-operation.lock`.
+The controller rebuilds the action once under that lock and verifies the exact
+approval before rechecking placement or recording intent. A lock refusal does
+not establish who owns it or authorize removing it or retrying.
 Admission adds a fixed label: `lock-busy` means the
 continuation lock exists (not that its owner is live); `lock-check` means some
 other lock operation failed. `batch-owner` means the indexed fleet's batch
@@ -941,6 +1027,26 @@ probes stopped throughout the fenced phase, not just during measurement.
 This does not change the measured workload window or qualify older evidence:
 replay uses the measured checkout, and r68 does not contain the terminal and
 executable proof needed for a settle.
+
+### Live Runtime Observations (Opt-In)
+
+For a new single-group continuation of `live-delivery` or `recoverable-live`,
+add `--runtime-observations` at `--prepare`. Do not add it at detach or combine
+it with `--offline-handoff`. The manifest saves `single.runtimeObservations: true`
+for approval and preflight. The bootstrap marker, native entry, measured recipe,
+and collected inspection must agree with that opt-in. Jobs without it keep their
+existing command and receipt schema, including when replaying earlier attempts.
+
+The probe runs on the owned application container after each app's workload
+windows. Live Delivery samples its workload end before the last probe, then
+publishes the marker only with a complete workload. It does not change the
+window placement or qualification rules.
+It does add post-window work under the host observer, so it does not establish
+unchanged total wall time. Do not retrofit or rerun saved groups for this option.
+Successor replay reads the approved measured commit. It adds the two modules
+only when that commit's sealed worker admits them. A worker that admits Live
+receipts requires both; an older worker keeps its original source budget, and
+an import outside the captured closure still refuses replay.
 
 ### Offline handoff
 
@@ -990,6 +1096,15 @@ it was not reproduced on a benchmark host. It is separate from the
 post-terminal failure in
 [#2051 Marketplace r65 completes timing but the post-terminal drain probe refuses](https://github.com/corten-run/corten/issues/2051).
 r62 remains an invalid attempt.
+
+The offline readback verifier also accepts the exact explicit OR form of the
+same TCP flag mask emitted by nftables 1.1.3 (Debian 13) and 1.1.6 (Ubuntu
+26.04). The recorded 1.0.9 readback and its replay are unchanged. This does
+not match arbitrary expressions or normalize differences between the start
+and end of a phase. The rule order, flags, actions, handles, metadata and
+counter checks remain in force. The hosted socket-stdin negative stays
+specific to 1.0.9; the real installation and policy checks are not skipped
+on the newer versions. This does not move any benchmark host to a newer OS.
 
 A fence refusal names only a fixed step and class, never host text: an `nft`
 call failure names its operation (`install`, `install readback`,
@@ -1049,8 +1164,8 @@ root** with a higher round for that group. This appends a reservation without
 reusing a consumed intent, rewriting old attempt bytes or changing any
 prepared sibling. Do not move attempts to a new index or root. An ambiguous or
 active attempt is refused; leave its evidence and locks in place and use the
-existing recovery procedure. Run the report after collection to select another
-missing group.
+existing recovery procedure. Use the full report to identify missing groups
+when needed; it is not required after each collection or before the next launch.
 
 If the operator independently confirmed external deletion of a standalone host
 whose setup stopped before native entry, continue with the same commands, a
@@ -1061,8 +1176,10 @@ lock remains. This is local eligibility, not a retirement receipt or a result.
 The new reservation leaves the old attempt untouched. Its approval binds the
 old host ID and evidence; immediately before create, the worker checks the
 old ID is absent from the full census in the same account (even if the host was
-renamed), and rechecks the original locks and evidence. Do not interpret prepare
-or preview as proof of provider absence.
+renamed), and rechecks the original locks and reservation. A different group
+does not read this setup archive. The same group's retry still checks the
+nonzero exit and campaign-free archive. Do not interpret prepare or preview as
+proof of provider absence.
 
 If a standalone group was prepared but never launched, use the same prepare
 command in the same continuation root with an explicitly higher round and a
@@ -1530,6 +1647,42 @@ observations or a running unit preserves the host. Fleet output reports
 without another DELETE. Native-started jobs use the separate collection and
 custody paths above. No retirement path can delete a running benchmark.
 
+### Record An Absent Failed Browser Launch
+
+If an operator has already removed the exact host after a failed bootstrap-marker
+read, use this separate collection only for an independent, monitored Fullstack
+Browser attempt with the original marker request still unacknowledged and no
+monitor registration. A marker already recovered through the separate marker collect
+cannot use this route. First account for the original local process tree as above.
+No retained locks are taken over. Supply the preserved guest `results.tgz` from
+that attempt and its independently verified SHA-256. From a clean, reviewed
+controller merged to main, preview and then approve the same command:
+
+```sh
+node bench/workloads/cloud-production.mjs ROUND --state-dir ABSOLUTE_CHILD_ROOT --collect --absent-launch-archive ABSOLUTE_RESULTS_TGZ --absent-launch-sha256 VERIFIED_SHA256 --absent-launch-id EXACT_DROPLET_ID --print-approval
+node bench/workloads/cloud-production.mjs ROUND --state-dir ABSOLUTE_CHILD_ROOT --collect --absent-launch-archive ABSOLUTE_RESULTS_TGZ --absent-launch-sha256 VERIFIED_SHA256 --absent-launch-id EXACT_DROPLET_ID --approve-reviewed-merged-ready REVIEWED_EXACT_HASH
+```
+
+The bounded archive must bind the reservation, match the measured commit in
+`host.txt`, and match the saved helper digest. Each earlier acknowledged command
+requires its request, registration and result, bound to the saved ledger.
+Registrations and receipts must name the saved invocation and host on one boot;
+the result must match the saved exit and any archived receipt. The archive must
+retain the final marker request and its watcher failure without a drain receipt,
+an empty campaign, and the final `native-entry` exit 2 at the source line from
+the acknowledged uploaded job.
+The apply checks the saved account before and after one exact-ID GET; only 404
+can record `destroyedAt`. It sends no SSH or DELETE and records no deletion
+intent, native result, or qualification. It keeps the original archive and
+extraction, records `failed-setup-host.json`, and exits 1 for the retired failure.
+Fleet and continuation verify that evidence as `setup-failed-retired`. State
+saves the receipt digest before publishing the receipt. After an interruption,
+account for any retained lock as above and preview again with the same archive.
+The retry requires a fresh 404 and accepts a published receipt only if it matches
+the saved digest. If the archive or receipt still has its publication stage, the
+retry removes the stage only when both names link to the same file and its bytes
+match the approved archive digest or saved receipt digest, respectively.
+
 For failure before monitor registration, an archived
 `control/watch-failure-<id>.json` is never a receipt. Only the exact record the
 guardian's watcher writes when its loop reaches the session's drainage deadline
@@ -1569,8 +1722,9 @@ from the archived watcher failures, not from the receipt, so a group retired thi
 way can be continued. The proof adds no write: the failure, archive and exit
 stay as they were, and it never qualifies the group.
 
-The drain proof observes host state that can change, so its DELETE carries the
-same deadline as the pinned unused proof: 60 seconds from the local start of the
+Marker-recovered v2 receipts follow the v3 drain proof's dispatch and withdrawal
+rules below. The drain proof observes host state that can change, so its DELETE
+carries the same deadline as the pinned unused proof: 60 seconds from the local start of the
 host query, checked after the retirement's exact host read, before and after the
 receipt is written, again after the intent's evidence verification immediately
 before the intent is saved, after the DELETE's account preflight and in the
@@ -1579,12 +1733,12 @@ is saved only after that preflight and the deadline check that follows it, as th
 exit-one retirement's is, so a proof that expires during the preflight (or a
 preflight that fails) leaves its receipt and recorded digest with no intent, and
 the next collect recovers them on a fresh proof as below; so does a drain proof
-that expires during the intent's evidence verification. The pinned unused and
-v1 and v2 setup retirements save their intent before the DELETE's preflight, as
+that expires during the intent's evidence verification. The pinned unused, v1 setup,
+and other v2 setup retirements save their intent before the DELETE's preflight, as
 before (a pinned unused proof that expires during that verification likewise
-saves no intent); a v1 or v2 setup retirement keeps its existing check of 60 seconds from
-the proof's end, made before the intent. Expiry before the intent does not
-consume the intent; expiry after the intent forbids another DELETE whenever that
+saves no intent); those v1 and v2 setup retirements keep their existing check of
+60 seconds from the proof's end, made before the intent. Expiry before the intent
+does not consume it; expiry after the intent forbids another DELETE whenever that
 DELETE may have been sent, so a later collect only verifies the saved receipt and
 checks exact absence. For a drain proof, the only window after the intent is the
 interval before the request (the dispatch guards, the production checkpoint and
@@ -1610,7 +1764,7 @@ An interrupted withdrawal is reconciled only under the checks below. Any
 other outcome after the intent keeps the intent, with recovery by exact absence
 alone: a request that started (an HTTP error, a timeout or a lost
 acknowledgement), an unacknowledged worker result, or a refusal by the
-controller's own dispatch guard. The pinned unused and v1 and v2 setup
+controller's own dispatch guard. The pinned unused, v1 setup, and other v2 setup
 retirements send their DELETE without `allowFail`, as before, so for them any
 expiry after the intent keeps the intent.
 
@@ -1668,9 +1822,9 @@ What the next collect does with it depends on the retirement kind:
    `destroyedAt`, with no second DELETE.
 2. If a drain withdrawal could not publish the restored state but left a complete
    proof stage, the next collect under its operation lock verifies the existing
-   v3 receipt and compares the stage byte for byte with the proof reconstructed
-   from the exact saved intent. Only a positive exact-ID read allows the collect
-   to finish the withdrawal and retire on a fresh drain proof. The interrupted
+   v3 or marker-recovered v2 receipt and compares the stage byte for byte with the
+   proof reconstructed from the exact saved intent. Only a positive exact-ID read
+   allows the collect to finish the withdrawal and retire on a fresh drain proof. The interrupted
    receipt is then kept for archival only. If operator cleanup already removed
    the host, even a complete stage leaves the intent in place: collect confirms
    exact absence and records `destroyedAt` without sending a DELETE. A failed or
@@ -1910,6 +2064,12 @@ If an SSH or SFTP watcher raises an exception, its archived
 `control/helper.py`. Match the ID to the sealed ledger to find the failed check.
 This is diagnostic evidence, never a terminal watcher receipt. A missing receipt
 still prevents admission, even when the associated command exited successfully.
+If drained sessions record different SSH listener identities, the monitored
+admission scan accounts for its own live listener across those receipts. Only
+the listener bound to both the current monitor registration and a drained
+receipt by PID, kernel start time, cgroup and executable identity is exempt.
+Every other listener named by those receipts must be gone before the scan uses
+this exception. The root user and login-session checks are unchanged.
 During timing, the pinned watchdog signals the campaign directly on failure;
 the campaign aborts before optional logging. Look for `control fault:` in the
 archived `run.log`. A watchdog's `helperLine` points into the archived
@@ -1934,7 +2094,14 @@ verify the final setup query and the original control files in the extraction.
 Verified setup retirement permits a retry; it does not qualify a result.
 The retry approval binds the prior retirement, and the child rechecks it and
 its custody before recording the create intent and again before provider dispatch.
-A local refusal before contacting the provider keeps the new reservation unused;
+A different group binds the completed setup retirement's manifest, launch,
+state, receipt and custody locks at those same checks, without reading its
+archive or extraction. That check does not verify the retired group's evidence.
+For a stopped setup attempt without confirmed deletion, the child also checks
+the exact manifest, launch, reservation and custody locks after its final
+checkpoint, before dispatch. This check reads no archive or extraction; a
+same-group retry still checks its setup evidence before saving create intent.
+A local refusal before sending the create keeps the new reservation unused;
 a missing provider reply does not count as a local refusal.
 
 ### Failed Native Custody And Retirement
@@ -2086,13 +2253,76 @@ receipt without its intent, interrupted publication or retained lock requires
 operator inspection, never automatic takeover. Fleet and continuation treat
 the attempt as unqualified and do not admit a successor before confirmed
 absence. A successor approval binds the retired attempt's exact state, launch
-intent and retirement receipt. The receipt binds a local metadata fingerprint
-of the verified archive and extraction. The child rechecks these bindings and
-the absence of retained custody before create intent and again before dispatch,
-without rereading archive or extraction payloads. Keep the original files in
-place; replaced or moved evidence may not match that fingerprint. The saved
-ID must also still be absent from the same-account census. No timings or result
-are accepted by this route.
+intent and retirement receipt. The state-bound receipt, not the extracted exit
+marker, distinguishes exit-one retirement from ordinary retirement. For a
+different group, admission and dispatch check those records, the original
+reservation, and the custody locks without opening the archive or walking the
+extraction. The first and last frames of the retained monitor journal must
+match the state-bound registration and terminal campaign and seal. This
+checks the separate monitor records against each other. Approval binds a digest
+of the observed terminal ID, campaign and seal, and the child checks it again
+after the last checkpoint before dispatch. This detects a joint change after
+preview, not matching corruption already present at preview, and does not replay
+the archived campaign seal. A local exit-one custody refusal at dispatch
+withdraws the successor's unsent create intent. An ordinary retirement in one
+of these slots still binds its locks and exact ID; a v2 handoff also checks the
+two journal frames and binds the terminal digest to approval the same way.
+A sibling's settled named replacement also binds its sealed terminal without
+opening the replacement's archive. A retry of that replacement's own group
+still checks the relevant archive when it grants authority to retry.
+The saved ID must still be absent from the same-account census.
+A same-group retry after exit-one retirement still replays
+the retirement evidence at admission, and its child rechecks the archive and
+extraction fingerprint; keep those files in place for that retry. Result
+verification still reads the evidence. No timings or result are accepted by
+the retirement route.
+
+### Retire The Sealed Fullstack Browser Exit 1
+
+For [#2619 Retire the sealed failed r175 Fullstack Browser host without qualifying it](https://github.com/corten-run/corten/issues/2619),
+the same [sealed exit-one procedure](#retire-the-sealed-client-heavy-exit-1)
+also admits the monitored, dedicated, staged single-group Fullstack Browser r175
+measured at `c610af4f6090bad7ba3b38aa206f15ff0ef9bd57`. Use the original
+group state directory and a clean, independently reviewed, merged descendant.
+Preview without executing:
+
+```sh
+node bench/workloads/droplet.mjs r175 --state-dir "$state_dir" \
+  --retire-failed-native --print-approval
+```
+
+Require policy
+`r175-fullstack-browser-sealed-exit-one-retirement-only` and operation
+`observe-terminal-and-retire`. Review the original launch, state, archive and
+monitor bindings before using its exact approval hash. The sealed
+`00-fullstack-browser-timing` journal must show an observed command exit 1 as
+well as a wrapper exit 1. The proof accounts for the exact `w175` work root;
+any other work roots, missing evidence or current activity refuse.
+For pinned Browser attempts the reader streams the larger host sample journal
+within the existing lifetime budget for samples and process records. The r78
+file bound and the identity and empty-boundary checks are unchanged.
+
+The cloud contract and remote generator must still match the measured source
+byte for byte. Only this r175 exit-one action accepts the exact registry delta
+that revises the save-to-reload note, adds the standalone Watchlist entry to
+`retainedFamilies`, and adds the separate `standaloneDiagnostics` list. All
+other committed registry text must match. The reader verifies the original
+archived plan and receipts, not a new plan with the current retained families.
+
+The same two fresh observations, fenced DELETE and exact-ID absence rules apply.
+Until absence is recorded, continuation refuses; after that it may use the
+retirement receipt, not r175 as a qualified result. A pinned slot restored after
+admission also refuses a successor at dispatch, before its create request is
+sent. No repack, native validation or publication is authorized.
+
+The same path admits only the dedicated monitored Browser r191 at
+`b89c0b7d9d480ff69c54859276441c42c110bf3b`. Use r191 in the preview command and
+require policy `r191-fullstack-browser-sealed-exit-one-retirement-only` and the
+exact `w191` root. Its measured and successor registry and job-source bytes
+must either match or both match the pinned source digests for the opt-in Live
+runtime receipt change. The unmarked r191 job, packer and unit are identical
+across that change. All archive, launch, monitor and retirement checks still
+apply; this does not make r191 a result.
 
 ### Earlier Failed Native Migrations
 
@@ -2296,12 +2526,19 @@ Existing locks are never taken over or cleared by recovery.
 The saved measured commit and failure evidence remain unchanged; no validation,
 successful exit or collection result is invented. Fleet inspection reports
 `native-failed-retired` or `cleanup-pending`, never a qualified baseline.
-During [independent group continuation](#independent-group-continuation), the
-destroyed r27 and r41 marketplace hosts and the r67, r99 and r105 JSON API hosts
-retired after native failure replay against their exact original rosters. This
-regenerates the three custody scripts for comparison with their saved hashes;
-it does not make these historical rosters valid in standalone fleet inspection,
-reservation, launch or live custody checks.
+During [independent group continuation](#independent-group-continuation),
+launch checks settled ordinary grouped retirements from the saved reservation,
+receipt and controller records, including the same custody script hashes. For
+a same-group retry with a sealed terminal, it binds the observed campaign and
+seal and checks that binding before dispatch. It does not reopen the old
+archive or extraction, and still checks that a retained owner has stopped.
+For an indexed attempt it rechecks the saved batch lock instead of requiring
+its removal. A confirmed retirement from another account remains a local
+record check, not part of the current account's census.
+The report, actual retirement and same-group retry of a named
+retained-download replacement still verify the applicable payloads. Historical
+rosters, including Marketplace r27/r41 and JSON API r67/r99/r105, remain bound
+to their own measurements.
 
 After independent review and merge, an operator previews the exact action with:
 
@@ -2504,10 +2741,12 @@ for `CHECKOUT`. The preview checks that it can capture the measured replay
 sources. A closed terminal seal and a successful saved exit marker are
 required. The approval names `collect-saved-sealed-archive-with-measured-replay`
 and binds the measured commit, reservation, host, archive, extraction and
-terminal seal. Each replay may take up to 45 minutes; the measured source
-snapshot and all archive and native checks are unchanged. The ordinary
-ownership, remote idle and archive checks still precede any DELETE. A timeout,
-interruption or unverified replay does not authorize a DELETE. Once custody is
+terminal seal. Each replay under this approval may take up to four hours,
+including the final replay after confirmed deletion and a retry of a saved
+DELETE intent after confirmed absence. The measured source snapshot and all
+archive and native checks are unchanged. The ordinary ownership, remote idle
+and archive checks still precede any DELETE. A timeout, interruption or
+unverified replay does not authorize a DELETE. Once custody is
 clear, a retry after a recorded deletion intent confirms absence without
 sending another DELETE, unless it has proof that the earlier DELETE was never
 sent. The recovery checks its extraction, saved reservation,
@@ -2523,6 +2762,17 @@ lock; a proof that appears after preview requires a new approval. A missing, par
 or mismatched proof, or a host that is already absent, keeps absence-only
 recovery. Uncertain dispatch never writes the withdrawal proof.
 This mode does not pack, download or start a job. Other replay budgets are unchanged.
+The verified Mixed Production r173 reservation has one pinned, unacknowledged
+read-only final archive hash in its local ledger. Only that reservation's exact
+request may remain pending during explicit measured collection or absence
+reconciliation. The original entry is not acknowledged or replaced; other
+unacknowledged requests still refuse. Collection still needs fresh replay,
+archive hash and idle-host checks before DELETE, and confirmed absence after
+it. Absence-only reconciliation still cannot send a DELETE.
+The original Mixed Production r173 saved archive verified in 57 minutes 30 seconds
+in an offline Linux replay after the earlier 45-minute collection limit expired.
+A later standalone Windows native replay took 2 hours 46 minutes, and the official
+Windows collect reached its three-hour replay limit without qualifying the group.
 
 On the r21 catalog archive from `4225a2837`, one Windows scan of 9,131 campaign
 entries took 62 seconds. A complete replay also checks the journal, group results,
@@ -2784,6 +3034,15 @@ and unusedness. No POST/DELETE or failed enclosing operation is retried, and an
 existing deletion intent still permits only fresh absence reconciliation. Other
 commands, including a create's action GET, cannot use the account terminal reply.
 
+A failed exact `GET /v2/droplets/{id}` can also release the collect lock after
+an observed request or response failure closes all native provider resources
+and the owned worker exits cleanly within the original deadline. The parent
+binds the terminal reply to the pending exact GET, not to a create action or
+DELETE. The failed GET is neither proof of absence nor authority to delete.
+No provider call is retried here. A saved deletion intent stays in force and
+permits only absence confirmation on the next collect. An unconfirmed close,
+pending mutation, cancellation or deadline still retains custody.
+
 In the grouped launch worker, the fixed placement catalog GETs use the same private closure evidence for
 `request-error`, `response-error` and `response-aborted`. The failure must occur
 inside the original catalog deadline, all native requests, assigned sockets and
@@ -2872,6 +3131,30 @@ With the genuine guardian binding in place, guarded install checks the boot
 file's bytes, type, ownership and mode, atomically replaces it with the condition
 on the binding, and reloads systemd. Neither condition stops an existing
 manager or changes SSH, PAM or session ownership.
+
+New monitored single-group continuation launches use fixed cloud-config with
+`ClientAliveInterval 10` for JSON API and `ClientAliveInterval 5` for Fullstack
+Browser. Both use `ClientAliveCountMax 2` to help OpenSSH close connections whose
+clients no longer answer. In a local Noble OpenSSH control, a suspended client
+left its session process for about 30 seconds at interval 10 and 15 seconds at
+interval 5 after the command finished. A responsive peer stayed open with
+either setting. The shorter Browser interval leaves room for the existing
+30-second bootstrap watcher; it does not replace a drain receipt or relax
+the root-session guard. The operating system's running listener determines
+whether keepalives take effect. The optional step follows the root-manager
+step in early `bootcmd`. Ubuntu orders that cloud-init service before `sshd.service`.
+The hook only runs while both the service and socket report inactive. It checks
+the two fixed directives in Noble's standard file layout without waiting for
+host keys. This checks the files, not any custom sshd startup arguments. It
+installs them without replacing an existing file only after that check. A
+different include layout, a `Match` block, an unsupported directive spelling,
+an earlier drop-in or an unsuccessful check warns but does not fail cloud-init.
+The hook does not reload SSH or remove a published drop-in.
+Host state records `sshKeepalive: "browser-5s"` for new monitored Browser
+allocations and `sshKeepalive: true` for the original 10-second policy, including
+existing Browser hosts. Retirement binds the corresponding create payload,
+not whether the listener applied it. Offline handoff and benchmark job, packer
+and unit bytes are unchanged.
 
 Both this handoff and the preceding `"after-start"` handoff keep the same
 quiet interval. The last login before the drain starts the
@@ -2972,8 +3255,16 @@ generated scripts with a private sshd and nftables table in Linux namespaces.
 The generated job records a fixed preparation stage, source line and original
 exit code on command failure, never the failed command or an environment dump.
 Only newly allocated controlled prelogin v5 reservations save
-`boundedBootstrapApt: true`. Their first index update uses the image's APT
-sources and trust configuration unchanged. HTTP and HTTPS use 10-second
+`boundedBootstrapApt: true`. New monitored Noble reservations also save
+`nobleSecurityMirror: true`. Before their first index update, the job switches
+only the standard `noble-security` stanza in `ubuntu.sources` to Canonical's
+HTTPS Azure archive mirror. Other suites, signing and TLS settings are unchanged.
+A bounded `apt-get --print-uris update` must resolve the mirror's exact
+`noble-security/InRelease` with no conflicting effective security target.
+A missing or nonstandard stanza or a failed URI check stops before the update
+with `apt-security-source outcome=failed`. Earlier reservations, including ones
+with only the bounded-update marker, retain their original sources and job bytes.
+HTTP and HTTPS use 10-second
 connection and data timeouts. `Acquire::Retries=0` disables APT's configured
 acquire retries, not all repeated HTTP requests. `--error-on=any` refuses partial
 fetch failures even if old indexes are present. The job invokes `apt-get` at
@@ -2989,6 +3280,14 @@ attempt or package installation. Unconfirmed settlement ends the job without
 a retry. Install commands and native timing are unchanged, and unmarked
 reservations regenerate their original job, packer and unit bytes. This bounds
 the setup failure seen in r154; the archived timeout did not identify a mirror.
+
+New controlled prelogin v5 reservations also save
+`suspendBootstrapNeedrestart: true`. The job exports `NEEDRESTART_SUSPEND=1`
+before its first APT command and unsets it after the last package setup step.
+This prevents needrestart from restarting services such as sshd during bootstrap
+and breaking the marker watcher's listener ancestry check. It does not change
+that check or set a host-wide policy. Earlier reservations without this marker
+regenerate their original job, packer and unit bytes.
 
 The EXIT handler retains the original failure and packages the terminal logs.
 The production adapter also names campaign-directory, source-cleanliness and
@@ -3012,8 +3311,10 @@ daemons, including fwupd, and application leaks still fail. Container, network,
 boot, participant and lifetime/resource gates are unchanged. Old inventories do
 not acquire proof from later observations: failed historical r21 stays invalid.
 
-Collection hashes the remote archive, reserves a download destination, preserves
-interrupted bytes and verifies SHA256 before extraction. A separate synced copy is
+Ordinary collection hashes the remote archive, checks the exact host for the
+transfer, then reserves a download destination before SFTP can start. A failed
+host lookup does not leave a download file. Collection preserves interrupted
+bytes and verifies SHA256 before extraction. A separate synced copy is
 kept as `results.tgz`. The original download remains retained too. A retry never
 replaces an unexplained download/archive. For an ordinary collect of a terminal
 unit with a closed monitor, the controller retains the original boot-bound hash
@@ -3188,6 +3489,17 @@ and source/image validation; this transport never resumes it from serialized JSO
 Real OS behavior of that publication step remains an integration/host check.
 
 ### Read-Only Review Export
+
+The monitored JSON and Mixed source audits send at most 256 KiB of audit frames
+between accepted renewals. When the next frame could breach that budget, the
+guardian requests a renewal and waits before sending more audit material. The
+existing 15-second lease still expires without a valid renewal. This bounds how
+much audit data can be ahead of a challenge even when the transport accepts
+writes faster than the controller reads them; it does not bypass the independent
+review or change timed work. Existing reservations keep their source-bound
+guardian, job and packer bytes; use their measured checkout for live operations.
+Existing retirement receipts can replay with the shipped previous guardian.
+That compatibility does not authorize a fresh retirement probe.
 
 The subject is produced **after launch**, not by a prelaunch source review. JSON
 waits after its check-only build and captures actual built-image identities;

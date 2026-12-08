@@ -4,8 +4,9 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { bootstrapWorkspaceScript, fleetPlan, preloginUserData, reservation, selection } from "./cloud-contract.mjs";
 import { commit } from "./cloud-fixtures.mjs";
+import { controllerState, preloginUserDataFor } from "./cloud-options.mjs";
 import { controlRequest, guardianSha256, guardianSource } from "./cloud-control-runtime.mjs";
-import { failedNativeScript, setupEvidence, terminalSetupScript, unusedEvidence, unusedHostScript, verifyUnusedEvidence } from "./cloud-retirement.mjs";
+import { failedNativeScript, setupEvidence, terminalSetupScript, unusedBootstrap, unusedEvidence, unusedHostScript, verifyUnusedEvidence } from "./cloud-retirement.mjs";
 import { digest } from "./cloud-local.mjs";
 import { bootstrapMarker, remoteFiles } from "./cloud-remote.mjs";
 
@@ -175,6 +176,23 @@ test("unused retirement replays legacy proofs and requires the key digest for a 
   assert.throws(() => verifyUnusedEvidence({ ...pinned, knownHostsSha256: "not-a-digest" }, state));
   delete pinned.knownHostsSha256;
   assert.throws(() => verifyUnusedEvidence(pinned, state));
+});
+
+test("only a retired unused proof may replay a prior guardian digest", () => {
+  const state = { ...reservation({ round: "r21", commit, token: "0123456789abcdef" }), id: "123", ip: "192.0.2.10", status: "preparing",
+    createIntentAt: "2026-11-18T00:00:00.000Z",
+    control: { helperSha256: guardianSha256, ledger: [], sealed: [], monitor: { phase: "pending" } } };
+  const at = 1000000, raw = JSON.stringify({ schema: "benchmark-unused-host/v1", hostId: state.id, unit: state.unit, observedAtMs: at, unused: true });
+  const record = unusedEvidence(raw, state, unusedHostScript(state, { bootstrap: true }), at, at, "e".repeat(64));
+  assert.equal(unusedBootstrap(state), true);
+  state.control.helperSha256 = "bef1442e38eac8fa4b65d503a7d334ca2a005559a44e8cd49801cbf6a25e0924";
+  assert.equal(unusedBootstrap(state), false);
+  const retired = { ...state, status: "retired", retirement: { kind: "unused" } };
+  assert.equal(unusedBootstrap(retired), true);
+  verifyUnusedEvidence(record, retired);
+  retired.control.helperSha256 = "f".repeat(64);
+  assert.equal(unusedBootstrap(retired), false);
+  assert.throws(() => verifyUnusedEvidence(record, retired));
 });
 
 // Execute the emitted drain function with bounded synthetic observations. The
@@ -546,9 +564,9 @@ test("setup evidence binds expected exit, fixed script, preserved hashes and bou
   assert.equal(setupEvidence(proof, state, script, 1, 985000, 1015000).exitCode, 1);
 });
 
-function firstGroupSetupState(offline = false) {
-  const single = offline ? { group: "json-api", checkout: fileURLToPath(new URL("../..", import.meta.url)),
-    indexSha256: "b".repeat(64), offlineHandoff: true } : undefined;
+function firstGroupSetupState(offline = false, monitoredSingle = false, groupName = "json-api") {
+  const single = offline || monitoredSingle ? { group: groupName, checkout: fileURLToPath(new URL("../..", import.meta.url)),
+    indexSha256: "b".repeat(64), ...(offline ? { offlineHandoff: true } : {}) } : undefined;
   const fleet = fleetPlan({ round: "r21", commit, token: "f".repeat(16), sshKey: "42",
     provider: { accountId: "user:synthetic", context: "synthetic-control" },
     tokens: Object.fromEntries(selection().groups.filter(({ group }) => !single || group === single.group)
@@ -558,6 +576,37 @@ function firstGroupSetupState(offline = false) {
   return { ...reservation({ round: "r21", commit, token, group, fleet }), id: "123", ip: "192.0.2.10", status: "running",
     archiveSha256: "a".repeat(64), evidenceSha256: "b".repeat(64) };
 }
+
+test("marked monitored hosts and old hosts bind different boot bytes across retirement proofs", () => {
+  const { archiveSha256, evidenceSha256, ...reserved } = firstGroupSetupState(false, true);
+  const base = { ...reserved, status: "preparing", createIntentAt: reserved.createdAt, provider: reserved.fleet.provider,
+    fullGroupQualified: false, quietBootstrap: "prelogin", control: { schema: "benchmark-control-ledger/v1",
+      helperSha256: guardianSha256, sealed: [], ledger: [], monitor: { schema: "benchmark-supervised-control/v1",
+        id: "b".repeat(32), phase: "pending" } } };
+  const marked = { ...base, sshKeepalive: true };
+  const browser = { ...base, ...firstGroupSetupState(false, true, "fullstack-browser"), status: "preparing" };
+  delete browser.archiveSha256; delete browser.evidenceSha256;
+  const fast = { ...browser, sshKeepalive: "browser-5s" };
+  assert.doesNotThrow(() => controllerState(marked, marked.round));
+  assert.doesNotThrow(() => controllerState({ ...browser, sshKeepalive: true }, browser.round));
+  assert.doesNotThrow(() => controllerState(fast, fast.round));
+  for (const mutation of [{ quietBootstrap: undefined }, { quietBootstrap: "after-start" }, { quietBootstrap: undefined, control: undefined },
+    { sshKeepalive: false }, { sshKeepalive: "browser-5s" }])
+    assert.throws(() => controllerState({ ...marked, ...mutation }, marked.round), /keepalive requires monitored prelogin custody/);
+  assert.throws(() => controllerState({ ...fast, sshKeepalive: "other" }, fast.round), /keepalive requires monitored prelogin custody/);
+  assert.equal(digest(preloginUserDataFor(true)), "8f63d1f99084e5ea93ff6697c92afbc81d3248535a23ce0a68f8d165243414bc");
+  for (const saved of [base, marked, fast]) {
+    const state = { ...saved, control: { ...saved.control, ledger: [] } };
+    state.control.ledger.push({ localTerminal: true, code: 0, request: controlRequest(state, "ssh", ["true"], 30000, "bootstrap") });
+    const data = preloginUserDataFor(state.sshKeepalive);
+    for (const script of [unusedHostScript(state), terminalSetupScript(state, 1),
+      failedNativeScript(state, null, null, { roots: ["/bench/campaign"], host: {} })]) {
+      assert.ok(script.includes(`hashlib.sha256(data(instance, 'user-data.txt', ${data.length})).hexdigest() == '${digest(data)}'`));
+      for (const policy of [undefined, true, "browser-5s"].filter((policy) => policy !== state.sshKeepalive))
+        assert.ok(!script.includes(digest(preloginUserDataFor(policy))));
+    }
+  }
+});
 
 test("only new dedicated reservations require the exact fixed boot data in all three custody probes", {
   skip: process.platform !== "linux",

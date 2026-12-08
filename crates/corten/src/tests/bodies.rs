@@ -347,7 +347,7 @@ async fn told(request: Request<Body>) -> String {
 /// read, with data, with none, or with trailers alone, which the handler still reads. The body of
 /// a request without one holds nothing: hyper's box holds a value of no size, and Corten's own
 /// connection gives `Body::empty()`. Neither allocates. A request with a body holds its stream.
-/// A protocol switch and a `CONNECT` go to hyper.
+/// Only hyper's connection supplies a raw `OnUpgrade` extension.
 #[tokio::test]
 async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunked_one_has_not() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -400,11 +400,11 @@ async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunke
     // A request that asks to switch protocols has no body either, and still brings what switches.
     let got =
         answer("GET /told HTTP/1.1\r\nhost: localhost\r\nconnection: close, Upgrade\r\nupgrade: websocket\r\n\r\n".into()).await;
-    let switching = HYPER_ENDED.replace("switches false", "switches true");
+    let switching = if own { OWN_ENDED.to_owned() } else { HYPER_ENDED.replace("switches false", "switches true") };
     assert!(got.starts_with("HTTP/1.1 200") && got.ends_with(&switching), "{got}");
-    // So does a `CONNECT`.
+    // A CONNECT also has no body, but neither connection exposes hyper's unchecked upgrade.
     let got = ask("CONNECT", "/refused", "", "").await;
-    assert!(got.starts_with("HTTP/1.1 403") && got.ends_with(&switching), "{got}");
+    assert!(got.starts_with("HTTP/1.1 403") && got.ends_with(ended(true)), "{got}");
     // Without a length or a request to keep the connection, HTTP/1.0 stays on Corten's own.
     let got = answer("GET /told HTTP/1.0\r\nhost: localhost\r\n\r\n".into()).await;
     assert!(got.starts_with("HTTP/1.0 200") && got.ends_with(ended(true)), "{got}");
@@ -439,45 +439,51 @@ async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunke
     assert!(got.starts_with("HTTP/1.0 200") && got.ends_with(sized), "{got}");
     // A length on a request that asks to switch protocols is a body to read, like any other.
     let got = ask("POST", "/told", "connection: Upgrade\r\nupgrade: websocket\r\ncontent-length: 2\r\n", "hi").await;
-    assert!(got.starts_with("HTTP/1.1 200") && got.ends_with(&sized.replace("switches false", "switches true")), "{got}");
+    let expected = if own { sized.to_owned() } else { sized.replace("switches false", "switches true") };
+    assert!(got.starts_with("HTTP/1.1 200") && got.ends_with(&expected), "{got}");
 
     stop.send(()).unwrap();
     server.await.unwrap().unwrap();
 }
 
-/// One connection keeps hyper's body representation after handing over a request that asks to
-/// switch protocols and is not switched (a request with a body is no longer handed over),
-/// whether the next request is pipelined or sent only after that request's whole answer arrives.
+/// A declined upgrade and a kept HTTP/1.0 request retain each server's body representation,
+/// whether the next request is pipelined or sent after the HTTP/1.0 answer.
 #[tokio::test]
-async fn a_bodiless_request_before_and_after_handoff_has_its_connections_body() {
+async fn bodiless_requests_keep_their_connections_body_across_versions() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    let first =
-        concat!("GET /told HTTP/1.1\r\nhost: localhost\r\n\r\n", "GET /told HTTP/1.1\r\nhost: localhost\r\nupgrade: x\r\n\r\n",);
-    let switching = HYPER_ENDED.replace("switches false", "switches true");
+    let first = concat!(
+        "GET /told HTTP/1.1\r\nhost: localhost\r\n\r\n",
+        "GET /told HTTP/1.1\r\nhost: localhost\r\nconnection: upgrade\r\nupgrade: x\r\n\r\n",
+        "GET /told HTTP/1.0\r\nhost: localhost\r\nconnection: keep-alive\r\n\r\n",
+    );
     let last = "GET /told HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n";
-    let routes = Table::new().route("/told", crate::router::any(told));
-    let connect = super::h1_fuzz::serve_app(App::new(Routes::from(routes)), true, 32 * 1024);
     let assert_answers = |got: &str, expected: &[&str]| {
         assert_eq!(super::h1::statuses(got), vec![200; expected.len()], "{got}");
-        let bodies: Vec<_> = got.split("HTTP/1.1 ").skip(1).map(|answer| answer.split_once("\r\n\r\n").unwrap().1).collect();
+        let bodies: Vec<_> = got.split("HTTP/1.").skip(1).map(|answer| answer.split_once("\r\n\r\n").unwrap().1).collect();
         assert_eq!(bodies, expected);
     };
 
-    for pipelined in [true, false] {
-        let (mut client, server) = tokio::io::duplex(16 * 1024);
-        connect.send(server).unwrap();
-        let mut got = String::new();
-        if pipelined {
-            client.write_all([first, last].concat().as_bytes()).await.unwrap();
-        } else {
-            client.write_all(first.as_bytes()).await.unwrap();
-            got = super::h1::several(&mut client, 2).await;
-            assert_answers(&got, &[OWN_ENDED, switching.as_str()]);
-            client.write_all(last.as_bytes()).await.unwrap();
+    for own in [false, true] {
+        let routes = Table::new().route("/told", crate::router::any(told));
+        let connect = super::h1_fuzz::serve_app(App::new(Routes::from(routes)), own, 32 * 1024);
+        let hyper_offer = HYPER_ENDED.replace("switches false", "switches true");
+        let expected = if own { [OWN_ENDED; 4] } else { [HYPER_ENDED, &hyper_offer, HYPER_ENDED, HYPER_ENDED] };
+        for pipelined in [true, false] {
+            let (mut client, server) = tokio::io::duplex(16 * 1024);
+            connect.send(server).unwrap();
+            let mut got = String::new();
+            if pipelined {
+                client.write_all([first, last].concat().as_bytes()).await.unwrap();
+            } else {
+                client.write_all(first.as_bytes()).await.unwrap();
+                got = super::h1::several(&mut client, 3).await;
+                assert_answers(&got, &expected[..3]);
+                client.write_all(last.as_bytes()).await.unwrap();
+            }
+            tokio::time::timeout(Duration::from_secs(5), client.read_to_string(&mut got)).await.unwrap().unwrap();
+            assert_answers(&got, &expected);
         }
-        tokio::time::timeout(Duration::from_secs(5), client.read_to_string(&mut got)).await.unwrap().unwrap();
-        assert_answers(&got, &[OWN_ENDED, switching.as_str(), HYPER_ENDED]);
     }
 }
 

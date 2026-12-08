@@ -43,20 +43,40 @@
 // first four, the vCPUs of a standard CI runner. Pinned, not a CPU quota, so `nproc` and Node's
 // `availableParallelism()` see four, as on the runner; Node's `os.cpus()` still lists every core
 // of the host (README, caveat 14). Each step may use 12 GiB of memory (less on a smaller host), so
-// a runaway build is stopped before it takes the machine. Results merge into results/<round>/build.json, so one app can be
-// measured again on its own. Run from the repository root's checkout; needs Docker with cgroup v2.
+// a runaway build is stopped before it takes the machine. Results merge into results/<round>/build.json
+// only with the same recorded inputs. Needs Docker with cgroup v2.
 import { spawnSync } from "node:child_process";
 import { closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
+import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
+import { tier, viaEdge } from "./apps.mjs";
 import { buildRow, cargoBuilds, changeOf, contextOf, crateCost, median, oomKills, readStep, recipes, rustcPasses, sourceDockerfile, stepScript, timingUnits, touchThen } from "./builds.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, "..", "..");
 const [round = "r1", appsArg = Object.keys(recipes).join(","), runsArg = "3"] = process.argv.slice(2);
 const runs = Number(runsArg);
-if (!(runs >= 1)) throw new Error("runs must be 1 or more");
+if (!Number.isSafeInteger(runs) || runs < 1) throw new Error("runs must be a positive integer");
+const git = (/** @type {string[]} */ args, { timeout = 15_000, env = fixtureGitEnv() } = {}) => {
+  const r = spawnSync("git", args, { cwd: repo, env, encoding: "utf8", timeout });
+  if (r.status !== 0) throw new Error("Could not read the build checkout");
+  return r.stdout.trim();
+};
+const checkout = () => {
+  // The older standalone droplet launcher unpacks a working-tree archive without .git.
+  if (!existsSync(join(repo, ".git"))) return null;
+  const commit = git(["rev-parse", "--verify", "HEAD"]);
+  if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error("Could not identify the build checkout commit");
+  if (git(["status", "--porcelain", "--untracked-files=no"])) throw new Error("Build from a checkout without tracked changes");
+  return commit;
+};
+const commit = checkout();
+const sourceStamp = join(here, ".build-source");
+const uploadSha256 = commit === null && existsSync(sourceStamp) ? readFileSync(sourceStamp, "utf8").trim() : null;
+if (uploadSha256 !== null && !/^[a-f0-9]{64}$/.test(uploadSha256)) throw new Error("Invalid build source upload stamp");
 const hostCores = Number(spawnSync("docker", ["info", "--format", "{{.NCPU}}"], { encoding: "utf8" }).stdout.trim());
 const cores = process.env.BENCH_BUILD_CPUS ?? `0-${Math.min(4, hostCores || 4) - 1}`;
 const hostMemory = Number(spawnSync("docker", ["info", "--format", "{{.MemTotal}}"], { encoding: "utf8" }).stdout.trim());
@@ -78,15 +98,24 @@ const must = (/** @type {string[]} */ args, /** @type {{ input?: string, timeout
   return r.stdout;
 };
 const outFile = join(here, "results", round, "build.json");
-/** The results so far. A file that does not parse is moved aside, kept for a person to read, so the apps after it are still measured. */
+// These are the conditions this runner can compare, not a build-context or host evidence seal.
+const inputs = { commit, uploadSha256, ...(commit === null ? {} : { contextSource: "git-archive/v1" }),
+  tier, viaEdge, runs, cores, memoryCap, storage, scaleCores, scaleApps, dockerRebuildApps };
+/** Existing rows must not silently be mixed with a different invocation's inputs. */
 const load = () => {
   if (!existsSync(outFile)) return {};
-  try { return JSON.parse(readFileSync(outFile, "utf8")); } catch (e) {
-    const aside = `${outFile}.broken-${Date.now()}`;
-    renameSync(outFile, aside);
-    console.log(`${outFile} did not parse (${e instanceof Error ? e.message : e}); moved to ${aside}`);
-    return {};
+  let saved;
+  try { saved = JSON.parse(readFileSync(outFile, "utf8")); } catch {
+    throw new Error("The saved build results cannot be read; use a new round name");
   }
+  if (!saved || typeof saved !== "object" || Array.isArray(saved) ||
+      Object.values(saved).some((row) => !isDeepStrictEqual(row?.inputs, inputs))) {
+    throw new Error("The saved round has missing or different build inputs; use a new round name");
+  }
+  if (Object.keys(saved).length && commit === null && uploadSha256 === null) {
+    throw new Error("The saved round has no source identity; use a new round name");
+  }
+  return saved;
 };
 const out = load();
 // Written after every step, through a file synced and then renamed into place, so a call stopped
@@ -104,6 +133,35 @@ const save = () => {
   }
 };
 const scratch = mkdtempSync(join(tmpdir(), "corten-build-"));
+
+// Source and (where separate) tools-stage contexts must come from the recorded commit. Docker
+// still applies each context's own .dockerignore. Creating the snapshot is outside all timings.
+function snapshot(/** @type {string[]} */ names) {
+  if (commit === null) return repo;
+  const root = join(scratch, "source"), archive = join(scratch, "source.tar");
+  const paths = [...new Set(names.flatMap((name) => {
+    const stage = recipes[name].stage;
+    return stage ? [contextOf(name), stage] : [contextOf(name)];
+  }))];
+  mkdirSync(root);
+  // Even without --worktree-attributes, archive reads the Git directory's info/attributes.
+  // Give it a new repository with only the original object directory available to read.
+  const archiveGit = join(scratch, "git"), empty = join(scratch, "empty");
+  writeFileSync(empty, "");
+  const archiveBase = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== "GIT_ATTR_SOURCE"));
+  const env = fixtureGitEnv({ GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: empty,
+    GIT_ATTR_NOSYSTEM: "1", GIT_NO_REPLACE_OBJECTS: "1" }, archiveBase);
+  git(["init", "--bare", "--object-format=sha1", "--template=", archiveGit], { env });
+  const objects = git(["rev-parse", "--path-format=absolute", "--git-path", "objects"]);
+  const archiveEnv = { ...env, GIT_OBJECT_DIRECTORY: objects };
+  git([`--git-dir=${archiveGit}`, "-c", `core.attributesFile=${empty}`, "archive", "--format=tar",
+    `--output=${archive}`, commit, "--", ...(paths.includes(".") ? [] : paths)], { timeout: 120_000, env: archiveEnv });
+  const tarEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== "TAR_OPTIONS"));
+  const r = spawnSync("tar", ["-xf", archive, "-C", root], { env: tarEnv, encoding: "utf8", timeout: 120_000 });
+  if (r.status !== 0) throw new Error("Could not extract the committed build contexts");
+  rmSync(archive);
+  return root;
+}
 
 /**
  * Runs one measured step in a new container from `image`: writes `files` (container path to
@@ -155,11 +213,10 @@ const summary = (/** @type {{ ms: number, cpuS: number, peakMiB: number }[]} */ 
   runs: list,
 });
 
-for (const name of appsArg.split(",")) {
+function build(/** @type {string} */ name, /** @type {string} */ source) {
   const r = recipes[name];
-  if (!r) throw new Error(`no build recipe for ${name}`);
   const tag = (/** @type {string} */ what) => `bb-${name}:${what}`;
-  const context = join(repo, contextOf(name));
+  const context = join(source, contextOf(name));
   const editPath = `${r.workdir}/${r.edit}`;
   const change = changeOf(name);
   // The copied file's time is the host's; touched in the container, it is newer than the last
@@ -174,7 +231,7 @@ for (const name of appsArg.split(",")) {
   const images = ["src", "deps", "built", "dev", "checked", "tested", "mold", "mold-dev"];
   for (const what of images) docker(["rmi", "-f", tag(what)]);
   /** @type {Record<string, any>} */
-  const entry = { cpus: cpusLabel, memoryCap, storage, measuredAt: new Date().toISOString(), complete: false };
+  const entry = { inputs, cpus: cpusLabel, memoryCap, storage, measuredAt: new Date().toISOString(), complete: false };
   out[name] = entry;
   /** Records one finished step's result and saves it at once. */
   const keep = (/** @type {string} */ key, /** @type {unknown} */ value) => { entry[key] = value; save(); return value; };
@@ -182,7 +239,7 @@ for (const name of appsArg.split(",")) {
     const original = readFileSync(join(context, r.edit), "utf8");
     if (original.split(change.from).length !== 2) throw new Error(`${name}: ${r.edit} does not have exactly one ${change.from}`);
     const edited = { [editPath]: original.replace(change.from, change.to) };
-    if (r.stage) must(["build", "-q", "--target", "tools", "-t", r.tools, join(repo, r.stage)]);
+    if (r.stage) must(["build", "-q", "--target", "tools", "-t", r.tools, join(source, r.stage)]);
     must(["build", "-q", "-t", tag("src"), "-f", "-", context], { input: sourceDockerfile(name) });
     const d = keep("deps", step(`${name}-deps`, tag("src"), r.deps, { commit: tag("deps") }));
     const timingsFile = join(scratch, `${name}-timings.html`);
@@ -308,5 +365,12 @@ for (const name of appsArg.split(",")) {
   if (!entry.failed && dockerRebuildApps.includes(name)) spawnSync(process.execPath, [join(here, "docker-rebuild.mjs"), round, name, String(runs)], { stdio: "inherit" });
   if (!entry.failed && r.ra) spawnSync(process.execPath, [join(here, "rust-analyzer.mjs"), round, name], { stdio: "inherit" });
 }
-rmSync(scratch, { recursive: true, force: true });
+try {
+  const names = appsArg.split(",");
+  for (const name of names) if (!Object.hasOwn(recipes, name)) throw new Error(`no build recipe for ${name}`);
+  const source = snapshot(names);
+  for (const name of names) build(name, source);
+} finally {
+  rmSync(scratch, { recursive: true, force: true });
+}
 for (const [name, e] of Object.entries(out)) console.log(buildRow(name, e));

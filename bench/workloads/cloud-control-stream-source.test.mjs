@@ -26,6 +26,24 @@ test("a failed group with no audit closes the guardian and admits a separate dis
   assert.equal(r.auditPublished, false);
   assert.equal(verifyStreamDrain(r.binding, r.registration, r.drain).remoteDrained, true);
 });
+test("a progressing audit receiver keeps the guardian lease while its output is busy", () => {
+  const r = kernel("slow-audit-receiver");
+  assert.equal(r.terminal, true, `audit not delivered: ${r.reason}; queued ${r.largestQueue} bytes`);
+  assert.equal(r.frames.filter(kind => kind === "audit-file-end").length, 14);
+  assert.ok(r.largestQueue <= 256 * 1024 + 1024, "one audit batch plus control frames");
+  assert.equal(r.auditPublished, true);
+  assert.equal(r.invalid, false);
+  assert.equal(verifyStreamDrain(r.binding, r.registration, r.drain).remoteDrained, true);
+});
+test("reading audit bytes without answering a challenge still expires the guardian lease", () => {
+  const r = kernel("audit-renewal-stopped");
+  assert.ok(r.frames.includes("audit-data"));
+  assert.equal(r.frames.includes("audit-end"), false);
+  assert.equal(r.reason, "control lease expired");
+  assert.equal(r.invalid, true);
+  assert.equal(r.auditPublished, false);
+  assert.equal(r.terminal, false);
+});
 for (const mode of ["early-job-exit", "already-exited", "exit-after-renewals"])
   test("an exited job without progress preserves registration but is never a result: " + mode, () => {
     const result = kernel(mode);

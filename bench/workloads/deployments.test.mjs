@@ -123,10 +123,22 @@ test("server deployment descriptions match the refreshed production runtimes", (
     ["localized-marketplace", "django", "CPython 3.15.2"],
     ["json-api", "spring", "Temurin 27.0.1.1+4 JRE"],
     ["fullstack-browser", "rails", "CRuby 4.0.10"],
-    ["fullstack-browser", "laravel", "PHP 8.5.12 ZTS"],
+    ["fullstack-browser", "laravel", "PHP 8.6.0 ZTS"],
+    ["recoverable-live", "laravel", "PHP 8.6.0 ZTS"],
   ]) {
     assert.equal(manifest(group, app).configuration.runtime, runtime, `${app}: stale runtime description`);
     assert.equal(manifest(group, app).qualification, "pending", `${app}: metadata cannot qualify an image`);
+  }
+});
+
+test("both Laravel recipes pin the PHP 8.6 base and install mbstring", () => {
+  const base = "dunglas/frankenphp:1.14.1-php8.6-trixie@sha256:73beb7cdadacdd8bfd1872de5c73ae8c7511a75fd07d98127ec1ac1a4560e9fe";
+  for (const suite of ["fullstack", "live"]) {
+    const recipe = readFileSync(new URL(`../${suite}/apps/laravel/Dockerfile`, import.meta.url), "utf8");
+    const lines = recipe.split(/\r?\n/);
+    assert.equal(lines.find((line) => line.startsWith("FROM ")), `FROM ${base} AS tools`, suite);
+    const install = lines.find((line) => line.startsWith("RUN install-php-extensions "));
+    assert.ok(install?.trim().split(/\s+/).includes("mbstring"), `${suite}: install mbstring`);
   }
 });
 

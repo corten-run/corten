@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, linkSync }
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { budgets, parseArgs } from "./plan.mjs";
+import { appSourceRows, budgets, parseArgs } from "./plan.mjs";
 import { nginxConf, edgeOffset } from "../fullstack/edge.mjs";
 import { qualificationSettings } from "../marketplace/feature-contract.mjs";
 import { committedInputs, sourceGit, savedFiles, snapshotDependencies, verifyOwnedReceipts, verifyRunInputs, readyScript, buildNativeImage, digest, savedProofVersion, verifyNativeLimits, phaseInputs, proxyConfig } from "./evidence.mjs";
@@ -411,15 +411,28 @@ test("Git archive build and harness inputs replay committed bytes read-only, inc
   }
   const input = { schema: "native-hardening-inputs/v1", commit, files, dependencies: savedFiles(join(dir, "dependencies")) };
   writeFileSync(join(dir, "inputs.json"), JSON.stringify(input));
-  const source = digest(JSON.stringify(files.filter((f) => ["Cargo.toml", "Cargo.lock"].includes(f.path) || f.path.startsWith("crates/") || f.path.startsWith("bench/marketplace/corten/")).map((f) => [f.path, f.sha256])));
-  const buildImage = image(1); buildImage.Config.Labels = { "run.corten.hardening.context": context.sha256, "run.corten.marketplace.commit": commit, "run.corten.hardening.source": source };
-  const build = await buildNativeImage(async (args) => args[0] === "build" ? "" : JSON.stringify([buildImage]), { context, runId, commit, source, tag: `${runId}-corten`, files });
+  const sourceLabel = "run.corten.hardening.source";
+  const sourceRows = appSourceRows("corten", files), source = digest(JSON.stringify(sourceRows));
+  const cortenBuild = (source) => {
+    const buildImage = image(1);
+    buildImage.Config.Labels = { "run.corten.hardening.context": context.sha256, "run.corten.marketplace.commit": commit, [sourceLabel]: source };
+    return buildNativeImage(async (args) => args[0] === "build" ? "" : JSON.stringify([buildImage]),
+      { context, runId, commit, source, tag: `${runId}-corten`, files });
+  };
+  const build = await cortenBuild(source);
   const summary = { commit, runId, cells: [{ app: "corten", phase: "request-limit", status: "observed" }], builds: { corten: build } };
   if (phaseInputs("request-limit").some((path) => !files.some((file) => file.path === path))) {
     assert.throws(() => verifyRunInputs(dir, summary), /native hardening input is not in the committed source/);
     return t.skip("the current Git commit predates the v3 sources; positive replay requires a committed v3 checkout");
   }
   const before = savedFiles(dir); assert.deepEqual(verifyRunInputs(dir, summary), input); assert.deepEqual(savedFiles(dir), before);
+  await t.test("Corten source identity cannot omit the shared record HTTP client", async () => {
+    const rows = sourceRows.filter(([path]) => path !== "bench/json-api/corten-source-http.rs");
+    assert.equal(rows.length, sourceRows.length - 1);
+    const omitted = digest(JSON.stringify(rows)), incomplete = await cortenBuild(omitted);
+    assert.throws(() => verifyRunInputs(dir, { ...summary, builds: { corten: incomplete } }),
+      { code: "ERR_ASSERTION", actual: omitted, expected: source });
+  });
   await t.test("non-Corten Git context replays only the producer's exact archive bytes", async () => {
     const app = "aspnet", prefix = `bench/fullstack/apps/${app}`;
     const appFiles = files.filter((f) => f.path.startsWith(prefix + "/"));

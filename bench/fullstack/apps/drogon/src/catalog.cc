@@ -158,7 +158,7 @@ void json(const drogon::HttpRequestPtr &request, std::function<void(const drogon
         if (found == fixture.end()) return callback(record_http::problem(drogon::k404NotFound));
         return callback(drogon::HttpResponse::newHttpJsonResponse(found->second->toJson()));
     }
-    record_http::get(request, "/catalog/records/", id,
+    record_http::getJson(request, "/catalog/records/", id,
         [id, callback = std::move(callback)](record_http::Result result, const drogon::HttpResponsePtr &response) {
             if (result == record_http::Result::Aborted) return;
             if (result == record_http::Result::Timeout) return callback(record_http::problem(drogon::k504GatewayTimeout));

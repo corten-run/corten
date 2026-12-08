@@ -172,6 +172,8 @@ export function count(total) {
 
 `js::count` exists because the script exports `count`, and it takes `total` because the JSDoc
 says an `HTMLOutputElement` and the ref is on an `<output>`. Either mismatch is a compile error.
+When writing a new handler, [`corten stub`](docs/guide/scripts.md#starting-a-handler) can generate
+its parameters and JSDoc from the call. The script stays plain JavaScript.
 
 ## How it works
 
@@ -317,7 +319,7 @@ In the order to read them; each README says how to run it and where each piece i
 
 | Crate | What it is |
 |---|---|
-| [`corten-run`](crates/corten) | the framework, on hyper, whose library is `corten`: `App`, `Req`, `html!`, handlers, the browser runtime |
+| [`corten-run`](crates/corten) | the framework, whose library is `corten`: `App`, `Req`, `html!`, handlers, the HTTP server, the browser runtime |
 | [`corten-cli`](crates/corten-cli) | the `corten` command: `new`, `dev`, `check`, `build` |
 | [`corten-macros`](crates/corten-macros) | the macros, on `proc_macro` alone (no `syn`) |
 | [`corten-ui`](crates/corten-ui) | optional headless components for widgets the browser lacks |
@@ -390,7 +392,10 @@ that serves browsers HTTP/2 or HTTP/3 ([Deploying](docs/guide/deploy.md)).
 
 When two values conflict, this order decides:
 
-1. Correctness and reliability. Following a standard where one fits is part of being correct:
+1. Correctness, security, privacy and reliability. We don't keep incorrect or unsafe behavior
+   to meet a performance target. We measure what the fix costs and track any remaining regression
+   under the [performance tradeoff policy](CONTRIBUTING.md#accepting-a-correctness-cost).
+   Following a standard where one fits is part of being correct:
    a header or format of Corten's own in its place needs a recorded reason
    ([design rule 10](docs/design.md#rule-standard-formats)), and typing wraps a standard rather than replacing it.
 2. Performance at the user's end.

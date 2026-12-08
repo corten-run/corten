@@ -1,0 +1,1 @@
+- Fullstack Browser benchmarks launch the same Chromium executable they record, so the host can verify the renderer that actually ran. [#2883 Fullstack Browser r191 launches Headless Shell but records the full Chromium binary](https://github.com/corten-run/corten/issues/2883).

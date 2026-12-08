@@ -186,11 +186,15 @@ export const recipes = {
     context: "",
     workdir: "/src",
     add: htmx("static/htmx.min.js"),
-    // Drogon from its tagged release, built and installed as its Dockerfile does: a C++ app's
-    // framework, compiled from source as the Rust apps' are.
+    // Drogon at the commit its Dockerfile pins, built and installed as the Dockerfile does: a C++
+    // app's framework, compiled from source as the Rust apps' are.
     deps: [
-      "git clone --quiet --depth 1 --branch v1.9.14 --recurse-submodules --shallow-submodules https://github.com/drogonframework/drogon /drogon",
-      'test "$(git -C /drogon rev-parse HEAD)" = 3aae769cc405cf5abb9d477675c6430924f02c7c',
+      "git init --quiet /drogon",
+      "git -C /drogon fetch --quiet --depth 1 https://github.com/drogonframework/drogon 571161281fb14bc583a33d84b527985cb7b084cf",
+      "git -C /drogon checkout --quiet FETCH_HEAD",
+      "git -C /drogon submodule update --quiet --init --depth 1",
+      'test "$(git -C /drogon rev-parse HEAD)" = 571161281fb14bc583a33d84b527985cb7b084cf',
+      'test "$(git -C /drogon/trantor rev-parse HEAD)" = 350875b76576466a50383d379178c90001179a76',
       "cmake -S /drogon -B /drogon/build -DCMAKE_BUILD_TYPE=Release -DBUILD_EXAMPLES=OFF -DBUILD_ORM=OFF -DBUILD_TESTING=OFF",
       'cmake --build /drogon/build -j"$(nproc)"',
       "cmake --install /drogon/build",
@@ -218,7 +222,7 @@ export const recipes = {
     edit: "Pages/Item.cshtml",
   },
   spring: {
-    tools: "maven:3.10-eclipse-temurin-27@sha256:a83dca2f65c72ace081f55a63231adbd6d88741caa4fdc68f7d5c9e450d1070c",
+    tools: "maven:3.10-eclipse-temurin-27@sha256:6cf6dbf7adbc1b36134edad7a1f0f0b3c1b2426f0ad9d1816e8aced6cee814c8",
     context: "",
     workdir: "/src",
     add: htmx("src/main/resources/static/htmx.min.js"),
@@ -227,7 +231,7 @@ export const recipes = {
     edit: "src/main/resources/templates/item.html",
   },
   django: {
-    tools: "python:3.15.2-slim@sha256:65a65fc7b30b06cb6df4930fd4650697cb23f4c2698ab81fc87e4b031bc36928",
+    tools: "python:3.15.2-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e",
     context: "",
     workdir: "/app",
     env: { PYTHONDONTWRITEBYTECODE: "1", PYTHONUNBUFFERED: "1", DJANGO_SETTINGS_MODULE: "itempage.settings" },
@@ -246,7 +250,7 @@ export const recipes = {
     edit: "views/item.ejs",
   },
   fastapi: {
-    tools: "python:3.15.2-slim@sha256:65a65fc7b30b06cb6df4930fd4650697cb23f4c2698ab81fc87e4b031bc36928",
+    tools: "python:3.15.2-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e",
     context: "",
     workdir: "/app",
     env: { PYTHONDONTWRITEBYTECODE: "1", PYTHONUNBUFFERED: "1" },
@@ -345,20 +349,23 @@ export const sourceDockerfile = (/** @type {string} */ name) => {
  * @param {string} command
  */
 export const stepScript = (command) => [
-  "rm -f /tmp/anon-peak",
+  'scratch=$(mktemp -d "${TMPDIR:-/tmp}/corten-build-step.XXXXXXXXXX") || exit 1',
+  "sampler=",
+  'stop() { if [[ -n $sampler ]]; then kill "$sampler" 2>/dev/null; wait "$sampler" 2>/dev/null || :; sampler=; fi; }',
+  "trap 'stop; rm -f -- \"$scratch/step.log\" \"$scratch/anon-peak\"; rmdir -- \"$scratch\"' EXIT",
   "get() { local k v; [[ -r $1 ]] || { echo 0; return; }; while read -r k v; do if [[ $k == \"$2\" ]]; then echo \"$v\"; return; fi; done < \"$1\"; echo 0; }",
   "usec() { get /sys/fs/cgroup/cpu.stat usage_usec; }",
   "anon() { local k v; while read -r k v; do if [[ $k == anon ]]; then a=$v; return; fi; done < /sys/fs/cgroup/memory.stat; }",
-  "sample() { local m=0 a=0 t; exec {t}<> <(:); trap 'echo \"$m\" > /tmp/anon-peak; exit 0' TERM; while :; do anon; (( a > m )) && m=$a; read -r -t 0.2 -u \"$t\" _; done; }",
+  "sample() { local m=0 a=0 t; exec {t}<> <(:); trap 'echo \"$m\" > \"$scratch/anon-peak\"; exit 0' TERM; while :; do anon; (( a > m )) && m=$a; read -r -t 0.2 -u \"$t\" _; done; }",
   "sample & sampler=$!",
   "c=$(usec); s=$(date +%s%N)",
-  `if ! (${command}) > /tmp/step.log 2>&1; then kill $sampler 2>/dev/null; tail -n 80 /tmp/step.log; echo "BENCH oomKills $(get /sys/fs/cgroup/memory.events oom_kill)"; echo 'BENCH failed'; exit 1; fi`,
+  `if ! (${command}) > "$scratch/step.log" 2>&1; then stop; tail -n 80 "$scratch/step.log"; echo "BENCH oomKills $(get /sys/fs/cgroup/memory.events oom_kill)"; echo 'BENCH failed'; exit 1; fi`,
   "e=$(date +%s%N)",
-  "kill $sampler 2>/dev/null; wait $sampler 2>/dev/null",
-  "cat /tmp/step.log",
+  "stop",
+  'cat "$scratch/step.log"',
   "echo \"BENCH ms $(( (e - s) / 1000000 ))\"",
   "echo \"BENCH cpuUsec $(( $(usec) - c ))\"",
-  "echo \"BENCH anonPeakBytes $(cat /tmp/anon-peak 2>/dev/null || echo 0)\"",
+  "echo \"BENCH anonPeakBytes $(cat \"$scratch/anon-peak\" 2>/dev/null || echo 0)\"",
 ].join("\n");
 
 /**

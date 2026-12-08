@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { parse } from "yaml";
-import { allApps } from "../fullstack/apps.mjs";
+import { allApps, catalogPeers } from "../fullstack/inventory.mjs";
 import { buildPlan as jsonBuildPlan, descriptor as jsonDescriptor, appArgs as jsonAppArgs, cpuSettings as jsonCpuSettings } from "../json-api/contract.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -420,11 +420,11 @@ test("runner rejects marketplace/matched/unsafe rounds before any Docker command
     assert.match(result.stderr, /round must be cN/);
   }
 });
-test("catalog CI covers exactly the registry's twenty page apps and both sources without nightly integration", () => {
+test("catalog CI covers exactly the registry's page apps and both sources without nightly integration", () => {
   const workflow = readFileSync(join(repo, ".github/workflows/catalog.yml"), "utf8");
-  const names = JSON.parse(/PARITY_APPS: >-\s*(\[[^\]]+\])/.exec(workflow)[1].replace(/\s+/g, " "));
-  assert.equal(names.length, 20);
-  assert.deepEqual(names.sort(), Object.entries(allApps).filter(([, app]) => app.pages !== false).map(([name]) => name).sort());
+  const names = JSON.parse(parse(workflow).jobs.scope.env.PARITY_APPS);
+  const pageNames = Object.entries(allApps).filter(([, app]) => app.pages !== false).map(([name]) => name);
+  assert.deepEqual(names.sort(), [...pageNames, ...Object.keys(catalogPeers)].sort());
   assert.match(workflow, /run\.mjs c1 --apps \$\{\{ matrix\.app \}\} --build --check-only/);
   assert.match(workflow, /CATALOG_DOCKER_TESTS:\s*"1"/, "Linux CI must execute the cleanup regression rather than skip it");
   assert.ok(!/schedule:|droplet\.mjs|run-all\.mjs|trend\.mjs|BENCH_TIER|BENCH_NETWORK/.test(workflow));

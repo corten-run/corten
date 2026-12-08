@@ -416,6 +416,29 @@ const driver = (daemon, reports, overrides = {}) => checkAlerts({ app: 'gin', im
   browserType: moneyBrowser(), fetch: async () => ({ ok: true }), runId: 'compiled-alerts-test', dockerEvents: undefined,
   report: (error, step) => reports.push([step, error]), log: () => {}, window: 1000, ...fakeClock(), ...overrides });
 
+test('the driver launches Chromium after each app is ready and awaits its close before Docker teardown', async () => {
+  const daemon = fakeDaemon(), events = [], reports = [];
+  const browserType = { launch: async () => {
+    events.push('browser.launch');
+    const browser = await moneyBrowser().launch();
+    return { ...browser, close: async () => {
+      await new Promise(resolve => setImmediate(resolve));
+      await browser.close();
+      events.push('browser.closed');
+    } };
+  } };
+  const docker = (args, options) => {
+    if (args[0] === 'run' || args[0] === 'rm') events.push(args[0]);
+    return daemon.docker(args, options);
+  };
+  const fetch = async () => { events.push('ready'); return { ok: true }; };
+  await assert.rejects(driver(daemon, reports, { browserType, docker, fetch }), /native money confirmation\/readback regressions/);
+  const source = ['run', 'ready', 'browser.launch', 'browser.closed', 'rm'];
+  assert.deepEqual(events, [...source, ...source]);
+  assert.deepEqual(reports, []);
+  assert.equal(daemon.containers.size, 0);
+});
+
 test('the driver throws recorded money regressions ahead of a failed removal between sources', async () => {
   const daemon = fakeDaemon({ rmFails: 1 }), reports = [];
   await assert.rejects(driver(daemon, reports), error => error instanceof assert.AssertionError

@@ -156,6 +156,10 @@ pub(crate) struct Watch {
 }
 
 impl Watch {
+    pub(crate) fn send_timeout(&self) -> Option<Duration> {
+        (self.clock.send != NEVER).then(|| Duration::from_millis(self.clock.send))
+    }
+
     /// A request's head has arrived. Also when the clock has just expired the connection: the
     /// head came in time for it to read.
     /// Returns the head's number, for [`Watch::idle`].
@@ -185,7 +189,7 @@ impl Watch {
         }
     }
 
-    fn expired(&self) -> bool {
+    pub(crate) fn expired(&self) -> bool {
         self.since.load(Relaxed) == EXPIRED
     }
 
@@ -264,8 +268,29 @@ pub(crate) struct Watched<I> {
     pub _open: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 
+/// What a read is failed with once the connection has waited for a head past the header timeout:
+/// the server's own limit, not a read the transport failed ([`header_timed_out`]).
+#[derive(Debug)]
+struct HeaderTimedOut;
+
+impl std::fmt::Display for HeaderTimedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("corten: no request head within the header timeout")
+    }
+}
+
+impl std::error::Error for HeaderTimedOut {}
+
 fn timed_out() -> io::Error {
-    io::Error::new(io::ErrorKind::TimedOut, "corten: no request head within the header timeout")
+    io::Error::new(io::ErrorKind::TimedOut, HeaderTimedOut)
+}
+
+/// Whether `error` is the header timeout's, which [`Watched`] makes, and not the client's: a
+/// connection that waited past it closes as it does when its client is done, where a read that
+/// failed ends it at once (`crate::h1`).
+#[cold]
+pub(crate) fn header_timed_out(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|inner| inner.is::<HeaderTimedOut>())
 }
 
 fn stalled() -> io::Error {
@@ -452,12 +477,17 @@ impl<I: AsyncWrite + Unpin> AsyncWrite for Watched<I> {
 /// A request's answer, whose body marks its connection as sending its last bytes when hyper has
 /// taken it ([`Watch::idle`]), idle once they are flushed ([`Watch::flushed`]). A switched
 /// connection (a 101, or a 2xx to `CONNECT`: a tunnel) stays busy: it is the route's from then on.
-pub(crate) struct Answer<F> {
+pub(crate) struct Answer<F, H = ()> {
     pub inner: F,
     /// The connection's watch and the head's number.
     pub watch: Option<(Arc<Watch>, u64)>,
     /// The request is a `CONNECT`, which a 2xx switches (RFC 9110 9.3.6).
     pub connect: bool,
+    /// On hyper's connection, the request's offer, if hyper keeps an upgrade for it: this is
+    /// where hyper is handed the final response, so the only place a helper's switch can start
+    /// ([`crate::upgrade::finish_hyper`]). Dropped with this future, it drops a switch that did
+    /// not start. `()` on the own connection, which starts its switches itself.
+    pub hyper_offer: H,
 }
 
 /// Returns HTTP/1.1 for an answer of a version HTTP/1.1 cannot say (HTTP/0.9, HTTP/3), as hyper writes
@@ -470,7 +500,36 @@ fn said_as_http11(version: http::Version) -> http::Version {
     http::Version::HTTP_11
 }
 
-impl<F: Future<Output = Result<crate::response::Response, std::convert::Infallible>> + Unpin> Future for Answer<F> {
+/// What [`Answer`] does with a final 101 or CONNECT response before it is handed on.
+pub(crate) trait FinishSwitch {
+    fn finish(&self, res: &mut crate::response::Response);
+
+    fn finish_connect(&self, res: &mut crate::response::Response) -> bool {
+        res.status().is_success() || res.status() == http::StatusCode::SWITCHING_PROTOCOLS
+    }
+}
+
+impl FinishSwitch for () {
+    #[inline]
+    fn finish(&self, _: &mut crate::response::Response) {}
+}
+
+impl FinishSwitch for (Option<crate::upgrade::HyperOffer>, http::Version) {
+    #[inline]
+    fn finish(&self, res: &mut crate::response::Response) {
+        crate::upgrade::finish_hyper(self.0.as_ref(), res, |body| *body = Body::empty());
+    }
+
+    fn finish_connect(&self, res: &mut crate::response::Response) -> bool {
+        crate::upgrade::finish_hyper_connect(self.0.as_ref(), self.1, res)
+    }
+}
+
+impl<F, H> Future for Answer<F, H>
+where
+    F: Future<Output = Result<crate::response::Response, std::convert::Infallible>> + Unpin,
+    H: FinishSwitch + Unpin,
+{
     type Output = Result<http::Response<Answered>, std::convert::Infallible>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -486,7 +545,14 @@ impl<F: Future<Output = Result<crate::response::Response, std::convert::Infallib
             *res.version_mut() = said_as_http11(version);
         }
         let status = res.status();
-        let switched = status == http::StatusCode::SWITCHING_PROTOCOLS || (this.connect && status.is_success());
+        let switched = if this.connect {
+            this.hyper_offer.finish_connect(&mut res)
+        } else if status == http::StatusCode::SWITCHING_PROTOCOLS {
+            this.hyper_offer.finish(&mut res);
+            res.status() == status
+        } else {
+            false
+        };
         let watch = this.watch.take().filter(|_| !switched);
         Poll::Ready(Ok(res.map(|body| Answered { body, watch })))
     }
@@ -496,6 +562,12 @@ impl<F: Future<Output = Result<crate::response::Response, std::convert::Infallib
 pub(crate) struct Answered {
     body: Body,
     watch: Option<(Arc<Watch>, u64)>,
+}
+
+impl Answered {
+    pub(crate) fn discard(&mut self) {
+        self.body = Body::empty();
+    }
 }
 
 impl http_body::Body for Answered {

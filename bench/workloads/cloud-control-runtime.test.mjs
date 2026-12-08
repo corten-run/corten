@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import test from "node:test";
-import { guardianSource, guardianBootstrap, guardianSha256, controlRequest, controlRegistration, guardianCommand, sftpGuardianCommand } from "./cloud-control-runtime.mjs";
+import { guardianSource, guardianBootstrap, guardianSha256, savedGuardianSource, controlRequest, controlRegistration, guardianCommand, sftpGuardianCommand } from "./cloud-control-runtime.mjs";
 import { shellTransport } from "./cloud-transport.mjs";
 import { verifyControlAdmission } from "./isolated/control-admission.mjs";
 
@@ -12,6 +13,17 @@ function loopback(mode) {
   assert.equal(result.error, undefined); assert.equal(result.status, 0, result.stderr);
   return JSON.parse(result.stdout);
 }
+test("the two previous guardian sources remain byte-identical for saved custody", () => {
+  for (const hash of [
+    "bef1442e38eac8fa4b65d503a7d334ca2a005559a44e8cd49801cbf6a25e0924",
+    "a21c85f24ee47628f581a8746810950eac3b9066fce3df6d6549124dcf0fa0b7",
+  ]) {
+    assert.notEqual(hash, guardianSha256);
+    assert.equal(createHash("sha256").update(savedGuardianSource(hash)).digest("hex"), hash);
+  }
+  assert.throws(() => savedGuardianSource("0".repeat(64)), /unknown saved control source/);
+});
+
 test("observer keeps a process that becomes a zombie during sampling, never a live unknown or a reused PID", () => {
   assert.deepEqual(loopback("process-exit-during-read"), { zombie: [123, "50", null, "Z"], exiting: [123, "50", null, "R"], live: "rejected", reused: "rejected" });
 });

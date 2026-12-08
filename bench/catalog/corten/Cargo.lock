@@ -79,6 +79,9 @@ name = "catalog-corten"
 version = "0.1.0"
 dependencies = [
  "corten-run",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "reqwest",
  "serde",
  "serde_json",
@@ -131,6 +134,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_path_to_error",
+ "socket2",
  "tokio",
  "tower-layer",
  "tower-service",

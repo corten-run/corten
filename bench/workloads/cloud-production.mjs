@@ -5,22 +5,22 @@ import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { benchPackagePaths, controller, publicError, sealedWithdrawal } from "./droplet.mjs";
 import { digest, regular, resolveStateRoot } from "./cloud-local.mjs";
-import { absentCollectionCandidate, absentCollectionPolicy, controllerFailure, controllerState, full, parseDropletArgs, providerFailure, routeStages,
-  sealedCollectionCandidate, sealedCollectionPolicy, unsentCreate, unsentDelete } from "./cloud-options.mjs";
+import { absentCollectionCandidate, absentCollectionPolicy, absentLaunchOriginal, absentLaunchPolicy, bootstrapMarkerRecoveryPolicy, bootstrapMarkerRecoveryRow, bootstrapProviderMode, controllerFailure, controllerState, full, parseDropletArgs, providerFailure, routeStages,
+  sealedCollectionCandidate, sealedCollectionPolicy, settledBootstrapRecoveryPolicy, settledBootstrapRecoveryRow, unsentCreate, unsentDelete } from "./cloud-options.mjs";
 import { controlCheckpoint, shellTransport } from "./cloud-transport.mjs";
 import { sourceUrl } from "./cloud-remote.mjs";
 import { fleetCreateMode, requireStagedFleet, stagedFleet } from "./cloud-contract.mjs";
 import { providerFiles, providerTransport } from "./cloud-provider.mjs";
 import { failedNativePolicy, failedNativeRoots, groupedPreplanFailure, handoffCapture, handoffLocks, handoffRetirementPolicy,
-  failedExitOneCandidate, failedExitOnePolicy, failedExitOneScope, verifyFailedExitOneCustody, verifyFailedExitOneRetirement, interruptedFirstUpload,
-  launchHostKey, offlineNeverStarted, settledBootstrap, unusedBootstrap } from "./cloud-retirement.mjs";
+  failedExitOneAttempts, failedExitOneCandidate, failedExitOneScope, isFailedExitOnePolicy, verifyFailedExitOneCustody, verifyFailedExitOneRetirement, interruptedFirstUpload,
+  absentLaunchLocks, launchHostKey, offlineNeverStarted, readAbsentLaunchArchive, settledBootstrap, setupProofRefused, unusedBootstrap } from "./cloud-retirement.mjs";
 import { mixedWait, ownedMixedWait, verifyMixedSignal } from "./cloud-cancellation.mjs";
 import { captureValidation, localCompiler, localCompilerMissing } from "./cloud-validation-snapshot.mjs";
 import { inspectCampaign } from "./cloud-validation.mjs";
-import { ownedR21, r21Validator } from "./cloud-sealed-collection.mjs";
+import { loadSealedCollectionMonitor, ownedR21, r21Validator } from "./cloud-sealed-collection.mjs";
 import { checkQuarantineCensus, continuationIndexSha256, outside, readFleet, readGroup, readLaunchIntent, readRemainingIntent,
   recheckContinuationPeers, recheckCreateErroredAttempt, recheckCreateQuarantine, recheckExitOneRetirement, recheckIndexedLaunchCustody, recheckPostedCreate, recheckRetainedRetryHistory,
-  recheckExternalFailedHost, recheckSetupAttempt, recheckSetupRetirement, replacementQuarantine } from "./fleet-verify.mjs";
+  recheckExternalFailedHost, recheckOrdinaryScopedRetirement, recheckSetupAttempt, recheckSetupRetirement, replacementQuarantine } from "./fleet-verify.mjs";
 
 const checkout = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 export const controllerPaths = ["droplet.mjs", "cloud-contract.mjs", "cloud-options.mjs", "cloud-local.mjs", "cloud-audit.mjs", "cloud-cancellation.mjs", "cloud-validation.mjs", "cloud-validation-worker.mjs", "cloud-validation-snapshot.mjs", "cloud-transport.mjs", "cloud-provider.mjs", "cloud-provider-engine.mjs", "cloud-provider-worker.mjs", "cloud-remote.mjs", "cloud-retirement.mjs", "cloud-production.mjs", "fleet.mjs", "fleet-verify.mjs", "fleet-worker.mjs",
@@ -32,6 +32,42 @@ export const controllerPaths = ["droplet.mjs", "cloud-contract.mjs", "cloud-opti
 export const nativePaths = ["campaign-entry.mjs", "campaign-verify.mjs", "campaign-contract.mjs", "campaign-journal.mjs", "campaign.mjs", "contract.mjs", "worker.mjs", "process.mjs", "evidence.mjs", "host-observation.mjs", "json-staging.mjs", "mixed-staging.mjs", "composition.mjs", "native-replay.mjs", "host-lifetime.mjs", "bootstrap.mjs", "raw-support.mjs"].map((p) => `bench/workloads/isolated/${p}`);
 const policyPaths = [...new Set([...controllerPaths, ...providerFiles.map((name) => posix.normalize(`bench/workloads/${name}`)), "bench/json-api/contract.mjs", "bench/workloads/registry.mjs"])];
 const loadedSources = new Map(policyPaths.map((path) => [path, regular(join(checkout, path), 1024 * 1024).toString("utf8").replaceAll("\r\n", "\n")]));
+
+// Only replay the three inspected diagnostic-metadata edits. Do not ignore any
+// registry section, substitute the current plan, or alter a saved roster.
+function r175RegistryCompatible(measured, loaded) {
+  const saveToReload = '  { id: "save-to-reload", status: "not-implemented", reason: ';
+  const nodelay = '  { id: "tcp-nodelay", entry: "bench/nodelay/README.md", scope: "corten-only" },\n';
+  const inventory = ']);\n\nexport function validateInventory() {\n';
+  const changes = [
+    [saveToReload + '"No save-to-browser-reload harness exists; retained implementation requirement, not measured evidence." },\n',
+      saveToReload + '"No matched cross-framework save-to-reload harness exists; see the separate Watchlist diagnostic." },\n'],
+    [nodelay, nodelay + '  { id: "watchlist-save-to-reload", entry: "bench/fullstack/watchlist-reload.mjs", scope: "corten-only" },\n'],
+    [inventory, ']);\n\n// Separate from retainedFamilies (including its historical wording), which is\n'
+      + '// serialized verbatim into official workload plans and receipts.\n'
+      + 'export const standaloneDiagnostics = freeze([\n'
+      + '  { id: "paired-save-to-reload", entry: "bench/fullstack/paired-reload.mjs", apps: ["corten", "nextjs"] },\n'
+      + ']);\n\nexport function validateInventory() {\n'],
+  ];
+  for (const [before, after] of changes) {
+    const at = measured.indexOf(before);
+    if (at === -1 || at !== measured.lastIndexOf(before)) return false;
+    measured = measured.slice(0, at) + after + measured.slice(at + before.length);
+  }
+  return loaded === measured;
+}
+
+// Only the opt-in Live runtime receipt changed these sources between measured
+// r191 and b03bd8e3b. The unmarked r191 job, packer and unit are byte-identical.
+const r191RemoteSourceHashes = {
+  "bench/workloads/registry.mjs": ["b266f1d4d771246dd9842eec28d8c42565227ee6525ca2859833bb74a247dce6",
+    "899832481fc38747c74fc7695cb50c6c2f232b5adbd9d81f1f8a821015e943a2"],
+  "bench/workloads/cloud-contract.mjs": ["31733f76202fb26451f2fe36c69b5ecb878b7f2b50827bef01f8709a59489f6c",
+    "3d8adf4aafe49eb039c30849285a122f1e648566fa9147b49667aad4b21ea08a"],
+  "bench/workloads/cloud-remote.mjs": ["7c6ae5bfaed446b3bc299db7994285586d4d41bddca22dcbb297b1822a5fbf4f",
+    "c9e0691afbf0ebffcf9107ec35328c387fb33e88b7ca3a3458621823f73ddf7e"],
+};
+
 export function parseProductionArgs(args) {
   let approval, preview = false; const core = [];
   for (let i = 0; i < args.length; i++) {
@@ -44,8 +80,9 @@ export function parseProductionArgs(args) {
   return { options: parseDropletArgs(core), approval, preview };
 }
 
-async function launchRoles({ round, commit, group, mode }, interrupted) {
-  return inspectCampaign({ action: "actor-role-preflight", round, commit, group: group ?? null, mode: mode ?? null }, { interrupted });
+async function launchRoles({ round, commit, group, mode, runtimeObservations }, interrupted) {
+  return inspectCampaign({ action: "actor-role-preflight", round, commit, group: group ?? null, mode: mode ?? null,
+    ...(runtimeObservations ? { runtimeObservations: true } : {}) }, { interrupted });
 }
 
 // compiler, roleCheck and captureReplay are synthetic TEST seams, never CLI options.
@@ -73,8 +110,10 @@ export async function productionPlan(options, { repo = checkout, run, compiler =
     if ((await run("git", ["cat-file", "-e", `${head}:${path}`], 60000, true)).status !== 0) missing.push(path);
   // Native replay (ordinary collection, and so a launch's) reads this checkout's bench compiler.
   if ((options.detach || options.collect && options.unusedBootstrapKnownHosts === undefined && !options.r21MeasuredCheckout
-    && options.absentMeasuredCheckout === undefined && options.sealedMeasuredCheckout === undefined) && !compiler()) missing.push(localCompilerMissing);
-  let reservationSha256 = null, deliverySha256 = null, fleetSha256, recovery, launchHostKeySha256;
+    && options.absentMeasuredCheckout === undefined && options.sealedMeasuredCheckout === undefined
+    && !options.recoverBootstrapMarker && !options.recoverSettledBootstrap
+    && !options.absentLaunchArchive) && !compiler()) missing.push(localCompilerMissing);
+  let reservationSha256 = null, deliverySha256 = null, fleetSha256, recovery, launchHostKeySha256, runtimeObservations;
   if (options.group !== undefined) {
     const bytes = regular(resolve(options.fleet), 1024 * 1024), fleet = requireStagedFleet(JSON.parse(bytes));
     assert.equal(fleet.round, options.round); assert.equal(fleet.commit, head); assert.equal(fleet.sshKey, options.sshKey);
@@ -87,10 +126,12 @@ export async function productionPlan(options, { repo = checkout, run, compiler =
     assert.equal(physicalRequest, join(root, options.group));
     assert.equal(current.manifestSha256, fleetSha256);
     mode = fleetCreateMode(options.group, fleet, remainingPlacement?.region);
+    runtimeObservations = fleet.single?.runtimeObservations;
   }
   if (options.detach) {
     assert.equal(options.commit, head, "launch must measure the approved controller source");
-    if (!missing.length) missing.push(...await roleCheck({ round: options.round, commit: head, group: options.group, mode }, interrupted));
+    if (!missing.length) missing.push(...await roleCheck({ round: options.round, commit: head, group: options.group, mode,
+      ...(runtimeObservations ? { runtimeObservations: true } : {}) }, interrupted));
   }
   else {
     const bytes = regular(join(physicalRequest, `groups-${options.round}`, "state.json"), 1024 * 1024);
@@ -127,6 +168,36 @@ export async function productionPlan(options, { repo = checkout, run, compiler =
         policy: interrupted ? "unacknowledged-first-upload-never-written-only" : settled ? "settled-uploads-unused-only-no-qualification"
           : saved.createContradicted ? "contradicted-create-posted-droplet-unused-only-no-qualification"
           : offlineNeverStarted(saved) ? "offline-never-started-posted-create-unused-only-no-qualification" : "first-ssh-unused-only-no-qualification" };
+    } else if (options.absentLaunchArchive) {
+      const local = join(physicalRequest, `groups-${options.round}`);
+      assert.ok(absentLaunchOriginal(saved), "unregistered failed Browser launch required");
+      assert.ok(saved.id === options.absentLaunchId, "exact saved droplet ID required");
+      assert.ok(!saved.pendingRetirement || saved.archiveSha256 === options.absentLaunchSha256, "pending guest archive differs");
+      absentLaunchLocks(local, holdingOperationLock);
+      assert.notEqual(saved.commit, head, "merged repair controller required");
+      await run("git", ["merge-base", "--is-ancestor", saved.commit, head]);
+      readAbsentLaunchArchive(options);
+      const { stagedChildIntent } = await import("./fleet.mjs");
+      recovery = { policy: absentLaunchPolicy, hostId: saved.id, archiveSha256: options.absentLaunchSha256,
+        launch: stagedChildIntent(physicalRequest, saved).launch };
+    } else if (options.recoverBootstrapMarker || options.recoverSettledBootstrap) {
+      const settled = options.recoverSettledBootstrap;
+      const local = join(physicalRequest, `groups-${options.round}`), row = settled
+        ? settledBootstrapRecoveryRow(saved) : bootstrapMarkerRecoveryRow(saved);
+      assert.ok(row, "exact pre-registration Browser custody required for bootstrap recovery");
+      handoffLocks(local, holdingOperationLock);
+      assert.notEqual(saved.commit, head, "merged repair controller required");
+      await run("git", ["merge-base", "--is-ancestor", saved.commit, head]);
+      // The retirement verifier must regenerate the exact measured remote files.
+      for (const path of ["bench/workloads/registry.mjs", "bench/workloads/cloud-contract.mjs", "bench/workloads/cloud-remote.mjs"])
+        assert.equal((await run("git", ["show", `${saved.commit}:${path}`])).stdout, loadedSources.get(path), "measured group layout or remote job differs");
+      if (settled && saved.preBootstrapTerminal) assert.ok(!setupProofRefused(saved, local), "setup-host-proof-refused");
+      const { stagedChildIntent } = await import("./fleet.mjs");
+      launchHostKey(local, saved);
+      launchHostKeySha256 = saved.launchHostKeySha256;
+      recovery = { policy: settled ? settledBootstrapRecoveryPolicy : bootstrapMarkerRecoveryPolicy,
+        measuredCommit: saved.commit, hostId: saved.id, unit: saved.unit,
+        invocation: row.request.invocation.id, intent: stagedChildIntent(physicalRequest, saved) };
     } else if (options.cancelMixedWait) {
       ownedMixedWait(saved); assert.equal(saved.status, "running");
       for (const key of ["mixedCancellation", "archiveSha256", "evidence", "deletionIntentAt", "collectedAt"]) assert.equal(saved[key], undefined);
@@ -140,22 +211,28 @@ export async function productionPlan(options, { repo = checkout, run, compiler =
       const local = join(physicalRequest, `groups-${options.round}`);
       if (stagedFleet(saved.fleet) && saved.fleet.single) {
         // A successor must use the launch's output paths and generated remote job.
-        for (const path of ["bench/workloads/registry.mjs", "bench/workloads/cloud-contract.mjs", "bench/workloads/cloud-remote.mjs"])
-          assert.ok((await run("git", ["show", `${saved.commit}:${path}`])).stdout === loadedSources.get(path),
-            "measured group layout or remote job differs");
+        const exitOne = failedExitOneCandidate(local, saved) ? failedExitOneScope(saved) : undefined;
+        for (const path of ["bench/workloads/registry.mjs", "bench/workloads/cloud-contract.mjs", "bench/workloads/cloud-remote.mjs"]) {
+          const measured = (await run("git", ["show", `${saved.commit}:${path}`])).stdout, loaded = loadedSources.get(path);
+          const [r191Measured, r191Loaded] = r191RemoteSourceHashes[path];
+          assert.ok(measured === loaded
+            || exitOne?.round === "r175" && path === "bench/workloads/registry.mjs" && r175RegistryCompatible(measured, loaded)
+            || exitOne?.round === "r191" && digest(measured) === r191Measured && digest(loaded) === r191Loaded,
+          "measured group layout or remote job differs");
+        }
         assert.ok(saved.fullGroupQualified === false && !saved.collectedAt && !saved.validation && !saved.evidenceOutcome,
           "only unqualified failure evidence can retire");
         const { stagedChildIntent } = await import("./fleet.mjs");
         if (saved.control?.monitor?.phase === "closed") {
           handoffLocks(local, holdingOperationLock);
-          if (failedExitOneCandidate(local, saved)) {
+          if (exitOne) {
             const absentOnly = saved.status === "retired";
             const { grouped, launchIntentSha256, fleetManifestSha256, record } = absentOnly
               ? verifyFailedExitOneRetirement(local, saved) : verifyFailedExitOneCustody(local, saved);
             if (absentOnly) assert.equal(record.controllerCommit, head, "original exit-one retirement controller required");
             const intent = stagedChildIntent(physicalRequest, saved);
             assert.deepEqual(intent, { launch: launchIntentSha256 }, "original exit-one launch intent changed");
-            recovery = { policy: failedExitOnePolicy, operation: absentOnly ? "reconcile-absence-only" : "observe-terminal-and-retire",
+            recovery = { policy: exitOne.policy, operation: absentOnly ? "reconcile-absence-only" : "observe-terminal-and-retire",
               measuredCommit: saved.commit, provider: saved.provider, hostId: saved.id,
               ip: saved.ip, group: saved.group, unit: saved.unit, archiveSha256: saved.archiveSha256, evidenceSha256: saved.evidenceSha256,
               launchHostKeySha256: saved.launchHostKeySha256, bootId: grouped.host.bootId, roots: grouped.roots,
@@ -210,11 +287,12 @@ export async function productionPlan(options, { repo = checkout, run, compiler =
           archiveSha256: saved.archiveSha256, evidenceSha256: saved.evidenceSha256 };
         if (sealed) {
           const local = join(physicalRequest, `groups-${options.round}`);
-          const { sealedMonitor } = await import("./cloud-control-stream.mjs");
-          const { terminal } = sealedMonitor(local, saved);
+          const sealedCollectionMonitor = await loadSealedCollectionMonitor();
+          const { terminal, pendingArchiveReadSha256 } = sealedCollectionMonitor(local, saved);
           assert.ok(regular(join(local, saved.evidence, "exit-code"), 16).equals(Buffer.from("0\n")), "sealed recovery requires a successful exit marker");
           Object.assign(recovery, { campaign: terminal.campaign, sealSha256: terminal.sealSha256,
-            withdrawalSha256: sealedWithdrawal(local, saved, bytes).sha256 });
+            withdrawalSha256: sealedWithdrawal(local, saved, bytes).sha256,
+            ...(pendingArchiveReadSha256 ? { pendingArchiveReadSha256 } : {}) });
         }
       } else assert.equal(saved.commit, head, "current native verifier needs the measured integrated checkout");
       if (options.collect && saved.launchHostKeySha256 !== undefined) {
@@ -233,6 +311,9 @@ export async function productionPlan(options, { repo = checkout, run, compiler =
     ...(recovery ? { recovery } : {}),
     declaration: options.unusedBootstrapKnownHosts !== undefined
       ? "operator-confirmed-original-local-process-tree-gone-and-exact-host-key-verified-for-unused-bootstrap-retirement-only"
+      : options.recoverBootstrapMarker ? "operator-confirmed-original-local-process-tree-gone-for-failed-bootstrap-marker-recovery-only"
+      : options.recoverSettledBootstrap ? "operator-confirmed-original-local-process-tree-gone-for-failed-settled-bootstrap-recovery-only"
+      : options.absentLaunchArchive ? "operator-approved-preserved-guest-archive-and-exact-absence-only-no-delete"
       : options.cancelMixedWait ? "operator-approved-after-merged-independent-review-for-one-owned-mixed-wait-cancellation-not-audit-or-delete"
       : options.r21MeasuredCheckout ? "operator-approved-after-merged-independent-review-for-one-sealed-child-collection"
       : recovery?.policy === absentCollectionPolicy ? "operator-approved-for-read-only-absence-and-measured-replay-only"
@@ -250,9 +331,11 @@ export function productionDispatch({ processRun, provider, interrupted, historic
   return async (...args) => {
     const fencedDelete = args[0] === "doctl" && args[1][2] === "delete" && args[3] && args[4] !== undefined;
     const creating = args[0] === "doctl" && args[1][0] === "compute" && args[1][1] === "droplet" && args[1][2] === "create";
+    const recoveryProbe = args[0] === "ssh" ? args[5]?.recoveryProbe : undefined;
     try { await controlCheckpoint(interrupted); } catch (error) {
       if (fencedDelete) return unsentDelete; // This invocation never reached the provider.
       if (creating) return unsentCreate;
+      recoveryProbe?.onUnsent();
       throw error;
     }
     const guardDispatch = args[6];
@@ -275,6 +358,7 @@ export function productionDispatch({ processRun, provider, interrupted, historic
     }
     // A supervised terminal archive transfer rechecks local custody after the last await before spawning SFTP.
     if (args[0] === "scp") args[5]?.beforeTransfer?.();
+    if (recoveryProbe) recoveryProbe.beforeDispatch();
     let result, failure;
     // An in-process provider engine awaits once more before its request, so it receives the
     // same guard and calls it after that await. The private provider worker is another
@@ -353,6 +437,7 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
   const admission = manifest && !preview ? readAdmission() : undefined;
   const unconfirmed = manifest?.single ? admission?.subject.continuation.unconfirmed ?? [] : [];
   const externalFailures = unconfirmed.filter((row) => row.externalFailureSha256 !== undefined);
+  const setupAttempts = unconfirmed.filter((row) => row.root !== undefined && row.externalFailureSha256 === undefined);
   // Every posted droplet of an earlier provider-errored attempt, in any group, is fenced
   // too, by ID alone: a renamed or untagged droplet with that ID still refuses the create.
   const continuation = manifest?.single ? admission?.subject.continuation : undefined;
@@ -363,13 +448,17 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
     && (row.group !== options.group || row === replacement && Number(row.round.slice(1)) < Number(options.round.slice(1)))),
     "create quarantine permits only other groups or its exact replacement in the saved account");
   const exitOneRetirements = continuation?.exitOneRetirements ?? [];
+  const ordinaryScopedRetirements = continuation?.ordinaryScopedRetirements ?? [];
   const setupRetirements = continuation?.setupRetirements ?? [];
   const retainedDownload = continuation?.peers?.some((row) => row.kind === "retained-download");
   const settledReplacement = continuation?.settledRetainedReplacement;
   const indexedCatalog = continuation?.indexedCustody?.find((row) => row.catalogResult)?.catalogResult;
   if (indexedCatalog) assert.ok(options.group === "catalog-page" && !manifest.single.offlineHandoff
     && Number(options.round.slice(1)) > Number(indexedCatalog.round.slice(1)), "historical Catalog pin requires a higher monitored Catalog round");
-  const historicalIds = new Set([...unconfirmed, ...exitOneRetirements, ...[indexedCatalog, settledReplacement].filter(Boolean),
+  // Recheck every ordinary retirement locally. Only this account's retired
+  // host IDs can be checked by its census.
+  const ordinaryCensus = ordinaryScopedRetirements.filter((row) => row.accountId === manifest.provider.accountId);
+  const historicalIds = new Set([...unconfirmed, ...exitOneRetirements, ...ordinaryCensus, ...[indexedCatalog, settledReplacement].filter(Boolean),
     ...posted.map(({ accountId, dropletId }) => ({ accountId, id: dropletId }))].map(({ accountId, id }) => {
     assert.equal(accountId, manifest.provider.accountId, "historical custody requires the same provider account");
     return full(id, /[1-9]\d*/, "historical custody requires a bound host ID");
@@ -381,12 +470,26 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
     write(JSON.stringify({ action: plan.subject.action, controllerCommit: plan.subject.controllerCommit, round: options.round,
       ...(plan.subject.launchHostKeySha256 ? { launchHostKeySha256: plan.subject.launchHostKeySha256 } : {}),
       ...(plan.subject.recovery ? { recovery: plan.subject.recovery, reservationSha256: plan.subject.reservationSha256 } : {}),
-      ...(options.unusedBootstrapKnownHosts !== undefined ? { declaration: plan.subject.declaration } : {}),
+      ...(options.unusedBootstrapKnownHosts !== undefined || options.recoverBootstrapMarker || options.recoverSettledBootstrap
+        ? { declaration: plan.subject.declaration } : {}),
       approvalSha256: plan.approvalSha256, missing: plan.missing, fullGroupQualified: false }));
     return plan.missing.length ? 2 : 3; // Preview is never qualified execution success.
   }
   stage = "exact-approval";
   assert.equal(approval, plan.approvalSha256, "explicit operator-approved exact action required");
+  // An approval predating the binding cannot create beside an unbound pinned
+  // slot. Do not try to replay its archive from the child.
+  const checkUnboundExitOne = (fleetRoot) => {
+    const root = dirname(fleetRoot);
+    for (const { round, group } of failedExitOneAttempts)
+      for (const slot of [group, `${group}--${round}`]) {
+        const prior = join(root, slot);
+        if (prior === fleetRoot || exitOneRetirements.some((row) => row.root === prior) || ordinaryScopedRetirements.some((row) => row.root === prior)
+            || !lstatSync(join(prior, `fleet-${round}.json`), { throwIfNoEntry: false })) continue;
+        const { state } = readGroup(readFleet(prior, round, { priorSelection: true }), group);
+        assert.ok(!failedExitOneScope(state) || !state.archiveSha256, "prior exit-one retirement scope custody is not bound; do not create");
+      }
+  };
   const checkFleetAdmission = admission && ((beforeCreate = false) => {
     const current = readAdmission(), job = current.subject.jobs.find(({ group }) => group === options.group);
     assert.equal(current.sha256, admission.sha256, "fleet admission changed");
@@ -403,8 +506,7 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
       if (manifest.single.offlineHandoff) assert.deepEqual(currentPeers, [], "offline handoff requires no live peer");
       if (beforeCreate === true) {
         recheckIndexedLaunchCustody(root, indexSha256, indexedCustody);
-        const checks = unconfirmed.filter((row) => row.root !== undefined && row.externalFailureSha256 === undefined)
-          .map((row) => recheckSetupAttempt(root, row, manifest));
+        const checks = setupAttempts.map((row) => recheckSetupAttempt(root, row, manifest));
         for (const stillIdle of checks) stillIdle(); // Another attempt's archive may have taken time to hash.
         // Last, immediately before the create is recorded and dispatched under this child's
         // own locks: an earlier provider-errored attempt of this group must still hold no
@@ -424,6 +526,10 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
           }
         };
         for (const row of externalFailures) {
+          if (row.retiredDownload) {
+            checkCustody(() => recheckExternalFailedHost(root, row, manifest));
+            continue;
+          }
           if (!row.stoppedAuditWait) {
             recheckExternalFailedHost(root, row, manifest);
             continue;
@@ -439,17 +545,12 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
             catch { assert.fail("JSON API replacement reservation changed"); }
           }
         }
-        const setupIdleChecks = checkCustody(() => setupRetirements.map((row) => recheckSetupRetirement(root, row, indexedCustody)));
-        for (const row of exitOneRetirements) recheckExitOneRetirement(root, row);
-        // A continuation approval predating this binding cannot create beside
-        // an unbound r78 slot. Do not try to replay its archive from the child.
-        for (const slot of ["client-heavy", "client-heavy--r78"]) {
-          const prior = join(root, slot);
-          if (prior === current.fleetRoot || exitOneRetirements.some((row) => row.root === prior)
-              || !lstatSync(join(prior, "fleet-r78.json"), { throwIfNoEntry: false })) continue;
-          const { state } = readGroup(readFleet(prior, "r78", { priorSelection: true }), "client-heavy");
-          assert.ok(!failedExitOneScope(state) || !state.archiveSha256, "prior exit-one retirement custody is not bound; do not create");
-        }
+        const setupIdleChecks = checkCustody(() => setupRetirements.map((row) =>
+          recheckSetupRetirement(root, row, indexedCustody, { evidence: row.group === options.group })));
+        for (const row of exitOneRetirements)
+          checkCustody(() => recheckExitOneRetirement(root, row, { evidence: row.group === options.group }));
+        for (const row of ordinaryScopedRetirements) checkCustody(() => recheckOrdinaryScopedRetirement(root, row, indexedCustody));
+        checkCustody(() => checkUnboundExitOne(current.fleetRoot));
         if (beforeCreate === "dispatch" && setupIdleChecks.length) {
           checkCustody(() => {
             recheckIndexedLaunchCustody(root, indexSha256, indexedCustody);
@@ -469,11 +570,33 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
       return currentPeers;
     }
   });
-  if (exitOneRetirements.length || externalFailures.length || setupRetirements.length || quarantined.length || retainedDownload || indexedCatalog) {
+  if (exitOneRetirements.length || ordinaryScopedRetirements.length || externalFailures.length || setupRetirements.length || quarantined.length || retainedDownload || indexedCatalog) {
     checkHistoricalDispatch = () => {
       try { return checkFleetAdmission("dispatch"); } catch (error) {
         // A local admission refusal here is positively before provider dispatch.
         if ((quarantined.length || retainedDownload || indexedCatalog) && error instanceof Error) createDispatchRefusals.add(error);
+        throw error;
+      }
+    };
+  } else if (admission && manifest.single) {
+    // Even an approval with no historical rows might encounter a restored slot.
+    checkHistoricalDispatch = () => {
+      try { checkUnboundExitOne(admission.fleetRoot); } catch (error) {
+        if (error instanceof Error) createDispatchRefusals.add(error);
+        throw error;
+      }
+    };
+  }
+  if (setupAttempts.length) {
+    const recheckHistorical = checkHistoricalDispatch, root = dirname(admission.fleetRoot);
+    checkHistoricalDispatch = () => {
+      recheckHistorical();
+      // The selected retry already checked its setup evidence before intent.
+      // After the last checkpoint, recheck just the small custody records.
+      try {
+        for (const row of setupAttempts) recheckSetupAttempt(root, row, manifest, { recordsOnly: true });
+      } catch (error) {
+        if (error instanceof Error) createDispatchRefusals.add(error);
         throw error;
       }
     };
@@ -498,11 +621,12 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
   if (options.group !== undefined) {
     const bytes = regular(resolve(options.fleet), 1024 * 1024);
     assert.equal(digest(bytes), plan.subject.fleetSha256, "approved fleet bytes changed");
-    providerRun = providerFactory({ repo, interrupted, createMode: fleetCreateMode(options.group,
-      requireStagedFleet(JSON.parse(bytes)), admission?.placement?.region) });
+    const fleet = requireStagedFleet(JSON.parse(bytes));
+    providerRun = providerFactory({ repo, interrupted,
+      createMode: bootstrapProviderMode(fleetCreateMode(options.group, fleet, admission?.placement?.region), fleet) });
   }
   let entered = false;
-  const absenceOnly = plan.subject.recovery?.policy === absentCollectionPolicy ? plan.subject.recovery : undefined;
+  const absenceOnly = [absentCollectionPolicy, absentLaunchPolicy].includes(plan.subject.recovery?.policy) ? plan.subject.recovery : undefined;
   const sealedRecovery = plan.subject.recovery?.policy === sealedCollectionPolicy;
   const authorizeLocked = async () => {
     assert.ok(!interrupted(), "cancelled before provider access");
@@ -511,7 +635,7 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
     // The approval hash excludes missing inputs, such as a bench install removed since the recheck.
     assert.deepEqual(locked.missing, [], "native campaign integration missing; do not allocate");
     checkFleetAdmission?.();
-    if ([handoffRetirementPolicy, failedExitOnePolicy].includes(locked.subject.recovery?.policy)) entered = true;
+    if (locked.subject.recovery?.policy === handoffRetirementPolicy || isFailedExitOnePolicy(locked.subject.recovery?.policy)) entered = true;
     return locked.subject;
   };
   const authorizedRun = async (binary, argv, timeout, allowFail, deleteProofExpiresAtMs, registration, guardDispatch) => {
@@ -554,9 +678,12 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
       ? { remainingPlacement: { region: admission.placement.region, intentSha256: admission.sha256 } } : {}) } : {}),
     ...(options.unusedBootstrapKnownHosts === undefined ? {} : { unusedBootstrapApproval: {
       reservationSha256: plan.subject.reservationSha256, knownHostsSha256: plan.subject.recovery.knownHostsSha256,
-    } }), ...(absenceOnly || sealedRecovery || options.retireFailedNative || options.cancelMixedWait || options.r21MeasuredCheckout ? {
+    } }), ...(absenceOnly || sealedRecovery || options.retireFailedNative || options.cancelMixedWait || options.r21MeasuredCheckout
+      || options.recoverBootstrapMarker || options.recoverSettledBootstrap ? {
       recoveryApproval: { controllerCommit: plan.subject.controllerCommit, reservationSha256: plan.subject.reservationSha256,
-        ...(absenceOnly || sealedRecovery || options.r21MeasuredCheckout || ["grouped-preplan-failure-custody-only", handoffRetirementPolicy, failedExitOnePolicy].includes(plan.subject.recovery?.policy)
+        ...(absenceOnly || sealedRecovery || options.r21MeasuredCheckout || isFailedExitOnePolicy(plan.subject.recovery?.policy)
+          || ["grouped-preplan-failure-custody-only", handoffRetirementPolicy, bootstrapMarkerRecoveryPolicy,
+            settledBootstrapRecoveryPolicy].includes(plan.subject.recovery?.policy)
           ? plan.subject.recovery : {}) },
     } : {}) });
   let result;
