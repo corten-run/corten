@@ -907,10 +907,10 @@ collection or delete the old host.
 
 If the exact host was removed after an independently reviewed failure before
 the first campaign state, use `benchmark-external-failed-host/v4` with the v1
-fields and `externalFailedHostBinding(fleet, { collectedPreplan: true })`. This
-checks the one retained original wrapper and extraction, including exit 2 from
-the exact native-entry command, an empty campaign and a monitor journal with
-only registration and local closure records. Keep that archive and the
+fields and `await collectedPreplanFailureBinding(fleet)`. It verifies that the
+digest-pinned original wrapper matches its saved extraction, including exit 2
+from the exact native-entry command and an empty campaign. The complete monitor
+journal must match the saved registration and local closure. Keep the archive and
 operator proof. As with v1, the proof must bind the terminal host, stopped
 controller and exact absence, and the original locks stay untouched. Later
 admissions check the saved reservation, monitor, locks and receipt, and the
