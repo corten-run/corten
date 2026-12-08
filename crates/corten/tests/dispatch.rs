@@ -2,17 +2,19 @@
 //! and the answer read back as bytes. No type of the router under Corten is named here, so the
 //! same cases hold whichever router dispatches (docs/design.md#choice-axum-router): matching,
 //! `HEAD`, `405` with `Allow`, `501` for a method no route has, percent-decoding, catch-alls, a
-//! suffix after a parameter, areas, an API's failures and an unstaged route. Every request goes to
-//! hyper's connection and to Corten's own, which must answer it alike but for `Date`.
+//! suffix after a parameter, areas, an API's failures and an unstaged route. Every wire answer
+//! must carry the router's complete answer with the native connection's framing and close fields.
 
 use std::net::SocketAddr;
 
-use corten::{App, Params, Route as _};
+use corten::{http, http::Body, App, Params, Route as _};
+use http_body_util::BodyExt;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     sync::OnceCell,
 };
+use tower::ServiceExt;
 
 #[corten::routes]
 mod url {
@@ -173,6 +175,10 @@ async fn draft(at: Params<url::Draft>) -> String {
     format!("draft {}", at.id)
 }
 
+fn app() -> App {
+    App::new(url::router()).area(shop::area).api(v1::api).api(pay::api)
+}
+
 /// The app, shared by the tests in this file.
 async fn server() -> SocketAddr {
     static SERVERS: OnceCell<SocketAddr> = OnceCell::const_new();
@@ -188,8 +194,7 @@ async fn server() -> SocketAddr {
                 std::thread::spawn(move || {
                     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
                     runtime.block_on(async {
-                        let app = App::new(url::router()).area(shop::area).api(v1::api).api(pay::api);
-                        corten::serve_on(vec![TcpListener::from_std(listener).unwrap()], app).await.unwrap();
+                        corten::serve_on(vec![TcpListener::from_std(listener).unwrap()], app()).await.unwrap();
                     });
                 });
                 addr
@@ -224,11 +229,41 @@ async fn send_to(host: &str, method: &str, target: &str, headers: &[(&str, &str)
         request.push_str(&format!("{name}: {value}\r\n"));
     }
     request.push_str("\r\n");
-    read_answer(server().await, method, &request).await
+    let answer = read_answer(server().await, &request).await;
+    let expected = expected_answer(host, method, target, headers).await;
+    assert_eq!(answer.status, expected.status, "{method} {target} to {host}");
+    assert_eq!(answer.body, expected.body, "{method} {target} to {host}");
+    assert!(answer.headers.iter().filter(|(name, _)| name == "date").count() <= 1, "{method} {target} to {host}");
+    assert!(
+        answer.headers.iter().filter(|(name, _)| name != "date").eq(expected.headers.iter()),
+        "{method} {target} to {host}: got {:?}, expected {:?}",
+        answer.headers,
+        expected.headers
+    );
+    answer
+}
+
+/// Keep the app's own headers and body independent of the HTTP encoder, including dynamic ETags
+/// and repeated fields. The native connection adds only close and, when absent, the body length.
+async fn expected_answer(host: &str, method: &str, target: &str, headers: &[(&str, &str)]) -> Answer {
+    let mut builder = http::Request::builder().method(method).uri(target).header("host", host).header("connection", "close");
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    let response = app().router().oneshot(builder.body(Body::empty()).unwrap()).await.unwrap();
+    let (parts, body) = response.into_parts();
+    let body = String::from_utf8(body.collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    let mut headers =
+        parts.headers.iter().map(|(name, value)| (name.to_string(), value.to_str().unwrap().to_string())).collect::<Vec<_>>();
+    headers.push(("connection".into(), "close".into()));
+    if !parts.headers.contains_key("content-length") {
+        headers.push(("content-length".into(), body.len().to_string()));
+    }
+    Answer { status: parts.status.as_u16(), headers, body }
 }
 
 /// Sends `request` on a connection of its own to `addr` and reads the whole answer.
-async fn read_answer(addr: SocketAddr, method: &str, request: &str) -> Answer {
+async fn read_answer(addr: SocketAddr, request: &str) -> Answer {
     let mut stream = TcpStream::connect(addr).await.unwrap();
     stream.write_all(request.as_bytes()).await.unwrap();
     let mut raw = Vec::new();
@@ -244,24 +279,7 @@ async fn read_answer(addr: SocketAddr, method: &str, request: &str) -> Answer {
             (name.to_ascii_lowercase(), value.trim().to_string())
         })
         .collect();
-    let mut body = raw[end..].to_vec();
-    if method != "HEAD" && headers.iter().any(|(n, v)| n == "transfer-encoding" && v == "chunked") {
-        body = unchunk(&body);
-    }
-    Answer { status, headers, body: String::from_utf8_lossy(&body).into_owned() }
-}
-
-fn unchunk(mut raw: &[u8]) -> Vec<u8> {
-    let mut body = Vec::new();
-    loop {
-        let line = raw.windows(2).position(|w| w == b"\r\n").unwrap();
-        let size = usize::from_str_radix(std::str::from_utf8(&raw[..line]).unwrap().trim(), 16).unwrap();
-        if size == 0 {
-            return body;
-        }
-        body.extend_from_slice(&raw[line + 2..line + 2 + size]);
-        raw = &raw[line + 4 + size..];
-    }
+    Answer { status, headers, body: String::from_utf8(raw[end..].to_vec()).unwrap() }
 }
 
 async fn get(target: &str) -> Answer {
