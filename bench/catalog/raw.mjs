@@ -11,7 +11,7 @@ import { summarizeSamples, memoryMiB } from "./stats.mjs";
 import { assertPinned, assertSameEvidence, k6Fields, k6Image, verifyK6Provenance } from "../load-tool.mjs";
 import { timedRawSchema, verifyTimedPhase, verifyTimedContinuity } from "./timed.mjs";
 import { isDeepStrictEqual } from "node:util";
-import { workerAware, workerRawSchema, workerCommand, verifyControl, verifySource, verifyWorkers } from "./apparatus.mjs";
+import { runtimeAware, workerAware, workerCommand, verifyControl, verifyRuntimeReceipt, verifySource, verifyWorkers } from "./apparatus.mjs";
 import { verifyArtifactIndex, verifyPreflight } from "./preflight.mjs";
 import { receiptPrefix } from "./check.mjs";
 
@@ -143,7 +143,7 @@ export function verifyCheckBoundary(proof, summary, app, source, failed) {
 }
 
 export function replayCatalog(summary, { readJson, readText }, commit, expectedContractSha256) {
-  assert.ok([rawSchema, timedRawSchema, workerRawSchema].includes(summary.savedEvidence?.schema), "native raw evidence version missing");
+  assert.ok(workerAware(summary) || [rawSchema, timedRawSchema].includes(summary.savedEvidence?.schema), "native raw evidence version missing");
   assert.equal(summary.options?.group, "catalog-page", "raw group validation requires catalog-page");
   const report = inspectCatalog(summary, commit);
   if (expectedContractSha256 !== undefined) assert.equal(report.group.contractSha256, expectedContractSha256, "native catalog contract differs from requested contract");
@@ -151,7 +151,12 @@ export function replayCatalog(summary, { readJson, readText }, commit, expectedC
   const workers = workerAware(summary);
   const documentHeaders = report.group.documentHeaders;
   if (documentHeaders) assert.ok(workers, "document-header contract requires worker-aware native evidence");
-  if (workers) { verifySource(summary, { readJson, readText }); verifyArtifactIndex(summary, { readJson, readText }); }
+  let runtimeObservations;
+  if (workers) {
+    verifySource(summary, { readJson, readText });
+    const runtimeReceipt = verifyArtifactIndex(summary, { readText });
+    if (runtimeAware(summary)) runtimeObservations = verifyRuntimeReceipt(JSON.parse(runtimeReceipt), summary);
+  }
   const timed = (workers || summary.savedEvidence.schema === timedRawSchema) && !gated;
   assert.ok(summary.timingDisposition === undefined || gated, "unknown timing disposition");
   if (timed) {
@@ -405,6 +410,7 @@ export function replayCatalog(summary, { readJson, readText }, commit, expectedC
     }
   }
   return { ...report, ...(gated ? { status: "COMPLETE ATTEMPT: functional failure; not a baseline" } : {}),
+    ...(runtimeObservations === undefined ? {} : { runtimeObservations }),
     ...(workers ? { rawVerified: true, apparatusPreflight: gated ? "not run: functional gate" : "passed" } : {}),
     attemptComplete: true, outcomes, comparisonEligibleApps: gated ? [] : outcomes.filter((r) => r.outcome === "passed").map((r) => r.app) };
 }

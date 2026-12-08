@@ -2478,6 +2478,44 @@ impl crate::Middleware for Rebuilds {
     }
 }
 
+/// The end of the staged chain still prepares a rebuilt request for a custom extractor.
+/// In particular, the GET's zero-argument handler says nothing about the explicit HEAD.
+#[tokio::test]
+async fn rebuilt_requests_follow_the_selected_handler() {
+    struct RebuiltSignal;
+
+    impl crate::extract::FromRequestParts<()> for RebuiltSignal {
+        type Rejection = StatusCode;
+
+        async fn from_request_parts(parts: &mut http::request::Parts, _: &()) -> Result<Self, Self::Rejection> {
+            if parts.extensions.get::<crate::Signal>().is_some() || parts.extensions.get::<crate::signal::Detached>().is_none() {
+                return Err(StatusCode::INTERNAL_SERVER_ERROR);
+            }
+            Ok(Self)
+        }
+    }
+
+    let routes = Table::new()
+        .route("/plain", crate::route::get(|| async { "plain" }).0)
+        .route("/extractor", crate::route::get(|_: RebuiltSignal| async { "extractor" }).0)
+        .route(
+            "/explicit",
+            crate::route::get(|| async { "get" }).0.merge(crate::router::head(|_: RebuiltSignal| async { StatusCode::ACCEPTED })),
+        );
+    let router = App::new(Routes::from(routes)).middleware(Rebuilds::Fresh).router();
+
+    for (uri, text) in [("/plain", "plain"), ("/extractor", "extractor"), ("/explicit", "get")] {
+        let (status, _, body) = fetch(&router, "GET", uri, &[]).await;
+        assert_eq!(status, StatusCode::OK, "GET {uri}");
+        assert_eq!(body, text, "GET {uri}");
+    }
+    for (uri, status) in [("/plain", StatusCode::OK), ("/extractor", StatusCode::OK), ("/explicit", StatusCode::ACCEPTED)] {
+        let (got, _, body) = fetch(&router, "HEAD", uri, &[]).await;
+        assert_eq!(got, status, "HEAD {uri}");
+        assert!(body.is_empty(), "HEAD {uri}");
+    }
+}
+
 /// Staged middleware that answers `/short` itself with an empty `404`, never running the route.
 struct AnswersShort;
 
@@ -5596,6 +5634,7 @@ struct Frames {
     frames: std::collections::VecDeque<Result<http_body::Frame<bytes::Bytes>, std::io::Error>>,
     length: u64,
     gate: Option<tokio::sync::oneshot::Receiver<()>>,
+    reading: Option<tokio::sync::oneshot::Sender<()>>,
     draws: bool,
 }
 
@@ -5610,7 +5649,7 @@ impl Frames {
             None => {}
         }
         let length = pieces.iter().map(|piece| piece.len() as u64).sum();
-        Frames { frames, length, gate: None, draws: false }
+        Frames { frames, length, gate: None, reading: None, draws: false }
     }
 }
 
@@ -5627,6 +5666,9 @@ impl http_body::Body for Frames {
             crate::SubmitKey::field(KeyedWrite::FIELDS.submit).render(&mut String::new());
         }
         if this.frames.len() == 1 {
+            if let Some(reading) = this.reading.take() {
+                reading.send(()).unwrap();
+            }
             if let Some(gate) = &mut this.gate {
                 let _ = std::task::ready!(std::future::Future::poll(std::pin::Pin::new(gate), cx));
                 this.gate = None;
@@ -5638,6 +5680,68 @@ impl http_body::Body for Frames {
     fn size_hint(&self) -> http_body::SizeHint {
         http_body::SizeHint::with_exact(self.length)
     }
+}
+
+/// A write can finish while the router is reading a body it already admitted. If a fresh
+/// answer is kept meanwhile, the original reader gets its own body without displacing it.
+#[tokio::test]
+async fn a_body_read_across_a_write_does_not_displace_the_fresh_answer() {
+    use tokio::sync::oneshot;
+
+    let (runs, writes) = (Runs::default(), Runs::default());
+    let (reading, started) = oneshot::channel();
+    let (release, gate) = oneshot::channel();
+    let held = std::sync::Arc::new(std::sync::Mutex::new(Some((reading, gate))));
+    let (counted, value) = (runs.clone(), writes.clone());
+    let page = move |req: Req| {
+        counted.ran();
+        let saved = value.count() != 0;
+        let held = held.lock().unwrap().take();
+        async move {
+            let page = req.test_page_for("Item", html! { <p>{if saved { "fresh" } else { "old" }}</p> });
+            Public::new(
+                Duration::from_secs(60),
+                page.map(|mut page| {
+                    if let Some((reading, gate)) = held {
+                        let frames =
+                            Frames { gate: Some(gate), reading: Some(reading), ..Frames::new(&["<p>", "old</p>"], None) };
+                        *page.0.body_mut() = Body::new(frames);
+                    }
+                    page
+                }),
+            )
+        }
+    };
+    let save = move |signal: crate::Signal| {
+        writes.ran();
+        async move { signal.counted_as() }
+    };
+    let router = App::new(Routes::from(Table::new().route("/", crate::route::get(page).0.post(save)))).router();
+    let old = tokio::spawn({
+        let router = router.clone();
+        async move { fetch(&router, "GET", "/", &[]).await }
+    });
+    tokio::time::timeout(Duration::from_secs(5), started).await.expect("the router reads the admitted body").unwrap();
+    let (status, _, counted) = fetch(&router, "POST", "/", &[("sec-fetch-site", "same-origin")]).await;
+    assert_eq!((status, counted.as_ref()), (StatusCode::OK, &b"path"[..]));
+
+    let (status, headers, fresh) = fetch(&router, "GET", "/", &[]).await;
+    assert_eq!((status, runs.count(), headers.contains_key(header::AGE)), (StatusCode::OK, 2, false));
+    assert!(String::from_utf8_lossy(&fresh).contains("<p>fresh</p>"));
+    let (_, headers, hit) = fetch(&router, "GET", "/", &[]).await;
+    assert_eq!((runs.count(), headers.contains_key(header::AGE), hit), (2, true, fresh.clone()));
+
+    release.send(()).unwrap();
+    let (status, headers, body) = old.await.unwrap();
+    assert_eq!((status, headers.contains_key(header::AGE), body.as_ref()), (StatusCode::OK, false, &b"<p>old</p>"[..]));
+    let (status, headers, body) = fetch(&router, "GET", "/", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, fresh, "a stale fill is never served to a later reader");
+    assert_eq!(
+        (runs.count(), headers.contains_key(header::AGE)),
+        (2, true),
+        "the next GET should not run the handler and fill again"
+    );
 }
 
 /// A body's data, its trailers and whether it failed, read frame by frame.
@@ -5834,7 +5938,7 @@ async fn corten_dev_says_a_held_and_a_sent_body_each_once_for_a_route() {
 /// What `corten dev` says of a body it read as it was sent and that read whole.
 #[cfg(feature = "log")]
 const KEPT_IF_READ: &str =
-    "is Public, and a release build would keep its answer for 60 s while its store has room if it reads the body whole within the route's deadline";
+    "is Public, and a release build would keep its answer for 60 s while its store has room if it reads the body whole within the route's deadline and it still passes the write check under the store lock";
 
 /// What `corten dev` says of a body that failed as it read it.
 #[cfg(feature = "log")]
@@ -7932,8 +8036,8 @@ async fn compression_keeps_the_bytes_and_headers_for_whole_and_exact_frame_bodie
     let mut frames = Frames::new(&[], None);
     frames.length = length;
     frames.frames.extend([left, right].map(|bytes| Ok(http_body::Frame::data(bytes))));
-    let whole = finish(make(Body::from(original)), accepts).await;
-    let split = finish(make(Body::new(frames)), accepts).await;
+    let whole = finish(make(Body::from(original)), accepts, None).await;
+    let split = finish(make(Body::new(frames)), accepts, None).await;
     for res in [whole, split] {
         let (parts, body) = res.into_parts();
         assert_eq!(parts.status, StatusCode::OK);
@@ -7962,7 +8066,7 @@ async fn compression_leaves_empty_and_drained_bodies_uncoded() {
     assert_eq!(drained.frame().await.unwrap().unwrap().into_data().unwrap(), "held");
     for body in [Body::empty(), drained] {
         let res = Response::builder().header(header::CONTENT_TYPE, "text/plain").body(body).unwrap();
-        let answer = finish(res, accepts).await;
+        let answer = finish(res, accepts, None).await;
         assert_eq!(answer.status(), StatusCode::OK);
         assert_eq!(answer.headers()[header::VARY], "accept-encoding");
         assert!(!answer.headers().contains_key(header::CONTENT_ENCODING));
@@ -7983,17 +8087,17 @@ async fn tag_leaves_a_held_values_stored_form_available_to_compression() {
     let mut request = http::HeaderMap::new();
     request.insert(header::ACCEPT_ENCODING, http::HeaderValue::from_static("br, zstd"));
     let accepts = negotiate(&request);
-    assert_eq!(finish(fresh(), accepts).await.headers()[header::CONTENT_ENCODING], "zstd");
-    finish(fresh(), accepts).await;
+    assert_eq!(finish(fresh(), accepts, None).await.headers()[header::CONTENT_ENCODING], "zstd");
+    finish(fresh(), accepts, None).await;
     raw.wait_stored();
-    let stored = finish(fresh(), accepts).await;
+    let stored = finish(fresh(), accepts, None).await;
     assert_eq!(stored.headers()[header::CONTENT_ENCODING], "br");
     let stored = stored.into_body().collect().await.unwrap().to_bytes();
 
     let tagged = crate::cache::tag(fresh(), &[], None).await;
     assert_eq!(tagged.body().held().unwrap().as_ptr(), raw.as_bytes().as_ptr());
     let tag = tagged.headers()[header::ETAG].clone();
-    let sent = finish(tagged, accepts).await;
+    let sent = finish(tagged, accepts, None).await;
     assert_eq!(sent.headers()[header::CONTENT_ENCODING], "br");
     assert_eq!(sent.headers()[header::ETAG], tag);
     assert_eq!(sent.into_body().collect().await.unwrap().to_bytes(), stored);
@@ -8004,7 +8108,7 @@ async fn tag_leaves_a_held_values_stored_form_available_to_compression() {
     let shortened = original.slice(..original.len() - 1);
     assert_eq!(shortened.as_ptr(), original.as_ptr());
     *changed.body_mut() = Body::from(shortened.clone());
-    let sent = finish(changed, accepts).await;
+    let sent = finish(changed, accepts, None).await;
     assert_eq!(sent.headers()[header::CONTENT_ENCODING], "zstd");
     let coded = sent.into_body().collect().await.unwrap().to_bytes();
     assert_eq!(zstd::bulk::decompress(&coded, shortened.len()).unwrap(), shortened.as_ref());
@@ -9283,12 +9387,34 @@ fn corten_makes_its_failures_through_the_constructors_that_mark_them() {
     const OWN: &[(&str, &str, usize, &str)] = &[
         ("assets.rs", "NO_FAVICON_CACHE)]).into_response()", 1, "no icon: one 404 for everyone, public for an hour"),
         (
-            "h1/head.rs",
-            "let status = if failed { StatusCode::INTERNAL_SERVER_ERROR } else { status };",
+            "assets.rs",
+            "*res.status_mut() = if refused { StatusCode::PRECONDITION_FAILED } else { StatusCode::NOT_MODIFIED };",
             1,
-            "the 500 Corten's own connection writes in place of an interim answer, as hyper's connection writes its own: \
-             every header of the answer is dropped first, so none is left to share it \
+            "finish_match marks and settles the refusal in place after middleware \
+             (late_static_refusals_cannot_be_shared)",
+        ),
+        (
+            "assets.rs",
+            "*res.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE;",
+            1,
+            "finish_range marks and settles the refusal in place after middleware \
+             (late_static_refusals_cannot_be_shared)",
+        ),
+        (
+            "h1/head.rs",
+            "return StatusCode::INTERNAL_SERVER_ERROR;",
+            1,
+            "final_status gives the encoder and access event the same replacement for an interim answer: \
+             the encoder clears every header first, so none is left to share it \
              (`the_500_in_place_of_an_interim_answer_has_none_of_the_answer_s_headers`)",
+        ),
+        (
+            "h1.rs",
+            "self.write_last(StatusCode::SERVICE_UNAVAILABLE",
+            1,
+            "the own connection's 503 where its quiet bound ended a dropped handler: a head it writes \
+             itself with `cache-control: private, no-store` beside it, as no response is made \
+             (`a_half_close_keeps_a_quiet_bound_without_a_send_timeout`)",
         ),
         ("lib.rs", "source: error.into(), corten: false }", 1, "Error::new: a handler's own failure"),
         ("lib.rs", "source: status.canonical_reason()", 1, "Error::status: a handler's own failure"),
@@ -9307,7 +9433,6 @@ fn corten_makes_its_failures_through_the_constructors_that_mark_them() {
             "the sign-in's 500s, sent through `carried` with `marks`, which says `unshared: true` above them",
         ),
         ("router.rs", "Status(StatusCode::NOT_FOUND)", 1, "the router's 404, which `Status` marks as it answers"),
-        ("router.rs", "Status(StatusCode::METHOD_NOT_ALLOWED)", 1, "the router's 405, which `Status` marks as it answers"),
         ("security/violations.rs", "StatusCode::UNSUPPORTED_MEDIA_TYPE,", 1, "a reason, which the extractor marks as it answers"),
         ("security/violations.rs", "let refused = |_| (StatusCode::BAD_REQUEST", 1, "a reason, which the extractor marks"),
         ("security/violations.rs", "_ => Err((StatusCode::BAD_REQUEST", 1, "a reason, which the extractor marks"),

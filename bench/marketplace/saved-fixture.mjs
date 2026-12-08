@@ -1,5 +1,6 @@
 // Synthetic saved evidence for validator tests only, never benchmark results.
 import { createHash } from "node:crypto";
+import { runtimeEngine } from "../catalog/apparatus.mjs";
 import { locales, workload } from "./contract.mjs";
 import { records } from "./fixtures.mjs";
 import { browserRowsSchema, cpuSettings, inventory, passPlan, profileEncoding, rawPassName, resultSchema, sources, stageAggregate, timedProfilesFor } from "./run-contract.mjs";
@@ -9,7 +10,7 @@ import { boundedQualificationProbes, qualificationProbes } from "./qualification
 import { splitApps } from "./run-contract.mjs";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { browserAcceptEncoding, codingCategories, evidenceVersion, k6Image, loadCommand, loadEnvironment, nodeImage, upstreamInterpretation } from "./raw-contract.mjs";
+import { browserAcceptEncoding, codingCategories, evidenceVersion, k6Image, loadCommand, loadEnvironment, nodeImage, producerEvidence, runtimeObservationsFile, runtimeObservationsSchema, upstreamInterpretation } from "./raw-contract.mjs";
 import { k6Provenance } from "../load-tool.mjs";
 
 export function summaryFixture(commit, { historical = false, schema = resultSchema, whole = schema === browserRowsSchema } = {}) {
@@ -191,6 +192,16 @@ export function writeSavedFixture(folder, commit, tree, options) {
   write("host.txt", `Synthetic test kernel\nmodel name : ${s.host.cpu}\n${s.host.onlineCpus}\n`);
   write("fixture.json", JSON.stringify(records()));
   const cleanupStart = Math.max(...Object.values(s.apps).flatMap((a) => Object.values(a.runs).flatMap((runs) => runs.map((r) => Date.parse(r.finishedAt))))) + 1000;
+  if (producerEvidence(tree, { browserRows: v7 }).runtimeObservations) {
+    const apps = Object.fromEntries(s.options.apps.map((app) => {
+      const entry = s.apps[app];
+      entry.runtimeObservation = app === "nextjs" ? { status: "observed", imageId: entry.imageId, engine: "node", version: "26.13.1" }
+        : { status: "unavailable", reason: runtimeEngine(app) ? "probe-failed" : "no-runtime-probe" };
+      return [app, { imageId: entry.imageId, observation: entry.runtimeObservation }];
+    }));
+    write(runtimeObservationsFile, { schema: runtimeObservationsSchema, commit, runId: s.runId,
+      startedAt: new Date(cleanupStart - 500).toISOString(), finishedAt: new Date(cleanupStart - 100).toISOString(), apps });
+  }
   write("cleanup.json", { evidenceVersion, runId: s.runId, startedAt: new Date(cleanupStart).toISOString(), finishedAt: new Date(cleanupStart + 1000).toISOString(), created: resources, removed: resources, remaining: { containers: "", networks: "" } });
   write("summary.json", s);
   return s;

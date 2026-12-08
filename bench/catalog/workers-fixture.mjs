@@ -71,13 +71,13 @@ export function syntheticDocumentHeaders(catalog, source) {
       "cross-origin-opener-policy": "same-origin", "permissions-policy": "geolocation=()", "cache-control": "no-store" })
       .map(([name, value]) => ({ name, value })) }));
 }
-export function workerRound(failure = null, { historical = false, wideGenerator = false } = {}) {
+export function workerRound(failure = null, { historical = false, wideGenerator = false, schema = workerRawSchema, index = true } = {}) {
   const f = legacyRound(failure, { wideGenerator, historical }), s = f.summary, initial = Date.parse(s.startedAt);
   if (!historical) s.group = groupDescriptor("catalog-page");
   const catalog = records();
-  s.savedEvidence.schema = workerRawSchema; s.measurement.apparatus = apparatus; s.measurement.upstreamMemoryBytes = 512 * 2 ** 20;
+  s.savedEvidence.schema = schema; s.measurement.apparatus = apparatus; s.measurement.upstreamMemoryBytes = 512 * 2 ** 20;
   f.put("upstream.log", "");
-  const proof = JSON.stringify(sourceProof(s.commit)); f.put("apparatus-source.json", proof); s.savedEvidence.apparatusSourceSha256 = digest(proof);
+  const proof = JSON.stringify(sourceProof(s.commit, schema)); f.put("apparatus-source.json", proof); s.savedEvidence.apparatusSourceSha256 = digest(proof);
   function command(info) {
     info.command = workerCommand; info.path = "docker-entrypoint.sh"; info.args = workerCommand;
   }
@@ -213,7 +213,8 @@ export function workerRound(failure = null, { historical = false, wideGenerator 
         command: ["node", "/bench/catalog/cold.mjs", `http://${appName}:8080`, "/catalog/record_1", String(s.options.startupTimeout)] });
     }
   }
-  indexRound(f); return f;
+  if (index) indexRound(f);
+  return f;
 }
 
 export function indexRound(f) {

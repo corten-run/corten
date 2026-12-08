@@ -1,0 +1,1 @@
+- Refresh the Astro benchmark app's Node declarations to 24.19.4 without changing its Astro or Node adapter versions. This also exercises the CI reuse from [#2704 Standalone Node benchmark dependency updates rebuild both framework Rust CI lanes](https://github.com/corten-run/corten/issues/2704).

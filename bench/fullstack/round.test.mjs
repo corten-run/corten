@@ -1,18 +1,20 @@
 // Tests for round.mjs: node --test bench/fullstack/round.test.mjs (npm run check runs it).
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, rmdirSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
+import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
 import { allApps as apps } from "./apps.mjs";
 import { admitCount, beginCount, checkCountCollection, countFinish, countIdentity, readCount } from "./count-admission.mjs";
 import { acknowledgments, countRow, measurePerfCounts, parsePerCpuCounts, parsePerfCounts, passEvents, perfCountArgs, perfProbeArgs, PROBE_SETS, probeVerdict, runBounded, selectedCpus, UnconfirmedPerf } from "./count-perf.mjs";
 import { maxPasses } from "./passes.mjs";
 import { roundsIn } from "./trend.mjs";
-import { appendLine, browserSuite, buildBudgetMinutes, buildStep, buildsLeft, calls, clearAfterCustody, compiledFirst, countHalt, countRestartError, fixtureError, fullstackHours, hostOnlyFile, hoursFor, launchLock, mayStart, outputReleaseMs, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, resumeAt, roundNameError, runSteps, snapshotsEnded, startMinutes, startSettled, startUnit, steps, stepsUntil, superviseCall, takeLaunch, unit, unitSnapshot } from "./round.mjs";
+import { appendLine, browserSuite, buildBudgetMinutes, buildStep, buildsLeft, calls, clearAfterCustody, compiledFirst, countHalt, countRestartError, fixtureError, fullstackHours, hostOnlyFile, hoursFor, launchLock, mayStart, outputReleaseMs, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, resumeAt, roundNameError, roundOutputTarArgs, runSteps, snapshotsEnded, startMinutes, startSettled, startUnit, steps, stepsUntil, superviseCall, takeLaunch, unit, unitSnapshot, uploadedSourceDirty } from "./round.mjs";
 
 test("a new round starts at its first step, or at from", () => {
   assert.deepEqual(resumeAt(""), { ended: null, skip: null, app: null, next: "cold-start", boots: 0, built: [] });
@@ -674,11 +676,73 @@ test("droplet.mjs uploads none of a round's progress files or logs from the work
   for (const member of ["./bench/fullstack/round.mjs", "./bench/fullstack/results-r1.progress.bak", "./bench/browser/results-r1.log", "./bench/fullstack/results/r1/run.log", "./x/bench/fullstack/results-r1.progress"]) assert.ok(!hostOnlyFile(member), member);
 });
 
+test("local round files do not mark the uploaded source tree dirty", (t) => {
+  const scratch = mkdtempSync(join(tmpdir(), "round-local-status-"));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const root = join(scratch, "tree");
+  const env = fixtureGitEnv({ GIT_CONFIG_GLOBAL: join(scratch, "global-config"), GIT_CONFIG_NOSYSTEM: "1", TAR_OPTIONS: "" });
+  const run = (/** @type {string} */ program, /** @type {string[]} */ ...args) => {
+    const result = spawnSync(program, args, {
+      cwd: root, env, encoding: "utf8", timeout: 10_000,
+    });
+    assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+    return result.stdout.trim();
+  };
+  const git = (/** @type {string[]} */ ...args) => run("git", ...args);
+  const source = "bench/fullstack/source.mjs";
+  for (const suite of ["fullstack", "live"]) {
+    const dir = join(root, "bench", suite);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "source.mjs"), "// source\n");
+  }
+  git("init", "-q");
+  git("config", "core.ignoreCase", "true");
+  git("config", "status.showUntrackedFiles", "no");
+  git("add", ".");
+  git("-c", "user.name=Round fixture", "-c", "user.email=round@example.invalid",
+    "-c", "commit.gpgsign=false", "commit", "-qm", "source inputs");
+  const inputs = { ...env, GIT_ICASE_PATHSPECS: "1" };
+  const roundFiles = ["bench/fullstack/results-r1.progress", "bench/fullstack/results-.log",
+    "bench/fullstack/results-nested/output.log", "bench/fullstack/results-r1.log/other.txt",
+    "bench/live/results-l1.log", "bench/live/results-l1.progress"];
+  const otherFiles = ["bench/fullstack/results-r1.progress.bak", "bench/fullstack/results-r2.LOG",
+    "bench/live/Results-r3.progress", "bench/fullstack/fixtures/results-r1.log", "bench/live/source fixture.log"];
+  const put = (/** @type {string} */ path) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), "local output\n");
+  };
+  for (const path of roundFiles) put(path);
+  assert.equal(uploadedSourceDirty(root, inputs), false);
+  assert.equal(uploadedSourceDirty(root, { ...inputs, TAR_OPTIONS: "--no-wildcards" }), true);
+  for (const path of otherFiles) {
+    put(path);
+    assert.equal(uploadedSourceDirty(root, inputs), true, path);
+    rmSync(join(root, path));
+  }
+  for (const path of otherFiles) put(path);
+  const archive = "../upload.tar";
+  run("tar", "-cf", archive, ...roundOutputTarArgs, "--exclude=./.git", ".");
+  const members = run("tar", "-tf", archive).split(/\r?\n/).map(path => path.replace(/^\.\//, ""));
+  for (const path of roundFiles) assert.ok(!members.includes(path), path);
+  for (const path of otherFiles) assert.ok(members.includes(path), path);
+  for (const path of otherFiles) rmSync(join(root, path));
+  writeFileSync(join(root, source), "// changed source\n");
+  assert.equal(uploadedSourceDirty(root, inputs), true);
+  writeFileSync(join(root, source), "// source\n");
+  const staged = "bench/fullstack/results-staged.log";
+  const renamed = "bench/fullstack/results-staged.LOG";
+  put(staged);
+  git("add", "--", staged);
+  renameSync(join(root, staged), join(scratch, "rename"));
+  renameSync(join(scratch, "rename"), join(root, renamed));
+  assert.equal(uploadedSourceDirty(root, inputs), true, "a staged round file renamed on disk still counts");
+});
+
 test("droplet.mjs on a reused droplet holds the round's launch from its custody check through its unit's start, clears what that round left only under it, and uploads no progress file", { skip: process.platform === "win32" && "stands in for ssh with a shell script" }, async (t) => {
   const root = mkdtempSync(join(tmpdir(), "relaunch-droplet-"));
   try {
     // droplet.mjs and what it imports, in a tree of their own with a fixture, so the launch
-    // uploads (with the real tar) only that tree. The tree is dirty: it has a progress file saying
+    // uploads (with the real tar) only that tree. The tree has a local progress file saying
     // the round finished and a log saying it is all done, as a local round would leave.
     const tree = join(root, "tree");
     const fullstack = join(tree, "bench", "fullstack");
@@ -774,12 +838,12 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
     const target = () => { try { return readlinkSync(lock); } catch { return null; } };
     // With `fast`, droplet.mjs waits no minute between the tries of a step (its retry).
     const fastTimers = `data:text/javascript,${encodeURIComponent("const wait = globalThis.setTimeout; globalThis.setTimeout = (f, ms, ...a) => wait(f, ms === 60_000 ? 0 : ms, ...a);")}`;
-    /** @typedef {{ progress?: string | null, extra?: string[], hook?: string, held?: string, fake?: Record<string, string>, fast?: boolean, create?: boolean, detach?: boolean, log?: string, collect?: boolean }} Setup */
+    /** @typedef {{ progress?: string | null, extra?: string[], hook?: string, held?: string, fake?: Record<string, string>, fast?: boolean, create?: boolean, detach?: boolean, log?: string, collect?: boolean, stamped?: boolean }} Setup */
     // Lays out the droplet for a launch and returns droplet.mjs's arguments and environment. With
     // `create`, the launch creates its droplet (doctl's stand-in) rather than reusing it with --host.
     // With `collect`, it is a --collect of the round, which finds the droplet DigitalOcean lists
     // under the round's name, as one this run created, and so may delete it.
-    const prepare = (/** @type {Setup} */ { progress = null, extra = [], hook, held, fake = {}, fast = false, create = false, detach = true, log = "the droplet's own log\n", collect = false }) => {
+    const prepare = (/** @type {Setup} */ { progress = null, extra = [], hook, held, fake = {}, fast = false, create = false, detach = true, log = "the droplet's own log\n", collect = false, stamped = true }) => {
       rmSync(remote, { recursive: true, force: true });
       mkdirSync(join(remote, "bench", "bench", "fullstack"), { recursive: true });
       mkdirSync(join(remote, "systemd"), { recursive: true });
@@ -788,6 +852,10 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       writeFileSync(join(remote, "cgroup", "cgroup.controllers"), "cpu io memory pids\n");
       writeFileSync(remoteLog, log);
       if (progress !== null) writeFileSync(remoteProgress, progress);
+      if (extra.includes("--from") && !create && stamped) {
+        writeFileSync(join(dirname(remoteLog), ".build-source"), "a".repeat(64) + "\n");
+        writeFileSync(join(dirname(remoteLog), "round.mjs"), "previously extracted source\n");
+      }
       if (held) {
         mkdirSync(join(remote, "lock"));
         symlinkSync(held, lock);
@@ -851,6 +919,16 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       assert.ok(ok.started, label(extra));
       assert.equal(ok.progress, null, label(extra));
       assert.ok(existsSync(join(remote, "bench", "bench", "fullstack", "round.mjs")), label(extra));
+      const stamp = readFileSync(join(dirname(remoteLog), ".build-source"), "utf8");
+      if (extra.length) {
+        assert.equal(stamp, "a".repeat(64) + "\n");
+        assert.equal(readFileSync(join(dirname(remoteLog), "round.mjs"), "utf8"), "previously extracted source\n");
+        assert.ok(!ok.calls.some((call) => call.startsWith("scp ") || call.includes("tar -xzf src.tgz")));
+        assert.match(readFileSync(join(remote, "bench", "round-r1.sh"), "utf8"), /CONFORM_IMAGES_FROM=unknown(?: |\n)/);
+      } else {
+        const upload = readFileSync(join(remote, "bench", "src.tgz"));
+        assert.equal(stamp, createHash("sha256").update(upload).digest("hex") + "\n");
+      }
       assert.equal(readFileSync(remoteLog, "utf8"), extra.length ? "the droplet's own log\n" : "", label(extra));
       assert.equal(target(), null, label(extra));
       assert.ok(!existsSync(`${lock}.cleared`), label(extra));
@@ -859,6 +937,15 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       assert.ok(changes.length >= 5, label(extra));
       for (const c of changes.slice(1)) assert.ok(c.includes("no longer holds"), `${label(extra)}: ${c.slice(0, 200)}`);
     }
+    const unstamped = launch({ progress: unfinished(other), extra: ["--from", "count"], stamped: false });
+    assert.notEqual(unstamped.status, 0, unstamped.stdout);
+    assert.match(unstamped.stderr, /Cannot resume without a stamped source upload/);
+    notStarted(unstamped, "unstamped");
+    assert.equal(unstamped.progress, unfinished(other));
+    const otherSuite = launch({ extra: ["--suite", "browser", "--from", "browser"] });
+    assert.notEqual(otherSuite.status, 0, otherSuite.stdout);
+    assert.match(otherSuite.stderr, /--from is only for a full-stack round/);
+    assert.deepEqual(otherSuite.calls, []);
     // Another launch holds the lock (or a stopped one left it): refused before the unit is even
     // stopped, with how to clear it, and the lock is left as it is.
     const held = launch({ progress: unfinished(other), held: "another-launch" });
@@ -1445,6 +1532,190 @@ function importClosure(/** @type {string} */ entry) {
   visit(entry);
   return [...seen];
 }
+
+test("standalone build rounds refuse to mix source commits or build budgets", () => {
+  const root = mkdtempSync(join(tmpdir(), "build-round-"));
+  try {
+    const checkout = resolve(import.meta.dirname, "../..");
+    const extract = join(root, "extracted");
+    const source = join(import.meta.dirname, "build.mjs");
+    for (const file of [...importClosure(source),
+      join(import.meta.dirname, "apps/fastapi/templates/item.html"),
+      join(import.meta.dirname, "apps/fastapi/.dockerignore"),
+      join(import.meta.dirname, "apps/gin/Dockerfile"),
+      join(import.meta.dirname, "apps/gin/views.templ"),
+      join(checkout, "examples/card-market/src/views/alert.rs"),
+      join(import.meta.dirname, "apps/express/views/item.ejs")]) {
+      const copy = join(root, relative(checkout, file));
+      mkdirSync(dirname(copy), { recursive: true });
+      copyFileSync(file, copy);
+    }
+    const gitEnv = fixtureGitEnv();
+    const git = (/** @type {string[]} */ args) => {
+      const r = spawnSync("git", args, { cwd: root, env: gitEnv, encoding: "utf8", timeout: 10_000 });
+      assert.equal(r.status, 0, r.stderr);
+    };
+    git(["init", "-q"]);
+    git(["add", "."]);
+    const commit = ["-c", "user.name=Build fixture", "-c", "user.email=build@example.invalid",
+      "-c", "commit.gpgsign=false", "commit", "-qm"];
+    git([...commit, "initial inputs"]);
+    // These are deliberately not versioned and must not change the archived Docker inputs.
+    writeFileSync(join(root, ".git/info/attributes"), "bench/fullstack/apps/fastapi/.dockerignore export-ignore\n");
+    const globalAttributes = join(root, "global-attributes");
+    const globalConfig = join(root, "global-config");
+    writeFileSync(globalAttributes, "bench/fullstack/apps/gin/Dockerfile export-ignore\n");
+    git(["config", "--file", globalConfig, "core.attributesFile", globalAttributes]);
+    // Load the real CLI, with only Docker replaced: nothing can build or remove a real image.
+    const fakeDocker = "data:text/javascript;base64," + Buffer.from(`
+      import { appendFileSync, existsSync } from "node:fs";
+      import { dirname, join } from "node:path";
+      import { spawn, spawnSync } from "node:child_process";
+      import { mock } from "node:test";
+      mock.module("node:child_process", { exports: { spawn, spawnSync(command, args, options) {
+        if (command === "tar" && Object.keys(options.env).some(key => key.toUpperCase() === "TAR_OPTIONS")) {
+          throw new Error("Extraction inherited TAR_OPTIONS");
+        }
+        if (command === "tar" && process.env.BUILD_TAR_FAIL) {
+          appendFileSync(process.env.BUILD_TRACE, "tar scratch: " + dirname(args.at(-1)) + "\\n");
+          return { status: 2, stdout: "", stderr: "fixture extraction failure" };
+        }
+        if (command !== "docker") return spawnSync(command, args, options);
+        appendFileSync(process.env.BUILD_TRACE, args[0] + "\\n");
+        if (args[0] === "build" && args.includes("bb-fastapi:src")) {
+          const context = args.at(-1);
+          appendFileSync(process.env.BUILD_TRACE, "fastapi context: tracked=" + existsSync(join(context, "templates/item.html")) +
+            " untracked=" + existsSync(join(context, "templates/untracked-note.txt")) +
+            " ignore=" + existsSync(join(context, ".dockerignore")) + "\\n");
+        }
+        if (args[0] === "build" && args.includes("bb-corten:src")) {
+          const context = args.at(-1);
+          appendFileSync(process.env.BUILD_TRACE, "root context: " + existsSync(join(context, "examples/card-market/src/views/alert.rs")) +
+            " local git: " + existsSync(join(context, ".git")) + "\\n");
+        }
+        if (args[0] === "build" && args.includes("--target") && args.includes("bb-tools-gin")) {
+          const context = args.at(-1);
+          appendFileSync(process.env.BUILD_TRACE, "tools stage: Dockerfile=" + existsSync(join(context, "Dockerfile")) +
+            " untracked=" + existsSync(join(context, "untracked-tool-note.txt")) + "\\n");
+        }
+        const info = { "{{.NCPU}}": "8", "{{.MemTotal}}": "17179869184", "{{.Driver}}": "overlayfs" };
+        const stdout = args[0] === "info" ? info[args[2]] :
+          args[0] === "start" ? "BENCH ms 100\\nBENCH cpuUsec 100000\\nBENCH anonPeakBytes 1048576\\n" :
+          args[0] === "container" ? "1024" : "";
+        if (stdout === undefined) throw new Error("Unexpected Docker info probe");
+        return { status: 0, stdout, stderr: "" };
+      } } });
+    `).toString("base64");
+    const trace = join(root, "calls.txt");
+    const result = join(root, "bench/fullstack/results/local-test/build.json");
+    const run = (/** @type {string} */ app, /** @type {string} */ cores = "0-3", directory = root, failTar = false) => {
+      writeFileSync(trace, "");
+      return spawnSync(process.execPath, ["--experimental-test-module-mocks", "--import", fakeDocker,
+        join(directory, relative(checkout, source)), "local-test", app, "2"], {
+        cwd: directory, encoding: "utf8", timeout: 15_000,
+        env: { ...gitEnv, GIT_CONFIG_GLOBAL: globalConfig, GIT_ATTR_SOURCE: "HEAD",
+          BENCH_TIER: "defaults", BENCH_EDGE: "", BENCH_APPS: "corten,fastapi,express",
+          BENCH_BUILD_CPUS: cores, BENCH_BUILD_SCALE: "", BENCH_DOCKER_REBUILD_APPS: "", BUILD_TRACE: trace,
+          TAR_OPTIONS: "--exclude=item.html", BUILD_TAR_FAIL: failTar ? "1" : "" },
+      });
+    };
+    writeFileSync(join(root, "bench/fullstack/apps/fastapi/templates/untracked-note.txt"), "local notes\n");
+    writeFileSync(join(root, "bench/fullstack/apps/gin/untracked-tool-note.txt"), "local stage notes\n");
+    const first = run("fastapi");
+    assert.equal(first.status, 0, first.stderr);
+    assert.match(readFileSync(trace, "utf8"), /fastapi context: tracked=true untracked=false ignore=true/);
+    assert.equal(JSON.parse(readFileSync(result, "utf8")).fastapi.complete, true);
+    assert.equal(JSON.parse(readFileSync(result, "utf8")).fastapi.inputs.contextSource, "git-archive/v1");
+    const initial = readFileSync(result, "utf8");
+    const incompatible = (/** @type {ReturnType<typeof run>} */ r) => {
+      assert.equal(r.status, 1, r.stderr);
+      assert.match(r.stderr, /different build inputs; use a new round name/);
+      assert.doesNotMatch(readFileSync(trace, "utf8"), /\b(?:rmi|build|create|start)\b/);
+    };
+    incompatible(run("express", "2-5"));
+    assert.equal(readFileSync(result, "utf8"), initial);
+    const prior = JSON.parse(initial);
+    delete prior.fastapi.inputs.contextSource;
+    writeFileSync(result, JSON.stringify(prior));
+    incompatible(run("express"));
+    assert.equal(readFileSync(result, "utf8"), JSON.stringify(prior));
+    writeFileSync(result, initial);
+    const missingContext = run("drogon");
+    assert.equal(missingContext.status, 1, missingContext.stderr);
+    assert.match(missingContext.stderr, /Could not read the build checkout/);
+    assert.doesNotMatch(readFileSync(trace, "utf8"), /\b(?:rmi|build|create|start)\b/);
+    assert.equal(readFileSync(result, "utf8"), initial);
+    const extractFailure = run("express", "0-3", root, true);
+    assert.equal(extractFailure.status, 1, extractFailure.stderr);
+    assert.match(extractFailure.stderr, /Could not extract the committed build contexts/);
+    const extractTrace = readFileSync(trace, "utf8");
+    assert.doesNotMatch(extractTrace, /^(?:rmi|build|create|start)$/m);
+    const failedScratch = /^tar scratch: (.+)$/m.exec(extractTrace)?.[1];
+    assert.ok(failedScratch && !existsSync(failedScratch), "failed extraction must remove its scratch directory");
+    assert.equal(readFileSync(result, "utf8"), initial);
+    const staged = run("corten,gin");
+    assert.equal(staged.status, 0, staged.stderr);
+    assert.match(readFileSync(trace, "utf8"), /root context: true local git: false/);
+    assert.match(readFileSync(trace, "utf8"), /tools stage: Dockerfile=true untracked=false/);
+    writeFileSync(result, initial);
+    const compatible = run("express");
+    assert.equal(compatible.status, 0, compatible.stderr);
+    const together = readFileSync(result, "utf8");
+    assert.deepEqual(Object.keys(JSON.parse(together)), ["fastapi", "express"]);
+    git([...commit, "other checkout", "--allow-empty"]);
+    incompatible(run("fastapi"));
+    assert.equal(readFileSync(result, "utf8"), together);
+    const legacy = JSON.stringify({ fastapi: { complete: true } });
+    writeFileSync(result, legacy);
+    incompatible(run("express"));
+    assert.equal(readFileSync(result, "utf8"), legacy);
+    writeFileSync(result, "{");
+    const malformed = run("express");
+    assert.equal(malformed.status, 1, malformed.stderr);
+    assert.match(malformed.stderr, /saved build results cannot be read/);
+    assert.equal(readFileSync(result, "utf8"), "{");
+    const view = "bench/fullstack/apps/express/views/item.ejs";
+    const input = join(root, view);
+    const clean = readFileSync(input);
+    writeFileSync(input, Buffer.concat([clean, Buffer.from("\n")]));
+    const dirty = run("express");
+    assert.equal(dirty.status, 1, dirty.stderr);
+    assert.match(dirty.stderr, /checkout without tracked changes/);
+    assert.equal(readFileSync(trace, "utf8"), "");
+    // An extracted launcher tree need not contain Git metadata, even under another checkout.
+    for (const file of [...importClosure(source).map((f) => relative(checkout, f)), view,
+      "bench/fullstack/apps/fastapi/templates/item.html"]) {
+      const dest = join(extract, file);
+      mkdirSync(dirname(dest), { recursive: true });
+      copyFileSync(join(checkout, file), dest);
+    }
+    const archiveRun = run("express", "0-3", extract);
+    assert.equal(archiveRun.status, 0, archiveRun.stderr);
+    const archiveResult = join(extract, relative(root, result));
+    const unbound = readFileSync(archiveResult, "utf8");
+    assert.equal(JSON.parse(unbound).express.inputs.commit, null);
+    assert.equal(Object.hasOwn(JSON.parse(unbound).express.inputs, "contextSource"), false);
+    const unboundResume = run("fastapi", "0-3", extract);
+    assert.equal(unboundResume.status, 1, unboundResume.stderr);
+    assert.match(unboundResume.stderr, /no source identity/);
+    assert.equal(readFileSync(archiveResult, "utf8"), unbound);
+
+    const stamp = join(extract, "bench/fullstack/.build-source");
+    writeFileSync(archiveResult, "{}");
+    writeFileSync(stamp, "a".repeat(64) + "\n");
+    const firstApp = run("fastapi", "0-3", extract);
+    assert.equal(firstApp.status, 0, firstApp.stderr);
+    const nextApp = run("express", "0-3", extract);
+    assert.equal(nextApp.status, 0, nextApp.stderr);
+    const bound = readFileSync(archiveResult, "utf8");
+    assert.equal(JSON.parse(bound).express.inputs.uploadSha256, "a".repeat(64));
+    writeFileSync(stamp, "b".repeat(64) + "\n");
+    incompatible(run("express", "0-3", extract));
+    assert.equal(readFileSync(archiveResult, "utf8"), bound);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 const stepEvent = (/** @type {string} */ line) => {
   const [, step = "", what] = line.split(" ");
@@ -2228,6 +2499,33 @@ test("the summary says which load each key's kernel instructions are from: a sec
     assert.ok(lines.some((l) => l.startsWith("| corten/json |") && l.includes("kernel over the same load") && !l.includes("second")), result.stdout);
     assert.ok(lines.some((l) => l.startsWith("| corten/page/api |") && l.includes("kernel over the same load in some runs, a second in others")), result.stdout);
     assert.ok(!result.stdout.includes("kernel over its second"), result.stdout);
+  } finally {
+    assert.equal(dirname(dir), join(here, "results"));
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the Fullstack summary distinguishes unavailable browser heap from a measured zero", () => {
+  const here = import.meta.dirname;
+  const dir = mkdtempSync(join(here, "results", "browser-heap-test-"));
+  const round = relative(join(here, "results"), dir);
+  try {
+    const heap = (/** @type {string} */ profile, /** @type {unknown[]} */ values) =>
+      values.map((jsHeapUsedMB) => ({ profile, app: "corten", sortWorked: true, jsHeapUsedMB }));
+    writeFileSync(join(dir, "browser.json"), JSON.stringify([
+      ...heap("missing", [undefined, null, "12.4", -1]),
+      ...heap("zero", [0]),
+      ...heap("partial", [null, null, null, null, 2.26]),
+    ]));
+    const result = spawnSync(process.execPath, [join(here, "summarize.mjs"), round], { encoding: "utf8", windowsHide: true, timeout: 15_000, env: { ...process.env, BENCH_TIER: "defaults", BENCH_APPS: "corten" } });
+    assert.equal(result.status, 0, result.stderr);
+    const { browser } = JSON.parse(readFileSync(join(dir, "summary.json"), "utf8"));
+    assert.equal(browser["missing/corten"].heapMB.med, null);
+    assert.equal(browser["missing/corten"].n, 4);
+    assert.equal(browser["zero/corten"].heapMB.med, 0);
+    assert.equal(browser["partial/corten"].heapMB.med, 2.3);
+    assert.match(result.stdout, /^\| missing\/corten \|.*\| heap unavailable \| ok \|/m);
+    assert.match(result.stdout, /^\| zero\/corten \|.*\| heap 0 MB \| ok \|/m);
   } finally {
     assert.equal(dirname(dir), join(here, "results"));
     rmSync(dir, { recursive: true, force: true });

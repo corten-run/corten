@@ -4,10 +4,11 @@ import { readFile, readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
+import { isDeepStrictEqual } from "node:util";
 import { coverage } from "../workloads/evidence.mjs";
 import { contractSha256, selectedApps } from "../workloads/registry.mjs";
 import { recordedInventory, portFor, scenarios, settingsFor, workloadFor } from "./native.mjs";
-import { verifyArtifact } from "./parity.mjs";
+import { liveRuntimeBinding, verifyArtifact } from "./parity.mjs";
 import { fanoutProfile, fanoutTeardownRefusals, verifyFanout } from "./fanout.mjs";
 
 // A stopped run can retain a non-empty prefix, never a reordered/substituted
@@ -17,7 +18,7 @@ export function retainedPrefix(files, expected, stopped, label) {
   assert.deepEqual(files.map((r) => r.file), stopped ? expected.slice(0, files.length) : expected, label);
 }
 
-export async function verifyRound(directory) {
+export async function verifyRound(directory, { isolatedRuntimeSources } = {}) {
   if (directory instanceof URL) directory = fileURLToPath(directory);
   const inspectedJson = new Set();
   const json = async (file) => { inspectedJson.add(file); return JSON.parse(await readFile(join(directory, file), "utf8")); };
@@ -26,6 +27,17 @@ export async function verifyRound(directory) {
   const sourceDiff = gunzipSync(await readFile(join(directory, "source.diff.gz")), { maxOutputLength: 16 * 1024 * 1024 });
   assert.equal(createHash("sha256").update(sourceDiff).digest("hex"), plan.diffSha256, "saved source diff changed");
   assert.ok(["native-live-plan/v1", "native-live-plan/v2"].includes(plan.schema));
+  const observedRuntimes = Object.hasOwn(plan, "runtimeObservations") ? new Map() : null;
+  if (observedRuntimes) {
+    assert.ok(plan.runtimeObservations === true && plan.schema === "native-live-plan/v2", "invalid Live runtime observation option");
+    if (plan.isolated) {
+      assert.ok(isolatedRuntimeSources !== undefined && isDeepStrictEqual(plan.runtimeObservationSources, isolatedRuntimeSources),
+        "isolated Live runtime observations differ from the bound sources");
+    } else assert.equal(isolatedRuntimeSources, undefined, "bound isolated Live runtime observations require isolation");
+    assert.ok(plan.code?.runtimeObservations === liveRuntimeBinding(plan), "Live runtime observation plan binding differs");
+  } else assert.ok(isolatedRuntimeSources === undefined && !Object.hasOwn(plan, "runtimeObservationSources")
+    && !Object.hasOwn(plan.code ?? {}, "runtimeObservations"),
+    "unrequested Live runtime observation sources");
   const inventoryVersion = plan.schema === "native-live-plan/v1" ? 1 : 2;
   assert.equal(plan.contractSha256, contractSha256(plan.group));
   assert.deepEqual(plan.apps, selectedApps(plan.group), "selected app disappeared");
@@ -80,7 +92,7 @@ export async function verifyRound(directory) {
         assert.equal(artifact.scenario, scenarios(plan.group)[i]);
         assert.equal(artifact.profile ?? "bounded", profile);
         assert.equal(artifact.provenance.commit, plan.commit);
-        assert.deepEqual(artifact.provenance.code, plan.code);
+        assert.deepEqual(artifact.provenance.code, plan.code, "native scenario code differs from the plan");
         assert.equal(artifact.provenance.diffSha256, plan.diffSha256);
         if (artifacts.length) assert.deepEqual(artifact.provenance, artifacts[0].provenance,
           "qualification scenario provenance differs from the measured native instance");
@@ -156,6 +168,12 @@ export async function verifyRound(directory) {
       assert.equal(cell.measurement, "not-run");
       assert.equal(cell.measurementArtifact, undefined);
     }
+    if (observedRuntimes && qualified.length) {
+      const { imageId, containerId } = qualified[0].provenance;
+      const notReached = Boolean(startupFailure) || artifacts.length < plan.scenarios.length || teardownRefused
+        || Boolean(expectsMeasurement && measuredCount < fanoutProfile.clients.length);
+      observedRuntimes.set(entry.app, { imageId, containerId, notReached, interrupted: cancelled || notReached });
+    }
     if (cancelled && supported) {
       const scenarios = plan.scenarios.slice(artifacts.length);
       const clients = expectsMeasurement ? fanoutProfile.clients.slice(measuredCount) : [];
@@ -182,11 +200,18 @@ export async function verifyRound(directory) {
   for (const name of names) if (/-(artifacts|measurements|failure)\.json$/.test(name)) {
     assert.ok(inspectedJson.has(name), `uninspected retained native manifest/failure: ${name}`);
   }
+  const runtimeFile = "runtime-observations.json";
+  let runtimeObservations;
+  if (observedRuntimes) {
+    assert.ok(names.has(runtimeFile), "missing Live runtime observations");
+    const { verifyLiveRuntimeReceipt } = await import("./runtime-observations.mjs");
+    runtimeObservations = verifyLiveRuntimeReceipt(await json(runtimeFile), plan, observedRuntimes);
+  } else assert.ok(!names.has(runtimeFile), "unrequested Live runtime observations");
   return { group: plan.group, passed: passedApps, measured: measuredApps, unqualified,
     inspected: [...inspected], missing: plan.apps.filter((a) => !passedApps.includes(a)),
     readyForLoad: !cancelled && capturedInventory.every((r) => r.implementation === "implemented" && passedApps.includes(r.app)
       && (!plan.measurement || measuredApps.includes(r.app))),
-    ...(cancelled ? { cancelled, notAttempted } : {}) };
+    ...(cancelled ? { cancelled, notAttempted } : {}), ...(observedRuntimes ? { runtimeObservations } : {}) };
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   assert.ok(process.argv[2], "usage: node bench/live/verify.mjs <artifact-directory>");

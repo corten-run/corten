@@ -29,9 +29,9 @@ import { lateHomeFailure, replayCanceledHomeClose, replayLateHomeTail } from "./
 import { classifyNoJSRequests, validatePlatformRetirement } from "./lifecycle.mjs";
 import { PlatformLifecycle } from "./lifecycle.mjs";
 import { installResourceObserver, ResourceAudit } from "./resources.mjs";
-import { beginBindingWindow, finishBindingWindow } from "./binding-window.mjs";
+import { beginBindingWindow, finishBindingWindow, nuxtActionWriteEndpoint } from "./binding-window.mjs";
 import { runJourney } from "./journey.mjs";
-import { oldHomeCancellation, replayCortenActionResources, replayJSReplacement } from "./document-navigation.mjs";
+import { oldHomeCancellation, replayCortenActionResources, replayDocumentNavigation, replayJSReplacement, usesReplacementDocumentResources } from "./document-navigation.mjs";
 import { nuxtSubmitMissing } from "./navigation.mjs";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../.."), script = join(repo, "bench/fullstack-browser/verify.mjs");
@@ -244,16 +244,21 @@ test("production saved replay closes sealed cell roots and unbound DOM transcrip
 });
 
 async function documentFixture(profile, check, {
-  app = "react-router", busyLanding = false, lateLanding = false, lateDetached = false, afterCutoff = false, closeRequest = false,
-  owner, observation, runtimeLanding = null, runtimeActions = false,
+  app = "corten", busyLanding = false, lateLanding = false, lateDetached = false, afterCutoff = false, closeRequest = false,
+  owner, observation, runtimeLanding = null, runtimeActions = false, leptosFault = null,
 } = {}) {
   const upstream = createUpstream({}), sessions = new Map(), locale = labels[profile.locale];
+  const cleanupHref = usesReplacementDocumentResources(app) ? "/?marketplace-cleanup=1" : "/";
+  const exactDocument = profile.js && cleanupHref !== "/";
   const runtime = runtimeLanding && readFileSync(join(repo, "crates/corten/js/dist/corten.js"));
   const runtimeTags = '<meta name="corten-scripts" content="/assets/"><meta name="corten-shell" content="fixture"><script type="module" src="/runtime.js"></script>';
-  const assets = '<link rel="stylesheet" href="/fixture.css">'
+  const styles = '<link rel="stylesheet" href="/fixture.css">';
+  const assets = styles
     + (app === "nuxt" ? '<script type="application/json" id="__NUXT_DATA__">[]</script>'
-      : app === "corten" ? '<script type="application/json">{"corten":{}}</script>' : '<script>window.__reactRouter = {};</script>')
-    + (profile.js ? '<script defer src="/fixture.js"></script>' : '<link rel="modulepreload" href="/disabled.mjs">');
+      : app === "corten" ? '<script type="application/json">{"corten":{}}</script>'
+      : app === "react-router" ? '<script>window.__reactRouter = {};</script>'
+      : app === "tanstack-start" ? '<script>window.__TSR = {};</script>' : "")
+    + (profile.js ? `<script defer src="/${leptosFault ? "fixture-leptos" : "fixture"}.js"></script>` : '<link rel="modulepreload" href="/disabled.mjs">');
   let base, landingServed = false, lateSent = false, tailSent = false, tailPageErrors = 0;
   let finishCrossing, crossingArrived;
   const crossingRequest = new Promise((resolve) => { crossingArrived = resolve; });
@@ -283,7 +288,14 @@ async function documentFixture(profile, check, {
     if (url.pathname === "/close-cleanup") return send(200, "text/plain", "Closing work finished");
     if (url.pathname === "/probe-post" && ["GET", "POST"].includes(req.method)) return send(200, "text/plain", "Cleanup work finished");
     if (url.pathname === "/fixture.css") return send(200, "text/css", "body{color:black}");
-    if (url.pathname === "/fixture.js") return send(200, "text/javascript", `
+    if (busyLanding && url.pathname === "/busy-landing.js") return send(200, "text/javascript", "setInterval(() => {}, 1000);");
+    if (url.pathname === "/fixture.js" || leptosFault && url.pathname === "/fixture-leptos.js") return send(200, "text/javascript", `
+      if (${exactDocument}) {
+        window.__hydratedAt = performance.now();
+        window.addEventListener('fixture-window', () => {});
+        document.addEventListener('fixture-document', () => {});
+        if (${app === "react-router"}) document.querySelector('header')?.addEventListener('fixture-shell', () => {});
+      }
       if (${profile.fixtureMeasuredFinalCleanup === true}) {
         window.leaveWithListener = async () => {
           const method = ${JSON.stringify(profile.fixtureLandingMethod ?? null)};
@@ -298,7 +310,6 @@ async function documentFixture(profile, check, {
         };
         document.querySelector("header a")?.setAttribute("onclick", "window.leaveWithListener();return false");
       }
-      if (location.pathname === "/" && ${busyLanding}) setInterval(() => {}, 1000);
       window.filter = async (form) => {
         const url = new URL(form.action), params = new URLSearchParams(new FormData(form));
         url.search = params;
@@ -313,7 +324,10 @@ async function documentFixture(profile, check, {
     if (url.pathname === "/api/alerts") return send(200, "application/json", JSON.stringify(session?.alerts ?? []));
     if (!record) {
       const pageRuntime = runtime && (url.pathname === "/" || runtimeActions) ? runtimeTags : "";
-      return send(url.pathname === "/" ? 200 : 404, "text/html", `<!doctype html><head>${assets}${pageRuntime}</head><body><h1>${url.pathname === "/" ? "Landing" : "Not found"}</h1></body>`);
+      const home = url.pathname === "/";
+      const markedHome = home && cleanupHref !== "/" && url.pathname + url.search === cleanupHref;
+      const busyScript = markedHome && busyLanding ? '<script defer src="/busy-landing.js"></script>' : "";
+      return send(home ? 200 : 404, "text/html", `<!doctype html><head>${markedHome ? styles : assets}${pageRuntime}${busyScript}</head><body><h1>${home ? "Landing" : "Not found"}</h1></body>`);
     }
     if (!session) {
       const id = randomUUID();
@@ -341,8 +355,9 @@ async function documentFixture(profile, check, {
       all: query.get("offers") === "all", message });
     if (runtimeActions && query.has("seller") && query.get("sort") !== "desc")
       html = html.replace('<article class="marketplace">', '<article class="marketplace" data-filter-result>');
-    if (profile.js && req.method === "GET" && !query.has("seller") && !message)
+    if (profile.js && !exactDocument && req.method === "GET" && !query.has("seller") && !message)
       html = html.replace('method="get"', 'method="get" onsubmit="window.filter(this);return false"');
+    if (leptosFault) html = html.replace('method="post"', 'method="post" data-leptos-alert-action="/api/marketplace-alert"');
     const initial = profile.fixtureDocumentResources && !session.documentResources && req.method === "GET" && url.pathname === profile.steps[0].path && !url.search;
     if (initial) session.documentResources = true;
     const setup = initial ? `<script>
@@ -363,15 +378,44 @@ async function documentFixture(profile, check, {
     </script>` : "";
     send(status, "text/html", html.replace(/<base [^>]+>/, assets + (runtimeActions ? runtimeTags : ""))
       .replace("<html ", runtimeActions ? '<html onpointerover="if(event.isTrusted)event.stopPropagation()" ' : "<html ")
-      .replace("<body>", `<body${runtimeActions ? " data-reload data-no-prefetch" : ""}><header><a href="/">Away</a></header>`)
+      .replace("<body>", `<body${runtimeActions ? " data-reload data-no-prefetch" : ""}><header><a href="${cleanupHref}">Away</a></header>`)
       .replace("</body>", `${setup}${aborted}</body>`));
   });
   const listen = async (server) => { server.listen(0, "127.0.0.1"); await once(server, "listening"); return `http://127.0.0.1:${server.address().port}`; };
   let browser;
+  const landedPage = () => {
+    const page = browser.contexts().flatMap((c) => c.pages()).find((p) => p.url() === base + cleanupHref);
+    assert.ok(page, "Native landing page unavailable in loopback fixture");
+    return page;
+  };
   try {
     base = await listen(server);
     const source = await listen(upstream);
     browser = await chromium.launch({ headless: true });
+    let faultCount = 0;
+    if (leptosFault) {
+      const create = browser.newContext.bind(browser);
+      owner.mock.method(browser, "newContext", async (...args) => {
+        const context = await create(...args), attach = context.newCDPSession.bind(context);
+        owner.mock.method(context, "newCDPSession", async (...args) => {
+          const session = await attach(...args), send = session.send.bind(session);
+          let submit = false;
+          owner.mock.method(session, "send", async (method, params) => {
+            if (method === "Page.createIsolatedWorld" && params.worldName === "corten-leptos-submit") submit = true;
+            if (submit && leptosFault === "finish" && method === "Runtime.callFunctionOn" && params.functionDeclaration.includes(".finish(")) {
+              faultCount++; throw new Error("Injected lost Leptos finish command");
+            }
+            const reply = await send(method, params);
+            if (submit && leptosFault === "arm" && method === "Runtime.evaluate") {
+              faultCount++; throw new Error("Injected lost Leptos arm reply");
+            }
+            return reply;
+          });
+          return session;
+        });
+        return context;
+      });
+    }
     const requestDuringClose = (page) => {
       const context = page.context(), close = context.close.bind(context);
       context.close = async (...args) => {
@@ -382,7 +426,7 @@ async function documentFixture(profile, check, {
     if (closeRequest) {
       const { finish } = UpstreamAudit.prototype;
       owner.mock.method(UpstreamAudit.prototype, "finish", function () {
-        requestDuringClose(browser.contexts().flatMap((c) => c.pages()).find((p) => p.url() === base + "/"));
+        requestDuringClose(landedPage());
         return finish.call(this);
       });
     }
@@ -422,7 +466,7 @@ async function documentFixture(profile, check, {
         assert.ok(lateSent && !tailSent);
         tailSent = true;
         const method = afterCutoff === "POST" ? "POST" : "GET";
-        const page = browser.contexts().flatMap((c) => c.pages()).find((p) => p.url() === base + "/");
+        const page = landedPage();
         const [finished, body] = await Promise.all([
           page.waitForEvent("requestfinished", { predicate: (r) => r.url() === base + "/tail-cleanup", timeout: 5000 }),
           page.evaluate(async (method) => (await fetch("/tail-cleanup", { method })).text(), method),
@@ -463,7 +507,7 @@ async function documentFixture(profile, check, {
         // after the producer has settled the landing and taken its request slice.
         if (lateLanding && landingServed && !lateSent) {
           lateSent = true;
-          const page = browser.contexts().flatMap((c) => c.pages()).find((p) => p.url() === base + "/");
+          const page = landedPage();
           if (afterCutoff === "crossing") {
             assert.equal(await page.evaluate(async () => {
               const response = await fetch("/late-cleanup");
@@ -485,6 +529,7 @@ async function documentFixture(profile, check, {
       } });
     if (observation) observation.caseEndedAt = Date.now();
     if (afterCutoff === "pageerror") assert.equal(tailPageErrors, 1);
+    if (leptosFault) { assert.equal(faultCount, 1); assert.equal(browser.contexts().length, 0); }
     await check(cell, app);
   } finally {
     if (browser) {
@@ -502,6 +547,25 @@ async function documentFixture(profile, check, {
   }
 }
 
+test("lost Leptos submit acknowledgements replay as interrupted writes, not contradictory results", { timeout: 60000 }, async (t) => {
+  const profile = plan.cases.find((c) => c.key === "fixture-en-US-desktop-js");
+  for (const fault of ["arm", "finish"]) await t.test(fault, async (t) => {
+    await documentFixture(profile, (cell, app) => {
+      const { evidence } = cell, last = evidence.steps.at(-1);
+      assert.equal(cell.outcome, "failed");
+      assert.equal(cell.qualificationPassed, false);
+      assert.equal(evidence.cleanup.contextClosed, true);
+      assert.equal(last.action.kind, "accepted-write");
+      assert.equal(last.dom, null);
+      assert.equal(last.readback, null);
+      const blocked = [];
+      replayCell(cell, profile, app, { options: { targets: null }, images: {} }, records, (reason) => blocked.push(reason), new Map());
+      assert.ok(blocked.includes("Functional checks interrupted before aggregate observation"));
+      assert.deepEqual(last.failures, ["Leptos submit observer teardown unconfirmed"]);
+    }, { app: "leptos", owner: t, leptosFault: fault });
+  });
+});
+
 function savedDocumentFixture(t, cell, app, profile) {
   const summary = unavailable();
   summary.options.apps = [app]; summary.options.cases = [profile.key];
@@ -516,12 +580,32 @@ function savedDocumentFixture(t, cell, app, profile) {
   return { f, projected, report };
 }
 
-test("Nuxt document writes cannot pass live or saved JS checks, with or without a naked endpoint claim",
-  { timeout: 60000 }, async (t) => {
+test("Nuxt refuses unbound JS writes before dispatch and replays that refusal",
+  { timeout: 120000 }, async () => {
     const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
     assert.ok(profile);
     await documentFixture(profile, async (cell, app) => {
       const writes = cell.evidence.steps.filter((row, i) => profile.steps[i].input);
+      assert.equal(writes.length, 3);
+      for (const row of writes) {
+        assert.equal(row.requests.some(({ method }) => method === "POST"), false);
+        assert.ok(row.failures.includes(nuxtSubmitMissing), row.failures.join("; "));
+      }
+      assert.equal(cell.evidence.functionalChecksPassed, false);
+      assert.equal(cell.qualificationPassed, false);
+      const replay = () => replayCell(cell, profile, app, { options: { targets: null }, images: {} }, records, () => {}, new Map());
+      assert.doesNotThrow(replay);
+      cell.evidence.functionalChecksPassed = true;
+      assert.throws(replay, /Failed independent readback hidden by functional outcome/);
+    }, { app: "nuxt" });
+  });
+
+test("Nuxt proves the native no-JS document fallback without treating it as a hydrated write",
+  { timeout: 60000 }, async (t) => {
+    const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-no-js");
+    await documentFixture(profile, async (cell, app) => {
+      assert.equal(cell.evidence.functionalChecksPassed, true, cell.evidence.failures.join("; "));
+      const writes = cell.evidence.steps.filter((row) => row.action.input);
       assert.equal(writes.length, 3);
       for (const row of writes) {
         const posts = row.requests.filter(({ method }) => method === "POST");
@@ -529,23 +613,11 @@ test("Nuxt document writes cannot pass live or saved JS checks, with or without 
         assert.equal(posts[0].transport, "document");
         assert.equal(posts[0].completed, true);
         assert.equal(row.readback.outcome, "read");
-        assert.ok(row.failures.includes(nuxtSubmitMissing), row.failures.join("; "));
+        assert.equal(nuxtActionWriteEndpoint(row, posts[0], cell.evidence, profile.key), null);
+        const naked = { ...row, formBefore: { ...row.formBefore, enhancement: { path: row.formBefore.action, transport: "document" } } };
+        assert.equal(nuxtActionWriteEndpoint(naked, posts[0], cell.evidence, profile.key), null);
       }
-      assert.equal(cell.evidence.functionalChecksPassed, false);
       const { f } = savedDocumentFixture(t, cell, app, profile);
-      for (const naked of [false, true]) {
-        cell.evidence.functionalChecksPassed = true;
-        if (naked) for (const row of writes) row.formBefore.enhancement = { path: row.formBefore.action, transport: "document" };
-        f.save();
-        const checked = await f.check();
-        assert.equal(checked.outcome, "invalid");
-        assert.ok(checked.invalid.some((line) => line.includes(nuxtSubmitMissing)), checked.invalid.join("; "));
-      }
-    }, { app: "nuxt" });
-    const noJS = plan.cases.find((p) => p.key === "fixture-en-US-desktop-no-js");
-    await documentFixture(noJS, async (cell, app) => {
-      assert.equal(cell.evidence.functionalChecksPassed, true, cell.evidence.failures.join("; "));
-      const { f } = savedDocumentFixture(t, cell, app, noJS);
       const checked = await f.check();
       assert.deepEqual(checked.invalid, []);
     }, { app: "nuxt" });
@@ -814,7 +886,7 @@ test("late Home failure does not excuse generic initial document resources", { t
       lifetimes: new Map([[key, { workers: tail.workers, peer: tail.peer }]]),
     });
     assert.ok(blocked.includes("Observed landing failure cannot cover an earlier native resource failure"));
-  }, { app: "react-router", lateLanding: true, afterCutoff: "crossing", owner: t });
+  }, { lateLanding: true, afterCutoff: "crossing", owner: t });
 });
 
 test("an exact aborted old-loader Home Fetch remains a measured Corten failure", { timeout: 90000 }, async (t) => {
@@ -1033,6 +1105,70 @@ test("JS document replacement qualifies independently of same-document retiremen
   });
 });
 
+for (const js of [true, false]) test(`Nuxt marked Home must stay in its native document through the seal (JS ${js})`, { timeout: 60000 }, async (t) => {
+  // Use the real marked loopback fixture and native journal, not the Nuxt
+  // application/write fixtures. Enable the Nuxt URL and transition capture.
+  const { enable } = PlatformLifecycle.prototype;
+  t.mock.method(PlatformLifecycle.prototype, "enable", async function (...args) {
+    this.contextConfiguration.nuxtDocumentResources = true;
+    return await enable.apply(this, args);
+  });
+  const profile = plan.cases.find((p) => p.key === `fixture-en-US-desktop-${js ? "js" : "no-js"}`);
+  const replay = (e) => (js ? replayJSReplacement : replayDocumentNavigation)(e, profile, settings);
+  await documentFixture(profile, ({ evidence }) => {
+    const good = { ...evidence, architecture: "nuxt" };
+    const positive = replay(good);
+    assert.equal(positive.outcome, "proved", positive.reason);
+    const terminal = (e) => e.platformLifecycle.events.find((r) => r.event === "Target.getTargets" && r.phase === "terminal");
+    const { target: frame } = good.platformLifecycle.target;
+    const target = (e) => terminal(e).targets.find((r) => r.target === frame);
+    const document = good.platformLifecycle.documents.find((r) => r.observer === good.nativeCleanup.landingResources.observer);
+    assert.equal(target(good).urlSha256, document.identityObservation.documentSha256);
+    const port = good.platformLifecycle.events.find((r) => r.event === "Network.requestWillBeSent"
+      && r.path === profile.steps.at(-1).path && r.marketplaceLoopbackPort)?.marketplaceLoopbackPort;
+    assert.ok(port);
+
+    const unmarked = structuredClone(good);
+    target(unmarked).urlSha256 = sha256(`http://127.0.0.1:${port}/`);
+    assert.notEqual(target(unmarked).urlSha256, target(good).urlSha256);
+
+    const replaced = structuredClone(good), journal = replaced.platformLifecycle, inventoryRow = terminal(replaced);
+    const contexts = inventoryRow.observedContexts.filter((r) => r.frame === frame);
+    assert.ok(contexts.some((r) => r.default && r.uniqueId === document.identityObservation.uniqueId));
+    const context = { frame, context: Math.max(...journal.events.map((r) => r.context).filter(Number.isInteger)) + 1,
+      uniqueId: "blank-default", default: true };
+    const receivedAt = inventoryRow.startedAt;
+    const blank = [
+      ...contexts.map(({ context, uniqueId }) => ({ event: "Runtime.executionContextDestroyed", context, uniqueId, receivedAt })),
+      { event: "Page.frameNavigated", frame, loader: "blank-loader", parent: null, navigationType: "Navigation", scheme: "about:", path: null, receivedAt },
+      { event: "Runtime.executionContextCreated", ...context, receivedAt },
+    ];
+    journal.events.splice(journal.events.indexOf(inventoryRow), 0, ...blank);
+    inventoryRow.observedContexts = [...inventoryRow.observedContexts.filter((r) => r.frame !== frame), context];
+    Object.assign(target(replaced), { scheme: "about:", path: null, urlSha256: sha256("about:blank") });
+
+    const afterInventory = structuredClone(good), tail = afterInventory.platformLifecycle;
+    assert.ok(terminal(afterInventory).receivedAt < tail.boundaries.endedAt);
+    tail.events.splice(tail.events.indexOf(terminal(afterInventory)) + 1, 0,
+      ...blank.map((r) => ({ ...r, receivedAt: tail.boundaries.endedAt })));
+    const history = structuredClone(good), historyJournal = history.platformLifecycle, historyInventory = terminal(history);
+    historyJournal.events.splice(historyJournal.events.indexOf(historyInventory) + 1, 0, {
+      event: "Page.navigatedWithinDocument", frame, loader: document.loader, navigationType: "historyApi",
+      scheme: "http:", path: "/", urlSha256: target(unmarked).urlSha256, receivedAt: historyJournal.boundaries.endedAt,
+    });
+    const results = [unmarked, replaced, afterInventory, history].map((view) => {
+      const { outcome, reason } = replay(view);
+      return [outcome, reason];
+    });
+    assert.deepEqual(results, [
+      ["unknown", "Nuxt marked Home did not remain the live document through the seal"],
+      ["unknown", "Nuxt marked Home did not remain the live document through the seal"],
+      ["unknown", "Nuxt marked Home did not remain the live document through the seal"],
+      ["unknown", "Nuxt marked Home did not remain the live document through the seal"],
+    ], "unmarked URL at inventory or the same document later; about:blank before or after inventory");
+  }, { app: "tanstack-start" });
+});
+
 test("JS initial document resources qualify only with native destruction and exact target receipts", { timeout: 60000 }, async (t) => {
   const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
   await documentFixture({ ...profile, fixtureDocumentResources: true }, async (cell, app) => {
@@ -1114,7 +1250,7 @@ test("JS journey with real live landing work survives saved replay only as unsup
     const replayed = result.cells.find((c) => c.app === app && c.case === profile.key);
     assert.equal(replayed.outcome, "unsupported");
     assert.ok(replayed.blocked.some((r) => /Native JS document replacement unproved: Live JS landing retains resources/.test(r)));
-  }, { busyLanding: true });
+  }, { app: "react-router", busyLanding: true });
 });
 
 test("saved JS cleanup cannot hide a real post-settlement GET in a same-document action", { timeout: 60000 }, async (t) => {
@@ -1477,7 +1613,7 @@ function lateHomeTeardownDetach(e, reason) {
   }
 }
 
-async function sealedLandingFailure(t, { app, scenario, retirement, failure, complete = true }) {
+async function sealedDocumentFixture(t, { app, scenario = {}, retirement }) {
   // Real loopback/CDP, readback and typed DOM receipts. Docker wrapper events
   // are explicit synthetic controls, not evidence of a contender or host run.
   const { captureSources } = await import("../workloads/isolated/contract.mjs");
@@ -1560,7 +1696,12 @@ async function sealedLandingFailure(t, { app, scenario, retirement, failure, com
       return await validateSaved({ folder, round: "w1", commit: measured });
     } finally { assert.equal(dirname(resolve(folder)), resolve(base)); rmSync(folder, { recursive: true, force: true }); }
   };
-  const result = await check(), selected = (r) => r.cells.find((c) => c.app === app && c.case === profile.key);
+  return { check, selected: (r) => r.cells.find((c) => c.app === app && c.case === profile.key), cell, profile };
+}
+
+async function sealedLandingFailure(t, { failure, complete = true, ...fixtureOptions }) {
+  const { check, selected, profile } = await sealedDocumentFixture(t, fixtureOptions);
+  const result = await check();
   const actual = selected(result);
   assert.equal(actual?.disposition, complete ? "observed-target-failure" : "proof-missing",
     JSON.stringify({ invalid: result.invalid, blocked: result.blocked, cell: actual }));
@@ -1568,8 +1709,35 @@ async function sealedLandingFailure(t, { app, scenario, retirement, failure, com
   assert.deepEqual(actual.derived.semanticFailures, complete ? [failure] : []);
   if (!complete) assert.ok(actual.blocked.includes(failure));
   assert.equal(result.selectedComplete, complete);
-  return { check, selected };
+  assert.equal(result.qualificationPassed, false);
+  return { check, selected, profile };
 }
+
+test("sealed Chromium TanStack capture requires the exact document registration proof", { timeout: 600000 }, async (t) => {
+  const { check, selected, cell, profile } = await sealedDocumentFixture(t, { app: "tanstack-start", retirement: "proved" });
+  const e = cell.evidence;
+  assert.equal(cell.outcome, "captured", [...e.failures, ...e.gaps].join("; "));
+  assert.equal(e.architecture, "tanstack-start");
+  assert.deepEqual(e.jsDocumentNavigationProof.replacementDocumentResources, profile.steps.map((step) => step.id));
+  assert.deepEqual(e.steps[0].resources.unattributedDetails.map((d) => d.documentTarget[2]).sort(), ["document", "window"]);
+  assert.equal(e.platformLifecycle.events.filter((event) => event.event === "Network.requestWillBeSent"
+    && event.type === "Document" && event.path === "/" && event.replacementHome === true).length, 1);
+  assert.ok(e.nativeCleanup.requests.every((r) => r.resource !== "script"), "Home must be script-free");
+  const wrongOrigin = structuredClone(e);
+  const originReads = wrongOrigin.platformLifecycle.events.filter((event) => event.marketplaceLoopbackPort);
+  assert.ok(originReads.length > 0);
+  for (const event of originReads) event.marketplaceLoopbackPort = event.marketplaceLoopbackPort === 1 ? 2 : 1;
+  assert.equal(replayJSReplacement(wrongOrigin, profile, settings).reason, "Exact Marketplace cleanup landing not observed");
+  const result = await check();
+  assert.deepEqual(result.invalid, []);
+  assert.equal(result.selectedComplete, true, JSON.stringify({ blocked: result.blocked, cell: selected(result) }));
+  assert.equal(selected(result).disposition, "qualified");
+  assert.equal(result.qualificationPassed, false, "A single sealed cell cannot qualify the matrix");
+  const changed = await check((raw) => { raw.steps[0].resources.unattributedDetails[0].documentTarget[0] += 1000; });
+  assert.match(changed.invalid.join("; "), /stored JS document replacement proof differs/i);
+  assert.equal(changed.selectedComplete, false);
+  assert.equal(changed.qualificationPassed, false);
+});
 
 test("sealed Chromium retired Corten Home cancellation completes only through exact context close", { timeout: 600000 }, async (t) => {
   const { check, selected } = await sealedLandingFailure(t, {
@@ -1610,10 +1778,10 @@ test("sealed Chromium late Home cannot reuse an independent readback observer", 
 });
 
 test("sealed Chromium late Home is a complete selected failure only with the exact tail", { timeout: 1200000 }, async (t) => {
-  const { check, selected } = await sealedLandingFailure(t, {
+  const { check, selected, profile } = await sealedLandingFailure(t, {
     app: "react-router", scenario: { lateLanding: true, afterCutoff: "crossing" }, retirement: "unknown", failure: lateHomeFailure,
   });
-  for (const [name, change] of [
+  for (const [name, change, invalid = []] of [
     ["unobserved child execution context", (e) => {
       const contexts = e.lateHomeTail.census.observedContexts;
       const context = 1 + Math.max(...contexts.map((r) => r.context));
@@ -1634,12 +1802,29 @@ test("sealed Chromium late Home is a complete selected failure only with the exa
       e.cleanup.nativePageScope = structuredClone(e.nativeCleanup);
     }],
     ["original terminal ownership unknown", (e) => { e.nativeCleanup.terminalResources.unattributed.listeners++; }],
+    ["changed earlier registration", (e) => { e.steps[0].resources.unattributedDetails[0].documentTarget[0] += 1000; }],
+    ["missing native Home dispatch marker", (e) => {
+      const marked = (event) => event.event === "Network.requestWillBeSent" && event.type === "Document"
+        && event.path === "/" && event.replacementHome === true;
+      const dispatch = e.platformLifecycle.events.find(marked);
+      const closed = e.harnessClosedLifecycle.events.find(marked);
+      assert.ok(dispatch && closed && dispatch.request === closed.request);
+      delete dispatch.replacementHome;
+      delete closed.replacementHome;
+      const tail = replayLateHomeTail(e, settings.maxCleanupMs);
+      assert.ok(tail.network, tail.reason);
+      assert.equal(replayJSReplacement(e, profile, settings, { lateHome: tail }).reason, "Exact Marketplace cleanup landing not observed");
+    }, ["Stored retirement proofs differ from native receipts"]],
   ]) await t.test(name, async () => {
     const refused = await check(change);
-    assert.deepEqual(refused.invalid, [], refused.invalid.join("; "));
+    assert.deepEqual(refused.invalid, invalid, refused.invalid.join("; "));
     assert.equal(refused.selectedComplete, false);
-    assert.equal(selected(refused)?.disposition, "proof-missing");
-    assert.equal(selected(refused)?.qualificationPassed, false);
+    assert.equal(refused.qualificationPassed, false);
+    if (invalid.length) assert.equal(refused.status, "invalid");
+    else {
+      assert.equal(selected(refused)?.disposition, "proof-missing");
+      assert.equal(selected(refused)?.qualificationPassed, false);
+    }
   });
 });
 

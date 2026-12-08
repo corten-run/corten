@@ -1,0 +1,1 @@
+- Corten's opt-in HTTP/1.1 connection skips the streaming feed for a fixed-length request body that has already arrived in full. [Retire hyper in stages](https://github.com/corten-run/corten/issues/2361)

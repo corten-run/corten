@@ -1,0 +1,1 @@
+- Fullstack Browser checks SvelteKit's native data navigation and document listeners without treating them as resources owned by a retired page. See [#1311 Benchmark parity: SvelteKit in approved workload groups](https://github.com/corten-run/corten/issues/1311).

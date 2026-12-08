@@ -5,7 +5,7 @@
 //! sends bodies made at random to both.
 
 use super::h1::{dateless, find};
-use super::h1_fuzz::{answers, exchange, serve_app, Outcome, Piped, Stream, QUIET, WIDE};
+use super::h1_fuzz::{answers, exchange, serve_app, stops_behind_a_half_close, Outcome, Piped, Stream, QUIET, WIDE};
 use super::*;
 use bytes::Bytes;
 use std::sync::{Arc, Mutex};
@@ -60,7 +60,10 @@ async fn framing(req: Request<Body>) -> (StatusCode, String) {
     };
     let (read, failed) = frames(body, false).await;
     let status = if failed { StatusCode::BAD_REQUEST } else { StatusCode::OK };
-    (status, format!("cl={:?} te={:?} {read}", values("content-length"), values("transfer-encoding")))
+    (
+        status,
+        format!("cl={:?} te={:?} {read} ct={:?}", values("content-length"), values("transfer-encoding"), values("content-type")),
+    )
 }
 
 async fn hints(req: Request<Body>) -> String {
@@ -370,11 +373,17 @@ async fn a_bodys_framing_is_read_from_its_head_as_hyper_reads_it() {
     let cases: Vec<(&str, String, Does, &str)> = vec![
         ("a length", length("5"), Does::Answers, "cl=[\"5\"] te=[] body=5"),
         ("a length with zeros before it", length("005"), Does::Answers, "cl=[\"005\"] te=[] body=5"),
+        (
+            "body header names in mixed case",
+            coded("tRaNsFeR-EnCoDiNg: chunked\r\nCoNtEnT-TyPe: text/plain\r\n"),
+            Does::Answers,
+            "ct=[\"text/plain\"]",
+        ),
         // The same length twice is one length, and the app is given one line.
         ("a length twice", format!("{POST}content-length: 5\r\ncontent-length: 5\r\n\r\nhello"), Does::Answers, "cl=[\"5\"]"),
         (
             "a length twice, written two ways",
-            format!("{POST}content-length: 5\r\ncontent-length: 05\r\n\r\nhello"),
+            format!("{POST}Content-Length: 5\r\ncOnTeNt-LeNgTh: 05\r\n\r\nhello"),
             Does::Answers,
             "cl=[\"5\"]",
         ),
@@ -446,7 +455,7 @@ async fn a_bodys_framing_is_read_from_its_head_as_hyper_reads_it() {
     }
     wrong.none();
     // The bodies were read by Corten's connection, not handed to hyper with theirs.
-    assert_eq!(crate::h1::BODIES.get(), 13, "the bodies Corten's connection read: every one of a request that was answered");
+    assert_eq!(crate::h1::BODIES.get(), 14, "the bodies Corten's connection read: every one of a request that was answered");
 }
 
 /// **A head with both a `Content-Length` and a `Transfer-Encoding` is refused by Corten's
@@ -483,11 +492,10 @@ async fn a_head_with_a_length_and_chunks_is_refused_where_hyper_reads_the_chunks
     assert_eq!(did(&ours), refused, "{}", brief(&ours));
 }
 
-/// Both framings are refused even on an HTTP/1.0 keep-alive handoff, an `Upgrade`, or a `CONNECT`.
-/// Behind a declined upgrade the connection still enforces its own framing rules; only a real
-/// HTTP/1.0 handoff leaves the requests that follow to hyper.
+/// Both framings are refused on an `Upgrade`, a `CONNECT`, or a kept HTTP/1.0 connection.
+/// An unused offer or a kept HTTP/1.0 request does not change how the next head is read.
 #[tokio::test(start_paused = true)]
-async fn a_head_with_a_length_and_chunks_is_refused_before_it_is_handed_to_hyper() {
+async fn framing_checks_hold_for_switches_and_kept_http_1_0() {
     let pair = pair();
     let refused = (vec![(400, false)], false);
     for lines in [
@@ -504,9 +512,9 @@ async fn a_head_with_a_length_and_chunks_is_refused_before_it_is_handed_to_hyper
         let tunnel = format!("CONNECT localhost:443 HTTP/1.1\r\nhost: localhost\r\n{lines}\r\n{HELLO}");
         let (_, ours) = pair.send(&[&tunnel], false).await;
         assert_eq!(did(&ours), refused, "CONNECT, {lines:?}: {}", brief(&ours));
-        let handed = format!("POST /framing HTTP/1.0\r\nhost: localhost\r\nconnection: keep-alive\r\n{lines}\r\n{HELLO}");
-        let (_, ours) = pair.send(&[&handed], false).await;
-        assert_eq!(did(&ours), refused, "HTTP/1.0 handoff, {lines:?}: {}", brief(&ours));
+        let kept = format!("POST /framing HTTP/1.0\r\nhost: localhost\r\nconnection: keep-alive\r\n{lines}\r\n{HELLO}");
+        let (_, ours) = pair.send(&[&kept], false).await;
+        assert_eq!(did(&ours), refused, "HTTP/1.0 keep-alive, {lines:?}: {}", brief(&ours));
     }
     let next =
         format!("POST /framing HTTP/1.1\r\nhost: localhost\r\ncontent-length: 5\r\ntransfer-encoding: chunked\r\n\r\n{HELLO}");
@@ -517,7 +525,8 @@ async fn a_head_with_a_length_and_chunks_is_refused_before_it_is_handed_to_hyper
     let behind = format!("GET / HTTP/1.0\r\nhost: localhost\r\nconnection: keep-alive\r\n\r\n{next}");
     let (theirs, ours) = pair.send(&[&behind], false).await;
     assert!(find(&theirs.before.0, b"body=5").is_some(), "hyper's: {}", brief(&theirs));
-    assert_eq!(ours, theirs, "behind an HTTP/1.0 handoff");
+    assert_eq!(did(&ours), (vec![(200, true), (400, false)], false), "behind kept HTTP/1.0: {}", brief(&ours));
+    assert!(find(&ours.before.0, b"HTTP/1.0 400 Bad Request\r\ncontent-length: 0\r\n").is_some(), "{}", brief(&ours));
 }
 
 /// An HTTP/1.0 request with a body is read as any other, and its connection ends with it.
@@ -533,8 +542,8 @@ async fn an_http_1_0_request_with_a_body_is_read_and_ends_its_connection() {
 /// A chunked body is read by both connections to the same end, and what is wrong in one fails
 /// its body at the same place: the app's read of it fails (a 400 here), and the connection is
 /// closed behind the answer. RFC 9112, section 7.1: a chunk's size is hexadecimal digits and
-/// nothing else, and each line ends in CRLF. What hyper takes that the grammar does not is taken
-/// here too (the first cases): none of them moves the body's end for any reader.
+/// nothing else, and each line ends in CRLF. What hyper takes that the grammar does not is the
+/// next test's.
 #[tokio::test(start_paused = true)]
 async fn a_chunked_body_is_read_and_refused_as_hyper_does() {
     let pair = pair();
@@ -549,23 +558,14 @@ async fn a_chunked_body_is_read_and_refused_as_hyper_does() {
         ("sizes in both cases", "A\r\n0123456789\r\na\r\n0123456789\r\n0\r\n\r\n".to_owned(), Does::Answers, "body=20"),
         ("an extension", "5;ext=1\r\nhello\r\n0;last\r\n\r\n".to_owned(), Does::Answers, "body=5"),
         ("an extension with a quoted value", "5;ext=\"a b\"\r\nhello\r\n0\r\n\r\n".to_owned(), Does::Answers, "body=5"),
-        ("a space behind a size", "5 \r\nhello\r\n0\r\n\r\n".to_owned(), Does::Answers, "body=5"),
+        (
+            "extensions with spaces where the grammar has them",
+            "5 ; a = b ;c=\"d\\\"\" ; e\r\nhello\r\n0\t;f\r\n\r\n".to_owned(),
+            Does::Answers,
+            "body=5",
+        ),
         ("a tab and an extension behind a size", "5\t;x\r\nhello\r\n0\r\n\r\n".to_owned(), Does::Answers, "body=5"),
         ("zeros before a size", "00000000000000000005\r\nhello\r\n00\r\n\r\n".to_owned(), Does::Answers, "body=5"),
-        // A size line has no limit of its own on either: neither counts these, and neither keeps
-        // them (`what_a_body_makes_the_connection_hold_is_bounded`).
-        (
-            "more zeros before a size than extensions may be",
-            format!("{}5\r\nhello\r\n0\r\n\r\n", "0".repeat(20_000)),
-            Does::Answers,
-            "body=5",
-        ),
-        (
-            "more spaces behind a size than extensions may be",
-            format!("5{}\r\nhello\r\n0\r\n\r\n", " ".repeat(20_000)),
-            Does::Answers,
-            "body=5",
-        ),
         ("a trailer", "5\r\nhello\r\n0\r\nx-t: 1\r\n\r\n".to_owned(), Does::Answers, "body=5 trailers=[\"x-t=1\"]"),
         // A trailer is not a header of the request: one named as a framing line frames nothing.
         (
@@ -660,6 +660,56 @@ async fn a_bare_lf_among_the_trailers_fails_the_body_where_hyper_reads_on() {
     let (theirs, _) = pair.send(&[&request], false).await;
     assert!(find(&theirs.before.0, b"body=5 trailers=[\"a=b\"]").is_some(), "{theirs:?}");
     assert_eq!(did(&theirs), Does::Answers.did(), "{theirs:?}");
+}
+
+/// The other rule on which the two differ: a size line RFC 9112 7.1.1 does not have. hyper reads
+/// any byte but CR and LF behind a `;` as an extension's, and spaces and tabs behind a size to the
+/// line's end, and counts neither the zeros before a size nor the spaces behind it; Corten's
+/// connection holds the line to the grammar, fails the body at the first byte it has no place
+/// for, and counts that padding with the extensions, against the same 16 KiB. The app's read
+/// fails, the connection is closed behind its answer, and nothing behind the body is read.
+#[tokio::test(start_paused = true)]
+async fn a_size_line_the_grammar_does_not_have_fails_the_body_where_hyper_reads_it() {
+    let pair = pair();
+    let get = "GET / HTTP/1.1\r\nhost: localhost\r\n\r\n";
+    let lines = [
+        "5;".to_owned(),
+        "5;bad[=x".to_owned(),
+        "5;\0ext".to_owned(),
+        "5 ".to_owned(),
+        "5\t".to_owned(),
+        "5;a ".to_owned(),
+        "5;a=".to_owned(),
+        "5;a=b ".to_owned(),
+        "5;a=\"b".to_owned(),
+        "5;a=\"b\"c".to_owned(),
+        "5;a=\"b\x01\"".to_owned(),
+        "5;a=b;".to_owned(),
+        "5;;a".to_owned(),
+        "5;a=b=c".to_owned(),
+        "5;=b".to_owned(),
+        format!("{}5", "0".repeat(20_000)),
+        format!("5{};a", " ".repeat(20_000)),
+    ];
+    let mut wrong = Wrong::default();
+    for line in &lines {
+        let request = format!("{POST}{CHUNKED}\r\n{line}\r\nhello\r\n0\r\n\r\n{get}");
+        let (theirs, ours) = pair.send(&[&request], false).await;
+        let shown = &line[..line.len().min(12)];
+        wrong.unless(did(&ours) == Does::Fails.did() && find(&ours.before.0, b"failed after 0").is_some(), || {
+            format!("{shown:?}: {}", brief(&ours))
+        });
+        wrong.unless(find(&ours.before.0, b"\r\n\r\nhi").is_none(), || format!("{shown:?}: {}", brief(&ours)));
+        // hyper reads the body, answers it and then the `GET` behind it, and goes on.
+        let read_on = (vec![(200, true), (200, true)], true);
+        wrong.unless(
+            did(&theirs) == read_on
+                && find(&theirs.before.0, b"body=5").is_some()
+                && find(&theirs.before.0, b"\r\n\r\nhi").is_some(),
+            || format!("hyper's, {shown:?}: {}", brief(&theirs)),
+        );
+    }
+    wrong.none();
 }
 
 /// `Expect: 100-continue` (RFC 9110, section 10.1.1), as hyper's server does it: the client is
@@ -845,6 +895,54 @@ async fn a_body_says_of_its_length_and_its_end_what_hypers_says() {
     }
 }
 
+/// A received body returned as the answer still streams, but its known length is logged.
+#[cfg(feature = "log")]
+#[tokio::test(start_paused = true)]
+async fn a_complete_buffered_body_returned_as_the_answer_logs_its_bytes() {
+    use crate::router::any;
+
+    let lines = Lines(Arc::new(Mutex::new(Vec::new())));
+    let _logging = log_to(&lines);
+    let stream = Stream {
+        index: 0,
+        writes: vec![b"POST /copy HTTP/1.1\r\nhost: localhost\r\ncontent-length: 5\r\n\r\nhello".to_vec()],
+        closes: false,
+        pipe: WIDE,
+    };
+    // The access events logged since the log was `seen` bytes long, and its length now.
+    let events = |seen: usize| {
+        let log = lines.0.lock().unwrap();
+        let new = String::from_utf8_lossy(&log[seen..]).into_owned();
+        let events: Vec<String> = new
+            .lines()
+            .filter(|line| line.contains("corten::access:") && line.contains("path=\"/copy\""))
+            .map(str::to_owned)
+            .collect();
+        (events, new, log.len())
+    };
+    let mut seen = 0;
+    let mut results = Vec::new();
+    for own in [false, true] {
+        let copy = any(|req: Request<Body>| async move {
+            let body = req.into_body();
+            assert!(body.held().is_none(), "an incoming body is not an app-created whole answer");
+            body
+        });
+        let app = App::new(Routes::from(Table::new().route("/copy", copy))).access_log(true);
+        let connect = serve_app(app, own, HEAD);
+        let result = exchange(&connect, &stream).await;
+        assert_eq!(answers(&result.before.0)[0].status, 200);
+        assert!(result.before.0.ends_with(b"\r\n\r\nhello"), "{result:?}");
+        results.push(result);
+        let (logged, new, len) = events(seen);
+        seen = len;
+        assert_eq!(logged.len(), 1, "own={own}: one access event for the exchange\n{new}");
+        let fields: Vec<&str> = logged[0].split_whitespace().collect();
+        assert!(fields.contains(&"status=200") && fields.contains(&"bytes=5"), "own={own}: {}", logged[0]);
+    }
+    assert_eq!(results[0], results[1]);
+}
+
 /// An app's limit on a body holds as it does with hyper: a length over it is a 413 before the
 /// body is read, a chunked body is a 413 where it passes it, a body under it is read, and one
 /// whose client closes its side before its end is a 400.
@@ -1011,13 +1109,15 @@ async fn left_at_once(connect: &Connect, request: &str) -> String {
     dateless(&String::from_utf8_lossy(&all))
 }
 
-/// A client that has closed its side by the time its request's body has been read to its end
-/// has left, and is written nothing more, as with hyper, which looks for the client's end when
-/// it has read a body's last piece and before it writes: whatever the handler does with the
-/// body, and whether the answer was ready, waited for the body, or was being written from it.
-/// One that stays is answered in full.
+/// A client that has closed its side by the time its request's body has been read to its end is
+/// answered by Corten's connection as a client that stays is answered by both, byte for byte up
+/// to the request that client sends behind, and the connection closes: the request came whole,
+/// and a half-close does not say the client wants no answer (RFC 9112, section 9.6). hyper
+/// looks for the client's end when it has read a body's last piece and before it writes, and
+/// writes nothing more once it has found it: whatever the handler does with the body, and
+/// whether the answer was ready, waited for the body, or was being written from it.
 #[tokio::test(start_paused = true)]
-async fn a_client_gone_by_its_bodys_end_is_written_no_more() {
+async fn a_client_that_closes_its_side_by_its_bodys_end_is_answered_as_one_that_stays() {
     let pair = pair();
     let mut wrong = Wrong::default();
     let paths = ["/read", "/unread", "/framing", "/first", "/first-held", "/drop-wait", "/echo", "/echo-whole", "/late", "/drip"];
@@ -1026,19 +1126,20 @@ async fn a_client_gone_by_its_bodys_end_is_written_no_more() {
             ("content-length: 11\r\n", "hello world"),
             (CHUNKED, HELLO),
             (CHUNKED, "5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n"),
-            // A client that waited to be told to send, and sent anyway: one that has left by its
-            // body's end is not told either.
+            // A client that waited to be told to send, and sent anyway.
             ("content-length: 11\r\nexpect: 100-continue\r\n", "hello world"),
             ("transfer-encoding: chunked\r\nexpect: 100-continue\r\n", HELLO),
             ("transfer-encoding: chunked\r\nexpect: 100-continue\r\n", "0\r\n\r\n"),
         ] {
             let whole = format!("POST {path} HTTP/1.1\r\nhost: localhost\r\n{lines}\r\n{body}");
-            let theirs = left_at_once(&pair.hyper, &whole).await;
-            let ours = left_at_once(&pair.own, &whole).await;
-            wrong.unless(ours == theirs, || format!("{path}, {lines:?}, {body:?}:\n  hyper: {theirs:?}\n  own:   {ours:?}"));
-            let (theirs, ours) = pair.send(&[&whole], false).await;
+            let (theirs, stays) = pair.send(&[&whole], false).await;
             wrong.unless(did(&theirs).0.len() == 1, || format!("hyper's, to a client that stays, {path}, {body:?}: {theirs:?}"));
-            wrong.unless(ours == theirs, || format!("to a client that stays, {path}, {lines:?}, {body:?}"));
+            wrong.unless(stays == theirs, || format!("to a client that stays, {path}, {lines:?}, {body:?}"));
+            let ours = left_at_once(&pair.own, &whole).await;
+            let answered = String::from_utf8_lossy(&stays.before.0);
+            wrong.unless(ours == answered, || {
+                format!("{path}, {lines:?}, {body:?}:\n  to one that stays: {answered:?}\n  own:   {ours:?}")
+            });
         }
     }
     wrong.none();
@@ -1068,14 +1169,13 @@ async fn a_client_gone_by_its_bodys_end_is_written_no_more() {
 ///    read the first of the two ahead, finds one more piece when the body is dropped, which is
 ///    not the body's end, and closes. Corten's connection reads when the body is dropped, finds
 ///    all of it there, reads past it and keeps the connection.
-/// 2. The same, with a client that leaves before the handler answers. hyper has not read the
-///    body's end, so it has not looked for its client's behind it, and answers. Corten's
-///    connection finds the body's end and then the client's as the handler drops the body, and
-///    writes nothing to a client that has left.
+/// 2. The same, with a client that closes its side before the handler answers. hyper has not
+///    read the body's end, so it has not looked for its client's behind it, and answers. Corten's
+///    connection answers too, as it answers a client that stays: the request came whole.
 /// 3. Over a pipe that holds 512 bytes, an answer made from its request's body, behind another
-///    answer, for a client that has left. hyper has sent the answer before, and what the pipe
-///    took of this one's head, when it reads the body's end and finds the client gone. On
-///    Corten's connection the head still waits behind the answer before it, and is taken back.
+///    answer, for a client that has closed its side. hyper has sent the answer before, and what
+///    the pipe took of this one's head, when it reads the body's end, finds the client's end and
+///    stops. Corten's connection sends both answers, as to a client that stays.
 ///
 /// In none of them is anything answered twice, out of order, or from bytes that were not a
 /// request's: a body is read to the end its framing gives it, or its connection is closed.
@@ -1099,23 +1199,36 @@ async fn a_body_held_or_given_back_is_cut_where_each_connection_has_read() {
     let head = "POST /first-held-longer HTTP/1.1\r\nhost: localhost\r\ncontent-length: 11\r\n\r\nhello";
     let (theirs, ours) = both(&[head, " wor", "ld"], true, WIDE).await;
     assert_eq!(did(&theirs).0, [(200, true)], "hyper's: {}", brief(&theirs));
-    assert!(ours.before.0.is_empty() && ours.closed, "{}", brief(&ours));
-    // For a client that stays, the same answer from both.
-    let (theirs, ours) = both(&[head, " wor", "ld"], false, WIDE).await;
-    assert_eq!(did(&theirs), (vec![(200, true)], true), "hyper's, to a client that stays: {}", brief(&theirs));
-    assert_eq!(ours, theirs, "to a client that stays");
+    // For a client that stays, the same answer from both, and the same from Corten's to the
+    // client that closed its side.
+    let (stays, stays_own) = both(&[head, " wor", "ld"], false, WIDE).await;
+    assert_eq!(did(&stays), (vec![(200, true)], true), "hyper's, to a client that stays: {}", brief(&stays));
+    assert_eq!(stays_own, stays, "to a client that stays");
+    assert!(ours.before == stays.before && ours.closed, "{}", brief(&ours));
 
     let held = "GET /first-held HTTP/1.1\r\nhost: localhost\r\n\r\n";
     let echo = format!("POST /echo-whole HTTP/1.1\r\nhost: localhost\r\n{CHUNKED}\r\n{HELLO}");
     let (theirs, ours) = both(&[&format!("{held}{echo}")], true, 512).await;
-    assert_eq!(did(&ours).0, [(200, true)], "{}", brief(&ours));
-    let (more, fewer) = (&theirs.before.0, &ours.before.0);
-    assert!(more.len() > fewer.len() && more.starts_with(fewer), "hyper's: {theirs:?}\nown: {ours:?}");
-    assert!(find(&more[fewer.len()..], b"\r\n\r\n").is_none(), "hyper's sent no more than part of a head: {theirs:?}");
-    // Over a pipe that holds everything both send that head, and neither the body behind it.
+    assert_eq!(did(&ours).0, [(200, true), (200, true)], "{}", brief(&ours));
+    let (stays, _) = both(&[&format!("{held}{echo}")], false, 512).await;
+    assert!(
+        stops_behind_a_half_close(&theirs, &ours) && ours.before == stays.before,
+        "hyper's: {theirs:?}\nown: {ours:?}\nto a client that stays: {stays:?}"
+    );
+    let (fewer, more) = (&theirs.before.0, &ours.before.0);
+    // hyper's sent the first answer and part of the second's head.
+    let second = find(&more[1..], b"HTTP/1.").expect("a second answer") + 1;
+    assert!(
+        fewer.len() > second && find(&fewer[second..], b"\r\n\r\n").is_none(),
+        "hyper's sent no more than part of a head: {theirs:?}"
+    );
+    // Over a pipe that holds everything hyper's sends that head and not the body behind it, and
+    // Corten's all of it, as to a client that stays.
     let (theirs, ours) = both(&[&format!("{held}{echo}")], true, WIDE).await;
     assert_eq!(did(&theirs).0.len(), 2, "hyper's, over a wide pipe: {}", brief(&theirs));
-    assert_eq!(ours, theirs, "over a wide pipe");
+    assert!(theirs.before.0.ends_with(b"\r\n\r\n"), "hyper's, over a wide pipe: {}", brief(&theirs));
+    let (stays, _) = both(&[&format!("{held}{echo}")], false, WIDE).await;
+    assert!(stops_behind_a_half_close(&theirs, &ours) && ours.before == stays.before, "over a wide pipe: {}", brief(&ours));
 }
 
 /// A body read by a task that outlives its handler, behind the handler's answer: the connection
@@ -1310,8 +1423,8 @@ async fn a_body_its_handler_does_not_read_stays_in_the_socket() {
 
 /// What a body can make Corten's connection hold while it is read: one read of the socket, of
 /// 256 KiB at the most however fast the client sends, and of 8 KiB while the pieces a body comes
-/// in are small; no byte of a chunk's extensions or of what else a size line is made long with;
-/// and trailers of the app's limit on a head at the most.
+/// in are small; no byte of a chunk's extensions or of the padding a size line is made long with,
+/// which are refused past 16 KiB; and trailers of the app's limit on a head at the most.
 #[tokio::test(start_paused = true)]
 async fn what_a_body_makes_the_connection_hold_is_bounded() {
     let pair = pair();
@@ -1323,10 +1436,13 @@ async fn what_a_body_makes_the_connection_hold_is_bounded() {
         post(CHUNKED) + &format!("1;{}\r\nx\r\n", "e".repeat(16 * 1024 - 2)) + &"1\r\nx\r\n".repeat(1000) + "0\r\n\r\n";
     let trailed = post(CHUNKED) + "1\r\nx\r\n0\r\n" + &"a: b\r\n".repeat(99) + &format!("c: {}\r\n\r\n", "v".repeat(30_000));
     let over = post(CHUNKED) + "1\r\nx\r\n0\r\n" + &format!("c: {}\r\n\r\n", "v".repeat(64 * 1024));
-    // A size line of 4 MiB: zeros before the size and spaces behind it, which nothing counts.
-    let padded = post(CHUNKED) + &"0".repeat(2 << 20) + "1" + &" ".repeat(2 << 20) + "\r\nx\r\n0\r\n\r\n";
+    // A size line of 4 MiB: zeros before the size and spaces before its `;`, counted with the
+    // extensions and refused at their limit.
+    let padded = post(CHUNKED) + &"0".repeat(2 << 20) + "1" + &" ".repeat(2 << 20) + ";a\r\nx\r\n0\r\n\r\n";
+    let spaced = post(CHUNKED) + "1" + &" ".repeat(4 << 20) + ";a\r\nx\r\n0\r\n\r\n";
     let cases: Vec<(&str, String, &str, usize, usize)> = vec![
-        ("a size line of 4 MiB", padded, "body=1", 256 * 1024, 0),
+        ("a size line of 4 MiB", padded, "failed after 0", 256 * 1024, 0),
+        ("4 MiB of spaces behind a size", spaced, "failed after 0", 256 * 1024, 0),
         ("8 MiB sent as fast as the pipe takes it", fast, "body=8388608", 256 * 1024, 0),
         ("100,000 chunks of a byte", tiny, "body=100000", 8192, 0),
         ("extensions at their limit", extended, "body=1001", 8192 + 16 * 1024, 0),

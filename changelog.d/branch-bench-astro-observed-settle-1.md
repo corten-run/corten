@@ -1,0 +1,1 @@
+- Fullstack Browser waits for Astro's announced route and completed transition before sampling the settled page. See [#1312 Benchmark parity: Astro in approved workload groups](https://github.com/corten-run/corten/issues/1312).

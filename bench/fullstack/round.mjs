@@ -1,6 +1,7 @@
 // The parts of a round that run-all.mjs and droplet.mjs share and round.test.mjs tests: the
 // steps, run-all.mjs's calls with their time limits, where a stopped round goes on, and the systemd
 // unit a round runs under on a droplet. No side effects.
+import { spawnSync } from "node:child_process";
 import { fstatSync, readSync, writeSync } from "node:fs";
 import { HALT_EXIT } from "./count-perf.mjs";
 
@@ -506,6 +507,30 @@ export const launchLock = (round) => `/var/lib/corten-bench/launch-${round}.lock
  * @param {string} member a path as `tar -t` lists it
  */
 export const hostOnlyFile = (member) => /^(?:\.\/)?bench\/(?:fullstack|live)\/results-[^/]+\.(?:progress|log)$/.test(member.trim());
+
+// Tar's exclusion wildcards can cross a slash and can also match a parent directory.
+const roundOutputRoots = ["bench/fullstack/results-", "bench/live/results-"];
+const roundOutputEnds = [".progress", ".log"];
+export const roundOutputTarArgs = roundOutputRoots.flatMap(root => roundOutputEnds.map(end => `--exclude=./${root}*${end}`));
+const excludedRoundOutput = (/** @type {string} */ path) => roundOutputRoots.some(root => {
+  if (!path.startsWith(root)) return false;
+  const tail = path.slice(root.length);
+  return roundOutputEnds.some(end => tail.endsWith(end) || tail.includes(`${end}/`));
+});
+
+/** @param {string} cwd @param {NodeJS.ProcessEnv} [env] */
+export function uploadedSourceDirty(cwd, env = process.env) {
+  const pathspecMode = /^GIT_(?:LITERAL|GLOB|NOGLOB|ICASE)_PATHSPECS$/i;
+  const gitEnv = Object.fromEntries(Object.entries(env).filter(([key]) => !pathspecMode.test(key)));
+  // An operator's tar options can override wildcard matching. Keep the old,
+  // conservative status check when we cannot rely on the upload exclusions.
+  const customTar = Object.entries(env).some(([key, value]) => key.toUpperCase() === "TAR_OPTIONS" && value);
+  const result = spawnSync("git", ["status", "--porcelain", "-z", "--untracked-files=all", "--", ".", ":!bench/fullstack/results"],
+    { cwd, env: gitEnv, encoding: "utf8" });
+  if (result.status !== 0) return true;
+  // A tracked record makes the tree dirty before any second path of a rename is read.
+  return result.stdout.split("\0").some(row => row !== "" && (customTar || !row.startsWith("?? ") || !excludedRoundOutput(row.slice(3))));
+}
 
 /**
  * Takes the launch lock for `token`, or exits 3 with how to clear it when another launch holds it

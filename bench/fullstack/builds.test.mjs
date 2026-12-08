@@ -156,6 +156,15 @@ test("server recipes use the refreshed production toolchain", () => {
   }
 });
 
+test("Spring's Catalog and Mixed recipes use the same pinned base images", () => {
+  const images = (file) => [...readFileSync(join(repo, "bench/fullstack/apps/spring", file), "utf8")
+    .matchAll(/^FROM (\S+)/gm)].map(([, image]) => image);
+  const catalog = images("Dockerfile");
+  assert.equal(catalog.length, 2);
+  assert.deepEqual(images("Dockerfile.mixed"), catalog);
+  for (const image of catalog) assert.match(image, /@sha256:[a-f0-9]{64}$/);
+});
+
 test("native .NET CI tests use each production SDK", () => {
   const workflow = parseYaml(readFileSync(join(repo, ".github/workflows/catalog.yml"), "utf8"));
   for (const [app, job, name] of [
@@ -250,6 +259,52 @@ test("the step script measures its command, prints its output, and fails with it
   assert.match(failed.stdout, /error: it broke/);
   assert.match(failed.stdout, /^BENCH oomKills \d+$/m);
   assert.equal(readStep(failed.stdout), null);
+});
+
+test("overlapping steps keep their own output and remove their samples", { skip: !cgroup && "no bash with cgroup v2 here" }, () => {
+  const first = stepScript(`echo 'first build output'
+: > "$fixture/ready"
+for ((i = 0; i < 500; i++)); do
+  [[ -f "$fixture/done" ]] && exit 0
+  sleep 0.01
+done
+exit 4`);
+  const second = stepScript(`shopt -s nullglob
+logs=("$TMPDIR"/corten-build-step.*/step.log)
+echo "private logs \${#logs[@]}"
+echo 'second build failure' >&2; exit 3`);
+  const run = bash(`fixture=$(mktemp -d) || exit 5
+trap 'rm -f "$fixture/"{ready,done,first,second}; rmdir "$fixture"' EXIT
+export fixture TMPDIR="$fixture"
+bash -s > "$fixture/first" 2>&1 <<'FIRST' &
+${first}
+FIRST
+pid=$!
+for ((i = 0; i < 500; i++)); do
+  [[ -f "$fixture/ready" ]] && break
+  sleep 0.01
+done
+[[ -f "$fixture/ready" ]] || { wait "$pid"; cat "$fixture/first"; exit 6; }
+status=0
+bash -s > "$fixture/second" 2>&1 <<'SECOND' || status=$?
+${second}
+SECOND
+: > "$fixture/done"
+wait "$pid" || { cat "$fixture/first"; exit 7; }
+cat "$fixture/first"
+printf 'SECOND %s\\n' "$status"
+cat "$fixture/second"
+! compgen -G "$fixture/corten-build-step.*"`);
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.equal(run.stderr, "");
+  const [ok, failed] = run.stdout.split(/^SECOND 1\r?\n/m);
+  assert.match(ok, /^first build output\s*$/m);
+  assert.doesNotMatch(ok, /second build failure/);
+  assert.ok(readStep(ok), ok);
+  assert.match(failed, /^second build failure\s*$/m);
+  assert.match(failed, /^private logs 2\s*$/m);
+  assert.doesNotMatch(failed, /first build output/);
+  assert.match(failed, /^BENCH failed\s*$/m);
 });
 
 test("cargo's timing units are found in its report and split between own crates and dependencies", () => {
@@ -834,11 +889,15 @@ test("Spring bounds each Maven run inside the image build or step that contains 
   // so their bounds stop before the step's own, with a minute left for pulling images.
   assert.ok(springTestStepSeconds(testStep, image) + 60 <= stepSeconds(testStep), "the native test step outlasts its build's and tests' Maven bounds");
 
-  // The parity job's 95 minutes cover Spring's test (30) and proof (12) steps and both shared runners'
-  // builds at the image's Maven runs (18m20s each): 1h18m40s, which leaves 16m20s for checkout,
-  // npm ci, the fixtures, the image builds outside Maven and the checks, which the sum does not reserve.
+  // The parity job's 95 minutes cover Spring's test (30) and proof (12) steps, both shared runners'
+  // Maven build bounds (18m20s each), and the conditional Marketplace fixture step (1).
+  // That leaves 15m20s for setup, Catalog fixtures, the rest of the builds, and the checks.
   const workflowText = readFileSync(join(repo, ".github/workflows/catalog.yml"), "utf8").replace(/\r/g, "");
-  assert.equal(springParity(workflowText, image), 16 * 60 + 20);
+  assert.equal(springParity(workflowText, image), 15 * 60 + 20);
+  const marketplaceFixtures = "      - run: node bench/marketplace/fixtures.mjs\n        if: matrix.app != 'proa'\n";
+  const fixtureLimit = "        timeout-minutes: 1\n";
+  assert.ok(workflowText.includes(marketplaceFixtures + fixtureLimit));
+  assert.throws(() => springParity(workflowText.replace(marketplaceFixtures + fixtureLimit, marketplaceFixtures), image), /not a positive integer/);
   assert.ok(workflowText.includes("\n    timeout-minutes: 95\n"), "the parity job's timeout moved");
   assert.throws(() => springParity(workflowText.replace("\n    timeout-minutes: 95\n", "\n    timeout-minutes: 75\n"), image), /do not cover Spring's/);
   const proofLimit = "        timeout-minutes: 12\n";
@@ -855,7 +914,7 @@ test("Spring bounds each Maven run inside the image build or step that contains 
   assert.ok(workflowText.includes(catalogBuild) && workflowText.includes(springTestIf) && workflowText.includes(proofIf), "the Catalog build, Spring test or proof step moved");
   // Actions ignores case, so these still run the proof for spring and leave the sum as it is.
   for (const to of ["        id: spring_proof\n        if: matrix.app == 'Spring'\n", "        id: spring_proof\n        if: contains(fromJSON('[\"SPRING\"]'), matrix.app)\n"]) {
-    assert.equal(springParity(workflowText.replace(proofIf, to), image), 16 * 60 + 20, `refused ${to.trim()}`);
+    assert.equal(springParity(workflowText.replace(proofIf, to), image), 15 * 60 + 20, `refused ${to.trim()}`);
   }
   for (const [from, to, refusal] of /** @type {[string, string, RegExp][]} */ ([
     [catalogBuild, catalogBuild.replace("\n        run:", "\n        if: matrix.app == 'gin'\n        run:"), /once in each shared runner/],
@@ -1059,8 +1118,22 @@ function assertRecipeRuns(name, r, dockerfile = readFileSync(join(repo, dockerfi
   // benchmark has no use for; every other command of the deps and build stages is the recipe's.
   const packaging = [/^mkdir -p \/out$/, /^cp (-r )?\S+ \/out\/\S+$/, /^chmod 644 /, /^find \. -name target -prune -o -type f -exec touch \{\} \+$/];
   const mine = [...parts(r.deps), ...(r.build ? parts(r.build) : [])];
-  for (const stage of stages.filter((s) => s.run.some((c) => mine.some((m) => recipeCommandOf(name, c).includes(m))))) {
-    const commands = stage.run.flatMap((c) => c.split(" && ").map((x) => x.trim()));
+  const buildStages = stages.filter((s) => s.run.some((c) => mine.some((m) => recipeCommandOf(name, c).includes(m))));
+  const splitRun = (/** @type {string} */ command) => command.split(" && ").map((x) => x.trim());
+  if (name === "phoenix") {
+    assert.equal(buildStages.length, 1, "Phoenix must build in one stage");
+    const [{ from, run }] = buildStages;
+    assert.equal(from, "tools", "Phoenix must build from its tools stage");
+    // The dependency RUNs precede the final compile/assets/release RUN.
+    assert.deepEqual(run.slice(0, -1).flatMap(splitRun), parts(r.deps), "Phoenix dependency commands differ");
+    const build = splitRun(run.at(-1) ?? "");
+    assert.equal(build.pop(), phoenixOtpStamp, "Phoenix needs its exact trailing OTP stamp");
+    assert.equal(build.at(-1), "mix release", "Phoenix must stamp the built release");
+    assert.deepEqual(build, parts(r.build ?? ""), "Phoenix build commands differ");
+    return;
+  }
+  for (const stage of buildStages) {
+    const commands = stage.run.flatMap(splitRun);
     for (const [index, command] of commands.entries()) {
       const recipeCommand = recipeCommandOf(name, command);
       assert.ok(mine.includes(recipeCommand) || packaging.some((p) => p.test(command)) || postBuildPrune(commands, index, r.build), `${name}: its Dockerfile runs ${command}, which its recipe does not`);
@@ -1070,6 +1143,38 @@ function assertRecipeRuns(name, r, dockerfile = readFileSync(join(repo, dockerfi
   const run = stages.flatMap((s) => s.run).map((c) => recipeCommandOf(name, c)).join(" && ");
   for (const part of mine) assert.ok(run.includes(part), `${name}: its Dockerfile does not run ${part}`);
 }
+
+// The production image carries builder provenance alongside the already-built release.
+const phoenixOtpStamp = `elixir -e 'File.cp!(Path.join([to_string(:code.root_dir()), "releases", System.otp_release(), "OTP_VERSION"]), "_build/prod/rel/item_page/releases/OTP_VERSION")'`;
+
+test("the Phoenix image's exact post-release OTP stamp is not a timed build command", () => {
+  const text = readFileSync(join(repo, dockerfileOf("phoenix")), "utf8");
+  assert.ok(text.includes(phoenixOtpStamp));
+  assertRecipeRuns("phoenix", recipes.phoenix, text);
+  for (const changed of [
+    text.replace(phoenixOtpStamp, phoenixOtpStamp.replace("File.cp!", "File.write!")),
+    text.replace("mix release", "CORTEN_TEST_RELEASE").replace(phoenixOtpStamp, "mix release").replace("CORTEN_TEST_RELEASE", phoenixOtpStamp),
+    text.replace(phoenixOtpStamp, phoenixOtpStamp + " && mix release"),
+  ]) {
+    assert.notEqual(changed, text);
+    assert.throws(() => assertRecipeRuns("phoenix", recipes.phoenix, changed), /exact trailing OTP stamp/);
+  }
+  for (const change of [
+    (/** @type {string} */ commands) => commands.replace("mix compile &&", "mix compile && mix compile &&"),
+    (/** @type {string} */ commands) => commands.replace("mix compile && mix esbuild.install --if-missing", "mix esbuild.install --if-missing && mix compile"),
+  ]) {
+    const build = recipes.phoenix.build;
+    assert.notEqual(change(build), build);
+    assert.notEqual(change(text), text);
+    assert.throws(() => assertRecipeRuns("phoenix", { ...recipes.phoenix, build: change(build) }, text), /Phoenix build commands differ/);
+    assert.throws(() => assertRecipeRuns("phoenix", recipes.phoenix, change(text)), /Phoenix build commands differ/);
+  }
+  assert.throws(() => assertRecipeRuns("phoenix", {
+    ...recipes.phoenix, deps: "mix deps.get --only prod", build: "mix deps.compile && " + recipes.phoenix.build,
+  }, text), /Phoenix dependency commands differ/);
+  const moved = text.replace(/^RUN mix deps.compile\r?\n/m, "").replace("RUN mix compile", "RUN mix deps.compile && mix compile");
+  assert.throws(() => assertRecipeRuns("phoenix", recipes.phoenix, moved), /Phoenix dependency commands differ/);
+});
 
 test("Spring's image runs its recipe's Maven goals and arguments, past only the bound and -q", () => {
   const text = readFileSync(join(repo, dockerfileOf("spring")), "utf8").replace(/\r/g, "");

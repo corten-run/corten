@@ -5,13 +5,14 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomUUID } from "node:crypto";
 import { chromium } from "@playwright/test";
-import { readStore, semanticSignature, waitForSemanticChange, observedFrame } from "./journey.mjs";
+import { launchNativeChromium } from "./run.mjs";
+import { afterHotwireRenderFrame, dispatch, readStore, semanticSignature, waitForSemanticChange, readAstroAnnouncement, waitForAstroRoute, observedFrame } from "./journey.mjs";
 import { inspectScopedBinding } from "./scopes.mjs";
 import { nativeDOM, nativeForm, observeNetwork } from "./observe.mjs";
 import { nuxtWriteEndpoint } from "./navigation.mjs";
@@ -19,6 +20,27 @@ import { performance } from "node:perf_hooks";
 import { mutationProbes } from "./probes.mjs";
 import { installResourceObserver, ResourceAudit } from "./resources.mjs";
 import { marketplaceFixture } from "../fullstack/apps/nuxt/marketplace.fixture.mjs";
+
+test("the native runner launches the same Chromium executable it records", { skip: process.platform !== "linux", timeout: 30000 }, async () => {
+  const { browser, executable } = await launchNativeChromium(chromium);
+  try {
+    const page = await browser.newPage();
+    await page.goto("data:text/html,<h1>Native renderer</h1>");
+    assert.equal(await page.locator("h1").textContent(), "Native renderer");
+    const cdp = await browser.newBrowserCDPSession();
+    const { processInfo } = await cdp.send("SystemInfo.getProcessInfo");
+    const identity = (path) => {
+      const { dev, ino } = statSync(path, { bigint: true });
+      return { dev, ino };
+    };
+    assert.equal(executable, chromium.executablePath());
+    for (const type of ["browser", "renderer"]) {
+      const process = processInfo.find((row) => row.type === type);
+      assert.ok(Number.isSafeInteger(process?.id) && process.id > 0, `missing Chromium ${type} process`);
+      assert.deepEqual(identity(`/proc/${process.id}/exe`), identity(executable), `${type} ran a different executable`);
+    }
+  } finally { await browser.close(); }
+});
 
 test("independent cookie readback and CSP-safe semantic observation", { timeout: 30000 }, async () => {
   const stores = new Map();
@@ -125,6 +147,184 @@ test("resource audit observes real retirement, leaked callbacks/timers, and dest
       assert.ok(snapshot.scopes.every((s) => Object.values(s.owned).every((n) => n === 0)));
     } finally { await disabled.close(); }
   } finally { if (browser) await browser.close(); server.closeAllConnections(); await new Promise((r) => server.close(r)); }
+});
+
+test("Astro announcement cannot authorize dispatch after the deadline", { timeout: 5000 }, async () => {
+  const { promise: reading, resolve: finishRead } = Promise.withResolvers();
+  let read = false, dispatched = false;
+  const page = { evaluate: () => { read = true; return reading; } };
+  await assert.rejects(readAstroAnnouncement(page, performance.now() - 1), /before the action deadline/);
+  assert.equal(read, false);
+  const action = readAstroAnnouncement(page, performance.now() + 100).then(() => { dispatched = true; });
+  assert.equal(read, true);
+  await assert.rejects(action, /before the action deadline/);
+  finishRead({ realm: "late", announcement: 1, settled: true });
+  await reading;
+  assert.equal(dispatched, false);
+});
+
+test("a submit that becomes actionable too late is not sent", { timeout: 10000 }, async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.setContent('<div class="marketplace__alert"><form><input name="email"><input name="target_price"><button type="submit" disabled>Save</button></form></div>');
+    await page.evaluate(() => {
+      globalThis.submitted = 0;
+      document.querySelector("form").addEventListener("submit", (e) => { e.preventDefault(); globalThis.submitted++; });
+    });
+    const lateEnable = new Promise((resolve) => setTimeout(resolve, 500))
+      .then(() => page.locator("button").evaluate((button) => { button.disabled = false; }));
+    try {
+      await assert.rejects(dispatch(page, { kind: "accepted-write", input: { email: "a@example.test", target_price: "1" } },
+        performance.now() + 250), /Timeout|action deadline/);
+    } finally { await lateEnable; }
+    assert.equal(await page.evaluate(() => globalThis.submitted), 0);
+  } finally { await browser.close(); }
+});
+
+test("Astro route settling needs a fresh announcement and the end of the transition", { timeout: 15000 }, async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.addInitScript(installResourceObserver);
+    await page.goto("data:text/html,<div aria-live=assertive class=astro-route-announcer>Previous</div>");
+    const prior = await readAstroAnnouncement(page, performance.now() + 5000);
+    assert.equal(prior.settled, true);
+    assert.equal(typeof prior.announcement, "number");
+    const samples = [];
+    const controlled = {
+      async evaluate(fn) {
+        const sample = await page.evaluate(fn);
+        samples.push(sample.settled && sample.announcement !== prior.announcement);
+        if (samples.length === 1) await page.evaluate(() => {
+          const old = document.querySelector(".astro-route-announcer");
+          const next = old.cloneNode(false);
+          old.replaceWith(next);
+          document.documentElement.setAttribute("data-astro-transition", "forward");
+        });
+        if (samples.length === 2) await page.locator(".astro-route-announcer").evaluate((node) => { node.textContent = "Next"; });
+        if (samples.length === 3) await page.evaluate(() => document.documentElement.removeAttribute("data-astro-transition"));
+        return sample;
+      },
+    };
+    await waitForAstroRoute(controlled, prior, performance.now() + 5000);
+    assert.deepEqual(samples, [false, false, false, true]);
+    await assert.rejects(waitForAstroRoute(page, prior, performance.now() - 1), /within the action deadline/);
+    await assert.rejects(waitForAstroRoute({ evaluate: () => new Promise(() => {}) }, prior, performance.now() + 25),
+      /within the action deadline/);
+    await page.addStyleTag({ content: "::view-transition-old(root), ::view-transition-new(root) { animation-duration: 30s; }" });
+    await page.evaluate(() => {
+      const transition = document.startViewTransition(() => { document.body.dataset.updated = ""; });
+      globalThis.finishNativeTransition = async () => { transition.skipTransition(); await transition.finished; };
+      return transition.ready;
+    });
+    const nativeSamples = [];
+    await waitForAstroRoute({
+      async evaluate(fn) {
+        const sample = await page.evaluate(fn);
+        nativeSamples.push(sample.settled);
+        if (nativeSamples.length === 1) await page.evaluate(() => globalThis.finishNativeTransition());
+        return sample;
+      },
+    }, prior, performance.now() + 5000);
+    assert.deepEqual(nativeSamples, [false, true]);
+    let reads = 0;
+    await waitForAstroRoute({
+      async evaluate(fn) {
+        if (++reads === 1) {
+          await page.goto("data:text/html,<h1>Replacement document</h1>");
+          throw new Error("Cannot find context with specified id");
+        }
+        return page.evaluate(fn);
+      },
+    }, prior, performance.now() + 5000);
+    assert.equal(reads, 2);
+    assert.notEqual((await readAstroAnnouncement(page, performance.now() + 5000)).realm, prior.realm);
+  } finally { await browser.close(); }
+});
+
+test("Astro route observations do not attribute temporarily moved native resources", { timeout: 15000 }, async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    const cdp = await page.context().newCDPSession(page);
+    const audit = new ResourceAudit(page, cdp, true);
+    await page.setContent('<article class="marketplace"></article><button>Site action</button><div aria-live="assertive" class="astro-route-announcer">Marketplace</div>');
+    await page.evaluate(installResourceObserver);
+    await page.evaluate(() => {
+      const button = document.querySelector("button");
+      button.addEventListener("site", () => {});
+      document.querySelector("article").append(button);
+    });
+    const { realm, announcement, settled } = await readAstroAnnouncement(page, performance.now() + 5000);
+    assert.equal(typeof announcement, "number");
+    assert.equal(settled, true);
+    await page.evaluate(() => document.body.append(document.querySelector("button")));
+    const snapshot = await audit.checkpoint();
+    assert.equal(realm, snapshot.realm);
+    assert.equal(snapshot.unattributed.listeners, 1);
+    assert.equal(snapshot.scopes.find((s) => s.scope === snapshot.scope).owned.listeners, 0);
+  } finally { await browser.close(); }
+});
+
+test("reading the Astro announcement does not retain the replaced body", { timeout: 15000 }, async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    for (const strongControl of [true, false]) {
+      const page = await browser.newPage();
+      try {
+        await page.addInitScript(installResourceObserver);
+        await page.goto("data:text/html,<article class=marketplace><button>Original</button></article><div aria-live=assertive class=astro-route-announcer>Old</div>");
+        const cdp = await page.context().newCDPSession(page);
+        const audit = new ResourceAudit(page, cdp, true);
+        await page.evaluate(() => document.querySelector("button").addEventListener("click", () => {}));
+        const original = await audit.checkpoint();
+        assert.equal(original.scopes.find((row) => row.scope === original.scope).owned.listeners, 1);
+        const prior = strongControl ? await page.evaluateHandle(() => document.querySelector(".astro-route-announcer"))
+          : await readAstroAnnouncement(page, performance.now() + 5000);
+        try {
+          await page.evaluate(() => {
+            const body = document.createElement("body");
+            body.innerHTML = '<article class="marketplace">New</article>';
+            document.body.replaceWith(body);
+          });
+          await cdp.send("HeapProfiler.collectGarbage");
+          await cdp.send("HeapProfiler.collectGarbage");
+          assert.equal(audit.retired(original, await audit.checkpoint())?.owned?.listeners, strongControl ? 1 : 0);
+        } finally { if (strongControl) await prior.dispose(); }
+      } finally { await page.close(); }
+    }
+  } finally { await browser.close(); }
+});
+
+test("Hotwire waits one real frame for the pinned render site without adopting a changed scope", async () => {
+  const pending = { realm: "realm", scope: "scope", document: { path: "/marketplace/en-US/item_1" }, at: performance.now(),
+    unattributed: { timers: 1 }, unattributedDetails: [{ kind: "timers", source: ["at test", "at a (/assets/turbo.min-9fd88cd5.js:5:2670)"] }] };
+  const noTimer = { ...pending, unattributed: { timers: 0 }, unattributedDetails: [] };
+  const foreign = { ...pending, unattributedDetails: [{ kind: "timers", source: ["at test", "at a (/assets/foreign.js:5:2670)"] }] };
+  let frames = 0, reads = 0;
+  const page = { async evaluate() { frames++; } };
+  const resources = { async checkpoint() { reads++; return { ...noTimer, at: performance.now() }; } };
+  assert.equal(await afterHotwireRenderFrame(page, resources, foreign, performance.now() + 5000), foreign);
+  assert.equal(await afterHotwireRenderFrame(page, resources, noTimer, performance.now() + 5000), noTimer);
+  assert.deepEqual([frames, reads], [0, 0]);
+  assert.equal((await afterHotwireRenderFrame(page, resources, pending, performance.now() + 5000)).unattributed.timers, 0);
+  assert.deepEqual([frames, reads], [1, 1]);
+  await assert.rejects(afterHotwireRenderFrame(page, { async checkpoint() { return { ...noTimer, scope: "new" }; } }, pending,
+    performance.now() + 5000), /Hotwire render scope changed/);
+  await assert.rejects(afterHotwireRenderFrame(page, resources, pending, performance.now() - 1), /exceeded the action deadline/);
+});
+
+test("Hotwire waits for pinned progress timers to clear, but never waits out another timer", async () => {
+  const timer = (site) => ({ kind: "timers", source: ["at test", `at progress (/assets/turbo.min-9fd88cd5.js:19:${site})`] });
+  const sample = (...sites) => ({ realm: "realm", scope: "scope", document: { path: "/marketplace/en-US/item_1" }, at: performance.now(),
+    unattributed: { timers: sites.length }, unattributedDetails: sites.map(timer) });
+  const page = { async evaluate() {} }, first = sample(1085, 859), released = sample(), unknown = sample(1288, 1289);
+  const snapshots = [sample(1288), released];
+  const resources = { async checkpoint() { assert.ok(snapshots.length); return snapshots.shift(); } };
+  assert.equal(await afterHotwireRenderFrame(page, resources, first, performance.now() + 1000), released);
+  assert.equal(snapshots.length, 0);
+  assert.equal(await afterHotwireRenderFrame(page, resources, unknown, performance.now() + 1000), unknown);
 });
 
 test("CDP reads TanStack's mounted lexical binding without submitting or saving scope contents", { timeout: 30000 }, async () => {
@@ -333,6 +533,11 @@ test("pinned Nuxt 4.6.4 production form binds before its real fetch and independ
       assert.equal(nuxtWriteEndpoint(form, post, action), path);
       assert.equal(nuxtWriteEndpoint({ ...form, enhancement: { path, transport: "fetch" } }, post, action), null);
       assert.equal(nuxtWriteEndpoint({ ...form, bindingObservation: { ...form.bindingObservation, trace: [] } }, post, action), null);
+      for (const [field, wrong] of [
+        ["rawFunctionSha256", "3996b6920e849bc296ff1239ed97a7cfbad8f4dd04323637e7454e3776c6185b"],
+        ["forwardFunctionSha256", "d7619ff16a9e4ee77462d1541f223a5311c7dda3ea3ac247c827a263136d074b"],
+        ["forwardFunctionSha256", "0".repeat(64)],
+      ]) assert.equal(nuxtWriteEndpoint({ ...form, enhancement: { ...form.enhancement, [field]: wrong } }, post, action), null);
       assert.equal(nuxtWriteEndpoint(form, { ...post, path: "/api/marketplace/item_2" }, action), null);
       assert.equal(nuxtWriteEndpoint(form, { ...post, resource: "document" }, action), null);
       for (const url of [`${base}${path}?hidden=fixture`, `http://localhost${path}`]) {

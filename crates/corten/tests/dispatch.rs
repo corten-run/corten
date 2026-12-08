@@ -2,7 +2,8 @@
 //! and the answer read back as bytes. No type of the router under Corten is named here, so the
 //! same cases hold whichever router dispatches (docs/design.md#choice-axum-router): matching,
 //! `HEAD`, `405` with `Allow`, `501` for a method no route has, percent-decoding, catch-alls, a
-//! suffix after a parameter, areas, an API's failures and an unstaged route.
+//! suffix after a parameter, areas, an API's failures and an unstaged route. Every request goes to
+//! hyper's connection and to Corten's own, which must answer it alike but for `Date`.
 
 use std::net::SocketAddr;
 
@@ -172,30 +173,35 @@ async fn draft(at: Params<url::Draft>) -> String {
     format!("draft {}", at.id)
 }
 
-/// The app, served once for every test in this file.
-async fn server() -> SocketAddr {
-    static SERVER: OnceCell<SocketAddr> = OnceCell::const_new();
+/// The app, served once for every test in this file: on hyper's connection
+/// (`App::own_http1(false)`) and on Corten's own, in that order, each selected explicitly, since
+/// the app default is Corten's.
+async fn servers() -> [SocketAddr; 2] {
+    static SERVERS: OnceCell<[SocketAddr; 2]> = OnceCell::const_new();
     // `HOSTS` adds to the hosts the app answers to, which the 421 cases fix.
     assert!(std::env::var_os("HOSTS").is_none(), "unset HOSTS to run the dispatch suite");
-    *SERVER
+    *SERVERS
         .get_or_init(|| async {
-            // Bound here, served on a runtime of its own, which outlives each test's.
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            listener.set_nonblocking(true).unwrap();
-            let addr = listener.local_addr().unwrap();
-            std::thread::spawn(move || {
-                let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-                runtime.block_on(async {
-                    let app = App::new(url::router()).area(shop::area).api(v1::api).api(pay::api);
-                    corten::serve_on(vec![TcpListener::from_std(listener).unwrap()], app).await.unwrap();
+            [false, true].map(|own| {
+                // Bound here, served on a runtime of its own, which outlives each test's.
+                let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                listener.set_nonblocking(true).unwrap();
+                let addr = listener.local_addr().unwrap();
+                std::thread::spawn(move || {
+                    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+                    runtime.block_on(async {
+                        let app = App::new(url::router()).area(shop::area).api(v1::api).api(pay::api).own_http1(own);
+                        corten::serve_on(vec![TcpListener::from_std(listener).unwrap()], app).await.unwrap();
+                    });
                 });
-            });
-            addr
+                addr
+            })
         })
         .await
 }
 
 /// An answer as the wire carried it.
+#[derive(Clone, Debug, PartialEq)]
 struct Answer {
     status: u16,
     headers: Vec<(String, String)>,
@@ -213,14 +219,26 @@ async fn send(method: &str, target: &str, headers: &[(&str, &str)]) -> Answer {
     send_to("localhost", method, target, headers).await
 }
 
-/// [`send`] naming `host`.
+/// [`send`] naming `host`: sent to both connections, which must answer alike but for `Date`.
 async fn send_to(host: &str, method: &str, target: &str, headers: &[(&str, &str)]) -> Answer {
-    let mut stream = TcpStream::connect(server().await).await.unwrap();
     let mut request = format!("{method} {target} HTTP/1.1\r\nhost: {host}\r\nconnection: close\r\n");
     for (name, value) in headers {
         request.push_str(&format!("{name}: {value}\r\n"));
     }
     request.push_str("\r\n");
+    let [hyper, own] = servers().await;
+    let undated = |mut answer: Answer| {
+        answer.headers.retain(|(name, _)| name != "date");
+        answer
+    };
+    let (hyper, own) = (read_answer(hyper, method, &request).await, read_answer(own, method, &request).await);
+    assert_eq!(undated(own), undated(hyper.clone()), "{method} {target} to {host}: Corten's connection against hyper's");
+    hyper
+}
+
+/// Sends `request` on a connection of its own to `addr` and reads the whole answer.
+async fn read_answer(addr: SocketAddr, method: &str, request: &str) -> Answer {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
     stream.write_all(request.as_bytes()).await.unwrap();
     let mut raw = Vec::new();
     stream.read_to_end(&mut raw).await.unwrap();
@@ -436,9 +454,9 @@ async fn a_method_no_route_in_the_app_has_is_a_501_with_no_allow() {
     // The path is matched before the method: an unknown URL is a 404, whatever the method.
     assert_eq!(send("PROPFIND", "/nowhere", &[]).await.status, 404);
     assert_eq!(send("PROPFIND", "/v1/nowhere", &[]).await.status, 404);
-    // `CONNECT` as a client sends it, to a host and port (RFC 9110 9.3.6), names no path a
-    // route has: a 404, as any unknown URL.
-    assert_eq!(send("CONNECT", "localhost:443", &[]).await.status, 404);
+    // `CONNECT` as a client sends it, to a host and port (RFC 9110 9.3.6), asks for a tunnel,
+    // which Corten does not make: the host check's 501, before any route is looked for.
+    assert_eq!(send("CONNECT", "localhost:443", &[]).await.status, 501);
 }
 
 #[tokio::test]

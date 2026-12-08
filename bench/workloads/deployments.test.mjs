@@ -132,7 +132,7 @@ test("server deployment descriptions match the refreshed production runtimes", (
 });
 
 test("both Laravel recipes pin the PHP 8.6 base and install mbstring", () => {
-  const base = "dunglas/frankenphp:1.14.0-php8.6-trixie@sha256:36b5ff13ee2be31da01b095c2bdcd348040aed1b638148f4ca1ca97ff1ab927b";
+  const base = "dunglas/frankenphp:1.14.1-php8.6-trixie@sha256:73beb7cdadacdd8bfd1872de5c73ae8c7511a75fd07d98127ec1ac1a4560e9fe";
   for (const suite of ["fullstack", "live"]) {
     const recipe = readFileSync(new URL(`../${suite}/apps/laravel/Dockerfile`, import.meta.url), "utf8");
     const lines = recipe.split(/\r?\n/);

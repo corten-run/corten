@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
-import { classifyNoJSRequests, nativeNetworkRequests } from "./lifecycle.mjs";
+import { classifyNoJSRequests, defaultIconForDocument, nativeNetworkEvent, nativeNetworkRequests } from "./lifecycle.mjs";
+import { astroClientRouterPath, astroClientRouterSha256, svelteKitDataProof, svelteKitDataType } from "./navigation.mjs";
 import { nativeOriginId } from "./cancellations.mjs";
 import { encodedSha256 } from "./json-records.mjs";
 
@@ -44,17 +45,156 @@ function sameDocumentQuery(action) {
   return null;
 }
 
+function nativeRequestClock(events) {
+  // nativeNetworkRequests has already verified the two clock brackets.
+  // An event delivered after the click can still have happened before it.
+  const clocks = events.filter((r) => r.event === "native-clock-sample" && ["initial-native-clock", "terminal-native-clock"].includes(r.phase));
+  const earliest = Math.max(...clocks.map((r) => r.startedAt - r.at * 1000));
+  const latest = Math.min(...clocks.map((r) => r.receivedAt - r.at * 1000));
+  if (clocks.length !== 2 || !(earliest <= latest)) return null;
+  const earliestHost = (row) => earliest + row.at * 1000;
+  const latestHost = (row) => Math.min(row.receivedAt, latest + row.at * 1000);
+  const observedAfterNativeStart = (row) => finite(row.at) && earliestHost(row) <= row.receivedAt;
+  const dispatchedAfter = (row, actionAt) => observedAfterNativeStart(row) && earliestHost(row) > actionAt;
+  // The response clock was matched to its independent network-stack receipt.
+  const startedAfter = ({ dispatch, response }, actionAt) => {
+    const at = response?.timing?.requestTime;
+    return finite(at) && earliestHost({ at }) > actionAt && dispatchedAfter(dispatch, actionAt);
+  };
+  return { dispatchedAfter, startedAfter, latestHost, observedAfterNativeStart };
+}
+
+// This exact compiled Home route module is the only additional request proved
+// by the production control, not a general allowance for SvelteKit scripts.
+function svelteKitHomeNetwork(c, before, history, data, requests, clock, events) {
+  const click = c.navigation.at;
+  if (!clock?.startedAfter(data, click) || events.some((row) => row.event.startsWith("Network.") && Object.hasOwn(row, "at")
+    && !clock.observedAfterNativeStart(row))) return false;
+  const { startedAfter, latestHost } = clock;
+  const rows = requests.filter((r) => r !== data && (r.dispatch.receivedAt >= c.before.at || latestHost(r.terminal) >= click));
+  if (rows.length > 1 || c.requests.length !== rows.length + 1) return false;
+  return rows.every((row) => {
+    const { dispatch: d, response, terminal, phaseKey } = row;
+    return d.frame === before.frame && d.loader === before.loader && d.sameDocumentOrigin === true
+      && d.document?.urlSha256 === before.identityObservation.documentSha256 && d.redirectStatus === null
+      && d.method === "GET" && d.type === "Script" && d.path === "/_app/immutable/nodes/2.CMm892Zv.js"
+      && response?.status === 200 && response.mime === "text/javascript" && terminal?.event === "Network.loadingFinished"
+      && startedAfter(row, click) && terminal.receivedAt <= history.receivedAt
+      && c.requests.filter((request) => request.bodySha256 === "94317f9fdfaec1a7c1297b41c4ac26b1287579343950991ac31cb3f3f0c3f4a9"
+        && isDeepStrictEqual(semanticRequestKey(request), phaseKey)).length === 1;
+  });
+}
+
 function bindSameDocumentReads(evidence, network) {
+  const svelteKit = evidence.architecture === "sveltekit" && evidence.environment?.js === true;
+  const j = evidence.platformLifecycle;
+  const hotwire = evidence.architecture === "hotwire" && evidence.environment?.js === true;
+  need(!hotwire || j.contextConfiguration?.hotwireHome === true, "Hotwire JS context lacks Home observation");
+  const cleanup = evidence.nativeCleanup;
+  if (svelteKit && cleanup?.navigation?.path === "/" && text(cleanup.before?.realm)
+    && cleanup.before.realm === cleanup.after?.realm) {
+    need(network.routeReads.filter(({ doc, svelteKitHistory }) => doc.path === "/" && svelteKitHistory).length === 1,
+      "SvelteKit same-document cleanup lacks exactly one observed Home route");
+  }
+  if (hotwire && text(cleanup?.before?.realm) && cleanup.before.realm === cleanup.after?.realm) {
+    need(cleanup.navigation?.path === "/" && cleanup.after.document?.path === "/", "Hotwire same-document cleanup must land on Home");
+    need(network.routeReads.filter(({ hotwireHistory }) => hotwireHistory).length === 1,
+      "Hotwire same-document cleanup lacks exactly one observed Home route");
+  }
   if (!network.routeReads.length) return;
   const { steps, requestLedger: ledger } = evidence;
-  need(evidence.architecture === "corten" && Array.isArray(steps), "Same-document parser URL requires the Corten action ledger");
+  need(Array.isArray(steps), "Same-document parser URL requires an action ledger");
+  const initial = steps[0]?.dom?.native;
+  const astro = evidence.architecture === "astro" && evidence.environment?.js === true && initial?.markers?.astro === true
+    && Array.isArray(initial.scriptPaths) && initial.scriptPaths.includes(astroClientRouterPath);
+  const clock = svelteKit || hotwire || astro ? nativeRequestClock(j.events) : null;
+  // The native requests are Fetches; the semantic transports are not interchangeable.
+  const transport = evidence.architecture === "corten" || astro ? "fetch"
+    : evidence.architecture === "hotwire" && initial?.turbo === true && initial.turboDisabled === false ? "turbo" : svelteKit ? "router" : null;
+  need(transport, "Same-document parser URL requires a supported action ledger architecture");
   const ordered = (...times) => times.every((t, i) => finite(t) && (!i || times[i - 1] <= t));
   const used = new Set();
-  for (const { before, doc, document, request } of network.routeReads) {
+  for (const { before, doc, document, request, svelteKitHistory, hotwireHistory } of network.routeReads) {
+    need(Boolean(svelteKitHistory) === svelteKit, "Same-document route kind differs from the observed architecture");
+    const data = (r) => r?.method === "GET" && r.resource === "fetch" && svelteKitDataType(r.type)
+      && svelteKitDataProof(r.nativeData, r.bytes?.decodedBody)
+      && (doc.path === "/" ? r.path === "/__data.json" && r.transport === "fetch"
+        : r.transport === "router" && r.path === doc.path + "/__data.json");
+    const origin = document.body && { requestId: document.body.originId, sha256: document.body.bodySha256 };
+    if (hotwireHistory) {
+      const c = cleanup, terminal = c?.hotwireHomeResources, last = steps.at(-1);
+      const matches = (row) => isDeepStrictEqual(semanticRequestKey(row), request.phaseKey);
+      const rows = c?.requests?.filter(matches) ?? [];
+      const [assigned] = rows, exact = ledger.filter(matches), [final] = exact;
+      need(hotwire && transport === "turbo" && doc === j.documents.at(-1)
+        && c?.navigation?.via === "native-header-link" && c.navigation.path === "/" && c.before?.document?.path === before.path
+        && origin && isDeepStrictEqual(last?.dom?.originatingResponse, origin) && last.dom.observer === before.observer
+        && last.resources?.scope === before.scope && last.resources.realm === before.realm
+        && c.before.scope === before.scope && c.before.realm === before.realm && c.after?.scope === doc.scope && c.after.realm === doc.realm
+        && c.after.document?.path === "/" && before.scope !== doc.scope
+        && terminal?.scope === doc.scope && terminal.realm === doc.realm && terminal.observer === doc.observer && terminal.document?.path === "/"
+        && ordered(last.resources.at, before.observedAt, before.identityObservation.finishedAt, c.before.at, c.navigation.at,
+          request.dispatch.receivedAt, request.terminal.receivedAt, hotwireHistory.receivedAt, c.after.at, terminal.at, doc.observedAt)
+        && clock?.startedAfter(request, c.navigation.at)
+        && clock.observedAfterNativeStart(request.terminal)
+        && rows.length === 1 && exact.length === 1 && !used.has(assigned.id) && final.transport === "turbo"
+        && isDeepStrictEqual(final.query, {}) && isDeepStrictEqual(final, assigned)
+        && !steps.some((row) => row.requests?.some(({ id }) => id === final.id))
+        && !c.probe?.requests?.some(({ id }) => id === final.id), "Hotwire Home response does not bind to the observed cleanup");
+      used.add(assigned.id);
+      // A request seen before the checkpoint still belongs to this check if
+      // its native terminal does not prove it had already finished.
+      const nativeCleanup = network.requests.filter(({ dispatch, terminal }) => dispatch.receivedAt >= c.before.at
+        || !terminal || !clock.observedAfterNativeStart(terminal) || clock.latestHost(terminal) >= c.before.at);
+      const prefetches = nativeCleanup.filter((r) => r !== request);
+      need(nativeCleanup.includes(request) && prefetches.length <= 1 && c.requests.length === nativeCleanup.length,
+        "Hotwire cleanup retains an unassigned request");
+      for (const prefetch of prefetches) {
+        const { dispatch: d, response: res, terminal: finished, body } = prefetch;
+        const extra = j.events.filter((r) => r.event === "Network.requestWillBeSentExtraInfo" && r.request === d.request);
+        need(extra.length === 1 && extra[0].turboPurpose === "prefetch" && extra[0].at === res?.timing?.requestTime
+          && d.frame === doc.frame && d.loader === doc.loader && d.sameDocumentOrigin === true && d.type === "Fetch" && d.method === "GET"
+          && d.redirectStatus === null && d.scheme === "http:" && d.path === "/" && d.urlSha256 === doc.identityObservation.documentSha256
+          && [before.identityObservation.documentSha256, doc.identityObservation.documentSha256].includes(d.document?.urlSha256)
+          && res?.status === 200 && /^text\/html(?:\s*;|$)/i.test(res.mime) && finished?.event === "Network.loadingFinished"
+          && clock.startedAfter(prefetch, c.navigation.at) && clock.observedAfterNativeStart(finished)
+          && ordered(d.receivedAt, finished.receivedAt, c.after.at) && ordered(finished.receivedAt, body?.receivedAt, doc.observedAt),
+        "Hotwire cleanup request is not a completed same-origin Home prefetch");
+        const samePrefetch = (row) => isDeepStrictEqual(semanticRequestKey(row), prefetch.phaseKey);
+        const matches = c.requests.filter(samePrefetch), [row] = matches, linked = ledger.filter(samePrefetch);
+        need(matches.length === 1 && linked.length === 1 && row.transport === "turbo" && isDeepStrictEqual(row.query, {})
+          && !used.has(row.id) && isDeepStrictEqual(row, linked[0])
+          && !steps.some((step) => step.requests?.some(({ id }) => id === row.id)) && !c.probe?.requests?.some(({ id }) => id === row.id),
+        "Hotwire prefetch does not bind uniquely to the cleanup ledger");
+        used.add(row.id);
+      }
+      continue;
+    }
+    if (svelteKit && doc.path === "/") {
+      const c = evidence.nativeCleanup, terminal = c?.svelteKitTerminalResources, last = steps.at(-1);
+      const rows = c?.requests?.filter(data) ?? [], [assigned] = rows;
+      const final = assigned && ledger.find((r) => r.id === assigned.id);
+      need(doc === j.documents.at(-1) && c?.navigation?.via === "native-header-link" && c.navigation.path === "/"
+        && finite(last?.resources?.at) && last.resources.at <= before.observedAt
+        && !j.events.some((r) => r !== svelteKitHistory && r.event === "Page.navigatedWithinDocument"
+          && last.resources.at <= r.receivedAt && r.receivedAt <= j.boundaries.endedAt)
+        && origin && isDeepStrictEqual(last?.dom?.originatingResponse, origin) && last.dom.observer === before.observer
+        && last.resources?.scope === before.scope && c.before?.scope === before.scope && c.before.realm === before.realm
+        && c.after?.scope === doc.scope && c.after.realm === doc.realm && c.after.document?.path === "/"
+        && before.scope !== doc.scope && terminal?.scope === doc.scope && terminal.realm === doc.realm && terminal.observer === doc.observer
+        && ordered(before.identityObservation.finishedAt, c.before.at, c.navigation.at, request.dispatch.receivedAt,
+          request.terminal.receivedAt, svelteKitHistory.receivedAt, c.after.at, terminal.at, doc.observedAt)
+        && rows.length === 1 && final && !used.has(assigned.id) && data(final) && isDeepStrictEqual(final, assigned)
+        && isDeepStrictEqual(final.query, {}) && isDeepStrictEqual(semanticRequestKey(final), request.phaseKey)
+        && !steps.some((r) => r.requests?.some(({ id }) => id === final.id)),
+      "SvelteKit Home data response does not bind to the observed cleanup");
+      need(svelteKitHomeNetwork(c, before, svelteKitHistory, request, network.requests, clock, j.events), "Unproved request in SvelteKit Home cleanup");
+      used.add(assigned.id);
+      continue;
+    }
     const matches = steps.filter((row) => row.dom?.observer === doc.observer);
     need(matches.length === 1, "Same-document parser URL lacks a unique action");
     const row = matches[0], prior = steps[steps.indexOf(row) - 1], query = sameDocumentQuery(row.action);
-    const origin = document.body && { requestId: document.body.originId, sha256: document.body.bodySha256 };
     need(query && row.action.path === doc.path && origin && prior?.dom?.observer === before.observer
       && prior.dom.scope === before.scope && prior.dom.url?.path === before.path
       && row.dom.action === row.action.id && row.dom.extractionComplete === true && row.dom.scope === doc.scope
@@ -62,14 +202,48 @@ function bindSameDocumentReads(evidence, network) {
       && isDeepStrictEqual(row.dom.originatingResponse, origin) && isDeepStrictEqual(prior.dom.originatingResponse, origin)
       && [row.resourcesAtDOM, row.resources].every((s) => s?.realm === doc.realm && s.scope === doc.scope && s.scriptExecutionEnabled === true)
       && prior.resources?.realm === before.realm && prior.resources.scope === before.scope
+      && (!svelteKit || ordered(request.terminal.receivedAt, svelteKitHistory.receivedAt, row.resourcesAtDOM.at))
       && ordered(prior.resources.at, before.observedAt, before.identityObservation.finishedAt, row.dispatchStartedAt,
         request.dispatch.receivedAt, request.terminal.receivedAt, request.body?.receivedAt, row.resourcesAtDOM.at, row.resources.at, doc.observedAt),
     "Same-document parser URL does not bind to the action, original Document or observation window");
+    need(!svelteKit || clock?.startedAfter(request, row.dispatchStartedAt), "SvelteKit item request did not start after the action");
+    need(!astro || clock?.startedAfter(request, row.dispatchStartedAt), "Astro item request did not start after the action");
+    if (astro) {
+      const histories = j.events.filter((r) => r.event === "Page.navigatedWithinDocument" && r.frame === doc.frame
+        && row.dispatchStartedAt <= r.receivedAt && r.receivedAt <= doc.identityObservation.finishedAt);
+      const history = histories.at(-1), initiator = request.dispatch.astroInitiator;
+      const scripts = network.requests.filter(({ dispatch: d }) => d.frame === doc.frame && d.loader === doc.loader && d.path === astroClientRouterPath);
+      const [script] = scripts, realm = j.realms.find((r) => r.realm === doc.realm);
+      const matchesCaller = (receipt) => receipt?.realm === doc.realm && receipt.scope === doc.scope
+        && receipt.frame === doc.frame && receipt.loader === doc.loader && isDeepStrictEqual(initiator, {
+          scriptId: receipt.scriptId, context: receipt.context, uniqueId: receipt.uniqueId,
+          urlSha256: receipt.urlSha256, scriptSha256: receipt.scriptSha256,
+        });
+      // ClientRouter may update history state at the original address before
+      // the one change to the new URL. An intermediate destination is not proved.
+      need(j.contextConfiguration?.astroHistory === true && request.dispatch.initiator?.type === "script"
+        && typeof initiator?.scriptId === "string" && /^\d{1,16}$/.test(initiator.scriptId)
+        && initiator.context === realm?.context && initiator.uniqueId === doc.identityObservation.uniqueId
+        && matchesCaller(row.astroRuntimeAtDOM) && matchesCaller(row.astroRuntimeResources)
+        && scripts.length === 1 && script.dispatch.type === "Script" && script.dispatch.method === "GET"
+        && script.dispatch.redirectStatus === null && script.dispatch.sameDocumentOrigin === true && script.response?.status === 200
+        && script.dispatch.urlSha256 === initiator.urlSha256 && initiator.scriptSha256 === astroClientRouterSha256
+        && script.body?.bodySha256 === initiator.scriptSha256 && ordered(script.body.receivedAt, request.dispatch.receivedAt)
+        && history && histories.length <= 3
+        && histories.every((r) => r.navigationType === "historyApi" && r.loader === doc.loader && r.scheme === request.dispatch.scheme)
+        && before.identityObservation.documentSha256 !== doc.identityObservation.documentSha256
+        && histories.slice(0, -1).every((r) => r.path === before.path && r.urlSha256 === before.identityObservation.documentSha256)
+        && history.path === doc.path
+        && history.urlSha256 === doc.identityObservation.documentSha256
+        && ordered(request.terminal.receivedAt, history.receivedAt, row.resourcesAtDOM.at),
+      "Astro item fetch lacks a ClientRouter initiator and bound address change");
+    }
     const html = (r) => r?.method === "GET" && r.resource === "fetch" && typeof r.type === "string" && /^text\/html(?:\s*;|$)/i.test(r.type);
-    const rows = Array.isArray(row.requests) ? row.requests.filter(html) : [];
+    const rows = Array.isArray(row.requests) ? row.requests.filter(svelteKit ? data : html) : [];
     const assigned = rows[0];
     const final = rows.length === 1 && ledger.find((r) => r.id === assigned.id);
-    need(final && !used.has(assigned.id) && final.transport === "fetch" && !assigned.intentionallyDisabledPreload && !final.intentionallyDisabledPreload
+    need(final && !used.has(assigned.id) && final.transport === transport && (!svelteKit || data(final))
+      && !assigned.intentionallyDisabledPreload && !final.intentionallyDisabledPreload
       && isDeepStrictEqual(final.query, query) && isDeepStrictEqual(semanticRequestKey(final), request.phaseKey)
       && steps.filter((s) => Array.isArray(s.requests) && s.requests.some((r) => r.id === final.id)).length === 1,
     "Same-document parser URL lacks one matching action and final HTML response");
@@ -131,6 +305,32 @@ export function reconcileRequests(evidence, navigation = null, jsNavigation = nu
   return result;
 }
 
+function leptosHomeReplacement(journal, requests, { before, after, navigation }) {
+  const at = navigation.at, frame = journal.target.target;
+  const opening = journal.documents.findLast((d) => d.realm === before.realm && d.scope === before.scope
+    && d.path === before.document?.path && d.identityObservation?.finishedAt <= at);
+  const landing = journal.documents.at(-1);
+  if (!opening || landing?.realm !== after.realm || landing.scope !== after.scope || landing.path !== "/"
+    || before.realm === after.realm || opening.frame !== frame || landing.frame !== frame || opening.loader === landing.loader
+    || landing.observedAt < after.at) return false;
+  const completed = (doc) => {
+    const binding = journal.realms.find((r) => r.realm === doc.realm);
+    if (!binding || !journal.events.some((e) => e.event === "Runtime.executionContextCreated" && e.default === true
+      && e.frame === frame && e.context === binding.context && e.uniqueId === doc.identityObservation?.uniqueId
+      && e.receivedAt <= binding.observedAt)) return null;
+    return requests.find(({ dispatch: d, terminal }) => d.type === "Document" && d.frame === frame && d.loader === doc.loader
+      && d.urlSha256 === doc.identityObservation.documentSha256 && terminal?.event === "Network.loadingFinished");
+  };
+  const origin = completed(opening), destination = completed(landing);
+  const commits = journal.events.filter((e) => e.event === "Page.frameNavigated" && e.frame === frame);
+  const from = commits.findLast((e) => e.receivedAt < at), to = commits.find((e) => e.receivedAt >= at);
+  return Boolean(origin && destination && origin.terminal.receivedAt <= at && destination.dispatch.method === "GET"
+    && at <= destination.dispatch.receivedAt && opening.identityObservation.uniqueId !== landing.identityObservation.uniqueId
+    && from?.loader === opening.loader && to?.loader === landing.loader && to.path === "/" && to.navigationType === "Navigation"
+    && destination.dispatch.receivedAt <= to.receivedAt && to.receivedAt <= after.at
+    && commits.findLast((e) => e.receivedAt <= after.at) === to);
+}
+
 // This is multiset conservation, not a guessed bijection between protocol IDs.
 export function reconcileNativeNetwork(evidence, documentNavigation = evidence.documentNavigationProof !== undefined) {
   const result = { outcome: "unknown", reasons: [], namespace: null, requests: [] };
@@ -153,6 +353,76 @@ export function reconcileNativeNetwork(evidence, documentNavigation = evidence.d
       && r.dispatch.method === "GET" && !r.response && r.terminal?.blockedReason === "csp" && r.terminal.errorText === "" && r.terminal.canceled === false)
       .map((r) => r.dispatch.request));
     const network = nativeNetworkRequests(j, disabled); need(!network.reasons.length, network.reasons.join("; "));
+    const c = evidence.nativeCleanup, lastAction = evidence.steps?.at(-1), last = lastAction?.resources, before = c?.before, target = c?.after;
+    if (network.browserAttempts.length) {
+      // The closure journal can contradict a sealed icon, but cannot supply
+      // dispatch, cancellation, or document observations to its proof.
+      const closedJournal = evidence.harnessClosedLifecycle, closed = closedJournal?.events;
+      if (evidence.cleanup || closedJournal?.observationFailures?.length) {
+        const { closeStartedAt, closeCompletedAt, contextClosed } = evidence.cleanup ?? {};
+        need(contextClosed === true && finite(closeStartedAt) && finite(closeCompletedAt)
+          && j.boundaries.endedAt <= closeStartedAt && closeStartedAt <= closeCompletedAt
+          && Array.isArray(closed) && closed.length >= events.length
+          && Array.isArray(closedJournal.observationFailures)
+          && closedJournal.observationFailures.some((r) => r?.phase === "page-session-closed")
+          && closedJournal.observationFailures.every((r) => ["page-session-closed", "inspector-detached"].includes(r?.phase)
+            && finite(r.at) && closeStartedAt <= r.at && r.at <= closeCompletedAt),
+        "Native icon observer coverage ended before verified context close");
+      }
+      if (closed !== undefined) {
+        need(Array.isArray(closed) && closed.length <= 100000, "Invalid post-seal lifecycle journal");
+        const icons = new Set(network.browserAttempts.map(({ dispatch }) => dispatch.request));
+        for (let i = events.length; i < closed.length; i++) {
+          const r = closed[i];
+          need(!(nativeNetworkEvent(r) && icons.has(r.request)),
+          "Post-seal network receipt contradicts a pre-wire icon attempt");
+        }
+      }
+      const phases = (evidence.steps ?? []).map((step) => ({
+        start: step.dispatchStartedAt, end: step.resources?.at, sample: step.resources, observer: step.dom?.observer, path: step.dom?.url?.path,
+      }));
+      if (finite(c?.landingSettledAt)) phases.push({
+        start: c.navigation?.at, end: c.landingSettledAt, sample: c.after, observer: c.landingResources?.observer, path: c.navigation?.path,
+      });
+      const iconClock = network.browserAttempts.length ? nativeRequestClock(events) : null;
+      for (const { dispatch, terminal } of network.browserAttempts) {
+        const matches = phases.filter(({ start, end }) => finite(start) && finite(end) && iconClock?.dispatchedAfter(dispatch, start)
+          && terminal.receivedAt <= end && end <= j.boundaries.terminalStartedAt);
+        const { sample, observer, path } = matches[0] ?? {};
+        // Home can begin before the old document leaves. The time window
+        // alone does not make the outgoing loader's icon a landing request.
+        const documents = text(observer) && text(sample?.realm) && text(sample.scope) && text(path)
+          ? j.documents.filter((d) => d.observer === observer && d.realm === sample.realm && d.scope === sample.scope && d.path === path) : [];
+        const [doc] = documents;
+        need(matches.length === 1 && documents.length === 1 && defaultIconForDocument(dispatch, doc)
+          && finite(sample.at) && sample.at <= doc.observedAt && doc.identityObservation.finishedAt <= j.boundaries.terminalStartedAt
+          && j.realms.some((r) => r.realm === doc.realm && r.frame === doc.frame && r.loader === doc.loader && r.uniqueId === doc.identityObservation.uniqueId)
+          && (!finite(c?.landingSettledAt) || terminal.receivedAt <= c.landingSettledAt),
+        "Native-only icon attempt lacks an in-window action or landing document assignment");
+      }
+    }
+    const leptosCleanup = evidence.architecture === "leptos" && evidence.environment?.js === true
+      && (c?.navigation != null || target != null || c?.outcome === "observed");
+    if (leptosCleanup || network.historyHomes.length) {
+      const { before: opening, doc } = network.historyHomes[0] ?? {};
+      const home = leptosCleanup && c.navigation?.via === "native-header-link" && c.navigation.path === "/"
+        && target?.document?.path === "/" && text(before?.realm) && text(target.realm)
+        && text(before.scope) && text(target.scope) && before.scope !== target.scope
+        && before.scope === last?.scope && before.realm === last.realm
+        && [before.at, c.navigation.at, target.at].every(finite) && before.at <= c.navigation.at && c.navigation.at <= target.at;
+      const replacement = home && !network.historyHomes.length && leptosHomeReplacement(j, network.requests, c);
+      const scopes = Array.isArray(target?.scopes) ? target.scopes.filter((s) => s?.scope === target.scope) : [];
+      need(replacement || home && network.historyHomes.length === 1 && before.realm === target.realm
+        && opening.observer === lastAction.dom?.observer && opening.scope === lastAction.dom?.scope
+        && opening.scope === before.scope && opening.realm === before.realm
+        && opening.path === before.document?.path && opening.observedAt <= before.at
+        && j.documents.filter((d) => d.observer === opening.observer).length === 1
+        && doc.realm === target.realm && doc.scope === target.scope
+        && scopes.length === 1 && scopes[0].connected === true
+        && (c.outcome !== "observed" || c.released?.realm === target.realm && c.released.scope === target.scope)
+        && isDeepStrictEqual(doc.historyHome, { clickedAt: c.navigation.at, seenAt: target.at }),
+      "Same-document Home parser observation does not match the Leptos cleanup");
+    }
     const bodies = events.filter((e) => ["native-document-body", "native-response-body"].includes(e.event)), byDispatch = new Map(), used = new Set(), origins = new Set();
     for (const body of bodies) {
       const key = JSON.stringify([body.request, body.dispatchAt]);
@@ -203,11 +473,12 @@ export function reconcileNativeNetwork(evidence, documentNavigation = evidence.d
       if (dates.every(text) && browser.get(key).every(text)) same([...dates].sort(), [...browser.get(key)].sort(), "Native/semantic response date consistency differs");
     }
     bindSameDocumentReads(evidence, network);
-    if (network.routeReads.length) reconciledRoutes.set(result, {
+    const parserOrigins = [...network.routeReads, ...network.historyHomes];
+    if (parserOrigins.length) reconciledRoutes.set(result, {
       journal: j, journalSha256: encodedSha256(j),
-      origins: network.routeReads.map(({ doc, document }) => [doc, document.dispatch]),
+      origins: parserOrigins.map(({ doc, document }) => [doc, document.dispatch]),
     });
-    result.namespace = ns; result.requests = network.requests; result.outcome = "reconciled";
+    result.namespace = ns; result.requests = network.requests; result.browserAttempts = network.browserAttempts; result.outcome = "reconciled";
   } catch (error) { result.reasons.push(error.message); }
   return result;
 }

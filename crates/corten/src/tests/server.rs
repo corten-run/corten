@@ -1236,24 +1236,22 @@ async fn a_switched_connection_after_a_step_counts_against_max_connections() {
 /// `App::send_timeout` still ends a write its client makes no room for. The tunnel still counts
 /// against `App::max_connections`: with one allowed, the next connection waits while it is open
 /// and is served once it closes (#1249).
-/// A `CONNECT` refused (`403`) is an answer like any other, and its connection closes once idle
-/// past the timeout (#1218).
+/// A refused `CONNECT` sends its 403 and closes the connection (RFC 9931 section 8).
 #[tokio::test]
-async fn a_connect_tunnel_outlives_the_header_timeout_and_a_refused_connect_does_not() {
+async fn a_connect_tunnel_outlives_the_header_timeout_and_a_refused_connect_closes() {
     use std::time::{Duration, Instant};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let (failed, mut failure) = tokio::sync::mpsc::channel::<std::io::ErrorKind>(1);
-    let tunnel = crate::router::any(move |mut req: Request<Body>| {
+    let tunnel = move |mut req: Request<Body>| {
         let failed = failed.clone();
         async move {
             if req.headers().contains_key("x-refuse") {
                 return StatusCode::FORBIDDEN;
             }
             let flood = req.headers().contains_key("x-flood");
-            let on = hyper::upgrade::on(&mut req);
+            let on = crate::upgrade::on(&mut req);
             tokio::spawn(async move {
-                let Ok(upgraded) = on.await else { return };
-                let mut io = hyper_util::rt::TokioIo::new(upgraded);
+                let Ok(mut io) = on.await else { return };
                 if flood {
                     let chunk = vec![b'x'; 64 * 1024];
                     loop {
@@ -1275,12 +1273,13 @@ async fn a_connect_tunnel_outlives_the_header_timeout_and_a_refused_connect_does
             });
             StatusCode::OK
         }
-    });
+    };
     let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
     let addr = listeners[0].local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let timeout = Duration::from_millis(600);
-    let app = App::new(Routes::from(Table::new().route("/", tunnel)))
+    let app = App::new(Routes::new())
+        .connect(tunnel)
         .own_http1(false)
         .header_timeout(timeout)
         .send_timeout(Duration::from_millis(300))
@@ -1298,7 +1297,7 @@ async fn a_connect_tunnel_outlives_the_header_timeout_and_a_refused_connect_does
     }
 
     let mut tunnel = tokio::net::TcpStream::connect(addr).await.unwrap();
-    tunnel.write_all(b"CONNECT / HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
+    tunnel.write_all(b"CONNECT localhost:443 HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
     let answer = head(&mut tunnel).await;
     assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
     let opened = Instant::now();
@@ -1328,7 +1327,7 @@ async fn a_connect_tunnel_outlives_the_header_timeout_and_a_refused_connect_does
     // open, and is served once the tunnel closes (#1249). Nothing of its answer has arrived, so
     // dropping the first read takes nothing.
     let mut flood = tokio::net::TcpStream::connect(addr).await.unwrap();
-    flood.write_all(b"CONNECT / HTTP/1.1\r\nhost: localhost\r\nx-flood: 1\r\n\r\n").await.unwrap();
+    flood.write_all(b"CONNECT localhost:443 HTTP/1.1\r\nhost: localhost\r\nx-flood: 1\r\n\r\n").await.unwrap();
     let waited = tokio::time::timeout(Duration::from_millis(300), head(&mut flood)).await;
     assert!(waited.is_err(), "a second connection waits while a tunnel is open: {waited:?}");
     drop(tunnel);
@@ -1341,17 +1340,11 @@ async fn a_connect_tunnel_outlives_the_header_timeout_and_a_refused_connect_does
     drop(flood);
 
     let mut refused = tokio::net::TcpStream::connect(addr).await.unwrap();
-    let asked = Instant::now();
-    refused.write_all(b"CONNECT / HTTP/1.1\r\nhost: localhost\r\nx-refuse: 1\r\n\r\n").await.unwrap();
+    refused.write_all(b"CONNECT localhost:443 HTTP/1.1\r\nhost: localhost\r\nx-refuse: 1\r\n\r\n").await.unwrap();
     let mut answer = Vec::new();
-    let closed = tokio::time::timeout(Duration::from_secs(3), refused.read_to_end(&mut answer)).await;
-    let lasted = asked.elapsed();
+    tokio::time::timeout(Duration::from_secs(3), refused.read_to_end(&mut answer)).await.unwrap().unwrap();
     let answer = String::from_utf8_lossy(&answer);
-    assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
-    assert!(closed.is_ok(), "a refused CONNECT's connection is closed once idle past the timeout");
-    // Closed by the header timeout, not at once after the answer. Half the timeout leaves room for
-    // a clock thread that ticked late, which dates the idle connection earlier.
-    assert!(lasted >= timeout / 2, "closed {lasted:?} after the refused CONNECT, before the header timeout");
+    assert!(answer.starts_with("HTTP/1.1 403") && answer.contains("connection: close\r\n"), "{answer}");
     stop.send(()).unwrap();
     server.await.unwrap().unwrap();
 }
@@ -1377,13 +1370,12 @@ async fn a_tunnel_answered_with(name: http::HeaderName, value: &'static str) {
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let said = name.clone();
-    let tunnel = crate::router::any(move |mut req: Request<Body>| {
+    let tunnel = move |mut req: Request<Body>| {
         let name = said.clone();
         async move {
-            let on = hyper::upgrade::on(&mut req);
+            let on = crate::upgrade::on(&mut req);
             tokio::spawn(async move {
-                let Ok(upgraded) = on.await else { return };
-                let mut io = hyper_util::rt::TokioIo::new(upgraded);
+                let Ok(mut io) = on.await else { return };
                 let mut buf = [0u8; 64];
                 loop {
                     match io.read(&mut buf).await {
@@ -1395,17 +1387,17 @@ async fn a_tunnel_answered_with(name: http::HeaderName, value: &'static str) {
             });
             (StatusCode::OK, [(name, value)])
         }
-    });
+    };
     let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
     let addr = listeners[0].local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let app = App::new(Routes::from(Table::new().route("/", tunnel))).own_http1(false);
+    let app = App::new(Routes::new()).connect(tunnel).own_http1(false);
     let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
         let _ = stopped.await;
     }));
 
     let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
-    stream.write_all(b"CONNECT / HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
+    stream.write_all(b"CONNECT localhost:443 HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
     // The head, a byte at a time so nothing after it is taken.
     let mut head = Vec::new();
     while !head.ends_with(b"\r\n\r\n") {
@@ -2120,12 +2112,17 @@ async fn finished_work_releases_what_it_holds_when_the_handler_is_dropped() {
         }
     };
 
-    // The client leaves mid-call.
+    // The client leaves mid-call, closing the connection. hyper's connection reads its end and
+    // drops the handler. Corten's own cannot tell that end from a client that closed only its
+    // sending side, which is answered (RFC 9112 9.6, `docs/design.md#own-http1-half-close`), so
+    // the call runs on until the deadline, and the work still releases.
     let mut left = tokio::net::TcpStream::connect(addr).await.unwrap();
     left.write_all(b"GET /left HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
     drop(left);
-    assert_eq!(wait_for("left").await, crate::Abort::Disconnected);
+    let own = crate::app::Connections::default().own;
+    let reason = if own { crate::Abort::Deadline } else { crate::Abort::Disconnected };
+    assert_eq!(wait_for("left").await, reason, "own: {own}");
 
     // The deadline passes: the client gets 503 and the work still releases.
     let answer = raw_get(addr, "/late", "").await;

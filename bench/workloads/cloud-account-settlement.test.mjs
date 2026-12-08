@@ -16,6 +16,7 @@ import { accountId, commit, context, harness, syntheticProviderRequest } from ".
 import { beforeProvisioning, settlementControl } from "./test-fixtures/provider-settlement-control.mjs";
 
 const account = ["account", "get", "--output", "json", "--context", context];
+const exactGet = ["compute", "droplet", "get", "123", "--output", "json", "--context", context];
 const raw = "SYNTHETIC_ONLY_CREDENTIAL_A";
 async function api(t, mode, h, failureReady = () => !h || beforeProvisioning(h.local)) {
   const calls = [], responses = [], sockets = new Set(); let firstFailure = -1, armed = true;
@@ -28,12 +29,18 @@ async function api(t, mode, h, failureReady = () => !h || beforeProvisioning(h.l
     res.writeHead = (status, ...rest) => { responses.push({ method, path, status }); return writeHead(status, ...rest); };
     if (mode.startsWith("catalog-") && method !== "GET") { res.writeHead(405); res.end(); return; }
     if (mode === "refused-create" && method === "POST") { res.writeHead(503); res.end(raw); return; }
+    if (mode === "get-reset-create-pending" && method === "POST") {
+      res.writeHead(202); res.end(JSON.stringify({ droplet: { id: 123 }, links: { actions: [] } })); return;
+    }
     const mutation = mode === "action" && path === "/v2/actions/456" || mode === "post" && method === "POST" || mode === "delete" && method === "DELETE";
-    const failingRead = mode.startsWith("catalog-") ? path === "/v2/regions?page=1&per_page=200" : path === "/v2/account";
+    const failingRead = method === "GET" && path === (mode.startsWith("catalog-") ? "/v2/regions?page=1&per_page=200"
+      : mode.startsWith("get-reset") ? "/v2/droplets/123" : "/v2/account");
     const fail = armed && (firstFailure === -1 || mode === "reset-repeat") && (mutation || failingRead && failureReady());
     if (fail && mode !== "success") {
       if (firstFailure === -1) firstFailure = calls.length - 1;
-      if (["action", "post", "delete", "reset", "reset-repeat", "refused-create", "catalog-reset"].includes(mode)) { req.socket.destroy(); return; }
+      if (mode.startsWith("get-reset") || ["action", "post", "delete", "reset", "reset-repeat", "refused-create", "catalog-reset"].includes(mode)) {
+        req.socket.destroy(); return;
+      }
       if (["hang", "cancel", "catalog-hang"].includes(mode)) return;
       if (["aborted", "catalog-aborted"].includes(mode)) {
         res.writeHead(200); res.flushHeaders(); res.write('{"partial":'); setImmediate(() => res.destroy()); return;
@@ -250,6 +257,23 @@ test("one native account reset retries on the pinned credential before replying"
   assert.equal(w.messages.some((message) => message.schema === "cloud-provider-account-failed/v2"), false);
 });
 
+test("a failed exact droplet lookup settles only with matching worker proof and clean exit", { timeout: 20000 }, async (t) => {
+  for (const mode of ["ordinary", "wrong-sequence", "exit2"]) await t.test(mode, async (t) => {
+    const a = await api(t, "get-reset");
+    const schema = "cloud-provider-get-failed/v1";
+    const w = worker(t, a, { mode, receive(message) {
+      return message.schema === schema && mode === "wrong-sequence" ? { ...message, sequence: message.sequence + 1 } : message;
+    } });
+    await assert.rejects(w.run(exactGet, 3000, true), (error) => mode === "ordinary" ? failed(error, "get-request", "request-error")
+      : error.controlUncertain === true && error.controlTreeUncertain === true);
+    assert.deepEqual(a.calls, [{ method: "GET", path: "/v2/droplets/123" }]);
+    assert.ok(w.messages.some((message) => message.schema === schema && message.disposition === "resources-closed"));
+    assert.equal(w.state().requestClose, 1); assert.equal(w.state().socketClose, 1);
+    if (mode === "ordinary") { assert.equal(w.child.exitCode, 0); await w.run.close(); }
+    else await assert.rejects(w.run.close(), (error) => error.controlUncertain === true);
+  });
+});
+
 test("account retry refuses a clock rollback at request start before a second connect", async (t) => {
   const a = await api(t, "reset"), w = worker(t, a, { mode: "retry-start-rollback" });
   await assert.rejects(w.run(account, 5000), (error) => error.controlUncertain === true);
@@ -265,6 +289,7 @@ test("account clock rollback at the first handoff or retry timer cannot send the
     const a = await api(t, "reset"), w = worker(t, a, { mode });
     await assert.rejects(w.run(account, 5000), (error) => error.controlUncertain === true);
     await assert.rejects(w.run.close(), (error) => error.controlUncertain === true);
+    if (mode === "retry-timer-rollback") assert.equal(w.state().retryTimerRewound, true);
     assert.equal(w.state().requests, connects); assert.equal(a.calls.length, gets);
     assert.equal(w.messages.some((message) => message.schema === "cloud-provider-account-failed/v2"), false);
   });
@@ -272,6 +297,17 @@ test("account clock rollback at the first handoff or retry timer cannot send the
 
 const create = ["compute", "droplet", "create", "corten-bench-groups-r21-0123456789abcdef", "--size", "c-8", "--region", "sfo2", "--image", "ubuntu-24-04-x64",
   "--ssh-keys", "42", "--tag-names", "corten-bench,corten-bench-groups,corten-bench-groups-run-0123456789abcdef", "--wait", "--output", "json", "--context", context];
+test("exact droplet GET failure cannot settle a worker with a prior unresolved create", { timeout: 10000 }, async (t) => {
+  const a = await api(t, "get-reset-create-pending"), w = worker(t, a);
+  const created = await w.run(create, 3000, true);
+  assert.equal(created.status, 1);
+  assert.deepEqual(providerFailure(created), { code: "create-link-count" });
+  await assert.rejects(w.run(exactGet, 3000, true), (error) => error.controlUncertain === true && error.controlTreeUncertain === true);
+  await assert.rejects(w.run.close(), (error) => error.controlUncertain === true);
+  assert.deepEqual(a.calls, [{ method: "POST", path: "/v2/droplets" }, { method: "GET", path: "/v2/droplets/123" }]);
+  assert.equal(w.messages.some(({ schema }) => schema === "cloud-provider-get-failed/v1"), false);
+});
+
 test("native account settlement cannot erase preceding create ambiguity or authorize other command replies", { timeout: 15000 }, async (t) => {
   const a = await api(t, "refused-create"), w = worker(t, a);
   assert.equal((await w.run(create, 2000, true)).status, 1);
@@ -457,6 +493,45 @@ test("allocated failed account read settles before unlock, fresh pinned collect 
   assert.equal(await productionMain([...collect, "--approve-reviewed-merged-ready", approval], deps), 1);
   assert.equal(a.calls.filter((v) => v.method === "DELETE").length, 1);
   t.diagnostic("failed allocation: no lifetime flags; fresh collect: unused receipt + durable intent + one DELETE + exact404; repeat collect: zero DELETE");
+});
+
+test("failed absence lookup releases only after clean settlement and never repeats DELETE", { timeout: 15000 }, async (t) => {
+  for (const mode of ["ordinary", "exit2"]) await t.test(mode, async (t) => {
+    const h = harness(t), lock = join(h.local, "operation.lock");
+    h.seed(); h.change((s) => { s.status = "preparing"; });
+    const a = await api(t, "get-reset", h, () => a.responses.some((v) => v.method === "DELETE" && v.status === 204));
+    const workers = []; let approval, heldAtExit;
+    const deps = { ...settlementControl(t, h), repo: h.repo, write(value) { approval = JSON.parse(value).approvalSha256; },
+      providerFactory({ createMode }) {
+        const w = worker(t, a, { mode: workers.length === 1 ? mode : "ordinary", createMode, onExit() {
+          if (workers[1] === w) heldAtExit = existsSync(lock);
+        } });
+        workers.push(w); return w.run;
+      } };
+    const collect = ["r21", "--state-dir", h.base, "--collect"];
+    const approved = async () => {
+      assert.equal(await productionMain([...collect, "--print-approval"], deps), 3);
+      return productionMain([...collect, "--approve-reviewed-merged-ready", approval], deps);
+    };
+    await assert.rejects(approved(), (error) => mode === "ordinary" ? failed(error, "get-request", "request-error")
+      : error.controlUncertain === true && error.controlTreeUncertain === true);
+    assert.equal(a.injected, true);
+    assert.equal(heldAtExit, true);
+    assert.equal(existsSync(lock), mode !== "ordinary");
+    const { deletionIntentAt, destroyedAt } = h.saved();
+    assert.ok(deletionIntentAt); assert.equal(destroyedAt, undefined);
+    const before = a.calls.length;
+    if (mode === "ordinary") {
+      assert.equal(await approved(), 1);
+      assert.ok(a.responses.some((v) => v.method === "GET" && v.path === "/v2/droplets/123" && v.status === 404));
+      assert.ok(h.saved().destroyedAt); assert.equal(h.saved().deletionIntentAt, deletionIntentAt);
+    } else {
+      await assert.rejects(approved(), { code: "EEXIST" });
+      assert.equal(a.calls.length, before);
+      assert.equal(h.saved().destroyedAt, undefined);
+    }
+    assert.equal(a.calls.filter((v) => v.method === "DELETE").length, 1);
+  });
 });
 
 test("composed unknown/unclosed/cancel/deadline/mutation failures retain exclusive locks without replay", { timeout: 45000 }, async (t) => {

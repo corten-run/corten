@@ -29,6 +29,11 @@ process exits; this is not durable storage or a multi-instance session service.
 Appends and read snapshots are atomic under a mutex, never held across an await.
 No framework dependency or shared framework change is needed.
 
+The site Home link uses `data-reload` because `/` and localized item pages use
+different document shells. It goes directly to the full load the runtime would
+otherwise fall back to after an extra request. Item links and forms still use
+Corten's ordinary navigation.
+
 Focused checks from the repository root:
 
 ```sh

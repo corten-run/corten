@@ -1,5 +1,6 @@
-// A standalone parity diagnostic, not an app's declared deployment or a timed sample.
+// Image observations, not an app's declared deployment or a timed sample.
 // Only normalized version fields are saved, never paths, warnings, or Docker errors.
+import { runtimeEngine, runtimeImageId, runtimeReceiptSchema, validRuntimeObservation, verifyRuntimeReceipt } from "./apparatus.mjs";
 const triplet = /^(\d{1,4}\.\d{1,4}\.\d{1,4})$/;
 const simple = (engine, argv, prefix = "") => ({
   argv,
@@ -45,27 +46,45 @@ const dotnet = {
   },
 };
 const elixir = {
-  argv: ["/app/bin/item_page", "eval",
-    'IO.puts(Enum.join(["corten-runtime:", System.version(), System.otp_release(), to_string(:erlang.system_info(:version))], " "))'],
+  argv: ["/app/bin/item_page", "eval", String.raw`
+    build = case File.open("/app/releases/OTP_VERSION", [:read], &IO.binread(&1, 32)) do
+      {:error, :enoent} -> []
+      {:ok, bytes} when is_binary(bytes) and byte_size(bytes) < 32 ->
+        version = String.trim(bytes)
+        if not Regex.match?(~r/\A[0-9]{1,4}(?:\.[0-9]{1,4}){1,3}\z/, version), do: raise("invalid OTP build version")
+        [version]
+      _ -> raise "unreadable OTP build version"
+    end
+    IO.puts(Enum.join(["corten-runtime:", System.version(), System.otp_release(), to_string(:erlang.system_info(:version))] ++ build, " "))
+  `],
   parse(text) {
     // The release can send emulator boot warnings to the same stream as eval.
     const rows = text.split(/\r?\n/).filter(line => line.startsWith("corten-runtime:"));
-    const match = rows.length === 1 && /^corten-runtime: (\d{1,4}\.\d{1,4}\.\d{1,4}) (\d{1,4}) (\d{1,4}(?:\.\d{1,4}){1,3})$/.exec(rows[0]);
-    return match ? { engine: "elixir", version: match[1], otpMajor: match[2], erts: match[3] } : null;
+    const match = rows.length === 1 && /^corten-runtime: (\d{1,4}\.\d{1,4}\.\d{1,4}) (\d{1,4}) (\d{1,4}(?:\.\d{1,4}){1,3})(?: (\d{1,4}(?:\.\d{1,4}){1,3}))?$/.exec(rows[0]);
+    if (!match) return null;
+    const [, version, otpMajor, erts, otpBuild] = match;
+    if (otpBuild && otpBuild.split(".")[0] !== otpMajor) return null;
+    return { engine: "elixir", version, otpMajor, erts, ...(otpBuild ? { otpBuild } : {}) };
   },
 };
-const probes = new Map([
-  ...["astro", "express", "nextjs", "nuxt", "react-router", "sveltekit", "tanstack-start"].map(app => [app, node]),
-  ["aspnet", dotnet], ["django", python], ["fastapi", python], ["laravel", php], ["phoenix", elixir],
-  ["rails", simple("ruby", ["ruby", "-e", "puts RUBY_VERSION"])], ["spring", jvm],
-]);
-const imageId = /^sha256:[a-f0-9]{64}$/;
+const probes = { node, dotnet, python, php, elixir, ruby: simple("ruby", ["ruby", "-e", "puts RUBY_VERSION"]), java: jvm };
 const unavailable = (reason) => ({ status: "unavailable", reason });
 
+export async function collectRuntimeReceipt(summary, runImage) {
+  const rows = [];
+  for (const app of summary.group.apps) {
+    const image = summary.apps[app].imageId;
+    rows.push([app, { imageId: image, observation: await observeRuntime((probe) => runImage(app, probe), { app, image }) }]);
+  }
+  const receipt = { schema: runtimeReceiptSchema, commit: summary.commit, apps: Object.fromEntries(rows) };
+  verifyRuntimeReceipt(receipt, summary);
+  return receipt;
+}
+
 export async function observeRuntime(runImage, { app, image }) {
-  const probe = probes.get(app);
+  const probe = probes[runtimeEngine(app)];
   if (!probe) return unavailable("no-runtime-probe");
-  if (typeof image !== "string" || !imageId.test(image)) return unavailable("unbound-image");
+  if (!runtimeImageId(image)) return unavailable("unbound-image");
   let output;
   try {
     output = await runImage({ image, argv: probe.argv, timeout: 10_000, maxStdoutBytes: 4096 });
@@ -75,5 +94,6 @@ export async function observeRuntime(runImage, { app, image }) {
     return unavailable(error?.exit?.expired === true ? "probe-deadline" : "probe-failed");
   }
   const observed = typeof output === "string" ? probe.parse(output) : null;
-  return observed ? { status: "observed", imageId: image, ...observed } : unavailable("unrecognized-version");
+  const row = { status: "observed", imageId: image, ...observed };
+  return validRuntimeObservation(row, app, image) ? row : unavailable("unrecognized-version");
 }

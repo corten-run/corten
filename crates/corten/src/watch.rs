@@ -156,6 +156,10 @@ pub(crate) struct Watch {
 }
 
 impl Watch {
+    pub(crate) fn send_timeout(&self) -> Option<Duration> {
+        (self.clock.send != NEVER).then(|| Duration::from_millis(self.clock.send))
+    }
+
     /// A request's head has arrived. Also when the clock has just expired the connection: the
     /// head came in time for it to read.
     /// Returns the head's number, for [`Watch::idle`].
@@ -185,7 +189,7 @@ impl Watch {
         }
     }
 
-    fn expired(&self) -> bool {
+    pub(crate) fn expired(&self) -> bool {
         self.since.load(Relaxed) == EXPIRED
     }
 
@@ -264,8 +268,29 @@ pub(crate) struct Watched<I> {
     pub _open: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 
+/// What a read is failed with once the connection has waited for a head past the header timeout:
+/// the server's own limit, not a read the transport failed ([`header_timed_out`]).
+#[derive(Debug)]
+struct HeaderTimedOut;
+
+impl std::fmt::Display for HeaderTimedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("corten: no request head within the header timeout")
+    }
+}
+
+impl std::error::Error for HeaderTimedOut {}
+
 fn timed_out() -> io::Error {
-    io::Error::new(io::ErrorKind::TimedOut, "corten: no request head within the header timeout")
+    io::Error::new(io::ErrorKind::TimedOut, HeaderTimedOut)
+}
+
+/// Whether `error` is the header timeout's, which [`Watched`] makes, and not the client's: a
+/// connection that waited past it closes as it does when its client is done, where a read that
+/// failed ends it at once (`crate::h1`).
+#[cold]
+pub(crate) fn header_timed_out(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|inner| inner.is::<HeaderTimedOut>())
 }
 
 fn stalled() -> io::Error {
@@ -475,9 +500,13 @@ fn said_as_http11(version: http::Version) -> http::Version {
     http::Version::HTTP_11
 }
 
-/// What [`Answer`] does with a final 101 before it is handed on.
+/// What [`Answer`] does with a final 101 or CONNECT response before it is handed on.
 pub(crate) trait FinishSwitch {
     fn finish(&self, res: &mut crate::response::Response);
+
+    fn finish_connect(&self, res: &mut crate::response::Response) -> bool {
+        res.status().is_success() || res.status() == http::StatusCode::SWITCHING_PROTOCOLS
+    }
 }
 
 impl FinishSwitch for () {
@@ -485,10 +514,14 @@ impl FinishSwitch for () {
     fn finish(&self, _: &mut crate::response::Response) {}
 }
 
-impl FinishSwitch for Option<crate::upgrade::HyperOffer> {
+impl FinishSwitch for (Option<crate::upgrade::HyperOffer>, http::Version) {
     #[inline]
     fn finish(&self, res: &mut crate::response::Response) {
-        crate::upgrade::finish_hyper(self.as_ref(), res, |body| *body = Body::empty());
+        crate::upgrade::finish_hyper(self.0.as_ref(), res, |body| *body = Body::empty());
+    }
+
+    fn finish_connect(&self, res: &mut crate::response::Response) -> bool {
+        crate::upgrade::finish_hyper_connect(self.0.as_ref(), self.1, res)
     }
 }
 
@@ -512,11 +545,13 @@ where
             *res.version_mut() = said_as_http11(version);
         }
         let status = res.status();
-        let switched = if status == http::StatusCode::SWITCHING_PROTOCOLS {
+        let switched = if this.connect {
+            this.hyper_offer.finish_connect(&mut res)
+        } else if status == http::StatusCode::SWITCHING_PROTOCOLS {
             this.hyper_offer.finish(&mut res);
             res.status() == status
         } else {
-            this.connect && status.is_success()
+            false
         };
         let watch = this.watch.take().filter(|_| !switched);
         Poll::Ready(Ok(res.map(|body| Answered { body, watch })))

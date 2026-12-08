@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { browserCaptureSchema, validateBrowserCapture } from "../workloads/browser.mjs";
 import { candidates, settings as nativeSettings, sha256 } from "./contract.mjs";
-import { navigationDestination, writeDestination } from "./navigation.mjs";
+import { leptosActionProbesProved, leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtSubmitMissing, writeDestination } from "./navigation.mjs";
+import { nuxtActionWriteEndpoint } from "./binding-window.mjs";
 import { reconcileRequests } from "./ledger.mjs";
-import { accountsForActionResources, replayDocumentNavigation, replayJSReplacement } from "./document-navigation.mjs";
+import { accountsForActionResources, replayDocumentNavigation, replayJSReplacement,
+  replayHotwireDocumentResources, replayLeptosDocumentResources, replaySvelteKitDocumentResources, usesReplacementDocumentResources } from "./document-navigation.mjs";
 import { reconcileUpstream } from "./upstream.mjs";
 import { replayActionBinding } from "./binding-window.mjs";
 import { validateBindingArtifact } from "./binding-artifact.mjs";
@@ -47,6 +49,13 @@ export function projectCase(cell, profile, app, settings, bindingArtifact = null
     for (const row of e.steps.filter((r) => r.action.input))
       assert.ok(replayActionBinding(row.formBefore?.enhancement, bindingArtifact, e, row, profile.key), "Native Next binding effects do not replay from emitted bytes/action-bound native links");
   }
+  if (app === "leptos" && profile.js) {
+    for (const row of e.steps.filter((r) => r.action.input)) {
+      const posts = row.requests.filter((request) => request.method === "POST");
+      assert.ok(posts.length === 1 && leptosWriteEndpoint(row, posts[0], row.action, e), leptosWriteMissing);
+    }
+    assert.ok(leptosActionProbesProved(e.mutationProbes, profile), "Missing or invalid Leptos server-action rejection probes");
+  }
   const navigation = e?.documentNavigationProof === undefined ? null : replayDocumentNavigation(e, profile, {
     observationMs: settings.cleanupObservationMs, maxCleanupMs: settings.maxCleanupMs,
   });
@@ -60,6 +69,21 @@ export function projectCase(cell, profile, app, settings, bindingArtifact = null
   if (jsNavigation) {
     assert.deepEqual(jsNavigation, e.jsDocumentNavigationProof, "Stored JS document replacement proof differs from native receipts");
     assert.equal(jsNavigation.outcome, "proved", jsNavigation.reason);
+  }
+  if (usesReplacementDocumentResources(app) && profile.js)
+    assert.equal(jsNavigation?.replacementDocumentResources?.length, profile.steps.length, "Document resource proof unavailable");
+  const leptos = app === "leptos" && profile.js
+    ? replayLeptosDocumentResources(e, profile, { observationMs: settings.cleanupObservationMs, maxCleanupMs: settings.maxCleanupMs,
+      actionTimeoutMs: nativeSettings.actionTimeoutMs }, app) : null;
+  if (leptos) assert.equal(leptos.actions.length, profile.steps.length, "Leptos Window listener proof unavailable");
+  const svelteKit = app === "sveltekit" && profile.js ? replaySvelteKitDocumentResources(e, profile, nativeSettings, app) : null;
+  if (svelteKit) assert.equal(svelteKit.actions.length, profile.steps.length, "SvelteKit document registration proof unavailable");
+  const hotwire = app === "rails" && profile.js ? replayHotwireDocumentResources(e, profile, {
+    observationMs: settings.cleanupObservationMs, maxCleanupMs: settings.maxCleanupMs, actionTimeoutMs: nativeSettings.actionTimeoutMs,
+  }, app) : null;
+  if (hotwire) {
+    assert.ok(hotwire.actions.length === profile.steps.length && hotwire.cleanup, hotwire.reason ?? "Hotwire resource proof unavailable");
+    assert.equal(jsNavigation?.outcome, "proved", "Hotwire document replacement proof unavailable");
   }
   const classes = new Map(navigation?.requests.map((r) => [r.request, r.classification]));
   const request = (r, env) => {
@@ -80,6 +104,16 @@ export function projectCase(cell, profile, app, settings, bindingArtifact = null
   }
   assert.ok(e && e.functionalChecksPassed && Array.isArray(e.failures) && !e.failures.length && Array.isArray(e.gaps) && !e.gaps.length, "Native failures or unresolved evidence gaps remain");
   assert.ok(e.clock?.origin === "node.performance.now" && Number.isFinite(e.clock.startedAt), "Native timestamp origin missing");
+  if (app === "nuxt" && profile.js) {
+    for (const row of e.steps.filter((r) => r.action.input)) {
+      const posts = row.requests.filter((r) => r.method === "POST");
+      assert.ok(posts.length === 1 && nuxtActionWriteEndpoint(row, posts[0], e, profile.key), nuxtSubmitMissing);
+    }
+    assert.ok(jsNavigation?.nuxtDocumentResources?.length === profile.steps.length && jsNavigation.cleanup === true,
+      "Nuxt document registration and retirement proof unavailable");
+  }
+  if (app === "astro" && profile.js)
+    assert.equal(jsNavigation?.astroDocumentResources?.length, profile.steps.length, "Astro document registration proof unavailable");
   assert.ok(e.provenance?.stillSameProcess, "Native process continuity not observed");
   assert.ok(navigation || jsNavigation?.cleanup || e.nativeCleanup?.outcome === "observed", "Retired native cleanup/probe not observed");
   const baseline = owned(e.resourceBaseline.unattributed);
@@ -89,7 +123,7 @@ export function projectCase(cell, profile, app, settings, bindingArtifact = null
   const steps = e.steps.map((row) => {
     assert.deepEqual(row.failures, []); assert.deepEqual(row.lifecycleFailures, []);
     assert.equal(row.resourcesAtDOM?.scope, row.dom?.scope, "DOM and resource scope differ");
-    if (!accountsForActionResources(jsNavigation, row.action.id)) empty(row.resources.unattributed);
+    if (!leptos && !svelteKit && !hotwire && !accountsForActionResources(jsNavigation, row.action.id)) empty(row.resources.unattributed);
     assert.deepEqual(row.resources.unsupported, []);
     const env = { app, architecture: e.architecture, js: profile.js, form: row.formBefore };
     let retired = [];
@@ -112,7 +146,14 @@ export function projectCase(cell, profile, app, settings, bindingArtifact = null
   if (navigation || jsNavigation?.cleanup) return { ...capture, cleanup: { kind: "platform-destruction", scope: cleanup.before.scope, navigationAt: cleanup.navigation.at,
     replacementAt: cleanup.after.at, observationStartedAt: e.platformLifecycle.boundaries.terminalStartedAt, afterAt: e.platformLifecycle.boundaries.endedAt,
     detached: null, afterProbe: null, probe: null, dom: null, network: cleanup.requests.map((r) => request(r, { app, js: profile.js })), errors: [] } };
+  if (leptos) assert.ok(leptos.cleanup, "Leptos Window cleanup proof unavailable");
+  if (svelteKit) assert.ok(svelteKit.cleanup, "SvelteKit document cleanup proof unavailable");
   assert.ok(d && !d.enhancementUnavailable, cleanup.domError ?? "Fresh retired DOM/native binding unavailable");
+  if (leptos) {
+    const last = e.steps.at(-1).dom.native.form;
+    assert.equal(last?.leptosAction, "/api/marketplace-alert", "Live Leptos form declaration unavailable");
+    assert.deepEqual(d.form?.enhancement, { path: last.leptosAction, transport: "fetch" }, "Retired Leptos form declaration unavailable");
+  }
   const detached = empty(cleanup.retired.owned), afterProbe = empty(cleanup.probe.afterResources);
   assert.equal(cleanup.probe.beforeSha256, cleanup.probe.immediateSha256); assert.equal(cleanup.probe.beforeSha256, cleanup.probe.afterSha256);
   assert.deepEqual(cleanup.probe.requests, []); assert.deepEqual(cleanup.probe.errors, []);

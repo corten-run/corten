@@ -3,10 +3,9 @@ import json
 import os
 from urllib.parse import quote
 
-import httpx
 from pydantic import BaseModel, ConfigDict, StrictStr
 
-from .upstream import LIMITS
+from .upstream import record_client
 
 
 class CatalogField(BaseModel):
@@ -34,7 +33,7 @@ class CatalogRecord(BaseModel):
 
 class CatalogSource:
     def __init__(self):
-        self.client = httpx.AsyncClient(base_url=os.environ.get("API_BASE", "http://localhost:8080").rstrip("/"), timeout=10, limits=LIMITS)
+        self.client = record_client(os.environ.get("API_BASE", "http://localhost:8080").rstrip("/"))
         self.fixture = None
         if os.environ.get("CATALOG_SOURCE") == "fixture":
             with open(os.environ.get("CATALOG_FIXTURE_PATH", "/fixtures/catalog.json"), encoding="utf-8") as file:

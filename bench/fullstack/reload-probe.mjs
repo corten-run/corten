@@ -11,8 +11,11 @@ export function linkedProbeGit(root, env = process.env) {
   if (Object.keys(clean).length !== Object.keys(env).length) {
     throw new Error("Remove inherited Git repository selectors before running the source probe");
   }
-  /** @param {string[]} argv @param {Buffer} [input] */
-  const git = (argv, input) => execFileSync("git", argv, { cwd: root, env: clean, encoding: "utf8", timeout: 5000, input }).trim();
+  /** @param {string[]} argv @param {Buffer} [input] @param {string} [isolatedIndex] */
+  const git = (argv, input, isolatedIndex) => execFileSync("git", ["--no-replace-objects", ...argv], {
+    cwd: root, env: isolatedIndex ? { ...clean, GIT_INDEX_FILE: isolatedIndex } : clean,
+    encoding: "utf8", maxBuffer: 8 * 1024 * 1024, timeout: isolatedIndex ? 30_000 : 5000, input,
+  }).trim();
   if (realpathSync(git(["rev-parse", "--show-toplevel"])) !== realpathSync(root) ||
       git(["rev-parse", "--path-format=absolute", "--git-dir"]) === git(["rev-parse", "--path-format=absolute", "--git-common-dir"])) {
     throw new Error("Use a dedicated linked worktree for the temporary source edit");
@@ -22,12 +25,15 @@ export function linkedProbeGit(root, env = process.env) {
 
 export const watchlistSource = "examples/watchlist/src/home.rs";
 
-/** @param {string} root */
-export function probeSourcePath(root) {
-  const file = join(realpathSync(root), watchlistSource);
+/** @param {string} root @param {string} [path] */
+export function probeSourcePath(root, path = watchlistSource) {
+  if (path !== ".node-version" && !path.split("/").every((part) => /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/.test(part))) {
+    throw new Error("Use a repository-relative probe input path");
+  }
+  const file = join(realpathSync(root), path);
   const dir = dirname(file);
   if (realpathSync(dir) !== dir || !lstatSync(file).isFile()) {
-    throw new Error("The Watchlist source must be a regular file in the linked checkout, without redirected directories");
+    throw new Error("The probe input must be a regular file in the linked checkout, without redirected directories");
   }
   return file;
 }
@@ -134,7 +140,7 @@ export async function withProbeCleanup(run, cleanup, action) {
 }
 
 /** @template T @param {() => Promise<T>} run @param {number} timeoutMs @param {string} message */
-async function bounded(run, timeoutMs, message) {
+export async function bounded(run, timeoutMs, message) {
   let timer;
   const deadline = new Promise((_, reject) => {
     timer = setTimeout(() => reject(Object.assign(new Error(message), { name: "TimeoutError" })), timeoutMs);
@@ -153,8 +159,18 @@ async function bounded(run, timeoutMs, message) {
  * @param {(page: import('@playwright/test').Page) => Promise<T>} run
  */
 export async function withProbePage(browser, timeoutMs, run) {
+  return withProbeBrowser(browser, timeoutMs, (open) => open().then(run));
+}
+
+/**
+ * @template T
+ * @param {import('@playwright/test').Browser} browser
+ * @param {number} timeoutMs
+ * @param {(open: (options?: Parameters<typeof browser.newPage>[0]) => Promise<import('@playwright/test').Page>) => Promise<T>} run
+ */
+export async function withProbeBrowser(browser, timeoutMs, run) {
   return withProbeCleanup(
-    async () => run(await bounded(() => browser.newPage(), timeoutMs, "Opening the probe page timed out")),
+    () => run((options) => bounded(() => browser.newPage(options), timeoutMs, "Opening the probe page timed out")),
     () => bounded(() => browser.close(), timeoutMs, "Closing the probe browser timed out"),
     "closing the browser",
   );

@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { bootstrapWorkspaceScript, fleetPlan, installBenchmarkUnit, preloginUserData, remoteFiles, reservation } from "./cloud-contract.mjs";
 import { controlRequest, guardianSha256 } from "./cloud-control-runtime.mjs";
 import { digest } from "./cloud-local.mjs";
+import { preloginUserDataFor } from "./cloud-options.mjs";
 import { remoteFiles as productionFiles } from "./cloud-remote.mjs";
 import { settledBootstrap } from "./cloud-retirement.mjs";
 import { groupNames } from "./registry.mjs";
@@ -268,9 +269,118 @@ function preloginBootCommand(data) {
   const lines = data.split("\n");
   assert.deepEqual(lines.splice(0, 3), ["#cloud-config", "bootcmd:", "  - |"]);
   assert.equal(lines.pop(), "");
-  assert.ok(lines.length && lines.every(line => /^    \S[^\r]*$/.test(line)));
+  assert.ok(lines.length && lines.every(line => /^ {4,}\S[^\r]*$/.test(line)));
   return lines.map(line => line.slice(4)).join("\n") + "\n";
 }
+
+test("marked early boot checks the actual SSH config before the service or socket starts", {
+  skip: process.platform !== "linux",
+}, (t) => {
+  const root = mkdtempSync(join(tmpdir(), "corten-ssh-keepalive-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const directory = join(root, "sshd_config.d"), dropIn = join(directory, "00-corten-benchmark-keepalive.conf");
+  const base = join(root, "sshd_config"), include = `Include ${directory}/*.conf\n`;
+  mkdirSync(directory);
+  const marked = preloginUserDataFor(true);
+  assert.ok(marked.startsWith(preloginUserData));
+  const bootScript = (policy) => preloginBootCommand(preloginUserDataFor(policy)).replaceAll("/run/systemd/system", join(root, "run/systemd/system"))
+    .replaceAll("/etc/ssh/sshd_config.d", directory).replaceAll("/etc/ssh/sshd_config", base).replaceAll("/usr/sbin/sshd", "sshd");
+  function run({ service = "inactive", socket = "inactive", status = 0, check = 0, interval = 10, count = 2, config = include } = {}, policy = true) {
+    writeFileSync(base, config);
+    return spawnSync("/bin/sh", [], { input: `timeout() {
+      test "$1 $2 $3" = '-k 2s 5s' || return 125
+      shift 3; "$@"
+    }
+    systemctl() {
+      printf 'systemctl: %s\\n' "$*" >&2
+      case "$*" in
+        daemon-reload) return 0 ;;
+        'show --property=ActiveState --value ssh.service') printf '%s\\n' '${service}'; return ${status} ;;
+        'show --property=ActiveState --value ssh.socket') printf '%s\\n' '${socket}'; return ${status} ;;
+        *) return 126 ;;
+      esac
+    }
+    sshd() {
+      test "$#" = 3 && test "$1 $2" = '-G -f' || return 126
+      grep -Fxq 'Include ${directory}/*.conf' "$3" || return 126
+      if test -f '${dropIn}'; then
+        if grep -Fq 'Include ${directory}/.corten-benchmark-keepalive.' "$3"; then return 126; fi
+      else
+        grep -Fq 'Include ${directory}/.corten-benchmark-keepalive.' "$3" || return 126
+      fi
+      printf '%s\\n' 'checked real include order' >&2
+      printf 'clientaliveinterval %s\\nclientalivecountmax %s\\n' ${interval} ${count}
+      return ${check}
+    }
+    ${bootScript(policy)}`, encoding: "utf8", timeout: 3000 });
+  }
+  const inactive = run();
+  assert.equal(inactive.status, 0, inactive.stderr);
+  assert.match(inactive.stderr, /^systemctl: daemon-reload\nsystemctl: show .*ssh\.service\nsystemctl: show .*ssh\.socket\nchecked real include order\n$/);
+  assert.equal(readFileSync(dropIn, "utf8"), "ClientAliveInterval 10\nClientAliveCountMax 2\n");
+  const removeVolatile = () => rmSync(join(root, "run/systemd/system/user@0.service.d/90-corten-benchmark.conf"));
+  removeVolatile();
+  const existing = run();
+  assert.equal(existing.status, 0, existing.stderr);
+  assert.match(existing.stderr, /\nchecked real include order\n$/);
+  removeVolatile();
+  writeFileSync(dropIn, "ClientAliveInterval 0\n");
+  const collision = run();
+  assert.equal(collision.status, 0, collision.stderr);
+  assert.match(collision.stderr, /Optional benchmark SSH keepalive was not confirmed/);
+  assert.doesNotMatch(collision.stderr, /reload ssh/);
+  assert.equal(readFileSync(dropIn, "utf8"), "ClientAliveInterval 0\n");
+  for (const [mode, options] of [
+    ["status timeout", { status: 124 }], ["service starting", { service: "activating" }],
+    ["service active", { service: "active" }], ["socket active", { socket: "active" }],
+    ["parser refusal", { check: 1 }], ["not included", { config: "# no include\n" }],
+    ["mixed settings", { count: 1, config: `ClientAliveCountMax 1\n${include}` }],
+    ["root match", { config: `${include}Match User root\n  ClientAliveInterval 0\n` }],
+    ["duplicate include", { config: include.repeat(2) }],
+  ]) {
+    removeVolatile(); rmSync(dropIn, { force: true });
+    const failed = run(options);
+    assert.equal(failed.status, 0, mode);
+    assert.match(failed.stderr, /Optional benchmark SSH keepalive was not confirmed/, mode);
+    assert.doesNotMatch(failed.stderr, /reload ssh/, mode);
+    assert.equal(existsSync(dropIn), false, mode);
+    assert.deepEqual(readdirSync(directory), [], mode);
+    assert.equal(readFileSync(base, "utf8"), options.config ?? include, mode);
+    if (mode === "root match") assert.doesNotMatch(failed.stderr, /checked real include order/);
+  }
+  const later = join(directory, "99-later.conf");
+  for (const config of [" \tmaTCh=User root\n ClientAliveInterval 0\n", '"Match" User root\n ClientAliveInterval 0\n',
+    "Include /other/ssh.conf\n", '"Include" /other/ssh.conf\n']) {
+    removeVolatile();
+    writeFileSync(later, config);
+    const unsupported = run();
+    assert.equal(unsupported.status, 0);
+    assert.match(unsupported.stderr, /Optional benchmark SSH keepalive was not confirmed/);
+    assert.doesNotMatch(unsupported.stderr, /checked real include order/);
+    assert.deepEqual(readdirSync(directory), ["99-later.conf"]);
+    assert.equal(readFileSync(later, "utf8"), config);
+  }
+  rmSync(later);
+  removeVolatile();
+  const earlier = join(directory, "00-before.conf");
+  writeFileSync(earlier, "ClientAliveCountMax 1\n");
+  const order = run();
+  assert.equal(order.status, 0);
+  assert.match(order.stderr, /Optional benchmark SSH keepalive was not confirmed/);
+  assert.deepEqual(readdirSync(directory), ["00-before.conf"]);
+  assert.equal(readFileSync(earlier, "utf8"), "ClientAliveCountMax 1\n");
+  rmSync(earlier);
+  removeVolatile();
+  const legacyEffective = run({}, "browser-5s");
+  assert.equal(legacyEffective.status, 0, legacyEffective.stderr);
+  assert.match(legacyEffective.stderr, /Optional benchmark SSH keepalive was not confirmed/);
+  assert.equal(existsSync(dropIn), false);
+  removeVolatile();
+  const browserEffective = run({ interval: 5 }, "browser-5s");
+  assert.equal(browserEffective.status, 0, browserEffective.stderr);
+  assert.doesNotMatch(browserEffective.stderr, /Optional benchmark SSH keepalive was not confirmed/);
+  assert.equal(readFileSync(dropIn, "utf8"), "ClientAliveInterval 5\nClientAliveCountMax 2\n");
+});
 
 function executeRootManager(t, script, { mode = "drain", marker = true, prior, quiet } = {}) {
   const root = mkdtempSync(join(tmpdir(), "corten-root-manager-"));

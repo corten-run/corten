@@ -6,9 +6,9 @@ import { statsInfrastructure } from "../catalog/stats.mjs";
 import { locales } from "./contract.mjs";
 import { groupApps } from "./groups.mjs";
 const labels = {
-  nextjs: "Next.js 16.4 (Pages Router, React SSR)",
-  phoenix: "Phoenix 1.8 (Elixir, controller + HEEx)",
-  laravel: "Laravel 13 (PHP, Octane on FrankenPHP, Blade)",
+  nextjs: "Next.js (Pages Router, React SSR)",
+  phoenix: "Phoenix (Elixir, controller + HEEx)",
+  laravel: "Laravel (PHP, Octane on FrankenPHP, Blade)",
 };
 // The longest run.mjs gives one app's image build.
 export const imageBuildTimeoutMs = 60 * 60 * 1000;
@@ -31,6 +31,8 @@ export const v3Schema = "marketplace-results/v3";
 export const v4Schema = "marketplace-results/v4";
 export const v5Schema = "marketplace-results/v5";
 export const browserRowsSchema = "marketplace-results/v7";
+// A measured producer with this literal must retain a post-load runtime receipt.
+export const recordRuntimeObservations = true;
 export const readableSchemas = [v3Schema, v4Schema, v5Schema, resultSchema, browserRowsSchema];
 const profiles = (pageLocales) => sources.flatMap((source) => [
   ...pageLocales.map((locale) => ({ key: `${source}-${locale}-page`, source, locale, target: "page" })),

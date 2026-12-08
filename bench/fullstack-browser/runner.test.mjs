@@ -748,10 +748,12 @@ test("Livewire public input uses independently captured named field models and c
 });
 test("SvelteKit native data normalization requires successful physical framework payload and transport", () => {
   const request = { id: "observed", method: "GET", path: "/marketplace/fr-FR/item_2/__data.json", status: 200, transport: "router", input: null, components: [],
-    resource: "fetch", type: "application/json", nativeData: { framework: "sveltekit", type: "data", nodes: [null, "data"] } };
+    resource: "fetch", type: "application/json", bytes: { decodedBody: 43 }, nativeData: { framework: "sveltekit", type: "data", nodes: [null, "data"] } };
   const env = { app: "sveltekit", architecture: "sveltekit", js: true };
   assert.equal(navigationDestination(request, env), "/marketplace/fr-FR/item_2");
-  for (const change of [{ status: 404 }, { failure: "aborted" }, { transport: "document" }, { resource: "script" }, { type: "text/html" }, { nativeData: null }, { nativeData: { framework: "sveltekit", type: "redirect", nodes: ["data"] } }]) {
+  for (const change of [{ status: 404 }, { failure: "aborted" }, { transport: "document" }, { resource: "script" }, { type: "text/html" }, { nativeData: null },
+    { nativeData: { framework: "sveltekit", type: "redirect", nodes: ["data"] } },
+    { nativeData: { framework: "sveltekit", type: "data", nodes: ["data", "not-sveltekit"] } }]) {
     assert.equal(navigationDestination({ ...request, ...change }, env), request.path);
   }
   assert.equal(navigationDestination(request, { ...env, js: false }), request.path);
@@ -760,7 +762,7 @@ test("SvelteKit native data normalization requires successful physical framework
   const normalized = normalizeSvelteKitCase(structuredClone(raw));
   assert.equal(normalized.steps[0].requests[0].path, "/marketplace/fr-FR/item_2");
   assert.equal(raw.steps[0].requests[0].path, "/marketplace/fr-FR/item_2/__data.json");
-  assert.deepEqual(Object.keys(normalized.steps[0].requests[0]).sort(), ["id", "method", "path", "status", "transport", "input", "components"].sort());
+  assert.deepEqual(Object.keys(normalized.steps[0].requests[0]).sort(), ["id", "method", "path", "status", "transport", "input", "components", "bytes"].sort());
   assert.equal(missingAction("/api/marketplace/item_2", "item_2"), "/api/marketplace/item_missing");
   assert.equal(missingAction("/marketplace/fr-FR/item_1", "item_1"), "/marketplace/fr-FR/item_missing");
   assert.throws(() => missingAction("/unrelated/item_2", "item_2"));
@@ -853,6 +855,27 @@ test("network observer saves measured encoded/decoded bytes and sanitized native
   assert.deepEqual(ledger.rows[0].bytes, { encodedBody: 12, headers: 80, decodedBody: 15 });
   assert.equal(ledger.rows[0].status, 200); assert.deepEqual(ledger.failures, []);
   assert.ok(!JSON.stringify(ledger.rows).includes("SECRET"));
+});
+test("SvelteKit item and Home fetches capture only bounded data envelopes", async () => {
+  const good = { type: "data", nodes: [{ type: "skip" }, { type: "data", data: { privateField: "not saved" } }] };
+  for (const home of [false, true]) for (const [input, captured, type = "application/json"] of [[JSON.stringify(good), true],
+    [JSON.stringify(good), true, "application/json; charset=utf-8"], [JSON.stringify(good), false, "application/json-other"], ["{", false],
+    [JSON.stringify({ type: "redirect", location: "/" }), false],
+    [JSON.stringify({ ...good, nodes: [{ type: "data" }, { type: "unrecognized" }] }), false],
+    [JSON.stringify({ ...good, nodes: [false, {}, { type: "data" }] }), false],
+    [JSON.stringify({ ...good, nodes: [{ type: null }, { type: "data" }] }), false],
+    [JSON.stringify({ ...good, padding: "a".repeat(512 * 1024) }), false]]) {
+    const page = new EventEmitter(), ledger = observeNetwork(page);
+    const response = { status: () => 200, headers: () => ({ "content-type": type }), body: async () => Buffer.from(input) };
+    const r = req({ url: () => "http://127.0.0.1:8080" + (home ? "/__data.json?x-sveltekit-trailing-slash=1&x-sveltekit-invalidated=01"
+      : "/marketplace/en-US/item_2/__data.json?x-sveltekit-invalidated=01"),
+      response: async () => response, sizes: async () => ({ responseBodySize: input.length, responseHeadersSize: 20 }) });
+    response.request = () => r;
+    page.emit("request", r); page.emit("response", response); page.emit("requestfinished", r); await ledger.drain();
+    assert.equal(ledger.rows[0].transport, home ? "fetch" : "router");
+    assert.deepEqual(ledger.rows[0].nativeData, captured ? { framework: "sveltekit", type: "data", nodes: ["skip", "data"] } : undefined);
+    assert.deepEqual(ledger.failures, []);
+  }
 });
 test("uses existing strict no-JS preload classification, retaining CSP/request evidence", () => {
   const rows = [{ path: "/page", resource: "document", hasCsp: false }, { path: "/entry.js", resource: "script", failure: "csp", status: null }];
