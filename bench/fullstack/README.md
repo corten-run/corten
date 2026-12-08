@@ -2872,7 +2872,7 @@ and disables the HTTP cache through request interception. Local dev SSE and WebS
 allowed. The saved samples include the write, native development rebuild/update, and Playwright
 visibility polling. They are not first-paint timestamps, production timings, or measurements of
 equal build work. After each heading observation, including the warm-up, one DOM read verifies
-that the edited heading and the matched fixture shelf appear together. A mismatch refuses the
+that the edited heading and the matched fixture shelf's links and titles are visible together. A mismatch refuses the
 entire receipt. This check is outside the saved time and does not cover every intervening frame.
 The probe checks for tracked changes before sampling and after restoring both
 edits. It compares contents through a temporary Git index without cached file metadata or

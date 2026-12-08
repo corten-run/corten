@@ -344,6 +344,10 @@ test("the matched shelf rejects a different fixture that still has Card Name 5",
     const edit = { before: "Old", after: "New" };
     await page.setContent(`<main><h1>Old</h1><h1 hidden>New</h1>${expectedCard}</main>`);
     await assert.rejects(verifyShelf(page, expected, "control", 5000, edit), /did not retain the edited heading/);
+    await page.setContent(`<main><h1>New</h1><section hidden>${expectedCard}</section></main>`);
+    await assert.rejects(verifyShelf(page, expected, "control", 5000, edit), /did not render the matched fixture shelf/);
+    await page.setContent('<main><h1>New</h1><a href="/items/item_5">Other text<strong hidden>Card Name 5</strong></a></main>');
+    await assert.rejects(verifyShelf(page, expected, "control", 5000, edit), /did not render the matched fixture shelf/);
     await page.setContent(`<main><h1>New</h1>${expectedCard}</main>`);
     await verifyShelf(page, expected, "control", 5000, edit);
   });

@@ -236,15 +236,18 @@ export function expectedShelf(fixture) {
 export async function verifyShelf(page, expected, app, timeoutMs, edit) {
   const { rendered, headingMatches } = await bounded(() => page.evaluate((edit) => {
     // Both real home fixtures use a plain h1. Read it and the shelf in one browser turn.
+    const visible = (/** @type {Element} */ element) => {
+      const { width, height } = element.getBoundingClientRect();
+      return width > 0 && height > 0 && element.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+    };
     const headings = edit ? [...document.querySelectorAll("h1")]
-      .filter((h) => {
-        const { width, height } = h.getBoundingClientRect();
-        return width > 0 && height > 0 && h.checkVisibility({ visibilityProperty: true });
-      })
+      .filter(visible)
       .map((h) => h.textContent?.trim()) : [];
     const headingMatches = !edit || (headings.includes(edit.after) && !headings.includes(edit.before));
-    const rendered = Array.from(document.querySelectorAll('main a[href^="/items/"]'), (link) =>
-      ({ href: link.getAttribute("href"), title: link.querySelector("strong")?.textContent }));
+    const rendered = Array.from(document.querySelectorAll('main a[href^="/items/"]'), (link) => {
+      const title = link.querySelector("strong");
+      return { href: link.getAttribute("href"), title: title && visible(link) && visible(title) ? title.innerText : undefined };
+    });
     return { rendered, headingMatches };
   }, edit ? { before: edit.before, after: edit.after } : null),
   timeoutMs, `Reading the ${app} fixture shelf timed out`);
