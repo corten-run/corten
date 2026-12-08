@@ -751,7 +751,9 @@ function measuredStepSeconds(/** @type {string} */ source, /** @type {number} */
   const mold = /function moldImage\([^\n]+\) \{\s*return withBuildContainer\(name, deps, "apt-get update -qq && apt-get install -y -qq mold > \/dev\/null", cpus, \(id\) => \{\s*must\(\["start", "-a", id\], \{ timeout: hour \}\);/;
   const moldSetup = mold.exec(source)?.[0];
   assert.ok(moldSetup, "build.mjs's untimed mold setup does not use its own bounded start");
-  assert.ok(starts.length === 1 && (source.replace(moldSetup, "").match(/"start"/g) ?? []).length === 1,
+  const signal = 'const killSignal = args[0] === "start" || args[0] === "rm" ? "SIGKILL" : "SIGTERM";';
+  assert.equal(source.split(signal).length, 2, "build.mjs no longer kills an attached client or bounded removal at its deadline");
+  assert.ok(starts.length === 1 && (source.replace(moldSetup, "").replace(signal, "").match(/"start"/g) ?? []).length === 1,
     "build.mjs starts its measured steps other than in its one bounded call");
   const seconds = Number(starts[0][1]) * (starts[0][2] === "hour" ? 3600 : 60);
   assert.ok(imageSeconds <= seconds, "build.mjs's measured step stops before the image's Maven runs can");
