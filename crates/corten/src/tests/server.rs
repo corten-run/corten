@@ -15,6 +15,865 @@ fn only_one_forces_the_own_http1_test_default() {
     assert_eq!(crate::app::Connections::default().own, forced);
 }
 
+#[cfg(target_os = "linux")]
+const PER_CORE_WAIT: Duration = Duration::from_secs(5);
+
+#[cfg(target_os = "linux")]
+async fn worker_answer(stream: &mut tokio::net::TcpStream) -> (String, String) {
+    tokio::time::timeout(PER_CORE_WAIT, read_answer(stream)).await.expect("worker answered")
+}
+
+pub(super) fn on_per_core_worker() -> bool {
+    std::thread::current().name().is_some_and(|name| name.starts_with("corten-core-"))
+}
+
+/// A listener supplied by an app (also the HTTPS case) uses the per-core pool; a connection
+/// never moves, the limit is taken before its handshake, and stopping the app drains all workers.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_serves_one_listener_with_one_limit_and_one_shutdown() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let calls = Arc::new(AtomicUsize::new(0));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let routes = Table::new()
+        .route("/", get(|| async { std::thread::current().name().unwrap().to_owned() }))
+        .route("/kept", crate::route::get(|| async { Public::new(Duration::from_secs(60), "kept".repeat(300)) }).0);
+    let app = App::new(Routes::from(routes)).per_core().max_connections(2);
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let handshakes = calls.clone();
+    let idle = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let other = idle.local_addr().unwrap();
+    let server = tokio::spawn(crate::app::run(
+        vec![idle, listener],
+        move |io| {
+            handshakes.fetch_add(1, Ordering::SeqCst);
+            crate::app::plain(io)
+        },
+        app,
+        async {
+            let _ = stopped.await;
+        },
+    ));
+    let ask = b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n";
+    let mut held = Vec::new();
+    for n in 0..2 {
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream.write_all(ask).await.unwrap();
+        let worker = worker_answer(&mut stream).await.1;
+        assert!(worker.starts_with("corten-core-"));
+        stream.write_all(ask).await.unwrap();
+        assert_eq!(worker_answer(&mut stream).await.1, worker);
+        stream.write_all(b"GET /kept HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
+        let (headers, body) = worker_answer(&mut stream).await;
+        assert_eq!(body, "kept".repeat(300));
+        assert_eq!(headers.contains("\r\nage:"), n != 0, "one kept store for the app");
+        held.push(stream);
+    }
+    let mut next = tokio::net::TcpStream::connect(other).await.unwrap();
+    next.write_all(ask).await.unwrap();
+    let wait = tokio::time::timeout(Duration::from_millis(100), next.read_u8()).await;
+    assert!(wait.is_err());
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "no handshake past the cap");
+    drop(held.pop());
+    worker_answer(&mut next).await;
+    held.push(next);
+    stop.send(()).unwrap();
+    tokio::time::timeout(PER_CORE_WAIT, server).await.unwrap().unwrap().unwrap();
+    for mut stream in held {
+        assert_eq!(tokio::time::timeout(PER_CORE_WAIT, stream.read(&mut [0])).await.unwrap().unwrap(), 0);
+    }
+    assert!(tokio::net::TcpStream::connect(addr).await.is_err());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_strict_pipelining_flushes_before_the_next_handler() {
+    use super::h1::{assert_every_previous_answer_flushed, mark_handler_start, PipelineIo, PipelineWrites};
+    use super::h1_fuzz::Piped;
+    use crate::app::{prepare_supplied, serve_per_core, Connections, WorkerPool};
+    use std::sync::Mutex;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let writes = Arc::new(Mutex::new(PipelineWrites::with_flush_credit(usize::MAX)));
+    let starts = Arc::new(Mutex::new(Vec::new()));
+    let answer = {
+        let (writes, starts) = (writes.clone(), starts.clone());
+        move || {
+            assert!(on_per_core_worker());
+            mark_handler_start(&writes, &starts);
+            async { "ok" }
+        }
+    };
+    let router = App::new(Routes::from(Table::new().route("/", get(answer)))).router();
+    let connections = Connections { own: true, strict_pipelining: true, ..Connections::default() };
+    let pool = WorkerPool::start(1, |_| WorkerPool::runtime()).unwrap();
+    let handles = pool.handles.clone();
+    let (mut client, pipe) = tokio::io::duplex(8 * 1024);
+    // Both small requests must already be readable, so a wait for input cannot force a flush.
+    client
+        .write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\nGET / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let (connect, accept) = tokio::sync::mpsc::unbounded_channel();
+    connect.send(pipe).unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(serve_per_core(
+        vec![Piped(accept)],
+        move |pipe| std::future::ready(Ok::<_, std::convert::Infallible>((PipelineIo::wrap(pipe, writes.clone()), ()))),
+        router,
+        connections,
+        async {
+            let _ = stopped.await;
+        },
+        |_| Ok(handles),
+        prepare_supplied,
+    ));
+    let mut wire = String::new();
+    tokio::time::timeout(PER_CORE_WAIT, client.read_to_string(&mut wire)).await.unwrap().unwrap();
+    stop.send(()).unwrap();
+    tokio::time::timeout(PER_CORE_WAIT, server).await.unwrap().unwrap();
+    assert_eq!(wire.matches("HTTP/1.1 200 ").count(), 2);
+    assert_every_previous_answer_flushed(&starts.lock().unwrap(), &wire);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_reclaims_workers_after_a_partial_start() {
+    use crate::app::WorkerPool;
+    let (built, first) = std::sync::mpsc::channel();
+    let error = WorkerPool::start(2, move |n| {
+        if n == 1 {
+            return Err(std::io::Error::other("injected runtime build failure"));
+        }
+        let runtime = WorkerPool::runtime()?;
+        built.send(runtime.handle().clone()).unwrap();
+        Ok(runtime)
+    })
+    .err()
+    .expect("startup reports an error instead of panicking");
+    assert_eq!(error.to_string(), "injected runtime build failure");
+    let first = first.try_recv().expect("one worker built its runtime before the failure");
+    let task = tokio::time::timeout(PER_CORE_WAIT, first.spawn(async {})).await.unwrap();
+    assert!(task.unwrap_err().is_cancelled(), "the first runtime was shut down");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_serves_on_the_caller_after_a_thread_spawn_failure_and_retries() {
+    use crate::app::{plain, prepare_supplied, serve_per_core, Connections, WorkerPool};
+    use tokio::io::AsyncWriteExt;
+
+    let slot = Arc::new(std::sync::Mutex::new(None));
+    let (built, first) = std::sync::mpsc::channel();
+    let caller = tokio::runtime::Handle::current().id().to_string();
+    let routes = Table::new().route("/", get(|| async { tokio::runtime::Handle::current().id().to_string() }));
+    let router = App::new(Routes::from(routes)).router();
+    for fail in [true, false] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let (server_slot, built) = (slot.clone(), built.clone());
+        let server = tokio::spawn(serve_per_core(
+            vec![listener],
+            plain,
+            router.clone(),
+            Connections::default(),
+            async {
+                let _ = stopped.await;
+            },
+            move |clock| {
+                assert!(clock.is_some(), "the configured header/send clock exists before workers are attempted");
+                WorkerPool::get_or_start(&server_slot, || {
+                    if !fail {
+                        return WorkerPool::start(1, |_| WorkerPool::runtime());
+                    }
+                    let mut spawned = 0;
+                    WorkerPool::start_with(
+                        2,
+                        move |_| {
+                            let runtime = WorkerPool::runtime()?;
+                            built.send(runtime.handle().clone()).unwrap();
+                            Ok(runtime)
+                        },
+                        |thread, run| {
+                            spawned += 1;
+                            if spawned == 2 {
+                                return Err(std::io::ErrorKind::WouldBlock.into());
+                            }
+                            thread.spawn(run)
+                        },
+                    )
+                })
+            },
+            prepare_supplied,
+        ));
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        client.write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
+        let answering = worker_answer(&mut client).await.1;
+        if fail {
+            assert_eq!(answering, caller, "the caller serves after startup fails");
+            let first = first.try_recv().expect("one worker started before the spawn failed");
+            let task = tokio::time::timeout(PER_CORE_WAIT, first.spawn(async {})).await.unwrap();
+            assert!(task.unwrap_err().is_cancelled(), "the first worker was shut down");
+        } else {
+            assert_ne!(answering, caller);
+            let handles = WorkerPool::get_or_start(&slot, || panic!("the successful retry installed the pool")).unwrap();
+            assert_eq!(answering, handles[0].id().to_string(), "the later server ran on the retried worker");
+        }
+        stop.send(()).unwrap();
+        tokio::time::timeout(PER_CORE_WAIT, server).await.unwrap().unwrap();
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn per_core_drain_timer_spawn_failure_does_not_signal_expiry() {
+    use std::{
+        future::Future,
+        task::{Context, Waker},
+    };
+
+    let timer = std::pin::pin!(crate::app::worker_drain_timeout(std::time::Instant::now(), &[], |_, _| {
+        Err(std::io::ErrorKind::WouldBlock.into())
+    }));
+    assert!(timer.poll(&mut Context::from_waker(Waker::noop())).is_pending());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_drain_timer_falls_back_to_a_worker_that_can_poll() {
+    use crate::app::{worker_drain_timeout, WorkerPool};
+    use std::time::Instant;
+
+    let pool = WorkerPool::start(2, |_| WorkerPool::runtime()).unwrap();
+    let (blocked, blocking) = tokio::sync::oneshot::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let blocker = pool.handles[0].spawn(async move {
+        blocked.send(()).unwrap();
+        let _ = released.recv_timeout(2 * PER_CORE_WAIT);
+    });
+    tokio::time::timeout(PER_CORE_WAIT, blocking).await.unwrap().unwrap();
+    let workers = pool.handles.clone();
+    let (cancel, cancelled) = tokio::sync::oneshot::channel::<()>();
+    let mut clockless = tokio::task::spawn_blocking(move || {
+        tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+            let deadline = Instant::now() + Duration::from_millis(50);
+            let timer = worker_drain_timeout(deadline, &workers, |_, _| Err(std::io::ErrorKind::WouldBlock.into()));
+            tokio::select! {
+                () = timer => assert!(Instant::now() >= deadline, "failed thread creation did not shorten the drain"),
+                _ = cancelled => panic!("the second worker's timer did not wake the clockless caller"),
+            }
+        });
+    });
+    let result = tokio::time::timeout(PER_CORE_WAIT, &mut clockless).await;
+    drop(cancel);
+    if result.is_err() {
+        let _ = clockless.await;
+    }
+    result.expect("the second worker enforces the outer deadline").unwrap();
+    release.send(()).expect("the first worker is still blocked");
+    blocker.await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_expires_partial_heads_on_both_workers_and_a_request_deadline() {
+    use crate::app::{plain, prepare_supplied, serve_per_core, Connections, WorkerPool};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let pool = WorkerPool::start(2, |_| WorkerPool::runtime()).unwrap();
+    let handles = pool.handles.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let connections = Connections { header_timeout: Some(Duration::from_millis(200)), ..Connections::default() };
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let (accept, mut accepted) = tokio::sync::mpsc::unbounded_channel();
+    let server = tokio::spawn(async move {
+        let routes = Table::new().route("/wait", get(std::future::pending::<&'static str>));
+        let router = App::new(Routes::from(routes)).deadline(Duration::from_millis(100)).router();
+        serve_per_core(
+            vec![listener],
+            move |io| {
+                accept.send(tokio::runtime::Handle::current().id()).unwrap();
+                plain(io)
+            },
+            router,
+            connections,
+            async {
+                let _ = stopped.await;
+            },
+            |_| Ok(handles),
+            prepare_supplied,
+        )
+        .await;
+    });
+    let expire = async |accepted: &mut tokio::sync::mpsc::UnboundedReceiver<_>| {
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n").await.unwrap();
+        let worker = tokio::time::timeout(PER_CORE_WAIT, accepted.recv()).await.unwrap().unwrap();
+        assert_eq!(tokio::time::timeout(PER_CORE_WAIT, stream.read(&mut [0])).await.unwrap().unwrap(), 0);
+        worker
+    };
+    let first = expire(&mut accepted).await;
+    let (blocked, blocking) = tokio::sync::oneshot::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let worker = pool.handles.iter().find(|worker| worker.id() == first).unwrap();
+    let blocker = worker.spawn(async move {
+        blocked.send(()).unwrap();
+        let _ = released.recv_timeout(2 * PER_CORE_WAIT);
+    });
+    tokio::time::timeout(PER_CORE_WAIT, blocking).await.unwrap().unwrap();
+    let second = expire(&mut accepted).await;
+    assert_ne!(first, second, "the other worker accepts from the same TCP socket");
+    assert!(pool.handles.iter().any(|worker| worker.id() == second));
+
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    stream.write_all(b"GET /wait HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n").await.unwrap();
+    let deadline_worker = tokio::time::timeout(PER_CORE_WAIT, accepted.recv()).await.unwrap().unwrap();
+    assert_eq!(deadline_worker, second);
+    let mut answer = String::new();
+    tokio::time::timeout(PER_CORE_WAIT, stream.read_to_string(&mut answer)).await.unwrap().unwrap();
+    assert!(answer.starts_with("HTTP/1.1 503"), "the deadline fired on that worker: {answer}");
+    release.send(()).unwrap();
+    blocker.await.unwrap();
+    stop.send(()).unwrap();
+    tokio::time::timeout(PER_CORE_WAIT, server).await.unwrap().unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_drains_a_request_in_flight_at_shutdown() {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        sync::Notify,
+    };
+    let (started, mut running) = tokio::sync::mpsc::unbounded_channel();
+    let release = Arc::new(Notify::new());
+    let routes = Table::new().route(
+        "/",
+        get({
+            let (started, release) = (started.clone(), release.clone());
+            move || {
+                let (started, release) = (started.clone(), release.clone());
+                async move {
+                    let _ = started.send(tokio::task::id());
+                    release.notified().await;
+                    "finished"
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let app = App::new(Routes::from(routes)).per_core();
+    let server = tokio::spawn(crate::app::run(vec![listener], crate::app::plain, app, async {
+        let _ = stopped.await;
+    }));
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    stream.write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
+    let busy = tokio::time::timeout(PER_CORE_WAIT, running.recv()).await.unwrap().unwrap();
+    // The listener stopping does not tell us when this connection has seen the notice.
+    let (began, draining) = tokio::sync::oneshot::channel();
+    crate::app::DRAIN_WAITERS.lock().unwrap().push((busy, began));
+    stop.send(()).unwrap();
+    tokio::time::timeout(PER_CORE_WAIT, async {
+        while tokio::net::TcpStream::connect(addr).await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the listener stops before the in-flight request finishes");
+    tokio::time::timeout(PER_CORE_WAIT, draining).await.expect("the busy connection sees shutdown").unwrap();
+    assert!(!server.is_finished());
+    release.notify_one();
+    let mut answer = String::new();
+    tokio::time::timeout(PER_CORE_WAIT, stream.read_to_string(&mut answer)).await.unwrap().unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200") && answer.ends_with("finished"), "{answer}");
+    tokio::time::timeout(PER_CORE_WAIT, server).await.unwrap().unwrap().unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_shutdown_is_bounded_when_another_server_blocks_the_worker() {
+    use crate::app::{plain, prepare_owned_tcp, serve_per_core, Connections, Drain, WorkerPool};
+    use tokio::io::AsyncWriteExt;
+    #[cfg(any(feature = "log", feature = "agent", not(debug_assertions)))]
+    let logs = Lines(Arc::default());
+    let pool = WorkerPool::start(1, |_| WorkerPool::runtime()).unwrap();
+    let grace = Duration::from_millis(50);
+    let connections = Connections { drain: Drain { grace, most: grace, each: false }, ..Connections::default() };
+    let serve = async |routes: Table, clockless| {
+        let handles = pool.handles.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let run = async move {
+            serve_per_core(
+                vec![listener],
+                plain,
+                App::new(Routes::from(routes)).router(),
+                connections,
+                async {
+                    let _ = stopped.await;
+                },
+                |_| Ok(handles),
+                prepare_owned_tcp,
+            )
+            .await;
+        };
+        let server = if clockless {
+            #[cfg(any(feature = "log", feature = "agent", not(debug_assertions)))]
+            let logs = logs.clone();
+            tokio::task::spawn_blocking(move || {
+                #[cfg(any(feature = "log", feature = "agent", not(debug_assertions)))]
+                let _logging = log_to(&logs);
+                tokio::runtime::Builder::new_current_thread().enable_io().build().unwrap().block_on(run)
+            })
+        } else {
+            tokio::spawn(run)
+        };
+        (addr, stop, server)
+    };
+    // Only the workers have a Tokio time driver, and the only worker will be blocked.
+    let (idle, stop_idle, idle_server) = serve(Table::new().route("/", get(|| async { "ready" })), true).await;
+    let ask = b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n";
+    let mut stream = tokio::net::TcpStream::connect(idle).await.unwrap();
+    stream.write_all(ask).await.unwrap();
+    assert_eq!(worker_answer(&mut stream).await.1, "ready");
+    drop(stream);
+
+    let started = Arc::new(tokio::sync::Notify::new());
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let routes = Table::new().route(
+        "/",
+        get({
+            let started = started.clone();
+            let released = Arc::new(std::sync::Mutex::new(released));
+            move || {
+                let (started, released) = (started.clone(), released.clone());
+                async move {
+                    started.notify_one();
+                    let _ = released.lock().unwrap().recv_timeout(2 * PER_CORE_WAIT);
+                    "unblocked"
+                }
+            }
+        }),
+    );
+    let (busy, stop_busy, busy_server) = serve(routes, false).await;
+    let mut busy = tokio::net::TcpStream::connect(busy).await.unwrap();
+    busy.write_all(ask).await.unwrap();
+    tokio::time::timeout(PER_CORE_WAIT, started.notified()).await.unwrap();
+    let began = std::time::Instant::now();
+    stop_idle.send(()).unwrap();
+    tokio::time::timeout(PER_CORE_WAIT, idle_server)
+        .await
+        .expect("the idle server does not wait for the blocked worker")
+        .unwrap();
+    assert!(began.elapsed() >= grace, "the idle server gave the worker its grace");
+    #[cfg(any(feature = "log", feature = "agent", not(debug_assertions)))]
+    {
+        let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        assert!(logs.contains("the connection close count may be incomplete"), "{logs}");
+    }
+    assert!(tokio::net::TcpStream::connect(idle).await.is_err(), "even its duplicate TCP socket stopped listening");
+    release.send(()).expect("the worker was still blocked when the idle server returned");
+    assert_eq!(worker_answer(&mut busy).await.1, "unblocked");
+    stop_busy.send(()).unwrap();
+    tokio::time::timeout(PER_CORE_WAIT, busy_server).await.unwrap().unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_public_serve_stops_its_own_socket_before_a_blocked_worker_returns() {
+    use std::{io, net::SocketAddr, process::Stdio};
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+        net::TcpStream,
+        process::Command,
+    };
+
+    // HOST, PORT and the public shutdown signal are process-wide; keep them out of other tests.
+    const CHILD: &str = "CORTEN_TEST_PUBLIC_SERVE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let test = concat!(module_path!(), "::per_core_public_serve_stops_its_own_socket_before_a_blocked_worker_returns");
+        let (_, test) = test.split_once("::").unwrap();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", test, "--nocapture"])
+            .env_clear()
+            .envs([(CHILD, "1"), ("HOST", "127.0.0.1"), ("PORT", "0")])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        if let Some(engine) = std::env::var_os("CORTEN_TEST_OWN_HTTP1") {
+            command.env("CORTEN_TEST_OWN_HTTP1", engine);
+        }
+        let mut child = command.spawn().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut stderr = child.stderr.take().unwrap();
+        let mut out = String::new();
+        let mut err = Vec::new();
+        let interact = async {
+            let mut connected = false;
+            while let Some(line) = stdout.next_line().await? {
+                out.push_str(&line);
+                out.push('\n');
+                if let Some((_, addr)) = line.split_once("corten: listening on http://") {
+                    let addr: SocketAddr = addr.parse().map_err(io::Error::other)?;
+                    let mut client = TcpStream::connect(addr).await?;
+                    let request = format!("GET /{} HTTP/1.1\r\nhost: localhost\r\n\r\n", addr.port());
+                    client.write_all(request.as_bytes()).await?;
+                    connected = true;
+                }
+            }
+            Ok::<_, io::Error>(connected)
+        };
+        let exchange = tokio::time::timeout(3 * PER_CORE_WAIT, async {
+            tokio::try_join!(interact, stderr.read_to_end(&mut err), child.wait())
+        })
+        .await;
+        if !matches!(&exchange, Ok(Ok((true, _, status))) if status.success() && out.contains("1 passed")) {
+            // Kill also waits to reap the child, and is a no-op if wait already finished.
+            child.kill().await.expect("could not kill and reap the public server child");
+            panic!("public server exchange failed: {exchange:?}\n{out}{}", String::from_utf8_lossy(&err));
+        }
+        return;
+    }
+
+    let (entered, mut handler) = tokio::sync::mpsc::unbounded_channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = Arc::new(std::sync::Mutex::new(released));
+    let routes = Table::new().route(
+        "/{port}",
+        get(move |req: Req| {
+            let (entered, released) = (entered.clone(), released.clone());
+            async move {
+                assert!(std::thread::current().name().unwrap().starts_with("corten-core-"));
+                let port: u16 = req.path()[1..].parse().unwrap();
+                entered.send(port).unwrap();
+                released.lock().unwrap().recv_timeout(2 * PER_CORE_WAIT).unwrap();
+                "unblocked"
+            }
+        }),
+    );
+    let app = App::new(Routes::from(routes)).per_core().deadline(None).shutdown_grace(Duration::from_millis(50));
+    let server = tokio::spawn(crate::serve(app));
+    let port = tokio::time::timeout(PER_CORE_WAIT, handler.recv()).await.unwrap().unwrap();
+    crate::shutdown();
+    tokio::time::timeout(PER_CORE_WAIT, server).await.unwrap().unwrap().unwrap();
+    let error = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await.unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::ConnectionRefused);
+    release.send(()).expect("the worker had not returned when the socket stopped listening");
+}
+
+#[cfg(all(target_os = "linux", any(feature = "log", feature = "agent", not(debug_assertions))))]
+#[tokio::test]
+async fn per_core_does_not_log_an_accept_error_from_stopping_its_socket() {
+    use crate::app::{prepare_owned_tcp, prepare_owned_tcp_with, stop_worker_sockets, Closing, Connections};
+
+    for fallback in [false, true] {
+        for (notify, cancel) in [(false, false), (true, false), (false, true)] {
+            let logs = Lines(Arc::default());
+            let _logging = log_to(&logs);
+            let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let (stop, stopped) = tokio::sync::watch::channel(None);
+            let workers = [tokio::runtime::Handle::current()];
+            let mut plan = if fallback {
+                prepare_owned_tcp_with(vec![socket], &workers, stopped, |_, _| None)
+            } else {
+                prepare_owned_tcp(vec![socket], &workers, stopped)
+            };
+            // Poll after closing the socket, as if the worker had just checked for shutdown.
+            if notify {
+                stop.send(Some(Closing { began: tokio::time::Instant::now(), drain: Connections::default().drain })).unwrap();
+            }
+            if cancel {
+                drop(stop);
+            }
+            assert_eq!(plan.watch.borrow().is_some(), notify);
+            assert_eq!(plan.watch.has_changed().is_err(), cancel);
+            stop_worker_sockets(&plan.owned);
+            let error = tokio::time::timeout(PER_CORE_WAIT, plan.owned[0].accept()).await.unwrap().unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+            let accepted = crate::Listener::accept(&mut plan.listeners[0]);
+            assert!(tokio::time::timeout(Duration::from_millis(100), accepted).await.is_err());
+            let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+            assert_eq!(logs.contains("accepting a connection failed"), !notify && !cancel, "{logs}");
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_owned_tcp_duplication_failure_keeps_serving_on_shared_accepts() {
+    check_per_core_stops_owned_sockets(true, false).await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_dropping_the_server_stops_its_sockets_while_the_worker_is_blocked() {
+    for fallback in [false, true] {
+        check_per_core_stops_owned_sockets(fallback, true).await;
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn check_per_core_stops_owned_sockets(fallback: bool, abort: bool) {
+    use crate::app::{
+        bind, plain, prepare_owned_tcp, prepare_owned_tcp_with, serve_per_core, Connections, Drain, WorkerListener, WorkerPool,
+    };
+    use std::io::ErrorKind;
+    use tokio::{io::AsyncWriteExt, net::TcpStream, sync::oneshot, time::timeout};
+
+    let pool = WorkerPool::start(1, |_| WorkerPool::runtime()).unwrap();
+    let mut listeners = bind(Some("127.0.0.1"), 0).await.unwrap();
+    listeners.extend(bind(Some("127.0.0.1"), 0).await.unwrap());
+    let addresses: Vec<_> = listeners.iter().map(|socket| socket.local_addr().unwrap()).collect();
+    let routes = Table::new().route("/", get(|| async { std::thread::current().name().unwrap().to_owned() }));
+    let grace = Duration::from_millis(50);
+    let (stop, stopped) = oneshot::channel();
+    let handles = pool.handles.clone();
+    let server = tokio::spawn(serve_per_core(
+        listeners,
+        plain,
+        App::new(Routes::from(routes)).router(),
+        Connections { drain: Drain { grace, most: grace, each: false }, ..Connections::default() },
+        async {
+            let _ = stopped.await;
+        },
+        |_| Ok(handles),
+        if fallback {
+            |listeners, workers, watch| {
+                let plan = prepare_owned_tcp_with(listeners, workers, watch, |_, _| None);
+                assert!(matches!(plan.listeners.as_slice(), [WorkerListener::Shared(_)]));
+                plan
+            }
+        } else {
+            |listeners, workers, watch| {
+                let plan = prepare_owned_tcp(listeners, workers, watch);
+                assert!(matches!(plan.listeners.as_slice(), [WorkerListener::Local(_)]));
+                plan
+            }
+        },
+    ));
+    for &address in &addresses {
+        let mut client = timeout(PER_CORE_WAIT, TcpStream::connect(address)).await.unwrap().unwrap();
+        client.write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
+        let (headers, body) = worker_answer(&mut client).await;
+        assert!(headers.starts_with("http/1.1 200"), "{headers}");
+        assert_eq!(body, "corten-core-0");
+    }
+
+    // The worker cannot drop its listener while blocked, even after the caller returns.
+    let (entered, blocked) = oneshot::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let blocker = pool.handles[0].spawn(async move {
+        entered.send(()).unwrap();
+        let _ = released.recv_timeout(4 * PER_CORE_WAIT);
+    });
+    timeout(PER_CORE_WAIT, blocked).await.unwrap().unwrap();
+    if abort {
+        server.abort();
+        assert!(timeout(PER_CORE_WAIT, server).await.unwrap().unwrap_err().is_cancelled());
+    } else {
+        stop.send(()).unwrap();
+        timeout(PER_CORE_WAIT, server).await.unwrap().unwrap();
+    }
+    for address in addresses {
+        timeout(PER_CORE_WAIT, async {
+            loop {
+                let error = TcpStream::connect(address).await.expect_err("the owned socket still accepts connections");
+                match error.kind() {
+                    ErrorKind::ConnectionRefused => break,
+                    // An in-flight handshake may reset as a listener closes.
+                    ErrorKind::ConnectionReset => tokio::time::sleep(Duration::from_millis(10)).await,
+                    _ => panic!("{address}: unexpected connect error: {error}"),
+                }
+            }
+            bind(Some("127.0.0.1"), address.port()).await.expect("can rebind while the worker is blocked");
+        })
+        .await
+        .expect("the owned socket stopped listening before the worker was released");
+    }
+    release.send(()).expect("the worker was still blocked when both sockets stopped listening");
+    timeout(PER_CORE_WAIT, blocker).await.unwrap().unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_leaves_an_independently_held_listener_copy_usable() {
+    for abort in [false, true] {
+        check_per_core_leaves_supervisor_socket_usable(abort).await;
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn check_per_core_leaves_supervisor_socket_usable(abort: bool) {
+    use tokio::{
+        io::AsyncWriteExt,
+        net::{TcpListener, TcpStream},
+    };
+    let supervisor = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    supervisor.set_nonblocking(true).unwrap();
+    let addr = supervisor.local_addr().unwrap();
+    let supplied = TcpListener::from_std(supervisor.try_clone().unwrap()).unwrap();
+    let supervisor = TcpListener::from_std(supervisor).unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let routes = Table::new().route("/", get(|| async { std::thread::current().name().unwrap().to_owned() }));
+    let app = App::new(Routes::from(routes)).per_core();
+    // Each accept loop holds the wrapper. Once its last copy drops, no worker can take the probe.
+    let (wrappers, alive) = tokio::sync::watch::channel(());
+    let wrap = move |io| {
+        let _ = &alive;
+        crate::app::plain(io)
+    };
+    let server = tokio::spawn(crate::app::run(vec![supplied], wrap, app, async {
+        let _ = stopped.await;
+    }));
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    client.write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
+    assert!(worker_answer(&mut client).await.1.starts_with("corten-core-"));
+    if abort {
+        server.abort();
+        assert!(tokio::time::timeout(PER_CORE_WAIT, server).await.unwrap().unwrap_err().is_cancelled());
+    } else {
+        stop.send(()).unwrap();
+        tokio::time::timeout(PER_CORE_WAIT, server).await.unwrap().unwrap().unwrap();
+    }
+    tokio::time::timeout(PER_CORE_WAIT, async {
+        wrappers.closed().await;
+        let next = TcpStream::connect(addr).await.expect("the listening socket still accepts connections");
+        let (_, peer) = supervisor.accept().await.unwrap();
+        assert_eq!(peer, next.local_addr().unwrap());
+    })
+    .await
+    .expect("the workers leave the listening socket usable by the supervisor");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_custom_listeners_keep_pending_accepts_when_another_address_wins() {
+    use crate::app::{plain, prepare_supplied, serve_per_core, Connections, WorkerPool};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::{unix::SocketAddr, UnixStream},
+        sync::{mpsc, Notify},
+    };
+    struct CustomListener {
+        address: u8,
+        entered: mpsc::UnboundedSender<u8>,
+        pending: mpsc::UnboundedReceiver<UnixStream>,
+    }
+    impl crate::Listener for CustomListener {
+        type Io = UnixStream;
+        type Addr = SocketAddr;
+
+        async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+            self.entered.send(self.address).unwrap();
+            let io = self.pending.recv().await.expect("the fixture keeps the sender open");
+            let peer = io.peer_addr().unwrap();
+            (io, peer)
+        }
+
+        fn local_addr(&self) -> std::io::Result<Self::Addr> {
+            Err(std::io::ErrorKind::Unsupported.into())
+        }
+    }
+    let pool = WorkerPool::start(2, |_| WorkerPool::runtime()).unwrap();
+    let handles = pool.handles.clone();
+    let (entered, mut accepts) = mpsc::unbounded_channel();
+    let mut arrivals = Vec::new();
+    let listeners: Vec<_> = (0..2)
+        .map(|address| {
+            let (arrival, pending) = mpsc::unbounded_channel();
+            arrivals.push(arrival);
+            CustomListener { address, entered: entered.clone(), pending }
+        })
+        .collect();
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let (started, mut running) = tokio::sync::mpsc::unbounded_channel();
+    let release = Arc::new(Notify::new());
+    let routes = Table::new()
+        .route(
+            "/",
+            get(|crate::ClientIp(ip): crate::ClientIp| async move { format!("{} {ip}", std::thread::current().name().unwrap()) }),
+        )
+        .route(
+            "/hold",
+            get({
+                let (started, release) = (started.clone(), release.clone());
+                move || {
+                    let (started, release) = (started.clone(), release.clone());
+                    async move {
+                        let _ = started.send(tokio::task::id());
+                        release.notified().await;
+                        "drained"
+                    }
+                }
+            }),
+        );
+    let server = tokio::spawn(async move {
+        let router = App::new(Routes::from(routes)).policy(crate::security::Policy::new().proxy("127.0.0.0/8")).router();
+        let connections = Connections { max: Some(1), ..Connections::default() };
+        serve_per_core(
+            listeners,
+            plain,
+            router,
+            connections,
+            async {
+                let _ = stopped.await;
+            },
+            |_| Ok(handles),
+            prepare_supplied,
+        )
+        .await;
+    });
+    let mut pending = [0; 2];
+    for _ in 0..2 {
+        let address = tokio::time::timeout(PER_CORE_WAIT, accepts.recv()).await.unwrap().unwrap();
+        pending[usize::from(address)] += 1;
+    }
+    assert_eq!(pending, [1, 1], "both accepts are pending");
+    let (mut client, io) = UnixStream::pair().unwrap();
+    arrivals[1].send(io).unwrap();
+    client
+        .write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\nx-forwarded-for: 192.0.2.7\r\nconnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut answer = String::new();
+    tokio::time::timeout(PER_CORE_WAIT, client.read_to_string(&mut answer)).await.unwrap().unwrap();
+    assert!(
+        answer.starts_with("HTTP/1.1 200") && answer.contains("\r\n\r\ncorten-core-") && answer.ends_with("192.0.2.7"),
+        "{answer}"
+    );
+    assert_eq!(tokio::time::timeout(PER_CORE_WAIT, accepts.recv()).await.unwrap(), Some(1), "only the completed accept restarts");
+
+    let (mut client, io) = UnixStream::pair().unwrap();
+    arrivals[0].send(io).unwrap();
+    client.write_all(b"GET /hold HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
+    let busy = tokio::time::timeout(PER_CORE_WAIT, running.recv()).await.unwrap().unwrap();
+    let (mut queued, io) = UnixStream::pair().unwrap();
+    arrivals[1].send(io).unwrap();
+    queued.write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
+    assert!(tokio::time::timeout(Duration::from_millis(100), queued.read_u8()).await.is_err(), "the cap holds across addresses");
+    // The queued socket closing does not tell us when the active connection has seen the notice.
+    let (began, draining) = tokio::sync::oneshot::channel();
+    crate::app::DRAIN_WAITERS.lock().unwrap().push((busy, began));
+    stop.send(()).unwrap();
+    assert!(
+        tokio::time::timeout(PER_CORE_WAIT, queued.read_u8()).await.unwrap().is_err(),
+        "the queued socket closes before the active request finishes"
+    );
+    tokio::time::timeout(PER_CORE_WAIT, draining).await.expect("the active connection sees shutdown").unwrap();
+    release.notify_one();
+    answer.clear();
+    tokio::time::timeout(PER_CORE_WAIT, client.read_to_string(&mut answer)).await.unwrap().unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200") && answer.ends_with("drained"), "{answer}");
+    tokio::time::timeout(PER_CORE_WAIT, server).await.unwrap().unwrap();
+}
+
 /// Whether this system has an IPv6 loopback address to listen on.
 fn has_ipv6_loopback() -> bool {
     std::net::TcpListener::bind("[::1]:0").is_ok()
@@ -510,6 +1369,16 @@ impl Drop for Held {
 /// closed within twice the send timeout of the stop, while that flush waits (#1742).
 #[tokio::test]
 async fn a_flush_that_waits_while_its_bytes_go_out_is_held_only_to_the_send_timeout() {
+    check_held_flush(false).await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_holds_wrapped_connections_to_the_send_timeout() {
+    check_held_flush(true).await;
+}
+
+async fn check_held_flush(per_core: bool) {
     use std::time::Instant;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     const BODY: usize = 768 << 10;
@@ -538,6 +1407,7 @@ async fn a_flush_that_waits_while_its_bytes_go_out_is_held_only_to_the_send_time
     };
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let app = App::new(Routes::from(routes)).send_timeout(send);
+    let app = if per_core { app.per_core() } else { app };
     let server = tokio::spawn(crate::app::run(vec![listener], step, app, async {
         let _ = stopped.await;
     }));
@@ -599,6 +1469,67 @@ async fn a_flush_that_waits_while_its_bytes_go_out_is_held_only_to_the_send_time
     assert!(last > send, "the steady reader's own last flush waited longer than the send timeout: {last:?}");
     assert!(waiting, "the client that stopped was closed while a flush waited");
     assert!(closed <= 2 * send, "the client that stopped was closed within twice the send timeout: {closed:?}");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_reports_the_connection_cut_at_the_drain_deadline() {
+    use std::time::Instant;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::{TcpSocket, TcpStream},
+    };
+
+    async fn cut_one_connection() {
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.set_send_buffer_size(16 << 10).unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let listener = socket.listen(16).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let grace = Duration::from_millis(80);
+        let routes = Table::new().route("/", get(|| async { vec![b'x'; 1 << 20] }));
+        let app = App::new(Routes::from(routes)).per_core().deadline(None).shutdown_grace(grace).send_timeout(None);
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(crate::app::run(vec![listener], crate::app::plain, app, async {
+            let _ = stopped.await;
+        }));
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.set_recv_buffer_size(16 << 10).unwrap();
+        let mut client: TcpStream = socket.connect(addr).await.unwrap();
+        client.write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
+        let mut head = [0u8; 12];
+        tokio::time::timeout(PER_CORE_WAIT, client.read_exact(&mut head)).await.unwrap().unwrap();
+        assert_eq!(&head, b"HTTP/1.1 200");
+
+        // The reader stays connected but takes nothing else until the worker reports its cut.
+        let began = Instant::now();
+        stop.send(()).unwrap();
+        tokio::time::timeout(PER_CORE_WAIT, server).await.unwrap().unwrap().unwrap();
+        assert!(began.elapsed() >= grace);
+    }
+
+    #[cfg(not(any(feature = "log", feature = "agent", not(debug_assertions))))]
+    cut_one_connection().await;
+    #[cfg(any(feature = "log", feature = "agent", not(debug_assertions)))]
+    for attempt in 1..=3 {
+        let logs = Lines(Arc::default());
+        let _logging = log_to(&logs);
+        cut_one_connection().await;
+        let logs = String::from_utf8(std::mem::take(&mut *logs.0.lock().unwrap())).unwrap();
+        let incomplete = logs.contains("stopped waiting for per-core workers");
+        let counts: Vec<_> = logs.lines().filter(|line| line.contains(" connection(s) still answering")).collect();
+        // A worker that missed the collection margin may not have reported its cut yet.
+        if incomplete && counts.is_empty() && attempt < 3 {
+            eprintln!("attempt {attempt}: the worker missed the collection margin; trying again");
+            continue;
+        }
+        assert!(
+            matches!(counts.as_slice(), [line] if line.contains("closed 1 connection(s) still answering")),
+            "attempt {attempt}: {logs}"
+        );
+        assert!(!incomplete, "attempt {attempt}: {logs}");
+        break;
+    }
 }
 
 /// Shutdown gives connections the longer of the grace and the longest deadline: a request in
@@ -800,18 +1731,29 @@ async fn a_request_still_arriving_at_shutdown_has_its_own_deadline() {
 /// once, an hour-long area's included (#887 review).
 #[tokio::test]
 async fn a_server_dropped_without_a_shutdown_closes_its_connections() {
-    use std::time::Duration;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let (started, mut running) = tokio::sync::mpsc::channel::<()>(1);
+    dropped_server_closes_its_connections(false).await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_closes_an_active_connection_when_the_server_is_dropped() {
+    dropped_server_closes_its_connections(true).await;
+}
+
+async fn dropped_server_closes_its_connections(per_core: bool) {
+    use tokio::io::AsyncWriteExt;
+    let (started, mut running) = tokio::sync::mpsc::channel(1);
     let job = get(move || {
         let started = started.clone();
         async move {
-            let _ = started.send(()).await;
+            let _ = started.send(on_per_core_worker()).await;
             std::future::pending::<&'static str>().await
         }
     });
     let app = App::new(Routes::from(Table::new().route("/", get(|| async { "home" }))))
+        .shutdown_grace(Duration::from_secs(60))
         .area::<Admin>(|admin| admin.route::<AdminSlow>(crate::Methods::reads(job)).deadline(Duration::from_secs(3600)));
+    let app = if per_core { app.per_core() } else { app };
     let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
     let addr = listeners[0].local_addr().unwrap();
     let (_stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -820,10 +1762,10 @@ async fn a_server_dropped_without_a_shutdown_closes_its_connections() {
     }));
     let mut conn = tokio::net::TcpStream::connect(addr).await.unwrap();
     conn.write_all(b"GET /admin/slow HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
-    running.recv().await.expect("the job runs");
+    let on_worker = tokio::time::timeout(Duration::from_secs(5), running.recv()).await.expect("the job runs").unwrap();
+    assert_eq!(on_worker, per_core, "the job runs on the selected runtime");
     server.abort();
-    let mut rest = Vec::new();
-    tokio::time::timeout(Duration::from_secs(5), conn.read_to_end(&mut rest)).await.expect("closed at once").ok();
+    assert_eq!(sent_until_closed(&mut conn, "busy").await, "");
 }
 
 /// What `client` is sent until its connection closes, which it must within five seconds: well
@@ -845,30 +1787,35 @@ async fn sent_until_closed(client: &mut tokio::net::TcpStream, who: &str) -> Str
 /// three at once.
 #[tokio::test]
 async fn shutdown_reaches_a_connection_long_after_its_task_began_to_wait_for_it() {
-    long_waiting_connections_hear_of_shutdown(1).await;
+    long_waiting_connections_hear_of_shutdown(1, false).await;
 }
 
 /// The same where `serve` runs, on a runtime of several threads: the word of shutdown is sent
 /// from one thread while the connections' tasks are polled on others.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn shutdown_reaches_such_a_connection_whose_task_runs_on_another_thread() {
-    long_waiting_connections_hear_of_shutdown(8).await;
+    long_waiting_connections_hear_of_shutdown(8, false).await;
 }
 
-/// `rounds` servers stopped and as many dropped, each with three connections as the two tests
-/// above say.
-async fn long_waiting_connections_hear_of_shutdown(rounds: usize) {
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_long_waiting_connections_hear_of_shutdown() {
+    long_waiting_connections_hear_of_shutdown(1, true).await;
+}
+
+/// `rounds` servers stopped and as many dropped, each with three connections as above.
+async fn long_waiting_connections_hear_of_shutdown(rounds: usize, per_core: bool) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     const GET: &[u8] = b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n";
     for gone in [false, true].repeat(rounds) {
-        let (started, mut running) = tokio::sync::mpsc::channel::<()>(1);
+        let (started, mut running) = tokio::sync::mpsc::channel(1);
         let release = std::sync::Arc::new(tokio::sync::Notify::new());
         let slow = get({
             let release = release.clone();
             move || {
                 let (started, release) = (started.clone(), release.clone());
                 async move {
-                    let _ = started.send(()).await;
+                    let _ = started.send((on_per_core_worker(), tokio::task::id())).await;
                     release.notified().await;
                     "late"
                 }
@@ -877,6 +1824,7 @@ async fn long_waiting_connections_hear_of_shutdown(rounds: usize) {
         let routes = Table::new().route("/", get(|| async { "hi" })).route("/slow", slow);
         // A grace no connection here may be held for: each closes because of what it is doing.
         let app = App::new(Routes::from(routes)).shutdown_grace(Duration::from_secs(60));
+        let app = if per_core { app.per_core() } else { app };
         let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
         let addr = listeners[0].local_addr().unwrap();
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -892,7 +1840,10 @@ async fn long_waiting_connections_hear_of_shutdown(rounds: usize) {
                 client.write_all(GET).await.unwrap();
                 let mut answer = Vec::new();
                 while !answer.ends_with(b"hi") {
-                    let read = client.read(&mut piece).await.unwrap();
+                    let read = tokio::time::timeout(Duration::from_secs(5), client.read(&mut piece))
+                        .await
+                        .expect("the server answers")
+                        .unwrap();
                     assert!(read > 0, "closed after {:?}", String::from_utf8_lossy(&answer));
                     answer.extend_from_slice(&piece[..read]);
                 }
@@ -900,7 +1851,9 @@ async fn long_waiting_connections_hear_of_shutdown(rounds: usize) {
             }
         }
         busy.write_all(b"GET /slow HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
-        running.recv().await.expect("the slow handler runs");
+        let (on_worker, busy_task) =
+            tokio::time::timeout(Duration::from_secs(5), running.recv()).await.expect("the slow handler runs").unwrap();
+        assert_eq!(on_worker, per_core, "the slow handler runs on the selected runtime");
         if gone {
             // The server's future is dropped where it waits, and the word of shutdown with it.
             server.abort();
@@ -909,10 +1862,14 @@ async fn long_waiting_connections_hear_of_shutdown(rounds: usize) {
             }
             continue;
         }
+        // Closing other connections does not tell us when this one has seen the notice.
+        let (began, draining) = tokio::sync::oneshot::channel();
+        crate::app::DRAIN_WAITERS.lock().unwrap().push((busy_task, began));
         stop.send(()).unwrap();
         for (client, who) in [(&mut idle, "idle"), (&mut silent, "silent")] {
             assert_eq!(sent_until_closed(client, who).await, "", "{who}: closed with nothing more");
         }
+        tokio::time::timeout(Duration::from_secs(5), draining).await.expect("the busy connection sees shutdown").unwrap();
         let waited = tokio::time::timeout(Duration::from_millis(200), &mut server).await;
         assert!(waited.is_err(), "the server waits for the request still being answered");
         release.notify_one();

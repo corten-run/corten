@@ -1584,7 +1584,7 @@ async fn a_pipeline_is_bounded_by_answers_and_bytes() {
 }
 
 #[derive(Default)]
-struct PipelineWrites {
+pub(super) struct PipelineWrites {
     writes: Vec<usize>,
     flush_calls: usize,
     flush_credit: usize,
@@ -1614,17 +1614,21 @@ struct PipelineWrites {
 }
 
 /// A pipe whose writes are ready but whose flushes need the test's permission.
-struct PipelineIo {
+pub(super) struct PipelineIo {
     pipe: tokio::io::DuplexStream,
     writes: Arc<std::sync::Mutex<PipelineWrites>>,
 }
 
 impl PipelineIo {
+    pub(super) fn wrap(pipe: tokio::io::DuplexStream, writes: Arc<std::sync::Mutex<PipelineWrites>>) -> Self {
+        Self { pipe, writes }
+    }
+
     async fn new(requests: usize, flush_credit: usize) -> (Self, tokio::io::DuplexStream) {
         let (mut client, pipe) = tokio::io::duplex(8 * 1024);
         client.write_all(GET.repeat(requests).as_bytes()).await.unwrap();
-        let writes = Arc::new(std::sync::Mutex::new(PipelineWrites { flush_credit, ..PipelineWrites::default() }));
-        (Self { pipe, writes }, client)
+        let writes = Arc::new(std::sync::Mutex::new(PipelineWrites::with_flush_credit(flush_credit)));
+        (Self::wrap(pipe, writes), client)
     }
 }
 
@@ -1715,6 +1719,10 @@ impl AsyncWrite for PipelineIo {
 }
 
 impl PipelineWrites {
+    pub(super) fn with_flush_credit(flush_credit: usize) -> Self {
+        Self { flush_credit, ..Self::default() }
+    }
+
     fn flushed_bytes(&self) -> usize {
         self.writes[..self.flushed_writes].iter().sum()
     }
@@ -1734,8 +1742,7 @@ fn piped_pipeline(
     let (connect, accept) = tokio::sync::mpsc::unbounded_channel();
     connect.send(pipe).unwrap();
     let writes = writes.clone();
-    let wrap =
-        move |pipe| std::future::ready(Ok::<_, std::convert::Infallible>((PipelineIo { pipe, writes: writes.clone() }, ())));
+    let wrap = move |pipe| std::future::ready(Ok::<_, std::convert::Infallible>((PipelineIo::wrap(pipe, writes.clone()), ())));
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let server = tokio::spawn(crate::app::run(vec![super::h1_fuzz::Piped(accept)], wrap, app, async {
         let _ = stopped.await;
@@ -1743,11 +1750,11 @@ fn piped_pipeline(
     (client, stop, server)
 }
 
-fn mark_handler_start(writes: &std::sync::Mutex<PipelineWrites>, starts: &std::sync::Mutex<Vec<usize>>) {
+pub(super) fn mark_handler_start(writes: &std::sync::Mutex<PipelineWrites>, starts: &std::sync::Mutex<Vec<usize>>) {
     starts.lock().unwrap().push(writes.lock().unwrap().flushed_bytes());
 }
 
-fn assert_every_previous_answer_flushed(starts: &[usize], wire: &str) {
+pub(super) fn assert_every_previous_answer_flushed(starts: &[usize], wire: &str) {
     // The fixture bodies contain no status lines. Each next status line starts at the byte
     // count that includes every earlier head AND body, regardless of write sizes.
     let boundaries: Vec<_> = wire.match_indices("HTTP/1.1 ").map(|(at, _)| at).collect();
@@ -3292,22 +3299,42 @@ async fn no_more_connections_are_open_than_the_app_allows() {
 /// closes, and closes, as with hyper. A server that is gone without a shutdown closes them too.
 #[tokio::test]
 async fn shutdown_reaches_a_connection_whose_task_waited_for_it_once() {
+    let answers = check_shutdown_reaches_waiting_connections(false, &BOTH).await;
+    assert_eq!(answers[1], answers[0]);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_shutdown_reaches_waiting_hyper_connections() {
+    check_shutdown_reaches_waiting_connections(true, &[false]).await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_shutdown_reaches_waiting_own_connections() {
+    check_shutdown_reaches_waiting_connections(true, &[true]).await;
+}
+
+async fn check_shutdown_reaches_waiting_connections(per_core: bool, connections: &[bool]) -> Vec<String> {
     let mut answers = Vec::new();
-    for (own, gone) in [(false, false), (true, false), (false, true), (true, true)] {
-        let (entered, release) = (Arc::new(AtomicUsize::new(0)), Arc::new(tokio::sync::Notify::new()));
+    for (&own, gone) in connections.iter().flat_map(|own| [(own, false), (own, true)]) {
+        let (entered, mut running) = tokio::sync::mpsc::channel(1);
+        let release = Arc::new(tokio::sync::Notify::new());
         let slow = {
-            let (entered, release) = (entered.clone(), release.clone());
+            let release = release.clone();
             move || {
                 let (entered, release) = (entered.clone(), release.clone());
                 async move {
-                    entered.fetch_add(1, SeqCst);
+                    let _ = entered.send((super::server::on_per_core_worker(), tokio::task::id())).await;
                     release.notified().await;
                     "late"
                 }
             }
         };
         let routes = Routes::from(Table::new().route("/", get(|| async { "hi" })).route("/slow", get(slow)));
-        let Served { addr, stop, server } = Served::start(App::new(routes), own).await;
+        let app = App::new(routes).shutdown_grace(Duration::from_secs(60));
+        let app = if per_core { app.per_core() } else { app };
+        let Served { addr, stop, server } = Served::start(app, own).await;
         let mut idle = TcpStream::connect(addr).await.unwrap();
         let mut busy = TcpStream::connect(addr).await.unwrap();
         let mut silent = TcpStream::connect(addr).await.unwrap();
@@ -3317,35 +3344,35 @@ async fn shutdown_reaches_a_connection_whose_task_waited_for_it_once() {
                 assert_eq!(statuses(&one(client).await), [200]);
             }
         }
-        // A request behind the one being answered when shutdown begins is not answered.
+        // Once this connection sees shutdown, it finishes /slow but doesn't start the request behind it.
         busy.write_all(format!("GET /slow HTTP/1.1\r\n{HOST}\r\n{GET}").as_bytes()).await.unwrap();
-        let reached = tokio::time::timeout(SOON, async {
-            while entered.load(SeqCst) == 0 {
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-        });
-        reached.await.expect("the handler is reached");
+        let (on_worker, busy_task) = tokio::time::timeout(SOON, running.recv()).await.expect("the handler is reached").unwrap();
+        assert_eq!(on_worker, per_core, "the handler runs on the selected runtime");
         if gone {
             // The server's future is dropped where it waits, and the word of shutdown with it.
             server.abort();
-            for client in [&mut idle, &mut silent, &mut busy] {
-                assert_eq!(read(client, SOON).await, (String::new(), true), "own: {own}");
+            for (client, who) in [(&mut idle, "idle"), (&mut silent, "silent"), (&mut busy, "busy")] {
+                assert_eq!(read(client, SOON).await, (String::new(), true), "{who}, own: {own}");
             }
             continue;
         }
+        // Closing other connections does not tell us when this one has seen the notice.
+        let (began, draining) = tokio::sync::oneshot::channel();
+        crate::app::DRAIN_WAITERS.lock().unwrap().push((busy_task, began));
         stop.send(()).unwrap();
         for client in [&mut idle, &mut silent] {
             assert_eq!(read(client, SOON).await, (String::new(), true), "own: {own}");
         }
+        tokio::time::timeout(SOON, draining).await.expect("the busy connection sees shutdown").unwrap();
         assert!(!server.is_finished(), "own: {own}: a request is still being answered");
         release.notify_one();
         let (got, closed) = read(&mut busy, SOON).await;
         assert!(closed && statuses(&got) == [200] && got.ends_with("late"), "own: {own}: {got}");
+        assert!(got.contains("connection: close"), "{got}");
         answers.push(dateless(&got));
         tokio::time::timeout(SOON, server).await.expect("shutdown ends").unwrap().unwrap();
     }
-    assert!(answers[0].contains("connection: close"), "{}", answers[0]);
-    assert_eq!(answers[1], answers[0]);
+    answers
 }
 
 /// A connection still answering when the grace and its request's deadline have passed is closed

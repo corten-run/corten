@@ -10,6 +10,7 @@ not remove that requirement.
 | Concern | Default | Override |
 |---|---|---|
 | Address | `HOST` (both loopback addresses, `127.0.0.1` and `[::1]`, so `localhost` answers at once however it resolves), `PORT` (`3000`) | environment; `corten::serve_on(listeners, app)` for listeners of your own (a Unix socket) with the same shutdown, `corten::serve_wrapped(listeners, move \|tcp\| acceptor.accept(tcp), app)` for HTTPS ([below](#your-own-listeners)) |
+| Where connections run | the runtime that called `serve` | `.per_core()` on Linux for many requests waiting on timers or I/O ([one event loop per core](#one-event-loop-per-core)) |
 | Names it answers to | `localhost`, names under it and IP addresses; any other requested name gets `421`; a missing HTTP/1.1 `Host`, or a repeated or malformed `Host`, gets `400` ([below](#host-names)) | `HOSTS=shop.example,.shop.example` in the environment, or `Policy::host("shop.example")` |
 | The document | none: each page brings its own, the app's layout component with the page in it (`req.page(html! { <Layout ..>..</Layout> })`); `corten new` writes the layout | the layout is the app's code ([views](views.md#the-document)) |
 | Routes | a `#[corten::routes]` module: each route names its handlers, and `router()` is what `App::new` takes; every handler is checked when the crate compiles, there and in `Area::route` and `Api::route` (Corten's `get`, `post`, ...), so no route reaches the app unchecked | |
@@ -1322,6 +1323,62 @@ untried. There is no supported `http2` feature yet.
 An app whose own default port is not 3000 (another service has it on that machine) passes its
 port, and `PORT` still overrides it: `corten::serve_on(corten::listeners(8320).await?, app)`,
 rather than setting `PORT` from the program, which is `unsafe` once threads may be running.
+
+## One event loop per core
+
+On Linux, try `corten::serve(App::new(url::router()).per_core()).await` when many connections
+wait concurrently on timers or asynchronous I/O. Each available CPU gets a single-threaded
+Tokio runtime with its own timers and I/O driver. Budget about four runtime file descriptors
+per worker, plus one per worker per listening address for TCP. If a worker runtime or thread
+cannot start, Corten logs a warning and serves on the calling runtime. Workers normally accept
+from the same TCP listening sockets: even one HTTPS listener can use all of them. With a Unix
+socket, a custom listener or a TCP descriptor that cannot be duplicated or registered, workers
+take turns accepting instead. If workers run out of descriptors while accepting, each can log
+one error a second per listening address. A connection's handshake, requests and the tasks its
+handlers spawn stay on its worker. The OS schedules the threads; the option
+does not pin them to CPUs. Off Linux the setting does nothing. Without it, `serve` uses the
+runtime you called it on.
+
+It is still one app. The workers share its router, cached answers, connection limit, timeouts
+and shutdown. App tasks run once on the calling runtime. Workers are shared by servers in the
+same process and last until the process exits. A detached task spawned by a handler, and any app
+resources it owns, can outlive both `serve` and the runtime that called it. Use a request's
+[`Signal`](cancellation.md) to cancel request work, [`Signal::finish`](cancellation.md#work-that-must-finish)
+for work Corten should track through shutdown, or [`App::task`](#tasks) for work that belongs to the app.
+The option changes no HTTP or security headers.
+
+Use nonblocking handlers. A long computation or a blocking call stops the worker's other
+connections and accepts, including those of other servers. When workers take turns accepting,
+one blocked worker can stop all new accepts for a server: it can hold the pending accept or be
+next in line for it. Even with duplicated TCP listeners, an idle accept takes a permit from
+`max_connections` before any connection opens. If a worker blocks while holding the last permit,
+other workers cannot accept even if the server has no open connections.
+
+On shutdown, or if you drop the serving future, `serve` stops listening on the TCP sockets it
+opened, including when workers take turns accepting. A worker may still hold the descriptor, but
+it no longer keeps the socket listening. For listeners you pass to `serve_on` or `serve_wrapped`,
+Corten only drops its own descriptors, so a supervisor can keep using its copy. A blocked worker
+can leave its copy listening and the accept queue open until it yields. During shutdown, the
+caller waits for workers until the greater of the server's own shutdown grace and longest
+request deadline, plus 100 ms to collect the workers' close counts. This does not extend the
+connections' deadlines.
+If the caller stops waiting before all workers finish, the warning notes that the count may
+be incomplete. If the thread that enforces the caller's limit cannot start, Corten logs a
+warning and sets the same timer on each worker. Any worker still running can enforce the
+limit. If all workers are blocked, the caller waits until one can run again. Connections and
+tasks on a blocked worker can outlive their limits; an async timer cannot interrupt synchronous code.
+
+`tokio::task::block_in_place` panics on these runtimes, including when a dependency calls it.
+Corten turns an unwinding handler panic into a 500; a build with `panic = "abort"` exits instead.
+Move blocking work to `spawn_blocking`, and bound it across workers: each has its own blocking
+pool. A few busy proxy connections can leave other workers idle; there is no work stealing.
+
+A database pool opened in `main` still uses that runtime for its sockets. Measure throughput,
+CPU per request and tail latency with the actual pool, proxy and traffic before deploying. To
+keep pool I/O local, initialize a pool on each worker as its handlers first need it, dividing
+your **total** database connection budget rather than giving each worker the full pool. A busy
+worker cannot borrow an idle worker's pool slots. Keep the default when the gain does not pay
+for that trade ([design Choice 79](../design.md#choice-per-core)).
 
 ## The request path
 
