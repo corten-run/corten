@@ -1151,6 +1151,12 @@ impl Stream {
             StreamIo::Native(io) => io.as_mut(),
         })
     }
+
+    /// Whether Corten's own HTTP/1.1 connection handed this stream off, not hyper's.
+    #[cfg(test)]
+    pub(crate) fn is_own(&self) -> bool {
+        matches!(self.0, StreamIo::Native(_))
+    }
 }
 
 impl AsyncRead for Stream {

@@ -1387,16 +1387,22 @@ async fn per_core_serves_connect_tunnels_on_both_connections() {
     for own in [false, true] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let app = App::new(Routes::new()).per_core().own_http1(own).connect(|mut req| async move {
-            assert!(super::server::on_per_core_worker());
-            let on = crate::upgrade::on(&mut req);
-            tokio::spawn(async move {
-                let mut stream = on.await.unwrap();
-                let mut bytes = [0; 4];
-                stream.read_exact(&mut bytes).await.unwrap();
-                stream.write_all(&bytes).await.unwrap();
-            });
-            StatusCode::OK
+        // Which connection handed the tunnel off, as the stream itself says.
+        let (seen, mut handed) = mpsc::unbounded_channel();
+        let app = App::new(Routes::new()).per_core().own_http1(own).connect(move |mut req| {
+            let seen = seen.clone();
+            async move {
+                assert!(super::server::on_per_core_worker());
+                let on = crate::upgrade::on(&mut req);
+                tokio::spawn(async move {
+                    let mut stream = on.await.unwrap();
+                    seen.send(stream.is_own()).unwrap();
+                    let mut bytes = [0; 4];
+                    stream.read_exact(&mut bytes).await.unwrap();
+                    stream.write_all(&bytes).await.unwrap();
+                });
+                StatusCode::OK
+            }
         });
         let (stop, stopped) = oneshot::channel();
         let server = tokio::spawn(crate::app::run(vec![listener], crate::app::plain, app, async {
@@ -1411,6 +1417,7 @@ async fn per_core_serves_connect_tunnels_on_both_connections() {
         let mut echoed = [0; 4];
         tokio::time::timeout(WAIT, client.read_exact(&mut echoed)).await.unwrap().unwrap();
         assert_eq!(&echoed, b"ping", "own={own}");
+        assert_eq!(handed.recv().await, Some(own), "the selected connection handed the tunnel off");
         drop(client);
         stop.send(()).unwrap();
         tokio::time::timeout(WAIT, server).await.unwrap().unwrap().unwrap();
