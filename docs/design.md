@@ -897,10 +897,13 @@ rules something out.
    over 8 KiB) and Kestrel's for headers (with 8 KiB more for its request line), and it holds what
    Corten itself sends: its cookie (`corten-zone`) and headers (`corten`, the notice) are a few
    hundred bytes, as is a route's URL. A head that reaches the limit before it ends, or ends past
-   it, gets an empty 431, as does one with more than 100 header lines, finished or not; where a
-   method alone fills the limit, the answer is a 501 instead. Otherwise a complete head whose
-   target is over 65,534 bytes gets 414. These refusals never reach the app and carry none
-   of its headers, and a client still sending the rest of a head may see the connection reset
+   it, gets an empty 431, as does one with more than 100 header lines, finished or not, unless a
+   parse has already found it malformed (400); where a method alone fills what the limit leaves
+   after any empty lines before it, and that is more than 17 bytes (the longest registered
+   method), the answer is a 501 instead. A complete head within the limit whose target is over
+   65,534 bytes gets 414; [the app guide](guide/app.md#cortens-own-connection) lists the other
+   refusals of a head. These refusals never reach the app and carry none of its headers, and a
+   client still sending the rest of a head may see the connection reset
    instead, since the connection drains only briefly before it closes. The limit bounds memory and
    also bounds a chunked body's trailers. `App::max_request_head` raises it for an app whose
    requests carry more. In the original measurements on hyper at 32 KiB, 4,000 unfinished heads
@@ -2022,7 +2025,7 @@ rules something out.
     not recognize or implement, and every server implements `GET` and `HEAD`; 15.5.6: `405` is
     for a method the server knows that the target resource does not support, and MUST carry
     `Allow`; 15.6.2: `501`, which requires no `Allow`; and 9.1 again, a method's name is
-    case-sensitive; migration step 1); platform (Corten's HTTP/1 encoder, `h1::head::write`,
+    case-sensitive; migration step 1); reasoned (Corten's HTTP/1 encoder, `h1::head::write`,
     writes `Content-Length` from the body's exact size where the status allows a length and the
     answer is framed by none other, held on the wire by the dispatch suite's `HEAD` case and
     `tests::the_server_writes_an_answer_s_length_from_its_body`; hyper 1.12.0's encoder, read in
@@ -11892,7 +11895,10 @@ rules something out.
     Other attacks could not rise beyond run-to-run peak variation. The
     [maintainer's kernel ruling](https://github.com/corten-run/corten/issues/2360#issuecomment-7257327158)
     accepted the shared kernel rule and limits and the largest observed socket being hyper's,
-    not a measured common per-socket maximum.
+    not a measured common per-socket maximum. With no other connection to turn back to, the
+    conditions that remain (handler run-ahead bounded, no open security finding on the
+    connection, no attack rising beyond run-to-run variation) are kept by fixing Corten's
+    connection or reverting the change that broke one.
 
     At `4614847263`, HttpArena on a dedicated 16-CPU Debian 13 host (Linux 6.12.117, two CPUs
     and 4 GiB for the server, jemalloc) measured a median pipelining-flood peak of 2,706 MiB for
@@ -11978,8 +11984,9 @@ rules something out.
     it has; one of the front ends named in the archived header-name comparison changes the
     case it writes a name in; hyper is fixed
     where the gate met it, which lets the gate send bodies over pipes that hold
-    little; or hyper flushes a 101 before it fulfills the upgrade, which takes the corresponding
-    difference off the reference gate's list once its fixed test reads so.
+    little; or hyper flushes a 101 before it fulfills the upgrade, which changes what
+    `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
+    hyper's connection.
 
     Last checked: 2026-12-08, `4c7edd3280`: source inspection of the native-only serving path,
     retained test-only hyper oracle and response encoder, with the release waiver linked above;

@@ -46,7 +46,7 @@
 //! (a piece shares its read's buffer, [`super::Inbox::take`]), and skipping them does not free it:
 //! an app that keeps the pieces it is given as they came, and does not copy them into one, keeps
 //! alive the read each came in, padding and all, up to one read a piece (8 KiB, and 256 KiB once
-//! reads have grown; more only in the read that finishes a head under a raised
+//! reads have grown; more while the buffer keeps room it grew for a head under a raised
 //! [`crate::App::max_request_head`]). That is bounded by the bytes the client sends and by the
 //! app's deadline ([`crate::App::deadline`]), where it has one, as with hyper, whose pieces share
 //! its reads' buffers too.
