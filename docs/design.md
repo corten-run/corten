@@ -1760,7 +1760,8 @@ rules something out.
        client, as a handler's plain-text `501` is; and an empty body whose size is not known (a
        middleware that wraps or streams it) is sent as a bare `501` with no error page, as the
        router's `404` and `405` are then. `CONNECT` is a `501` only in origin form (`CONNECT /items/7`); the
-       authority form a client sends (`CONNECT host:443`) names no path, so it is a `404`.
+       authority form a client sends (`CONNECT host:443`) names no path. Its admission and opt-in
+       endpoint are described in [Choice 78](#choice-own-http1).
        The methods some route has are gathered when the router is built, with `GET`, `HEAD` and
        `OPTIONS` always among them (`OPTIONS` because its caller asks what a resource allows,
        which the `405`'s `Allow` tells it, where a `501` would tell it nothing), and every method
@@ -11738,8 +11739,8 @@ rules something out.
 
 78. <a id="choice-own-http1"></a>**Corten's own HTTP/1.1 connection is the app default. It reads
     requests and their bodies, including on a kept HTTP/1.0 connection, and commits HTTP/1.1
-    protocol switches without opening `CONNECT` tunnels. No request hands off to hyper. An app
-    that calls `App::own_http1(false)` uses hyper for every connection.**
+    protocol switches and explicitly registered `CONNECT` tunnels. No request hands off to hyper.
+    An app that calls `App::own_http1(false)` uses hyper for every connection.**
     On 2026-12-05 the maintainer [waived the dedicated-host cycle reading for the default](https://github.com/corten-run/corten/pull/2636#issuecomment-7438782630)
     at `3064be1fda`. The default rests on four pieces of evidence, comparing Corten's own
     connection against hyper on the same tree in each comparison:
@@ -11777,7 +11778,7 @@ rules something out.
     smaller connection of our own. The separate connections let apps fall back without changing
     their routes. The switch is app configuration, not a Cargo feature or environment setting:
     the app author can see and test which server will run. Both paths keep the same public switch
-    types; no native tunnel helper is added for an authority-form request that cannot reach a route.
+    types.
 
     **Connection contract.** The [app guide](guide/app.md#cortens-own-connection) and
     [`App::own_http1` rustdoc](../crates/corten/src/app.rs) describe what apps and clients see,
@@ -11795,6 +11796,18 @@ rules something out.
     look-ahead apply. This matched hyper 1.12's ordering on bodyless pipelines and is stronger
     when an upload ends while its answer's flush is pending. It does not show that the client
     read the answer, prevent retries, or change hyper's path.
+
+    **CONNECT.** Authority form has no path. The [app-wide opt-in](guide/app.md#connect-tunnels)
+    runs after the usual checks and app middleware, not through a path or prefix's policy. It
+    always uses document mode, even when middleware rewrites the method. The app authorizes
+    the caller and exact destination itself. Without an opt-in, a well-formed authority-form
+    request gets `501`; incorrect syntax or nonempty framing is refused before the handler.
+    Only the admitted request's final `2xx` hands over the socket, without HTTP content or
+    framing headers. The own connection proves the boundary and flushes before handing over
+    the buffered suffix and watched socket; the alternate holds hyper's upgrade until success.
+    A `101` or unadmitted success becomes a `501`; other refusal statuses stay. Every refusal
+    closes without processing more requests. The live judge requires zero cases of hyper
+    opening an unadmitted tunnel, with or without a half-close.
 
     <a id="own-http1-half-close"></a>**A client that closes its side.** A clean FIN alone does
     not cancel a complete request (RFC 9112, section 9.6). The ordinary connection-ending rules
@@ -11815,7 +11828,7 @@ rules something out.
     The list covers a head refusal at a read/limit boundary; stricter body and head framing
     (trailer line ends, simultaneous length and transfer coding, and chunk size lines); capped empty
     lines and overlong methods; hyper's cut refusal behind an unused upgrade or refused tunnel;
-    Corten's refusal to tunnel; complete answers behind a half-close (the ninth class); and
+    complete answers behind a half-close (the ninth class); and
     narrowly proved answers after hyper closed. These are scoped departures under RFC 9110 and
     RFC 9112, not permission to accept a different request. The judge checks what each transport
     actually received and limits exceptions to their recorded boundaries; a later input or an
@@ -11870,9 +11883,9 @@ rules something out.
     [#2644 A new client waits longer under a flood of one-byte chunks on Corten's own connection](https://github.com/corten-run/corten/issues/2644)
     tracks that separate result.
 
-    [The full prior account at 80983c78f4](https://github.com/corten-run/corten/blob/80983c78f41b264838286989045cc05d739066b5/docs/design.md#L11739-L15720)
+    [The full prior account at fc9f13cc68](https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L11740-L15765)
     retains the historical measurements, exact gate classes and seed traces, framing and
-    half-close analysis, the removed handoff and the former placement requirement. It is
+    half-close analysis, the history of CONNECT admission and the former placement requirement. It is
     historical, not a second current connection specification.
 
     Stands on: measured (the hosted Request Cost comparison at `3064be1fda`: fewer
@@ -11883,12 +11896,15 @@ rules something out.
     measured (the interleaved HttpArena comparisons at `4614847263`: lower sampled process
     memory in the pipelining flood, higher peak container memory in that flood, and the separate
     tiny-chunk-flood liveness result, as reported above); measured (handler dispatch counts show
-    strict pipelining waits for the complete write and transport flush); platform (RFC 9110 and RFC 9112
-    for the differences from hyper); value (proven user performance, correctness and deliberate
+    strict pipelining waits for the complete write and transport flush); measured (paired wire
+    and middleware tests for CONNECT, summarized below); platform (RFC 9110 and RFC 9112 for
+    the tunnel boundary and differences from hyper, and RFC 9931 for closing refused CONNECT);
+    value (proven user performance, correctness and deliberate
     dependencies, with the direct `socket2` use already in Tokio's dependency tree).
 
-    Revisit when: the weekly trend run or a later HttpArena run shows a throughput or latency
-    regression attributable to the connection, or a condition for keeping the default is found
+    Revisit when: an app needs CONNECT across HTTP versions or the differential gate finds a
+    different tunnel boundary; the weekly trend run or a later HttpArena run shows a throughput
+    or latency regression attributable to the connection, or a condition for keeping the default is found
     not to hold (turn the default back off before release if the long gate fails at the merge to
     `main`); a change to when the default connection writes, or to how much it offers a
     socket in one write, which takes the flood's reading again; strict pipelining is proposed
@@ -11903,7 +11919,7 @@ rules something out.
     a body's trailers, or a head with both a `Content-Length` and a `Transfer-Encoding`, which
     takes the gate's second or third class off its list; `httparse` in hyper's
     tree and Corten's part versions; hyper changes HTTP/1.0 persistence or close-delimited
-    answers, or offers a constructor for `Upgraded`; an app needs a native `CONNECT` tunnel;
+    answers, or offers a constructor for `Upgraded`;
     HTTP/2 changes which transport supplies switched streams; reading a body ahead of the app
     is proposed, which reopens what a connection holds for a body no handler reads; a count
     with the switch off moves away from `main` by more than
@@ -11959,6 +11975,124 @@ rules something out.
     tests at `595d2d4704`: with ready, blocked, partial and failed writes and blocked and failed
     flushes, the tests recorded 16 starts in default mode and one in strict mode or on hyper
     before the first successful flush. This is an ordering check, not a flood or TLS measurement.
+    2026-12-06, paired CONNECT wire tests at `1fae14c577`: a 407 closed and both
+    accepted tunnels echoed early bytes. Invalid framing and a replaced success did not hand
+    over a socket. At `34e81b5b06` browser-mode headers still produced ordinary 301 or 303
+    redirects with no handoff. At `c2f38ece1d` CONNECT retained document mode after a method
+    rewrite while the ordinary browser POST still got its runtime redirect. The full prior
+    account distinguishes those controls from the in-process tests and gives the exact cases.
+
+79. <a id="choice-per-core"></a>**An app may serve connections on single-threaded event loops;
+    the caller's runtime stays the default.** On Linux `App::per_core()` starts one loop per
+    available CPU. Each worker registers descriptors for the original listening sockets with
+    its own reactor; the reactor that accepts a TCP stream owns it. This needs neither a port shared with other
+    processes nor a listener per worker from an app that serves HTTPS. The connection permit
+    is acquired before accept and can be used on any address. There is one router, kept-answer
+    store, set of app tasks and shutdown, not an app per loop. The header/send clock starts before
+    the optional workers. If a worker runtime or thread cannot start, the partial pool is stopped
+    and joined; that server warns and uses the caller's runtime with the same clock. If the listener
+    is not Tokio TCP or its descriptor cannot be duplicated or registered, workers serialize
+    accepts rather than reject an otherwise working listener. A blocked worker can hold or be
+    next for the pending accept in this mode, stopping accepts on that server. Even with TCP
+    descriptors on every worker, an idle accept can reserve the server's last connection permit.
+    If that worker blocks, the other workers cannot accept even when no connection is open.
+    No request hands its connection to another worker.
+
+    Workers are shared by servers and last for the process, so a blocked handler can delay
+    other servers' accepts and cleanup on its worker. On shutdown or cancellation of its
+    future, `serve` stops listening on the TCP sockets it opened itself. When accepts are
+    serialized, the worker and the caller share ownership of the original descriptor so
+    the caller can still stop the socket without waiting for a blocked worker. For a listener
+    an app passed in, Corten closes only its own descriptors: stopping the socket itself would
+    also disable independently held copies, such as a supervisor's or a replacement server's.
+    To stop supplied sockets too would require documenting exclusive ownership and ruling out
+    those shared-listener deployments. During shutdown the caller allows the accept loops the
+    longer of the server's grace and longest deadline, plus 100 ms
+    to collect the workers' close counts without extending connection deadlines. A slow or
+    blocked worker may not report its count before that limit; the warning says the count may
+    be incomplete. The timer normally runs independently of the caller and workers. If its
+    thread cannot start, each worker runs a timer for the same absolute deadline. Any worker
+    that can still poll can enforce it; if all are blocked, the caller must wait until one runs
+    again. A blocked worker may hold accepted connections past their limits.
+    Detached handler tasks
+    can outlive `serve` and the caller's runtime; `Signal` and `App::task` are the same lifecycle
+    hooks as on the default runtime.
+
+    The case for separate timers is strongest when many handlers wait concurrently. Keeping a
+    timer for the framework deadline ([Choice 77](#choice-deadline-timer)) does not move a
+    handler's own sleep off Tokio's shared timer wheel. Under the 10 ms delay workload, 79 of
+    640 worker stacks on the default runtime were blocked registering or cancelling a timer,
+    and 17 on the shared run queue ([#2838 With 32,000 connections each waiting 10 ms, Corten serves 51% of ntex's rate at 1.9 times its CPU a request (HttpArena async)](https://github.com/corten-run/corten/issues/2838#issuecomment-7460259489)).
+    But using a separate *app* too was not established as a gain: the earlier comparison
+    changed the Corten revision, the HTTP connection implementation and the run window. In the
+    same prototype binary, the shared app served 807,577 requests/s and separate apps 808,633,
+    at 19.74 and 19.62 CPU microseconds per request (medians of three interleaved 10-second
+    runs, 21,328 connections, 16 server CPUs). Three of 384 shared-app worker stacks waited on
+    the shutdown channel's notification lock, against none of 384 in the separate apps. The
+    current connection polls that wait again only when notified, not on each socket wake. No
+    split of app state follows from that difference.
+
+    On the HttpArena entry's `/delay/10` handler and its single listening socket, main, the
+    candidate without the option and the same binary with it served 808,582, 816,696 and
+    904,426 requests/s; ntex served 1,052,530. Server CPU was 17.09, 16.85, 17.69 and 14.64
+    microseconds per request respectively, and the p99s were 40.36, 39.91, 27.61 and 23.63 ms.
+    These are measured, indicative medians of three interleaved runs on a shared host; main's
+    throughput range overlapped the candidate's without the option. Of 384 serving-worker
+    stacks sampled with the option off, 82 waited cancelling a timer, 36 registering it and
+    seven on the shared run queue; five more stopped in the scheduler without identifying
+    the lock. None of 384 on the local workers showed those waits. The Corten answer headers
+    except `Date` were identical in every run. On the earlier staged fixture, which supplies
+    16 listeners sharing one port, the four rates were 719,578, 730,344, 829,299 and 971,356. Here the
+    candidate's p99 went the other way: 50.37 ms without the setting, 53.64 ms with it. The
+    separate-app control in the same binary served 850,752 at 18.40 CPU microseconds/request,
+    against 18.41 for the shared app; their throughput ranges overlapped.
+
+    Why register the sockets on each worker rather than share one accept lock? With 21,328
+    clients connecting in a burst that waits for all opens before sending requests, both one
+    accept per turn and a batch of up to 32 lost early connections to the unchanged header
+    timeout. With a descriptor on each worker all 21,328 clients received a checked answer
+    before timing began in every run. Time from starting the client through validating all
+    answers and a two-second warmup was 3.29 to 7.36 seconds with this setting and 19.53 to
+    22.63 seconds in the same binary without it. Opening sockets and serving already open
+    ones are different measurements.
+
+    Without the option, the [request-cost kit](../bench/request-cost/README.md) counted
+    16,650 then 16,654 instructions for `get-own`, 25,334 then 25,237 for `close-own` and
+    19,359 then 19,360 for `post-own` (`79cb210472` against `2836c2a678`, medians of three
+    1,000-request windows per build). Allocations/frees stayed at 13/13, 22/22 and 16/15
+    respectively. Both accept loops now spawn the same task type for the same stream. In
+    separate kept-request profiles the outer task poll itself used 148 instructions per request
+    on both builds; jemalloc accounted for 3.3 more instructions per GET and 2.4 per POST in those windows.
+    On turnover the TCP listener polls its single pending accept directly, with the same
+    retries and `TCP_NODELAY`, instead of constructing a readiness future per accept.
+
+    Stands on: measured (the sleeping-handler comparison above is closed-loop loopback,
+    not a database workload or an Internet latency result); platform (on a Tokio current-thread
+    runtime a handler that blocks stops its worker, `block_in_place` panics and a socket opened
+    elsewhere keeps its reactor); reasoned (dividing a database pool among workers can strand
+    idle slots, and many requests behind a few connections do not use all workers); value
+    (leave the default safe for apps that do not choose those costs).
+
+    Revisit when: a stable shared Tokio runtime removes the contended timer cost, or a real
+    deployment measures a better default including a small proxy connection pool, blocking
+    work and upstream pool limits. Revisit serialized accepts if turnover, rather than active
+    requests, limits throughput with this setting.
+
+    Last checked: 2026-12-06, the shared and separate app modes on the same prototype
+    binary at `abfc550a31`, the staged handlers on `79cb210472` and `4e3d0d8d00`, and the
+    real entry on `79cb210472` and `2836c2a678` (three interleaved runs per mode including
+    ntex, every response body checked). Each stack comparison sampled the 16 serving workers
+    24 times per mode. The earlier samples are linked above. The socket-ownership checks at
+    `7161c6b542` verified that shutdown stops an owned duplicate while a worker is blocked and
+    leaves a supervisor's socket usable. The per-core server tests at `a6b11da418` checked that
+    sockets `serve` owns refuse new connections and can be rebound while the worker is still
+    blocked: on shutdown after failed duplication, and on cancellation with or without duplication.
+    The tests at `ebe381f9d` checked that cancellation closes a worker's active connection
+    without waiting for its shutdown grace, on both HTTP/1.1 connections. 2026-12-06, Tokio
+    1.54.1 source: the current-thread scheduler has no other worker to take over, `block_in_place`
+    panics on it, and sockets register with the runtime where they are opened. 2026-12-07, the
+    supervisor-socket check at `2c5cd740ca` waited for every worker's accept to end before its
+    probe and found the supervisor's socket usable after both shutdown and cancellation.
 
 ## Rules
 
@@ -12358,15 +12492,20 @@ by design; where it is known, a limit says what would lift it or why it is so.
     many it keeps: otherwise sockets no one uses take the cap from every other request. The work
     on a switched connection is told when shutdown begins and is not waited for.
 
-    With `own_http1(true)`, Corten never hands over a `CONNECT` socket or writes a `2xx` for
-    it, even after a kept HTTP/1.0 request. An app's final `2xx` or 101 is replaced by an empty,
-    non-cacheable `501 Not Implemented` and connection close. For a replaced `CONNECT` or
-    invalid 101, the access event records the wire status if access logging is enabled;
-    otherwise a `corten::h1` warning gives both statuses. A refused `CONNECT` stays an ordinary
-    response. On hyper's connection a `2xx` still opens a tunnel with no body, `Content-Length`
-    or `Transfer-Encoding` (RFC 9110 9.3.6); apps that use `hyper::upgrade::on` directly for it
-    must set `App::own_http1(false)`. The authority form a client sends (`CONNECT host:443`) names no path
-    a route can match, so it is a `404` ([Choice 25](#choice-axum-router), migration step 1).
+    On both connections only an admitted authority-form HTTP/1.1 `App::connect` request can
+    open a tunnel, and only with its final `2xx`, sent without content or framing fields
+    ([Choice 78](#choice-own-http1)). The app authorizes the destination and port. An app's
+    final `101` to `CONNECT` or an unadmitted `2xx` becomes a closing, empty, non-cacheable
+    `501 Not Implemented`. Other refused CONNECTs keep their status and close, as RFC 9931
+    section 8 requires. The own connection flushes the refusal before closing. If the refused
+    request has unread content and the write stalls, hyper can finish its pending upgrade
+    before flushing; the client may receive an incomplete response or no response. Removing
+    the request's upgrade handle withholds the socket from the app but does not cancel that
+    pending upgrade in hyper. For a replaced `CONNECT` or invalid `101`, the access event records
+    the wire status if access logging is enabled; otherwise a `corten::h1` warning gives both
+    statuses. `corten::upgrade::on` works on either connection. Hyper's unchecked upgrade
+    handle is not exposed for CONNECT: hyper can fulfill it even on a closing refusal. The app bounds idle
+    tunnel work and uses `corten::draining()` to end it at process shutdown.
 14. <a id="limit-http1"></a>Connections are HTTP/1.1. An app with live streams needs an HTTP/2
     proxy or CDN even when it ends TLS itself. The connection bounds, measured tradeoff and
     reopening criteria are in [Choice 25](#choice-axum-router), protocol step 2; configuration

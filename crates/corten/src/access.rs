@@ -26,9 +26,9 @@ impl Deferred {
     }
 }
 
-/// Only a CONNECT parsed by the own connection can have its successful answer replaced.
+/// A CONNECT parsed by either HTTP/1.1 connection can have its successful answer replaced.
 #[derive(Clone)]
-pub(crate) struct NativeConnect;
+pub(crate) struct WireConnect;
 
 /// Only apps with tower layers need a shared handoff: a layer can dispatch on another task
 /// and replace the entire response, so neither a task-local nor response extensions suffice.
@@ -73,10 +73,10 @@ pub(crate) fn answer(
     }
     let access = Access::start(&req);
     let sends_101 = req.version() != Version::HTTP_10 || req.extensions().get::<OwnHttp10>().is_none();
-    let (native_offer, native_connect) = if req.method() == Method::GET {
+    let (native_offer, wire_connect) = if req.method() == Method::GET {
         (req.extensions().get::<crate::upgrade::Native>().is_some(), false)
     } else {
-        (false, req.method() == Method::CONNECT && req.extensions().get::<NativeConnect>().is_some())
+        (false, req.method() == Method::CONNECT && req.extensions().get::<WireConnect>().is_some())
     };
     let matched = matched(&req);
     let route = shared.then(|| {
@@ -94,7 +94,7 @@ pub(crate) fn answer(
         // The switch check writes deferred events. An HTTP/1.0 101 goes straight to the encoder
         // for its empty 500 even with a foreign marker, unless CONNECT already decides the status.
         let switching = res.status() == http::StatusCode::SWITCHING_PROTOCOLS;
-        if (native_connect && (switching || res.status().is_success()))
+        if (wire_connect && (switching || res.status().is_success()))
             || (switching && sends_101 && (native_offer || crate::upgrade::has_commit(&res)))
         {
             res.extensions_mut().insert(Deferred(access, matched));

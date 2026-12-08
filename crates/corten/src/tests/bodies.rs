@@ -402,9 +402,9 @@ async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunke
         answer("GET /told HTTP/1.1\r\nhost: localhost\r\nconnection: close, Upgrade\r\nupgrade: websocket\r\n\r\n".into()).await;
     let switching = if own { OWN_ENDED.to_owned() } else { HYPER_ENDED.replace("switches false", "switches true") };
     assert!(got.starts_with("HTTP/1.1 200") && got.ends_with(&switching), "{got}");
-    // So does a `CONNECT`.
+    // A CONNECT also has no body, but neither connection exposes hyper's unchecked upgrade.
     let got = ask("CONNECT", "/refused", "", "").await;
-    assert!(got.starts_with("HTTP/1.1 403") && got.ends_with(&switching), "{got}");
+    assert!(got.starts_with("HTTP/1.1 403") && got.ends_with(ended(true)), "{got}");
     // Without a length or a request to keep the connection, HTTP/1.0 stays on Corten's own.
     let got = answer("GET /told HTTP/1.0\r\nhost: localhost\r\n\r\n".into()).await;
     assert!(got.starts_with("HTTP/1.0 200") && got.ends_with(ended(true)), "{got}");
