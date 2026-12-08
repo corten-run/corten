@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { quote } from "./round.mjs";
+import { PENDING_DIRECT_BUILD, quote } from "./round.mjs";
 
 const BOOT = "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}";
 const prefix = (/** @type {string} */ checkout) => `${checkout}.fullstack-custody-`;
@@ -34,28 +34,43 @@ export function takeBuildCustody(/** @type {string} */ checkout) {
 
 const handoff = (/** @type {string} */ round, /** @type {string} */ app, /** @type {string} */ token) =>
   JSON.stringify([round, app, token]);
+const grant = (/** @type {string} */ lock, /** @type {string} */ token) => join(lock, `build-${token}`);
 
 export function offerBuild(/** @type {string} */ lock, /** @type {string} */ round, /** @type {string} */ app) {
   const token = randomUUID();
-  writeFileSync(join(lock, "build"), handoff(round, app, token), { flag: "wx", mode: 0o600 });
+  writeFileSync(grant(lock, token), handoff(round, app, token), { flag: "wx", mode: 0o600 });
   return token;
 }
 
 export function acceptBuild(/** @type {string} */ checkout, /** @type {string} */ round, /** @type {string} */ app) {
   const lock = lockPath(checkout), token = process.env[ROUND_BUILD_TICKET];
   try {
-    if (!token || readFileSync(join(lock, "build"), "utf8") !== handoff(round, app, token)) throw new Error();
-    // A ticket is for one build, even if two children see the same journal.
-    mkdirSync(join(lock, "used"));
+    if (!token || !new RegExp(`^${BOOT}$`).test(token)) throw new Error();
+    const offered = grant(lock, token);
+    if (readFileSync(offered, "utf8") !== handoff(round, app, token)) throw new Error();
+    // Consume this grant, not a slot the runner could have reused for its next child.
+    renameSync(offered, `${offered}.used`);
   } catch {
     throw new BuildCustodyError("build has no unused handoff from the owning Fullstack round");
   }
 }
 
-export function settleBuild(/** @type {string} */ lock) {
-  unlinkSync(join(lock, "build"));
-  try { rmdirSync(join(lock, "used")); }
-  catch (e) { if (/** @type {NodeJS.ErrnoException} */ (e).code !== "ENOENT") throw e; }
+export function settleBuild(/** @type {string} */ lock, /** @type {string} */ token) {
+  const offered = grant(lock, token);
+  try { unlinkSync(offered); }
+  catch (e) {
+    if (/** @type {NodeJS.ErrnoException} */ (e).code !== "ENOENT") throw e;
+    unlinkSync(`${offered}.used`);
+  }
+}
+
+/** Check only while holding checkout custody. Refuse redirected round directories. */
+export function hasPendingBuild(/** @type {string} */ results) {
+  const root = lstatSync(results, { throwIfNoEntry: false });
+  if (!root) return false;
+  return !root.isDirectory() || readdirSync(results, { withFileTypes: true }).some((entry) =>
+    entry.isSymbolicLink() || (entry.isDirectory() &&
+      !!lstatSync(join(results, entry.name, PENDING_DIRECT_BUILD), { throwIfNoEntry: false })));
 }
 
 /** Hold the same lock across observation and clear, with no release until the shell settles. */

@@ -476,12 +476,13 @@ const launch = async () => {
   // From here until the round's unit has started, this launch holds the round's launch lock on the
   // droplet (round.mjs, launchLock): another launch of the round refuses there, and every step
   // below that changes the droplet first checks the lock is still this one's (but the upload, which
-  // only writes src.tgz for a step that does to unpack). A failure releases it; an interrupt
+  // only writes to this launch's separate staging directory). A failure releases it; an interrupt
   // (Ctrl-C), whose step may still be running there, or a start not acknowledged leaves it, with
   // how to remove it.
   const token = `${hostname().replace(/[^A-Za-z0-9._-]/g, "_")}-${process.pid}-${randomUUID()}`;
   const owns = ownsLaunch(lock, token);
   let started = false;
+  let uploadStage = "";
   try {
     lockHeld = true;
     // A round of this name already there (a reused droplet): its unit is disabled and stopped, and
@@ -508,15 +509,6 @@ const launch = async () => {
       sourceHash = String(saved.stdout ?? "").trim();
       if (!/^[a-f0-9]{64}$/.test(sourceHash)) throw new Error("Cannot resume without a stamped source upload on the droplet; start a new round");
     }
-    const tarball = join(here, "results", ".upload.tgz");
-    if (!resumeFullstack) {
-      console.log("uploading the working tree");
-      mkdirSync(dirname(tarball), { recursive: true });
-      // Not the droplet's own results, nor a round's progress file or log (round.mjs, hostOnlyFile).
-      run("tar", ["-czf", tarball, "--exclude=target", "--exclude=node_modules", "--exclude=./bench/fullstack/results", "--exclude=./bench/fullstack/diagnostics", "--exclude=./bench/live/results", "--exclude=./bench/browser/results", "--exclude=./bench/browser/out", ...roundOutputTarArgs, "--exclude=./bench/fullstack/.build-source", "--exclude=./.git", "-C", repo, "."], { timeout: 5 * minute });
-      const listed = run("tar", ["-tzf", tarball], { quiet: true, timeout: 5 * minute }).stdout.split("\n").filter(hostOnlyFile);
-      if (listed.length) throw new Error(`the upload holds ${listed.map((m) => m.trim()).join(", ")}, which only a droplet's round writes: remove it from the working tree, or exclude it`);
-    }
     // Going on from a step keeps the earlier results, so the passes are theirs (run-ssr.mjs wrote
     // them): a relaunch that forgets --passes runs as many, and one that names another count stops.
     if (from && suite === "fullstack") {
@@ -526,18 +518,47 @@ const launch = async () => {
       if (earlier !== null) passes = earlier;
     }
     const env = envFor(passes, resumeFullstack);
-    // A new round starts a new progress file (one going on from a step keeps its earlier results and,
-    // below, its log), cleared under the lock in one step with a second custody check that must read
-    // as the first did and only reads, so a unit that started again since refuses (round.mjs,
-    // clearAfterCustody).
-    const noDirectBuild = noPendingDirectBuild("/bench/bench/fullstack/results");
-    const clear = `${from ? "mkdir -p /bench" : "rm -rf /bench && mkdir -p /bench"} && rm -f ${suiteDir}/results-${round}.progress`;
-    const checkedClear = clearAfterCustody({ lock, token, custody: relaunchCustody(unitName, progressFile, { observe: true }), expected: String(custody.stdout ?? ""), clear });
-    await custodyStep(() => retry(3, () => remote(withBuildCustody("/bench", `${noDirectBuild}\n${checkedClear}`), 2, { quiet: true }), lockLost));
     if (!resumeFullstack) {
-      await retry(3, () => scp(tarball, `root@${host}:/bench/src.tgz`));
-      remove(tarball);
+      console.log("uploading the working tree");
+      const upload = randomUUID(), stage = `/bench.fullstack-stage-${upload}`;
+      const tarball = join(here, "results", `.upload-${upload}.tgz`);
+      mkdirSync(dirname(tarball), { recursive: true });
+      try {
+        // Not the droplet's own source archive, stamp or results, nor a round's progress or log.
+        run("tar", ["-czf", tarball, "--exclude=target", "--exclude=node_modules", "--exclude=./src.tgz", "--exclude=./bench/fullstack/results", "--exclude=./bench/fullstack/diagnostics", "--exclude=./bench/live/results", "--exclude=./bench/browser/results", "--exclude=./bench/browser/out", ...roundOutputTarArgs, "--exclude=./bench/fullstack/.build-source", "--exclude=./.git", "-C", repo, "."], { timeout: 5 * minute });
+        const listed = run("tar", ["-tzf", tarball], { quiet: true, timeout: 5 * minute }).stdout.split("\n").filter(hostOnlyFile);
+        if (listed.length) throw new Error(`the upload holds ${listed.map((m) => m.trim()).join(", ")}, which only a droplet's round writes: remove it from the working tree, or exclude it`);
+        uploadStage = stage;
+        await custodyStep(() => retry(3, () => remote(`${owns}\nmkdir -p -m 700 -- ${quote(stage)}`, 2, { quiet: true }), lockLost));
+        await retry(3, () => scp(tarball, `root@${host}:${stage}/src.tgz`));
+      } finally { remove(tarball); }
     }
+    // Check the unit and progress again while excluding direct builds. Install a complete tree
+    // and its source stamp together, or keep the retained source and clear just this journal.
+    // renameSync refuses cross-device moves rather than copying a partial tree into /bench.
+    const swap = `import { renameSync } from "node:fs";
+const [checkout, staged, previous] = process.argv.slice(1);
+let moved = true;
+try { renameSync(checkout, previous); }
+catch (e) { if (e.code !== "ENOENT") throw e; moved = false; }
+try { renameSync(staged, checkout); }
+catch (e) { if (moved) renameSync(previous, checkout); throw e; }`;
+    const noDirectBuild = noPendingDirectBuild("/bench/bench/fullstack/results");
+    const archive = quote(`${uploadStage}/src.tgz`);
+    const checkStamp = `test "$(cat -- ${buildStamp})" = ${sourceHash}`;
+    const prepare = resumeFullstack ? undefined : [
+      `tree=$(mktemp -d ${quote(`${uploadStage}/tree-XXXXXXXXXX`)})`,
+      ...(suite === "fullstack" ? [`build_source=$(sha256sum -- ${archive})`] : []),
+      `tar -xzf ${archive} -C "$tree"`,
+      ...(suite === "fullstack" ? ['printf "%s\\n" "${build_source%% *}" > "$tree/bench/fullstack/.build-source"'] : []),
+      `ln -- ${archive} "$tree/src.tgz"`,
+    ].join(" && ");
+    const clear = resumeFullstack ? `${checkStamp} && rm -f ${suiteDir}/results-${round}.progress` :
+      `node --input-type=module -e ${quote(swap)} -- /bench "$tree" ${quote(`${uploadStage}/previous`)}`;
+    const checkedClear = clearAfterCustody({ lock, token, custody: relaunchCustody(unitName, progressFile, { observe: true }), expected: String(custody.stdout ?? ""), prepare, clear });
+    const install = uploadStage ? `(${checkedClear}) && rm -rf -- ${quote(uploadStage)}` : checkedClear;
+    await custodyStep(() => retry(3, () => remote(withBuildCustody("/bench", `${noDirectBuild}\n${install}`), uploadStage ? 15 : 2, { quiet: true }), lockLost));
+    uploadStage = "";
 
     console.log("building the images");
     const fullstackImages = (/** @type {string[]} */ names) => names.filter((app) => app !== "corten").map((app) => `docker ${buildArgs(app, tier).join(" ")}`);
@@ -545,20 +566,14 @@ const launch = async () => {
     // failure before it (a docker build that failed) as success, and the round would start.
     await custodyStep(() => retry(2, () => remote(owns + "\n" + (suite === "live"
       ? [
-        "cd /bench && tar -xzf src.tgz",
+        "cd /bench",
         "docker build -q -f bench/live/apps/corten/Dockerfile -t cb-live-corten .",
         ...fullstackImages(Object.keys(live)),
         "(docker network create rustbench >/dev/null 2>&1 || true)",
       ].join(" && ")
       : [
         "cd /bench",
-        // Never unpack over the extracted tree on a full-stack resume. An altered archive
-        // could leave files behind even if the build-row check subsequently refused it.
-        ...(resumeFullstack ? [`test "$(cat -- ${buildStamp})" = ${sourceHash}`] : [
-          ...(suite === "fullstack" ? ['build_source=$(sha256sum -- src.tgz)'] : []),
-          "tar -xzf src.tgz",
-          ...(suite === "fullstack" ? ['printf "%s\\n" "${build_source%% *}" > bench/fullstack/.build-source'] : []),
-        ]),
+        ...(resumeFullstack ? [checkStamp] : []),
         "npm ci --silent && npx playwright install --with-deps chromium >/dev/null",
         ...(suite === "browser" ? ["(cd bench/browser && npm ci --silent)"] : []),
         "docker build -q -f examples/card-market/Dockerfile -t cb-corten .",
@@ -613,6 +628,7 @@ const launch = async () => {
     }
     started = true;
   } catch (e) {
+    if (uploadStage) console.log(`source staging may remain on the droplet at ${uploadStage}; retain it until the installed checkout is confirmed`);
     // A step that failed has ended there (a remote step's limit there is shorter than its limit
     // here), and release runs under the same flock as remote steps, after any still running. A
     // start not acknowledged is the exception: whether the round is starting is not known, so the

@@ -54,7 +54,7 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
 import { tier, viaEdge } from "./apps.mjs";
-import { acceptBuild, BuildCustodyError, ROUND_BUILD_ARG, takeBuildCustody } from "./build-custody.mjs";
+import { acceptBuild, BuildCustodyError, hasPendingBuild, ROUND_BUILD_ARG, takeBuildCustody } from "./build-custody.mjs";
 import { buildImageId, buildRow, cargoBuilds, changeOf, contextOf, crateCost, median, oomKills, readStep, recipes, rustcPasses, sourceDockerfile, stepScript, timingUnits, touchThen } from "./builds.mjs";
 import { HALT_BUILD_EXIT, JOURNALED_BUILD_ARG, PENDING_DIRECT_BUILD, journalOwnsBuild, unfinishedBuildStart } from "./round.mjs";
 
@@ -80,19 +80,6 @@ const checkout = () => {
   if (git(["status", "--porcelain", "--untracked-files=no"])) throw new Error("Build from a checkout without tracked changes");
   return commit;
 };
-const commit = checkout();
-const sourceStamp = join(here, ".build-source");
-const uploadSha256 = commit === null && existsSync(sourceStamp) ? readFileSync(sourceStamp, "utf8").trim() : null;
-if (uploadSha256 !== null && !/^[a-f0-9]{64}$/.test(uploadSha256)) throw new Error("Invalid build source upload stamp");
-const hostCores = Number(spawnSync("docker", ["info", "--format", "{{.NCPU}}"], { encoding: "utf8" }).stdout.trim());
-const cores = process.env.BENCH_BUILD_CPUS ?? `0-${Math.min(4, hostCores || 4) - 1}`;
-const hostMemory = Number(spawnSync("docker", ["info", "--format", "{{.MemTotal}}"], { encoding: "utf8" }).stdout.trim());
-const memoryCap = Math.min(12 * 2 ** 30, (hostMemory || 16 * 2 ** 30) - 2 * 2 ** 30);
-const cpus = ["--cpuset-cpus", cores, "--memory", String(memoryCap)];
-const cpusLabel = `cores ${cores}`;
-// Docker's storage driver, which the disk sizes (the container's layer) come from: overlay2 on the
-// classic image store, overlayfs on containerd's.
-const storage = spawnSync("docker", ["info", "--format", "{{.Driver}}"], { encoding: "utf8" }).stdout.trim() || "unknown";
 const scaleCores = (process.env.BENCH_BUILD_SCALE ?? "").split(",").map((c) => c.trim()).filter(Boolean);
 const scaleApps = (process.env.BENCH_BUILD_SCALE_APPS ?? "corten,axum-maud").split(",");
 const dockerRebuildApps = (process.env.BENCH_DOCKER_REBUILD_APPS ?? "corten,axum-maud").split(",");
@@ -112,7 +99,7 @@ const outFile = join(here, "results", round, "build.json");
 const buildDir = dirname(outFile);
 const pending = join(buildDir, PENDING_DIRECT_BUILD);
 const progressFile = join(here, `results-${round}.progress`);
-const pendingMessage = "build container custody is unresolved; reconcile this round on its original Docker host before continuing";
+const pendingMessage = "build container custody is unresolved; reconcile the pending round on its original Docker host before continuing";
 
 function syncDirectory(/** @type {string} */ path) {
   if (process.platform === "win32") return;
@@ -125,7 +112,7 @@ function syncDirectory(/** @type {string} */ path) {
 // claim this round exclusively, before changing Docker or build.json. A killed client or
 // uncertain Docker reply leaves this marker, not just a failure message in a result row.
 function claimBuild() {
-  if (lstatSync(pending, { throwIfNoEntry: false })) throw new UnconfirmedBuildContainer(pendingMessage);
+  if (hasPendingBuild(dirname(buildDir))) throw new UnconfirmedBuildContainer(pendingMessage);
   const progress = lstatSync(progressFile, { throwIfNoEntry: false }) ? readFileSync(progressFile, "utf8") : "";
   if (journaled) {
     let boot = null;
@@ -159,11 +146,25 @@ function releaseBuild(/** @type {string} */ token) {
   syncDirectory(buildDir);
 }
 
-// These are the conditions this runner can compare, not a build-context or host evidence seal.
-const inputs = { commit, uploadSha256, ...(commit === null ? {} : { contextSource: "git-archive/v1" }),
-  stepImages: "docker-image-id/v1", tier, viaEdge, runs, cores, memoryCap, storage, scaleCores, scaleApps, dockerRebuildApps };
+// Read source identity under checkout custody. These are the conditions this runner can compare,
+// not a build-context or host evidence seal.
+function readInputs() {
+  const commit = checkout(), stamp = join(here, ".build-source");
+  const uploadSha256 = commit === null && existsSync(stamp) ? readFileSync(stamp, "utf8").trim() : null;
+  if (uploadSha256 !== null && !/^[a-f0-9]{64}$/.test(uploadSha256)) throw new Error("Invalid build source upload stamp");
+  const info = (/** @type {string} */ field) =>
+    spawnSync("docker", ["info", "--format", `{{.${field}}}`], { encoding: "utf8" }).stdout.trim();
+  const hostCores = Number(info("NCPU"));
+  const cores = process.env.BENCH_BUILD_CPUS ?? `0-${Math.min(4, hostCores || 4) - 1}`;
+  const hostMemory = Number(info("MemTotal"));
+  const memoryCap = Math.min(12 * 2 ** 30, (hostMemory || 16 * 2 ** 30) - 2 * 2 ** 30);
+  // The layer sizes come from overlay2 on the classic store or overlayfs on containerd's.
+  const storage = info("Driver") || "unknown";
+  return { commit, uploadSha256, ...(commit === null ? {} : { contextSource: "git-archive/v1" }),
+    stepImages: "docker-image-id/v1", tier, viaEdge, runs, cores, memoryCap, storage, scaleCores, scaleApps, dockerRebuildApps };
+}
 /** Existing rows must not silently be mixed with a different invocation's inputs. */
-const load = () => {
+const load = (/** @type {ReturnType<typeof readInputs>} */ inputs) => {
   if (!existsSync(outFile)) return {};
   let saved;
   try { saved = JSON.parse(readFileSync(outFile, "utf8")); } catch {
@@ -173,7 +174,7 @@ const load = () => {
       Object.values(saved).some((row) => !isDeepStrictEqual(row?.inputs, inputs))) {
     throw new Error("The saved round has missing or different build inputs; use a new round name");
   }
-  if (Object.keys(saved).length && commit === null && uploadSha256 === null) {
+  if (Object.keys(saved).length && inputs.commit === null && inputs.uploadSha256 === null) {
     throw new Error("The saved round has no source identity; use a new round name");
   }
   return saved;
@@ -192,10 +193,12 @@ const save = () => {
   syncDirectory(buildDir);
 };
 let scratch = "";
+const pins = (/** @type {string} */ cores, /** @type {number} */ memoryCap) =>
+  ["--cpuset-cpus", cores, "--memory", String(memoryCap)];
 
 // Source and (where separate) tools-stage contexts must come from the recorded commit. Docker
 // still applies each context's own .dockerignore. Creating the snapshot is outside all timings.
-function snapshot(/** @type {string[]} */ names) {
+function snapshot(/** @type {string[]} */ names, /** @type {string | null} */ commit) {
   if (commit === null) return repo;
   const root = join(scratch, "source"), archive = join(scratch, "source.tar");
   const paths = [...new Set(names.flatMap((name) => {
@@ -231,11 +234,12 @@ function snapshot(/** @type {string[]} */ names) {
  * @param {string} name
  * @param {string} image
  * @param {string} command
+ * @param {{ cores: string, memoryCap: number }} inputs
  * @param {{ files?: Record<string, string>, take?: Record<string, string>, commit?: string, cores?: string }=} options
  */
-function step(name, image, command, { files = {}, take = {}, commit, cores: on } = {}) {
+function step(name, image, command, { cores, memoryCap }, { files = {}, take = {}, commit, cores: on } = {}) {
   const inputImageId = buildImageId(image);
-  const pinned = on ? ["--cpuset-cpus", on, "--memory", String(memoryCap)] : cpus;
+  const pinned = pins(on || cores, memoryCap);
   const receipt = withBuildContainer(name, inputImageId, stepScript(command), pinned, (container) => {
     for (const [path, text] of Object.entries(files)) {
       const local = join(scratch, "edit");
@@ -301,8 +305,9 @@ class UnconfirmedBuildContainer extends Error {
 }
 
 /** Install mold outside timing, but inherit the exact dependency image of the comparison. */
-function moldImage(/** @type {string} */ name, /** @type {string} */ deps, /** @type {string} */ tag) {
-  return withBuildContainer(name, deps, "apt-get update -qq && apt-get install -y -qq mold > /dev/null", cpus, (id) => {
+/** @param {string} name @param {string} deps @param {string} tag @param {string[]} pinned */
+function moldImage(name, deps, tag, pinned) {
+  return withBuildContainer(name, deps, "apt-get update -qq && apt-get install -y -qq mold > /dev/null", pinned, (id) => {
     must(["start", "-a", id], { timeout: hour });
     return buildImageId(must(["commit", "--change", 'ENV RUSTFLAGS="-C linker-features=-lld -C link-arg=-fuse-ld=mold"', id, tag]));
   });
@@ -323,7 +328,7 @@ const summary = (/** @type {{ ms: number, cpuS: number, peakMiB: number }[]} */ 
   runs: list,
 });
 
-function build(/** @type {string} */ name, /** @type {string} */ source) {
+function build(/** @type {string} */ name, /** @type {string} */ source, /** @type {ReturnType<typeof readInputs>} */ inputs) {
   const r = recipes[name];
   const sourceTag = `bb-${name}:src-${randomUUID()}`;
   const tag = (/** @type {string} */ what) => what === "src" ? sourceTag : `bb-${name}:${what}`;
@@ -342,7 +347,8 @@ function build(/** @type {string} */ name, /** @type {string} */ source) {
   const images = ["src", "deps", "built", "dev", "checked", "tested", "mold", "mold-dev"];
   for (const what of images) if (what !== "src") docker(["rmi", "-f", tag(what)]);
   /** @type {Record<string, any>} */
-  const entry = { inputs, cpus: cpusLabel, memoryCap, storage, measuredAt: new Date().toISOString(), complete: false };
+  const { cores, memoryCap, storage } = inputs;
+  const entry = { inputs, cpus: `cores ${cores}`, memoryCap, storage, measuredAt: new Date().toISOString(), complete: false };
   out[name] = entry;
   /** Records one finished step's result and saves it at once. */
   const keep = (/** @type {string} */ key, /** @type {unknown} */ value) => { entry[key] = value; save(); return value; };
@@ -353,7 +359,7 @@ function build(/** @type {string} */ name, /** @type {string} */ source) {
     return id;
   };
   const measure = (label, from, command, { saveAs, ...options } = {}) => {
-    const receipt = step(`${name}-${label}`, image(from), command, { ...options, commit: saveAs && tag(saveAs) });
+    const receipt = step(`${name}-${label}`, image(from), command, inputs, { ...options, commit: saveAs && tag(saveAs) });
     if (saveAs) imagesByStage.set(saveAs, receipt.outputImageId);
     return receipt;
   };
@@ -439,7 +445,7 @@ function build(/** @type {string} */ name, /** @type {string} */ source) {
       if (r.dev && cargoBuilds(r)) {
         // Installing mold is not timed: it is a step in the image, before the measured ones. Since
         // Rust 1.90 the default linker here is rust-lld, which `linker-features=-lld` turns off.
-        imagesByStage.set("mold", moldImage(`${name}-mold-setup`, image("deps"), tag("mold")));
+        imagesByStage.set("mold", moldImage(`${name}-mold-setup`, image("deps"), tag("mold"), pins(cores, memoryCap)));
         const clean = measure("mold-dev", "mold", r.dev, { saveAs: "mold-dev" });
         // The linker each development build used, from the names linkers write into a binary's
         // .comment section (mold's "mold", LLD's "Linker: LLD"): the mold build's must be mold's,
@@ -502,16 +508,17 @@ try {
   for (const name of names) if (!Object.hasOwn(recipes, name)) throw new Error(`no build recipe for ${name}`);
   if (!handedOff) custody = takeBuildCustody(repo);
   const token = claimBuild();
-  let source;
+  let inputs, source;
   try {
-    out = load();
+    inputs = readInputs();
+    out = load(inputs);
     scratch = mkdtempSync(join(tmpdir(), "corten-build-"));
-    source = snapshot(names);
+    source = snapshot(names, inputs.commit);
   } catch (e) {
     if (token !== null) releaseBuild(token);
     throw e;
   }
-  for (const name of names) build(name, source);
+  for (const name of names) build(name, source, inputs);
   if (token !== null) releaseBuild(token);
 } catch (e) {
   if (!(e instanceof UnconfirmedBuildContainer || e instanceof BuildCustodyError)) throw e;

@@ -29,16 +29,16 @@
 // BENCH_PASSES (1 unless set, droplet.mjs --passes) runs each load phase that many times, the apps
 // taking turns, and summarize.mjs reports their median and range (passes.mjs).
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { apiContainer, apps, network, pageApps, pageOnly, runArgs, tier, viaEdge } from "./apps.mjs";
-import { offerBuild, ROUND_BUILD_ARG, ROUND_BUILD_TICKET, settleBuild, takeBuildCustody } from "./build-custody.mjs";
+import { hasPendingBuild, offerBuild, ROUND_BUILD_ARG, ROUND_BUILD_TICKET, settleBuild, takeBuildCustody } from "./build-custody.mjs";
 import { admitCount, beginCount, COUNT_OUTPUT, COUNT_OUTPUT_ARG, countBoot, readCount, syncDirectory } from "./count-admission.mjs";
 import { edgeBase, reachApp, startEdge, stopEdge } from "./edge.mjs";
 import { passesOf } from "./passes.mjs";
-import { HALT_BUILD_EXIT, JOURNALED_BUILD_ARG, PENDING_DIRECT_BUILD, appendLine, buildRestartError, buildStep, calls, countRestartError, idleMinutes, mayStart, resumeAt, roundNameError, runSteps, startMinutes, steps, stepsUntil, superviseCall } from "./round.mjs";
+import { HALT_BUILD_EXIT, JOURNALED_BUILD_ARG, appendLine, buildRestartError, buildStep, calls, countRestartError, idleMinutes, mayStart, resumeAt, roundNameError, runSteps, startMinutes, steps, stepsUntil, superviseCall } from "./round.mjs";
 import { EVERY_EVENT } from "./count-perf.mjs";
 import { k6Image } from "./load-tool.mjs";
 
@@ -63,13 +63,8 @@ const sleep = (/** @type {number} */ ms) => new Promise((r) => setTimeout(r, ms)
 const progressFile = join(here, `results-${round}.progress`);
 const results = join(here, "results", round);
 const refusePendingBuild = () => {
-  const dir = dirname(results);
-  // The unattended reset removes build objects for more than its own round.
-  const dirs = unattended && existsSync(dir) ? readdirSync(dir, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() || entry.isSymbolicLink()).map((entry) => join(dir, entry.name)) : [results];
-  if (dirs.some((root) => lstatSync(root, { throwIfNoEntry: false })?.isSymbolicLink()
-    || lstatSync(join(root, PENDING_DIRECT_BUILD), { throwIfNoEntry: false }))) {
-    throw new Error("build container custody is unresolved; reconcile this round on its original Docker host before continuing");
+  if (hasPendingBuild(dirname(results))) {
+    throw new Error("build container custody is unresolved; reconcile the pending round on its original Docker host before continuing");
   }
 };
 let countId = "";
@@ -127,7 +122,7 @@ const call = async (/** @type {number} */ limit, /** @type {string[]} */ args) =
     buildUnsettled = true;
     const result = await runCall(limit, [...args, unattended ? JOURNALED_BUILD_ARG : ROUND_BUILD_ARG], ticket);
     if (!result.live && !result.stopped && result.code !== null && result.code !== HALT_BUILD_EXIT) {
-      settleBuild(custody);
+      settleBuild(custody, ticket);
       buildUnsettled = false;
     }
     return result;

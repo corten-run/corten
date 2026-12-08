@@ -811,6 +811,19 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
     const remote = join(root, "remote");
     const bin = join(root, "bin");
     mkdirSync(bin);
+    const tar = spawnSync("sh", ["-c", "command -v tar"], { encoding: "utf8", timeout: 5_000 });
+    assert.equal(tar.status, 0, tar.stderr);
+    writeFileSync(join(bin, "tar"), [
+      "#!/bin/sh",
+      'if [ -n "$FAKE_REQUIRE_TAR_CUSTODY" ] && [ "$1" = "-xzf" ]; then',
+      '  boot=$(cat /proc/sys/kernel/random/boot_id)',
+      '  [ -d "$FAKE_REMOTE/bench.fullstack-custody-$boot" ] || { echo "extract ran without build custody" >&2; exit 1; }',
+      "fi",
+      `${quote(tar.stdout.trim())} "$@" || exit $?`,
+      'if [ -n "$FAKE_PROGRESS_AFTER_EXTRACT" ] && [ "$1" = "-xzf" ]; then',
+      '  printf "t finished %s\\n" "$FAKE_PROGRESS_AFTER_EXTRACT" >> "$FAKE_REMOTE/bench/bench/fullstack/results-r1.progress" || exit 1',
+      "fi",
+    ].join("\n"), { mode: 0o755 });
     writeFileSync(join(bin, "ssh"), [
       "#!/bin/sh",
       "for last; do :; done",
@@ -834,6 +847,8 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       // FAKE_START_IN_DOWNLOAD: a download's archive step makes that file, as a start of the unit
       // that ran while the results were packed (the systemctl stand-in then reads it active).
       'case "$last" in *"tar -czf /tmp/results.tgz"*) if [ -n "$FAKE_START_IN_DOWNLOAD" ]; then : > "$FAKE_START_IN_DOWNLOAD"; fi ;; esac',
+      // Settle the install once, but lose its first reply. A retry must not install again.
+      'case "$last" in *"so nothing is cleared"*) if [ -n "$FAKE_DROP_INSTALL_ONCE" ] && [ ! -e "$FAKE_REMOTE/install-reply-lost" ]; then bash -c "$script" || exit $?; : > "$FAKE_REMOTE/install-reply-lost"; exit 255; fi ;; esac',
       // FAKE_DROP: a step whose script holds that text runs there, and then every reply is lost.
       'if [ -n "$FAKE_DROP" ]; then case "$last" in *"$FAKE_DROP"*) bash -c "$script" >/dev/null 2>&1; echo "Connection to 203.0.113.9 closed by remote host." >&2; exit 255 ;; esac; fi',
       'p="$FAKE_REMOTE/bench/bench/fullstack/results-r1.progress"; if [ -n "$FAKE_RESTORE_FINISH" ] && grep -qx "t finished $FAKE_PROGRESS_AFTER_COPY" "$p"; then case "$last" in *"tail -n 1 -- "*) bash -c "$script"; rc=$?; printf "t finished %s\\n" "$FAKE_RESTORE_FINISH" > "$p"; exit "$rc" ;; esac; fi',
@@ -847,6 +862,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       "for last; do :; done",
       'eval "src=\\${$(($# - 1))}"',
       'case "$src" in *:/tmp/results.tgz) cp "$FAKE_REMOTE/results.tgz" "$last" ;; *) cp "$src" "$FAKE_REMOTE$(printf "%s" "${last#*:}")" ;; esac',
+      'if [ -n "$FAKE_BAD_UPLOAD" ]; then printf not-an-archive > "$FAKE_REMOTE${last#*:}" || exit 1; fi',
       'if [ -n "$FAKE_PROGRESS_AFTER_COPY" ]; then printf "t finished %s\\n" "$FAKE_PROGRESS_AFTER_COPY" > "$FAKE_REMOTE/bench/bench/fullstack/results-r1.progress"; fi',
       'if [ -n "$FAKE_COPY_HOOK" ]; then sh "$FAKE_COPY_HOOK" || exit 1; fi',
       'if [ -d "$FAKE_READY_RESULT" ]; then mkdir -p "$(dirname "$FAKE_RESULT")" && mv "$FAKE_READY_RESULT" "$FAKE_RESULT" || exit 1; fi',
@@ -947,9 +963,10 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       return { ...outcome({ stdout, stderr, status }), seen };
     };
     const label = (/** @type {string[]} */ extra) => extra.join(" ") || "new";
-    const notStarted = (/** @type {ReturnType<typeof launch>} */ r, /** @type {string} */ what) => {
+    const notStarted = (/** @type {ReturnType<typeof launch>} */ r, /** @type {string} */ what, staged = false) => {
       assert.ok(!r.started, what);
-      assert.ok(!r.calls.some((c) => c.startsWith("scp ")), what);
+      const copies = r.calls.filter((c) => c.startsWith("scp "));
+      assert.ok(!copies.length || (staged && copies.every((c) => /:\/bench\.fullstack-stage-[a-f0-9-]{36}\/src\.tgz$/.test(c))), what);
     };
     const failedBuild = `t boot\nt start build ${bootId}\nt build corten\nt failed\n`;
     const stranded = launch({ progress: failedBuild, extra: ["--from", "build"] });
@@ -958,6 +975,8 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
     notStarted(stranded, "unfinished build on the same boot");
     assert.equal(stranded.progress, failedBuild);
     assert.equal(target(), null);
+    const checkUpload = join(root, "check-upload");
+    writeFileSync(checkUpload, 'test -s "$FAKE_REMOTE/bench/bench/fullstack/results-r1.progress" || { echo "lost old checkout before upload settled" >&2; exit 1; }\n');
     for (const extra of [["--from", "count"], []]) {
       // The same boot: refused, with the progress file as it was, nothing uploaded or started, and
       // the lock released.
@@ -970,7 +989,8 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       // Another boot (the droplet rebooted, which ends any perf): the launch goes on and clears the
       // progress file; none of the working tree's progress file or log reaches the droplet; the
       // lock is released once the unit has started.
-      const ok = launch({ progress: unfinished(other), extra });
+      const ok = launch({ progress: unfinished(other), extra, fast: true,
+        fake: { FAKE_COPY_HOOK: checkUpload, FAKE_REQUIRE_TAR_CUSTODY: "1" } });
       assert.equal(ok.status, 0, `${label(extra)}: ${ok.stderr}`);
       assert.ok(ok.started, label(extra));
       assert.equal(ok.progress, null, label(extra));
@@ -984,6 +1004,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       } else {
         const upload = readFileSync(join(remote, "bench", "src.tgz"));
         assert.equal(stamp, createHash("sha256").update(upload).digest("hex") + "\n");
+        assert.ok(!readdirSync(remote).some((name) => name.startsWith("bench.fullstack-stage-")));
       }
       assert.equal(readFileSync(remoteLog, "utf8"), extra.length ? "the droplet's own log\n" : "", label(extra));
       assert.equal(target(), null, label(extra));
@@ -993,6 +1014,24 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       assert.ok(changes.length >= 5, label(extra));
       for (const c of changes.slice(1)) assert.ok(c.includes("no longer holds"), `${label(extra)}: ${c.slice(0, 200)}`);
     }
+    const badUpload = launch({ progress: unfinished(other), fast: true, fake: { FAKE_BAD_UPLOAD: "1" } });
+    assert.notEqual(badUpload.status, 0, badUpload.stdout);
+    assert.equal(badUpload.progress, unfinished(other));
+    assert.equal(readFileSync(remoteLog, "utf8"), "the droplet's own log\n");
+    notStarted(badUpload, "bad upload", true);
+    const afterExtract = launch({ progress: unfinished(other), fast: true, fake: { FAKE_PROGRESS_AFTER_EXTRACT: "after-extract" } });
+    assert.notEqual(afterExtract.status, 0, afterExtract.stdout);
+    assert.match(afterExtract.stderr, /progress file changed between the launch's custody check and its clear/);
+    assert.equal(afterExtract.progress, unfinished(other) + "t finished after-extract\n");
+    assert.equal(readFileSync(remoteLog, "utf8"), "the droplet's own log\n");
+    notStarted(afterExtract, "progress changed during extraction", true);
+    const recoveredInstall = launch({ progress: unfinished(other), fast: true, fake: { FAKE_DROP_INSTALL_ONCE: "1" } });
+    assert.equal(recoveredInstall.status, 0, recoveredInstall.stderr);
+    assert.equal(recoveredInstall.started, true);
+    assert.equal(recoveredInstall.calls.filter((call) => call.startsWith("scp ")).length, 1);
+    assert.equal(recoveredInstall.calls.filter((call) => call.includes("so nothing is cleared")).length, 2);
+    assert.ok(existsSync(join(remote, "install-reply-lost")));
+    assert.ok(!readdirSync(remote).some((name) => name.startsWith("bench.fullstack-stage-")));
     const unstamped = launch({ progress: unfinished(other), extra: ["--from", "count"], stamped: false });
     assert.notEqual(unstamped.status, 0, unstamped.stdout);
     assert.match(unstamped.stderr, /Cannot resume without a stamped source upload/);
@@ -1018,13 +1057,13 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
     assert.notEqual(moved.status, 0, moved.stdout);
     assert.match(moved.stderr, /changed between the launch's custody check and its clear, so nothing is cleared/);
     assert.equal(moved.progress, `${unfinished(other)}t start count ${bootId}\n`);
-    notStarted(moved, "progress changed");
+    notStarted(moved, "progress changed", true);
     assert.equal(target(), null);
     const taken = launch({ progress: unfinished(other), hook: `rm -f '${lock}' && ln -s another-launch '${lock}'\n` });
     assert.notEqual(taken.status, 0, taken.stdout);
     assert.match(taken.stderr, /this launch no longer holds/);
     assert.equal(taken.progress, unfinished(other));
-    notStarted(taken, "lock taken");
+    notStarted(taken, "lock taken", true);
     assert.equal(target(), "another-launch");
     // The unit's start runs under the flock the other steps use, after its lock check. Its
     // connection drops once the start has run there: the outcome is not known, so it is not tried
@@ -1123,7 +1162,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
     assert.deepEqual(again.units.filter((u) => /^(stop|disable) /.test(u)), ["disable --quiet corten-bench-r1.service", "stop corten-bench-r1.service"], again.units.join("; "));
     assert.ok(!again.stdout.includes("retrying"), again.stdout);
     assert.equal(again.progress, unfinished(other));
-    notStarted(again, "started again before the clear");
+    notStarted(again, "started again before the clear", true);
     assert.ok(!again.downloaded && !again.deleted, again.calls.join("\n---\n").slice(0, 2000));
     assert.match(again.stdout, refusal);
     assert.equal(target(), null);
@@ -1165,7 +1204,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
     assert.deepEqual(queuedStart.units.filter((u) => /^(stop|disable) /.test(u)), ["disable --quiet corten-bench-r1.service", "stop corten-bench-r1.service"], queuedStart.units.join("; "));
     assert.equal(queuedStart.progress, unfinished(other));
     assert.equal(readFileSync(remoteLog, "utf8"), "the droplet's own log\n");
-    notStarted(queuedStart, "start queued before the clear");
+    notStarted(queuedStart, "start queued before the clear", true);
     assert.ok(!queuedStart.downloaded && !queuedStart.deleted, queuedStart.calls.join("\n---\n").slice(0, 2000));
     assert.match(queuedStart.stdout, refusal);
     // A custody step whose every reply is lost (here after it refused there: another launch holds

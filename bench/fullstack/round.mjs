@@ -656,19 +656,22 @@ export const releaseLaunch = (lock, token) => [
  * that failed for any other reason refuses (exit 4, as a lock no longer held does) and clears
  * nothing; a clear that fails exits 1. A step tried again after it cleared (its connection
  * dropped) finds its own marker beside the lock and does not clear again; releaseLaunch removes
- * the marker.
- * @param {{ lock: string, token: string, custody: string, expected: string, clear: string }} step
+ * the marker. Optional `prepare` may set up private staging before the second observation, but
+ * must not change the checkout or anything the observation reads.
+ * @param {{ lock: string, token: string, custody: string, expected: string, prepare?: string, clear: string }} step
  */
-export const clearAfterCustody = ({ lock, token, custody, expected, clear }) => {
+export const clearAfterCustody = ({ lock, token, custody, expected, prepare, clear }) => {
   const marker = quote(`${lock}.cleared`);
   // A command substitution drops trailing line breaks, from both sides alike.
   const want = Buffer.from(expected.replaceAll("\r\n", "\n").replace(/\n+$/, "")).toString("base64");
   return [
     ownsLaunch(lock, token),
     `if [ "$(cat ${marker} 2>/dev/null)" = ${quote(token)} ]; then exit 0; fi`,
+    ...(prepare ? [`{ ${prepare}; } || exit 1`] : []),
     `now=$(bash -c ${quote(custody)}) || { echo "the round's unit could not be confirmed stopped and disabled, as the launch's custody check read it, at its clear (above), so nothing is cleared" >&2; exit 4; }`,
     `want=$(printf '%s' ${quote(want)} | base64 -d) || exit 1`,
     `[ "$now" = "$want" ] || { echo "the round's unit or progress file changed between the launch's custody check and its clear, so nothing is cleared" >&2; exit 4; }`,
+    ...(prepare ? [ownsLaunch(lock, token)] : []),
     `(${clear}) || exit 1`,
     `printf '%s' ${quote(token)} > ${marker} || exit 1`,
   ].join("\n");

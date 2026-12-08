@@ -1869,10 +1869,12 @@ three runs:
     reported, and the standalone runner and unattended round both stop rather than trying the
     next app. A direct build writes `.build-pending` in the round's results directory before
     changing Docker. It keeps the marker if the client is lost or its cleanup is unconfirmed.
-    A direct retry, unattended reset or droplet relaunch refuses that marker rather than using
-    a completed result or a reboot of the client as proof about Docker. A lock beside the checkout
-    excludes competing local builds, round runners and relaunch clearing in that checkout.
-    A managed child needs a single-use handoff from the owning runner, not just its progress line.
+    A build, round reset or droplet relaunch refuses a pending marker in any round in that checkout,
+    rather than using a completed result or a reboot of the client as proof about Docker. A lock
+    beside the checkout excludes competing local builds, round runners and remote replacement of
+    the source. A build reads its source identity only after it has custody.
+    A managed child consumes its own single-use handoff from the owning runner, not a shared
+    slot or its progress line.
     Refusing custody leaves the progress journal unchanged. A Linux reboot releases the live
     exclusion but is not proof about a direct build. This does not coordinate other checkouts
     sharing Docker. After a crash, reconcile the work on its original Docker host before
@@ -1895,8 +1897,12 @@ three runs:
     those contexts; each uses its own committed `.dockerignore`. Start a new
     round to use this source rule instead of adding to older local-checkout rows. The separate
     warm Docker-build and editor diagnostics are not part of this snapshot. The full-stack launcher
-    hashes a fresh upload once before unpacking it. On a reused host, `--from` requires that
-    stamp and uses the existing extracted files without uploading the caller's current tree.
+    uploads into a private directory beside the checkout. Under build custody it hashes and
+    unpacks the archive there, checks that the unit and progress are still unchanged, and moves
+    the complete tree and its stamp into place. A failed upload or extraction leaves the old
+    checkout in place. An interrupted replacement can leave a private staging directory; keep it
+    until the installed checkout is confirmed. On a reused host, `--from` requires the existing
+    stamp and uses those extracted files without uploading the caller's current tree.
     On that path conformance records the image commit as unknown, not the caller's commit.
     Other suites do not accept `--from`. Use a new round for new source.
     A standalone archive without a stamp can start a build
