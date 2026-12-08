@@ -1,0 +1,1 @@
+- **Breaking:** [Corten now serves every HTTP/1 connection itself](https://github.com/corten-run/corten/issues/2846). Remove `App::own_http1` calls; use `App::strict_pipelining(true)` for flush-before-next-request ordering. Replace raw hyper upgrades with `Upgrade::websocket` or `Upgrade::switch`, and use `App::connect` with `upgrade::on` for tunnels.
