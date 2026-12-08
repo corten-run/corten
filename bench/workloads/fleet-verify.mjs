@@ -967,7 +967,7 @@ function externalFailureBinding(fleet, { orphaned, stoppedAuditWait, collectedPr
     const { registration, terminal } = settledMonitor(local, state);
     if (collectedPreplan) assert.ok(registration.host.hostname === state.name && terminal.publicationRevoked === true
       && terminal.remoteTerminal === false, "external pre-campaign monitor differs");
-    requireUnfinishedJournal(journal, state.control.monitor.id);
+    requireUnfinishedJournal(journal, state.control.monitor.id, { preplan: collectedPreplan });
   }
   const batchPath = join(root, ".fleet-operation.lock");
   const readBatch = () => {

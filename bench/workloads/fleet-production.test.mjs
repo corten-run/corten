@@ -1219,6 +1219,17 @@ for (const mode of ["renamed old host", "absent", "receipt at dispatch"]) test(
   assert.throws(() => externalFailedHostBinding(fleet), /uncollected invalid attempt/);
   const receipt = fs.readFileSync(receiptFile), tar = path.join(local, "results.tgz"), payload = path.join(local, state.evidence);
   if (mode === "renamed old host") {
+    const journal = path.join(local, "monitor-journal.jsonl"), journalBytes = fs.readFileSync(journal);
+    const registered = JSON.parse(journalBytes.toString("utf8").split("\n")[0]);
+    const rebound = JSON.parse(receipt);
+    fs.appendFileSync(journal, JSON.stringify({ schema: registered.schema, id: registered.id,
+      kind: "progress", sequence: 2, payload: { round, state: "active" } }) + "\n");
+    assert.throws(bind, /monitor journal requires reconciliation/);
+    rebound.binding.monitorFiles[rebound.binding.monitorFiles.length - 1] = digest(fs.readFileSync(journal));
+    fs.writeFileSync(receiptFile, JSON.stringify(rebound));
+    assert.throws(() => readExternalFailedHost(fleet), /monitor journal requires reconciliation/);
+    fs.writeFileSync(journal, journalBytes);
+    fs.writeFileSync(receiptFile, receipt);
     const oldBytes = fs.readFileSync(tar);
     fs.appendFileSync(tar, "not the reviewed archive");
     assert.throws(bind, /original failed archive changed/);
