@@ -751,6 +751,11 @@ fn http_1_0_advertises_persistence_only_when_the_reply_can_keep_the_socket() {
     let (answer, result) = write(false, false, true, ok, Known::Exactly(2), None, &["keep-alive", "close, X"]);
     assert_eq!(result, (Coding::Length(2), true));
     assert!(answer.contains("connection: close, X\r\n") && !answer.contains("keep-alive"), "{answer}");
+
+    let (answer, result) =
+        write(false, false, true, ok, Known::Exactly(2), None, &[" Keep-Alive , close , KEEP-ALIVE", "X  , Y", "keep-alive"]);
+    assert_eq!(result, (Coding::Length(2), true));
+    assert!(answer.contains("connection: close, X  , Y\r\n"), "{answer}");
     let (answer, result) = write(false, false, false, ok, Known::Exactly(2), None, &["keep-alive"]);
     assert_eq!(result, (Coding::Length(2), true));
     assert!(!answer.contains("connection:"), "{answer}");

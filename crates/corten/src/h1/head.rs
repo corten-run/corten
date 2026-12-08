@@ -554,12 +554,15 @@ fn http10_headers(
         && !(body == Known::Unknown && can_chunk(status, asked) && !headers.contains_key(header::CONTENT_LENGTH));
     if keep_alive {
         let mut says = false;
-        for value in headers.get_all(header::CONNECTION) {
-            if has_token(value, "close") {
-                keep_alive = false;
-                break;
+        'fields: for value in headers.get_all(header::CONNECTION) {
+            let Ok(list) = value.to_str() else { continue };
+            for token in list.split(',').map(str::trim_ascii) {
+                if token.eq_ignore_ascii_case("close") {
+                    keep_alive = false;
+                    break 'fields;
+                }
+                says = says || token.eq_ignore_ascii_case("keep-alive");
             }
-            says |= has_token(value, "keep-alive");
         }
         if keep_alive && !says {
             keep_alive = version == Version::HTTP_11;
@@ -768,9 +771,12 @@ pub(crate) fn write(
                 continue;
             }
             header::CONNECTION => {
-                if !asked.http11 && !keep_alive && has_token(value, "keep-alive") {
-                    for token in value.to_str().expect("a token was found").split(',').map(str::trim) {
-                        if !token.is_empty() && !token.eq_ignore_ascii_case("keep-alive") {
+                let closing_list = if !asked.http11 && !keep_alive { value.to_str().ok() } else { None };
+                if let Some(list) = closing_list {
+                    let tokens = list.split(',').map(str::trim_ascii);
+                    // Leave an unfiltered field's bytes alone, including its spacing.
+                    if tokens.clone().any(|token| token.eq_ignore_ascii_case("keep-alive")) {
+                        for token in tokens.filter(|token| !token.is_empty() && !token.eq_ignore_ascii_case("keep-alive")) {
                             if joined.is_some() {
                                 out.extend_from_slice(b", ");
                             } else {
@@ -779,8 +785,8 @@ pub(crate) fn write(
                             }
                             out.extend_from_slice(token.as_bytes());
                         }
+                        continue;
                     }
-                    continue;
                 }
                 if !last && has_token(value, "close") {
                     last = true;
