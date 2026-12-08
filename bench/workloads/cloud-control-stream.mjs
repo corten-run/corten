@@ -216,7 +216,7 @@ export function requireOrphanedAuditMonitor(local, state) {
 
 // A stream can journal a terminal frame before SSH fails and revokes publication.
 export function requireUnfinishedJournal(path, monitorId, { preplan = false } = {}) {
-  const kinds = preplan ? ["registered", "peer-lease"] : ["registered", "progress", "peer-lease"];
+  const kinds = preplan ? ["registered"] : ["registered", "progress", "peer-lease"];
   let registered = false;
   for (const frame of journalFrames(path, true)) {
     assert.ok(frame?.kind === "local-closed" || frame?.id === monitorId
