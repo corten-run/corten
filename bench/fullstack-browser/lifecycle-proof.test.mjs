@@ -701,7 +701,8 @@ test("real no-JS document replacement proves only platform retirement and journa
   server.listen(0, "127.0.0.1"); await once(server, "listening");
   let browser, journal;
   try {
-    browser = await chromium.launch({ headless: true }); const context = await browser.newContext({ javaScriptEnabled: false, serviceWorkers: "block" });
+    browser = await chromium.launch({ headless: true, args: ["--enable-automation"] });
+    const context = await browser.newContext({ javaScriptEnabled: false, serviceWorkers: "block" });
     await context.addInitScript(installResourceObserver);
     try {
       const page = await context.newPage(), cdp = await context.newCDPSession(page);
@@ -1007,7 +1008,7 @@ test("same-URL redirect dispatches and query-distinct parser assets retain indep
   });
   server.listen(0, "127.0.0.1"); await once(server, "listening");
   try {
-    browser = await chromium.launch({ headless: true });
+    browser = await chromium.launch({ headless: true, args: ["--enable-automation"] });
     const outcomes = [];
     for (const kind of ["same-url-redirect", "query-assets", "prefetch", "prefetch-before-base"]) {
       const context = await browser.newContext({ javaScriptEnabled: false, serviceWorkers: "block" });

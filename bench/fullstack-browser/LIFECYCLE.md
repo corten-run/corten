@@ -10,6 +10,19 @@ The runner snapshots `native-browser-platform-lifetimes/v2` at the original cuto
 `harnessClosedLifecycle` is a separate journal after that closure and cannot certify native
 navigation cleanup. CDP sessions are local to the runner's owned Chromium browser.
 
+For new runs the launcher explicitly passes `--enable-automation` and
+`--disable-back-forward-cache`. Before enabling target discovery, the same
+browser CDP session reads Chromium's command line under a
+bounded deadline. The journal keeps only whether the required disable switch
+was observed without a contradictory enable, the observation timestamps, and
+the page target and context that replay matches to that inventory. It does not keep
+arguments or command errors. Missing, false, unbound or out-of-window startup
+evidence cannot prove document destruction: with the back-forward cache
+enabled, a cached realm can disappear from CDP yet be restored on Back.
+Same-document cleanup still needs its live retired-root observations. Replay
+historical evidence with its exact measured source; do not infer a startup
+observation for an older run.
+
 For a JS-enabled replacement Home with same-origin GET fetches after landing settled,
 the runner may retain a separate `lateHomeTail` receipt. It uses one native clock
 sample and one target census after the final request ledger and upstream read, within

@@ -24,6 +24,29 @@ export function unfilteredTargetDiscovery(events, initial) {
   return ack;
 }
 
+const browserPolicyTimeoutMs = 1000;
+function backForwardCacheDisabled(argv) {
+  const delimiter = argv.indexOf("--", 1);
+  const switches = argv.slice(1, delimiter === -1 ? undefined : delimiter);
+  return switches.includes("--disable-back-forward-cache") && !switches.some((arg) => {
+    const [, name, value] = /^(?:--?|\/)([^=]+)(?:=(.*))?$/.exec(arg) ?? [];
+    return name?.toLowerCase() === "enable-back-forward-cache" || name?.toLowerCase() === "enable-features"
+      && value?.split(",").some((feature) => /^\*?BackForwardCache(?:$|[<:])/.test(feature.trim()));
+  });
+}
+
+function observedBackForwardCacheDisabled(events, target, discovery) {
+  const rows = events.filter((e) => e.event === "browser-bfcache-policy"), [row] = rows;
+  if (rows.length !== 1 || !discovery || !target?.target || !target.context) return false;
+  const { startedAt, receivedAt } = row;
+  return isDeepStrictEqual(row, { event: "browser-bfcache-policy", startedAt, receivedAt,
+    target: target.target, context: target.context, disabled: true })
+    && Number.isFinite(startedAt) && Number.isFinite(receivedAt)
+    && 0 <= startedAt && startedAt <= receivedAt && receivedAt <= discovery.startedAt
+    && receivedAt - startedAt <= browserPolicyTimeoutMs
+    && events.indexOf(row) < events.indexOf(discovery);
+}
+
 export function targetsContinuousThroughSeal(journal, discovery, initial, terminal) {
   const { events, target } = journal, endedAt = journal.boundaries?.endedAt;
   if (!discovery || !Number.isFinite(endedAt) || events.indexOf(initial) >= events.indexOf(terminal)) return false;
@@ -435,6 +458,13 @@ export class PlatformLifecycle {
     const { targetInfo: t } = await this.cdp.send("Target.getTargetInfo");
     this.target = { target: t.targetId, context: t.browserContextId ?? null, type: t.type };
     if (this.targets) {
+      const observedFrom = performance.now();
+      try {
+        const { arguments: argv } = await boundedSend(this.targets, "Browser.getBrowserCommandLine", undefined, browserPolicyTimeoutMs);
+        if (Array.isArray(argv) && argv.every((arg) => typeof arg === "string"))
+          this.events.push({ event: "browser-bfcache-policy", startedAt: observedFrom, receivedAt: performance.now(),
+            target: this.target.target, context: this.target.context, disabled: backForwardCacheDisabled(argv) });
+      } catch { /* No attestation. Keep argv and browser errors out of the journal. */ }
       const startedAt = performance.now(), params = { discover: true };
       try {
         const result = await boundedSend(this.targets, "Target.setDiscoverTargets", params);
@@ -1277,6 +1307,8 @@ export function validatePlatformRetirement(journal, { realm, retiredAt, observat
   const live = new Map(initial[0].targets.map((t) => [t.target, t]));
   const discovery = unfilteredTargetDiscovery(events, initial[0]);
   if (!discovery) unknown("Unfiltered target discovery acknowledgement absent or out of order");
+  if (!observedBackForwardCacheDisabled(events, target, discovery))
+    unknown("Bounded startup observation that Chromium disabled back-forward cache absent");
   const omnibox = startupOmniboxTarget(journal, initial[0], terminal[0], discovery);
   if (live.size !== initial[0].targets.length || new Set(terminal[0].targets.map((t) => t.target)).size !== terminal[0].targets.length) unknown("Duplicate inventory target identities");
   const inspectTarget = (t) => {
