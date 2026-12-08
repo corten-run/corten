@@ -74,13 +74,13 @@
 //! with the head, a part of one read, however much the client sends; and a body the handler reads
 //! costs one read at a time, of [`READ`] bytes unless the reads fill and the app takes what they
 //! bring in large pieces, when a read is offered up to twice the largest piece taken since the last
-//! read and [`READ_MOST`] at the most; and a buffer that grew before can offer any read more, up to
-//! the head limit where that is larger ([`Inbox`]). A chunk's size line and extensions are counted
-//! and dropped as they are read ([`body::EXTENSIONS`] bytes of extensions in a body, then it
-//! fails), so a body of one-byte chunks, or of extensions alone, holds a read as any other does.
-//! Trailers are kept until the body's end, in a buffer of their own that holds no more than the
-//! app's limit on a head and 100 lines; what the app is given of them is a header map made from
-//! that.
+//! [`Inbox::poll_fill`] and [`READ_MOST`] at the most; and a buffer that grew before can offer any
+//! read more, up to the head limit where that is larger ([`Inbox`]). A chunk's size line and
+//! extensions are counted and dropped as they are read ([`body::EXTENSIONS`] bytes of extensions in
+//! a body, then it fails), so a body of one-byte chunks, or of extensions alone, holds a read as
+//! any other does. Trailers are kept until the body's end, in a buffer of their own that holds no
+//! more than the app's limit on a head and 100 lines; what the app is given of them is a header map
+//! made from that.
 //!
 //! **When an answer cannot be finished.** A body that fails, or panics, before any byte of its
 //! answer has gone ends the connection without that answer: the answers before it are sent, and
@@ -239,22 +239,24 @@ std::thread_local! {
 /// **What it holds.** One read's worth, and a read is made only when what it holds has no more of
 /// what the connection is reading (a head, or a body its app has asked for a piece of). A read is
 /// offered [`FIRST`] bytes at first and about twice as much after each that fills what it was
-/// offered (4 KB, 8 KB and so on), and more than [`READ`] only while the client's bytes are taken
-/// in pieces that large: at most twice the largest piece taken of the read before, up to
-/// [`READ_MOST`]. Those are the sizes room is made for, and a read is offered all the room the
-/// buffer has. An allocation made larger before (for a head, or for larger pieces) can be taken
-/// back whole while nothing else holds a part of it, so a read can be offered all of it, up to
-/// 256 KiB or the head limit, whichever is larger. [`Inbox::poll_fill`] gives it up when the room
-/// left in it is far more than reads now need, or replaces it when a read needs room it cannot take
-/// back, and [`Inbox::settle`] gives up a grown one when the connection waits for a request with
-/// nothing unread (a piece the app still holds keeps its part alive). Under a limit raised past
-/// [`READ_MOST`], a head read can be offered more than that too, up to the limit. So a client that
-/// sends a pipeline of small requests, on a connection whose buffer has not grown, is read [`READ`]
-/// bytes at a time however fast it sends, and what it has sent beyond that waits in the socket.
+/// offered (4 KB, 8 KB and so on), up to [`READ_MOST`]; once pieces have been taken since the last
+/// [`Inbox::poll_fill`], the next is offered at most twice the largest of them, or [`READ`] where
+/// that is more. So reads stay larger than [`READ`] only while the client's bytes are taken in
+/// pieces that large or a head is still coming. Those are the sizes room is made for, and a read is
+/// offered all the room the buffer has. An allocation made larger before (for a head, or for larger
+/// pieces) can be taken back whole while nothing else holds a part of it, so a read can be offered
+/// all of it, up to 256 KiB or the head limit, whichever is larger. [`Inbox::poll_fill`] gives it
+/// up when the room left in it is far more than reads now need, or replaces it when a read needs
+/// room it cannot take back, and [`Inbox::settle`] gives up a grown one when the connection waits
+/// for a request with nothing unread (an allocation stays whole for as long as any piece the app
+/// holds shares it). Under a limit raised past [`READ_MOST`], a head read can be offered more than
+/// that too, up to the limit. So a client that sends a pipeline of small requests, on a connection
+/// whose buffer has not grown, is read [`READ`] bytes at a time however fast it sends, and what it
+/// has sent beyond that waits in the socket.
 ///
 /// **What it keeps.** Its buffer, for as long as the connection lives: the room its client's
 /// requests made it take, [`FIRST`] bytes for one that sends short requests one at a time. One
-/// whose allocation may be more than [`KEPT_READ`] is freed when the connection waits for a
+/// whose allocation may be more than [`KEPT_READ`] is given up when the connection waits for a
 /// request with nothing unread ([`Inbox::settle`]).
 pub(crate) struct Inbox {
     buf: BytesMut,
