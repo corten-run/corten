@@ -14,7 +14,7 @@ import { inspectCampaign } from "./cloud-validation.mjs";
 import { localCompiler, localCompilerMissing } from "./cloud-validation-snapshot.mjs";
 import { absentLaunchLocks, createContradiction, createErroredCustody, failedSetupRetirementFile, readRetainedInvalidLocks, retainedInvalidOwner, verifyCreateErrored, verifyFailedNativeRetirement, verifyFailedSetupRetirement,
   exitOneReadLocks, exitOneTerminalSha256, failedExitOneCandidate, failedExitOneScope, handoffLocks, verifyFailedExitOneRetirement, verifyGroupedPreplanSourceArchive, verifyHistoricalFailedNativeRetirement,
-  verifySettledNativeRetirement, verifyUnusedEvidence } from "./cloud-retirement.mjs";
+  verifyPreplanCollection, verifySettledNativeRetirement, verifyUnusedEvidence } from "./cloud-retirement.mjs";
 
 export const outside = (root, path) => { const r = relative(root, path); return isAbsolute(r) || r === ".." || r.startsWith(`..${sep}`); };
 export function fleetRoot(path, repo) {
@@ -62,11 +62,11 @@ export function windowsProcessStart(pid) {
   if (!result.error && result.status === 0 && !result.stderr && /^[1-9]\d{0,14}$/.test(result.stdout.trim())) return Number(result.stdout.trim());
 }
 
-// The ordinary process handle may be denied for a protected service. Only the
-// historical child reader can use this local, read-only CIM observation.
+// The ordinary process handle may be denied for a protected service.
 function windowsProtectedProcessStart(pid) {
   const root = process.env.SystemRoot;
-  if (!root || !/^[a-z]:[\\/]/i.test(root) || !Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff) return;
+  if (process.platform !== "win32" || !root || !/^[a-z]:[\\/]/i.test(root)
+      || !Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff) return;
   const script = String.raw`
 $ErrorActionPreference = 'Stop'
 Import-Module ([IO.Path]::Combine($PSHOME, 'Modules', 'CimCmdlets', 'CimCmdlets.psd1'))
@@ -102,13 +102,13 @@ function stillSame(first, last) {
 }
 
 // Read historical evidence only. Never acquire or release this owner's custody.
-function reportOwner(pid, locks, processStart, recordedAt = 0, historicalDestroyedAt) {
+function reportOwner(pid, locks, processStart, recordedAt = 0, protectedLookupAfter) {
   try { process.kill(pid, 0); }
   catch (error) {
     if (error.code === "ESRCH") return "absent";
-    if (error.code !== "EPERM" || process.platform !== "win32" || !Number.isFinite(historicalDestroyedAt)) return "busy";
-    if (locks.some((lock) => lock.at > historicalDestroyedAt)) return "busy";
-    recordedAt = Math.max(recordedAt, historicalDestroyedAt);
+    if (error.code !== "EPERM" || process.platform !== "win32" || !Number.isFinite(protectedLookupAfter)) return "busy";
+    if (locks.some((lock) => lock.at > protectedLookupAfter)) return "busy";
+    recordedAt = Math.max(recordedAt, protectedLookupAfter);
     processStart = windowsProtectedProcessStart;
   }
   if (!locks.every((lock) => lock.dated)) return "busy";
@@ -865,19 +865,21 @@ export function recheckSetupAttempt(root, row, successor, { selectedGroup = succ
 // or grants result or deletion authority. The next create must prove absence.
 export function externalFailedHostBinding(fleet, { orphaned = false, stoppedAuditWait = false } = {}) {
   assert.ok(!(orphaned && stoppedAuditWait), "choose one external failure scope");
-  return externalFailureBinding(fleet, { orphaned, stoppedAuditWait });
+  return externalFailureBinding(fleet, { orphaned, stoppedAuditWait }).binding;
 }
 
-export async function collectedPreplanFailureBinding(fleet) {
+export async function collectedPreplanFailureBinding(fleet, { processStart } = {}) {
   const scope = { collectedPreplan: true };
-  const before = externalFailureBinding(fleet, scope);
-  const { local, state, stateSha256 } = readGroup(fleet, before.group);
-  assert.ok(stateSha256 === before.stateSha256, "external pre-campaign state changed during source binding");
-  await verifyGroupedPreplanSourceArchive(local, state);
+  const check = () => externalFailureBinding(fleet, scope, undefined, processStart);
+  const before = check();
+  const { binding } = before;
+  const { local, state, stateSha256 } = readGroup(fleet, binding.group);
+  assert.ok(stateSha256 === binding.stateSha256, "external pre-campaign state changed during source binding");
+  const unchanged = () => assert.ok(isDeepStrictEqual(check(), before), "external pre-campaign custody changed during source binding");
+  await verifyGroupedPreplanSourceArchive(local, state, unchanged);
   // Only receipt issuance opens the archive. Replay and dispatch pin metadata.
-  const after = externalFailureBinding(fleet, scope);
-  assert.ok(isDeepStrictEqual(after, before), "external pre-campaign custody changed during source binding");
-  return after;
+  unchanged();
+  return binding;
 }
 
 function requireAuditWaitCollectionQuery(state) {
@@ -903,7 +905,8 @@ function requireAuditWaitCollectionQuery(state) {
   "external audit wait requires the one unacknowledged read-only unit query");
 }
 
-function externalFailureBinding(fleet, { orphaned, stoppedAuditWait, collectedPreplan }, historical) {
+function externalFailureBinding(fleet, { orphaned, stoppedAuditWait, collectedPreplan }, historical,
+  preplanProcessStart = windowsProcessStart) {
   const { root, manifest, manifestSha256 } = fleet, { round, provider, single } = manifest;
   assert.ok(single && !single.offlineHandoff, "external failure requires a monitored independent attempt");
   const { group, local, state, stateSha256, outcome } = readGroup(fleet, single.group);
@@ -914,7 +917,7 @@ function externalFailureBinding(fleet, { orphaned, stoppedAuditWait, collectedPr
     const { launchSha256: launch, ...proof } = unboundCreateBinding(fleet, { removed: true });
     assert.equal(proof.stateSha256, stateSha256, "external failure state changed");
     const { dropletId: id, actionId } = state.createPending;
-    return { ...proof, launch, id, actionId, nameSha256: digest(state.name), tagSha256: digest(state.tag) };
+    return { binding: { ...proof, launch, id, actionId, nameSha256: digest(state.name), tagSha256: digest(state.tag) } };
   }
   assert.ok(outcome === "busy" && state?.status === "running" && state.control?.monitor?.phase === (orphaned ? "live" : "invalid")
     && (collectedPreplan || !state.archiveSha256 && !state.evidence)
@@ -938,6 +941,25 @@ function externalFailureBinding(fleet, { orphaned, stoppedAuditWait, collectedPr
     "external audit wait cannot supersede a delivery, collection or other custody");
     requireAuditWaitCollectionQuery(state);
   }
+  const batchPath = join(root, ".fleet-operation.lock"), closePath = join(local, "monitor-local-closed.json");
+  const readBatch = () => {
+    if (!historical && !collectedPreplan) return reportBatch(fleet, () => undefined);
+    return present(batchPath) ? lockEvidence(batchPath) : null;
+  };
+  const readOwnerLocks = () => {
+    const batch = readBatch();
+    assert.ok(batch && batch !== "busy", "external failure requires the original stopped batch owner");
+    const { pid, approvalSha256 } = batchLock(batch.bytes);
+    const locks = [];
+    const owner = readRetainedInvalidLocks(local, state, (path) => {
+      const lock = lockEvidence(path);
+      locks.push({ ...lock, path });
+      return lock.bytes;
+    });
+    return { batch, pid, approvalSha256, locks, owner };
+  };
+  const preplanClose = collectedPreplan ? lockEvidence(closePath, 8192) : undefined;
+  const preplanLocks = collectedPreplan ? readOwnerLocks() : undefined;
   const auditDir = `monitor-audit-${group}`, ready = `${auditDir}-ready.json`, delivery = `monitor-delivery-${group}.json`;
   const conflicts = ["monitor-terminal.json", "audit-delivery.lock", "state.json.tmp"];
   if (!collectedPreplan) conflicts.push("results.tgz");
@@ -945,7 +967,21 @@ function externalFailureBinding(fleet, { orphaned, stoppedAuditWait, collectedPr
     assert.ok(["json-api", "mixed-production"].includes(group) && state.id, "orphaned failure requires a bound audit group");
     conflicts.push("monitor-invalid.json", "monitor-local-closed.json", "stream-recovery.lock");
   }
-  const allowedPayload = (name) => collectedPreplan && (name === state.evidence || name === "results.tgz.download");
+  const interruptedFiles = ["failed-native-reservation.json", "failed-native-results.tgz.download"];
+  const interrupted = () => {
+    if (!collectedPreplan) return;
+    const [snapshotPath, downloadPath] = interruptedFiles.map(name => join(local, name));
+    if (!present(snapshotPath) && !present(downloadPath)) return;
+    assert.ok(present(snapshotPath) && present(downloadPath), "interrupted custody requires both retained files");
+    const snapshot = regular(snapshotPath, 1024 * 1024), download = regular(downloadPath, 1);
+    assert.equal(download.length, 0, "interrupted custody download must be empty");
+    return { snapshot, download };
+  };
+  const interruptedBytes = interrupted();
+  const interruptedCustody = interruptedBytes && { reservationSha256: digest(interruptedBytes.snapshot),
+    downloadSha256: digest(interruptedBytes.download) };
+  const allowedPayload = (name) => collectedPreplan && (name === state.evidence || name === "results.tgz.download"
+    || interruptedCustody && interruptedFiles.includes(name));
   const hasConflict = () => conflicts.some((name) => present(join(local, name)))
     || readdirSync(local).some((name) => /^(?:failed-native-|failed-setup-|evidence-|results\.tgz\.)/i.test(name) && !allowedPayload(name)
       || /^monitor-audit-/i.test(name) && !((orphaned || stoppedAuditWait) && [auditDir, ready].includes(name))
@@ -981,22 +1017,11 @@ function externalFailureBinding(fleet, { orphaned, stoppedAuditWait, collectedPr
       assert.ok(registration.host.hostname === state.name && terminal.publicationRevoked === true
         && terminal.remoteTerminal === false, "external pre-campaign monitor differs");
       requirePreplanJournal(local, registration);
+      const prior = interruptedBytes && controllerState(JSON.parse(interruptedBytes.snapshot), round, { priorSelection: true });
+      verifyPreplanCollection(local, state, prior, registration, !historical);
     } else requireUnfinishedJournal(journal, state.control.monitor.id);
   }
-  const batchPath = join(root, ".fleet-operation.lock");
-  const readBatch = () => {
-    if (!historical) return reportBatch(fleet, () => undefined);
-    return present(batchPath) ? lockEvidence(batchPath) : null;
-  };
-  const intent = readLaunchIntent(fleet), batch = readBatch();
-  assert.ok(batch && batch !== "busy", "external failure requires the original stopped batch owner");
-  const { pid, approvalSha256 } = batchLock(batch.bytes);
-  const locks = [];
-  const owner = readRetainedInvalidLocks(local, state, (path) => {
-    const lock = lockEvidence(path);
-    locks.push({ ...lock, path });
-    return lock.bytes;
-  });
+  const intent = readLaunchIntent(fleet), { batch, pid, approvalSha256, locks, owner } = preplanLocks ?? readOwnerLocks();
   assert.ok(owner.pid === pid && approvalSha256 === intent.approvalSha256 && Date.parse(owner.at) <= Date.parse(state.createIntentAt),
     "external failure requires original launch custody");
   const recoveryPath = join(local, "stream-recovery.lock");
@@ -1015,30 +1040,44 @@ function externalFailureBinding(fleet, { orphaned, stoppedAuditWait, collectedPr
     stoppedAuditOwners = () => stoppedOwner(recoveryPid) && stoppedOwner(pid);
     assert.ok(stoppedAuditOwners(), "external audit wait requires both controller owners stopped");
   }
-  // Only replay of an existing external receipt may recognize a reused PID.
-  // The process must be newer than the receipt and every original lock.
-  const stopped = recovery || (historical
+  // This v4 route reads an already closed, unqualified attempt, not a live
+  // retirement. A later process can reuse the ID without acquiring the locks.
+  const preplanStopped = () => {
+    const { recoverAfterMs } = JSON.parse(preplanClose.bytes);
+    assert.ok(preplanClose.sha256 === capture("monitor-local-closed.json", 8192) && Number.isSafeInteger(recoverAfterMs)
+      && recoverAfterMs > 0 && recoverAfterMs <= Date.now(), "external pre-campaign closure differs");
+    const cutoff = Math.max(preplanClose.at, recoverAfterMs, Date.parse(owner.at));
+    return preplanClose.dated && reportOwner(pid, [batch, ...locks], preplanProcessStart, cutoff, cutoff) !== "busy";
+  };
+  const stopped = recovery || (collectedPreplan ? preplanStopped() : historical
     ? reportOwner(pid, [batch, ...locks, historical.receipt], historical.processStart, Date.parse(owner.at)) !== "busy"
     : !retainedInvalidOwner(local, state));
-  if (historical) assert.ok(stopped, "external failure requires the original stopped batch owner");
+  if (historical || collectedPreplan) assert.ok(stopped, "external failure requires the original stopped batch owner");
   if (recovery) assert.ok(stoppedAuditOwners(), "external audit wait custody changed during replay");
-  assert.ok(stopped && (recovery ? locks.every((lock) => stillSame(lock, lockEvidence(lock.path))) : sameChildLocks(local, locks))
-    && sameReportBatch(batch, readBatch())
-    && isDeepStrictEqual(monitorFiles, monitor()) && stateSha256 === readGroup(fleet, group).stateSha256 && !hasConflict(),
+  assert.ok(stopped && (collectedPreplan
+    || (recovery ? locks.every((lock) => stillSame(lock, lockEvidence(lock.path))) : sameChildLocks(local, locks))
+    && sameReportBatch(batch, readBatch()))
+    && isDeepStrictEqual(monitorFiles, monitor()) && stateSha256 === readGroup(fleet, group).stateSha256
+    && isDeepStrictEqual(interruptedBytes, interrupted()) && !hasConflict(),
     "external failure custody changed or recovery is active");
   if (recovery) assert.ok(readLaunchIntent(fleet).sha256 === intent.sha256 && fileHash(fleet.path, 1024 * 1024) === manifestSha256
     && locks.every((lock) => stillSame(lock, lockEvidence(lock.path))) && sameReportBatch(batch, readBatch()),
   "external audit wait custody changed during replay");
   if (collectedPreplan) assert.ok(readLaunchIntent(fleet).sha256 === intent.sha256 && fileHash(fleet.path, 1024 * 1024) === manifestSha256,
     "external pre-campaign launch custody changed");
-  return { round, group, accountId: provider.accountId, id: state.id, manifestSha256, stateSha256, launch: intent.sha256,
+  if (preplanClose) assert.ok(sameChildLocks(local, locks) && sameReportBatch(batch, readBatch())
+    && stillSame(preplanClose, lockEvidence(closePath, 8192)), "external pre-campaign custody changed");
+  const binding = { round, group, accountId: provider.accountId, id: state.id, manifestSha256, stateSha256, launch: intent.sha256,
     batchLockSha256: batch.sha256, operationLockSha256: locks[0].sha256, launchLockSha256: locks[1].sha256, monitorFiles,
+    ...(interruptedCustody ? { interruptedCustody } : {}),
     ...(recovery ? { recoveryLockSha256: recovery.sha256,
       lockIdentitiesSha256: digest(JSON.stringify([batch, ...locks].map(({ sha256, stamp }) => [sha256, stamp.map(String)]))) } : {}),
     nameSha256: digest(state.name), tagSha256: digest(state.tag) };
+  // Compare these across the archive await without changing the v4 receipt.
+  return { binding, lockStamps: preplanClose && [batch, ...locks, preplanClose].map(({ stamp }) => stamp) };
 }
 
-export function readExternalFailedHost(fleet, { processStart = windowsProcessStart } = {}) {
+export function readExternalFailedHost(fleet, { processStart } = {}) {
   const dir = join(fleet.root, "receipts"), path = join(dir, externalFailedHostFile);
   if (!present(path)) return;
   physical(dir);
@@ -1049,7 +1088,8 @@ export function readExternalFailedHost(fleet, { processStart = windowsProcessSta
   const schema = collectedPreplan ? "benchmark-external-failed-host/v4" : stoppedAuditWait ? "benchmark-external-failed-host/v3"
     : orphaned ? "benchmark-external-failed-host/v2" : "benchmark-external-failed-host/v1";
   assert.ok(record?.schema === schema, "external failure schema differs");
-  const binding = externalFailureBinding(fleet, { orphaned, stoppedAuditWait, collectedPreplan }, { processStart, receipt });
+  const { binding } = externalFailureBinding(fleet, { orphaned, stoppedAuditWait, collectedPreplan },
+    { processStart: processStart ?? windowsProcessStart, receipt }, processStart);
   const operatorProofSha256 = record?.operatorProofSha256;
   assert.ok(typeof operatorProofSha256 === "string" && /^[a-f0-9]{64}$/.test(operatorProofSha256), "external failure operator proof required");
   const archiveSha256 = record.archiveSha256;
