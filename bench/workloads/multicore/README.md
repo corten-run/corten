@@ -145,6 +145,33 @@ thread with the same name, for example to resolve an upstream hostname. The
 local API read control used a numeric upstream IP. These observations do not
 establish per-worker utilization or scaling.
 
+## axum + Maud with a bounded Tokio scheduler
+
+For Catalog page and JSON API's `catalog-v1` payload, use the checked-in
+[axum + Maud image](../../fullstack/apps/axum-maud/Dockerfile) and its normal
+`/app/server` command. It uses `#[tokio::main]` without a worker-count override.
+Use the same Tokio 1.54.1 scheduler setting as the Corten candidate:
+`TOKIO_WORKER_THREADS=N` for N = 1, 2, 4 or 8. Set the app quota and affinity
+separately to match N; for example, `--cpus=2 --cpuset-cpus=0-1` for N = 2.
+Use one aggregate 1 GiB app memory limit at every point. Keep
+`PROFILE=catalog-lean` for the page and an empty profile for JSON. Preserve the
+fixture or API source, and account for the API upstream under its own budget.
+
+On the [2026-12-07 source](https://github.com/corten-run/corten/tree/881a67093658e438769bc26f818696ae67466648/bench/fullstack/apps/axum-maud),
+an untimed Linux Docker Desktop control saw one app process and N Tokio
+workers plus the main thread in both samples of all 16 allocation, profile
+and source combinations. The sampled app cgroup quota, effective CPU set,
+hard memory limit and each app thread's affinity matched the intended bounds.
+A known and a missing record returned HTTP 200 and 404 respectively, and the
+shared HTTP source counted the API reads. The control used a numeric upstream
+address; at other settings a Tokio blocking thread can share a worker's name.
+
+This is a new candidate, not a replacement for the existing one-vCPU baseline.
+These are local observations of app threads and representative reads, not
+full Linux host-hierarchy admission, native parity, proof of core utilization
+or scaling measurements. Run the host topology and companion-service checks
+and full parity before timing.
+
 ## Spring Boot with a bounded JVM processor count
 
 For Catalog page and JSON API's `catalog-v1` payload, use the normal Spring

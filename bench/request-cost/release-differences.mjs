@@ -5,6 +5,13 @@ import { cases, prefill, recorded } from "./requests.mjs";
 
 // Only the response observed on this exact published commit, never a fallback on a mismatch.
 const V031 = "907da923b9088fde5f433be20d61613e41d91777";
+const wireChanges = {
+  "prefill-f32": "f87898e654d979a219a98a7892468c02b29a5826",
+  "prefill-f64": "36ff37162a58ec612c5213527c94d47ec57ad6ac",
+  "options-star": "72b3003c35ac7788829633fc53b16482d49d26ab",
+  "connect-tunnel": "72b3003c35ac7788829633fc53b16482d49d26ab",
+  "connect-portless": "72b3003c35ac7788829633fc53b16482d49d26ab",
+};
 const OLD_404 = { status: 404, type: "application/problem+json", body: '{"title":"Not Found","status":404}' };
 const change = (number, title) => ({ title, url: `https://github.com/corten-run/corten/pull/${number}` });
 const targets = change(2635, "Refuse what HTTP/1.1 forbids in targets, CONNECT, chunk lines and empty lines");
@@ -37,7 +44,6 @@ const prior = new Map([
     source: targets,
   }],
 ]);
-const none = new Map();
 const prefillChanges = {
   "prefill-f32": ["gauge", "335545.09", "335545.10"],
   "prefill-f64": ["amount", "0", "0.35"],
@@ -48,20 +54,35 @@ const targetStatus = {
   "connect-portless": "HTTP/1.1 400 Bad Request",
 };
 
-export function differences(base) {
-  if (base === V031) {
-    for (const name of prior.keys()) {
-      const row = cases[name];
-      assert.ok(row && !row.own && !row.turnover && !row.afterPost && !row.before && !row.split &&
-        !row.hosts && !row.accessLog, `${name}: the release oracle only handles ordinary kept requests`);
-    }
+/** Select from source history, before starting either probe. */
+export function historicalPlan(base, head, includes) {
+  if (!includes(V031, base)) return { base: [], head: [] };
+  const hasChange = (name, commit) => includes(wireChanges[name], commit);
+  const old = (commit) => [...prior.keys()].filter((name) => !hasChange(name, commit));
+  const selected = { base: old(base), head: old(head) };
+  assert.ok(selected.head.every((name) => selected.base.includes(name)), "candidate predates a released wire change");
+  if (selected.head.length) {
+    // An unrelated branch is not proof that it retained the exact historical responses.
+    assert.ok(includes(V031, head), "candidate without the expected wire changes does not descend from v0.3.1");
   }
-  return base === V031 ? prior : none;
+  return selected;
 }
 
-export function releaseAnswer(base, side, name, bytes) {
-  const historical = side === "base" && differences(base).get(name);
-  return recorded(name, bytes, historical ? { ...cases[name], ...historical.expected } : cases[name]);
+export function differences(identity) {
+  return new Map(identity.historical.base.filter((name) => !identity.historical.head.includes(name))
+    .map((name) => [name, prior.get(name)]));
+}
+
+export function historicalExpected(name) {
+  const row = cases[name];
+  const turnover = name === "connect-tunnel" || name === "connect-portless" ? "close" : undefined;
+  assert.ok(prior.has(name) && row && !row.own && row.turnover === turnover && !row.afterPost && !row.before && !row.split &&
+    !row.hosts && !row.accessLog, `${name}: unexpected request shape for this release oracle`);
+  return { ...row, ...prior.get(name).expected };
+}
+
+export function releaseAnswer(identity, side, name, bytes) {
+  return recorded(name, bytes, identity.historical[side].includes(name) ? historicalExpected(name) : cases[name]);
 }
 
 const DOCUMENTS = new Set(["page", "page-public", "page-browser", "page-browser-own", "prefill-f32-exact", ...Object.keys(prefillChanges)]);

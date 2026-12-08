@@ -66,7 +66,7 @@ locally. Against its base URL:
 
 ```sh
 docker build -t native-laravel-live:current bench/live/apps/laravel
-node --test bench/live/apps/laravel/test/wire.mjs
+node --test bench/live/apps/laravel/test/wire.mjs bench/live/apps/laravel/test/browser-receipt.test.mjs
 node bench/live/apps/laravel/test/native-limits.mjs BASE
 node bench/live/apps/laravel/test/browser.mjs BASE
 node bench/live/apps/laravel/test/adversarial.mjs BASE
@@ -85,6 +85,9 @@ Browser tests otherwise use real Reverb,
 Livewire HTTP, native morphs, HTTP writes/ACKs and independent DOM/oracle checks.
 `wire.mjs` extracts original native packets without sorting or manufacturing
 events. Browser raw receipts omit signed Livewire snapshots and CSRF material.
+The bounded browser check creates `test/receipts/` on its first successful run and
+writes `browser-raw.jsonl` there. A failed write fails the check. The
+`native-feed` profile does not write that local receipt.
 
 The operator retains the port's original commands, results, failed routed-close
 proof and limits separately from these sources. Those historical app-local

@@ -745,7 +745,7 @@ export function replayDocumentNavigation(e, profile, { observationMs, maxCleanup
       && c.after.at - c.navigation.at <= maxCleanupMs && b.endedAt - b.terminalStartedAt >= observationMs
       && c.landingResources.at - c.navigation.at <= maxCleanupMs && c.terminalResources.document?.path === home, "Unbounded or wrong native cleanup destination/interval");
 
-    const network = reconcileNativeNetwork(e, true);
+    const network = reconcileNativeNetwork(e, true, maxCleanupMs);
     need(network.outcome === "reconciled", network.reasons.join("; "));
     const workers = replayWorkerAbsence(j), peer = replayPeerApplicability(j, workers);
     need(workers.status === "verified" && peer.status === "verified" && peer.applicability === "empty-set",
@@ -1043,7 +1043,7 @@ export function replayJSReplacement(e, profile, { observationMs, maxCleanupMs, a
       && rows.length > 0, "No complete JS journey with native context configuration");
     need(ordered(b.applicationStartedAt, b.terminalStartedAt, b.endedAt, e.requestLedgerEndedAt)
       && b.endedAt - b.terminalStartedAt >= observationMs, "JS replacement native observation is unbounded");
-    const network = lateHome?.network ?? reconcileNativeNetwork(e, false);
+    const network = lateHome?.network ?? reconcileNativeNetwork(e, false, maxCleanupMs);
     need(network.outcome === "reconciled", network.reasons.join("; "));
     const workers = lateHome?.workers ?? replayWorkerAbsence(j), peer = lateHome?.peer ?? replayPeerApplicability(j, workers, network);
     need(workers.status === "verified" && peer.status === "verified" && peer.applicability === "empty-set",
