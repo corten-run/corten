@@ -1304,9 +1304,11 @@ impl<M: Middleware> App<M> {
     /// item 18). It also bounds a chunked body's trailers. This limit is not a connection
     /// memory limit: Corten's own connection can retain a read buffer grown for a previous
     /// body (up to 256 KiB for body reads) while waiting for the rest of the next head.
-    /// [`App::header_timeout`] bounds that wait and [`App::max_connections`] bounds how many
-    /// connections can wait. Raise the head limit for an app whose requests carry more
-    /// (many or large cookies, long query strings); a request also has at most 100 headers.
+    /// [`App::header_timeout`] counts the idle wait after the previous answer flushes, not
+    /// the full time the next head's buffer can be retained.
+    /// [`App::max_connections`] bounds how many connections can wait. Raise the head limit for
+    /// an app whose requests carry more (many or large cookies, long query strings); a request
+    /// also has at most 100 headers.
     pub fn max_request_head(mut self, bytes: usize) -> Self {
         assert!(bytes > 0, "corten: max_request_head is at least 1 byte");
         self.connections.head = bytes;

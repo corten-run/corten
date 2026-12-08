@@ -21,7 +21,7 @@
 //! (`Expect: 100-continue`) is told when the app first asks, and never once any of the answer
 //! is written. Without waiting, [`Conn::pass`] checks whether a body the app dropped ends
 //! within [`PASSED`] bytes and two pieces, so it can keep the connection. The last read
-//! can bring more than the reuse threshold. If the check does not find an end within the
+//! or decoder step can go past the reuse threshold. If the check does not find an end within the
 //! limits, the connection ends with that request's answer, and nothing more is parsed: while
 //! that answer waits, at most [`PASSED`] bytes more are read and dropped, to learn of the client's end or a
 //! reset ([`Conn::poll_left`]): 55,808 bytes read in all, head included, for a short head and a
@@ -1295,9 +1295,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     }
 
     /// Check for the end of a dropped body without waiting. Keep the connection only if the
-    /// body ends within the piece budget and [`PASSED`] bytes. The last read can bring more
-    /// bytes than that. Otherwise the connection ends with this request's answer, which says so
-    /// if its head is not written yet. The remaining bytes are no longer parsed. As in hyper
+    /// body ends within the piece budget and [`PASSED`] bytes. A read or decoder step can
+    /// go past that threshold. Otherwise the connection ends with this request's answer, which
+    /// says so if its head is not written yet. The remaining bytes are no longer parsed. As in hyper
     /// (`poll_drain_or_close_read`), any later reads go through a separate discard path.
     ///
     /// A piece is what had arrived of the body, to the body's end or its chunk's; the line that

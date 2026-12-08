@@ -120,7 +120,9 @@ The head limit bounds the request line and headers, not all memory held by a con
 Corten's own connection can retain a read buffer grown for a previous body while waiting
 for the rest of the next head. Budget for a 256 KiB body read buffer or the configured head
 limit, whichever is larger, per waiting connection, plus other memory such as TLS buffers
-and allocator overhead. The header timeout bounds the wait, not the allocation size.
+and allocator overhead. The next header timeout runs after the preceding answer flushes.
+The buffer can already be retained while that answer is waiting for room to send, so
+the header timeout alone does not bound the full retention time.
 
 In the earlier hyper measurement, 4,000 connections each holding a head just under 32 KiB took
 card-market from 3.4 to 225 MiB (measured, about 57 KiB a connection), and it was still at
@@ -300,11 +302,12 @@ client has sent beyond that waits in the socket, so a handler that reads slowly 
 client back, and a body no handler reads costs the server what came with its head. As with
 hyper, the connection has no body-read timeout of its own. A slow body is bounded by the
 request deadline and any limits the reader sets, but a background task that keeps the body
-unread after the answer can keep the connection open without a body-read deadline. Corten's
-own connection checks an unfinished body for its end without waiting. It keeps the connection
-only if it finds the end within two pieces and 24 KiB. The last read may bring in more bytes
-than the reuse limit allows (item 5 below). If the connection is not kept, it stops parsing
-the body; any read while the answer waits is a separate drain (item 8 below).
+unread after the answer can keep the connection open without a body-read deadline. When the
+app drops the reader of an unfinished body, Corten's own connection checks for its end
+without waiting. It keeps the connection only if it finds the end within two pieces and
+24 KiB. The last socket read or decoder step can go past this reuse threshold (item 5
+below). If the connection is not kept, it stops parsing the body; any read while the
+answer waits is a separate drain (item 8 below).
 
 The [request-cost kit](../../bench/request-cost/README.md#the-cases) has switch-on cases to
 help evaluate the connection. Its `post-own` row is a request with a body, and `get-handed-own`
@@ -366,8 +369,9 @@ answers any other ([below](#host-names)). What differs:
    connection has the same rule, but its reads do not end where hyper's do: hyper's are of
    8 KiB, then 16 KiB and so on, counted from the connection's first byte. Corten counts
    up to two pieces and uses 24 KiB (hyper's first two reads together) as a reuse threshold,
-   not a cap on the bytes returned by the last read. So behind an unread body of more than
-   about 24 KiB, or one that follows 8 KiB of other requests, a connection may be kept with the switch on
+   not a cap on the bytes returned by the last read or consumed by the last decoder step.
+   So behind an unread body of more than about 24 KiB, or one that follows 8 KiB of other
+   requests, a connection may be kept with the switch on
    where it would have been closed with it off, or closed where it would have been kept. Nothing
    is answered twice or out of order, and a client that sends its next request again on a new
    connection, as HTTP has it do when a connection is closed on it, sees no difference. For
