@@ -119,6 +119,23 @@ test("a Node pin bump alone runs every Catalog app, both JSON jobs and both Evid
   }
 });
 
+test("the Live Phoenix Mix inputs do not select unrelated Catalog builds", () => {
+  const live = ["bench/live/apps/phoenix/mix.exs", "bench/live/apps/phoenix/mix.lock"];
+  const catalog = ["bench/fullstack/apps/phoenix/mix.exs", "bench/fullstack/apps/phoenix/mix.lock"];
+  for (const path of live) {
+    assert.deepEqual(selectScope(allApps, [path]), { apps: [], json: false }, path);
+    assert.equal(selectEvidence([path]), true, path);
+    assert.equal(selectKernel([path]), true, path);
+  }
+  assert.deepEqual(selectScope(allApps, [...live, ...catalog]), { apps: ["phoenix"], json: false });
+  const refresh = [...live, ...catalog, "bench/fullstack/server-refresh.md", "changelog.d/branch-bench-phoenix-bandit-1.md"];
+  assert.deepEqual(selectScope(allApps, refresh), { apps: ["corten", "phoenix"], json: true });
+  for (const path of ["bench/live/apps/phoenix/mix.lock.bak", "bench/live/apps/phoenix/Dockerfile",
+    "bench/live/apps/newapp/mix.lock", "bench/live/parity.mjs"]) {
+    assert.deepEqual(selectScope(allApps, [...live, path]), { apps: allApps, json: true }, path);
+  }
+});
+
 test("the Live Laravel Composer lock does not select unrelated Catalog builds", () => {
   const live = "bench/live/apps/laravel/composer.lock";
   const catalog = "bench/fullstack/apps/laravel/composer.lock";
