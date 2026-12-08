@@ -1431,8 +1431,8 @@ three runs:
    A unit not confirmed stopped so is refused, as the clear's refusal is below: the
    launch downloads nothing and leaves the droplet, even one it created.
    It refuses the launch if any journal shows a count step that started in this boot and did not
-   end, or if a journal is unreadable or ends in a cut line. It also refuses if the complete
-   inventory cannot fit in the shell argument for the final check. The refusal preserves the
+   end, or if a journal is unreadable, ends in a cut line, or exceeds the bounded inventory read.
+   The final check compares a SHA-256 digest of the same inventory. The refusal preserves the
    host and its journals. Such a round goes on from a new droplet, or, for a
    count step that started in this boot, after a reboot. From that check until the round's unit
    has acknowledged readiness, the launch holds `/var/lib/corten-bench/launch.lock` on the droplet, a
@@ -1451,7 +1451,7 @@ three runs:
    checkout resumed with `--from` cannot substitute its own guard. A refused guard starts no
    workload and does not acknowledge readiness. Use a current controller for all launches on the
    same host; older controllers do not share this launch reservation. A retained
-   `launch-<round>.lock` from an older controller refuses launch and automatic restart. Verify
+   `launch-<round>.lock` from an older controller refuses launch, collection and automatic restart. Verify
    the old controller and benchmark unit are stopped before clearing that legacy reservation.
    Reuse refuses a different installed or loaded standalone benchmark unit rather than assuming
    it uses the new lock. Use a fresh droplet or independently retire that service before reusing
@@ -1484,8 +1484,12 @@ three runs:
    droplet. The watch (`--collect`, or a launch that waits) takes a round as ended, and downloads
    from its droplet, only when two snapshots of its unit, each its state and queued job from one
    query, one taken before the log is read and one after, agree and read inactive or failed with
-   no job queued; it destroys the droplet only once a snapshot after the download still reads the
-   same (otherwise it leaves it, exit 3). A unit still active, changing, or whose snapshot could not
+   no job queued. Before packaging anything, collection takes the same host reservation as launch
+   and rereads the unit. Another reservation, a different installed or loaded standalone unit,
+   or inability to confirm the checkout gate is free refuses collection. The reservation stays
+   held through the archive and each deletion attempt. A failed or unacknowledged DELETE leaves
+   the reservation for operator reconciliation rather than reopening the host for a new launch.
+   A unit still active, changing, or whose snapshot could not
    be read is watched on (`--collect` leaves it, exit 3). A launch or `--attach` whose watch gives
    up (the droplet stopped answering) downloads and destroys under the same rule: when the unit
    cannot then be confirmed ended, nothing is downloaded and the droplet is left, with how to delete
@@ -1518,10 +1522,9 @@ three runs:
    Without custom `TAR_OPTIONS`, the launcher uses those case-sensitive exclusions for untracked
    files when checking image provenance. Tracked changes, staged changes and untracked files with
    a different case still count.
-   A droplet
-   that does not answer for 15 minutes while `droplet.mjs` waits or collects is power-cycled,
-   with the same effect (the full comparison only; `--collect` gives up, leaving the droplet,
-   only when DigitalOcean cannot be reached either). Either way the step it was in is skipped
+   A droplet that does not answer for 15 minutes during its original attached Fullstack launch
+   can be power-cycled with the same effect. Separate `--attach` and `--collect` commands do not
+   reboot an unresponsive host. If the unit restarts, the step it was in is skipped
    (in the build step, only the app that was building; the full comparison only: `--suite live`
    and `--suite browser` start no further), named in `run.log` and in `summary.json`
    (`skipped`), and its results are partly or

@@ -62,7 +62,7 @@ import { checkCountCollection, countFinish, COUNT_OUTPUT, COUNT_RECEIPT, syncDir
 import { ARCHIVE, pack } from "./pack.mjs";
 import { live } from "../live/apps.mjs";
 import { passesOf } from "./passes.mjs";
-import { browserSuite, clearAfterCustody, countProgressPath, fixtureError, hostOnlyFile, hoursFor, launchGuard, launchGuardPath, launchLock, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, roundNameError, roundOutputTarArgs, parseSnapshot, snapshotsEnded, startSettled, startUnit, steps, takeLaunch, unit, unitSnapshot, uploadedSourceDirty } from "./round.mjs";
+import { browserSuite, clearAfterCustody, collectionFence, countProgressPath, fixtureError, hostOnlyFile, hoursFor, launchGuard, launchGuardPath, launchLock, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, roundNameError, roundOutputTarArgs, parseSnapshot, snapshotsEnded, startSettled, startUnit, steps, takeLaunch, unit, unitSnapshot, uploadedSourceDirty } from "./round.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../..");
@@ -153,9 +153,12 @@ let runTag = null;
 // Whether this run may destroy the droplet when it stops: before the round starts, and once it has
 // ended. A round that is running is never destroyed from here (it goes on by itself).
 let mayDestroy = true;
-// The launch lock this run may hold on the droplet (launch), until it is released.
+// Launch and collection reserve the same host, with distinct tokens.
 const lock = launchLock();
 let lockHeld = false;
+/** @type {string | null} */
+let collectionToken = null;
+let deleteDispatched = false;
 // Whether the launch sent the round's unit its start and did not hear how it went (launch): the
 // round may be running, so the droplet is left as it is, neither collected from nor destroyed.
 let startUnknown = false;
@@ -211,14 +214,13 @@ const destroy = () => {
     // Three tries a minute apart (synchronous: this also runs on SIGINT).
     let deleted = false;
     for (let i = 0; i < 3 && !deleted; i += 1) {
-      if (i) {
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, minute);
-        if (watchedEnd && !stillEnded(watchedEnd, "the failed deletion")) {
-          mayDestroy = false;
-          process.exitCode = 3;
-          return;
-        }
+      if (i) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, minute);
+      if (watchedEnd && !stillEnded(watchedEnd, i ? "the failed deletion" : "the final pre-delete check")) {
+        mayDestroy = false;
+        process.exitCode = 3;
+        return;
       }
+      deleteDispatched = true;
       deleted = run("doctl", ["compute", "droplet", "delete", dropletId, "--force"], { allowFail: true, timeout: minute }).status === 0;
     }
     if (!deleted) console.log(`could not delete droplet ${dropletId}: delete it with doctl compute droplet delete ${dropletId} --force`);
@@ -313,7 +315,9 @@ const download = async (/** @type {string} */ remoteDir, /** @type {string} */ l
   const local = localName === "fullstack" ? fullstackResults : join(here, "..", localName, "results");
   const result = join(local, round);
   mkdirSync(local, { recursive: true });
-  await retry(3, () => remote(`cd ${remoteDir} && mkdir -p results/${round} && (cp ${log} results/${round}/run.log 2>/dev/null || true) && ${hostInfo} > results/${round}/host.txt 2>&1; tar -czf /tmp/results.tgz -C results ${round}`, 5));
+  if (!collectionToken) throw new Error("cannot download without a standalone collection reservation");
+  const fence = collectionFence(lock, collectionToken, unitName);
+  await retry(3, () => remote(`${fence}\ncd ${remoteDir} && mkdir -p results/${round} && (cp ${log} results/${round}/run.log 2>/dev/null || true) && ${hostInfo} > results/${round}/host.txt 2>&1; tar -czf /tmp/results.tgz -C results ${round}`, 5), lockLost);
   if (suite === "fullstack") {
     const diagnostics = join(here, "diagnostics");
     mkdirSync(diagnostics, { recursive: true });
@@ -366,12 +370,16 @@ const downloadAll = async (/** @type {string} */ label, publish = false) => {
 };
 // The ended unit snapshot and (Fullstack only) comparable progress read, or null if either
 // could not be confirmed.
-const readEnded = () => {
-  const r = ssh(`${unitSnapshot(unitName)}\nbefore=$(snap) || exit 1\n${suite === "fullstack" ? progressRead : ""}after=$(snap) || exit 1\nprintf '%s\\n%s\\n' "$before" "$after"`, { quiet: true, allowFail: true });
+const readEnded = (allowUnreadableProgress = false) => {
+  const script = `${unitSnapshot(unitName)}\nbefore=$(snap) || exit 1\n${suite === "fullstack" ? progressRead : ""}after=$(snap) || exit 1\nprintf '%s\\n%s\\n' "$before" "$after"`;
+  const options = { quiet: true, allowFail: true };
+  const r = collectionToken
+    ? remote(`${collectionFence(lock, collectionToken, unitName)}\n${script}`, 2, options)
+    : ssh(script, options);
   if (r.status !== 0) return null;
   const lines = String(r.stdout ?? "").replaceAll("\r", "").split("\n");
   const progress = suite === "fullstack" ? progressRecord(lines.shift()) : null;
-  if (suite === "fullstack" && progress === null) return null;
+  if (suite === "fullstack" && progress === null && !allowUnreadableProgress) return null;
   const [before = "", after = ""] = lines;
   return snapshotsEnded(before, after) ? { snapshot: before.trim(), progress } : null;
 };
@@ -397,7 +405,29 @@ const stillEnded = (/** @type {End | null} */ seen, /** @type {string} */ what) 
   return false;
 };
 
-// Releases this launch's lock on the droplet (round.mjs, releaseLaunch; another launch's is left),
+// The watched unit can look inactive while a second controller is provisioning. Recheck
+// terminal state under an exclusive reservation before collecting any files.
+const reserveCollection = (/** @type {End | null} */ end) => {
+  if (!collectionToken) {
+    const token = `collect-${randomUUID()}`;
+    const r = remote(takeLaunch(lock, token), 2, { quiet: true, allowFail: true });
+    if (r.status !== 0) {
+      console.log(`standalone collection refused on the droplet at ${host}: could not confirm exclusive host custody (exit ${r.status}). Nothing is downloaded or deleted; check the current and legacy reservations before retrying.`);
+      process.exitCode = 3;
+      return false;
+    }
+    collectionToken = token;
+  }
+  watchedEnd ??= end;
+  // Retain a diagnostic archive if the unit agrees but progress could not be read.
+  // Only this admission read allows that; publication and deletion do not.
+  if (suite === "fullstack" && end?.progress === null && sameEnd(end, readEnded(true))) return true;
+  if (stillEnded(end, "taking the collection reservation")) return true;
+  process.exitCode = 3;
+  return false;
+};
+
+// Releases this controller's lock on the droplet (round.mjs, releaseLaunch; others are left),
 // or says how to remove it.
 const releaseLock = async (/** @type {string} */ token) => {
   try {
@@ -725,6 +755,7 @@ const watch = async (/** @type {boolean} */ once) => {
     silentSince ??= Date.now();
     silentPolls += 1;
     if (Date.now() - silentSince < stall || silentPolls < 3) continue;
+    if (collect || attach) throw new Error(`the droplet at ${host} did not answer the watch; this controller has no authority to reboot it`);
     // A network problem here looks the same as a hung droplet: only a droplet that DigitalOcean
     // can be reached past is restarted.
     if (run("doctl", ["account", "get"], { quiet: true, allowFail: true, timeout: minute }).status !== 0) {
@@ -764,7 +795,7 @@ try {
     console.log(state === "running" ? `round ${round} is still running` : `whether round ${round} has ended is not known: the state of ${unitName} or its job queue could not be read, so nothing is downloaded or destroyed`);
     leftRunning();
     process.exitCode = 3;
-  } else {
+  } else if (reserveCollection(end)) {
     // The droplet goes only once its results are here: a download that fails leaves it for the
     // next --collect.
     if (state === "finished") {
@@ -837,8 +868,7 @@ try {
     const why = String(/** @type {any} */ (e).message).split("\n")[0];
     const seen = endedNow();
     if (seen === null) console.log(`the round could not go on (${why}), and ${unitName} on the droplet at ${host} could not be confirmed ended (inactive or failed with no job queued, in two snapshots that agree): it is not ended, or could not be read, so nothing is downloaded and the droplet is left as it is${deleteHint()}`);
-    else {
-      if (suite === "fullstack") watchedEnd ??= seen;
+    else if (reserveCollection(seen)) {
       console.log(`the round could not go on (${why}); ${unitName} reads ended, so downloading what it has`);
       try {
         await downloadAll("partial results (the round did not finish)");
@@ -852,4 +882,6 @@ try {
   throw e;
 } finally {
   destroy();
+  // If a deletion was attempted but not acknowledged, do not reopen the host to launch.
+  if (collectionToken && !deleteDispatched) await releaseLock(collectionToken);
 }

@@ -1434,9 +1434,37 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       const heldPath = join(dirname(lock), reservation);
       symlinkSync("other-controller", heldPath);
       const r = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
-      assert.notEqual(r.status, 0);
+      assert.equal(r.status, 3);
       assert.ok(!r.downloaded && !r.deleted, "the named unit is ended but another controller holds custody");
       assert.equal(readlinkSync(heldPath), "other-controller");
+    });
+    await t.test("collect refuses a peer unit even without a competing launch reservation", () => {
+      const { argv, options } = prepare({ log: done, collect: true });
+      writeFileSync(join(remote, "systemd", "corten-bench-r2.service"), "");
+      const r = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
+      assert.equal(r.status, 3, r.stdout + r.stderr);
+      assert.ok(!r.downloaded && !r.deleted);
+      assert.equal(target(), null, "the refused collector should release only its own reservation");
+    });
+    await t.test("a replacement reservation during download prevents delete and survives cleanup", () => {
+      const { argv, options } = prepare({ log: done, collect: true });
+      const hook = join(root, "replace-during-copy");
+      writeFileSync(hook, `ln -sfT other-controller ${quote(lock)}\n`);
+      options.env.FAKE_COPY_HOOK = hook;
+      const r = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
+      assert.equal(r.status, 3, r.stdout + r.stderr);
+      assert.ok(r.downloaded && !r.deleted);
+      assert.equal(target(), "other-controller");
+    });
+    await t.test("an unanswered collect watch cannot reboot a host", () => {
+      const { argv, options } = prepare({ log: done, collect: true, fast: true, held: "launching",
+        fake: { FAKE_DROP_WATCH: "1", FAKE_DOCTL_ACCOUNT: "1" } });
+      argv.push("--stall", "0.00001");
+      const r = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
+      assert.notEqual(r.status, 0);
+      assert.ok(!r.calls.some((call) => call.startsWith("doctl compute droplet-action power-cycle")));
+      assert.ok(!r.downloaded && !r.deleted);
+      assert.equal(target(), "launching");
     });
     // The control: the unit inactive with no job queued and the log all done is a finished round,
     // downloaded and its droplet destroyed.
@@ -1599,15 +1627,13 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
     assert.ok(!torn.downloaded, "a watch whose reads tore downloaded results");
     assert.equal(torn.status, 3, `${torn.stdout}${torn.stderr}`);
     assert.match(torn.stdout, /round r1 is still running/);
-    // The unit starts after the watch saw it ended and before the droplet would be destroyed: the
-    // results come down, but a snapshot after the download no longer reads as the watch saw it, so
-    // the droplet is left (exit 3).
+    // The unit starts after the watch saw it ended, before the reservation's terminal recheck:
+    // refuse before downloading or deleting.
     const lateStart = collectWith({ fake: { FAKE_FLIP: flips, FAKE_FLIP_AT: "3" } });
     assert.ok(!lateStart.deleted, "a unit that started after the watch saw it end had its droplet deleted");
     assert.equal(lateStart.status, 3, `${lateStart.stdout}${lateStart.stderr}`);
-    assert.match(lateStart.stdout, /downloading the results/);
-    assert.ok(lateStart.downloaded, lateStart.calls.join("\n---\n").slice(0, 2000));
-    assert.match(lateStart.stdout, /corten-bench-r1 on the droplet at 203\.0\.113\.9 could not be confirmed ended after the download/);
+    assert.ok(!lateStart.downloaded);
+    assert.match(lateStart.stdout, /corten-bench-r1 on the droplet at 203\.0\.113\.9 could not be confirmed ended after taking the collection reservation/);
     assert.match(lateStart.stdout, /delete it with doctl compute droplet delete 4242 --force/);
     // The first custody check finds a start queued for the unit (its job waiting): a refusal, as
     // the clear's is, so the droplet this launch created is not destroyed, nothing is cleared,

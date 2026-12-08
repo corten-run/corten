@@ -446,12 +446,7 @@ export const relaunchCustody = (unitName, progressFile, { unitDir = "/etc/system
     `field() { printf '%s\\n' "$1" | tr ' ' '\\n' | sed -n "s/^$2=//p"; }`,
     // A different installed unit may predate the checkout gate. Refuse before provisioning
     // or stopping anything, and check again immediately before clearing.
-    `peers=$(find ${quote(unitDir)} -mindepth 1 -maxdepth 1 -name 'corten-bench-*.service' ! -name ${service} -printf x -quit) || refuse "other installed benchmark units could not be checked"`,
-    `[ -z "$peers" ] || refuse "a different benchmark unit is installed for the shared checkout; use a fresh droplet or independently retire the other unit"`,
-    `loaded=$(systemctl list-units --all --plain --no-legend --no-pager 'corten-bench-*.service') || refuse "other loaded benchmark units could not be checked"`,
-    `while read -r other rest; do`,
-    `  case "$other" in ''|${service}) ;; *) refuse "a different benchmark unit is loaded for the shared checkout; use a fresh droplet or independently retire the other unit" ;; esac`,
-    `done <<< "$loaded"`,
+    ...peerUnitFence(service, unitDir),
     `load=$(systemctl show -p LoadState --value ${service}) || refuse "its load state could not be read"`,
     `case "$load" in`,
     // Nothing to disable or stop; whether something of it still runs is checked below all the same.
@@ -497,8 +492,8 @@ export const relaunchCustody = (unitName, progressFile, { unitDir = "/etc/system
 };
 
 /**
- * Where droplet.mjs holds the host's shared checkout for launch, from its custody check (relaunchCustody)
- * through its unit's start: a symbolic link whose target is the launch's token, made with `ln -sT`,
+ * Where droplet.mjs holds the host's shared checkout during launch or collection:
+ * a symbolic link whose target is the owner's token, made with `ln -sT`,
  * which fails when anything is at the path (without -T, a directory there would get the link
  * inside it), so launches of different rounds cannot both hold it. Outside /bench, which a launch
  * removes, and kept across a reboot.
@@ -605,6 +600,26 @@ export const startSettled = (output) => /^start settled 0$/m.test(output.replace
 export const ownsLaunch = (lock, token) => [
   `[ "$(readlink ${quote(lock)} 2>/dev/null)" = ${quote(token)} ] || { echo "this launch no longer holds ${lock}: another launch may have started since, so this one stops" >&2; exit 4; }`,
   legacyLaunchFence(lock),
+].join("\n");
+
+// A peer installed or loaded for this checkout might not use the current host gate.
+const peerUnitFence = (/** @type {string} */ service, /** @type {string} */ unitDir) => [
+  `peers=$(find ${quote(unitDir)} -mindepth 1 -maxdepth 1 -name 'corten-bench-*.service' ! -name ${service} -printf x -quit) || refuse "other installed benchmark units could not be checked"`,
+  `[ -z "$peers" ] || refuse "a different benchmark unit is installed for the shared checkout; use a fresh droplet or independently retire the other unit"`,
+  `loaded=$(systemctl list-units --all --plain --no-legend --no-pager 'corten-bench-*.service') || refuse "other loaded benchmark units could not be checked"`,
+  `while read -r other rest; do`,
+  `  case "$other" in ''|${service}) ;; *) refuse "a different benchmark unit is loaded for the shared checkout; use a fresh droplet or independently retire the other unit" ;; esac`,
+  `done <<< "$loaded"`,
+];
+
+/** @param {string} lock @param {string} token @param {string} unitName */
+export const collectionFence = (lock, token, unitName) => [
+  ownsLaunch(lock, token),
+  'refuse() { echo "standalone collection refused: $*" >&2; exit 4; }',
+  // Once the new token is installed, a generated unit cannot pass its start guard.
+  // A unit that already passed it would still hold the checkout gate.
+  `flock -nx ${quote(posix.dirname(lock))} true || refuse "a unit may still hold the checkout gate"`,
+  ...peerUnitFence(quote(`${unitName}.service`), "/etc/systemd/system"),
 ].join("\n");
 
 /**
