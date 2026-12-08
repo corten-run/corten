@@ -195,10 +195,13 @@ read|read-release|diagnose)
   }
   output=$builds
   sides=(base head)
+  historical_args=()
   if [ "$mode" = read ]; then
     plan=readings
     if [ "$releasing" = yes ]; then
       changed=$(node "$kit/release.mjs" changed "$builds")
+      common_historical=$(node "$kit/release.mjs" matching-historical "$builds")
+      if [ -n "$common_historical" ]; then historical_args=(--historical-v031 "$common_historical"); fi
       rm -f -- "$output/release-complete" "$output/release-readings" "$output/release-answers" "$output/release-reading.tmp"
       node "$kit/release.mjs" plan "$builds" > "$output/$plan"
     else
@@ -289,7 +292,7 @@ read|read-release|diagnose)
         fi
         [ -n "$binary" ] || continue
         if [ "$releasing" = yes ]; then
-          if ! digests=$(within node "$kit/count.mjs" "$binary" --cpu "$cpu" --answers "$builds/$side/answers" --cases "$group" --answer-digests "$release_id" < /dev/null); then
+          if ! digests=$(within node "$kit/count.mjs" "$binary" --cpu "$cpu" --answers "$builds/$side/answers" --cases "$group" --answer-digests "$release_id" "${historical_args[@]}" < /dev/null); then
             echo "::warning::not every answer from $side"
             return 1
           fi
@@ -357,12 +360,14 @@ read|read-release|diagnose)
       out=$output/$side/$file
       stdout=$out
       if [ "$releasing" = yes ]; then stdout=$output/release-reading.tmp; fi
+      answer_args=()
+      if [ "$script" = count.mjs ]; then answer_args=("${historical_args[@]}"); fi
       for attempt in 1 2; do
         echo "$(date +%T) $side $file, attempt $attempt"
         if [ "$releasing" = yes ]; then binary=$(release_probe "$side"); fi
         status=0
         # shellcheck disable=SC2086 # the options are words
-        within node "$kit/$script" "$binary" --cpu "$cpu" $options > "$stdout" 2> "$out.said" < /dev/null || status=$?
+        within node "$kit/$script" "$binary" --cpu "$cpu" $options "${answer_args[@]}" > "$stdout" 2> "$out.said" < /dev/null || status=$?
         if [ "$status" = 0 ]; then
           if [ "$releasing" = yes ]; then
             digest=$(sha256sum < "$stdout")

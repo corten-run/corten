@@ -16,7 +16,7 @@ import { RUNS, STOPPED, allocatorReport, compare, declared, figure, over, readin
 import { WARM, median } from "./figures.mjs";
 import { REFUSAL } from "./own-http1.mjs";
 import * as release from "./release.mjs";
-import { differences, releaseAnswer } from "./release-differences.mjs";
+import { differences, historicalPlan, releaseAnswer } from "./release-differences.mjs";
 import { cases, postReadBounds } from "./requests.mjs";
 import { assembleShards, buildSeconds, compilerVersion, restoreProbes, sealShard } from "./shards.mjs";
 import { POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
@@ -182,7 +182,9 @@ const readMeasured = "Read from the description: `Request path: measured`, at li
 /** The verdict's line of a table. @param {string} markdown */
 const verdict = (markdown) => /** @type {string} */ (markdown.split("\n").find((line) => line.startsWith("**")));
 
-const RELEASE = { tag: "v0.3.1", base: "907da923b9088fde5f433be20d61613e41d91777", head: "a".repeat(40), kit: "b".repeat(40) };
+const HISTORICAL = ["prefill-f32", "prefill-f64", "options-star", "connect-tunnel", "connect-portless"];
+const RELEASE = { tag: "v0.3.1", base: "907da923b9088fde5f433be20d61613e41d91777", head: "a".repeat(40),
+  kit: "b".repeat(40), historical: { base: HISTORICAL, head: [] } };
 const { releaseReadings, releaseReport } = release;
 const legacy = (name) => {
   if (!name.startsWith("prefill-")) {
@@ -209,8 +211,10 @@ function releaseBuilds(t, { baseOwn = false, headOwn = true, baseGet = null, hea
     writeFileSync(join(paths[side], "own-http1"), capability);
     writeFileSync(join(paths[side], "sha256"), createHash("sha256").update(built).digest("hex") + "\n");
   }
-  for (const name of differences(identity.base).keys()) {
-    writeFileSync(join(paths.base, "answers", name + ".http"), legacy(name));
+  for (const side of ["base", "head"]) {
+    for (const name of identity.historical[side]) writeFileSync(join(paths[side], "answers", name + ".http"), legacy(name));
+  }
+  for (const name of differences(identity).keys()) {
     if (name.startsWith("connect-")) {
       const extra = name === "connect-tunnel" ? "content-type: text/plain; charset=utf-8\r\n" : "";
       const captured = answer(name).toString("latin1").replace("\r\ndate:", `\r\n${extra}vary: accept-encoding\r\ndate:`);
@@ -234,7 +238,7 @@ function releaseBuilds(t, { baseOwn = false, headOwn = true, baseGet = null, hea
   if (headGet) writeFileSync(join(paths.head, "count-get.json"), printed("count-get.json", headGet));
   beforeAnswers(paths);
   const { collectionId } = release.beginReleaseReadings(root, identity);
-  const historic = [...differences(identity.base).keys()];
+  const historic = [...differences(identity).keys()];
   const groups = [
     ["historical", historic],
     ["kept", names.filter((name) => !historic.includes(name) && !cases[name].turnover)],
@@ -251,7 +255,7 @@ function releaseBuilds(t, { baseOwn = false, headOwn = true, baseGet = null, hea
     }
   }
   const record = join(root, "release-readings");
-  const rows = releaseReadings(identity.base).flatMap(({ file }) => ["base", "head"].map((side) => {
+  const rows = releaseReadings(identity).flatMap(({ file }) => ["base", "head"].map((side) => {
     const sum = createHash("sha256").update(readFileSync(join(paths[side], file))).digest("hex");
     return `${collectionId} ${side} ${file} ${sum}\n`;
   }));
@@ -259,20 +263,49 @@ function releaseBuilds(t, { baseOwn = false, headOwn = true, baseGet = null, hea
   return { root, ...paths, collectionId, seal: () => release.sealRelease(root, identity, collectionId) };
 }
 
-test("the release tag alone selects the five exact historical answers, not the ordinary PR oracle", () => {
-  const changed = ["prefill-f32", "prefill-f64", "options-star", "connect-tunnel", "connect-portless"];
-  assert.deepEqual([...differences(RELEASE.base).keys()], changed);
-  assert.deepEqual(releaseReadings(RELEASE.base), readings().filter(({ expect }) => !changed.includes(expect.case)));
-  assert.deepEqual(releaseReadings(RELEASE.head), readings());
-  for (const name of changed) {
+test("history distinguishes a patch, a mixed successor, and a main-line candidate before any response", () => {
+  const { base, head } = RELEASE;
+  const includes = (kind) => (marker, commit) => marker === base ? commit === base || kind !== "main"
+    : commit === head && (kind === "main" || (kind === "mixed" && marker.startsWith("f87898e654")));
+  assert.deepEqual(historicalPlan(base, head, includes("patch")), { base: HISTORICAL, head: HISTORICAL });
+  assert.deepEqual(historicalPlan(base, head, includes("mixed")), { base: HISTORICAL, head: HISTORICAL.slice(1) });
+  assert.deepEqual(historicalPlan(base, head, includes("main")), RELEASE.historical);
+  assert.throws(() => historicalPlan(base, head, (_marker, commit) => commit === base), /candidate predates/);
+  assert.throws(() => historicalPlan(base, head, (marker, commit) => marker === base && commit === base), /does not descend/);
+});
+
+test("the release plan selects exact answers without changing the ordinary oracle", () => {
+  assert.deepEqual([...differences(RELEASE).keys()], HISTORICAL);
+  assert.deepEqual(releaseReadings(RELEASE), readings().filter(({ expect }) => !HISTORICAL.includes(expect.case)));
+  const patch = { ...RELEASE, historical: { base: HISTORICAL, head: HISTORICAL } };
+  assert.deepEqual(releaseReadings(patch), readings());
+  for (const name of HISTORICAL) {
     const old = legacy(name);
-    assert.equal(releaseAnswer(RELEASE.base, "base", name, old).why, null);
-    assert.equal(releaseAnswer(RELEASE.base, "head", name, answer(name)).why, null);
-    assert.notEqual(releaseAnswer(RELEASE.base, "head", name, old).why, null);
-    assert.notEqual(releaseAnswer(RELEASE.head, "base", name, old).why, null);
-    assert.notEqual(releaseAnswer(RELEASE.base, "base", name, answer(name)).why, null);
-    assert.notEqual(releaseAnswer(RELEASE.base, "base", name, Buffer.concat([old, Buffer.from("x")])).why, null);
+    assert.equal(releaseAnswer(RELEASE, "base", name, old).why, null);
+    assert.equal(releaseAnswer(RELEASE, "head", name, answer(name)).why, null);
+    assert.notEqual(releaseAnswer(RELEASE, "head", name, old).why, null);
+    assert.equal(releaseAnswer(patch, "head", name, old).why, null);
+    assert.notEqual(releaseAnswer(patch, "head", name, answer(name)).why, null);
+    assert.notEqual(releaseAnswer(RELEASE, "base", name, answer(name)).why, null);
+    assert.notEqual(releaseAnswer(patch, "head", name, Buffer.concat([old, Buffer.from("x")])).why, null);
   }
+});
+
+test("a compatible patch seals, replays and counts the cases that keep the old answers", (t) => {
+  const identity = { ...RELEASE, historical: { base: HISTORICAL, head: HISTORICAL } };
+  const at = releaseBuilds(t, { identity, headOwn: false });
+  at.seal();
+  const report = release.sealedReleaseReport(at.root, identity);
+  assert.deepEqual(report.casesCompared.filter((name) => HISTORICAL.includes(name)), HISTORICAL);
+  for (const name of HISTORICAL) {
+    const expected = readings().filter(({ expect }) => expect.case === name);
+    assert.ok(expected.length);
+    for (const { file } of expected) assert.ok(report.readings.some((row) => row.file === file && row.base && row.head));
+  }
+  assert.throws(() => release.sealedReleaseReport(at.root, RELEASE), /different builds/);
+  assert.throws(() => releaseBuilds(t, {
+    identity, headOwn: false, beforeAnswers: ({ head }) => writeFileSync(join(head, "answers", "prefill-f32.http"), answer("prefill-f32")),
+  }), /head prefill-f32: not the body/);
 });
 
 test("a published maintenance-branch tag and a newer main candidate bind as exact separate commits", (t) => {
@@ -305,7 +338,7 @@ test("a published maintenance-branch tag and a newer main candidate bind as exac
   const bind = (candidate) => run(process.execPath, [join(checkout, "release.mjs"), "pair", "v0.3.1", candidate]);
   const result = bind(head);
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(JSON.parse(result.stdout), { tag: "v0.3.1", base, head, kit: head });
+  assert.deepEqual(JSON.parse(result.stdout), { tag: "v0.3.1", base, head, kit: head, historical: { base: [], head: [] } });
   const out = join(at, "builds");
   const bin = join(out, "bin");
   mkdirSync(bin, { recursive: true });
@@ -343,7 +376,7 @@ test("the release report keeps every equivalent reading and explains exclusions 
   assert.ok(report.casesCompared.includes("prefill-f32-exact"));
   assert.equal(report.notCompared.find((row) => row.case === "connect-tunnel").answers.length, 2);
   assert.deepEqual(report.notCompared.find((row) => row.case === "get-own").unavailable, ["base"]);
-  assert.equal(report.readings.length, releaseReadings(RELEASE.base).length);
+  assert.equal(report.readings.length, releaseReadings(RELEASE).length);
   assert.equal(report.readings.find((row) => row.file === "count-get-own.json").base, null);
   assert.ok(report.readings.find((row) => row.file === "count-get-own.json").head.median > 0);
 });
@@ -408,7 +441,7 @@ test("an answer replaced before sealing cannot pass as the other build's equival
 });
 
 test("repeat instruction counts that disagree on the same binary are not regressions or silent equivalence", (t) => {
-  const identity = { ...RELEASE, base: "c".repeat(40) };
+  const identity = { ...RELEASE, base: "c".repeat(40), historical: { base: [], head: [] } };
   for (const [base, head, inconsistent] of [
     [20_000, 21_000, true], [21_000, 20_000, true], [20_000, 20_400, undefined], [20_000, 20_000, undefined],
   ]) {
@@ -543,7 +576,7 @@ test("a reading omitted for a historical wire difference cannot appear in a rele
 test("intentional release wire differences cannot hide unrelated headers or body content", (t) => {
   const header = (text) => text.replace("\r\ndate:", "\r\nx-example: unexpected\r\ndate:");
   for (const [name, change] of [
-    ...[...differences(RELEASE.base).keys()].map((name) => [name, header]),
+    ...[...differences(RELEASE).keys()].map((name) => [name, header]),
     ["prefill-f32", (text) => text.replace('lang="en"', 'lang="de"')],
   ]) {
     const at = releaseBuilds(t, { beforeAnswers({ head }) {
@@ -577,7 +610,7 @@ test("release comparisons normalize only build markers proved by each side's pag
   }
   const at = releaseBuilds(t, { beforeAnswers: markPages });
   assert.deepEqual(releaseReport(at.root, RELEASE).buildMarkerDifferences.map((row) => row.case), ["page"]);
-  const identity = { ...RELEASE, base: "c".repeat(40) };
+  const identity = { ...RELEASE, base: "c".repeat(40), historical: { base: [], head: [] } };
   const identical = releaseBuilds(t, { baseOwn: true, sameProbe: true, identity, beforeAnswers: markPages });
   assert.throws(identical.seal, /page: identical probes produced different answers/);
   for (const alter of [
