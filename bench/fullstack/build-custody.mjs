@@ -1,0 +1,73 @@
+import { randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { quote } from "./round.mjs";
+
+const BOOT = "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}";
+const prefix = (/** @type {string} */ checkout) => `${checkout}.fullstack-custody-`;
+const busy = "another Fullstack process holds custody of this checkout";
+export const ROUND_BUILD_TICKET = "BENCH_FULLSTACK_BUILD_TICKET";
+export const ROUND_BUILD_ARG = "--round-build";
+export class BuildCustodyError extends Error {}
+
+// The lock is outside the tree a launch may clear. A known Linux reboot invalidates
+// the live exclusion, not the direct-build marker or the managed progress journal.
+function lockPath(/** @type {string} */ checkout) {
+  let boot = "local";
+  if (process.platform === "linux") {
+    try { boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(); }
+    catch { throw new BuildCustodyError("could not read the Fullstack host boot ID"); }
+    if (!new RegExp(`^${BOOT}$`).test(boot)) throw new BuildCustodyError("invalid Fullstack host boot ID");
+  }
+  return prefix(checkout) + boot;
+}
+
+export function takeBuildCustody(/** @type {string} */ checkout) {
+  const lock = lockPath(checkout);
+  try { mkdirSync(lock); }
+  catch (e) {
+    if (/** @type {NodeJS.ErrnoException} */ (e).code === "EEXIST") throw new BuildCustodyError(busy);
+    throw e;
+  }
+  return lock;
+}
+
+const handoff = (/** @type {string} */ round, /** @type {string} */ app, /** @type {string} */ token) =>
+  JSON.stringify([round, app, token]);
+
+export function offerBuild(/** @type {string} */ lock, /** @type {string} */ round, /** @type {string} */ app) {
+  const token = randomUUID();
+  writeFileSync(join(lock, "build"), handoff(round, app, token), { flag: "wx", mode: 0o600 });
+  return token;
+}
+
+export function acceptBuild(/** @type {string} */ checkout, /** @type {string} */ round, /** @type {string} */ app) {
+  const lock = lockPath(checkout), token = process.env[ROUND_BUILD_TICKET];
+  try {
+    if (!token || readFileSync(join(lock, "build"), "utf8") !== handoff(round, app, token)) throw new Error();
+    // A ticket is for one build, even if two children see the same journal.
+    mkdirSync(join(lock, "used"));
+  } catch {
+    throw new BuildCustodyError("build has no unused handoff from the owning Fullstack round");
+  }
+}
+
+export function settleBuild(/** @type {string} */ lock) {
+  unlinkSync(join(lock, "build"));
+  try { rmdirSync(join(lock, "used")); }
+  catch (e) { if (/** @type {NodeJS.ErrnoException} */ (e).code !== "ENOENT") throw e; }
+}
+
+/** Hold the same lock across observation and clear, with no release until the shell settles. */
+export function withBuildCustody(/** @type {string} */ checkout, /** @type {string} */ script) {
+  return `(
+    IFS= read -r boot </proc/sys/kernel/random/boot_id && [[ "$boot" =~ ^${BOOT}$ ]] ||
+      { echo 'could not read the Fullstack host boot ID' >&2; exit 4; }
+    lock=${quote(prefix(checkout))}"$boot"
+    mkdir -- "$lock" || { echo '${busy}' >&2; exit 4; }
+    (${script})
+    status=$?
+    rmdir -- "$lock" || exit 4
+    exit "$status"
+  )`;
+}

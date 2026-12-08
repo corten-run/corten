@@ -1870,9 +1870,15 @@ three runs:
     next app. A direct build writes `.build-pending` in the round's results directory before
     changing Docker. It keeps the marker if the client is lost or its cleanup is unconfirmed.
     A direct retry, unattended reset or droplet relaunch refuses that marker rather than using
-    a completed result or a reboot of the client as proof about Docker. This is not a lock
-    between distinct rounds on one Docker host. Reconcile the work on the original Docker host
-    before clearing its marker or starting more work there. An unattended deadline or signal
+    a completed result or a reboot of the client as proof about Docker. A lock beside the checkout
+    excludes competing local builds, round runners and relaunch clearing in that checkout.
+    A managed child needs a single-use handoff from the owning runner, not just its progress line.
+    Refusing custody leaves the progress journal unchanged. A Linux reboot releases the live
+    exclusion but is not proof about a direct build. This does not coordinate other checkouts
+    sharing Docker. After a crash, reconcile the work on its original Docker host before
+    clearing its marker or the sibling `<checkout>.fullstack-custody-<boot-id>` directory
+    (`local` instead of a boot ID on other platforms). Never clear a live worker's custody.
+    An unattended deadline or signal
     also stops the round before reset: reaping the
     client does not prove that a daemon-side build container ended. The unattended build step
     records its boot ID before any app starts. Restarting or relaunching the same round cannot

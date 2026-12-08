@@ -1,7 +1,7 @@
 // Tests for builds.mjs: node --test bench/fullstack/builds.test.mjs (npm run check runs it).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { dirname } from "node:path";
 import { join } from "node:path";
@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { parse as parseYaml } from "yaml";
 import { allApps } from "./apps.mjs";
+import { offerBuild, ROUND_BUILD_TICKET, settleBuild, takeBuildCustody, withBuildCustody } from "./build-custody.mjs";
 import { buildImageId, buildRow, cargoBuilds, changeOf, contextOf, copyFilter, crateCost, dockerfileOf, oomKills, compiledIn, ranARun, ranSteps, readStep, rebuildTimeoutMs, recipes, runChange, rustcPasses, sourceDockerfile, stepScript, timingUnits, touchThen } from "./builds.mjs";
 import { JOURNALED_BUILD_ARG, PENDING_DIRECT_BUILD, calls, compiledFirst, idleMinutes } from "./round.mjs";
 import { imageBuildTimeoutMs as catalogBuildTimeoutMs } from "../catalog/contract.mjs";
@@ -1340,8 +1341,10 @@ test("standalone build steps consume the exact images emitted by their predecess
   skip: process.platform === "win32" ? "the fake Docker command uses a POSIX executable shim" : false,
 }, () => {
   const root = mkdtempSync(join(tmpdir(), "corten-build-images-"));
+  /** @type {string | undefined} */
+  let held;
   try {
-    const files = ["scripts/fixture-git.mjs", ...["build", "builds", "apps", "conformance", "inventory", "edge", "round", "count-perf"]
+    const files = ["scripts/fixture-git.mjs", ...["build", "builds", "build-custody", "apps", "conformance", "inventory", "edge", "round", "count-perf"]
       .map((module) => `bench/fullstack/${module}.mjs`)];
     for (const file of files) {
       const target = join(root, file);
@@ -1499,10 +1502,10 @@ if (a[0] === "container") console.log(512);
     }
     const journal = join(fullstack, "results-managed.progress");
     const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
-    const invoke = (extra = []) => {
+    const invoke = (/** @type {string[]} */ extra = [], /** @type {string | undefined} */ ticket = undefined) => {
       writeFileSync(trace, "");
       return spawnSync(process.execPath, [join(fullstack, "build.mjs"), "managed", "gin", "1", ...extra],
-        { cwd: root, env, encoding: "utf8", timeout: 20_000 });
+        { cwd: root, env: ticket === undefined ? env : { ...env, [ROUND_BUILD_TICKET]: ticket }, encoding: "utf8", timeout: 20_000 });
     };
     const recorded = `t start build ${boot}\nt build gin\n`;
     for (const progress of ["", recorded.trimEnd(), recorded.replace("build gin", "build axum-maud")]) {
@@ -1513,9 +1516,32 @@ if (a[0] === "container") console.log(512);
     }
     writeFileSync(journal, recorded);
     assert.match(invoke().stderr, /build container custody is unresolved/);
-    const child = invoke([JOURNALED_BUILD_ARG]);
+    const withoutTicket = invoke([JOURNALED_BUILD_ARG]);
+    assert.equal(withoutTicket.status, 4, withoutTicket.stderr);
+    assert.match(withoutTicket.stderr, /no unused handoff/);
+    held = takeBuildCustody(root);
+    const direct = invoke();
+    assert.equal(direct.status, 4, direct.stderr);
+    assert.match(direct.stderr, /another Fullstack process holds custody/);
+    assert.ok(!readFileSync(trace, "utf8").includes('"build"'));
+    assert.ok(!existsSync(join(fullstack, "results", "managed", "build.json")));
+    const clear = spawnSync("bash", ["-c", withBuildCustody(root, "printf cleared")], { encoding: "utf8", timeout: 5_000 });
+    assert.equal(clear.status, 4, clear.stderr);
+    assert.equal(clear.stdout, "");
+    const ticket = offerBuild(held, "managed", "gin");
+    const child = invoke([JOURNALED_BUILD_ARG], ticket);
     assert.equal(child.status, 0, child.stderr);
-    assert.equal(JSON.parse(readFileSync(join(fullstack, "results", "managed", "build.json"), "utf8")).gin.complete, true);
+    const result = join(fullstack, "results", "managed", "build.json");
+    const saved = readFileSync(result, "utf8");
+    assert.equal(JSON.parse(saved).gin.complete, true);
+    const duplicate = invoke([JOURNALED_BUILD_ARG], ticket);
+    assert.equal(duplicate.status, 4, duplicate.stderr);
+    assert.match(duplicate.stderr, /no unused handoff/);
+    assert.ok(!readFileSync(trace, "utf8").includes('"build"'));
+    assert.equal(readFileSync(result, "utf8"), saved);
+    settleBuild(held);
+    rmdirSync(held);
+    held = undefined;
     assert.equal(existsSync(join(fullstack, "results", "managed", PENDING_DIRECT_BUILD)), false);
     const refusal = run("malformed", { ...env, BAD_BUILD: "1" });
     assert.equal(refusal.row.complete, false);
@@ -1531,7 +1557,10 @@ if (a[0] === "container") console.log(512);
     assert.match(old.stderr, /The saved round has missing or different build inputs/);
     assert.ok(!readFileSync(trace, "utf8").includes('"build"'));
     assert.equal(readFileSync(legacy, "utf8"), original);
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally {
+    if (held !== undefined) rmSync(held, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("a context is copied whatever its own directory is named, without the entries it skips", () => {

@@ -47,13 +47,14 @@
 // only with the same recorded inputs. Needs Docker with cgroup v2.
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
 import { tier, viaEdge } from "./apps.mjs";
+import { acceptBuild, BuildCustodyError, ROUND_BUILD_ARG, takeBuildCustody } from "./build-custody.mjs";
 import { buildImageId, buildRow, cargoBuilds, changeOf, contextOf, crateCost, median, oomKills, readStep, recipes, rustcPasses, sourceDockerfile, stepScript, timingUnits, touchThen } from "./builds.mjs";
 import { HALT_BUILD_EXIT, JOURNALED_BUILD_ARG, PENDING_DIRECT_BUILD, journalOwnsBuild, unfinishedBuildStart } from "./round.mjs";
 
@@ -61,7 +62,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, "..", "..");
 const args = process.argv.slice(2);
 const journaled = args.at(-1) === JOURNALED_BUILD_ARG;
-if (journaled) args.pop();
+const handedOff = journaled || args.at(-1) === ROUND_BUILD_ARG;
+if (handedOff) args.pop();
 const [round = "r1", appsArg = Object.keys(recipes).join(","), runsArg = "3"] = args;
 const runs = Number(runsArg);
 if (!Number.isSafeInteger(runs) || runs < 1) throw new Error("runs must be a positive integer");
@@ -129,10 +131,12 @@ function claimBuild() {
     let boot = null;
     try { boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(); } catch {}
     if (!journalOwnsBuild(progress, boot, appsArg)) throw new UnconfirmedBuildContainer("build is not bound to this boot's unattended journal");
-    return null;
-  }
-  if ((progress.length && !progress.endsWith("\n")) || unfinishedBuildStart(progress) !== null) {
+  } else if ((progress.length && !progress.endsWith("\n")) || unfinishedBuildStart(progress) !== null) {
     throw new UnconfirmedBuildContainer(pendingMessage);
+  }
+  if (handedOff) {
+    acceptBuild(repo, round, appsArg);
+    return null;
   }
   mkdirSync(buildDir, { recursive: true });
   const token = `direct-build/v1 ${randomUUID()}\n`;
@@ -491,9 +495,12 @@ function build(/** @type {string} */ name, /** @type {string} */ source) {
   if (!entry.failed && dockerRebuildApps.includes(name)) spawnSync(process.execPath, [join(here, "docker-rebuild.mjs"), round, name, String(runs)], { stdio: "inherit" });
   if (!entry.failed && r.ra) spawnSync(process.execPath, [join(here, "rust-analyzer.mjs"), round, name], { stdio: "inherit" });
 }
+/** @type {string | undefined} */
+let custody;
 try {
   const names = appsArg.split(",");
   for (const name of names) if (!Object.hasOwn(recipes, name)) throw new Error(`no build recipe for ${name}`);
+  if (!handedOff) custody = takeBuildCustody(repo);
   const token = claimBuild();
   let source;
   try {
@@ -507,10 +514,11 @@ try {
   for (const name of names) build(name, source);
   if (token !== null) releaseBuild(token);
 } catch (e) {
-  if (!(e instanceof UnconfirmedBuildContainer)) throw e;
+  if (!(e instanceof UnconfirmedBuildContainer || e instanceof BuildCustodyError)) throw e;
   console.error(e.message);
   process.exitCode = HALT_BUILD_EXIT;
 } finally {
+  if (custody !== undefined) rmdirSync(custody);
   try { if (scratch) rmSync(scratch, { recursive: true, force: true }); }
   catch (e) {
     if (process.exitCode !== HALT_BUILD_EXIT) throw e;

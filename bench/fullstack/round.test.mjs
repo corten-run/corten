@@ -10,6 +10,7 @@ import { pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
 import { allApps as apps } from "./apps.mjs";
+import { takeBuildCustody } from "./build-custody.mjs";
 import { admitCount, beginCount, checkCountCollection, countFinish, countIdentity, readCount } from "./count-admission.mjs";
 import { acknowledgments, countRow, measurePerfCounts, parsePerCpuCounts, parsePerfCounts, passEvents, perfCountArgs, perfProbeArgs, PROBE_SETS, probeVerdict, runBounded, selectedCpus, UnconfirmedPerf } from "./count-perf.mjs";
 import { maxPasses } from "./passes.mjs";
@@ -796,7 +797,7 @@ test("droplet.mjs on a reused droplet holds the round's launch from its custody 
     const fullstack = join(tree, "bench", "fullstack");
     mkdirSync(join(fullstack, "fixtures"), { recursive: true });
     mkdirSync(join(tree, "bench", "live"));
-    for (const file of ["droplet.mjs", "apps.mjs", "conformance.mjs", "inventory.mjs", "pack.mjs", "passes.mjs", "round.mjs", "count-perf.mjs", "count-admission.mjs"]) copyFileSync(join(import.meta.dirname, file), join(fullstack, file));
+    for (const file of ["droplet.mjs", "apps.mjs", "build-custody.mjs", "conformance.mjs", "inventory.mjs", "pack.mjs", "passes.mjs", "round.mjs", "count-perf.mjs", "count-admission.mjs"]) copyFileSync(join(import.meta.dirname, file), join(fullstack, file));
     writeFileSync(join(fullstack, "trend.mjs"), `import { writeFileSync } from "node:fs";
 if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROGRESS_AFTER_PUBLISH, "t finished " + "0".repeat(32) + "\\n");`);
     copyFileSync(join(import.meta.dirname, "..", "live", "apps.mjs"), join(tree, "bench", "live", "apps.mjs"));
@@ -2011,17 +2012,30 @@ test("an unattended build restart requires a changed boot and no unresolved dire
     mkdirSync(dirname(pending), { recursive: true });
     for (const [first, direct] of [[boot, false], [other, true], [other, false]]) {
       if (direct) writeFileSync(pending, "");
-      writeFileSync(progressFile, `t boot\nt start build ${first}\nt build corten\n`);
-      const child = spawnSync(process.execPath, [join(here, "run-all.mjs"), "r1", "10", "build", "build", "--unattended"], {
+      const original = direct ? "t boot\nt start bui" : `t boot\nt start build ${first}\nt build corten\n`;
+      writeFileSync(progressFile, original);
+      const run = () => spawnSync(process.execPath, [join(here, "run-all.mjs"), "r1", "10", "build", "build", "--unattended"], {
         cwd: here, encoding: "utf8", timeout: 20_000,
         env: { PATH: `${root}:${dirname(process.execPath)}`, DOCKER_CALLS: marker, HOME: root, TMPDIR: root,
           BENCH_APP_CPUS: "1", BENCH_APPS: "corten", BENCH_API_CONTAINER: "fixture-api" },
       });
+      if (direct) {
+        const held = takeBuildCustody(root);
+        try {
+          const contender = run();
+          assert.equal(contender.status, 1, contender.stdout + contender.stderr);
+          assert.match(contender.stdout, /another Fullstack process holds custody/);
+          assert.ok(!existsSync(marker), "a second unattended round cannot reset Docker");
+          assert.equal(readFileSync(progressFile, "utf8"), original);
+        } finally { rmdirSync(held); }
+      }
+      const child = run();
       const progress = readFileSync(progressFile, "utf8");
       assert.ok(!existsSync(rebuilt), "the previously started app was not built again");
       if (direct) {
         assert.equal(child.status, 1, child.stdout + child.stderr);
         assert.match(child.stdout, /build container custody is unresolved/);
+        assert.equal(progress, original, "custody refusal must not repair or append to a torn journal");
         assert.ok(!existsSync(marker), "a known reboot of a journaled build does not settle a direct build");
         assert.equal(readFileSync(pending, "utf8"), "");
         const clearGuard = `${noPendingDirectBuild(join(here, "results"))}\nprintf cleared`;
@@ -2029,6 +2043,10 @@ test("an unattended build restart requires a changed boot and no unresolved dire
         assert.equal(attempt.status, 4, attempt.stderr);
         assert.equal(attempt.stdout, "");
         rmSync(pending);
+        const stillTorn = run();
+        assert.equal(stillTorn.status, 1, stillTorn.stdout + stillTorn.stderr);
+        assert.match(stillTorn.stdout, /line cut short/);
+        assert.equal(readFileSync(progressFile, "utf8"), original);
         const otherRound = join(here, "results", ".other", PENDING_DIRECT_BUILD);
         mkdirSync(dirname(otherRound));
         symlinkSync(join(root, "not-created"), otherRound);

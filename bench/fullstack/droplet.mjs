@@ -52,6 +52,7 @@
 // droplet that stops answering for --stall minutes while this waits or collects is power-cycled,
 // which does the same.
 import { spawnSync } from "node:child_process";
+import { withBuildCustody } from "./build-custody.mjs";
 import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { hostname } from "node:os";
@@ -530,8 +531,9 @@ const launch = async () => {
     // as the first did and only reads, so a unit that started again since refuses (round.mjs,
     // clearAfterCustody).
     const noDirectBuild = noPendingDirectBuild("/bench/bench/fullstack/results");
-    const clear = `${noDirectBuild}\n${from ? "mkdir -p /bench" : "rm -rf /bench && mkdir -p /bench"} && rm -f ${suiteDir}/results-${round}.progress`;
-    await custodyStep(() => retry(3, () => remote(clearAfterCustody({ lock, token, custody: relaunchCustody(unitName, progressFile, { observe: true }), expected: String(custody.stdout ?? ""), clear }), 2, { quiet: true }), lockLost));
+    const clear = `${from ? "mkdir -p /bench" : "rm -rf /bench && mkdir -p /bench"} && rm -f ${suiteDir}/results-${round}.progress`;
+    const checkedClear = clearAfterCustody({ lock, token, custody: relaunchCustody(unitName, progressFile, { observe: true }), expected: String(custody.stdout ?? ""), clear });
+    await custodyStep(() => retry(3, () => remote(withBuildCustody("/bench", `${noDirectBuild}\n${checkedClear}`), 2, { quiet: true }), lockLost));
     if (!resumeFullstack) {
       await retry(3, () => scp(tarball, `root@${host}:/bench/src.tgz`));
       remove(tarball);
