@@ -3174,9 +3174,9 @@ installs them without replacing an existing file only after that check. A
 different include layout, a `Match` block, an unsupported directive spelling,
 an earlier drop-in or an unsuccessful check warns but does not fail cloud-init.
 The hook does not reload SSH or remove a published drop-in.
-Host state records `sshKeepalive: "browser-5s"` for new monitored Browser
-allocations and `sshKeepalive: true` for the original 10-second policy, including
-existing Browser hosts. Retirement binds the corresponding create payload,
+Host state records `sshKeepalive: "browser-5s"` for new monitored Browser and
+JSON API allocations and `sshKeepalive: true` for the original 10-second policy.
+Retirement binds the corresponding saved create payload,
 not whether the listener applied it. Offline handoff and benchmark job, packer
 and unit bytes are unchanged.
 
