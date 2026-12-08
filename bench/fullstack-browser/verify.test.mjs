@@ -391,7 +391,7 @@ async function documentFixture(profile, check, {
   try {
     base = await listen(server);
     const source = await listen(upstream);
-    browser = await chromium.launch({ headless: true });
+    browser = await chromium.launch({ headless: true, args: ["--enable-automation"] });
     let faultCount = 0;
     if (leptosFault) {
       const create = browser.newContext.bind(browser);
@@ -630,6 +630,13 @@ test("complete native no-JS document journey survives strict export and independ
     assert.equal(cell.outcome, "captured", [...e.failures, ...e.gaps].join("; "));
     assert.equal(cell.qualificationPassed, true);
     assert.equal(e.documentNavigationProof.outcome, "proved");
+    const cleanup = e.nativeCleanup;
+    assert.equal(cleanup.outcome, "unsupported", "The obsolete realm cannot supply the DOM probe");
+    assert.equal(cleanup.retired.owned, null);
+    assert.equal(cleanup.retired.probeAvailable, false);
+    assert.equal(cleanup.probe, null);
+    assert.equal(e.platformCleanupProof.outcome, "proved");
+    assert.equal(e.platformCleanupProof.terminalProbe.outcome, "context-not-found");
     assert.equal(e.lateHomeTail, undefined);
     const { f, projected, report } = savedDocumentFixture(t, cell, app, profile);
     assert.deepEqual(report.diagnostics, []);
@@ -650,6 +657,21 @@ test("complete native no-JS document journey survives strict export and independ
     assert.deepEqual(replayed.derived, { requestOutcome: "reconciled", upstreamOutcome: "reconciled",
       retirement: profile.steps.slice(1).map((step) => ({ action: step.id, outcome: "proved" })), noJS: "classified" });
     assert.deepEqual(treeHashes(f.folder), before);
+    for (const [name, remove, reason] of [
+      ["old unique-context receipt", (raw) => {
+        raw.platformLifecycle.events = raw.platformLifecycle.events.filter((row) =>
+          row.event !== "unique-context-read-probe" || row.realm !== cleanup.before.realm);
+      }, /Bounded terminal unique-context-not-found receipt absent/],
+      ["landing document inventory", (raw) => {
+        raw.platformLifecycle.documents = raw.platformLifecycle.documents.filter((row) => row.realm !== cleanup.after.realm);
+      }, /lacks.*parser|parser observation not bound/],
+    ]) {
+      const raw = structuredClone(e);
+      remove(raw);
+      const proof = replayDocumentNavigation(raw, profile, settings);
+      assert.equal(proof.outcome, "unknown", name);
+      assert.match(proof.reason, reason, name);
+    }
     delete e.nativeCleanup.landingSettledAt;
     f.save(false); // Leave the successful projection; the raw clock receipt no longer supports it.
     const tampered = await f.check();
@@ -1058,6 +1080,9 @@ test("JS document replacement qualifies independently of same-document retiremen
     assert.equal(cell.qualificationPassed, true);
     assert.equal(e.documentNavigationProof, undefined, "No-JS path must not run");
     assert.equal(e.lateHomeTail, undefined);
+    assert.equal(e.platformCleanupProof.outcome, "proved");
+    assert.equal(e.nativeCleanup.retired.owned, null);
+    assert.equal(e.nativeCleanup.probe, null);
     const actions = profile.steps.slice(1).filter((s) => s.kind !== "filter").map((s) => s.id);
     assert.deepEqual(e.jsDocumentNavigationProof, { outcome: "proved", reason: null, actions, cleanup: true });
     const { f, projected, report } = savedDocumentFixture(t, cell, app, profile);
@@ -1083,7 +1108,16 @@ test("JS document replacement qualifies independently of same-document retiremen
     assert.ok(!replayed.blocked.some((r) => /DOM\/probe cleanup proof unavailable|replacement unproved/.test(r)));
     assert.deepEqual(treeHashes(f.folder), before);
     for (const [name, remove] of [
+      ["missing startup cache policy", (r) => { r.platformLifecycle.events = r.platformLifecycle.events.filter((v) => v.event !== "browser-bfcache-policy"); }],
+      ["cache not disabled", (r) => { r.platformLifecycle.events.find((v) => v.event === "browser-bfcache-policy").disabled = false; }],
       ["old context terminal probe", (r) => { r.platformLifecycle.events = r.platformLifecycle.events.filter((v) => v.event !== "unique-context-read-probe"); }],
+      ["landing parser observation", (r) => { r.platformLifecycle.documents = r.platformLifecycle.documents.filter((v) => v.realm !== r.nativeCleanup.after.realm); }],
+      ["landing native network completion", (r) => {
+        const rows = r.platformLifecycle.events, loader = r.platformCleanupProof.replacement.commit.loader;
+        const document = rows.find((v) => v.event === "Network.requestWillBeSent" && v.type === "Document" && v.loader === loader);
+        assert.ok(document);
+        r.platformLifecycle.events = rows.filter((v) => v.request !== document.request || v.event !== "Network.loadingFinished");
+      }],
       ["landing settlement", (r) => { delete r.nativeCleanup.landingSettledAt; }],
       ["clean terminal landing", (r) => { delete r.nativeCleanup.terminalResources; }],
       ["request membership", (r) => { r.nativeCleanup.requests.pop(); }],
