@@ -891,15 +891,16 @@ rules something out.
    Firefox 157 and WebKit 27.2.
 
 19. <a id="choice-head-size"></a>**A request's head may be 32 KiB unless the app raises it, and connections stay unbounded.**
-   In the original measurements, hyper's ceiling was its read buffer, about 400 KiB, so a client that sends large heads and
-   never finishes them held that much per connection for the header timeout: 4,000 of them took
-   card-market to 913 MiB of its 1 GiB. 32 KiB matches nginx's limit (four 8 KiB buffers, no line
-   over 8 KiB) and Kestrel's for headers (with 8 KiB more for its request line), and it holds what
-   Corten itself sends: its cookie (`corten-zone`) and headers (`corten`, the notice) are a few
-   hundred bytes, as is a route's URL. A head that reaches the limit before it ends, or ends past
-   it, is refused, as is one with more than 100 header lines, mostly with an empty 431 (a 400
-   where the parser finds it malformed first, a 501 where a method longer than any registered one
-   fills the limit); a head within the limit whose target is over 65,534 bytes gets 414, and
+   In the original measurements, hyper's ceiling was its read buffer, about 400 KiB, so a client
+   that sends large heads and never finishes them held that much per connection for the header
+   timeout: 4,000 of them took card-market to 913 MiB of its 1 GiB. 32 KiB matches nginx's limit
+   (four 8 KiB buffers, no line over 8 KiB) and Kestrel's for headers (with 8 KiB more for its
+   request line), and it holds what Corten itself sends: its cookie (`corten-zone`) and headers
+   (`corten`, the notice) are a few hundred bytes, as is a route's URL. A head that reaches the
+   limit before it ends, or ends past it, is refused, as is one with more than 100 header lines,
+   mostly with an empty 431 (a 400 where the parser finds it malformed first, a 501 where a method
+   longer than any registered one fills the limit); a well-formed head within the limit and 100
+   header lines whose target is over 65,534 bytes gets 414, and
    [the app guide](guide/app.md#cortens-own-connection) gives further refusals of a head. These
    refusals never reach the app and carry none of its headers, and a client still sending the rest
    of a head may see the connection reset instead, since the connection drains only briefly before
