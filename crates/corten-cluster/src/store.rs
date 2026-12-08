@@ -195,7 +195,9 @@ impl Write {
             self.tx.rollback().await?;
             return Err("a feed upsert key must match its row id".into());
         }
-        let seq = if changes.is_empty() { None } else { Some(append(&mut self.tx, &self.feed, changes).await?) };
+        let seq = if changes.is_empty() { None } else {
+            Some(append(&mut self.tx, &self.feed, encode_changes(changes)?).await?)
+        };
         let committed_at = now_ms();
         if let Some(idem) = &self.idempotency_key {
             sqlx::query("UPDATE corten_idempotency SET seq = $2, committed_at = $3 WHERE key = $1")
@@ -210,10 +212,16 @@ impl Write {
     }
 }
 
+// Keep the generic serializer separate from the async transaction; inlining it into commit
+// made the ordinary multi-row path take more instructions.
+#[inline(never)]
+fn encode_changes<T: Row>(changes: &[Change<'_, T>]) -> Result<String, serde_json::Error> {
+    serde_json::to_string(changes)
+}
+
 /// Takes the feed's next sequence number and stores the patch in the outbox. The body is
 /// `corten::feed::patch_json`'s exact shape with the sequence filled in by Postgres.
-async fn append<T: Row>(conn: &mut PgConnection, feed: &str, changes: &[Change<'_, T>]) -> Result<u64, Error> {
-    let changes = serde_json::to_string(changes)?;
+async fn append(conn: &mut PgConnection, feed: &str, changes: String) -> Result<u64, Error> {
     let seq: Option<i64> = sqlx::query_scalar(
         "WITH next AS (UPDATE corten_feeds SET seq = seq + 1 WHERE key = $1 RETURNING seq, generation),
               saved AS (
