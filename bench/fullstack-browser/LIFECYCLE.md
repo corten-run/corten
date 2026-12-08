@@ -126,6 +126,13 @@ its digest to the dispatch and commit. No raw URL is retained. The native dispat
 the start of exactly one original action or cleanup window and the matching document response;
 the cancellation must be received within that window. The attempt must match that phase's
 observed document and loader. An outgoing item cannot supply Home's icon even after the click.
+For Leptos same-document Home, the existing parser and history proof can bind the live Home
+URL to the original HTTP commit. The icon's document digest, frame and loader must match that
+transition on the continuously live default context. Its earliest possible native dispatch
+must be after the history event was received, and its cancellation must be received by the
+existing after-cleanup checkpoint within the cleanup deadline. A matching URL or an earlier
+history event alone is not enough. This accounts for a browser-only attempt, not what scheduled
+it or an HTTP request.
 For a replacement Home, new captures can bind one exact late icon cancellation received during
 the existing native landing observation, after Playwright settlement but before terminal observation
 and the original cleanup deadline. This adds no wait, changes no action or ordinary network cutoff,
