@@ -953,7 +953,7 @@ function externalFailureBinding(fleet, { orphaned, stoppedAuditWait, collectedPr
     assert.ok(present(snapshotPath) && present(downloadPath), "interrupted custody requires both retained files");
     const snapshot = regular(snapshotPath, 1024 * 1024), download = regular(downloadPath, 1);
     assert.equal(download.length, 0, "interrupted custody download must be empty");
-    verifyInterruptedPreplanProbe(local, state, controllerState(JSON.parse(snapshot), round));
+    verifyInterruptedPreplanProbe(local, state, controllerState(JSON.parse(snapshot), round, { priorSelection: true }), !historical);
     return { reservationSha256: digest(snapshot), downloadSha256: digest(download) };
   };
   const interruptedCustody = interrupted();

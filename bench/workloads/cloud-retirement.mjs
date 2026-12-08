@@ -1234,15 +1234,25 @@ export function verifyFailedNativeReservation(state, prior, grouped) {
 
 // Only readExternalFailedHost's pre-campaign custody path uses this. It
 // independently checks the original owners and exact retirement receipt.
-export function verifyInterruptedPreplanProbe(local, state, prior) {
-  const grouped = preplanGroup(local, state, (dir, saved) => groupedFailureEvidence(dir, saved, () => {}));
-  verifyFailedNativeReservation(state, prior, grouped);
+export function verifyInterruptedPreplanProbe(local, state, prior, issuing) {
+  verifyFailedNativeReservation(state, prior, true);
   const appended = state.control.ledger.slice(prior.control.ledger.length), row = appended[0];
-  const expected = digest(`set -euo pipefail\n${failedNativeScript(state, null, null, grouped)}\n`);
   assert.ok(appended.length === 1 && row.localTerminal === true && row.code === 0
     && !row.request.seal && row.request.epoch === "collection" && row.request.invocation.channel === "ssh"
-    && row.request.invocation.deadlineMs === 11 * 60000 && row.request.invocation.requestSha256 === expected,
+    && row.request.invocation.deadlineMs === 11 * 60000,
   "interrupted custody requires exactly one acknowledged pre-campaign probe and no download command");
+  const originalDownload = digest(JSON.stringify([`root@${state.ip}:/bench/results.tgz`, join(local, "results.tgz.download")]));
+  assert.ok(prior.control.ledger.every(({ request: { epoch, invocation } }) => epoch !== "collection"
+    || (invocation.channel === "sftp" ? invocation.requestSha256 === originalDownload
+      : invocation.channel === "ssh" && invocation.requestSha256 !== row.request.invocation.requestSha256)),
+  "interrupted custody reservation contains earlier custody activity");
+  // The already issued receipt binds both small files and the full state.
+  // Do not regenerate a historical command using today's workload registry.
+  if (issuing) {
+    const grouped = preplanGroup(local, state, (dir, saved) => groupedFailureEvidence(dir, saved, () => {}));
+    const expected = digest(`set -euo pipefail\n${failedNativeScript(state, null, null, grouped)}\n`);
+    assert.equal(row.request.invocation.requestSha256 === expected, true, "interrupted custody probe command differs");
+  }
 }
 
 export function verifyFailedNativeCustody(local, state, capture, grouped, requireRetirement = false) {

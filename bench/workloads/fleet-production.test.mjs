@@ -504,8 +504,9 @@ function interruptDownload(slot, group, round) {
   return { local, savePath, state, download, lock };
 }
 
-async function futureCatalogController() {
+async function futureCatalogController(changedGroup = "catalog-page") {
   const files = ["group-continuation.mjs", "fleet-verify.mjs", "cloud-contract.mjs", "fleet.mjs"];
+  if (changedGroup === "json-api") files.push("cloud-options.mjs", "cloud-remote.mjs", "cloud-retirement.mjs");
   const aliases = new Map(files.map((file) => {
     const original = new URL(file, import.meta.url).href;
     return [original, original + "?future-catalog-roster"];
@@ -524,8 +525,13 @@ async function futureCatalogController() {
       if (url === aliases.get(new URL("cloud-contract.mjs", import.meta.url).href)) {
         const roster = "group, contractSha256: contractSha256(group), apps: selectedApps(group),";
         assert.equal(source.split(roster).length, 2);
-        source = source.replace(roster, `group, contractSha256: group === "catalog-page" ? "9".repeat(64) : contractSha256(group),
+        source = source.replace(roster, `group, contractSha256: group === ${JSON.stringify(changedGroup)} ? "9".repeat(64) : contractSha256(group),
     apps: group === "catalog-page" ? [...selectedApps(group), "topcoat"] : selectedApps(group),`);
+      }
+      if (changedGroup === "json-api" && url === aliases.get(new URL("cloud-remote.mjs", import.meta.url).href)) {
+        const generate = "export function remoteFiles(state) {";
+        assert.equal(source.split(generate).length, 2);
+        source = source.replace(generate, generate + '\n  if (state.group === "json-api") throw new Error("historical replay must not generate the probe");');
       }
       return { format: "module", source, shortCircuit: true };
     },
@@ -533,6 +539,7 @@ async function futureCatalogController() {
   // Fleet's continuation import happens on demand, so the test owns the hook.
   try {
     return { controller: await import(aliases.get(new URL("group-continuation.mjs", import.meta.url).href)),
+      verify: await import(aliases.get(new URL("fleet-verify.mjs", import.meta.url).href)),
       fleet: await import(aliases.get(new URL("fleet.mjs", import.meta.url).href)), close: () => hook.deregister() };
   } catch (error) { hook.deregister(); throw error; }
 }
@@ -1223,10 +1230,12 @@ function externalFailureFixture(p) {
 test("collected pre-campaign failure binds an interrupted custody download without reopening its archive at admission",
   { timeout: 40000 }, async (t) => {
     const group = "json-api", round = "r20", source = "b".repeat(40);
-    const p = fixture(t, "ssh-late", group);
+    const p = fixture(t, "ssh-late", group, { path: [group, group, `groups-${round}`, "failed-native-reservation.json"],
+      retainedReceipt: true, group, round: "r21" });
     p.deps.plan = (options, deps) => productionPlan(options, { ...deps, roleCheck: () => [] });
     fs.writeFileSync(path.join(p.h.base, "index.json"), "[]");
-    const { old, local, state, receiptFile } = await externalFailureFixture(p).seed(group, round, false, false,
+    const { seed, prepare, approve } = externalFailureFixture(p);
+    const { old, local, state, receiptFile } = await seed(group, round, false, false,
       undefined, { collectedPreplan: true, source });
     const fleet = readFleet(old, round), bind = () => collectedPreplanFailureBinding(fleet);
     const prior = path.join(local, "failed-native-reservation.json");
@@ -1256,6 +1265,16 @@ test("collected pre-campaign failure binds an interrupted custody download witho
     fs.writeFileSync(prior, " " + original);
     assert.throws(() => readExternalFailedHost(fleet), /binding/);
     fs.writeFileSync(prior, original);
+    const packed = JSON.parse(original);
+    packed.control.ledger.push({ request: controlRequest(packed, "scp",
+      [`root@${packed.ip}:/bench/failed-native-custody.tgz`, partial], 15 * 60000, "collection"), localTerminal: true, code: 0 });
+    fs.writeFileSync(prior, JSON.stringify(packed));
+    packed.control.ledger.push({ ...row, request: controlRequest(packed, "ssh",
+      [failedNativeScript(state, null, null, scope)], 11 * 60000, "collection") });
+    fs.writeFileSync(stateFile, JSON.stringify(packed));
+    await assert.rejects(bind, /earlier custody activity/);
+    fs.writeFileSync(prior, original);
+    fs.writeFileSync(stateFile, saved);
     const originalRequest = row.request.invocation.requestSha256;
     row.request.invocation.requestSha256 = "f".repeat(64);
     fs.writeFileSync(stateFile, JSON.stringify(state));
@@ -1273,6 +1292,19 @@ test("collected pre-campaign failure binds an interrupted custody download witho
       fs.renameSync(path.join(local, name), path.join(p.h.temp, name));
     const admission = await continuationAdmission(p.h.base, group, { repo: p.h.repo });
     assert.equal(admission.rows.find(item => item.group === group).outcome, "external-failed-needs-census");
+    const future = await futureCatalogController("json-api");
+    try {
+      assert.throws(() => future.verify.readFleet(old, round), /selection|contract/);
+      const historical = future.verify.readFleet(old, round, { priorSelection: true });
+      assert.equal(future.verify.readExternalFailedHost(historical).collectedPreplan, true);
+    } finally { future.close(); }
+    assert.equal(await prepare("r21", group), 3);
+    assert.equal(await fleetMain(await approve("r21", group), p.deps), 2);
+    assert.notEqual(fs.readFileSync(prior, "utf8"), original, "fixture changed the snapshot after create intent");
+    assert.deepEqual(p.events().filter(({ boundary, method }) => boundary === "provider" && method !== "GET"), []);
+    const successor = JSON.parse(fs.readFileSync(path.join(p.h.base, `${group}--r21`, group, "groups-r21", "state.json")));
+    assert.equal(successor.status, "reserved");
+    assert.equal(successor.createIntentAt, undefined);
   });
 
 for (const mode of ["renamed old host", "absent", "receipt at dispatch", "old launch at dispatch", "old manifest at dispatch"]) test(
