@@ -1427,6 +1427,17 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       assert.ok(!r.deleted, `${what}: deleted the droplet`);
       assert.match(r.stdout, /droplet 203\.0\.113\.9 is left as it is/, what);
     }
+    // An ended unit from a previous attempt does not prove that the shared host is idle.
+    for (const reservation of ["launch.lock", "launch-r2.lock"]) await t.test(`collect refuses ${reservation}`, () => {
+      const { argv, options } = prepare({ log: done, collect: true, fast: true });
+      mkdirSync(dirname(lock));
+      const heldPath = join(dirname(lock), reservation);
+      symlinkSync("other-controller", heldPath);
+      const r = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
+      assert.notEqual(r.status, 0);
+      assert.ok(!r.downloaded && !r.deleted, "the named unit is ended but another controller holds custody");
+      assert.equal(readlinkSync(heldPath), "other-controller");
+    });
     // The control: the unit inactive with no job queued and the log all done is a finished round,
     // downloaded and its droplet destroyed.
     const finished = (() => { const { argv, options } = prepare({ log: done, collect: true }); return outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 })); })();
