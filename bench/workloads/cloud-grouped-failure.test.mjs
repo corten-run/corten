@@ -1056,18 +1056,20 @@ test("r175 sealed Browser exit one retires without qualifying and is bound at co
   const marker = join(h.local, saved.evidence, "exit-code"), markerBytes = readFileSync(marker);
   writeFileSync(marker, "2\n");
   try {
-    await assert.rejects(admit("fullstack-browser"), /retirement is not verified/);
-    (await admit("mixed-production")).recheck();
+    const report = await verifyFleet({ root: f.root, round: f.measuredRound, commit: f.measured }, deps);
+    assert.equal(report.groups[0].error, "group-evidence-invalid", "reporting still requires the original exit marker");
+    (await admit("fullstack-browser")).recheck();
   } finally { writeFileSync(marker, markerBytes); }
-  // The retained payload can live offline. Launch admission for a different
-  // group must neither open the archive nor walk the extraction.
+  // Either successor can launch with the failed payload offline.
   const payloads = [join(h.local, "results.tgz"), join(h.local, saved.evidence)];
   for (const path of payloads) renameSync(path, path + ".offline");
   try {
     const offline = await admit("mixed-production");
     assert.deepEqual(offline.subject.exitOneRetirements, mixed.subject.exitOneRetirements);
     offline.recheck();
-    await assert.rejects(admit("fullstack-browser"), /ENOENT|retirement is not verified/);
+    const offlineBrowser = await admit("fullstack-browser");
+    assert.deepEqual(offlineBrowser.subject, browser.subject);
+    offlineBrowser.recheck();
     changeSeal();
     try {
       await assert.rejects(admit("mixed-production"), /retirement is not verified/);
@@ -1097,7 +1099,7 @@ test("r175 sealed Browser exit one retires without qualifying and is bound at co
     try { await assert.rejects(admit("mixed-production"), /retirement is not verified/); }
     finally { writeFileSync(h.statePath, before); writeFileSync(receipt, original); }
     const rejected = (await verifyFleet({ root: f.root, round: f.measuredRound, commit: f.measured }, deps)).groups[0];
-    assert.notEqual(rejected.outcome, "native-failed-retired");
+    assert.equal(rejected.error, "group-evidence-invalid", "reporting still requires the archived payload");
   } finally {
     for (const path of payloads) renameSync(path + ".offline", path);
   }
@@ -1497,25 +1499,6 @@ test("exit-one approval binds the jointly observed terminal campaign and seal", 
   const repeated = await admit("mixed-production");
   assert.notEqual(JSON.stringify(repeated.subject), JSON.stringify(approved.subject), "jointly changed terminal must invalidate approval");
   assert.throws(() => approved.recheck(), /retirement changed/);
-});
-
-test("Browser can retry after exit-one retirement with the prior payload offline", async (t) => {
-  const { f, preview, retire, deps } = await handoffFixture(t, {
-    exitOne: true, browserExitOne: true, measuredSource: browserMeasuredSource,
-  });
-  assert.equal(await retire(await preview()), 1);
-  const { h } = f, root = dirname(f.root);
-  const admit = () => continuationAdmission(root, "fullstack-browser", { repo: h.repo, inspect: deps.inspect });
-  const approved = await admit();
-  for (const path of [join(h.local, "results.tgz"), join(h.local, h.saved().evidence)])
-    renameSync(path, path + ".offline");
-  const offline = await admit();
-  assert.deepEqual(offline.subject, approved.subject);
-  offline.recheck();
-  const report = await verifyFleet({ root: f.root, round: f.measuredRound, commit: f.measured }, deps);
-  assert.equal(report.groups[0].error, "group-evidence-invalid", "strict reporting still requires the archive");
-  replaceTerminal(h.local);
-  assert.throws(() => offline.recheck(), /retirement changed/);
 });
 
 test("the production child refuses changed exit-one custody after the successor fleet intent", async (t) => {
