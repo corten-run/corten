@@ -4,7 +4,7 @@ set -euo pipefail
 # Runner-local only. Neither native runner receives different build arguments.
 recipe=bench/fullstack/apps/leptos/Dockerfile
 context=${recipe%/*}
-buildkit=moby/buildkit@sha256:c5f8862f52499773af85bc07695b2379ef08e8002352b0df2c4864c91d78dabe
+buildkit=moby/buildkit@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c # v0.35.1
 platform=linux/amd64
 
 key() {
