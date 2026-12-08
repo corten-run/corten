@@ -119,8 +119,8 @@
 //! [`LINES_KEPT`] lines is freed there too) and the header map of the last answer, emptied, with
 //! the room that answer's headers made it take.
 //!
-//! **What it does not do**: open a `CONNECT` tunnel, send an answer's trailers (they are
-//! dropped, and `Trailer` with them), or send a custom reason phrase (`hyper::ext::ReasonPhrase`).
+//! **What it does not do**: send an answer's trailers (they are dropped, and `Trailer` with
+//! them), or send a custom reason phrase (`hyper::ext::ReasonPhrase`).
 
 mod apart;
 pub(crate) mod body;
@@ -490,6 +490,7 @@ struct Conn<I> {
     together: bool,
     /// The last successfully parsed request's version, or HTTP/1.1 before any request.
     http11: bool,
+    tunnels: bool,
     indices: Vec<head::Indices>,
     /// The header map of the last answer, emptied, for the next request.
     cached: Option<HeaderMap>,
@@ -553,7 +554,16 @@ struct Conn<I> {
 /// survives that check; an ordinary request leaves this absent.
 pub(crate) enum SwitchRequest {
     Connect,
-    Upgrade(Offered),
+    Offered(Offered),
+}
+
+impl SwitchRequest {
+    fn connect(&self) -> bool {
+        match self {
+            Self::Connect => true,
+            Self::Offered(offer) => offer.tunnel,
+        }
+    }
 }
 
 /// What a client that waits to be told to send its body is told (`Expect: 100-continue`), as
@@ -646,6 +656,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             partial: 0,
             together: false,
             http11: true,
+            tunnels: false,
             indices: Vec::new(),
             cached: None,
             limit,
@@ -746,8 +757,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         let bytes = self.inbox.take(scanned.len);
         let http11 = scanned.http11;
         let mut body = None;
-        let Head { parts, keep_alive } =
-            head::build(&bytes, scanned, &self.indices, &mut self.cached, &mut body, &mut self.switch)?;
+        let mut head = head::build(&bytes, scanned, &self.indices, &mut self.cached, &mut body)?;
+        head.offer(&mut self.switch, self.tunnels);
+        let Head { parts, keep_alive, .. } = head;
         self.http11 = http11;
         let asked = Asked { head: parts.method == Method::HEAD, http11, keep_alive };
         let answering = if let Some(said) = body {
@@ -1259,7 +1271,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 if std::mem::take(&mut feed.reading().expects) && tells {
                     self.lend();
                     self.out.extend_from_slice(GO_ON);
-                    if let Some(SwitchRequest::Upgrade(offer)) = &mut self.switch {
+                    if let Some(SwitchRequest::Offered(offer)) = &mut self.switch {
                         offer.expects = false;
                     }
                 }
@@ -1516,6 +1528,10 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 }
                 if self.switch.is_some() || answer.status() == StatusCode::SWITCHING_PROTOCOLS && asked.http11 {
                     self.final_switch(cx, &mut answer, &mut asked)?;
+                    if matches!(&self.switch, Some(SwitchRequest::Offered(offer)) if offer.tunnel) {
+                        answering.set(None);
+                        return Poll::Ready(Ok(self.write_head::<true>(answer, asked, closing, turn)));
+                    }
                 } else if answer.status() == StatusCode::SWITCHING_PROTOCOLS {
                     // HTTP/1.0 has no switch: the encoder replaces this `101` with an empty `500`
                     // that ends the connection. As a refused switch does on HTTP/1.1, the request's
@@ -1525,7 +1541,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                     self.ends = true;
                 }
                 answering.set(None);
-                return Poll::Ready(Ok(self.write_head(answer, asked, closing, turn)));
+                return Poll::Ready(Ok(self.write_head::<false>(answer, asked, closing, turn)));
             }
             match self.poll_feed(cx, true) {
                 Fed::Again => {
@@ -1585,7 +1601,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
 
     /// Write the completed answer where it was polled. Only its body and framing travel back
     /// to the loop; no whole response moves through the switch check's return path.
-    fn write_head(
+    fn write_head<const TUNNEL: bool>(
         &mut self,
         answer: http::Response<Answered>,
         mut asked: Asked,
@@ -1606,7 +1622,12 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         }
         self.lend();
         self.begun = self.mark();
-        let written = head::write(&mut self.out, parts.status, parts.version, &mut parts.headers, known, asked);
+        // final_switch removed both framing fields from a tunnel. Use the same head-only
+        // encoding as HEAD so the encoder does not synthesize Content-Length: 0; unlike
+        // HEAD this is the last HTTP answer. Keep one copy of the ordinary header writer.
+        let framing = Asked { head: TUNNEL || asked.head, ..asked };
+        let written = head::write(&mut self.out, parts.status, parts.version, &mut parts.headers, known, framing)
+            .map(|(coding, last)| (coding, TUNNEL || last));
         if written.is_ok() {
             // The next request's headers are built in this map: none of this answer's may remain.
             debug_assert!(parts.headers.is_empty());
@@ -1621,9 +1642,17 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     fn final_switch(&mut self, cx: &mut Context<'_>, answer: &mut http::Response<Answered>, asked: &mut Asked) -> io::Result<()> {
         let status = answer.status();
         let switching = status == StatusCode::SWITCHING_PROTOCOLS;
-        let connect = matches!(self.switch, Some(SwitchRequest::Connect));
+        let connect = self.switch.as_ref().is_some_and(SwitchRequest::connect);
         if !(switching || connect && status.is_success()) {
             self.switch = None;
+            if connect {
+                // RFC 9931 section 8: optimistic tunnel bytes after a refusal are not HTTP.
+                // The encoder signals close for HTTP/1.1. Never advertise the app's keep-alive.
+                answer.headers_mut().remove(header::CONNECTION);
+                self.feed = None;
+                self.ends = true;
+                self.unkept = true;
+            }
             return Ok(());
         }
         let access = answer.extensions_mut().remove::<crate::access::Deferred>();
@@ -1634,24 +1663,22 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 crate::cache::unshared((status, [(header::CACHE_CONTROL, crate::cache::PRIVATE_NO_STORE)]).into_response());
             (response, warning)
         };
-        // The order the checks are made in decides which refusal an answer that fails more than
-        // one gets. A `CONNECT` is refused by its method first, whatever its 101 or 2xx carries:
-        // no tunnel is made here. Then a 101 that does not carry this request's switch is the
-        // empty 500, whatever the request's body; only a valid switch whose request's end cannot
-        // be proved (a body unread, or a client still waiting for `100 Continue`) is the 400.
-        let (failure, warning) = if connect {
-            refuse(StatusCode::NOT_IMPLEMENTED, Some("CONNECT tunnels are not supported by Corten's own connection"))
+        // Only the admitted authority-form endpoint can open a tunnel, and only with 2xx.
+        let tunnel = status.is_success()
+            && matches!(&self.switch, Some(SwitchRequest::Offered(offer)) if offer.tunnel && offer.admitted());
+        let (failure, warning) = if connect && !tunnel {
+            refuse(StatusCode::NOT_IMPLEMENTED, Some("CONNECT has no admitted tunnel on this connection"))
         } else {
             let headers = answer.headers_mut();
             headers.remove(header::CONTENT_LENGTH);
             headers.remove(header::TRANSFER_ENCODING);
             const INVALID: Option<&str> = Some("a 101 did not carry a valid switch for its current request");
             match &self.switch {
-                Some(SwitchRequest::Upgrade(offer)) if !offer.selects(answer) => {
+                Some(SwitchRequest::Offered(offer)) if !offer.tunnel && !offer.selects(answer) => {
                     refuse(StatusCode::INTERNAL_SERVER_ERROR, INVALID)
                 }
-                Some(SwitchRequest::Upgrade(offer)) if offer.expects => refuse(StatusCode::BAD_REQUEST, None),
-                Some(SwitchRequest::Upgrade(_)) => {
+                Some(SwitchRequest::Offered(offer)) if offer.expects => refuse(StatusCode::BAD_REQUEST, None),
+                Some(SwitchRequest::Offered(_)) => {
                     if let Some(feed) = &self.feed {
                         if let Asks::Dropped { ready, took } = feed.looks(cx) {
                             self.pass(cx, ready, took)?;
@@ -2055,7 +2082,7 @@ type Written = (Answered, Option<(Coding, bool)>);
 
 /// Serves one connection until the client closes it, a request or its answer ends it, an error
 /// does, or `closing` is set and the request in progress, if any, has been answered. Setting
-/// `closing` wakes nothing: the caller polls again after setting it. `clock`: the runtime that
+/// `closing` wakes nothing: the caller polls again after setting it. `http.clock`: the runtime that
 /// polls it has a clock, as its server found when it started ([`has_clock`]).
 ///
 /// A committed switch returns the IO, bytes after the request, and registered work only after
@@ -2069,17 +2096,17 @@ type Written = (Answered, Option<(Coding, bool)>);
 pub(crate) fn serve<'a, I, S>(
     io: I,
     mut service: S,
-    head_limit: usize,
+    http: crate::app::OwnHttp1,
     send_timeout: Option<Duration>,
-    clock: bool,
-    max_ahead: u8,
+    tunnels: bool,
     closing: &'a AtomicBool,
 ) -> impl Future<Output = Option<(I, Bytes, Offered)>> + 'a
 where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     S: tower_service::Service<http::Request<Body>, Response = http::Response<Answered>, Error = Infallible> + 'a,
 {
-    let mut conn = Conn::new(io, head_limit, send_timeout, clock);
+    let mut conn = Conn::new(io, http.head, send_timeout, http.clock);
+    conn.tunnels = tunnels;
     let serve = async move {
         let mut first = true;
         // How many requests have been answered since the task last waited.
@@ -2163,8 +2190,7 @@ where
                 // It is not counted in `ahead`: no head is parsed behind it, and the wait at the
                 // count came before its own head was parsed.
                 conn.send().await.ok()?;
-                // Only a committed upgrade is left here: a CONNECT is answered 501 or as HTTP.
-                let Some(SwitchRequest::Upgrade(offer)) = conn.switch.take() else { return None };
+                let Some(SwitchRequest::Offered(offer)) = conn.switch.take() else { return None };
                 break offer;
             }
             if coding != Coding::Length(0) {
@@ -2227,7 +2253,7 @@ where
             // A large piece or a full buffer goes out before anything is written behind it. At the
             // count limit, wait here as well, before reading another head. `deliver` still looks for
             // the client's end while it waits, and uses the same send timeout.
-            if (conn.ahead >= max_ahead || conn.large.is_some() || conn.out.len() - conn.sent >= FLUSH_AT || yielding)
+            if (conn.ahead >= http.ahead || conn.large.is_some() || conn.out.len() - conn.sent >= FLUSH_AT || yielding)
                 && !conn.deliver().await
             {
                 return None;
@@ -2384,7 +2410,8 @@ mod tests {
         let scanned = head::scan(conn.inbox.data(), conn.limit, &mut conn.indices).unwrap().expect("a whole head");
         let bytes = conn.inbox.take(scanned.len);
         let mut said = None;
-        let made = head::build(&bytes, scanned, &conn.indices, &mut None, &mut said, &mut conn.switch).unwrap();
+        let mut made = head::build(&bytes, scanned, &conn.indices, &mut None, &mut said).unwrap();
+        made.offer(&mut conn.switch, false);
         let before = FEEDS.get();
         let request = conn.request(made.parts, said.expect("a body"), bytes.len());
         let fed = FEEDS.get() > before;

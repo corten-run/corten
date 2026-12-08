@@ -477,6 +477,7 @@ struct Placed {
 /// ```
 pub struct App<M = ()> {
     routes: Table,
+    connect: Option<Route>,
     /// The app's route patterns and whether each has a `GET` handler ([`crate::Req::serves`]);
     /// the areas' are added in `router`.
     pages: Vec<(&'static str, bool)>,
@@ -530,6 +531,8 @@ pub(crate) struct Connections {
     pub drain: Drain,
     /// [`App::own_http1`].
     pub own: bool,
+    /// Only an app with an authority-form handler needs a transport offer for CONNECT.
+    tunnels: bool,
     /// [`App::strict_pipelining`].
     strict_pipelining: bool,
 }
@@ -616,6 +619,7 @@ impl Default for Connections {
             max: None,
             drain: Drain { grace: GRACE, most: GRACE.max(DEADLINE), each: false },
             own: default_own_http1(),
+            tunnels: false,
             strict_pipelining: false,
         }
     }
@@ -641,6 +645,7 @@ impl App {
     pub fn new(routes: Routes) -> Self {
         App {
             routes: routes.0,
+            connect: None,
             pages: routes.1,
             unstaged: routes.2,
             error_page: None,
@@ -683,6 +688,7 @@ impl App {
     pub fn middleware<M: Middleware>(self, middleware: M) -> App<M> {
         App {
             routes: self.routes,
+            connect: self.connect,
             pages: self.pages,
             unstaged: self.unstaged,
             error_page: self.error_page,
@@ -716,6 +722,22 @@ impl App {
 }
 
 impl<M: Middleware> App<M> {
+    /// Receives authority-form HTTP/1.1 CONNECT requests after the syntax and same-origin
+    /// checks and app middleware. Without a handler a valid tunnel request gets 501.
+    /// The app's host list does not constrain CONNECT. Authenticate the client and restrict
+    /// the target and port before returning success;
+    /// [`crate::upgrade::on`] takes the future for the socket on either connection.
+    pub fn connect<H, F, R>(mut self, handler: H) -> Self
+    where
+        H: Fn(Request) -> F + Send + Sync + 'static,
+        F: Future<Output = R> + Send + 'static,
+        R: crate::http::IntoResponse,
+    {
+        self.connections.tunnels = true;
+        self.connect = Some(Arc::new(crate::router::TunnelHandler(handler)));
+        self
+    }
+
     /// Writes one `INFO` event with target `corten::access` for each response, outside every
     /// stage and app layer. Off unless set, in the app `corten new` writes too.
     ///
@@ -1302,8 +1324,8 @@ impl<M: Middleware> App<M> {
     /// Whether [`serve`] reads and answers HTTP/1.1 requests with Corten's own connection code
     /// in the place of hyper's: on unless set to `false`. With it on, a connection's requests are read
     /// and answered by Corten, including request bodies, HTTP/1.0 keep-alive, WebSocket
-    /// handshakes and relayed protocol switches. Corten does not open `CONNECT` tunnels on
-    /// its own connection: it answers an app's `2xx` with `501 Not Implemented` and closes.
+    /// handshakes, relayed protocol switches and the authority-form tunnels an app explicitly
+    /// serves with [`App::connect`].
     /// With this off, hyper serves the whole connection.
     ///
     /// The app is given the same requests, with bodies that say the same of their length and
@@ -1757,9 +1779,9 @@ impl<M: Middleware> App<M> {
         let shared = Arc::new(shared);
         let access = self.access_log.then(|| scopes.clone());
         let mut router = if plain {
-            staged(table, Layer { shared, bounds, policy, scopes, steps: Plain(self.middleware) })
+            staged(table, self.connect, Layer { shared, bounds, policy, scopes, steps: Plain(self.middleware) })
         } else {
-            staged(table, Layer { shared, bounds, policy, scopes, steps: Scoped(self.middleware) })
+            staged(table, self.connect, Layer { shared, bounds, policy, scopes, steps: Scoped(self.middleware) })
         };
         // A lane makes no API's check; a route whose scope its path finds may be another API's.
         let names = access.map(|scopes| {
@@ -2059,6 +2081,7 @@ pub(crate) async fn serve_router<L, W, F, Io, E, D>(
         clock: crate::watch::Clock::start(connections.header_timeout, connections.send_timeout),
         open: connections.max.map(|max| Arc::new(tokio::sync::Semaphore::new(max))),
         bounds: connections.drain.each,
+        tunnels: connections.tunnels,
         // Whether the runtime has a clock is asked here, once a server, and not by a
         // connection, where a client could choose when ([`crate::h1::has_clock`]).
         own: connections.own.then(|| OwnHttp1 {
@@ -2105,17 +2128,18 @@ struct Held {
     /// For [`App::own_http1`]: each connection is served by Corten's own HTTP/1.1 connection
     /// ([`crate::h1`]).
     own: Option<OwnHttp1>,
+    tunnels: bool,
 }
 
 /// What each connection served by Corten's own HTTP/1.1 connection is given by its server.
 #[derive(Clone, Copy)]
-struct OwnHttp1 {
+pub(crate) struct OwnHttp1 {
     /// [`App::max_request_head`].
-    head: usize,
+    pub head: usize,
     /// The runtime has a clock ([`crate::h1::has_clock`]).
-    clock: bool,
+    pub clock: bool,
     /// Answers that can finish before a flush ([`App::strict_pipelining`]).
-    ahead: u8,
+    pub ahead: u8,
 }
 
 /// When shutdown began, and how long connections may go on from then.
@@ -2204,7 +2228,8 @@ where
         };
         let watch = held.clock.as_ref().map(crate::watch::Clock::watch);
         let bound = held.bounds.then(|| Arc::new(Bound::new()));
-        let connection = Connection { router: router.clone(), peer, watch: watch.clone(), bound: bound.clone() };
+        let connection =
+            Connection { router: router.clone(), peer, watch: watch.clone(), bound: bound.clone(), tunnels: held.tunnels };
         let (alive, mut stop, wrap) = (alive.clone(), stop.clone(), wrap.clone());
         if let Some(http) = held.own {
             let own = OwnConnection { http, watch, bound, permit, alive, stop };
@@ -2329,7 +2354,7 @@ impl OwnConnection {
         D: ConnectionData,
     {
         use std::task::Poll;
-        let OwnConnection { http: OwnHttp1 { head, clock, ahead }, watch, bound, permit, alive, mut stop } = self;
+        let OwnConnection { http, watch, bound, permit, alive, mut stop } = self;
         // The step, until it is done, the clock expires the connection or shutdown begins.
         let (io, data) = {
             let mut step = std::pin::pin!(step);
@@ -2351,8 +2376,8 @@ impl OwnConnection {
         let send_timeout = watch.as_deref().and_then(crate::watch::Watch::send_timeout);
         let io = crate::watch::Watched { io: crate::h1::Apart(io), watch, _open: permit };
         let switched = 'own: {
-            let mut conn =
-                std::pin::pin!(crate::h1::serve(io, data.service(connection), head, send_timeout, clock, ahead, &ending));
+            let tunnels = connection.tunnels;
+            let mut conn = std::pin::pin!(crate::h1::serve(io, data.service(connection), http, send_timeout, tunnels, &ending));
             let closing = match until_stopped(conn.as_mut(), &mut stop).await {
                 Ok(handed) => break 'own handed,
                 Err(closing) => closing,
@@ -2422,6 +2447,7 @@ async fn until_stopped<C: Future>(
 #[derive(Clone)]
 pub(crate) struct Connection {
     router: Router,
+    tunnels: bool,
     peer: Peer,
     /// For [`App::header_timeout`] and [`App::send_timeout`].
     watch: Option<Arc<crate::watch::Watch>>,
@@ -2479,7 +2505,7 @@ pub(crate) struct Informed<T> {
 /// starts a helper's switch ([`crate::upgrade::HyperOffer`]).
 type HyperAnswer = crate::watch::Answer<
     crate::client::WithPeer<<Router as tower_service::Service<Request>>::Future>,
-    Option<crate::upgrade::HyperOffer>,
+    (Option<crate::upgrade::HyperOffer>, http::Version),
 >;
 
 /// Hold the request or its answer, never space for both on an idle connection. Hyper drops
@@ -2539,7 +2565,7 @@ impl tower_service::Service<Request> for Connection {
         // it alike on both.
         crate::security::mark_unnamed(&mut req);
         let watch = self.watch.as_ref().map(|watch| (watch.clone(), watch.busy()));
-        // The own connection replaces a successful `CONNECT` before it writes the answer.
+        // A successful CONNECT ends HTTP; the connection checks the handoff before writing it.
         let connect = req.method() == http::Method::CONNECT;
         if let Some(bound) = &self.bound {
             bound.arrived();
@@ -2558,12 +2584,15 @@ impl Connection {
         crate::security::mark_unnamed(&mut req);
         // After the request is mapped: taken before, it cost every request a copy of the request
         // (callgrind, about 30 instructions).
-        let hyper_offer = crate::upgrade::HyperOffer::for_request(&mut req);
+        let hyper_offer = (crate::upgrade::HyperOffer::for_request(&mut req, self.tunnels), req.version());
         let watch = self.watch.map(|watch| {
             let head = watch.busy();
             (watch, head)
         });
         let connect = req.method() == http::Method::CONNECT;
+        if connect {
+            req.extensions_mut().insert(crate::access::WireConnect);
+        }
         if let Some(bound) = &self.bound {
             bound.arrived();
         }
@@ -2839,7 +2868,7 @@ impl<S: Steps> crate::router::Stages for At<S> {
 
 /// `table`'s routes, each through `layer` with the scope its route is in; an unknown URL and a
 /// route whose requests may be in another scope, with the one the request's path is in.
-fn staged<S: Steps>(table: Table, layer: Layer<S>) -> Router {
+fn staged<S: Steps>(table: Table, connect: Option<Route>, layer: Layer<S>) -> Router {
     let layer = Arc::new(layer);
     let at = |scope: Option<&Arc<Scope>>| -> Arc<dyn crate::router::Stages> {
         Arc::new(At { layer: layer.clone(), scope: scope.cloned() })
@@ -2851,7 +2880,9 @@ fn staged<S: Steps>(table: Table, layer: Layer<S>) -> Router {
         .chain(scopes.prefixed.iter().map(|(_, scope)| scope))
         .map(|scope| (scope, at(Some(scope))))
         .collect();
-    Router::new(table, Some(at(None)), |path| {
+    // The tunnel endpoint has no path. Fix its scope at registration, not for every empty path.
+    let connect = connect.map(|route| (route, at(Some(&scopes.app))));
+    Router::new(table, connect, Some(at(None)), |path| {
         let scope = scopes.of_route(path)?;
         let (_, stages) = each.iter().find(|(each, _)| Arc::ptr_eq(each, scope)).expect("every scope has its stages");
         Some(stages.clone())
@@ -3014,7 +3045,7 @@ impl<S: Steps> Layer<S> {
                 return (res, None);
             }
         }
-        let mut page = RequestPage::read(headers, mount.is_none());
+        let mut page = RequestPage::read(req, mount.is_none());
         let (mode, fetched) = page.mode;
         let credentials = cache::Credentials::read(headers);
         // A page's nonce is made only if its HTML asks for one; an API route never has one.
