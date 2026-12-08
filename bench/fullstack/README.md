@@ -2873,11 +2873,12 @@ allowed. The saved samples include the write, native development rebuild/update,
 visibility polling through acquisition of the matching document element. They do not use the
 earlier visibility-wait-only endpoint, and are not first-paint timestamps, production timings, or measurements of
 equal build work. Each heading observation, including the warm-up, retains the document that
-matched the heading. An untimed DOM read checks that this is still the active document at the
-configured home URL and that the edited plain-text heading and the matched fixture shelf's links
-and plain-text titles are visible together, with nontransparent text color. A replacement at the
-same URL or a mismatch refuses the entire receipt. This checks DOM layout and text paint settings,
-not screen pixels, contrast, or every intervening frame.
+matched the heading. Immediately after the clock stops, before any app-specific readiness wait,
+the same untimed DOM read checks both apps. It checks that the observed document is still active
+at its configured home URL and that the edited heading and expected fixture links and titles
+are visible together, with nonzero text geometry and nontransparent text color. A replacement
+at the same URL or a mismatch refuses the entire receipt. This checks DOM layout and text paint
+settings, not screen pixels, contrast, or every intervening frame.
 The probe checks for tracked changes before sampling and after restoring both
 edits. It compares contents through a temporary Git index without cached file metadata or
 replacement refs. Normal line-ending normalization is allowed; other Git content transformations

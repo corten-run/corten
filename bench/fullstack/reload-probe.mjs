@@ -285,10 +285,10 @@ export async function watchDevStream(page, url, timeoutMs) {
  * @param {import('@playwright/test').Page} page
  * @param {{before: string, after: string, save: () => void, timeoutMs: number, stream?: ReturnType<typeof watchDevStream>}} edit
  * @param {() => number} now
- * @param {typeof waitVisible} observe
+ * @param {{observe?: typeof waitVisible, confirm?: () => Promise<void>}} hooks
  */
 export async function observeSave(page, { before, after, save, timeoutMs, stream }, now = () => performance.now(),
-    observe = waitVisible) {
+    { observe = waitVisible, confirm } = {}) {
   if (!before || !after || before === after || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     throw new Error("Save observation needs two distinct headings and a positive timeout");
   }
@@ -309,6 +309,8 @@ export async function observeSave(page, { before, after, save, timeoutMs, stream
   if (page.url() !== url) {
     throw new Error("The edit did not replace the heading on the original page");
   }
+  // Check both paired apps at the same point, before any app-specific readiness wait.
+  if (confirm) await confirm();
   // Readiness is outside the measured interval, but must belong to the same document.
   if (stream) await stream.ready(changed);
   return elapsedMs;

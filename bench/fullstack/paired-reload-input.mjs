@@ -247,8 +247,11 @@ export async function verifyShelf(page, expected, app, timeoutMs, home, edit, ob
     pixel.width = pixel.height = 1;
     const context = pixel.getContext("2d", { willReadFrequently: true });
     const colors = new Map();
+    const textRange = document.createRange();
     const visibleText = (/** @type {Element} */ element) => {
       if (!visible(element) || !context) return false;
+      textRange.selectNodeContents(element);
+      if (![...textRange.getClientRects()].some(({ width, height }) => width > 0 && height > 0)) return false;
       const color = getComputedStyle(element).webkitTextFillColor;
       if (!colors.has(color)) {
         // Let Chromium parse its computed color, including modern color spaces.
@@ -290,8 +293,8 @@ export async function verifyShelf(page, expected, app, timeoutMs, home, edit, ob
 export async function observePairedSave(page, { app, home, shelf, ...edit }, now) {
   /** @type {import('@playwright/test').ElementHandle | null} */
   let root = null;
-  return withProbeCleanup(async () => {
-    const elapsedMs = await observeSave(page, edit, now, async (matched, timeout, message) => {
+  return withProbeCleanup(() => observeSave(page, edit, now, {
+    async observe(matched, timeout, message) {
       let abandoned = false;
       try {
         root = await bounded(async () => {
@@ -306,11 +309,12 @@ export async function observePairedSave(page, { app, home, shelf, ...edit }, now
       } finally {
         abandoned = true;
       }
-    });
-    if (!root) throw new Error(`${app} did not capture the observed document`);
-    await verifyShelf(page, shelf, app, edit.timeoutMs, home, edit, root);
-    return elapsedMs;
-  }, () => {
+    },
+    async confirm() {
+      if (!root) throw new Error(`${app} did not capture the observed document`);
+      await verifyShelf(page, shelf, app, edit.timeoutMs, home, edit, root);
+    },
+  }), () => {
     const held = root;
     if (held) return bounded(() => held.dispose(), edit.timeoutMs, "Releasing the observed document timed out");
   }, "releasing the observed document");

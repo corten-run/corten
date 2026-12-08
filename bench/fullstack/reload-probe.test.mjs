@@ -728,11 +728,16 @@ test("a paired save with a visible heading still needs a visible document root",
   });
 });
 
-for (const [hidden, ink] of [["heading", "color:transparent"], ["title", "-webkit-text-fill-color:color(srgb 1 0 0 / 0)"]]) {
-  test(`the matched shelf rejects fully transparent ${hidden} text paint`, { timeout: 15_000 }, async () => {
+for (const [hidden, style, reason] of [
+  ["heading", "color:transparent", "fully transparent text paint"],
+  ["title", "-webkit-text-fill-color:color(srgb 1 0 0 / 0)", "modern transparent text paint"],
+  ["heading", "font-size:0;min-height:20px", "zero-size text in a nonzero box"],
+  ["title", "font-size:0;display:inline-block;width:20px;height:20px", "zero-size text in a nonzero box"],
+]) {
+  test(`the matched shelf rejects ${hidden} with ${reason}`, { timeout: 15_000 }, async () => {
     await withProbePage(await chromium.launch({ timeout: 5000 }), 5000, async (page) => {
-      const heading = hidden === "heading" ? ink : "";
-      const title = hidden === "title" ? ink : "";
+      const heading = hidden === "heading" ? style : "";
+      const title = hidden === "title" ? style : "";
       await page.setContent(`<main><h1 style="${heading}">New</h1>
         <a href="/items/item_5"><strong style="${title}">Card Name 5</strong></a></main>`);
       const expected = [{ href: "/items/item_5", title: "Card Name 5" }];
@@ -906,9 +911,10 @@ test("a save must change the visible heading in the existing tab", { timeout: 30
       response.setHeader("content-type", "text/html; charset=utf-8");
       const stale = request.url === "/stale" ? "<h2>After save</h2>" : "<h2 hidden></h2>";
       const script = ["/with-stream", "/same-document"].includes(request.url) ? "stream" : "watch";
+      const title = readFileSync(file, "utf8");
       const shelf = request.url === "/with-stream" ?
-        '<a href="/items/item_5"><strong>Card Name 5</strong></a>' : "";
-      response.end(`<!doctype html><main><h1>${readFileSync(file, "utf8")}</h1>${stale}${shelf}</main><script src="/${script}.js"></script>`);
+        `<a href="/items/item_5"><strong>${title === "Pending shelf" ? "Wrong shelf" : "Card Name 5"}</strong></a>` : "";
+      response.end(`<!doctype html><main><h1>${title}</h1>${stale}${shelf}</main><script src="/${script}.js"></script>`);
     }
   });
   await new Promise((resolve, reject) => {
@@ -998,9 +1004,9 @@ test("a save must change the visible heading in the existing tab", { timeout: 30
     await page.goto(home);
     await stream.readyInitial(before, "Stale marker");
     const original = await page.evaluate(() => performance.timeOrigin);
-    const sample = (input, after) => observePairedSave(input, {
+    const sample = (input, after, readiness = stream) => observePairedSave(input, {
       app: "control", home, shelf: [{ href: "/items/item_5", title: "Card Name 5" }],
-      before, after, timeoutMs: 5000, stream,
+      before, after, timeoutMs: 5000, stream: readiness,
       save() {
         writeFileSync(file, after);
         for (const response of subscribers) response.write(`event: save\ndata: ${after}\n\n`);
@@ -1021,6 +1027,18 @@ test("a save must change the visible heading in the existing tab", { timeout: 30
       },
     };
     await assert.rejects(sample(input, "Second save"), /document/);
+    before = "Second save";
+    let readyCalls = 0;
+    const lateCorrection = {
+      ...stream,
+      async ready(...args) {
+        readyCalls += 1;
+        await page.locator("strong").evaluate((title) => { title.textContent = "Card Name 5"; });
+        return stream.ready(...args);
+      },
+    };
+    await assert.rejects(sample(page, "Pending shelf", lateCorrection), /did not render the matched fixture shelf/);
+    assert.equal(readyCalls, 0, "dev readiness cannot repair the observation after the clock stops");
   });
 
   await t.test("a stale marker refuses before writing", async (child) => {
