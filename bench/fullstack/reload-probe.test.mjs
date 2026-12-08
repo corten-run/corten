@@ -598,6 +598,7 @@ const fakePage = (waitFor) => ({
   getByRole: () => ({ and: () => ({}) }),
   locator: () => ({ filter: () => ({
     waitFor,
+    and() { return this; },
     async elementHandle() {
       await waitFor();
       return { async dispose() {} };
@@ -703,6 +704,43 @@ test("a paired save refuses a matching shelf in a replacement at the same URL", 
     assert.equal(loads, 2);
   });
 });
+
+test("a paired save with a visible heading still needs a visible document root", { timeout: 15_000 }, async () => {
+  await withProbePage(await chromium.launch({ timeout: 5000 }), 5000, async (page) => {
+    const home = "http://fixture.invalid/";
+    const shelf = [{ href: "/items/item_5", title: "Card Name 5" }];
+    await page.route(home, (route) => route.fulfill({
+      contentType: "text/html", body: `<main><h1>Old</h1>
+        <a href="/items/item_5"><strong>Card Name 5</strong></a></main>
+        <script>addEventListener("message", () => {
+          document.documentElement.style.height = "0";
+          document.querySelector("h1").textContent = "New";
+        });</script>`,
+    }));
+    await page.goto(home);
+    await assert.rejects(observePairedSave(page, {
+      app: "control", home, shelf, before: "Old", after: "New", timeoutMs: 600,
+      save: () => { void page.evaluate(() => postMessage("save", location.origin)); },
+    }), /heading before the deadline/);
+    assert.equal(await page.locator("h1").textContent(), "New");
+    assert.equal(await page.locator("h1").isVisible(), true);
+    assert.equal(await page.locator("html").isVisible(), false);
+  });
+});
+
+for (const [hidden, ink] of [["heading", "color:transparent"], ["title", "-webkit-text-fill-color:color(srgb 1 0 0 / 0)"]]) {
+  test(`the matched shelf rejects fully transparent ${hidden} text paint`, { timeout: 15_000 }, async () => {
+    await withProbePage(await chromium.launch({ timeout: 5000 }), 5000, async (page) => {
+      const heading = hidden === "heading" ? ink : "";
+      const title = hidden === "title" ? ink : "";
+      await page.setContent(`<main><h1 style="${heading}">New</h1>
+        <a href="/items/item_5"><strong style="${title}">Card Name 5</strong></a></main>`);
+      const expected = [{ href: "/items/item_5", title: "Card Name 5" }];
+      await assert.rejects(verifyShelf(page, expected, "control", 5000, "about:blank", { before: "Old", after: "New" }),
+        hidden === "heading" ? /did not retain the edited heading/ : /did not render the matched fixture shelf/);
+    });
+  });
+}
 
 for (const hidden of ["heading", "title"]) {
   test(`the matched shelf rejects a transparent ${hidden} descendant`, { timeout: 15_000 }, async () => {

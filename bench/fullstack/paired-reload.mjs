@@ -79,7 +79,7 @@ const receipt = await withProbeLock(join(root, ".paired-reload"), (owned) => wit
     probeToolVersions: versions,
     inputs: pair.map(({ app, path }) => ({ app, path })), timeoutMs, warmupEditsPerApp: 1,
     browserNetwork: "HTTP requests restricted to app origin; service workers and HTTP cache disabled; native dev streams enabled",
-    observation: "host save start to Playwright-visible heading in the original tab",
+    observation: "host save start through acquiring the visible document matching the edited heading in the original tab",
     samples,
   };
 }));

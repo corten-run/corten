@@ -2870,12 +2870,14 @@ node bench/fullstack/paired-reload.mjs 18483 18484 4
 Chromium keeps a separate context per app, blocks service workers and off-origin HTTP requests,
 and disables the HTTP cache through request interception. Local dev SSE and WebSocket are
 allowed. The saved samples include the write, native development rebuild/update, and Playwright
-visibility polling. They are not first-paint timestamps, production timings, or measurements of
+visibility polling through acquisition of the matching document element. They do not use the
+earlier visibility-wait-only endpoint, and are not first-paint timestamps, production timings, or measurements of
 equal build work. Each heading observation, including the warm-up, retains the document that
 matched the heading. An untimed DOM read checks that this is still the active document at the
 configured home URL and that the edited plain-text heading and the matched fixture shelf's links
-and plain-text titles are visible together. A replacement at the same URL or a mismatch refuses
-the entire receipt. This check does not cover every intervening frame.
+and plain-text titles are visible together, with nontransparent text color. A replacement at the
+same URL or a mismatch refuses the entire receipt. This checks DOM layout and text paint settings,
+not screen pixels, contrast, or every intervening frame.
 The probe checks for tracked changes before sampling and after restoring both
 edits. It compares contents through a temporary Git index without cached file metadata or
 replacement refs. Normal line-ending normalization is allowed; other Git content transformations

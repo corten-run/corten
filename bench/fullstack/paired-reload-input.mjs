@@ -243,13 +243,30 @@ export async function verifyShelf(page, expected, app, timeoutMs, home, edit, ob
       const { width, height } = element.getBoundingClientRect();
       return width > 0 && height > 0 && element.checkVisibility({ visibilityProperty: true, opacityProperty: true });
     };
+    const pixel = document.createElement("canvas");
+    pixel.width = pixel.height = 1;
+    const context = pixel.getContext("2d", { willReadFrequently: true });
+    const colors = new Map();
+    const visibleText = (/** @type {Element} */ element) => {
+      if (!visible(element) || !context) return false;
+      const color = getComputedStyle(element).webkitTextFillColor;
+      if (!colors.has(color)) {
+        // Let Chromium parse its computed color, including modern color spaces.
+        context.clearRect(0, 0, 1, 1);
+        context.fillStyle = "transparent";
+        context.fillStyle = color;
+        context.fillRect(0, 0, 1, 1);
+        colors.set(color, context.getImageData(0, 0, 1, 1).data[3] > 0);
+      }
+      return colors.get(color);
+    };
     const headings = edit ? [...document.querySelectorAll("h1")]
       .filter(visible)
-      .map((h) => h.childElementCount === 0 ? h.innerText.trim() : null) : [];
+      .map((h) => h.childElementCount === 0 && visibleText(h) ? h.innerText.trim() : null) : [];
     const headingMatches = !edit || (!headings.includes(null) && headings.includes(edit.after) && !headings.includes(edit.before));
     const rendered = Array.from(document.querySelectorAll('main a[href^="/items/"]'), (link) => {
       const title = link.querySelector("strong");
-      return { href: link.getAttribute("href"), title: title && title.childElementCount === 0 && visible(link) && visible(title)
+      return { href: link.getAttribute("href"), title: title && title.childElementCount === 0 && visible(link) && visibleText(title)
         ? title.innerText : undefined };
     });
     return { rendered, headingMatches, homeMatches, sameDocument: !observedRoot || observedRoot.ownerDocument === document };
@@ -279,7 +296,10 @@ export async function observePairedSave(page, { app, home, shelf, ...edit }, now
       try {
         root = await bounded(async () => {
           // Obtain the element in the operation that first matches the edited heading.
-          const handle = await matched.elementHandle({ timeout });
+          const handle = await matched.and(page.locator(":visible")).elementHandle({ timeout }).catch((error) => {
+            if (error.name !== "TimeoutError") throw error;
+            throw Object.assign(new Error(message, { cause: error }), { name: "TimeoutError" });
+          });
           if (abandoned) await handle.dispose();
           return handle;
         }, timeout, message);
