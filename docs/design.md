@@ -930,7 +930,8 @@ rules something out.
    the native read buffer no longer holds memory proportional to the head it accepts; or Corten can read the memory its
    container is given (cgroup v2's `memory.max`) well enough to choose a bound for connections.
 
-   Last checked: 2026-11-04, the floods, recorded at `a4214e4a`; 2026-11-04, nginx's and Kestrel's
+   Last checked: 2026-12-08, the native head bound in `crates/corten/src/h1.rs` at `211d98fd0`;
+   2026-11-04, the floods, recorded at `a4214e4a`; 2026-11-04, nginx's and Kestrel's
    limits, as written at `a4214e4a` with no versions named, and not read since; 2026-11-06, hyper
    1.12.0's read buffer, 8 KiB and 400 KiB more.
 
@@ -1925,7 +1926,8 @@ rules something out.
     found a `HEAD` fault. The suite in step 1 is that risk's answer: those cases are now Corten's
     tests, read on the wire, before anything replaces axum. Nor stages an app orders itself, as
     the prototype has them, where nothing checks that the host check comes before an app's
-    middleware; nor, at the time, replacing hyper (step 2 was later reopened by Choice 78); nor a transport of Corten's
+    middleware; nor, at the time, replacing hyper (step 2 was later reopened by
+    [Choice 78](#choice-own-http1)); nor a transport of Corten's
     for UDP or QUIC before HTTP/3 is ([Limit 14](#limit-http1)); nor the server-sent events
     encoder first, which saves nothing measured and is the smallest of the parts.
 
@@ -2040,7 +2042,8 @@ rules something out.
     the repository drives either run); bet (no app serves `corten::Router` by a server that
     leaves the length of a body of known size unsaid; nothing here has counted what serves
     Corten apps; at the time Corten's loop used hyper's HTTP/1 server); reasoned (Corten's
-    encoder now supplies the exact length by Choice 78); platform, an accepted cost (migration step 1, the docs as
+    encoder now supplies the exact length, [Choice 78](#choice-own-http1)); platform, an accepted
+    cost (migration step 1, the docs as
     read on 2026-11-13: a CloudWatch alarm on CloudFront's `5xxErrorRate` counts every `501`,
     since the metric has no dimension but `DistributionId` and `Region`
     ([Types of metrics for CloudFront](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/programming-cloudwatch-metrics.html)),
@@ -2226,7 +2229,8 @@ rules something out.
     are known and accepted (Stands on): the one can be told which answers to retry and the other
     replaced by an alert built from access logs, so neither alone reopens it.
 
-    Last checked: 2026-11-05, the split by crate on `b79a6b23`, recorded at `0154ac63`; 2026-11-06,
+    Last checked: 2026-12-08, step 2 and the native service edge in `crates/corten/src/app.rs` at `211d98fd0`;
+    2026-11-05, the split by crate on `b79a6b23`, recorded at `0154ac63`; 2026-11-06,
     the `original-uri` runs on `fa597483`; 2026-11-06, rustc 1.99.1's error for an argument no
     request fills, held by `crates/corten/tests/handler_message.rs` at `84d33d0b`; 2026-11-08,
     the prototype's runs (`prototypes/pipeline/results/round4.tsv` and `round4-socket.tsv`),
@@ -3670,7 +3674,8 @@ rules something out.
     is handed on without it; or the connection hands on a body it says has ended that still has
     something to read or to release.
 
-    Last checked: 2026-11-07, the count on `e4d8281c` (`5dba8477` with this change), and the
+    Last checked: 2026-12-08, the native body tests at `d4b01695d`, including bodies that keep HTTP/1.0 alive;
+    2026-11-07, the count on `e4d8281c` (`5dba8477` with this change), and the
     socket tests at the default deadline; 2026-11-26, hyper 1.12.0 (`Cargo.lock`), its source
     read for which request bodies have ended as they are handed on, with a socket test of each;
     2026-11-27, the kit's count on `15838d5d8` against `e733f3d88` (valgrind 3.24.0, rustc
@@ -11009,7 +11014,8 @@ rules something out.
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
 
-    Last checked: 2026-12-06, the preceding entry-only parked-FIN fixture at `ecff0ec522`:
+    Last checked: 2026-12-08, the request-cost kit's native-only mode at `211d98fd0` keeps every reading slot
+    and uses a native wire oracle on both probes. 2026-12-06, the preceding entry-only parked-FIN fixture at `ecff0ec522`:
     one [hosted Request Cost job](https://github.com/corten-run/corten/actions/runs/47608763914/job/145953360332)
     reused identical binaries and reported 10 to 22 instructions of spread in the four refusal
     rows. All twelve instruction and four allocation windows recorded 1,240 serial sockets, and
@@ -14970,8 +14976,8 @@ rules something out.
     write by looking at what the client sent and can hold an answer back from a client that is
     waiting for it.
 
-    Stands on: value (one serving path and deliberate dependencies, with the maintainer's
-    prerelease waiver linked above); platform (RFC 9110
+    Stands on: reasoned (the approval to remove the fallback depends on the native behavior
+    and differential checks rather than on first publishing it, as the waiver records); platform (RFC 9110
     9.3.6 and RFC 9112 6.3: an authority-form CONNECT with any
     successful status ends HTTP at the empty line; neither framing field is permitted;
     RFC 9931 section 8, which updates RFC 9112: a proxy closes a refused CONNECT without

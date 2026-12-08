@@ -28,12 +28,11 @@ getrandom = "0.4"
 # The HTTP vocabulary (`StatusCode`, `HeaderMap`, `Uri`, `request::Parts`), which apps name as
 # `corten::http`, the crate hyper and HTTP clients share.
 http = "1"
-# The body trait hyper reads and writes (`corten::http::Body` implements it).
+# The shared body trait (`corten::http::Body` implements it).
 http-body = "1"
-# Already in hyper's tree: the projections `Body`'s wrappers and the event stream's pacing need,
-# without `unsafe` in Corten.
+# Projection for `Body`'s wrappers and event-stream pacing without `unsafe` in Corten.
 pin-project-lite = "0.2"
-# HTTP/1.x request heads and answer dates (Choice 78).
+# HTTP/1.x request heads and answer dates (docs/design.md#choice-own-http1).
 httparse = "1.9"
 httpdate = "1"
 # The layer and service traits `App::layer` takes and `corten::Router` implements, so a tower

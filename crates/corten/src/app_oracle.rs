@@ -88,7 +88,7 @@ std::thread_local! {
 }
 
 /// Gives hyper its final response and starts a checked switch.
-pub(super) type HyperAnswer = ReferenceAnswer<crate::client::WithPeer<<Router as tower_service::Service<Request>>::Future>>;
+pub(crate) type HyperAnswer = ReferenceAnswer<crate::client::WithPeer<<Router as tower_service::Service<Request>>::Future>>;
 
 /// Hold the request or its answer, never space for both on an idle connection. Hyper drops
 /// the completed future before it writes the response; a cancelled future also drops its offer.
@@ -110,7 +110,7 @@ fn hyper_call<D: ConnectionData>(
     })
 }
 
-pub(super) struct ReferenceAnswer<F> {
+pub(crate) struct ReferenceAnswer<F> {
     inner: F,
     watch: Option<(Arc<crate::watch::Watch>, u64)>,
     connect: bool,
