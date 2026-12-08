@@ -1232,6 +1232,19 @@ export function verifyFailedNativeReservation(state, prior, grouped) {
   assert.deepEqual(current, prior, "original measured reservation changed");
 }
 
+// Only readExternalFailedHost's pre-campaign custody path uses this. It
+// independently checks the original owners and exact retirement receipt.
+export function verifyInterruptedPreplanProbe(local, state, prior) {
+  const grouped = preplanGroup(local, state, (dir, saved) => groupedFailureEvidence(dir, saved, () => {}));
+  verifyFailedNativeReservation(state, prior, grouped);
+  const appended = state.control.ledger.slice(prior.control.ledger.length), row = appended[0];
+  const expected = digest(`set -euo pipefail\n${failedNativeScript(state, null, null, grouped)}\n`);
+  assert.ok(appended.length === 1 && row.localTerminal === true && row.code === 0
+    && !row.request.seal && row.request.epoch === "collection" && row.request.invocation.channel === "ssh"
+    && row.request.invocation.deadlineMs === 11 * 60000 && row.request.invocation.requestSha256 === expected,
+  "interrupted custody requires exactly one acknowledged pre-campaign probe and no download command");
+}
+
 export function verifyFailedNativeCustody(local, state, capture, grouped, requireRetirement = false) {
   return verifyFailedNativeCustodyEvidence(local, state, capture, grouped, requireRetirement ? true : undefined, groupedFailure);
 }

@@ -21,7 +21,7 @@ import { assertFleetCensus, bootstrapWorkspaceScript, captureSshOwner, fleetPlan
 import { checkQuarantineCensus, collectedPreplanFailureBinding, externalFailedHostBinding, readExternalFailedHost, readFleet, readLaunchIntent, recheckContinuationPeers, recheckCreateQuarantine, recheckSetupAttempt, retainedDownloadBinding, unacknowledgedCreateBinding, verifyCollectedGroup } from "./fleet-verify.mjs";
 import { unitQuery } from "./cloud-options.mjs";
 import { controlRequest, guardianSha256 } from "./cloud-control-runtime.mjs";
-import { createErroredReceipt, createErroredRecord, offlineNeverStarted, setupEvidence, terminalSetupScript, unusedEvidence, unusedHostScript } from "./cloud-retirement.mjs";
+import { createErroredReceipt, createErroredRecord, failedNativeScript, groupedFailure, offlineNeverStarted, setupEvidence, terminalSetupScript, unusedEvidence, unusedHostScript } from "./cloud-retirement.mjs";
 import { continuationAdmission, continuationLock, inspectContinuation } from "./group-continuation.mjs";
 import { groupNames, jsonPreparationRound } from "./registry.mjs";
 import { syntheticDependencies } from "./fleet-production-fixture.mjs";
@@ -1219,6 +1219,61 @@ function externalFailureFixture(p) {
   }
   return { prepare, approve, seed };
 }
+
+test("collected pre-campaign failure binds an interrupted custody download without reopening its archive at admission",
+  { timeout: 40000 }, async (t) => {
+    const group = "json-api", round = "r20", source = "b".repeat(40);
+    const p = fixture(t, "ssh-late", group);
+    p.deps.plan = (options, deps) => productionPlan(options, { ...deps, roleCheck: () => [] });
+    fs.writeFileSync(path.join(p.h.base, "index.json"), "[]");
+    const { old, local, state, receiptFile } = await externalFailureFixture(p).seed(group, round, false, false,
+      undefined, { collectedPreplan: true, source });
+    const fleet = readFleet(old, round), bind = () => collectedPreplanFailureBinding(fleet);
+    const prior = path.join(local, "failed-native-reservation.json");
+    const partial = path.join(local, "failed-native-results.tgz.download");
+    const stateFile = path.join(local, "state.json");
+    const original = JSON.stringify(state);
+    fs.writeFileSync(prior, original);
+    fs.writeFileSync(partial, "");
+    const scope = { ...groupedFailure(local, state), preplan: true };
+    const request = controlRequest(state, "ssh", [failedNativeScript(state, null, null, scope)], 11 * 60000, "collection");
+    const row = { request, localTerminal: true, code: 0 };
+    state.control.ledger.push(row);
+    const saved = JSON.stringify(state);
+    fs.writeFileSync(stateFile, saved);
+    const receipt = { ...JSON.parse(fs.readFileSync(receiptFile)), binding: await bind() };
+    fs.writeFileSync(receiptFile, JSON.stringify(receipt));
+    assert.equal(readExternalFailedHost(fleet).collectedPreplan, true);
+    const refusal = /custody|probe|reservation|binding/;
+    fs.writeFileSync(partial, "x");
+    await assert.rejects(bind, /download must be empty/);
+    assert.throws(() => readExternalFailedHost(fleet), /download must be empty/);
+    fs.unlinkSync(partial);
+    await assert.rejects(bind, refusal);
+    fs.writeFileSync(partial, "");
+    fs.writeFileSync(prior, saved);
+    await assert.rejects(bind, refusal);
+    fs.writeFileSync(prior, " " + original);
+    assert.throws(() => readExternalFailedHost(fleet), /binding/);
+    fs.writeFileSync(prior, original);
+    const originalRequest = row.request.invocation.requestSha256;
+    row.request.invocation.requestSha256 = "f".repeat(64);
+    fs.writeFileSync(stateFile, JSON.stringify(state));
+    await assert.rejects(bind, refusal);
+    row.request.invocation.requestSha256 = originalRequest;
+    state.control.ledger.push({ request: controlRequest(state, "ssh", [":"], 60000, "collection"), localTerminal: true, code: 0 });
+    fs.writeFileSync(stateFile, JSON.stringify(state));
+    await assert.rejects(bind, /exactly one acknowledged pre-campaign probe/);
+    fs.writeFileSync(stateFile, saved);
+    const capture = path.join(local, "failed-native-capture.json");
+    fs.writeFileSync(capture, "{}");
+    await assert.rejects(bind, refusal);
+    fs.unlinkSync(capture);
+    for (const name of ["results.tgz", "results.tgz.download", state.evidence])
+      fs.renameSync(path.join(local, name), path.join(p.h.temp, name));
+    const admission = await continuationAdmission(p.h.base, group, { repo: p.h.repo });
+    assert.equal(admission.rows.find(item => item.group === group).outcome, "external-failed-needs-census");
+  });
 
 for (const mode of ["renamed old host", "absent", "receipt at dispatch", "old launch at dispatch", "old manifest at dispatch"]) test(
   `collected pre-campaign failure without reopening archived payloads: ${mode}`, { timeout: 40000 }, async (t) => {

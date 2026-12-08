@@ -14,7 +14,7 @@ import { inspectCampaign } from "./cloud-validation.mjs";
 import { localCompiler, localCompilerMissing } from "./cloud-validation-snapshot.mjs";
 import { absentLaunchLocks, createContradiction, createErroredCustody, failedSetupRetirementFile, readRetainedInvalidLocks, retainedInvalidOwner, verifyCreateErrored, verifyFailedNativeRetirement, verifyFailedSetupRetirement,
   exitOneReadLocks, exitOneTerminalSha256, failedExitOneCandidate, failedExitOneScope, handoffLocks, verifyFailedExitOneRetirement, verifyGroupedPreplanSourceArchive, verifyHistoricalFailedNativeRetirement,
-  verifySettledNativeRetirement, verifyUnusedEvidence } from "./cloud-retirement.mjs";
+  verifyInterruptedPreplanProbe, verifySettledNativeRetirement, verifyUnusedEvidence } from "./cloud-retirement.mjs";
 
 export const outside = (root, path) => { const r = relative(root, path); return isAbsolute(r) || r === ".." || r.startsWith(`..${sep}`); };
 export function fleetRoot(path, repo) {
@@ -945,7 +945,20 @@ function externalFailureBinding(fleet, { orphaned, stoppedAuditWait, collectedPr
     assert.ok(["json-api", "mixed-production"].includes(group) && state.id, "orphaned failure requires a bound audit group");
     conflicts.push("monitor-invalid.json", "monitor-local-closed.json", "stream-recovery.lock");
   }
-  const allowedPayload = (name) => collectedPreplan && (name === state.evidence || name === "results.tgz.download");
+  const interruptedFiles = ["failed-native-reservation.json", "failed-native-results.tgz.download"];
+  const interrupted = () => {
+    if (!collectedPreplan) return;
+    const [snapshotPath, downloadPath] = interruptedFiles.map(name => join(local, name));
+    if (!present(snapshotPath) && !present(downloadPath)) return;
+    assert.ok(present(snapshotPath) && present(downloadPath), "interrupted custody requires both retained files");
+    const snapshot = regular(snapshotPath, 1024 * 1024), download = regular(downloadPath, 1);
+    assert.equal(download.length, 0, "interrupted custody download must be empty");
+    verifyInterruptedPreplanProbe(local, state, controllerState(JSON.parse(snapshot), round));
+    return { reservationSha256: digest(snapshot), downloadSha256: digest(download) };
+  };
+  const interruptedCustody = interrupted();
+  const allowedPayload = (name) => collectedPreplan && (name === state.evidence || name === "results.tgz.download"
+    || interruptedCustody && interruptedFiles.includes(name));
   const hasConflict = () => conflicts.some((name) => present(join(local, name)))
     || readdirSync(local).some((name) => /^(?:failed-native-|failed-setup-|evidence-|results\.tgz\.)/i.test(name) && !allowedPayload(name)
       || /^monitor-audit-/i.test(name) && !((orphaned || stoppedAuditWait) && [auditDir, ready].includes(name))
@@ -1024,7 +1037,8 @@ function externalFailureBinding(fleet, { orphaned, stoppedAuditWait, collectedPr
   if (recovery) assert.ok(stoppedAuditOwners(), "external audit wait custody changed during replay");
   assert.ok(stopped && (recovery ? locks.every((lock) => stillSame(lock, lockEvidence(lock.path))) : sameChildLocks(local, locks))
     && sameReportBatch(batch, readBatch())
-    && isDeepStrictEqual(monitorFiles, monitor()) && stateSha256 === readGroup(fleet, group).stateSha256 && !hasConflict(),
+    && isDeepStrictEqual(monitorFiles, monitor()) && stateSha256 === readGroup(fleet, group).stateSha256
+    && isDeepStrictEqual(interruptedCustody, interrupted()) && !hasConflict(),
     "external failure custody changed or recovery is active");
   if (recovery) assert.ok(readLaunchIntent(fleet).sha256 === intent.sha256 && fileHash(fleet.path, 1024 * 1024) === manifestSha256
     && locks.every((lock) => stillSame(lock, lockEvidence(lock.path))) && sameReportBatch(batch, readBatch()),
@@ -1033,6 +1047,7 @@ function externalFailureBinding(fleet, { orphaned, stoppedAuditWait, collectedPr
     "external pre-campaign launch custody changed");
   return { round, group, accountId: provider.accountId, id: state.id, manifestSha256, stateSha256, launch: intent.sha256,
     batchLockSha256: batch.sha256, operationLockSha256: locks[0].sha256, launchLockSha256: locks[1].sha256, monitorFiles,
+    ...(interruptedCustody ? { interruptedCustody } : {}),
     ...(recovery ? { recoveryLockSha256: recovery.sha256,
       lockIdentitiesSha256: digest(JSON.stringify([batch, ...locks].map(({ sha256, stamp }) => [sha256, stamp.map(String)]))) } : {}),
     nameSha256: digest(state.name), tagSha256: digest(state.tag) };
