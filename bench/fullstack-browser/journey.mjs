@@ -250,6 +250,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       ...(traceSvelteKit ? { svelteKitData: true } : {}), ...(traceHotwire ? { hotwireHome: true } : {}),
       ...(traceAstro ? { astroHistory: true } : {}),
       ...(app === "nuxt" ? { nuxtDocumentResources: true } : {}),
+      ...(app === "nextjs" && profile.js ? { nextDocumentResources: true } : {}),
       ...(usesMarkedReplacementHome(app) ? { replacementHome: true } : {}) }); await lifecycle.enable();
     network.attachCDP(cdp, lifecycle);
     resources = new ResourceAudit(page, cdp, profile.js, lifecycle);
@@ -694,6 +695,10 @@ async function afterNextBootstrapClock(resources, sample, deadline) {
   const settled = await resources.checkpoint();
   assert.ok(settled.at <= deadline && settled.realm === sample.realm && settled.scope === sample.scope
     && isDeepStrictEqual(settled.document, sample.document), "Next bootstrap resource checkpoint changed document or exceeded the action deadline");
+  if (!isDeepStrictEqual(settled.unattributed, { ...sample.unattributed, timers: 0 })
+    || !isDeepStrictEqual(settled.unattributedDetails, sample.unattributedDetails.filter((r) => r !== timers[0]))
+    || !isDeepStrictEqual(settled.scopes, sample.scopes)
+    || !isDeepStrictEqual(settled.unsupported, sample.unsupported)) return sample;
   return settled;
 }
 

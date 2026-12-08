@@ -72,6 +72,11 @@ test("Next Pages proves document destruction without simulating retired events",
       ["missing back-forward cache witness", (raw) => {
         raw.platformLifecycle.events = raw.platformLifecycle.events.filter((r) => r.event !== "browser-bfcache-policy");
       }],
+      ["missing terminal Home digest", (raw) => {
+        const j = raw.platformLifecycle;
+        const boundary = j.events.find((r) => r.event === "Target.getTargets" && r.phase === "terminal");
+        delete boundary.targets.find((r) => r.target === j.target.target).urlSha256;
+      }],
       ["duplicate landing parser observation", (raw) => {
         const rows = raw.platformLifecycle.documents;
         rows.push(structuredClone(rows.find((r) => r.observer === c.landingResources.observer)));

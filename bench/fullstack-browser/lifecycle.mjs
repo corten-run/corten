@@ -483,7 +483,7 @@ export class PlatformLifecycle {
       const { targetInfos } = await boundedSend(this.targets, "Target.getTargets", undefined, timeoutMs);
       const targets = targetInfos.map((t) => ({ ...targetInfo(t),
         ...(phase === "terminal" && (this.contextConfiguration.svelteKitData || this.contextConfiguration.hotwireHome === true
-          || this.contextConfiguration.nuxtDocumentResources === true)
+          || this.contextConfiguration.nuxtDocumentResources === true || this.contextConfiguration.nextDocumentResources === true)
           && t.targetId === this.target?.target ? { urlSha256: urlHash(t.url) } : {}) }));
       sink.events.push({ event: "Target.getTargets", phase, startedAt, receivedAt: performance.now(), targets,
         observedContexts: [...this.contexts.values()].filter((c) => c.live).map(({ context, uniqueId, frame, default: isDefault }) => ({ context, uniqueId, frame, default: isDefault })),

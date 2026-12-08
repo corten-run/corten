@@ -84,12 +84,12 @@ function requireMarkedHomeAtSeal(j, binding, landing, architecture = "nuxt") {
   const { events, boundaries: b, target } = j;
   const inventory = one(events.filter((r) => r.event === "Target.getTargets" && r.phase === "terminal"));
   const { frame, loader, context, uniqueId } = binding;
-  const page = one(inventory.targets.filter((r) => r.target === frame));
-  const current = one(inventory.observedContexts.filter((r) => r.frame === frame && r.default === true));
+  const page = inventory && one(inventory.targets.filter((r) => r.target === frame));
+  const current = inventory && one(inventory.observedContexts.filter((r) => r.frame === frame && r.default === true));
   const commit = one(events.filter((r) => r.event === "Page.frameNavigated" && r.frame === frame && r.loader === loader));
   const created = one(events.filter((r) => r.event === "Runtime.executionContextCreated" && r.default === true
     && r.frame === frame && r.context === context && r.uniqueId === uniqueId));
-  need((architecture === "nuxt" ? j.contextConfiguration.nuxtDocumentResources : j.contextConfiguration.replacementHome) === true
+  need((architecture === "nuxt" ? j.contextConfiguration.nuxtDocumentResources : j.contextConfiguration.nextDocumentResources) === true
     && frame === target.target && text(target.context) && page?.type === "page" && page.context === target.context
     && page.path === landing.path && page.scheme === "http:" && page.urlSha256 === landing.urlSha256
     && current?.context === context && current.uniqueId === uniqueId
