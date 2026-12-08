@@ -39,14 +39,16 @@ test("fresh monitored JSON API and Browser keepalives do not change placement or
       const fleet = single(group, offlineHandoff ? { offlineHandoff } : {});
       const base = contract.fleetCreateMode(group, fleet);
       const mode = bootstrapProviderMode(base, fleet);
-      const policy = offlineHandoff ? undefined : group === "json-api" ? true : group === "fullstack-browser" ? "browser-5s" : undefined;
-      assert.equal(mode, policy === true ? `${base}+ssh-keepalive` : policy ? `${base}+ssh-keepalive5` : base);
+      const policy = !offlineHandoff && ["json-api", "fullstack-browser"].includes(group) ? "browser-5s" : undefined;
+      assert.equal(mode, policy ? `${base}+ssh-keepalive5` : base);
       assert.equal(providerBaseMode(mode), base);
       assert.equal(providerUserData(mode), preloginUserDataFor(policy));
       if (!policy) continue;
       const original = state(fleet), marked = { ...original, sshKeepalive: policy };
       assert.deepEqual(contract.remoteFiles(marked), contract.remoteFiles(original));
       assert.deepEqual(remoteFiles(marked), remoteFiles(original));
+      assert.equal(providerUserData(`${base}+ssh-keepalive`), preloginUserDataFor(true));
+      assert.deepEqual(remoteFiles({ ...original, sshKeepalive: true }), remoteFiles(marked));
     }
   }
   const full = contract.fleetPlan({ ...input("json-api"), tokens }, at, contract.host.region, { stagedPlacement: true });
