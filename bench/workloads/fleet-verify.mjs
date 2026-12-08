@@ -7,14 +7,14 @@ import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { fleetCreateMode, retainedDownloadReplacement, roundName, selection, stagedFleet, validateFleet } from "./cloud-contract.mjs";
 import { campaignOutcome, controllerState, full, providerDiagnostic } from "./cloud-options.mjs";
-import { livePeerLease, requireOrphanedAuditMonitor, requireStoppedJsonAuditWait, requireUnfinishedJournal, retainedTerminalDownload, settledMonitor, streamRecoveryReady } from "./cloud-control-stream.mjs";
+import { livePeerLease, requireOrphanedAuditMonitor, requirePreplanJournal, requireStoppedJsonAuditWait, requireUnfinishedJournal, retainedTerminalDownload, settledMonitor, streamRecoveryReady } from "./cloud-control-stream.mjs";
 import { streamLimits } from "./isolated/control-stream.mjs";
 import { digest, durable, evidenceFileIdentity, fileHash, physical, pinEvidenceTree, regular, resolveStateRoot, treeHash, verifyArchiveTree } from "./cloud-local.mjs";
 import { inspectCampaign } from "./cloud-validation.mjs";
 import { localCompiler, localCompilerMissing } from "./cloud-validation-snapshot.mjs";
 import { absentLaunchLocks, createContradiction, createErroredCustody, failedSetupRetirementFile, readRetainedInvalidLocks, retainedInvalidOwner, verifyCreateErrored, verifyFailedNativeRetirement, verifyFailedSetupRetirement,
-  exitOneEvidenceFingerprint, exitOneReadLocks, failedExitOneCandidate, failedExitOneScope, handoffLocks, verifyFailedExitOneRetirement, verifyHistoricalFailedNativeRetirement,
-  verifyUnusedEvidence } from "./cloud-retirement.mjs";
+  exitOneReadLocks, exitOneTerminalSha256, failedExitOneCandidate, failedExitOneScope, handoffLocks, verifyFailedExitOneRetirement, verifyGroupedPreplanSourceArchive, verifyHistoricalFailedNativeRetirement,
+  verifySettledNativeRetirement, verifyUnusedEvidence } from "./cloud-retirement.mjs";
 
 export const outside = (root, path) => { const r = relative(root, path); return isAbsolute(r) || r === ".." || r.startsWith(`..${sep}`); };
 export function fleetRoot(path, repo) {
@@ -609,7 +609,7 @@ export function readRetiredDownload(fleet, retained) {
     nameSha256: digest(state.name), tagSha256: digest(state.tag), externalFailureSha256: receipt.sha256, retiredDownload: true };
 }
 
-export function settledRetainedReplacement(root, indexSha256, provider, peer) {
+export function settledRetainedReplacement(root, indexSha256, provider, peer, { recordsOnly = false } = {}) {
   const round = peer.replacement?.round, group = peer.group;
   assert.ok(round && dirname(peer.root) === root, "retained download requires its exact named replacement");
   const slot = join(root, `${group}--${round}`);
@@ -628,7 +628,8 @@ export function settledRetainedReplacement(root, indexSha256, provider, peer) {
       accountId: provider.accountId, id: state.id, nameSha256: digest(state.name), tagSha256: digest(state.tag) } };
   };
   const { saved, snapshot } = read();
-  const receipt = verifyFailedNativeRetirement(saved.local, saved.state);
+  const { record: receipt, terminalSha256 } = recordsOnly ? verifySettledNativeRetirement(saved.local, saved.state)
+    : { record: verifyFailedNativeRetirement(saved.local, saved.state) };
   // An ordinary monitored receipt must replay the grouped evidence, not use the
   // historical ungrouped path. The other receipt versions verify their own scope.
   if (receipt.schema === "benchmark-failed-native-retirement/v1")
@@ -636,7 +637,8 @@ export function settledRetainedReplacement(root, indexSha256, provider, peer) {
   const deletionAt = Date.parse(saved.state.deletionIntentAt), final = receipt.fence ?? receipt;
   assert.ok(final.finishedAtMs <= deletionAt && deletionAt < final.startedAtMs + 60000, "named replacement deletion proof window differs");
   assert.deepEqual(read().snapshot, snapshot, "named replacement retirement changed");
-  return snapshot;
+  return { snapshot, ...(terminalSha256 && receipt.schema !== "benchmark-failed-native-retirement/v3"
+    ? { ordinaryTerminal: { ...snapshot, root: slot, receiptSha256: saved.state.retirement.evidenceSha256, terminalSha256 } } : {}) };
 }
 
 const higherThan = (round, earlier) => Number(round?.slice(1)) > Number(earlier.slice(1));
@@ -686,7 +688,7 @@ export function recheckContinuationPeers(root, indexSha256, provider, group, pee
     const approved = selected ? replacement
       : readLaunchIntent(live.fleet).subject.continuation?.settledRetainedReplacement;
     if (!approved) continue; // An older approval cannot acquire the new authority.
-    const snapshot = settledRetainedReplacement(root, indexSha256, provider, proof);
+    const { snapshot } = settledRetainedReplacement(root, indexSha256, provider, proof, { recordsOnly: !selected });
     assert.deepEqual(approved, snapshot, "approved retained replacement retirement changed");
     assert.deepEqual(retainedDownloadPeer(readFleet(fleet.root, proof.round, { priorSelection: true }))?.proof, proof,
       "approved peer changed while checking named replacement retirement");
@@ -790,7 +792,7 @@ export function verifySetupRetry(saved) {
   setupRetryIdle(saved);
 }
 
-export function recheckSetupRetirement(root, row, indexedCustody) {
+export function recheckSetupRetirement(root, row, indexedCustody, { evidence = true } = {}) {
   const fleet = readFleet(row.root, row.round, { priorSelection: true });
   assert.equal(fleet.manifestSha256, row.manifestSha256, "prior setup retirement manifest changed");
   if (fleet.manifest.single) {
@@ -802,25 +804,31 @@ export function recheckSetupRetirement(root, row, indexedCustody) {
     ? readLaunchIntent(fleet).sha256 : undefined, row.launch,
     "prior setup retirement launch changed");
   const saved = readGroup(fleet, row.group);
-  assert.ok(saved.stateSha256 === row.stateSha256 && saved.state?.status === "retired" && saved.state.destroyedAt,
+  assert.ok(saved.stateSha256 === row.stateSha256 && saved.state?.status === "retired" && saved.state.destroyedAt
+    && saved.state.retirement?.kind === "setup-failed",
     "prior setup retirement reservation changed");
-  verifySetupRetry(saved);
+  if (evidence) verifySetupRetry(saved);
   const checkBatch = () => {
     const batch = fleetBatchLock(fleet.root);
     assert.equal(batch && digest(batch), row.batchSha256, "prior setup retirement fleet lock changed");
   };
-  checkBatch();
-  return () => {
-    if (!saved.state.deletionIntentAt) verifySetupRetry(saved);
+  const check = () => {
+    if (!saved.state.deletionIntentAt) {
+      if (evidence) verifySetupRetry(saved);
+      else absentLaunchLocks(saved.local, false, true);
+    }
     checkSetupRetryRecords(saved);
     checkBatch();
     setupRetryIdle(saved);
   };
+  if (evidence) checkBatch();
+  else check();
+  return check;
 }
 
 // Absence of an old ID in the provider account is necessary but not sufficient:
 // the terminal attempt named in the approval must still be idle and unchanged.
-export function recheckSetupAttempt(root, row, successor) {
+export function recheckSetupAttempt(root, row, successor, { selectedGroup = successor?.single?.group, recordsOnly = false } = {}) {
   assert.equal(dirname(row.root), root, "setup attempt belongs to another continuation");
   const idleAttempt = () => {
     const fleet = readFleet(row.root, row.round, { priorSelection: true });
@@ -841,6 +849,9 @@ export function recheckSetupAttempt(root, row, successor) {
     return saved;
   };
   const saved = idleAttempt();
+  // A sibling only needs to know the old host is not active. Its create
+  // still requires account absence; only retrying this group uses its archive.
+  if (recordsOnly || selectedGroup && selectedGroup !== row.group) return idleAttempt;
   evidenceSnapshot(saved);
   const extracted = join(saved.local, saved.state.evidence), campaign = join(extracted, "campaign");
   const marker = full(regular(join(extracted, "exit-code"), 16).toString("utf8"), /[1-9]\d{0,2}\n/, "nonzero setup exit");
@@ -853,8 +864,20 @@ export function recheckSetupAttempt(root, row, successor) {
 // An operator-reviewed external cleanup never changes the old launch's state
 // or grants result or deletion authority. The next create must prove absence.
 export function externalFailedHostBinding(fleet, { orphaned = false, stoppedAuditWait = false } = {}) {
-  assert.ok(!orphaned || !stoppedAuditWait, "choose one external failure scope");
+  assert.ok(!(orphaned && stoppedAuditWait), "choose one external failure scope");
   return externalFailureBinding(fleet, { orphaned, stoppedAuditWait });
+}
+
+export async function collectedPreplanFailureBinding(fleet) {
+  const scope = { collectedPreplan: true };
+  const before = externalFailureBinding(fleet, scope);
+  const { local, state, stateSha256 } = readGroup(fleet, before.group);
+  assert.ok(stateSha256 === before.stateSha256, "external pre-campaign state changed during source binding");
+  await verifyGroupedPreplanSourceArchive(local, state);
+  // Only receipt issuance opens the archive. Replay and dispatch pin metadata.
+  const after = externalFailureBinding(fleet, scope);
+  assert.ok(isDeepStrictEqual(after, before), "external pre-campaign custody changed during source binding");
+  return after;
 }
 
 function requireAuditWaitCollectionQuery(state) {
@@ -880,11 +903,11 @@ function requireAuditWaitCollectionQuery(state) {
   "external audit wait requires the one unacknowledged read-only unit query");
 }
 
-function externalFailureBinding(fleet, { orphaned, stoppedAuditWait }, historical) {
+function externalFailureBinding(fleet, { orphaned, stoppedAuditWait, collectedPreplan }, historical) {
   const { root, manifest, manifestSha256 } = fleet, { round, provider, single } = manifest;
   assert.ok(single && !single.offlineHandoff, "external failure requires a monitored independent attempt");
   const { group, local, state, stateSha256, outcome } = readGroup(fleet, single.group);
-  if (!orphaned && !stoppedAuditWait && state?.status === "creating" && state.createPending) {
+  if (!orphaned && !stoppedAuditWait && !collectedPreplan && state?.status === "creating" && state.createPending) {
     const monitor = state.control?.monitor;
     assert.ok(monitor?.phase === "pending" && monitor.registrationSha256 === undefined,
       "external posted create requires a pending unregistered monitor");
@@ -894,8 +917,18 @@ function externalFailureBinding(fleet, { orphaned, stoppedAuditWait }, historica
     return { ...proof, launch, id, actionId, nameSha256: digest(state.name), tagSha256: digest(state.tag) };
   }
   assert.ok(outcome === "busy" && state?.status === "running" && state.control?.monitor?.phase === (orphaned ? "live" : "invalid")
-    && !state.archiveSha256 && !state.evidence && !state.validation && !state.collectedAt && !state.deletionIntentAt && !state.destroyedAt,
-    orphaned ? "external failure requires an uncollected live attempt" : "external failure requires an uncollected invalid attempt");
+    && (collectedPreplan || !state.archiveSha256 && !state.evidence)
+    && !state.validation && !state.collectedAt && !state.deletionIntentAt && !state.destroyedAt,
+    collectedPreplan ? "external pre-campaign failure requires a running invalid reservation"
+      : orphaned ? "external failure requires an uncollected live attempt" : "external failure requires an uncollected invalid attempt");
+  if (collectedPreplan) {
+    assert.ok(state.id && state.launchHostKeySha256 && state.fullGroupQualified === false
+      && state.archiveSha256 && state.evidenceSha256 && state.evidence
+      && isDeepStrictEqual(state.extractionAttempts, [state.evidence])
+      && ["auditIntent", "auditIntents", "evidenceOutcome", "exitCode", "retirement", "pendingRetirement",
+        "createPending", "createErrored", "createContradicted"].every((key) => state[key] === undefined),
+    "external pre-campaign failure requires a single unvalidated archive");
+  }
   if (stoppedAuditWait) {
     assert.ok(group === "json-api" && state.id && state.bootstrapReady && state.launchHostKeySha256,
       "external audit wait requires a bound monitored JSON API attempt");
@@ -906,17 +939,21 @@ function externalFailureBinding(fleet, { orphaned, stoppedAuditWait }, historica
     requireAuditWaitCollectionQuery(state);
   }
   const auditDir = `monitor-audit-${group}`, ready = `${auditDir}-ready.json`, delivery = `monitor-delivery-${group}.json`;
-  const conflicts = ["results.tgz", "monitor-terminal.json", "audit-delivery.lock", "state.json.tmp"];
+  const conflicts = ["monitor-terminal.json", "audit-delivery.lock", "state.json.tmp"];
+  if (!collectedPreplan) conflicts.push("results.tgz");
   if (orphaned) {
     assert.ok(["json-api", "mixed-production"].includes(group) && state.id, "orphaned failure requires a bound audit group");
     conflicts.push("monitor-invalid.json", "monitor-local-closed.json", "stream-recovery.lock");
   }
+  const allowedPayload = (name) => collectedPreplan && (name === state.evidence || name === "results.tgz.download");
   const hasConflict = () => conflicts.some((name) => present(join(local, name)))
-    || readdirSync(local).some((name) => /^(?:failed-native-|failed-setup-|evidence-|results\.tgz\.)/i.test(name)
+    || readdirSync(local).some((name) => /^(?:failed-native-|failed-setup-|evidence-|results\.tgz\.)/i.test(name) && !allowedPayload(name)
       || /^monitor-audit-/i.test(name) && !((orphaned || stoppedAuditWait) && [auditDir, ready].includes(name))
       || orphaned && /^monitor-delivery-/i.test(name) && name !== delivery
       || stoppedAuditWait && /^(?:monitor-delivery-|(?:json|mixed)-audit-delivery\.|state\.json\.|monitor-terminal\.json|results\.tgz(?: |$))/i.test(name)
-      || stoppedAuditWait && /\.lock[. ]*$/i.test(name) && !["operation.lock", "stream-recovery.lock"].includes(name))
+      || stoppedAuditWait && /\.lock[. ]*$/i.test(name) && !["operation.lock", "stream-recovery.lock"].includes(name)
+      || collectedPreplan && (/^(?:custody-|monitor-delivery-|(?:json|mixed)-audit-delivery\.|state\.json\.|results\.tgz )/i.test(name)
+        || /\.lock[. ]*$/i.test(name) && name !== "operation.lock"))
     || [createQuarantineFile, quarantineWitnessFile].some((name) => present(join(root, "receipts", name)));
   assert.ok(!hasConflict(), "external failure cannot supersede other evidence or custody");
   const capture = (name, max) => digest(regular(join(local, name), max));
@@ -926,10 +963,11 @@ function externalFailureBinding(fleet, { orphaned, stoppedAuditWait }, historica
     const subject = join(auditDir, (group === "json-api" ? "json" : "mixed") + "-audit-subject.json");
     const audit = orphaned ? [capture(ready, 8192), fileHash(join(local, delivery), streamLimits.deliveryBytes), capture(subject, streamLimits.deliveryBytes)]
       : [capture("monitor-invalid.json", 8192), capture("monitor-local-closed.json", 8192)];
-    if (stoppedAuditWait) {
+    if (stoppedAuditWait || collectedPreplan) {
       const key = regular(join(local, "known_hosts"), 1024 * 1024), knownHosts = digest(key);
-      assert.ok(key.length && knownHosts === state.launchHostKeySha256, "external audit wait launch host key differs");
-      audit.push(capture(ready, 8192), capture(subject, streamLimits.deliveryBytes), knownHosts);
+      assert.ok(key.length && knownHosts === state.launchHostKeySha256, "external failure launch host key differs");
+      if (stoppedAuditWait) audit.push(capture(ready, 8192), capture(subject, streamLimits.deliveryBytes));
+      audit.push(knownHosts);
     }
     return [...audit, capture("monitor-registration.json", 131072), fileHash(journal, streamLimits.journalBytes)];
   };
@@ -938,8 +976,12 @@ function externalFailureBinding(fleet, { orphaned, stoppedAuditWait }, historica
   if (orphaned) requireOrphanedAuditMonitor(local, state);
   else if (stoppedAuditWait) recoverAfterMs = requireStoppedJsonAuditWait(local, state);
   else {
-    settledMonitor(local, state);
-    requireUnfinishedJournal(journal, state.control.monitor.id);
+    const { registration, terminal } = settledMonitor(local, state);
+    if (collectedPreplan) {
+      assert.ok(registration.host.hostname === state.name && terminal.publicationRevoked === true
+        && terminal.remoteTerminal === false, "external pre-campaign monitor differs");
+      requirePreplanJournal(local, registration);
+    } else requireUnfinishedJournal(journal, state.control.monitor.id);
   }
   const batchPath = join(root, ".fleet-operation.lock");
   const readBatch = () => {
@@ -987,6 +1029,8 @@ function externalFailureBinding(fleet, { orphaned, stoppedAuditWait }, historica
   if (recovery) assert.ok(readLaunchIntent(fleet).sha256 === intent.sha256 && fileHash(fleet.path, 1024 * 1024) === manifestSha256
     && locks.every((lock) => stillSame(lock, lockEvidence(lock.path))) && sameReportBatch(batch, readBatch()),
   "external audit wait custody changed during replay");
+  if (collectedPreplan) assert.ok(readLaunchIntent(fleet).sha256 === intent.sha256 && fileHash(fleet.path, 1024 * 1024) === manifestSha256,
+    "external pre-campaign launch custody changed");
   return { round, group, accountId: provider.accountId, id: state.id, manifestSha256, stateSha256, launch: intent.sha256,
     batchLockSha256: batch.sha256, operationLockSha256: locks[0].sha256, launchLockSha256: locks[1].sha256, monitorFiles,
     ...(recovery ? { recoveryLockSha256: recovery.sha256,
@@ -1001,10 +1045,11 @@ export function readExternalFailedHost(fleet, { processStart = windowsProcessSta
   const receipt = lockEvidence(path, 8192), { bytes } = receipt, record = quarantineJson(bytes);
   const orphaned = record?.schema === "benchmark-external-failed-host/v2";
   const stoppedAuditWait = record?.schema === "benchmark-external-failed-host/v3";
-  const schema = stoppedAuditWait ? "benchmark-external-failed-host/v3"
+  const collectedPreplan = record?.schema === "benchmark-external-failed-host/v4";
+  const schema = collectedPreplan ? "benchmark-external-failed-host/v4" : stoppedAuditWait ? "benchmark-external-failed-host/v3"
     : orphaned ? "benchmark-external-failed-host/v2" : "benchmark-external-failed-host/v1";
   assert.ok(record?.schema === schema, "external failure schema differs");
-  const binding = externalFailureBinding(fleet, { orphaned, stoppedAuditWait }, { processStart, receipt });
+  const binding = externalFailureBinding(fleet, { orphaned, stoppedAuditWait, collectedPreplan }, { processStart, receipt });
   const operatorProofSha256 = record?.operatorProofSha256;
   assert.ok(typeof operatorProofSha256 === "string" && /^[a-f0-9]{64}$/.test(operatorProofSha256), "external failure operator proof required");
   const archiveSha256 = record.archiveSha256;
@@ -1014,7 +1059,8 @@ export function readExternalFailedHost(fleet, { processStart = windowsProcessSta
   assert.ok(stillSame(receipt, lockEvidence(path, 8192)), "external failure receipt changed during replay");
   const { round, group, accountId, id, manifestSha256, stateSha256, launch, nameSha256, tagSha256 } = binding;
   return { round, group, accountId, id, manifestSha256, stateSha256, launch, nameSha256, tagSha256,
-    root: fleet.root, externalFailureSha256: digest(bytes), ...(stoppedAuditWait ? { stoppedAuditWait: true } : {}) };
+    root: fleet.root, externalFailureSha256: digest(bytes), ...(stoppedAuditWait ? { stoppedAuditWait: true } : {}),
+    ...(collectedPreplan ? { collectedPreplan: true } : {}) };
 }
 
 export function recheckExternalFailedHost(root, row, successor) {
@@ -1054,30 +1100,84 @@ export function recheckCreateErroredAttempt(root, row) {
   assert.ok(saved.state.createErrored.dropletId === row.dropletId && saved.state.provider.accountId === row.accountId, "prior create failure changed");
 }
 
-// Admission already replayed the archive. At dispatch only recheck the exact
-// retirement custody that the approval consumed, without replaying native data.
-export function recheckExitOneRetirement(root, row) {
-  try {
-    assert.equal(dirname(row.root), root);
-    const fleet = readFleet(row.root, row.round, { priorSelection: true });
-    assert.equal(fleet.manifestSha256, row.manifestSha256);
+// The reservation can be eligible for exit-one recovery without having used it.
+// Classify the retirement by its state-bound receipt, never the extracted exit marker.
+export function settledExitOneRetirementReceipt(local, state) {
+  const bytes = regular(join(local, "failed-native-host.json"), 65536);
+  assert.equal(digest(bytes), state.retirement.evidenceSha256, "failed-native retirement receipt changed");
+  const record = JSON.parse(bytes);
+  if (["benchmark-failed-native-retirement/v1", "benchmark-failed-native-retirement/v2"].includes(record.schema))
+    return undefined;
+  assert.equal(record.schema, "benchmark-failed-native-retirement/v3");
+  full(record.reservationSha256, /[a-f0-9]{64}/, "exit-one original reservation digest");
+  return record;
+}
+
+function scopedRetirementSlot(root, row, exitOne = true, indexedCustody = []) {
+  const fleet = readFleet(row.root, row.round, { priorSelection: true });
+  assert.equal(fleet.manifestSha256, row.manifestSha256);
+  let indexed;
+  if (fleet.manifest.single) {
+    assert.equal(dirname(fleet.root), root);
+    assert.equal(fleet.manifest.single.group, row.group);
     assert.equal(readLaunchIntent(fleet).sha256, row.launch);
-    const saved = readGroup(fleet, row.group), { state, local } = saved;
-    assert.ok(saved.outcome === "available" && saved.stateSha256 === row.stateSha256
-      && failedExitOneScope(state) && state.status === "retired" && state.destroyedAt && state.retirement.kind === "native-failed");
-    assert.equal(state.provider.accountId, row.accountId);
-    assert.equal(state.id, row.id);
-    assert.equal(state.retirement.evidenceSha256, row.receiptSha256);
-    const receipt = regular(join(local, "failed-native-host.json"), 65536);
-    assert.equal(digest(receipt), row.receiptSha256);
+  } else {
+    indexed = !exitOne && indexedCustody.find(({ root, manifestSha256 }) => root === fleet.root && manifestSha256 === row.manifestSha256);
+    assert.ok(indexed, "ordinary retirement is not in the approved index");
+    assert.equal(stagedFleet(fleet.manifest) && present(join(fleet.root, "launch-intent.json"))
+      ? readLaunchIntent(fleet).sha256 : undefined, row.launch);
+  }
+  const saved = readGroup(fleet, row.group), { state } = saved;
+  assert.ok(saved.outcome === "available" && saved.stateSha256 === row.stateSha256
+    && (!exitOne || failedExitOneScope(state)) && state.status === "retired" && state.destroyedAt && state.retirement.kind === "native-failed");
+  assert.equal(state.provider.accountId, row.accountId);
+  assert.equal(state.id, row.id);
+  assert.equal(state.retirement.evidenceSha256, row.receiptSha256);
+  return { ...saved, indexed };
+}
+
+export function observeOrdinaryScopedRetirement(root, row, indexedCustody) {
+  try {
+    const { state, local, indexed } = scopedRetirementSlot(root, row, false, indexedCustody);
+    assert.ok(!settledExitOneRetirementReceipt(local, state), "ordinary retirement receipt required");
+    const { terminalSha256 } = verifySettledNativeRetirement(local, state);
+    handoffLocks(local, false, true, !!indexed);
+    if (indexed) {
+      const batch = indexed.requireDeadOwner ? undefined : fleetBatchLock(indexed.root);
+      assert.equal(indexed.requireDeadOwner ? fleetLockSnapshot(indexed.root) : batch && digest(batch), indexed.lock,
+        "indexed retirement fleet lock changed");
+    }
+    return terminalSha256;
+  } catch (cause) {
+    throw new Error("prior scoped native retirement changed or holds custody; do not create", { cause });
+  }
+}
+
+export function recheckOrdinaryScopedRetirement(root, row, indexedCustody) {
+  assert.equal(observeOrdinaryScopedRetirement(root, row, indexedCustody), row.terminalSha256,
+    "prior scoped native retirement changed: terminal observation differs from approval; do not create");
+}
+
+// Admission needs the exact retirement binding, not the failed result payload.
+export function observeExitOneRetirement(root, row) {
+  try {
+    const { state, local } = scopedRetirementSlot(root, row);
+    const { record, grouped } = verifyFailedExitOneRetirement(local, state, row.receiptSha256, false, true);
+    assert.ok(record, "exit-one retirement receipt required");
+    assert.equal(record.fleetManifestSha256, row.manifestSha256);
+    assert.equal(record.launchIntentSha256, row.launch);
+    assert.equal(record.reservationSha256, row.reservationSha256);
     assert.equal(digest(regular(join(local, "failed-native-reservation.json"), 1024 * 1024)), row.reservationSha256);
-    const { evidenceFingerprint } = JSON.parse(receipt);
-    assert.ok(typeof evidenceFingerprint === "string" && /^[a-f0-9]{64}$/.test(evidenceFingerprint)
-      && evidenceFingerprint === exitOneEvidenceFingerprint(local, state));
     exitOneReadLocks(local);
+    return exitOneTerminalSha256(grouped.terminal);
   } catch (cause) {
     throw new Error("prior exit-one retirement changed or holds custody; do not create", { cause });
   }
+}
+
+export function recheckExitOneRetirement(root, row) {
+  assert.ok(observeExitOneRetirement(root, row) === row.terminalSha256,
+    "prior exit-one retirement changed: terminal observation differs from approval; do not create");
 }
 // A posted create is contradicted by a recorded reappearance, a witness or reappearance stage
 // beside it, or a contradicted bind (retired or not).

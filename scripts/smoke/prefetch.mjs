@@ -1,12 +1,17 @@
-import { base, skip, check, precommits } from "./helpers.mjs";
+import { base, skip, check, driverStep, precommits, reportChecksAfter, withPage } from "./helpers.mjs";
 
-export async function abandonedPrefetch(browser, before = true) {
+/** @param {import("@playwright/test").Browser} browser */
+export function abandonedPrefetch(browser, before = true) {
   const name = before ? "a visit superseded before it starts aborts its held prefetch" : "an abandoned visit aborts the prefetch it awaits";
-  const page = await browser.newPage();
+  return reportChecksAfter((record) => withPage(browser, name, (page) => runAbandonedPrefetch(page, before, name, record)));
+}
+
+/** @param {import("@playwright/test").Page} page @param {boolean} before @param {string} name @param {typeof check} record */
+async function runAbandonedPrefetch(page, before, name, record) {
   const held = Promise.withResolvers();
   const replacement = Promise.withResolvers();
   try {
-    if (before) await page.addInitScript(() => {
+    if (before) await driverStep(`${name}: install superseding navigation script`, page.addInitScript(() => {
       const navigation = window.navigation;
       if (!navigation || !("NavigationPrecommitController" in window)) return;
       navigation.addEventListener("navigate", (raw) => {
@@ -18,7 +23,7 @@ export async function abandonedPrefetch(browser, before = true) {
           finished.catch(() => {});
         } });
       });
-    });
+    }));
     const abandoned = `${base}/news?superseded-prefetch`;
     await page.goto(`${base}/news`);
     if (!(await page.evaluate(precommits))) {
@@ -26,15 +31,15 @@ export async function abandonedPrefetch(browser, before = true) {
       return;
     }
     const originalDocument = await page.evaluate(() => performance.timeOrigin);
-    await page.route(abandoned, async (route) => {
+    await driverStep(`${name}: install held prefetch route`, page.route(abandoned, async (route) => {
       await held.promise;
       await route.continue().catch(() => {});
-    });
+    }));
     const replacementUrl = `${base}/news?replaced-prefetch`;
-    if (before) await page.route(replacementUrl, async (route) => {
+    if (before) await driverStep(`${name}: install held replacement route`, page.route(replacementUrl, async (route) => {
       await replacement.promise;
       await route.continue().catch(() => {});
-    });
+    }));
     await page.evaluate(() => {
       const link = document.createElement("a");
       link.id = "superseded-prefetch";
@@ -52,30 +57,32 @@ export async function abandonedPrefetch(browser, before = true) {
     ]);
     let canceled = false;
     const aborted = page.waitForEvent("requestfailed", { predicate: isPrefetch, timeout: 5000 }).then(() => (canceled = true), () => false);
-    const requested = before ? page.waitForRequest(replacementUrl, { timeout: 5000 }) : undefined;
     const navigate = (path) => page.evaluate((path) => {
       const { committed, finished } = window.navigation.navigate(path);
       committed.catch(() => {});
       finished.catch(() => {});
     }, path);
-    await navigate("/news?superseded-prefetch");
     let reused = true;
-    if (!before) {
+    if (before) {
+      await Promise.all([
+        page.waitForRequest(replacementUrl, { timeout: 5000 }),
+        navigate("/news?superseded-prefetch"),
+      ]);
+    } else {
+      await navigate("/news?superseded-prefetch");
       await page.locator("main[aria-busy=true]").waitFor({ timeout: 5000 });
       reused = requests === 1 && !canceled;
       await navigate("/news?replaced-prefetch");
     }
-    await requested;
     const canceledByVisit = await aborted;
     const busy = !before || (await page.locator("main").getAttribute("aria-busy")) === "true";
     replacement.resolve();
     await page.waitForURL(replacementUrl, { timeout: 5000 });
     await page.locator("main:not([aria-busy])").waitFor({ timeout: 5000 });
-    check(name, reused && canceledByVisit && busy && await page.evaluate(() => performance.timeOrigin) === originalDocument);
+    record(name, reused && canceledByVisit && busy && await page.evaluate(() => performance.timeOrigin) === originalDocument);
   } finally {
     held.resolve();
     replacement.resolve();
-    await page.context().close();
   }
 }
 

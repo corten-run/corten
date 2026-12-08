@@ -157,7 +157,8 @@
 //! with the dialog drawn `open` when the answer is a whole page (a post without the runtime). The
 //! platform has no markup that opens a dialog as a modal, so `open` alone does not hold focus,
 //! make the page inert or show the backdrop. [`dialog::modal`] does, when the dialog joins the
-//! page (a load, a navigation or a patch); a dialog drawn closed is left closed:
+//! page (a load, a navigation or a patch); a dialog drawn closed is left closed. Pass the
+//! dialog's `signal` so the handler can clean up when the element leaves the page:
 //!
 //! ```
 //! use corten::prelude::*;
@@ -169,10 +170,19 @@
 //! let refused = true;
 //! let html = html! {
 //!     <button type="button" command="show-modal" commandfor={RenameId}>"Rename"</button>
-//!     <dialog id={RenameId} open={refused} on:connect={dialog::modal(target)}>".."</dialog>
+//!     <dialog id={RenameId} open={refused} on:connect={dialog::modal(target, signal)}>".."</dialog>
 //! }
 //! .to_html();
-//! assert!(html.contains(r#"<dialog id="ui-rename" open data-on='connect:ui.dialog.modal($t,{signal:$s})'>"#), "{html}");
+//! assert!(html.contains(r#"<dialog id="ui-rename" open data-on='connect:ui.dialog.modal($t,$s)'>"#), "{html}");
+//! ```
+//!
+//! The dialog's lifetime argument is required:
+//!
+//! ```compile_fail,E0061
+//! use corten::prelude::*;
+//! use corten_ui::dialog;
+//!
+//! let html = html! { <dialog open on:connect={dialog::modal(target)}></dialog> };
 //! ```
 //!
 //! It takes the dialog itself, so on any other element it does not compile:
@@ -181,7 +191,7 @@
 //! use corten::prelude::*;
 //! use corten_ui::dialog;
 //!
-//! let html = html! { <div open on:connect={dialog::modal(target)}></div> };
+//! let html = html! { <div on:connect={dialog::modal(target, signal)}></div> };
 //! ```
 //!
 //! A `data-patch` submit in a modal dialog that gets no answer (`corten:error`) is said in the
@@ -198,7 +208,7 @@
 //! fn Rename() -> impl Render {
 //!     let said = refs();
 //!     html! {
-//!         <dialog on:connect={dialog::modal(target)} on:corten:error={dialog::failed(event, target, said)}>
+//!         <dialog on:connect={dialog::modal(target, signal)} on:corten:error={dialog::failed(event, target, said)}>
 //!             <div role="alert"><p ref={said} hidden>"That did not go through. Check and try again."</p></div>
 //!             <form method="post" data-patch>".."</form>
 //!         </dialog>
@@ -310,24 +320,8 @@ pub use tab_group::{Tab, TabGroup};
 pub use toaster::{Toast, ToastId, Toaster};
 pub use tooltip::Tooltip;
 
-script!(mod dialog_handlers = "dialog.js");
+script!(pub mod dialog = "dialog.js");
 
-/// Handlers for native dialogs the server draws open.
-pub mod dialog {
-    use corten::script::{__private::SignalKw, el::HTMLDialogElement, Arg, Bind};
-
-    pub use super::dialog_handlers::{failed, modalClosedBy, COMPONENT};
-
-    /// Makes a server-drawn open dialog modal on connect and focuses its first invalid field.
-    /// A patch that draws it closed restores opener focus where possible and dispatches one
-    /// `close` on the same-id replacement. A patch that removes it only restores focus, and
-    /// an open redraw carries the opener forward. Navigation and native closes are unchanged.
-    #[must_use]
-    pub fn modal(dialog: impl Arg<HTMLDialogElement>) -> impl Bind {
-        // Preserve modal(target) while passing the same element lifetime as the signal keyword.
-        super::dialog_handlers::modal(dialog, super::dialog_handlers::ModalLife { signal: SignalKw })
-    }
-}
 /// A sort or an ordered control asks the table's head for its current sort links
 /// (`on:ReadSortLinks={rows::read(event, up, down)}`).
 #[corten::event]

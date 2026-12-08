@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { performance } from "node:perf_hooks";
 import { selectedApps, retainedFamilies } from "../workloads/registry.mjs";
 
 export const schema = "native-fullstack-browser/v1";
@@ -19,6 +20,8 @@ export const settings = {
   actionTimeoutMs: 15000, startupTimeoutMs: 60000, observationMs: 250, maxCleanupMs: 15000,
 };
 export const sha256 = (value) => createHash("sha256").update(value).digest("hex");
+// Replay orders these receipts against Chromium observations on the same clock.
+export const evidenceEpochMs = (at = performance.now()) => Math.floor(performance.timeOrigin + at);
 // This native build fixes SvelteKit's request/CSRF origin to localhost:8080.
 // Preserve it rather than disabling CSRF or rewriting browser Origin headers.
 export const publishPort = (app) => app === "sveltekit" ? "127.0.0.1:8080:8080" : "127.0.0.1::8080";
