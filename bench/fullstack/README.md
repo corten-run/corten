@@ -1473,7 +1473,10 @@ three runs:
    A `--from` start keeps the earlier log and appends and syncs a boundary under the launch lock
    before enabling the unit, in case it first starts on reboot. The controller does not retry
    that configuration step after a lost reply: another boundary could hide output already written
-   by the resumed unit. The watcher, including a later `--collect`, reads only the log after the
+   by the resumed unit. It leaves the droplet and launch lock alone when it cannot confirm
+   enablement. Before recovery, check the unit's enablement, status and queued jobs, and don't
+   collect or remove the lock while configuration or startup may still be in flight.
+   The watcher, including a later `--collect`, reads only the log after the
    latest boundary. Logs from older launchers without a boundary are still read in full.
    Fullstack publication also requires a
    complete progress finish naming the downloaded count receipt and a summary whose instruction

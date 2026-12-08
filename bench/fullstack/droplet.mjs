@@ -159,6 +159,8 @@ let lockHeld = false;
 // Whether the launch sent the round's unit its start and did not hear how it went (launch): the
 // round may be running, so the droplet is left as it is, neither collected from nor destroyed.
 let startUnknown = false;
+// A resumed unit can start at boot even if the explicit start has not been sent.
+let enableUnknown = false;
 // Whether systemctl's start succeeded but whether the unit was then active could not be read
 // (launch): the start can no longer run, so the round is watched as a started one is, but it is
 // neither collected from nor destroyed until the watch has seen it end.
@@ -597,11 +599,28 @@ const launch = async () => {
       // A resumed unit may start at boot before the explicit start call.
       from ? fenceResumeLog(lock, token, log) : `: > ${log}`,
       "systemctl daemon-reload",
-      suite === "fullstack" ? `systemctl enable --quiet ${unitName}` : "true",
+      from ? `{ systemctl enable --quiet ${unitName} || exit 1; }` : suite === "fullstack" ? `systemctl enable --quiet ${unitName}` : "true",
     ].join(" && "), 2);
-    // After an unacknowledged enable the unit could have run on reboot. Do not append
-    // another boundary after output that may already belong to this resume.
-    await custodyStep(async () => from ? configureRound() : retry(3, configureRound, lockLost));
+    if (from) {
+      // Once sent, enable could have run even if this command fails or times out. Do not
+      // collect, destroy or append a second boundary on that uncertainty. The enable at
+      // the end cannot return the reserved refusal statuses.
+      enableUnknown = true;
+      mayDestroy = false;
+      try {
+        configureRound();
+        enableUnknown = false;
+      } catch (e) {
+        if (lockLost(e) || noTurn(e)) {
+          enableUnknown = false;
+          custodyRefused = true;
+          if (noTurn(e)) custodyUnconfirmed = "got no turn at the droplet's flock within its wait (another launch's step may hold it)";
+        }
+        throw e;
+      }
+    } else {
+      await custodyStep(() => retry(3, configureRound, lockLost));
+    }
     // The start runs once, under the same flock as the other steps, after the lock check (round.mjs,
     // startUnit), and says it has settled only when systemctl's start succeeded. Any other return
     // may only have lost systemd's reply while the job goes on, and nothing read afterwards can tie
@@ -627,14 +646,15 @@ const launch = async () => {
   } catch (e) {
     // A step that failed has ended there (a remote step's limit there is shorter than its limit
     // here), and release runs under the same flock as remote steps, after any still running. A
-    // start not acknowledged is the exception: whether the round is starting is not known, so the
-    // lock is left, as an interrupt leaves it, with how to check and remove it. A custody step
+    // Start or resumed enable not acknowledged is the exception: whether the round is starting
+    // is not known, so the lock is left, as an interrupt leaves it. A custody step
     // with no answer, or no turn at the flock, is refused as one that refused there is.
-    if (!startUnknown && (lockLost(e) || lockHeldElsewhere(e) || custodyUnconfirmed !== null)) {
+    if (!startUnknown && !enableUnknown && (lockLost(e) || lockHeldElsewhere(e) || custodyUnconfirmed !== null)) {
       custodyRefused = true;
       mayDestroy = false;
     }
-    if (startUnknown) console.log(`the start of ${unitName} on the droplet at ${host} was not acknowledged, so whether round ${round} is running is not known and the launch lock ${lock} is left there, as is the droplet (below). Check read-only with ssh root@${host} systemctl status ${unitName} and ssh root@${host} systemctl list-jobs, and do not run --collect until the unit is running, or no start job for it is queued and it is inactive or failed: --collect waits for the unit to read inactive or failed with no job queued for it, but a start still waiting its turn at the droplet's flock, not yet queued, reads as a stopped round, and --collect then downloads partial results and deletes the droplet. Once no droplet.mjs is launching round ${round} there, remove the lock with ssh root@${host} rm ${lock}`);
+    if (enableUnknown) console.log(`the boot enable of ${unitName} on the droplet at ${host} was not acknowledged. The round could start on reboot, so the droplet and launch lock ${lock} are left in place. Check the unit's enablement, status and queued jobs before any recovery; do not collect or remove the lock while configuration or startup may still be in flight.`);
+    else if (startUnknown) console.log(`the start of ${unitName} on the droplet at ${host} was not acknowledged, so whether round ${round} is running is not known and the launch lock ${lock} is left there, as is the droplet (below). Check read-only with ssh root@${host} systemctl status ${unitName} and ssh root@${host} systemctl list-jobs, and do not run --collect until the unit is running, or no start job for it is queued and it is inactive or failed: --collect waits for the unit to read inactive or failed with no job queued for it, but a start still waiting its turn at the droplet's flock, not yet queued, reads as a stopped round, and --collect then downloads partial results and deletes the droplet. Once no droplet.mjs is launching round ${round} there, remove the lock with ssh root@${host} rm ${lock}`);
     else if (!started) await releaseLock(token);
     throw e;
   } finally {
@@ -824,7 +844,7 @@ try {
   // Only a round whose unit reads ended (inactive or failed with no job queued, in two snapshots
   // that agree) before the download and the same after it is downloaded from and destroyed: a
   // watch that lost the droplet for a while says nothing of whether the round is still running.
-  if (!collect && !mayDestroy && !startUnknown && !startUnconfirmed) {
+  if (!collect && !mayDestroy && !enableUnknown && !startUnknown && !startUnconfirmed) {
     const why = String(/** @type {any} */ (e).message).split("\n")[0];
     const seen = endedNow();
     if (seen === null) console.log(`the round could not go on (${why}), and ${unitName} on the droplet at ${host} could not be confirmed ended (inactive or failed with no job queued, in two snapshots that agree): it is not ended, or could not be read, so nothing is downloaded and the droplet is left as it is${deleteHint()}`);
