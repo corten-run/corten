@@ -1822,6 +1822,9 @@ test("example browser groups omit only audited placement changes in the verified
   const audited = ["bench/placement/model.mjs", "bench/placement/pilot.mjs", "bench/placement/stats.test.mjs", "bench/placement/README.md",
     "bench/placement/run.sh", "bench/placement/trend.test.mjs", "bench/placement/turn-tools.mjs", "bench/placement/turns.sh",
     "bench/placement/verify.test.mjs"];
+  // The header-mask PR has this complete placement-only diff, not just a guide or test change.
+  const headerMask = ["bench/placement/README.md", "bench/placement/answers.mjs",
+    "bench/placement/answers.test.mjs", "bench/placement/mask.mjs", "changelog.d/branch-i2199-placement-mask-fields-1.md"];
   const note = "changelog.d/branch-placement-1.md";
   const current = () => ({ ...env, ...prEvent(git("rev-parse", "HEAD")),
     EXAMPLE_PR_BASE: git("rev-parse", "HEAD^1"), EXAMPLE_PR_HEAD: git("rev-parse", "HEAD^2") });
@@ -1849,6 +1852,17 @@ test("example browser groups omit only audited placement changes in the verified
     { GITHUB_EVENT_NAME: "workflow_dispatch" }, { GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/tags/v1.0.0" },
     { GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main" },
   ]) assert.equal(await runExampleSmoke({ ...event, ...overrides }, cwd), true);
+
+  git("switch", "--quiet", "--detach", "main");
+  for (const path of headerMask) write(path, "header-mask change\n");
+  merge(commit());
+  assert.equal(await runExampleSmoke(current(), cwd), false, "the complete header-mask change is placement-only");
+
+  git("switch", "--quiet", "--detach", "main");
+  for (const path of headerMask) write(path, "header-mask change\n");
+  write("examples/watchlist/src/main.rs", "same PR also changes an example\n");
+  merge(commit());
+  assert.equal(await runExampleSmoke(current(), cwd), true, "the same placement change does not hide an example edit");
 
   git("switch", "--quiet", "--detach", "main");
   rename("bench/placement/turn-tools.mjs", "scripts/smoke/placement.mjs");
