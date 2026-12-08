@@ -176,10 +176,8 @@ function snapshot(/** @type {string[]} */ names) {
  */
 function step(name, image, command, { files = {}, take = {}, commit, cores: on } = {}) {
   const inputImageId = buildImageId(image);
-  const container = `bb-${name}`;
-  docker(["rm", "-f", container]);
   const pinned = on ? ["--cpuset-cpus", on, "--memory", String(memoryCap)] : cpus;
-  must(["create", "--pull=never", "--name", container, ...pinned, inputImageId, "bash", "-c", stepScript(command)]);
+  const container = createBuildContainer(name, inputImageId, stepScript(command), pinned);
   try {
     for (const [path, text] of Object.entries(files)) {
       const local = join(scratch, "edit");
@@ -203,7 +201,31 @@ function step(name, image, command, { files = {}, take = {}, commit, cores: on }
     console.log(name, `${(result.ms / 1000).toFixed(1)} s, ${result.cpuS} CPU-s, ${result.peakMiB} MiB`);
     return { ...result, inputImageId, ...(diskBytes === undefined ? {} : { diskBytes }), ...(outputImageId === undefined ? {} : { outputImageId }) };
   } finally {
-    docker(["rm", "-f", container]);
+    removeBuildContainer(container);
+  }
+}
+
+/** Docker's name is for inspection, never authority to use or remove a container. */
+function createBuildContainer(
+  /** @type {string} */ name, /** @type {string} */ image, /** @type {string} */ command, pinned = cpus,
+) {
+  const id = must(["create", "--pull=never", "--name", `bb-${name}`, ...pinned, image, "bash", "-c", command]).trim();
+  if (!/^[a-f0-9]{64}$/.test(id)) throw new Error("Docker did not return a full build container ID");
+  return id;
+}
+
+function removeBuildContainer(/** @type {string} */ id) {
+  docker(["rm", "-f", "-v", id], { timeout: 30_000 });
+}
+
+/** Install mold outside timing, but inherit the exact dependency image of the comparison. */
+function moldImage(/** @type {string} */ name, /** @type {string} */ deps, /** @type {string} */ tag) {
+  const id = createBuildContainer(name, deps, "apt-get update -qq && apt-get install -y -qq mold > /dev/null");
+  try {
+    must(["start", "-a", id], { timeout: hour });
+    return buildImageId(must(["commit", "--change", 'ENV RUSTFLAGS="-C linker-features=-lld -C link-arg=-fuse-ld=mold"', id, tag]));
+  } finally {
+    removeBuildContainer(id);
   }
 }
 
@@ -326,13 +348,13 @@ function build(/** @type {string} */ name, /** @type {string} */ source) {
       if (r.dev && cargoBuilds(r)) {
         // Installing mold is not timed: it is a step in the image, before the measured ones. Since
         // Rust 1.90 the default linker here is rust-lld, which `linker-features=-lld` turns off.
-        imagesByStage.set("mold", buildImageId(must(["build", "-q", "-t", tag("mold"), "-"], { input: `FROM ${tag("deps")}\nRUN apt-get update -qq && apt-get install -y -qq mold > /dev/null\nENV RUSTFLAGS="-C linker-features=-lld -C link-arg=-fuse-ld=mold"\n` })));
+        imagesByStage.set("mold", moldImage(`${name}-mold-setup`, image("deps"), tag("mold")));
         const clean = measure("mold-dev", "mold", r.dev, { saveAs: "mold-dev" });
         // The linker each development build used, from the names linkers write into a binary's
         // .comment section (mold's "mold", LLD's "Linker: LLD"): the mold build's must be mold's,
         // and the default's is recorded, since the toolchain image follows the latest Rust.
         const linker = (/** @type {string} */ image) => {
-          const out = docker(["run", "--rm", image, "bash", "-c", "for f in $(find target/debug -maxdepth 1 -type f -executable); do readelf -p .comment \"$f\"; done"]).stdout;
+          const out = docker(["run", "--rm", "--pull=never", image, "bash", "-c", "for f in $(find target/debug -maxdepth 1 -type f -executable); do readelf -p .comment \"$f\"; done"]).stdout;
           return /\bmold\b/.test(out) ? "mold" : /Linker: LLD/.test(out) ? "lld" : "another";
         };
         if (linker(image("mold-dev")) !== "mold") throw new Error(`${name}: the development build was not linked by mold`);

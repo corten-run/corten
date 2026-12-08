@@ -1603,6 +1603,7 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
         const imageId = (tag) => "sha256:" + createHash("sha256").update(tag).digest("hex") + "\\n";
         const stdout = args[0] === "info" ? info[args[2]] :
           args[0] === "build" ? imageId(args[args.indexOf("-t") + 1]) :
+          args[0] === "create" ? createHash("sha256").update(args[args.indexOf("--name") + 1]).digest("hex") + "\\n" :
           args[0] === "commit" ? imageId(args[2]) :
           args[0] === "start" ? "BENCH ms 100\\nBENCH cpuUsec 100000\\nBENCH anonPeakBytes 1048576\\n" :
           args[0] === "container" ? "1024" : "";
