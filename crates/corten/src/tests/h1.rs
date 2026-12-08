@@ -262,9 +262,8 @@ fn last() -> String {
 
 /// An answer of each kind, to a request of each kind, is the same bytes from Corten's connection
 /// as from hyper's: the status line, each header's name, value and place, how the body is framed
-/// and what closes the connection. Only the `Date` is left out. The requests with a body are read
-/// and answered by Corten's connection, as are the HTTP/1.0 ones that keep it. The request that
-/// asks to switch is hyper's on both, behind the answers of Corten's own.
+/// and what closes the connection. Only `Date` is left out. The cases include request bodies,
+/// kept HTTP/1.0 connections and an unused upgrade offer.
 #[tokio::test]
 async fn an_answer_is_hypers_byte_for_byte() {
     let hyper = Served::start(App::new(routes()), false).await;
@@ -709,8 +708,8 @@ async fn an_http_1_0_client_keeps_its_connection_only_if_it_asks() {
 
 const KEEP_10: &str = "GET / HTTP/1.0\r\nConnection: Keep-Alive\r\n\r\n";
 
-/// Neither a repeated token nor a look-alike hands the socket to hyper. Check each head whole
-/// and across every cut, and count handlers as well as replies to the pipelined request.
+/// An exact `keep-alive` token keeps an HTTP/1.0 connection unless `close` is present; a
+/// look-alike does not. Check each head whole and split, counting handlers as well as replies.
 #[tokio::test(start_paused = true)]
 async fn http_1_0_tokens_keep_the_native_connection() {
     for (lines, kept) in [
@@ -2741,7 +2740,7 @@ async fn answers_made_are_sent_before_the_connection_closes() {
 /// What a handler puts in an answer cannot end a line of its head, or the head. A value or a
 /// name with a CR, an LF or a NUL is refused where the handler makes it, by `http`'s own types,
 /// which every byte of a head passes before it is written. What the client sent to be reflected
-/// is in no line of the answer, and the answer is hyper's.
+/// is in no line of the answer, and Corten's answer matches the reference.
 #[tokio::test]
 async fn a_handler_cannot_split_an_answer() {
     static REFUSED: AtomicUsize = AtomicUsize::new(0);
@@ -2836,7 +2835,7 @@ impl tower_service::Service<Request<Body>> for Hi {
 const KEPT_POST_10: &str = "POST /read HTTP/1.0\r\nhost: localhost\r\nconnection: keep-alive\r\ncontent-length: 5\r\n\r\nhello";
 
 /// All former handoff reasons go through the ordinary listener. The thread-local counter
-/// observes the actual hyper constructor, with a switch-off connection as a positive control.
+/// stays unchanged there and increments for the test reference as a positive control.
 #[tokio::test]
 async fn own_http_1_never_constructs_a_hyper_connection() {
     use crate::app::HYPER_CONNECTIONS;
@@ -2860,8 +2859,8 @@ async fn own_http_1_never_constructs_a_hyper_connection() {
     assert_eq!(HYPER_CONNECTIONS.get(), before + 1);
 }
 
-/// A request with a body, of either framing, with `Expect` or on HTTP/1.0, is not hyper's: the
-/// connection answers it, and is not handed over.
+/// Corten answers requests with either body framing, with `Expect`, or on HTTP/1.0, without
+/// switching protocols.
 #[tokio::test(start_paused = true)]
 async fn a_request_with_a_body_is_not_hypers() {
     let with = |line: &str, body: &str| format!("POST /read HTTP/1.1\r\n{HOST}{line}\r\n\r\n{body}");
@@ -5659,8 +5658,8 @@ async fn a_connection_over_a_wrapped_io_answers_as_a_plain_one_does() {
         assert_eq!(statuses(&all), [200; 8], "own: {own}: {all:.300}");
         assert_eq!(all.matches("\r\n\r\nread 5").count(), 3, "own: {own}: each body was read once");
         got.push(dateless(&all));
-        // One request at a time: a request without a body, one with, the one that makes the
-        // connection hyper's, and one of each behind it.
+        // One request at a time: one without a body, one with, a kept HTTP/1.0 POST, then
+        // another of each.
         let mut client = TcpStream::connect(addr).await.unwrap();
         for request in [GET, post.as_str(), KEPT_POST_10, GET, post.as_str()] {
             client.write_all(request.as_bytes()).await.unwrap();

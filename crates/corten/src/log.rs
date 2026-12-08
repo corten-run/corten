@@ -640,7 +640,7 @@ mod tests {
         }
     }
 
-    /// Hyper's HTTP/1 server sends no final informational status but `101`: in place of a `100`
+    /// Corten's connection sends no final informational status but `101`: in place of a `100`
     /// or a `103` it writes an empty `500` and closes the connection, even one kept alive. The
     /// line says what the client got, over a real socket through `corten::serve`'s loop.
     #[test]

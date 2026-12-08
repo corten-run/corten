@@ -101,8 +101,7 @@ async fn get(stream: &mut TcpStream, read: &mut Vec<u8>, path: &str) -> (bool, V
     (text.lines().any(|line| line.starts_with("age:")), read[head..head + length].to_vec())
 }
 
-/// On each HTTP/1.1 connection an app can choose, one after the other, each with an app of its
-/// own: the count is of what one app holds at a time.
+/// Count what one app holds while serving over HTTP/1.1.
 #[tokio::test]
 async fn a_page_made_in_a_larger_buffer_is_kept_at_its_length() {
     kept_at_its_length().await;
@@ -131,7 +130,6 @@ async fn kept_at_its_length() {
         length = made.len();
     }
     let held = LIVE.load(Ordering::Relaxed).saturating_sub(before);
-    // The app and its connection go before the next check counts.
     drop(stream);
     server.abort();
     let _ = server.await;

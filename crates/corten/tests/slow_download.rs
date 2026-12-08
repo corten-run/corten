@@ -1,6 +1,6 @@
 //! A download whose client reads it slowly but steadily is not cut by the header timeout, which
-//! bounds only what comes before a request (#1746). hyper takes a whole body at once, long before
-//! its bytes are sent, so the idle time starts once they have gone to the socket, not then. After
+//! bounds only what comes before a request (#1746). The idle time starts after Corten flushes
+//! the complete answer, not when it takes the body for writing. After
 //! the download the connection still answers the next request, and once idle it is closed by the
 //! header timeout.
 

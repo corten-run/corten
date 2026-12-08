@@ -1908,13 +1908,11 @@ impl Asked {
     /// The answer to a request that goes no further, with a few words for a person who reads it.
     /// Either is Corten's refusal ([`crate::cache::Unshared`]), for an app that relays it inline too.
     ///
-    /// The `400` leaves the connection open, as the `421` does and as RFC 9112 lets it: the
-    /// server read the message's head and knows where its body ends, so the next request on the
-    /// connection is read as it would be after any other answer (9.3), and hyper closes one whose
-    /// request body it cannot finish reading, as after any answer that leaves a body unread. The
-    /// sections that have a server close after a `400` are those where the message's length is
-    /// in doubt (6.1, 6.3), and hyper answers those itself, as it does a request-line it cannot
-    /// parse (a target that is not UTF-8): its own `400`, and the connection closed.
+    /// Like the `421`, this `400` does not itself require a close: Corten has parsed the head
+    /// and can reuse the connection if it reaches the body's end (RFC 9112, 9.3). The connection
+    /// closes if it cannot finish reading a dropped body, or after refusing a `CONNECT`.
+    /// Ambiguous framing (6.1, 6.3) and an unparseable request line instead get the parser's
+    /// own `400` and close.
     #[inline]
     pub(crate) fn refusal(self) -> Option<Response> {
         match self {

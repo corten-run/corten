@@ -383,7 +383,8 @@ the tested tip's tree, not about each change in it: a difference one change brin
 one removes before a tip is tested is never seen. It does not
 cover an untested tip. The pull request making Corten's connection the default must pass the
 long run on its candidate before merging, and the long run on `main` must pass at that exact
-merge commit. If it fails there, turn the default back off before releasing anything from `main`.
+merge commit. If the long run fails on `main`, fix Corten's connection or revert the change that
+introduced the failure before release.
 Do not cut a release from `main` without a passing long run on that exact tip
 ([Prepare the candidate](RELEASING.md#prepare-the-candidate)).
 

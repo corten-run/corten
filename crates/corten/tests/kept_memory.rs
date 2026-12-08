@@ -112,8 +112,7 @@ async fn get(stream: &mut TcpStream, read: &mut Vec<u8>, path: &str, coding: &st
     text.lines().any(|line| line.starts_with("age:"))
 }
 
-/// On each HTTP/1.1 connection an app can choose, one after the other, each with an app of its
-/// own: the count is of what one app's store holds at a time.
+/// Count what one app's store holds while serving over HTTP/1.1.
 #[tokio::test]
 async fn what_the_kept_pages_hold_stays_within_the_bound() {
     within_the_bound().await;
@@ -164,7 +163,6 @@ async fn within_the_bound() {
     let held = LIVE.load(Ordering::Relaxed).saturating_sub(before + COUNTS + MARKS);
     assert!(get(&mut stream, &mut read, &format!("/kept?n={}", PAGES - 1), "identity").await, "the newest is kept");
     assert!(!get(&mut stream, &mut read, "/kept?n=0", "identity").await, "and the oldest went to make room");
-    // The app, its store and its connection go before the next check counts.
     drop(stream);
     server.abort();
     let _ = server.await;

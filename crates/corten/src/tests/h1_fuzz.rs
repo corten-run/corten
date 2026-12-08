@@ -6828,7 +6828,7 @@ fn what_is_sent_behind_loses_its_dates_wherever_it_begins() {
 /// as 24,576 bytes (as many as those two reads) past what it had read when the body was dropped:
 /// here the read that brought the request's head, its first, of 2,560 bytes. So where the body
 /// ends past hyper's second read, by no more than Corten's first read is long, the request
-/// behind it is answered with the switch on and not with it off; and where the requests before
+/// behind it is answered by Corten and not by the reference; and where the requests before
 /// it are longer than hyper's first read, hyper's connection has read further by the time it
 /// meets the body (each read that fills doubles the next), and keeps a connection Corten's
 /// closes. That is the one difference in what a connection with an unread body of one piece does

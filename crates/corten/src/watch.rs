@@ -1,11 +1,10 @@
 //! [`crate::App::header_timeout`]: how long a connection may wait for a request's head, and
 //! [`crate::App::send_timeout`]: how long a write may wait for the client to take more of an
-//! answer. Each connection has a [`Watch`]: busy from when hyper hands over a request's head until
-//! its answer's last bytes have gone to the socket, otherwise the time it went idle; and the time a
-//! write found the socket full, or the socket last reported room while it waited, until one goes
-//! through. One thread per server ticks a coarse clock a few times a second and expires the
-//! connections idle or stalled past their timeout; the connection's next read or write then fails
-//! and hyper closes it. hyper's own header timer was
+//! answer. A [`Watch`] tracks when a connection goes idle after flushing an answer, and when
+//! a write found the socket full or the socket last reported room while it waited.
+//! One thread per server ticks a coarse clock a few times a second and expires connections idle
+//! or stalled past their timeout. A read for the next head or a stalled send then fails, and
+//! Corten closes the connection. Hyper's own header timer was
 //! measured first: about 900 instructions a keep-alive request with a coarse timer of Corten's
 //! (1,400 with tokio's), since it sets up a sleep for every head and reads once more to start it.
 //! This costs about 300 (callgrind, keep-alive requests over TCP), which Corten's accept loop saved
@@ -31,9 +30,8 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 const BUSY: u64 = u64::MAX;
 /// A connection idle past the timeout.
 const EXPIRED: u64 = u64::MAX - 1;
-/// A connection whose answer's body hyper has taken (whole, or a stream's last chunk), with bytes
-/// of it perhaps still to send: idle from the next flush that completes ([`Watch::flushed`]), not
-/// from now.
+/// A connection with a complete answer that may still have bytes to send: idle from the next
+/// successful flush ([`Watch::flushed`]), not from now.
 const DRAINING: u64 = u64::MAX - 2;
 /// A timeout that is not set.
 const NEVER: u64 = u64::MAX;
@@ -170,19 +168,17 @@ impl Watch {
         head
     }
 
-    /// hyper has taken the answer to `head` whole: idle once it has been sent ([`Watch::flushed`]),
-    /// unless another head has arrived since. hyper takes a body's last chunk before writing it, and
-    /// a whole body (a `Vec`, a file read into memory) at once, so the header timeout counted from
-    /// here would close a download its client is still reading (#1746).
+    /// The answer to `head` no longer needs its body. Unless a newer head has arrived, mark
+    /// it draining; the header timeout starts at the next successful flush ([`Watch::flushed`]),
+    /// not while the answer still has bytes to send (#1746).
     fn idle(&self, head: u64) {
         if self.heads.load(Relaxed) == head {
             self.since.store(DRAINING, Relaxed);
         }
     }
 
-    /// A flush went through: hyper flushes the IO only once its own buffer is empty, so an answer it
-    /// had taken whole has now gone to the socket (and over TLS, out of the TLS library's buffer).
-    /// The connection is idle from now.
+    /// The transport flushed after Corten wrote the queued bytes. If the watch was draining,
+    /// the connection is idle from now.
     fn flushed(&self) {
         if self.since.load(Relaxed) == DRAINING {
             self.since.store(self.clock.now.load(Relaxed), Relaxed);
@@ -474,9 +470,9 @@ impl<I: AsyncWrite + Unpin> AsyncWrite for Watched<I> {
     }
 }
 
-/// A request's answer, whose body marks its connection as sending its last bytes when hyper has
-/// taken it ([`Watch::idle`]), idle once they are flushed ([`Watch::flushed`]). A switched
-/// connection (a 101, or a 2xx to `CONNECT`: a tunnel) stays busy: it is the route's from then on.
+/// A request's answer. Its body marks the watch as draining when dropped ([`Watch::idle`]);
+/// the next successful flush makes it idle ([`Watch::flushed`]). A `101` or a `2xx` to `CONNECT`
+/// does not arm the header timeout: a committed switch hands the connection to the route.
 pub(crate) struct Answer<F> {
     pub inner: F,
     /// The connection's watch and the head's number.

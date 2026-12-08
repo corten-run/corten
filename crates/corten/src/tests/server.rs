@@ -1115,9 +1115,9 @@ async fn a_request_head_is_held_only_as_large_as_the_app_allows() {
 }
 
 /// `App::send_timeout`: a client that stops reading an answer has its connection closed once a
-/// write has waited that long, an endless stream and a body hyper takes whole included; a stream
-/// that waits between its own chunks while the client reads is not cut, and `None` holds the
-/// stalled connection, past the header timeout too.
+/// write has waited that long, for an endless stream or a body already in memory. A stream that
+/// waits between its own chunks while the client reads is not cut; `None` holds the stalled
+/// connection, past the header timeout too.
 #[tokio::test]
 async fn an_answer_waits_for_its_client_only_as_long_as_the_app_allows() {
     use crate::body::Body;
@@ -1166,8 +1166,8 @@ async fn an_answer_waits_for_its_client_only_as_long_as_the_app_allows() {
         stream.write_all(b"GET /endless HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
         stream
     };
-    // A client that reads the start of `/big`, whose body hyper takes whole, then no more: done
-    // but for its sending, which waits on the client (#1746).
+    // A client reads the start of `/big`, then stops. The body is already in memory; sending the
+    // rest waits on the client (#1746).
     let whole = |addr| async move {
         let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
         stream.write_all(b"GET /big HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();

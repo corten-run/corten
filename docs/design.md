@@ -896,15 +896,14 @@ rules something out.
    card-market to 913 MiB of its 1 GiB. 32 KiB matches nginx's limit (four 8 KiB buffers, no line
    over 8 KiB) and Kestrel's for headers (with 8 KiB more for its request line), and it holds what
    Corten itself sends: its cookie (`corten-zone`) and headers (`corten`, the notice) are a few
-   hundred bytes, as is a route's URL. A larger head, or a URL past it, is answered 431 by hyper
-   (with the limit raised above 64 KiB, a URL over 64 KiB gets 414), before any request exists, so
-   it has no body and none of the app's headers, and a client still sending the rest may see the
-   connection reset instead; a request past the 100 headers hyper allows gets the same 431. The size
-   bounds the memory, so the count has no setting of its own. The limit also bounds a chunked body's
-   trailers (hyper's were 16 KiB). `App::max_request_head` raises it, past hyper's read buffer too,
-   for an app whose requests carry more. At 32 KiB, 4,000 unfinished heads took card-market (one
-   CPU, 1 GiB) from 3.4 to 225 MiB, about 57 KiB a connection, since hyper's read buffer grows past
-   the head it holds, and 300 KiB heads were answered 431 with its memory at 1.3 MiB
+   hundred bytes, as is a route's URL. Corten normally answers a head over the limit with an
+   empty 431, and also answers 431 for more than 100 headers. A target over 65,534 bytes in a head
+   within the limit gets 414. These refusals never reach the app. The limit bounds memory and
+   also bounds a chunked body's trailers. `App::max_request_head` raises it for an app whose
+   requests carry more. In the original measurements on hyper at 32 KiB, 4,000 unfinished heads
+   took card-market (one CPU, 1 GiB) from 3.4 to 225 MiB, about 57 KiB a connection, since its
+   read buffer grew past the head it held, and 300 KiB heads were answered 431 with memory at
+   1.3 MiB
    ([#856 App::max_request_head: a request's head may be 32 KiB unless set (#822)](https://github.com/corten-run/corten/pull/856)).
    Memory not given back after a flood is the allocator keeping freed pages, not something kept per
    connection; [the app guide](guide/app.md) gives the figures for repeated floods and each
@@ -1705,12 +1704,12 @@ rules something out.
     always ready) so an app's own loop or tower's tools can serve it, and the connection loop
     calls it so. No stage, route or handler is one. At that edge the router gives a `HEAD` the
     length its `GET`'s body has, where its `GET` says one (none for a `1xx`, a `204` or a
-    `304`, nor for an answer that says `Transfer-Encoding`: hyper gives their `GET` none), and
-    drops the body, and leaves every other answer's
-    `Content-Length` to the server: hyper's HTTP/1 encoder writes it from the body's exact size
-    into the head it sends, `content-length: 0` for an empty body where the status may have one,
-    so a header the router set as well was made in two allocations and inserted only for the
-    encoder to find again: 803 instructions and two allocations of the lean catalog page's
+    `304`, nor for an answer that says `Transfer-Encoding`), and drops the body. It leaves
+    every other answer's `Content-Length` to the server. Corten's HTTP/1 encoder writes it from
+    the body's exact size, including `content-length: 0` for an empty body where the status may
+    have one. Hyper's encoder did so too: a header the router set as well was made in two
+    allocations and inserted only for the encoder to find again: 803 instructions and two
+    allocations of the lean catalog page's
     44,134 and 22 a request (Stands on has the runs, and that the cycles a request under load
     did not tell the two builds apart). Three answers differ on the wire from when the router
     set it, each as HTTP asks: a `204` or a `304` given a body with bytes said that body's
@@ -1720,10 +1719,9 @@ rules something out.
     body of known size, which hyper refused to send with the router's length beside it (the
     client got no answer), is sent chunked, and its `HEAD` says no length (RFC 9112 6.2). Each
     was seen on the wire at `0aef5330c`, with the test Stands on names run against it. A `101`
-    a handler answers itself differs the same way as a `204`, by hyper's source and not seen on
-    the wire, since hyper hands the connection on after one. On a connection the server is
-    closing, hyper's source has the length's line follow `connection: close`, where it came
-    before it. An
+    a handler answered itself was inferred to differ the same way as a `204`, from hyper's
+    source, not from that wire test. Hyper's source also placed the synthesized length after
+    `connection: close`, where the router's length came before it. An
     answer Corten's server did not send (`App::test()`'s, or one taken from `corten::Router` by
     a test or by an app's own loop that serves the router) says its length in its body, not in
     a header, unless it answers a `HEAD` or its handler set one; an `App::layer` never saw the
@@ -2191,16 +2189,12 @@ rules something out.
     cannot pass the dispatch suite without changing a case
     (other than the deliberate `501` and empty-segment changes migration step 1 records), or
     counts more than axum's on any request measured in step 2 (that step then waits, and this
-    Choice says why); a `Response<Body>` grows past 128 bytes (step 4); Corten's own
-    server sends an answer by anything but hyper's HTTP/1 encoder (hyper's HTTP/2 server sets
-    `Content-Length` only for a body with bytes to send), or that encoder stops writing the
-    length from the body's size, which `tests::the_server_writes_an_answer_s_length_from_its_body`
-    fails on: the router then sets it again, or that sender is shown not to need it (a `Router`
-    an app serves by another library's server is that server's to write a length for,
-    [the app guide](guide/app.md); Corten's own HTTP/1.1 connection,
-    [Choice 78](#choice-own-http1), is such a sender and is shown not to need it: it writes the
-    length from the body's size as hyper's encoder does, and that test passes on it in the
-    suite's second run); for HTTP/2, an upstream
+    Choice says why); a `Response<Body>` grows past 128 bytes (step 4); Corten's server uses an
+    encoder other than its HTTP/1 encoder ([Choice 78](#choice-own-http1)), or that encoder stops
+    writing the length from the body's size. If the wire test
+    `tests::the_server_writes_an_answer_s_length_from_its_body` fails, the router sets the length
+    again unless the sender is shown not to need it. When an app serves a `Router` with another
+    library, that server writes the length ([the app guide](guide/app.md)). For HTTP/2, an upstream
     active-stream count exposed through Hyper reopens the idle design, and a per-stream send-wait
     signal covering queued data after the body ends reopens the send design. The
     [isolated controls](../bench/http2/README.md#follow-up-acceptance) qualify each detector
@@ -4434,8 +4428,8 @@ rules something out.
     does); value (a live page's events reach the user as they are made, Values 1, with no setting
     to find, Values 7).
 
-    Revisit when: hyper or tokio sets `TCP_NODELAY` on accepted connections itself, when the line
-    goes as redundant; or a measurement of a workload of many tiny writes shows the extra packets
+    Revisit when: Tokio sets `TCP_NODELAY` on accepted connections itself, when the line goes as
+    redundant; or a measurement of a workload of many tiny writes shows the extra packets
     cost more than the waits they avoid. A peer that does not delay its acknowledgements is not a
     reason: the writes made while one is unacknowledged still wait a round trip.
 
@@ -14950,9 +14944,8 @@ rules something out.
     streams made at random with every total pinned, and nine more at 30,000 each with no failure,
     but no total pinned and the bounds of the stricter classes and the tenth held only over the
     nine together (the 64 seeds of the account above were run once, not by CI);
-    TLS, which no test in the crate has with
-    the switch on or off, since the crate
-    has no TLS library among its dependencies or its tests' (a fixed test compares both servers
+    TLS, which no test in the crate uses, since the crate has no TLS dependency (a fixed test
+    compares both connections
     through an IO that buffers writes until flush, a stand-in that does not implement TLS:
     `a_connection_over_a_wrapped_io_answers_as_a_plain_one_does`); shutdown (fixed tests begin
     it while an answer streams and while an answer waits for its client); several connections at once (a fixed comparison verifies that a client that has

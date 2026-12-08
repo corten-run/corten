@@ -454,7 +454,7 @@ async fn a_bodys_framing_is_read_from_its_head_as_hyper_reads_it() {
         wrong.unless(ours == theirs, || format!("{name}: {} where hyper's {}", brief(&ours), brief(&theirs)));
     }
     wrong.none();
-    // The bodies were read by Corten's connection, not handed to hyper with theirs.
+    // Count the bodies Corten's connection read.
     assert_eq!(crate::h1::BODIES.get(), 14, "the bodies Corten's connection read: every one of a request that was answered");
 }
 

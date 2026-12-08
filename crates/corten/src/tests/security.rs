@@ -285,8 +285,8 @@ async fn http_does_not_allow(own: bool) {
         assert_eq!((status, body.as_str()), (400, "Bad request."), "{head}");
     }
     assert_eq!(WIRE_RUNS.load(Relaxed), 0);
-    // A target that is not UTF-8 does not reach the app: hyper cannot parse the line, answers a
-    // `400` of its own and closes the connection, as before.
+    // A target that is not UTF-8 fails in the wire parser: an empty `400` and a closed
+    // connection, without reaching the app.
     let mut unparsed = Wire::to(addr).await;
     let (status, head, body) = unparsed.ask(b"GET /caf\xE9 HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n").await;
     assert_eq!((status, body.as_str()), (400, ""), "{head}");

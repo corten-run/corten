@@ -558,10 +558,8 @@ pub(crate) struct Drain {
 /// the request's `Layer` (through [`crate::client::WithPeer`]), and read by the connection's task
 /// once shutdown begins. A request whose `Layer` runs on a task of its own (a layer of the app's
 /// that spawns the call), or that a layer of the app's holds or answers itself, leaves it not
-/// known: its connection has the grace, and [`Drain::most`] if it is still not known then. It
-/// keeps a request's deadline after its answer is written, which is never read for the next one:
-/// hyper reads no head while an answer is being written, and closes a connection waiting for one
-/// at shutdown.
+/// known: its connection has the grace, and [`Drain::most`] if it is still not known then. The
+/// bound keeps a request's deadline until the next request resets it to unknown.
 #[derive(Debug)]
 pub(crate) struct Bound(std::sync::atomic::AtomicU64);
 
@@ -1424,8 +1422,9 @@ impl<M: Middleware> App<M> {
     /// [`App::test`]'s client does not (a live stream it reads as it comes); it starts none of the
     /// app's [tasks](App::task). A connection loop of the app's own gives each request the client's
     /// address as a [`crate::PeerAddr`] in its extensions, which [`crate::ClientIp`] starts from,
-    /// and writes each answer's `Content-Length` from its body's `size_hint`, as hyper's HTTP/1
-    /// server does: the router sets the header only on a `HEAD`, whose body it drops.
+    /// and supplies `Content-Length` from the body's exact size when the answer allows a length
+    /// and does not already specify framing. The router can supply it for `HEAD`, whose body it
+    /// drops.
     pub fn router(mut self) -> Router {
         let dev = self.dev.unwrap_or_else(|| std::env::var_os("CORTEN_DEV").is_some());
         let bounds = self.drain().each;
