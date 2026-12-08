@@ -12,7 +12,7 @@ import { digest, extractArchive, treeHash } from "./cloud-local.mjs";
 import { productionMain, productionPlan } from "./cloud-production.mjs";
 import { providerTransport } from "./cloud-provider.mjs";
 import { remoteFiles } from "./cloud-remote.mjs";
-import { unusedEvidence, unusedHostScript, verifyFailedExitOneCustody, verifyFailedNativeRetirement } from "./cloud-retirement.mjs";
+import { failedExitOneScope, unusedEvidence, unusedHostScript, verifyFailedExitOneCustody, verifyFailedNativeRetirement } from "./cloud-retirement.mjs";
 import { shellTransport } from "./cloud-transport.mjs";
 import { deploymentSha256 } from "./deployments.mjs";
 import { fleetChildOptions, readFleet, readGroup, recheckContinuationPeers, recheckOrdinaryScopedRetirement, retainedDownloadBinding, retainedDownloadPeer, verifyFleet } from "./fleet-verify.mjs";
@@ -1159,6 +1159,31 @@ test("r191 sealed Browser retirement does not qualify the round", async (t) => {
   assert.equal(f.h.deletes, 1);
   assert.equal(f.h.creates, 0);
   assert.deepEqual(readFileSync(join(f.h.local, "results.tgz")), f.wrapper);
+});
+
+test("r196 sealed Browser retirement applies to the exact measured commit only", async (t) => {
+  const scope = { exitOne: true, browserExitOne: true, otherMeasuredRound: "r196" };
+  const { f, preview, retire, launched } = await handoffFixture(t, {
+    ...scope, otherMeasuredCommit: "dc8e204b97584b7bae75183cc4f0d3583e49f1e9",
+  });
+  const approval = await preview();
+  assert.equal(approval.recovery.policy, "r196-fullstack-browser-sealed-exit-one-retirement-only");
+  assert.equal(approval.recovery.operation, "observe-terminal-and-retire");
+  assert.ok(approval.recovery.roots.includes("/bench/repo/bench/fullstack-browser/work/w196"));
+  assert.deepEqual(launched, []);
+  assert.equal(await retire(approval), 1);
+  const saved = f.h.saved();
+  assert.ok(saved.destroyedAt && saved.fullGroupQualified === false);
+  assert.equal(saved.validation, undefined);
+  assert.equal(f.h.deletes, 1);
+  assert.equal(f.h.creates, 0);
+  assert.deepEqual(readFileSync(join(f.h.local, "results.tgz")), f.wrapper);
+
+  const wrong = await handoffFixture(t, { ...scope, otherMeasuredCommit: "a".repeat(40) });
+  assert.equal(failedExitOneScope(wrong.f.h.saved()), undefined);
+  await assert.rejects(wrong.preview(), { code: "ENOENT", path: join(wrong.f.h.local, "failed-native-capture.json") });
+  assert.deepEqual(wrong.launched, []);
+  assert.equal(wrong.f.h.deletes, 0);
 });
 
 test("r191 production preview checks the exact audited Live source delta", async (t) => {
