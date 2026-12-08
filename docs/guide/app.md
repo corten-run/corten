@@ -139,15 +139,16 @@ The same floods driven by `bench/fullstack/flood-memory.mjs` (three runs each, t
 tunables did not stop it: two arenas or one left 382 to 452 MiB, and a 16 KiB mmap threshold 177 to
 184 MiB, still climbing 20 MiB a flood. jemalloc as it comes left 118 to 139 MiB, since it returns
 memory only while the app allocates (more than the earlier run's 45 MiB 35 seconds after the last
-flood, taken by `docker stats` on a build of `e751d127`, for a cause not found; the sizing below
-uses this run);
+flood, taken by `docker stats` on a build of `e751d127`, for a cause not found);
 with its background thread
 (`MALLOC_CONF=background_thread:true`) the same app idle went back to 7 to 11 MiB
 ([#1011 Design Choice 23's jemalloc default rests on one flood run each and CPU rounds on a shared desktop; brotli and glibc's own tunables were never measured](https://github.com/corten-run/corten/issues/1011)).
-So an app that faces clients directly sets `max_connections` from its container's memory with
-room to spare, sized from the peak repeated floods reach rather than the first: 187 to 197 MiB for
-4,000 here with the background thread, about 48 KiB a connection (sampled a second before each
-flood's hold ended). An app with WebSockets or tunnels counts the ones it keeps open within the
+With the background thread, repeated hyper head floods reached 187 to 197 MiB for 4,000
+connections, about 48 KiB each (sampled a second before each flood's hold ended). That
+compares allocator behavior on the old path; it is not a sizing figure for Corten's own connection.
+An app that faces clients directly sets `max_connections` from its container's memory with
+room to spare, using the read-buffer budget above and measuring peak memory under its
+own traffic, not just the first peak. An app with WebSockets or tunnels counts the ones it keeps open within the
 same cap, each holding what its route keeps for it (a WebSocket library's read and write
 buffers, which these floods did not measure), so it sizes the cap from that too, with room left
 for the platform's health probes: they wait behind a full cap like any other connection, and a

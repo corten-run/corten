@@ -899,8 +899,8 @@ rules something out.
    hundred bytes, as is a route's URL. A larger head, or a URL past it, is answered 431 by hyper
    (with the limit raised above 64 KiB, a URL over 64 KiB gets 414), before any request exists, so
    it has no body and none of the app's headers, and a client still sending the rest may see the
-   connection reset instead; a request past the 100 headers hyper allows gets the same 431. The size
-   bounds the memory, so the count has no setting of its own. The limit also bounds a chunked body's
+   connection reset instead; a request past the 100 headers hyper allows gets the same 431. The byte
+   limit bounds the head itself; the header count has no setting of its own. The limit also bounds a chunked body's
    trailers (hyper's were 16 KiB). `App::max_request_head` raises it, past hyper's read buffer too,
    for an app whose requests carry more. At 32 KiB, 4,000 unfinished heads took card-market (one
    CPU, 1 GiB) from 3.4 to 225 MiB, about 57 KiB a connection, since hyper's read buffer grows past
@@ -913,10 +913,10 @@ rules something out.
    `App::max_connections` stays unbounded unless set, as Kestrel's is: Corten cannot tell how much
    memory the process has to spare or how many connections its traffic needs, and a cap chosen for
    one host refuses real visitors on a larger one or does not protect a smaller one. The guide gives
-   what each connection may hold and the peak repeated floods reach. The historical hyper head
-   measurements do not cover Corten's own connection retaining a buffer grown for an earlier
-   request body (see [the connection budget](guide/app.md#connection-budget)). An app exposed
-   directly sets the cap from its container's memory; a proxy in front bounds connections and heads before they reach
+   [the connection budget](guide/app.md#connection-budget), including a read buffer grown for
+   an earlier request body. The historical hyper head measurements compare allocator behavior,
+   not the memory budget of Corten's own connection. An app exposed directly sets the cap from
+   its container's memory; a proxy in front bounds connections and heads before they reach
    the app. The process's file-descriptor limit is not a memory budget and includes the app's own
    files and outbound sockets. The starter does not choose a cap without a deployment budget
    ([#2603 Decide whether serve caps connections by default: slow readers and undeadlined bodies are bounded only by max_connections](https://github.com/corten-run/corten/issues/2603)).

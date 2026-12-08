@@ -1294,11 +1294,11 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         }
     }
 
-    /// A body the app dropped before its end: read past, if that takes no waiting, no more than
-    /// `pieces` pieces of it and no more than [`PASSED`] bytes; otherwise the connection ends
-    /// with this request's answer, which says so if its head is not written yet. The remaining
-    /// bytes are no longer parsed. This is hyper's rule (`poll_drain_or_close_read`); any later
-    /// reads go through the separate, bounded discard path.
+    /// Check for the end of a dropped body without waiting. Keep the connection only if the
+    /// body ends within the piece budget and [`PASSED`] bytes. The last read can bring more
+    /// bytes than that. Otherwise the connection ends with this request's answer, which says so
+    /// if its head is not written yet. The remaining bytes are no longer parsed. As in hyper
+    /// (`poll_drain_or_close_read`), any later reads go through a separate discard path.
     ///
     /// A piece is what had arrived of the body, to the body's end or its chunk's; the line that
     /// ends a chunked body, with its trailers, is a piece of its own. Where a read of this
