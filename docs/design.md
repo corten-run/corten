@@ -11830,10 +11830,12 @@ rules something out.
     lines and overlong methods; hyper's cut refusal behind an unused upgrade or refused tunnel;
     complete answers behind a half-close (the ninth class); and
     narrowly proved answers after hyper closed. These are scoped departures under RFC 9110 and
-    RFC 9112, not permission to accept a different request. The judge checks what each transport
-    actually received and limits exceptions to their recorded boundaries; a later input or an
-    unproved request is not a substitute. The class predicates, exact replay requirements and
-    feature-specific pins belong to the judge.
+    RFC 9112, not permission to accept a different request. Where a class uses captured input,
+    it checks the bytes accepted by that transport's pipe, not what the server had already parsed
+    or what only the other pipe took. The delayed 400 instead checks the planned stream. The
+    unfinished-body half-close walks the planned stream and corroborates the reply in an isolated
+    replay; that is not a capture of what the original pipe accepted. The class predicates, exact
+    replay requirements and feature-specific pins belong to the judge.
 
     The [hosted checks](../CONTRIBUTING.md#checks) run the long gate at seed 20261124 for both
     feature sets and at nine more seeds of 30,000 streams. A verdict applies to the exact
