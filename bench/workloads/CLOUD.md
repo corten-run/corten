@@ -916,9 +916,14 @@ controller and exact absence, and the original locks stay untouched. An interrup
 custody download may leave its original reservation copy and an empty placeholder.
 Keep both files: the receipt also binds them. After the original wrapper's terminal
 unit query, read-only archive check and download, it allows exactly one acknowledged
-pre-campaign custody probe, with no custody download command or other custody files. Later
-admissions check the saved reservation, monitor, locks and receipt, and the
-same-account census, without reopening the archive or walking the extraction.
+pre-campaign custody probe, with no custody download command or other custody files.
+Without the pair, only the original wrapper collection is allowed (or no collection
+records); audit epochs are not allowed in either case. Issuance checks the exact commands
+and keeps the file identities of all three locks and the close marker across archive
+verification. A same-byte replacement during issuance refuses. Later admissions check
+the receipt-bound ledger without rebuilding old commands from the current registry. They
+check the saved reservation, monitor, locks, receipt and same-account census without
+reopening the archive or walking the extraction.
 This does not qualify the attempt, and does not authorize DELETE.
 
 The same receipt can record external cleanup of a monitored attempt that stopped
@@ -946,9 +951,10 @@ takeover, collection or deletion on the old host.
 For an existing monitored external failure receipt for a bound droplet, replay
 can also recognize a Windows process whose start time is strictly later than the
 saved receipt and all three original locks. Ambiguous identity still refuses.
-For the closed pre-campaign failure route only, issuance and replay can instead
-use the exact local process start to prove reuse after the settled monitor and
-all three original locks, even when Windows denies a process handle. This is
+For the closed pre-campaign failure route, issuance and replay use the ordinary Windows
+process start after a successful signal-zero probe. If the probe returns `EPERM`,
+they may instead use the bounded local `Win32_Process` lookup. Either observation must
+prove reuse after the settled monitor and all three original locks. This is
 not a liveness exception for collecting or deleting the old host. Replay neither
 changes old custody records nor replaces the same-account absence check before a
 new allocation.

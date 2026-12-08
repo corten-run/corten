@@ -1234,33 +1234,43 @@ export function verifyFailedNativeReservation(state, prior, grouped) {
   assert.deepEqual(current, prior, "original measured reservation changed");
 }
 
-// Only readExternalFailedHost's pre-campaign custody path uses this. It
-// independently checks the original owners and exact retirement receipt.
-export function verifyInterruptedPreplanProbe(local, state, prior, issuing) {
-  verifyFailedNativeReservation(state, prior, true);
-  const appended = state.control.ledger.slice(prior.control.ledger.length), row = appended[0];
-  assert.ok(appended.length === 1 && row.localTerminal === true && row.code === 0
-    && !row.request.seal && row.request.epoch === "collection" && row.request.invocation.channel === "ssh"
-    && row.request.invocation.deadlineMs === 11 * 60000,
-  "interrupted custody requires exactly one acknowledged pre-campaign probe and no download command");
-  const collection = prior.control.ledger.filter(({ request }) => request.epoch === "collection");
+// The v4 receipt permits only the original wrapper collection and, with both
+// interrupted files, one appended probe. Do not filter out intervening epochs.
+export function verifyPreplanCollection(local, state, prior, registration, issuing) {
+  if (prior) verifyFailedNativeReservation(state, prior, true);
+  const { ledger, sealed } = (prior ?? state).control;
+  const first = ledger.findIndex(({ request }) => request.epoch !== "bootstrap");
+  const collection = first === -1 ? [] : ledger.slice(first);
+  const acknowledged = (row) => row.localTerminal === true && row.code === 0
+    && row.request.epoch === "collection" && row.request.seal === undefined;
+  assert.ok(sealed.length === 1 && sealed[0] === "bootstrap" && collection.every(acknowledged),
+    "pre-campaign wrapper collection requires only an acknowledged bootstrap and collection");
+  if (!prior && collection.length === 0) return;
+
   const invocation = collection.map(({ request }) => request.invocation);
+  const command = (script) => digest(`set -euo pipefail\n${script}\n`);
+  const query = unitQuery(state) + " --all --property=Job --property=SubState --property=ControlPID";
   const originalDownload = digest(JSON.stringify([`root@${state.ip}:/bench/results.tgz`, join(local, "results.tgz.download")]));
-  assert.ok(collection.length === 3 && collection.every(r => r.localTerminal === true && r.code === 0 && !r.request.seal)
+  assert.ok(collection.length === 3
     && invocation[0].channel === "ssh" && invocation[0].deadlineMs === 60000
+    && invocation[0].requestSha256 === command(query)
     && invocation[1].channel === "ssh" && invocation[1].deadlineMs === 15 * 60000
     && invocation[2].channel === "sftp" && invocation[2].deadlineMs === 15 * 60000
     && invocation[2].requestSha256 === originalDownload,
-  "interrupted custody requires only the original wrapper collection before its probe");
-  // The already issued receipt binds both small files and the full state.
-  // Do not regenerate a historical command using today's workload registry.
+  "pre-campaign custody requires only the original wrapper collection");
+  // Replay binds the exact state approved at issuance. Do not regenerate
+  // historical shell commands using today's workload registry.
+  if (issuing) {
+    const archive = idleArchiveScript(state, registration.host.bootId, digest(remoteFiles(state)[state.unit]));
+    assert.ok(invocation[1].requestSha256 === command(archive), "pre-campaign original wrapper collection commands differ");
+  }
+  if (!prior) return;
+  const appended = state.control.ledger.slice(ledger.length), row = appended[0];
+  assert.ok(appended.length === 1 && acknowledged(row) && row.request.invocation.channel === "ssh"
+    && row.request.invocation.deadlineMs === 11 * 60000,
+  "interrupted custody requires exactly one acknowledged pre-campaign probe and no download command");
   if (issuing) {
     const grouped = preplanGroup(local, state, (dir, saved) => groupedFailureEvidence(dir, saved, () => {}));
-    const command = (script) => digest(`set -euo pipefail\n${script}\n`);
-    const query = unitQuery(prior) + " --all --property=Job --property=SubState --property=ControlPID";
-    const archive = idleArchiveScript(prior, grouped.registration.host.bootId, digest(remoteFiles(prior)[prior.unit]));
-    assert.ok(invocation[0].requestSha256 === command(query) && invocation[1].requestSha256 === command(archive),
-      "interrupted custody original wrapper collection commands differ");
     assert.equal(row.request.invocation.requestSha256 === command(failedNativeScript(state, null, null, grouped)), true,
       "interrupted custody probe command differs");
   }
