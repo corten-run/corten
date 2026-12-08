@@ -1,0 +1,1 @@
+- Fullstack Browser records context and store readback times on one clock, so a wall clock discrepancy no longer reverses these receipts. [#2965 Fullstack Browser needs applicable cleanup evidence after a document replacement](https://github.com/corten-run/corten/issues/2965)

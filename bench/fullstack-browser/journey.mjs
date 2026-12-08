@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { settings, alertsFromReadback, nativeFailures, sha256 } from "./contract.mjs";
+import { settings, alertsFromReadback, evidenceEpochMs, nativeFailures, sha256 } from "./contract.mjs";
 import { architecture, classifyDisabledPreloads, LeptosSubmitTeardownError, nativeDOM, nativeForm, NuxtSubmitTeardownError, observeLeptosSubmit, observeNuxtSubmit, observeNetwork, responseDocument,
   sanitizeNative, visibleDOM, observedContext, closeObservedContext } from "./observe.mjs";
 import { UpstreamAudit, reconcileUpstream, upstreamReadFailures } from "./upstream.mjs";
 import { capturedLandingIconSettlement, reconcileRequests } from "./ledger.mjs";
 import { accountsForActionResources, astroEnhancedAction, cleanupObserved, cortenHoverReleaseAt, replayDocumentNavigation, replayJSReplacement,
   replayHotwireDocumentResources, replayLeptosDocumentResources, replaySvelteKitDocumentResources, unattributedCleanup,
-  usesReplacementDocumentResources } from "./document-navigation.mjs";
+  usesMarkedReplacementHome, usesReplacementDocumentResources } from "./document-navigation.mjs";
 import { comparePage } from "../marketplace/check.mjs";
 import { labels } from "../marketplace/records.mjs";
 import { leptosWriteEndpoint, leptosWriteMissing, navigationDestination, nuxtSubmitMissing, nuxtWriteEndpoint, replacementHome, writeDestination } from "./navigation.mjs";
@@ -138,8 +138,8 @@ export async function readStore(base, specification, request, observation = null
   assert.ok(request?.get, "readback requires the browser context's API cookie jar");
   const observed = { observer: randomUUID(), outcome: "failed", via: "independent-read", path: specification.path, status: null, alerts: null };
   if (observation) Object.assign(observed, { requestId: randomUUID(), context: observation.byRequest.get(request)?.id ?? null,
-    app: observation.app, case: observation.case, round: observation.round, source: observation.source, phase, startedAt: Date.now(), finishedAt: null, responseEvidence: null });
-  else if (withClock) Object.assign(observed, { startedAt: Date.now(), finishedAt: null });
+    app: observation.app, case: observation.case, round: observation.round, source: observation.source, phase, startedAt: evidenceEpochMs(), finishedAt: null, responseEvidence: null });
+  else if (withClock) Object.assign(observed, { startedAt: evidenceEpochMs(), finishedAt: null });
   if (withClock) observed.clock = { startedAt: performance.now(), finishedAt: null };
   try {
     const response = await request.get(base + specification.path, { maxRedirects: 0, headers: { accept: "application/json", "cache-control": "no-cache" }, timeout: 5000 });
@@ -154,7 +154,7 @@ export async function readStore(base, specification, request, observation = null
         { requestId: observed.requestId, responseSha256: observed.responseSha256, path: observed.path, status: observed.status }); }
       catch { observed.captureFailure = "public-readback-unproved"; }
     }
-    if (observation || withClock) observed.finishedAt = Date.now();
+    if (observation || withClock) observed.finishedAt = evidenceEpochMs();
     if (withClock) observed.clock.finishedAt = performance.now();
     return { ...observed, outcome: "read" };
   } catch (e) { e.readback = { ...observed, reason: e.message }; throw e; }
@@ -250,7 +250,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       ...(traceSvelteKit ? { svelteKitData: true } : {}), ...(traceHotwire ? { hotwireHome: true } : {}),
       ...(traceAstro ? { astroHistory: true } : {}),
       ...(app === "nuxt" ? { nuxtDocumentResources: true } : {}),
-      ...(app === "nuxt" || usesReplacementDocumentResources(app) ? { replacementHome: true } : {}) }); await lifecycle.enable();
+      ...(app === "nextjs" && profile.js ? { nextDocumentResources: true } : {}),
+      ...(usesMarkedReplacementHome(app) ? { replacementHome: true } : {}) }); await lifecycle.enable();
     network.attachCDP(cdp, lifecycle);
     resources = new ResourceAudit(page, cdp, profile.js, lifecycle);
     await lifecycle.enableDomains(); await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
@@ -327,8 +328,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       const observeDOM = async () => {
         if (!observation) {
           if (!leptosForm) return visibleDOM(page);
-          const startedAt = Date.now(), dom = await visibleDOM(page);
-          return { ...dom, readWindow: { startedAt, finishedAt: Date.now() } };
+          const startedAt = evidenceEpochMs(), dom = await visibleDOM(page);
+          return { ...dom, readWindow: { startedAt, finishedAt: evidenceEpochMs() } };
         }
         const sample = row.resourcesAtDOM ?? await resources.checkpoint();
         return visibleDOM(page, observation, { context: evidence.context, case: profile.key, action: step.id, scope: sample.scope,
@@ -371,7 +372,14 @@ export async function runJourney({ browser, app, base, profile, records, readbac
           try { if (finishNuxtSubmit) row.nuxtSubmit = await finishNuxtSubmit(); }
           finally { await nuxtForm?.dispose().catch(() => {}); }
         }
+        if (step.kind === "initial") {
+          const button = page.locator('.marketplace__alert [type="submit"]');
+          assert.ok(await button.isVisible() && await button.isEnabled(), "native action not usable");
+          evidence.readiness.actionableObservedMs = performance.now() - at;
+        }
         row.resourcesAtDOM = await resources.checkpoint();
+        if (app === "nextjs" && profile.js)
+          row.resourcesAtDOM = await afterNextBootstrapClock(resources, row.resourcesAtDOM, deadline);
         if (traceHotwire) {
           const settled = await afterHotwireRenderFrame(page, resources, row.resourcesAtDOM, deadline);
           if (settled !== row.resourcesAtDOM) {
@@ -385,9 +393,6 @@ export async function runJourney({ browser, app, base, profile, records, readbac
         assert.equal(row.dom.url.path, step.path, "visible logical route differs from action");
         if (step.kind === "initial") {
           assert.ok(response, "initial document response missing");
-          const button = page.locator('.marketplace__alert [type="submit"]');
-          assert.ok(await button.isVisible() && await button.isEnabled(), "native action not usable");
-          evidence.readiness.actionableObservedMs = performance.now() - at;
           row.document = await responseDocument(browser, response, base + step.path, observation, observation ? network.takeDocumentResponse(row.dom.originatingResponse) : null, step.id);
           evidence.architecture = architecture(app, row.dom.native);
           if (evidence.architecture.startsWith("unverified-")) evidence.architecture = architecture(app, row.document.native);
@@ -507,7 +512,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     const cleanupPhase = await upstream.begin("cleanup");
     evidence.nativeCleanup = await resources.cleanup({ timeoutMs: settings.maxCleanupMs, observationMs: settings.observationMs, network,
       runtimeErrors, leptosHome: traceLeptos, svelteKit: traceSvelteKit, hotwire: traceHotwire, nuxt: traceNuxt,
-      home: app === "nuxt" || usesReplacementDocumentResources(app) ? replacementHome : "/" });
+      home: usesMarkedReplacementHome(app) ? replacementHome : "/" });
     evidence.nativeCleanup.upstream = await upstream.end(cleanupPhase);
     const documentLanding = evidence.nativeCleanup.outcome === "unsupported" && evidence.nativeCleanup.retired?.owned === null
       && evidence.nativeCleanup.before?.realm !== evidence.nativeCleanup.after?.realm;
@@ -652,7 +657,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       && isDeepStrictEqual(evidence.requestLedger, evidence.harnessClosedRequestLedger)) evidence.lateHomeTail = lateHomeTail;
     if (lifecycle) try { await lifecycle.close(); } catch (error) { evidence.failures.push(`Platform observer detach: ${error.message}`); }
   }
-  if (usesReplacementDocumentResources(app) && profile.js) {
+  if ((usesReplacementDocumentResources(app) || usesReplacementDocumentResources(evidence.architecture)) && profile.js) {
     if (evidence.jsDocumentNavigationProof?.replacementDocumentResources?.length !== profile.steps.length)
       evidence.gaps.push("Document resource proof unavailable");
   } else if (traceNuxt ? evidence.jsDocumentNavigationProof?.nuxtDocumentResources?.length !== profile.steps.length
@@ -678,6 +683,30 @@ export async function observedFrame(page, deadline) {
       new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("Native render frame not observed within the action deadline")), Math.max(0, deadline - performance.now())); }),
     ]);
   } finally { clearTimeout(timer); }
+}
+
+async function afterNextBootstrapClock(resources, sample, deadline) {
+  const timers = sample.unattributedDetails.filter((r) => r.kind === "timers");
+  // The reviewed Pages bootstrap's idle callback arms a 3,800 ms one-shot
+  // timeout. The call site only bounds a wait; it never excuses an active timer.
+  if (sample.unattributed.timers !== 1 || timers.length !== 1
+    || timers[0].source[1] !== "    at /_next/static/chunks/2341-gvujx0dq.js:1:17438") return sample;
+  const until = Math.min(deadline, sample.at + 3800);
+  const listeners = sample.unattributedDetails.filter((r) => r !== timers[0]);
+  while (performance.now() + 100 < until) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    if (performance.now() >= until) break;
+    const settled = await resources.checkpoint();
+    assert.ok(settled.at <= deadline && settled.realm === sample.realm && settled.scope === sample.scope
+      && isDeepStrictEqual(settled.document, sample.document), "Next bootstrap resource checkpoint changed document or exceeded the action deadline");
+    if (settled.at > until || !isDeepStrictEqual(settled.scopes, sample.scopes)
+      || !isDeepStrictEqual(settled.unsupported, sample.unsupported)) break;
+    if (isDeepStrictEqual(settled.unattributed, { ...sample.unattributed, timers: 0 })
+      && isDeepStrictEqual(settled.unattributedDetails, listeners)) return settled;
+    if (!isDeepStrictEqual(settled.unattributed, sample.unattributed)
+      || !isDeepStrictEqual(settled.unattributedDetails, sample.unattributedDetails)) break;
+  }
+  return sample;
 }
 
 export async function afterHotwireRenderFrame(page, resources, sample, deadline) {

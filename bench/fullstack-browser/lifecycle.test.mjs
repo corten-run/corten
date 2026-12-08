@@ -12,6 +12,52 @@ import { nativeDOM, observeNetwork } from "./observe.mjs";
 import { reconcileNativeNetwork } from "./ledger.mjs";
 import { replayPeerApplicability, replayWorkerAbsence } from "./native-lifetimes.mjs";
 import { launchNativeChromium } from "./run.mjs";
+import { requireMarkedHomeAtSeal } from "./document-navigation.mjs";
+
+test("Next marked Home refuses a native same-document excursion before seal", { timeout: 15000 }, async (t) => {
+  const server = createServer((_req, res) => {
+    res.setHeader("content-type", "text/html");
+    res.end("<!doctype html><main>Home</main>");
+  });
+  server.listen(0, "127.0.0.1"); await once(server, "listening");
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const origin = `http://127.0.0.1:${server.address().port}`, url = origin + "/?marketplace-cleanup=1";
+  for (const detour of [false, true]) {
+    const context = await browser.newContext({ serviceWorkers: "block" });
+    try {
+      await context.addInitScript(installResourceObserver);
+      const page = await context.newPage(), cdp = await context.newCDPSession(page);
+      const journal = new PlatformLifecycle(cdp, await browser.newBrowserCDPSession(),
+        { javaScriptEnabled: true, nextDocumentResources: true, replacementHome: true });
+      await journal.enable(); await journal.enableDomains(); await journal.startObservation(); journal.markApplicationStart();
+      const audit = new ResourceAudit(page, cdp, true, journal);
+      await page.goto(origin + "/marketplace/en-US/item_1");
+      await page.goto(url);
+      const { realm } = await audit.checkpoint();
+      const landing = journal.events.find((r) => r.event === "Network.requestWillBeSent" && r.type === "Document"
+        && r.urlSha256 === createHash("sha256").update(url).digest("hex"));
+      const binding = journal.realms.get(realm);
+      assert.equal(landing?.replacementHome, true);
+      assert.ok(binding);
+      if (detour) {
+        const observed = [];
+        cdp.on("Page.navigatedWithinDocument", (row) => observed.push(row.url));
+        await page.evaluate(() => {
+          const home = location.href;
+          history.replaceState(null, "", "/away");
+          history.replaceState(null, "", home);
+        });
+        assert.deepEqual(observed, [origin + "/away", url]);
+      }
+      const saved = await journal.finishObservation({ observationMs: 10 });
+      assert.equal(page.url(), url);
+      if (detour) assert.throws(() => requireMarkedHomeAtSeal(saved, binding, landing, "next-pages"), /Next marked Home did not remain/);
+      else assert.doesNotThrow(() => requireMarkedHomeAtSeal(saved, binding, landing, "next-pages"));
+    } finally { await context.close(); }
+  }
+});
 
 test("target discovery records only its acknowledged native command boundary", async () => {
   const page = new EventEmitter(), targets = new EventEmitter(), calls = [];

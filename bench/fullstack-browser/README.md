@@ -245,6 +245,8 @@ journal receipt and native initial/terminal clock envelope, including incomplete
 never proved an enhancement. Unknown, orphaned, duplicate or contradictory phases remain invalid.
 Every native sample must also admit one common monotonic-clock offset inside its own host
 round-trip. Merely transplanting a timestamp within the outer native envelope is insufficient.
+Browser context boundaries and independent store and mutation readbacks use the same
+monotonic clock mapped to epoch milliseconds. Replay still refuses reads outside their context.
 The native-journal saved regression remains blocked for its explicitly uncollected semantic/source/
 response/cleanup proof; admitting its clock receipts does not qualify that diagnostic.
 Handler parameters participate in lexical shadow checks. Prop reassignment (including property
@@ -773,6 +775,14 @@ Marketplace scope must stay live and unchanged within that document. React Route
 same requirement for listeners on connected elements outside that scope. The separate native
 proof must confirm the old document was destroyed and Home is clean. This does not excuse
 new registrations, timers, subscriptions, or retained resources on a replaced Marketplace scope.
+
+Next Pages uses the same proof for Window, Document and connected elements outside
+the Marketplace root. Enhanced writes still use the original document. The known
+Pages bootstrap timeout gets at most one bounded resource-only wait per action, within
+the existing deadline; an active timer still blocks proof. The marked Home must have
+no Script requests and remain the same clean native document through the seal. Run
+`CORTEN_NATIVE_NEXT=1 node --test bench/fullstack-browser/next-native.test.mjs`
+with the pinned tools and Docker to check both script modes on the production image.
 
 `lifecycle.mjs` correlates observed instrumentation realms with native default execution
 contexts, frame/loader commits, target discovery and page WebSocket/EventSource receipts.
