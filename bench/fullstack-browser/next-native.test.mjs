@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -22,6 +22,7 @@ test("Next Pages proves document destruction without simulating retired events",
   assert.equal(summary.code.dirty, false);
   assert.equal(summary.builds.nextjs?.passed, true);
   assert.deepEqual(summary.cleanupFailures, []);
+  const strict = JSON.parse(readFileSync(join(folder, "captures", "nextjs.json"), "utf8"));
   const read = cellReader(summary, openEvidence(folder));
   for (const key of keys) {
     const { outcome, evidence: e } = read(summary.cells.nextjs.find((cell) => cell.case === key), "nextjs");
@@ -33,8 +34,12 @@ test("Next Pages proves document destruction without simulating retired events",
     assert.equal(c.retired.owned, null);
     assert.equal(c.retired.probeAvailable, false);
     assert.equal(c.probe, null);
-    assert.equal(c.dom, null);
+    assert.equal(c.dom ?? null, null);
     assert.equal(e.platformCleanupProof.terminalProbe.outcome, "context-not-found");
+    const exported = strict.cases.find((cell) => cell.case === key);
+    assert.equal(exported.outcome, "captured", exported.reason);
+    assert.equal(exported.cleanup.kind, "platform-destruction");
+    for (const name of ["dom", "detached", "afterProbe", "probe"]) assert.equal(exported.cleanup[name], null, name);
     if (key.endsWith("-no-js")) {
       assert.equal(e.documentNavigationProof.outcome, "proved");
       continue;
