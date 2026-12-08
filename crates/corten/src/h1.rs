@@ -580,8 +580,8 @@ const QUIET: Duration = Duration::from_secs(60);
 const DRAIN: Duration = Duration::from_millis(50);
 
 /// A connection's bound on a quiet wait ([`Conn::poll_quiet`]) and on its closing drain
-/// ([`Conn::start_drain`]). The timer is allocated only when one runs. The enum uses
-/// `Duration`'s niches to stay 16 bytes on x86-64 Linux, keeping the request-cost probe
+/// ([`Conn::start_drain`]). The timer is allocated only when one runs. The tests pin the
+/// observed 16-byte enum layout on x86-64 Linux: it keeps the request-cost probe's
 /// connection task in jemalloc's 1,536-byte class.
 enum Quiet {
     /// The runtime the server runs on has no clock, as it found once when it started
@@ -594,7 +594,7 @@ enum Quiet {
     Timed(Pin<Box<Timed>>),
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 const _: () = assert!(std::mem::size_of::<Quiet>() == 16);
 
 impl Quiet {

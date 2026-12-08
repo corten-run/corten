@@ -55,7 +55,7 @@ while it is open, so a route that accepts them ends idle ones (closing one that 
 for a set time, and pinging one that only listens so its pongs count) and bounds how many it
 keeps, or idle sockets take the cap from every other request. A `CONNECT` to a host and port is
 answered `501 Not Implemented` unless the app registers a [CONNECT handler](#connect-tunnels).
-A `CONNECT` to a path is routed, but neither connection opens a tunnel for it: a `2xx` or `101`
+A `CONNECT` to a path is routed but cannot open a tunnel: a `2xx` or `101`
 becomes `501 Not Implemented`. All CONNECT refusals close the connection. A clock of
 the server's own checks the header timeout a few times a
 second, so a connection closes within a tenth of the timeout of it (at most a second either way). It applies to `serve`, `serve_on` and `serve_wrapped` alike (where a TLS handshake's time counts toward it), on
@@ -219,6 +219,10 @@ records the evidence and the differential tests against hyper.
 for each previous answer to flush, use `App::strict_pipelining(true)`. Replace raw hyper
 upgrades with `Upgrade::websocket` or `Upgrade::switch`, and use `App::connect` with
 `corten::upgrade::on` for tunnels. The public body, Tower and relay interfaces are unchanged.
+Corten does not write response trailers or announce them with `Trailer`. It writes the
+standard status reason phrase instead of an app's custom one. If a response needs to carry
+that metadata or text, put it in a response header or in the body. Request trailers are
+still available to the handler.
 
 A reply that sends a body of exact size can carry no `Content-Length`
 but that size: one that says another, or is not a number, is refused with none of the reply
@@ -470,9 +474,9 @@ response is ready, including the error page's waits, not the time to transmit th
 logging never consumes a stream or waits for it to close. A connection rejected before it
 reaches the router, such as a head too large for the HTTP parser, has no access event.
 An informational status that the HTTP/1 server replaces with an empty `500` is logged as that
-`500`, with zero bytes. That includes a final `100`, `102`, or `103` on either connection, and a
-final `101` to an ordinary HTTP/1.0 request on Corten's connection. For a `101` to a switch
-request or a would-be `CONNECT` tunnel on Corten's connection, the connection writes the same
+`500`, with zero bytes. That includes a final `100`, `102`, or `103`, and a final `101` to an
+ordinary HTTP/1.0 request. For a `101` to a switch request or a would-be `CONNECT` tunnel,
+the connection writes the same
 access event once it knows the wire status, with zero body bytes. A `101` sent as such is
 logged as `101`.
 A response future dropped before its response is ready (a connection that ended, a timeout of
@@ -3005,9 +3009,9 @@ async fn quotes(viewer: Caller<Viewer>, upgrade: Upgrade) -> corten::Result<Swit
 2. A request that does not ask to switch gets a 400: the extractor serves tunnels too, so it
    cannot name a required protocol in the `Upgrade` header a 426 must carry. An HTTP/1.0
    request does not ask, whatever its headers say, since HTTP/1.0 cannot switch, nor does one
-   whose `Connection` named `upgrade` only once a layer added it: on either connection the
-   option must come over the wire, in any case and anywhere in its list. On either
-   connection, an offer with no protocol or an invalid protocol name or version gets a 400.
+   whose `Connection` named `upgrade` only once a layer added it: the option must come over
+   the wire, in any case and anywhere in its list. An offer with no protocol or an invalid
+   protocol name or version gets a 400.
    Corten ignores empty list items and reads all `Upgrade` lines in order (RFC 9110, 5.6.1.2).
    `upgrade.protocol()` returns the first protocol, with its original case and optional version:
    that is the client's first preference and the default for `upgrade.switch`. An app relaying
@@ -3046,7 +3050,7 @@ async fn quotes(viewer: Caller<Viewer>, upgrade: Upgrade) -> corten::Result<Swit
    `CONNECT`) and a test's `app().test()` get a 400. A 400 needs no `Upgrade`, so it has none
    (nor `Connection`), and HTTP/2 forbids both headers anyway.
 
-On either connection, the final response after middleware must still carry this request's
+The final response after middleware must still carry this request's
 `Switch` and select exactly what the helper selected: `websocket` alone for `websocket()`, and
 for `switch()` the `Upgrade` the `Switch` has when it becomes a response (from its headers or
 `Switch::header`), in the same order, each protocol offered. A declined or replaced non-101

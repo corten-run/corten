@@ -12640,8 +12640,8 @@ rules something out.
     hyper answers one of the two requests at the most and gives the app `a=b` as the body's
     one trailer. `a_bare_lf_fails_the_trailer_without_waiting_for_more` holds the decoder to
     refusing as soon as it reads the LF. It is the gate's second listed class (below). This
-    hyper behavior applies to apps that opt out with `App::own_http1(false)`; it is recorded
-    here and has not been reported to hyper.
+    hyper behavior applied to apps that opted out with `App::own_http1(false)` before the
+    fallback was removed. It remains a difference from the test oracle.
 
     The second: **a head with both a `Content-Length` and a `Transfer-Encoding` line is a
     400**, in either order and whatever either says, and the connection is closed with nothing
@@ -13072,8 +13072,8 @@ rules something out.
     parameters, quoted strings included. Both the helper and the
     final-response check require a single version 13 and a single key that is the canonical
     base64 of 16 bytes (RFC 6455 4.2.1, 11.3.1 and 11.3.5). A helper's 101 that fails this, or
-    carries another request's marker of either connection's kind, whether or not its own
-    request offered a switch, gives an empty 500 and closes, on either connection. A marker names
+    carries another request's marker, whether or not its own request offered a switch, gives
+    an empty 500 and closes. The differential test oracle applies this rule too. A marker names
     only the request whose helper registered the work: a layer that builds a fresh 101 with the
     same lines and moves the extension map onto it keeps the switch, since every line the rule
     names is compared on the final answer against the request as it came over the wire. On
@@ -13119,7 +13119,7 @@ rules something out.
     of that day (`switch` 42,490, `switch-own` 47,458, `close` 27,219, `close-own` 25,553), and no
     case that does not switch moved by more than one instruction a request.
 
-    A request with `Connection: upgrade, close` can switch on either connection. RFC 9112 9.6
+    A request with `Connection: upgrade, close` can switch. RFC 9112 9.6
     requires no more HTTP requests and closure after the final response, not the interim 101;
     RFC 9110 7.8 leaves the original request to be answered under the new protocol. Unlike hyper,
     the own connection does not repeat `close` in a committed 101, which would require it to
@@ -13151,7 +13151,7 @@ rules something out.
 
     **CONNECT.** An HTTP/1.1 authority-form request has no path. `App::connect(handler)` registers
     one endpoint for it, not a path alias or a catch-all; without one the host check still sends
-    `501 Not Implemented` on either connection. The endpoint counts in `OPTIONS *`. It runs in the
+    `501 Not Implemented`. The endpoint counts in `OPTIONS *`. It runs in the
     app scope, after the request syntax and cross-site checks and app middleware ([Choice 28](#choice-fixed-stages));
     Tower layers wrap those stages as usual. An authentication step can refuse without opening a
     socket. Neither a prefix's middleware nor its deadline applies, even for an API at `/`.
@@ -13163,7 +13163,7 @@ rules something out.
     15.5.20). The handler authorizes the exact destination and port as well as the client.
     Without the endpoint, a valid target still gets the `501` whichever host it names.
 
-    Before calling the endpoint, either connection refuses content or indeterminate framing:
+    Before calling the endpoint, the connection refuses content or indeterminate framing:
     `400` for any `Transfer-Encoding` or a nonzero or invalid `Content-Length` (CONNECT has no
     content, RFC 9110 9.3.6 and 15.5.1; request framing, RFC 9112 6.3). Without those fields or
     with a zero length, `Expect: 100-continue` gets `417` without an interim response (RFC
@@ -13174,13 +13174,13 @@ rules something out.
     or `Accept`. The rule follows the selected tunnel endpoint through admission, even if app
     middleware changes the method the handler sees. Redirects therefore use HTTP `Location`,
     not a `204` that would accept a tunnel.
-    `upgrade::on` gives the handler a future for `Stream`: the own
-    connection also proves the boundary and flushes the response before handing over the
-    buffered suffix and watched socket; the alternate holds hyper's upgrade privately and
-    releases it only on success. With no taker the socket is dropped. The permit stays until
-    the socket drops. Tunnel work can select process drain ([Limit 13](#limit-protocol-switch)).
+    `upgrade::on` gives the handler a future for `Stream`: the connection proves the boundary
+    and flushes the response before handing over the buffered suffix and watched socket. The
+    differential oracle holds hyper's upgrade privately and releases it only on success. With
+    no taker the socket is dropped. The permit stays until the socket drops. Tunnel work can
+    select process drain ([Limit 13](#limit-protocol-switch)).
 
-    On either connection an unadmitted `2xx` or any `101` becomes an empty `501 Not Implemented`.
+    An unadmitted `2xx` or any `101` becomes an empty `501 Not Implemented`.
     Other refusals keep their HTTP response. All refusals close without processing more requests
     on the connection, even if the client did not ask to close (RFC 9931 section 8). Corten does
     not opt into that section's exception for clients known to wait for success.
@@ -13242,23 +13242,14 @@ rules something out.
     the gate still fails with `an answer's status differs` rather than listing the difference
     ([#2771 Differential gate follow-ups from the default flip's seventh reviews: a last request's body limits, control assertions and wording](https://github.com/corten-run/corten/issues/2771)).
 
-    **No HTTP handoff.** The listener chooses Corten or hyper before reading a request. On
-    Corten's path, only a committed HTTP/1.1 switch can take the socket out of the HTTP loop;
-    it goes to the app's stream, not hyper. The test `own_http_1_never_constructs_a_hyper_connection`
-    counts the constructor on the listener's executor thread, with the switch-off path as a
-    positive control. A request without a body that Corten answers arrives with `Body::empty()`,
-    where hyper gives the handler a body that has already ended. Both hold nothing and report
-    that they have ended with length 0; only the body's `Debug` text differs.
+    **No HTTP handoff.** Corten starts its own HTTP loop on every listener. A committed HTTP/1.1
+    upgrade or tunnel takes the socket out of HTTP and gives it to the app's stream, not to
+    another HTTP server. A request without a body arrives as `Body::empty()`.
 
-    **A switch on `App`, on unless set to `false`.** `own_http1(enabled)` sits with
-    `header_timeout`, `send_timeout`, `max_request_head` and `max_connections`, a boolean as
-    `access_log(enabled)` is, named for
-    the protocol as hyper's builder names it. It is not an environment variable, which an app's
-    author could not see in the app's code or test, nor a Cargo feature, which would give one
-    workspace two servers to test and a dependency the power to turn it on. With it off a
-    connection takes one more branch when it is accepted. Hyper still serves every request.
-    When access logging is enabled, the access stage also compares the request's version and
-    looks for the own-connection marker only on HTTP/1.0 requests. The original comparison,
+    **History: the `App` switch.** `own_http1(enabled)` was a boolean setter so the choice was
+    visible in app code and tests, not an environment variable or a Cargo feature. With it off,
+    the listener took one more branch and hyper served the request. With logging enabled the
+    access stage also checked the connection marker for HTTP/1.0. The original comparison,
     before this logging change, found byte-identical answers from the kit's nineteen requests. The
     compiled program was not the same, though, and with the switch off the kit counted between 2
     instructions a request fewer than `main` and 6 more (10,589 and 10,587 on the shortest
@@ -13273,9 +13264,9 @@ rules something out.
     `main` and 18,354 here, `unstaged` 12,547 and 12,548, `pipeline` 10,589 and 10,587, `text`
     17,193 and 17,194, and 16 at a time 16,192 and 16,192, 10,316 and 10,316, 8,368 and 8,368,
     15,044 and 15,043 (medians of three, `main` at `0e1d764fb`, this change at `568aa8d1a`), so
-    that Choice is not reopened. The hosted `Request Cost` job counts the same rows for each
-    head of a pull request, with the switch explicitly off. Its `-own` cases explicitly select
-    Corten's connection, now the app default.
+    that Choice was not reopened. The hosted `Request Cost` job then counted the same rows
+    with the switch explicitly off and selected Corten's connection in its `-own` cases.
+    In a native-only pull-request comparison all slots now run on Corten's connection.
     The difference was larger at earlier heads, and where it came from was read from the
     instructions that ran and is likely, not proven for each. At the first head measured
     (`f02d8511f`) the count was 3 to 48 more (0.26% at most), and `main` with that
@@ -14608,10 +14599,15 @@ rules something out.
     counted alone at 125 fewer on a browser's `GET`, and is not taken either: it is a second list,
     of values, to keep beside the names, for a tenth of what they save.
 
-    **What is not done, and a known limit.** Corten's connection sends no trailers
-    (an answer's are dropped, and no `Trailer` line is written) and no reason phrase but the
-    status's own. And a client that pipelines requests and reads no answer holds more of the
-    server's memory than on hyper's connection: under the public HttpArena harness's
+    **Response trailers and reason phrases.** Corten drops response trailers and does not
+    send `Trailer`, and writes the status's standard reason phrase rather than an app's custom
+    one. Both are accepted breaking changes for apps that used the former hyper fallback,
+    not new behavior on Corten's connection. An app can put that metadata or text in a response
+    header or body instead. The fixed trailer test checks complete chunk framing and the next
+    answers on the same connection, whether or not the client asked for trailers.
+
+    **Historical pipelining memory comparison.** A client that pipelined requests and read no
+    answer held more kernel memory with Corten than with hyper in the public HttpArena harness's
     pipelining flood, a 4 GiB container on two CPUs peaked at 2,178 to 2,323 MiB with the switch
     on (median 2,248) and 2,101 to 2,137 MiB with it off (median 2,112), nine runs each at
     `568aa8d1a`. Eight more sets of nine, at heads before it that had the same fix, read
@@ -14698,9 +14694,9 @@ rules something out.
     direction on an attack, so it is recorded here as a known limit of this connection: about
     4 KB more of the kernel's memory a connection, at the median of that flood, for clients
     that read nothing, under the kernel's limits on a socket, which are the same for both
-    connections. It applies to every app this connection serves, which is every app by default:
-    only one that sets `App::own_http1(false)`, and so is served by hyper's connection, or one
-    behind a proxy that does not pipeline to its origin, does not meet it.
+    connections in that comparison. This limit applies to every Corten server now that the
+    fallback is gone. An app can limit total exposure with `App::max_connections` and bound
+    stalled writes with `App::send_timeout`, or use a proxy that does not pipeline to its origin.
     At `568aa8d1a`, a connection handed to hyper held 10,082 idle bytes against 8,470 for
     hyper alone and 7,423 for a native one. That reading was taken when requests with a body,
     a switch or `CONNECT` were also handed over, not with the later HTTP/1.0-only handoff.
@@ -14740,8 +14736,8 @@ rules something out.
     1,851 against 1,163 to 2,768, nine runs each). No server was killed for memory in any run; a
     liveness probe went unanswered in five runs, four of them with the switch off.
 
-    **Conditions for keeping the default, and what would take it out.** Making this connection
-    the default on `main` requires all of these to hold: under the pipelining flood the process
+    **Historical conditions for making the connection the default.** The decision required all
+    of these to hold: under the pipelining flood the process
     holds no more with the switch on than with it off, the kernel's share for one connection has
     the same bound on both, and the difference in the container's peak is recorded here; and no
     other attack's peak is beyond
@@ -14870,11 +14866,11 @@ rules something out.
     merge queue), and under them a candidate's run can be on an older base, so a run of every
     change as it lands cannot be promised. The condition is therefore restated on trees, which
     is narrower in that one respect and is what an app is given. A tip
-    the gate did not run on is not covered. The pull request that makes the connection the
-    default must pass the long run on its candidate merge before it merges, and the long
-    run on `main` must pass at that exact merge commit. If that run fails, turn the default
-    back off before releasing anything from `main`. No release is cut from a `main` tip
-    without a passing long run on that exact tip.
+    the gate did not run on is not covered. For the default flip, the historical condition
+    required a pass on the candidate merge and on its exact merge commit on `main`; a failure
+    there would have required turning the default back off. Now there is no fallback to turn
+    back on. Fix the native failure or revert the change that introduced it. No release is cut
+    from a `main` tip without a passing long run on that exact tip.
 
     What the gate does not
     send today, each named by a review: an answer whose body fails, has trailers, or is cut by
@@ -14956,15 +14952,13 @@ rules something out.
     sent its requests and reads nothing, so that the server's write to it waits, does not hold
     up a second client on the same server, and that both get all their answers once the first
     client begins to read);
-    and anything in real time, which the tests of the timeouts cover on a socket. It is taken out again if a difference from hyper
-    is found that the gate cannot be made to hold, or if hyper's own connection comes within the
-    counts above (its server gains a flush rule that is safe for pipelines, or stops allocating
-    for a request without a body). If the default is turned back off, it is also taken out if a
-    year passes with no app asking for it and none of the conditions for the default nearer.
+    and anything in real time, which the tests of the timeouts cover on a socket.
 
-    Not chosen: replacing hyper's connection outright, which would make this connection the
-    only reader of bodies and chunked framing before an app has run it, and take away the
-    switch that lets an app go back; reading bodies in the change that brought the switch,
+    In the initial rollout, replacing hyper outright was not chosen: the app needed a way back
+    while Corten's connection gained and proved its framing behavior. That rollout decision is
+    historical; removal is the decision recorded at the start of this Choice.
+
+    Not chosen: reading bodies in the change that brought the switch,
     since they are the part of a connection where a mistake is a smuggled request: they came
     in a pull request of their own, behind it; reading a body ahead of the app as hyper does,
     which would make two of the differences above go away (a body held while the rest of it
@@ -15346,12 +15340,9 @@ rules something out.
     tree and Corten's part versions; hyper changes HTTP/1.0 persistence or close-delimited
     answers, or offers a constructor for `Upgraded`;
     HTTP/2 changes which transport supplies switched streams; reading a body ahead of the app
-    is proposed, which reopens what a connection holds for a body no handler reads; a count
-    with the switch off moves away from `main` by more than
-    the 48 instructions it was at an earlier head; tiny-chunk-flood, or another attack, peaks
-    higher with the switch on than its runs with it off vary by, as tiny-chunk-flood did at
-    heads before the default candidate; a new client under tiny-chunk-flood is answered later
-    still with the switch on than the re-read above found; the extra copy of a
+    is proposed, which reopens what a connection holds for a body no handler reads; a current
+    native build's peak memory or new-client latency under a repeatable flood worsens beyond
+    run-to-run variation against a checked native baseline; the extra copy of a
     bodiless request's head returns or starting the body grows the serving future beyond its
     bound; a write or flush stalls past its send timeout, a quiet handler or stream waits past
     that timeout after a known EOF or the discard cap, a live pipeline is cut by the quiet
@@ -15371,12 +15362,10 @@ rules something out.
     found started and stopped often enough that asking for a clock once a server is not once;
     hyper changes what its
     `half_close` setting does, or
-    the gate stops comparing with hyper, which takes the ninth class off its list; the kit's cases
-    with the switch on count a case further from the counts above, taken with the call added
-    by hand, than the +0.5% budget of [Choice 76](#choice-counted-or-measured), so the two
-    probes are not one program; a later placement reading with the switch on against off
-    misses or leaves unresolved a threshold its plan declares, without requiring such a
-    reading before the default changes;
+    the gate stops comparing with hyper, which takes the ninth class off its list; a current
+    native-only request-cost or placement run misses a threshold in
+    [Choice 76](#choice-counted-or-measured), or a candidate-versus-tag comparison finds a
+    wire difference the release oracle does not explain;
     `http` changes how a `HeaderName` is made or compared, or gains a constant for a name on the
     list; a browser sends a name on most requests that the list lacks, or no longer sends one
     it has; a front end named above changes the case it writes a name in; hyper is fixed
@@ -15384,8 +15373,9 @@ rules something out.
     little; or hyper flushes a 101 before it fulfills the upgrade, which takes the sentence on
     reference gate's list once its fixed test reads so.
 
-    Last checked: 2026-12-08, native-only serving port on `fc9f13cc68`, the release waiver
-    and the retained differential oracle. 2026-12-06 for authority-form CONNECT at `1fae14c577`: the paired wire tests
+    Last checked: 2026-12-08, `4c7edd3280`: source inspection of the native-only serving path,
+    retained test-only hyper oracle and response encoder; the release waiver is linked above.
+    2026-12-06 for authority-form CONNECT at `1fae14c577`: the paired wire tests
     saw EOF after a 407 and the same opaque echo on an accepted tunnel, including early bytes.
     Both connections rejected nonempty framing before the handler, kept the root API out of
     authority-form policy, and withheld the socket when a layer replaced success. The native access log
@@ -16287,9 +16277,8 @@ by design; where it is known, a limit says what would lift it or why it is so.
     `501 Not Implemented`. Other refused CONNECTs keep their status and close, as RFC 9931
     section 8 requires. Corten flushes the refusal before closing. For a replaced `CONNECT` or invalid `101`, the access event records
     the wire status if access logging is enabled; otherwise a `corten::h1` warning gives both
-    statuses. `corten::upgrade::on` works on either connection. Hyper's unchecked upgrade
-    handle is not exposed for CONNECT: hyper can fulfill it even on a closing refusal. The app bounds idle
-    tunnel work and uses `corten::draining()` to end it at process shutdown.
+    statuses. `corten::upgrade::on` takes the admitted socket from Corten's HTTP/1.1 connection.
+    The app bounds idle tunnel work and uses `corten::draining()` to end it at process shutdown.
 14. <a id="limit-http1"></a>Connections are HTTP/1.1. An app with live streams needs an HTTP/2
     proxy or CDN even when it ends TLS itself. The connection bounds, measured tradeoff and
     reopening criteria are in [Choice 25](#choice-axum-router), protocol step 2; configuration

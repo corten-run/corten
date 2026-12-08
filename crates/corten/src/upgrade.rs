@@ -403,8 +403,8 @@ pub(crate) fn admit_tunnel(req: &mut http::Request<impl Sized>) -> Result<(), Tu
 
 /// Takes the socket of an [`App::connect`](crate::App::connect) request. Take the future
 /// before returning the response, then await it in the tunnel task, not in the handler.
-/// A non-success response or a closed connection fails the future. On either HTTP/1.1
-/// connection the stream retains the connection permit and includes any bytes read ahead.
+/// A non-success response or a closed connection fails the future. The stream retains
+/// the connection permit and includes any bytes read ahead.
 /// Use [`crate::draining`] to end long-running work at shutdown.
 pub fn on(req: &mut crate::http::Request) -> impl Future<Output = io::Result<Stream>> + use<> {
     let mut native = None;

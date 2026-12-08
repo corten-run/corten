@@ -715,7 +715,7 @@ impl<M: Middleware> App<M> {
     /// checks and app middleware. Without a handler a valid tunnel request gets 501.
     /// The app's host list does not constrain CONNECT. Authenticate the client and restrict
     /// the target and port before returning success;
-    /// [`crate::upgrade::on`] takes the future for the socket on either connection.
+    /// [`crate::upgrade::on`] takes the future for the admitted socket.
     pub fn connect<H, F, R>(mut self, handler: H) -> Self
     where
         H: Fn(Request) -> F + Send + Sync + 'static,
@@ -1343,6 +1343,8 @@ impl<M: Middleware> App<M> {
     /// answer to the transport before beginning the next pipelined request. Off by default,
     /// so small answers can share one write. This does not change the read-ahead limits.
     ///
+    /// Without strict ordering, handlers in a pipeline can run before earlier answers flush,
+    /// even for a client that reads nothing. Bound costly or state-changing work accordingly.
     /// A successful flush does not mean the client read the answer. This is not a guarantee
     /// that a retried request runs only once.
     pub fn strict_pipelining(mut self, enabled: bool) -> Self {
