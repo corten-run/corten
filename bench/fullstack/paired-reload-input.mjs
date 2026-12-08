@@ -232,25 +232,29 @@ export function expectedShelf(fixture) {
 }
 
 /** @param {import('@playwright/test').Page} page @param {ReturnType<typeof expectedShelf>} expected
- * @param {string} app @param {number} timeoutMs @param {{before: string, after: string}} [edit] */
-export async function verifyShelf(page, expected, app, timeoutMs, edit) {
-  const { rendered, headingMatches } = await bounded(() => page.evaluate((edit) => {
-    // Both real home fixtures use a plain h1. Read it and the shelf in one browser turn.
+ * @param {string} app @param {number} timeoutMs @param {string} home
+ * @param {{before: string, after: string}} [edit] */
+export async function verifyShelf(page, expected, app, timeoutMs, home, edit) {
+  const { rendered, headingMatches, homeMatches } = await bounded(() => page.evaluate(({ home, edit }) => {
+    // Read the URL and the plain-text heading and shelf in one browser turn.
+    const homeMatches = location.href === home;
     const visible = (/** @type {Element} */ element) => {
       const { width, height } = element.getBoundingClientRect();
       return width > 0 && height > 0 && element.checkVisibility({ visibilityProperty: true, opacityProperty: true });
     };
     const headings = edit ? [...document.querySelectorAll("h1")]
       .filter(visible)
-      .map((h) => h.innerText.trim()) : [];
-    const headingMatches = !edit || (headings.includes(edit.after) && !headings.includes(edit.before));
+      .map((h) => h.childElementCount === 0 ? h.innerText.trim() : null) : [];
+    const headingMatches = !edit || (!headings.includes(null) && headings.includes(edit.after) && !headings.includes(edit.before));
     const rendered = Array.from(document.querySelectorAll('main a[href^="/items/"]'), (link) => {
       const title = link.querySelector("strong");
-      return { href: link.getAttribute("href"), title: title && visible(link) && visible(title) ? title.innerText : undefined };
+      return { href: link.getAttribute("href"), title: title && title.childElementCount === 0 && visible(link) && visible(title)
+        ? title.innerText : undefined };
     });
-    return { rendered, headingMatches };
-  }, edit ? { before: edit.before, after: edit.after } : null),
+    return { rendered, headingMatches, homeMatches };
+  }, { home, edit: edit ? { before: edit.before, after: edit.after } : null }),
   timeoutMs, `Reading the ${app} fixture shelf timed out`);
+  if (!homeMatches) throw new Error(`${app} did not retain its configured home URL during the fixture check`);
   if (!headingMatches) throw new Error(`${app} did not retain the edited heading with the matched fixture shelf`);
   if (rendered.length !== expected.length || rendered.some(({ href, title }, i) =>
     href !== expected[i].href || title !== expected[i].title)) {
@@ -259,10 +263,10 @@ export async function verifyShelf(page, expected, app, timeoutMs, edit) {
 }
 
 /** @param {Parameters<typeof observeSave>[0]} page
- * @param {Parameters<typeof observeSave>[1] & {app: string, shelf: ReturnType<typeof expectedShelf>}} sample
+ * @param {Parameters<typeof observeSave>[1] & {app: string, home: string, shelf: ReturnType<typeof expectedShelf>}} sample
  * @param {() => number} [now] */
-export async function observePairedSave(page, { app, shelf, ...edit }, now) {
+export async function observePairedSave(page, { app, home, shelf, ...edit }, now) {
   const elapsedMs = await observeSave(page, edit, now);
-  await verifyShelf(page, shelf, app, edit.timeoutMs, edit);
+  await verifyShelf(page, shelf, app, edit.timeoutMs, home, edit);
   return elapsedMs;
 }

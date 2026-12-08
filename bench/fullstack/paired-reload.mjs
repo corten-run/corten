@@ -45,14 +45,14 @@ const receipt = await withProbeLock(join(root, ".paired-reload"), (owned) => wit
       const stream = app.input.app === "corten" ? await watchDevStream(page, `${app.url}corten/dev`, timeoutMs) : undefined;
       const initial = await page.goto(app.url, { timeout: timeoutMs });
       if (initial?.status() !== 200 || page.url() !== app.url) throw new Error(`${app.input.app} did not load its home page`);
-      await verifyShelf(page, shelf, app.input.app, timeoutMs);
+      await verifyShelf(page, shelf, app.input.app, timeoutMs, app.url);
       await stream?.readyInitial(heading, sampleHeading(0));
       sites.push({ ...app, page, stream, before: heading });
     }
     const measure = async (/** @type {typeof sites[number]} */ site, /** @type {number} */ run) => {
       const after = sampleHeading(run);
       const ms = await observePairedSave(site.page, {
-        before: site.before, after, timeoutMs, stream: site.stream, save: () => site.save(after), app: site.input.app, shelf,
+        before: site.before, after, timeoutMs, stream: site.stream, save: () => site.save(after), app: site.input.app, home: site.url, shelf,
       });
       site.before = after;
       return ms;
@@ -67,7 +67,7 @@ const receipt = await withProbeLock(join(root, ".paired-reload"), (owned) => wit
           rows.push({ run, app: input.app, ms: await measure(site, run) });
         }
       }
-      for (const site of sites) await verifyShelf(site.page, shelf, site.input.app, timeoutMs);
+      for (const site of sites) await verifyShelf(site.page, shelf, site.input.app, timeoutMs, site.url);
       return rows;
     });
   });

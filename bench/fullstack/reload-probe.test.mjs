@@ -323,7 +323,7 @@ test("a stalled shelf read rejects the pair and restores both edited sources", {
       corten.save("First app update");
       next.save("Second app update");
       paths.forEach((path, i) => assert.notDeepEqual(readFileSync(path), originals[i]));
-      await verifyShelf(stalled, [], "Next.js", 25);
+      await verifyShelf(stalled, [], "Next.js", 25, "http://fixture.invalid/");
       return [1, 2];
     });
   }), { name: "TimeoutError", message: "Reading the Next.js fixture shelf timed out" });
@@ -338,18 +338,18 @@ test("the matched shelf rejects a different fixture that still has Card Name 5",
   await withProbePage(await chromium.launch({ timeout: 5000 }), 5000, async (page) => {
     const expectedCard = '<a href="/items/item_5"><strong>Card Name 5</strong></a>';
     await page.setContent(`<main>${expectedCard}</main>`);
-    await verifyShelf(page, expected, "control", 5000);
+    await verifyShelf(page, expected, "control", 5000, "about:blank");
     await page.setContent(`<main>${expectedCard}<a href="/items/item_6"><strong>Extra item</strong></a></main>`);
-    await assert.rejects(verifyShelf(page, expected, "control", 5000), /did not render the matched fixture shelf/);
+    await assert.rejects(verifyShelf(page, expected, "control", 5000, "about:blank"), /did not render the matched fixture shelf/);
     const edit = { before: "Old", after: "New" };
     await page.setContent(`<main><h1>Old</h1><h1 hidden>New</h1>${expectedCard}</main>`);
-    await assert.rejects(verifyShelf(page, expected, "control", 5000, edit), /did not retain the edited heading/);
+    await assert.rejects(verifyShelf(page, expected, "control", 5000, "about:blank", edit), /did not retain the edited heading/);
     await page.setContent(`<main><h1>New</h1><section hidden>${expectedCard}</section></main>`);
-    await assert.rejects(verifyShelf(page, expected, "control", 5000, edit), /did not render the matched fixture shelf/);
+    await assert.rejects(verifyShelf(page, expected, "control", 5000, "about:blank", edit), /did not render the matched fixture shelf/);
     await page.setContent('<main><h1>New</h1><a href="/items/item_5">Other text<strong hidden>Card Name 5</strong></a></main>');
-    await assert.rejects(verifyShelf(page, expected, "control", 5000, edit), /did not render the matched fixture shelf/);
+    await assert.rejects(verifyShelf(page, expected, "control", 5000, "about:blank", edit), /did not render the matched fixture shelf/);
     await page.setContent(`<main><h1>New</h1>${expectedCard}</main>`);
-    await verifyShelf(page, expected, "control", 5000, edit);
+    await verifyShelf(page, expected, "control", 5000, "about:blank", edit);
   });
 });
 
@@ -605,13 +605,14 @@ test("a paired save only yields its visibility time if the observed shelf still 
   const attempt = (rendered, observedHeading = "New") => {
     let ms = 0;
     const page = fakePage(async () => { if (ms) ms = 7; });
-    page.evaluate = async (_, edit) => {
+    page.evaluate = async (_, { home, edit }) => {
       assert.equal(ms, 7, "the DOM is checked after heading visibility");
+      assert.equal(home, "http://127.0.0.1/");
       assert.deepEqual(edit, { before: "Old", after: "New" });
       ms = 25;
-      return { rendered, headingMatches: observedHeading === edit.after };
+      return { rendered, headingMatches: observedHeading === edit.after, homeMatches: true };
     };
-    return observePairedSave(page, { app: "control", shelf, before: "Old", after: "New", timeoutMs: 100,
+    return observePairedSave(page, { app: "control", home: "http://127.0.0.1/", shelf, before: "Old", after: "New", timeoutMs: 100,
       save() { ms = 1; } }, () => ms);
   };
   await assert.rejects(attempt([...shelf, { href: "/items/item_6", title: "Extra item" }]), /did not render the matched fixture shelf/);
@@ -638,11 +639,49 @@ test("a paired save refuses a heading hidden inside its visible box after timing
     };
     const shelf = [{ href: "/items/item_5", title: "Card Name 5" }];
     await assert.rejects(observePairedSave(input, {
-      app: "control", shelf, before: "Old", after: "New", timeoutMs: 5000,
+      app: "control", home: "about:blank", shelf, before: "Old", after: "New", timeoutMs: 5000,
       save: () => page.locator("h1").evaluate((h) => { h.textContent = "New"; }),
     }), /did not retain the edited heading/);
   });
 });
+
+test("a paired save refuses a matching shelf reached by navigation after timing", { timeout: 15_000 }, async () => {
+  await withProbePage(await chromium.launch({ timeout: 5000 }), 5000, async (page) => {
+    const home = "http://fixture.invalid/";
+    const other = new URL("other", home).href;
+    await page.route("http://fixture.invalid/**", (route) => route.fulfill({ contentType: "text/html", body:
+      route.request().url() === home ? "<main><h1>Old</h1></main>" :
+        '<main><h1>New</h1><a href="/items/item_5"><strong>Card Name 5</strong></a></main>',
+    }));
+    await page.goto(home);
+    const input = {
+      getByRole: page.getByRole.bind(page), locator: page.locator.bind(page), url: page.url.bind(page),
+      async evaluate(read, edit) {
+        assert.equal(page.url(), home);
+        await page.goto(other);
+        return page.evaluate(read, edit);
+      },
+    };
+    await assert.rejects(observePairedSave(input, {
+      app: "control", home, shelf: [{ href: "/items/item_5", title: "Card Name 5" }],
+      before: "Old", after: "New", timeoutMs: 5000,
+      save: () => page.locator("h1").evaluate((h) => { h.textContent = "New"; }),
+    }), /home URL/);
+  });
+});
+
+for (const hidden of ["heading", "title"]) {
+  test(`the matched shelf rejects a transparent ${hidden} descendant`, { timeout: 15_000 }, async () => {
+    await withProbePage(await chromium.launch({ timeout: 5000 }), 5000, async (page) => {
+      const heading = hidden === "heading" ? '<span style="opacity:0">New</span>' : "New";
+      const title = hidden === "title" ? '<span style="opacity:0">Card Name 5</span>' : "Card Name 5";
+      await page.setContent(`<main><h1>${heading}</h1><a href="/items/item_5"><strong>${title}</strong></a></main>`);
+      const expected = [{ href: "/items/item_5", title: "Card Name 5" }];
+      await assert.rejects(verifyShelf(page, expected, "control", 5000, "about:blank", { before: "Old", after: "New" }),
+        hidden === "heading" ? /did not retain the edited heading/ : /did not render the matched fixture shelf/);
+    });
+  });
+}
 
 test("a stalled browser preflight cannot hold source cleanup open", { timeout: 1000 }, async () => {
   const page = fakePage(() => new Promise(() => {}));
