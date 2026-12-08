@@ -1,6 +1,6 @@
 import Head from "next/head";
 
-export const config = { unstable_runtimeJS: false, unstable_JsPreload: false };
+export const config = { runtime: "nodejs", unstable_runtimeJS: false, unstable_JsPreload: false };
 
 // A real HTML landing for the Marketplace cleanup journey. The Browser
 // deployment's Home normally lists the first 50 numeric items by link.
