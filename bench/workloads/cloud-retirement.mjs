@@ -602,7 +602,7 @@ export function handoffLocks(local, holdingOperationLock = false, continuation =
 export const exitOneReadLocks = (local) => handoffLocks(local, false, true);
 
 // The receipt anchors this checkout-local fingerprint while the original bytes
-// are pinned. The child can then rescan metadata without reopening payloads.
+// are pinned. Strict retirement evidence verification checks it again.
 export function exitOneEvidenceFingerprint(local, state) {
   const archive = join(local, "results.tgz"), root = join(local, state.evidence);
   physical(root);
