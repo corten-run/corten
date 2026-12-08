@@ -261,14 +261,14 @@ pub(crate) struct Inbox {
     /// The largest piece taken since the last read of [`Inbox::poll_fill`].
     most: usize,
     /// The buffer's allocation is larger than a waiting connection keeps ([`KEPT_READ`]), or one
-    /// was since the connection last waited: it was made for a long head. (What the buffer says
-    /// of its room is not enough to tell: it counts from what has been taken. Every allocation
-    /// is made here, of a size that is known, and none is made larger afterwards; the one a
-    /// look is given is no larger than the bound, and leaves this as it was, so the connection
-    /// begins again from its first size when it next waits.)
+    /// was since the connection last waited: it was made for a long head, or for a body taken in
+    /// large pieces. (What the buffer says of its room is not enough to tell: it counts from what
+    /// has been taken. Every allocation is made here, of a size that is known, and none is made
+    /// larger afterwards; the one a look is given is no larger than the bound, and leaves this as
+    /// it was, so the connection begins again from its first size when it next waits.)
     grown: bool,
     /// The last read filled what it was offered: more of what the client sent with those bytes
-    /// may wait in the socket.
+    /// may wait unread (in the socket, or in a transport that reads ahead).
     filled: bool,
 }
 
