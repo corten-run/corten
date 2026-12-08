@@ -10,8 +10,8 @@ import { figure, readings, unsupported } from "./compare.mjs";
 import { checkIdleSample } from "./figures.mjs";
 import { REFUSAL } from "./own-http1.mjs";
 import { connect, sendEach, start } from "./probe.mjs";
-import { cases, casesFor, selectConnection, masked } from "./requests.mjs";
-import { differences, normalizedReleaseAnswer, releaseAnswer, releaseMarkers, verifyDeclaredDifference } from "./release-differences.mjs";
+import { cases, casesFor, masked, selectConnection } from "./requests.mjs";
+import { differences, historicalPlan, normalizedReleaseAnswer, releaseAnswer, releaseMarkers, verifyDeclaredDifference } from "./release-differences.mjs";
 
 const SHA = /^[0-9a-f]{40}$/;
 const COLLECTION = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -30,11 +30,19 @@ export function pair(tag, head) {
   assert.notEqual(base, head, "the candidate is the release itself");
   assert.notEqual(git("merge-base", base, head), head, "the candidate predates the release branch");
   assert.equal(git("status", "--porcelain", "--untracked-files=all", "--", "."), "", "commit the kit before collecting release evidence");
-  return { tag, base, head, kit: git("rev-parse", "HEAD") };
+  assert.equal(git("rev-parse", "--is-shallow-repository"), "false", "release answer selection requires complete source history");
+  const history = new Map();
+  const includes = (ancestor, commit) => {
+    if (!history.has(commit)) history.set(commit, new Set(git("rev-list", commit).split("\n")));
+    return history.get(commit).has(ancestor);
+  };
+  return { tag, base, head, kit: git("rev-parse", "HEAD"), historical: historicalPlan(base, head, includes) };
 }
 
-export const releaseReadings = (base, native = false, mixed = false) =>
-  readings({ native }).filter(({ expect }) => !differences(base, mixed).has(expect.case));
+export function releaseReadings(identity, { native = false, mixed = false } = {}) {
+  const changed = differences(identity, mixed);
+  return readings({ native }).filter(({ expect }) => !changed.has(expect.case));
+}
 
 /** Read the build's actual binary and switch record; a stale directory cannot supply evidence. */
 export function buildBinding(root, side, commit) {
@@ -52,7 +60,7 @@ export function buildBinding(root, side, commit) {
 
 function bindings(root, identity) {
   const builds = Object.fromEntries(SIDES.map((side) => [side, buildBinding(root, side, identity[side])]));
-  assert.ok(!builds.base.own || builds.head.own, "candidate lost App::own_http1");
+  assert.ok(!builds.base.own || builds.head.own, "candidate lost native HTTP/1 support");
   const native = SIDES.some((side) => builds[side].capability === "native");
   const mixed = native && !builds.base.own;
   for (const side of SIDES) builds[side].native = native && builds[side].own;
@@ -98,7 +106,7 @@ export function recordReleaseAnswers(root, identity, side, group, collectionId, 
   assert.ok(typeof collectionId === "string" && COLLECTION.test(collectionId) && header.collectionId === collectionId &&
     isDeepStrictEqual(reading, collectionHeader(identity, header.probes, collectionId)), "answer record is for a different collection");
   const directory = join(root, side, "answers");
-  const names = answerNames(differences(identity.base, mixed), group);
+  const names = answerNames(differences(identity, mixed), group);
   assert.equal(digests.length, names.length, `${side} ${group}: capture digests do not cover the exact plan`);
   const records = names.map((name, index) => {
     const file = answerFile(name, own);
@@ -110,7 +118,7 @@ export function recordReleaseAnswers(root, identity, side, group, collectionId, 
     if (refusal) {
       assert.ok(bytes.equals(Buffer.from(`${REFUSAL}\n`)), `${side} ${name}: no exact switch refusal`);
     } else {
-      const checked = releaseAnswer(identity.base, side, name, bytes, { native, mixed });
+      const checked = releaseAnswer(identity, side, name, bytes, native);
       assert.equal(checked.why, null, `${side} ${name}: ${checked.why}`);
     }
     return `${collectionId} ${side} ${group} ${digest}\n`;
@@ -118,27 +126,27 @@ export function recordReleaseAnswers(root, identity, side, group, collectionId, 
   if (records.length) appendFileSync(journal, records.join(""));
 }
 
-/** Only these historical differences are captured separately; ordinary captures still use count.mjs. */
-export async function captureChanges(base, side, binary, cpu, directory, collectionId, { native, mixed }) {
-  assert.ok(SIDES.includes(side));
+/** Capture declared differences separately; count.mjs captures cases that remain comparable. */
+async function captureChanges(identity, side, binary, cpu, directory, collectionId, { native, mixed }) {
+  selectConnection(native);
   mkdirSync(directory, { recursive: true });
   const digests = [];
-  for (const name of differences(base, mixed).keys()) {
-    const { configuration, request, own } = cases[name];
+  for (const name of differences(identity, mixed).keys()) {
+    const { configuration, request, own, turnover } = cases[name];
     const deadline = AbortSignal.timeout(10_000);
     const port = 8080;
     const probe = await start(binary, configuration, { cpu, port, deadline, own });
     let first;
     try {
-      if (cases[name].turnover) {
-        first = await sendEach(name, port, 3, 10_000, { deadline, check: (n, bytes) => releaseAnswer(base, side, n, bytes, { native, mixed }) });
+      if (turnover) {
+        first = await sendEach(name, port, 3, 10_000, { deadline, check: (n, bytes) => releaseAnswer(identity, side, n, bytes, native) });
       } else {
         const connection = await connect(name, port, undefined, deadline);
         try {
           for (let i = 0; i < 3; i += 1) {
             connection.write(request(port));
             const bytes = await connection.answer();
-            const { why } = releaseAnswer(base, side, name, bytes, { native, mixed });
+            const { why } = releaseAnswer(identity, side, name, bytes, native);
             assert.equal(why, null, `${side} ${name}: ${why}`);
             const clean = masked(bytes);
             first ??= clean;
@@ -173,8 +181,8 @@ function checkedRelease(root, identity, expectedCollectionId) {
   assert.ok(typeof collectionId === "string" && COLLECTION.test(collectionId) &&
     isDeepStrictEqual(started, collectionHeader(identity, probes, collectionId)), "release collection is for different builds");
   assert.ok(expectedCollectionId === undefined || expectedCollectionId === collectionId, "sealer is for a different collection");
-  const plan = releaseReadings(identity.base, native, mixed);
-  const changed = differences(identity.base, mixed);
+  const plan = releaseReadings(identity, { native, mixed });
+  const changed = differences(identity, mixed);
   const historical = casesFor(false);
   assert.ok(!sameProbe || changed.size === 0, "identical probes cannot prove declared wire differences");
   for (const { file, expect } of readings()) {
@@ -219,7 +227,7 @@ function checkedRelease(root, identity, expectedCollectionId) {
   let markers;
   const getMarkers = () => markers ??= SIDES.map((side) => {
     const page = read(side, "answers/page.http");
-    assert.equal(releaseAnswer(identity.base, side, "page", page, { native: builds[side].native, mixed }).why, null);
+    assert.equal(releaseAnswer(identity, side, "page", page, builds[side].native).why, null);
     return releaseMarkers(page);
   });
   for (const name of names) {
@@ -230,7 +238,7 @@ function checkedRelease(root, identity, expectedCollectionId) {
         assert.ok(bytes.equals(Buffer.from(`${REFUSAL}\n`)), `${side} ${name}: no exact switch refusal`);
         return null;
       }
-      const checked = releaseAnswer(identity.base, side, name, bytes, { native, mixed });
+      const checked = releaseAnswer(identity, side, name, bytes, native);
       assert.equal(checked.why, null, `${side} ${name}: ${checked.why}`);
       return checked.bytes;
     });
@@ -331,17 +339,18 @@ async function main([mode, first, ...rest]) {
   assert.deepEqual(identity, pair(identity.tag, identity.head), "release tag, candidate or kit changed");
   if (mode === "plan" && rest.length === 0) {
     const { native, mixed } = bindings(root, identity);
-    for (const { file, script, options } of releaseReadings(identity.base, native, mixed)) console.log([file, script, ...options].join(" "));
+    for (const { file, script, options } of releaseReadings(identity, { native, mixed })) console.log([file, script, ...options].join(" "));
   } else if (mode === "changed" && rest.length === 0) {
     const { mixed } = bindings(root, identity);
-    console.log([...differences(identity.base, mixed).keys()].join(","));
+    console.log([...differences(identity, mixed).keys()].join(","));
+  } else if (mode === "matching-historical" && rest.length === 0) {
+    console.log(identity.historical.head.join(","));
   } else if (mode === "capture" && rest.length === 5 && SIDES.includes(rest[0]) && COLLECTION.test(rest[4])) {
     const [side, cpu, expectedSum, expectedSwitch, collectionId] = rest;
     const { builds, mixed } = bindings(root, identity);
     const { binary, sum, capability, native } = builds[side];
     assert.ok(sum === expectedSum && capability === expectedSwitch, `${side} probe no longer matches release collection`);
-    selectConnection(native);
-    const digests = await captureChanges(identity.base, side, binary, cpu, join(root, side, "answers"), collectionId, { native, mixed });
+    const digests = await captureChanges(identity, side, binary, cpu, join(root, side, "answers"), collectionId, { native, mixed });
     recordReleaseAnswers(root, identity, side, "historical", collectionId, digests);
   } else if (mode === "record-answers" && rest.length === 3 && ["kept", "turnover"].includes(rest[1])) {
     const lines = readFileSync(0, "utf8").split("\n");

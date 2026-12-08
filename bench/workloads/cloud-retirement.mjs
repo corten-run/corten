@@ -269,6 +269,8 @@ export const failedExitOneAttempts = Object.freeze([
     policy: "r175-fullstack-browser-sealed-exit-one-retirement-only" }),
   Object.freeze({ round: "r191", group: "fullstack-browser", commit: "b89c0b7d9d480ff69c54859276441c42c110bf3b",
     policy: "r191-fullstack-browser-sealed-exit-one-retirement-only" }),
+  Object.freeze({ round: "r196", group: "fullstack-browser", commit: "dc8e204b97584b7bae75183cc4f0d3583e49f1e9",
+    policy: "r196-fullstack-browser-sealed-exit-one-retirement-only" }),
 ]);
 export const isFailedExitOnePolicy = (policy) => failedExitOneAttempts.some((attempt) => attempt.policy === policy);
 export function failedExitOneScope(s) {

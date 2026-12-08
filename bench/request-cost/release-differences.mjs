@@ -7,6 +7,13 @@ const cases = casesFor(false);
 
 // Only the response observed on this exact published commit, never a fallback on a mismatch.
 const V031 = "907da923b9088fde5f433be20d61613e41d91777";
+const wireChanges = {
+  "prefill-f32": "f87898e654d979a219a98a7892468c02b29a5826",
+  "prefill-f64": "36ff37162a58ec612c5213527c94d47ec57ad6ac",
+  "options-star": "72b3003c35ac7788829633fc53b16482d49d26ab",
+  "connect-tunnel": "72b3003c35ac7788829633fc53b16482d49d26ab",
+  "connect-portless": "72b3003c35ac7788829633fc53b16482d49d26ab",
+};
 const OLD_404 = { status: 404, type: "application/problem+json", body: '{"title":"Not Found","status":404}' };
 const change = (number, title) => ({ title, url: `https://github.com/corten-run/corten/pull/${number}` });
 const targets = change(2635, "Refuse what HTTP/1.1 forbids in targets, CONNECT, chunk lines and empty lines");
@@ -58,8 +65,6 @@ const transport = new Map([
     reason: "Corten classifies the over-limit method before the invalid byte beyond the head limit.", source: nativeRemoval,
   }],
 ]);
-const nativeTagDifferences = new Map([...prior, ...transport]);
-const none = new Map();
 const prefillChanges = {
   "prefill-f32": ["gauge", "335545.09", "335545.10"],
   "prefill-f64": ["amount", "0", "0.35"],
@@ -70,22 +75,38 @@ const targetStatus = {
   "connect-portless": "HTTP/1.1 400 Bad Request",
 };
 
-export function differences(base, mixed = false) {
-  if (base === V031) {
-    for (const name of prior.keys()) {
-      const row = cases[name];
-      const turnover = name === "connect-tunnel" || name === "connect-portless" ? "close" : undefined;
-      assert.ok(row && !row.own && row.turnover === turnover && !row.afterPost && !row.before && !row.split &&
-        !row.hosts && !row.accessLog, `${name}: unexpected request shape for this release oracle`);
-    }
+/** Select from source history, before starting either probe. */
+export function historicalPlan(base, head, includes) {
+  if (!includes(V031, base)) return { base: [], head: [] };
+  const hasChange = (name, commit) => includes(wireChanges[name], commit);
+  const old = (commit) => [...prior.keys()].filter((name) => !hasChange(name, commit));
+  const selected = { base: old(base), head: old(head) };
+  assert.ok(selected.head.every((name) => selected.base.includes(name)), "candidate predates a released wire change");
+  if (selected.head.length) {
+    // An unrelated branch is not proof that it retained the exact historical responses.
+    assert.ok(includes(V031, head), "candidate without the expected wire changes does not descend from v0.3.1");
   }
-  return base === V031 ? (mixed ? nativeTagDifferences : prior) : none;
+  return selected;
 }
 
-export function releaseAnswer(base, side, name, bytes, { native = false, mixed = false } = {}) {
-  const historical = side === "base" && differences(base, mixed).get(name);
-  const scenario = casesFor(native)[name];
-  return recorded(name, bytes, historical?.expected ? { ...scenario, ...historical.expected } : scenario);
+export function differences(identity, mixed = false) {
+  const changed = new Map(identity.historical.base.filter((name) => !identity.historical.head.includes(name))
+    .map((name) => [name, prior.get(name)]));
+  if (mixed && identity.base === V031) for (const [name, detail] of transport) changed.set(name, detail);
+  return changed;
+}
+
+export function historicalExpected(name, native = false) {
+  const row = casesFor(native)[name];
+  const turnover = name === "connect-tunnel" || name === "connect-portless" ? "close" : undefined;
+  assert.ok(prior.has(name) && row && Boolean(row.own) === native && row.turnover === turnover && !row.afterPost && !row.before &&
+    !row.split && !row.hosts && !row.accessLog, `${name}: unexpected request shape for this release oracle`);
+  return { ...row, ...prior.get(name).expected };
+}
+
+export function releaseAnswer(identity, side, name, bytes, native = false) {
+  const expected = identity.historical[side].includes(name) ? historicalExpected(name, native) : casesFor(native)[name];
+  return recorded(name, bytes, expected);
 }
 
 const DOCUMENTS = new Set(["page", "page-public", "page-browser", "page-browser-own", "prefill-f32-exact", ...Object.keys(prefillChanges)]);

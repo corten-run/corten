@@ -124,6 +124,7 @@ shows, but it is not modal, so focus and Tab leave it for the page behind, which
 and there is no backdrop. `corten_ui::dialog::modal` makes such a dialog modal when it joins the
 page (a load, a navigation or a patch) and focuses the first field marked invalid in it; one drawn
 closed stays closed. It takes the dialog itself, so on any other element it does not compile.
+Pass `signal` to end the handler's listeners when the dialog leaves the page.
 An invalid custom field or form can supply its own `focus()` to reach its internal control.
 List `corten_ui::COMPONENTS` and it is served.
 
@@ -152,7 +153,7 @@ navigation updates to a kept layout element in place.
 
 ```rust,ignore
 <button type="button" command="show-modal" commandfor={RenameId}>"Rename"</button>
-<dialog id={RenameId} open={!errors.is_empty()} on:connect={dialog::modal(target)}
+<dialog id={RenameId} open={!errors.is_empty()} on:connect={dialog::modal(target, signal)}
     on:corten:error={dialog::failed(event, target, said)}>
     <div role="alert"><p ref={said} hidden>{t.not_saved()}</p></div>
     <form method="post" action={url::Rename} data-patch>..</form>

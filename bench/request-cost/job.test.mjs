@@ -53,9 +53,11 @@ const standIns = {
     'const [mode, root, side, group, id] = process.argv.slice(2);',
     'if (mode !== "pair") readFileSync(join(root, "release-pair.json"));',
     'if (mode === "pair") console.log(JSON.stringify({ tag: root, base: process.env.STAND_IN_TAG, head: side }));',
-    'else if (mode === "changed") console.log("prefill-f32");',
+    'else if (mode === "changed") console.log(process.env.STAND_IN_HISTORICAL ? "" : "prefill-f32");',
+    'else if (mode === "matching-historical") console.log(process.env.STAND_IN_HISTORICAL ?? "");',
     'else if (mode === "plan") {',
     '  console.log("count-get.json count.mjs --json --cases get");',
+    '  if (process.env.STAND_IN_HISTORICAL) console.log("count-prefill-f32.json count.mjs --json --cases prefill-f32");',
     '  const turn = process.env.STAND_IN_TURNOVER;',
     '  if (turn) console.log(`count-${turn}.json count.mjs --json --cases ${turn}`);',
     '}',
@@ -72,7 +74,7 @@ const standIns = {
     `  if (process.argv[8] !== "${RELEASE_ID}") process.exit(2);`,
     '  const at = join(root, side, "answers");',
     '  mkdirSync(at, { recursive: true });',
-    '  writeFileSync(join(at, "prefill-f32.http"), side);',
+    '  if (!process.env.STAND_IN_HISTORICAL) writeFileSync(join(at, "prefill-f32.http"), side);',
     '  appendFileSync(join(root, "release-answers"), `${side} historical\\n`);',
     '} else if (mode === "record-answers") {',
     '  const file = `${group === "kept" ? "get" : process.env.STAND_IN_TURNOVER}.http`;',
@@ -272,6 +274,23 @@ test("a release excludes changed captures from ordinary collection and seals onl
   assert.equal(left("release-complete"), null);
   assert.equal(left("release-readings"), `started\n${row("base")}`);
   assert.equal(left("release-reading.tmp"), null);
+});
+
+test("a matching historical case is captured and counted in each release side's mode", { skip }, async (t) => {
+  for (const mixed of [false, true]) await t.test(mixed ? "mixed" : "historical", (t) => {
+    const { builds, base, head, job, called, left } = fixture(t);
+    const env = { STAND_IN_TAG: base, STAND_IN_HISTORICAL: "prefill-f32", STAND_IN_CHECK_MODES: "1",
+      ...(mixed && { STAND_IN_WITHOUT: base, STAND_IN_NATIVE: head }) };
+    assert.equal(job(env, "build-release", builds, "v0.3.1", head).status, 0);
+    const read = job({ ...env, STOP_AT: later() }, "read-release", builds, "3");
+    assert.equal(read.status, 0, read.stderr);
+    assert.equal(left("release-complete"), "finished");
+    for (const [side, commit] of [["base", base], ["head", head]]) {
+      assert.equal(left(`${side}/answers/prefill-f32.http`), "an answer");
+      assert.ok(called().some((call) => call.startsWith(`${commit} --answers `) && call.endsWith("--historical-v031 prefill-f32")));
+      assert.ok(called().includes(`${commit} --json --cases prefill-f32 --historical-v031 prefill-f32`));
+    }
+  });
 });
 
 test("release answer receipts follow completed capture groups and precede their figures", { skip }, (t) => {

@@ -8,7 +8,8 @@ import { cpuSettings, phases } from "../catalog/contract.mjs";
 import { groupDescriptor } from "../catalog/group.mjs";
 import { descriptor as jsonDescriptor } from "../json-api/contract.mjs";
 import { coverage, evidenceSchema } from "./evidence.mjs";
-import { contractSha256, definition, groupNames, registrySchema, retainedFamilies, selectedApps, standaloneDiagnostics, validateInventory } from "./registry.mjs";
+import { contractSha256, definition, groupNames, registrySchema, retainedFamilies, selectedApps,
+  standaloneDiagnostics as registryDiagnostics, validateInventory } from "./registry.mjs";
 import { deploymentPlan } from "./deployments.mjs";
 import { runnerFor } from "./run.mjs";
 import { catalogFleetPlacement } from "./cloud-contract.mjs";
@@ -29,6 +30,13 @@ const groupedFleet = Object.freeze({
 });
 const nativeOnly = "this native runner does not launch or collect droplets; see groupedFleet";
 const cellFields = new Set(["app", "case", "implementation", "parity", "measurement", "reason", "artifact", "measurementArtifact", "metrics"]);
+
+// Discoverable commands only. Keep additions out of the source-bound campaign registry.
+export const standaloneDiagnostics = Object.freeze([
+  ...registryDiagnostics,
+  Object.freeze({ id: "client-heavy-repeat-mount", entry: "bench/client-heavy/retention.mjs",
+    apps: Object.freeze(selectedApps("client-heavy")) }),
+]);
 
 function coverageRows(name, evidence, apps, cases) {
   assert.ok(evidence && !Array.isArray(evidence) && Array.isArray(evidence.cells),

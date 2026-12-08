@@ -5883,7 +5883,7 @@ rules something out.
     `<dialog>` or `<details>` the user closed, draws it `open`, and the control that sent it is
     outside that element, it opens, as drawn: a dialog markup draws `open` is not modal, so one
     the user had modal opens modal only when the app makes it so, as
-    `on:connect={corten_ui::dialog::modal(target)}` does when it joins the page (the issue's
+    `on:connect={corten_ui::dialog::modal(target, signal)}` does when it joins the page (the issue's
     sheet does). The control that sent it is the submitter; when there is none (Enter in a form
     without a button, a script's `requestSubmit()`), the focused control if it is one of the
     form's, else the form, so Enter in a field of a dialog that a form with no submit button wraps

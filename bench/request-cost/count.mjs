@@ -36,7 +36,8 @@ import { parseArgs } from "node:util";
 import { allocatorCalls, nonRequestCalls } from "./allocations.mjs";
 import { COUNTED, WARM, each, median, sent } from "./figures.mjs";
 import { WithoutOwnHttp1, connect, counted, send, sendEach, start } from "./probe.mjs";
-import { cases, selectConnection, countCases, screenDocument, unexpectedScreenDocument } from "./requests.mjs";
+import { historicalExpected } from "./release-differences.mjs";
+import { cases, countCases, recorded, screenDocument, selectConnection, unexpectedScreenDocument } from "./requests.mjs";
 
 const nativeConnection = process.env.REQUEST_COST_NATIVE === "1";
 selectConnection(nativeConnection);
@@ -52,6 +53,7 @@ const { values, positionals } = parseArgs({
     allocations: { type: "boolean", default: false },
     answers: { type: "string" },
     "answer-digests": { type: "string" },
+    "historical-v031": { type: "string" },
     "strict-pipelining": { type: "boolean", default: false },
     json: { type: "boolean", default: false },
   },
@@ -64,10 +66,15 @@ const whole = (/** @type {string} */ name, /** @type {string} */ text) => {
 };
 const depth = whole("depth", values.depth);
 const strict = values["strict-pipelining"];
+if (strict && values["historical-v031"] !== undefined) {
+  throw new Error("--historical-v031 cannot be combined with --strict-pipelining");
+}
 const names = countCases(values.cases ?? (strict ? "get-own,pipeline-own" : undefined), depth);
 if (strict && names.some((name) => name !== "get-own" && name !== "pipeline-own")) {
   throw new Error("--strict-pipelining takes only get-own and pipeline-own");
 }
+// Only the release plan names exact cases here; no expectation is inferred from a response.
+const historical = new Map((values["historical-v031"]?.split(",") ?? []).map((name) => [name, historicalExpected(name, nativeConnection)]));
 // The 240 requests before the counted ones are written `depth` at a time too: above 240 none would be.
 if (depth > WARM) throw new Error(`--depth takes at most ${WARM}`);
 if (values.reps !== undefined && (values.allocations || values.answers !== undefined)) throw new Error("--reps is for instruction counts: --allocations and --answers read one run");
@@ -99,7 +106,7 @@ async function count() {
   await forCases(names, "instruction counts", async (name) => {
     const windows = [];
     try {
-      for (let rep = 0; rep < reps; rep += 1) windows.push(await counted(binary, name, { cpu, port, depth, strict, scratch }));
+      for (let rep = 0; rep < reps; rep += 1) windows.push(await counted(binary, name, { cpu, port, depth, strict, scratch, expected: historical.get(name) }));
     } catch (error) {
       if (!(error instanceof WithoutOwnHttp1)) throw error;
       unsupported("instructions", name, error);
@@ -138,7 +145,7 @@ async function allocations() {
   await forCases(names, "allocation counts", async (name) => {
     let window;
     try {
-      window = await counted(binary, name, { cpu, port, depth, strict, scratch, allocations: true });
+      window = await counted(binary, name, { cpu, port, depth, strict, scratch, allocations: true, expected: historical.get(name) });
     } catch (error) {
       if (!(error instanceof WithoutOwnHttp1)) throw error;
       unsupported("allocations", name, error);
@@ -210,13 +217,16 @@ function writeAnswer(directory, file, bytes) {
 /** @param {string} directory @param {string} name */
 async function capture(directory, name) {
   const { configuration, hosts, own, accessLog, turnover } = /** @type {typeof cases[string]} */ (cases[name]);
+  const expected = historical.get(name);
   const deadline = AbortSignal.timeout(CAPTURE_MS);
   let probe;
   try {
     probe = await start(binary, configuration, { cpu, port, hosts, own, strict, accessLog, deadline });
     let bytes;
     if (turnover) {
-      bytes = await sendEach(name, port, 3, CAPTURE_MS, { deadline });
+      bytes = await sendEach(name, port, 3, CAPTURE_MS, {
+        deadline, check: expected && ((caseName, answer) => recorded(caseName, answer, expected)),
+      });
     } else {
       const connection = await connect(name, port, undefined, deadline);
       try {
@@ -225,7 +235,7 @@ async function capture(directory, name) {
           const wrong = unexpectedScreenDocument(await connection.answer());
           if (wrong) throw new Error(`screen-json document control: ${wrong}`);
         }
-        bytes = await send(connection, name, 3);
+        bytes = await send(connection, name, 3, 1, undefined, expected);
         await connection.finishCapture();
       } finally {
         connection.socket.destroy();

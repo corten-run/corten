@@ -338,9 +338,10 @@ older kit for both builds and compare only the cases that kit supports.
 
 Compiling the probe does not mean an older commit can answer every case. For example, v0.3.0
 and v0.3.1 can render the numeric fields but lack the later exact-grid spellings required by
-the repaired `f32` and finer-origin `f64` cases. The oracle refuses those old answers even
-when both sides send the same bytes. Use the same compatible older kit on both sides for a full
-comparison with those tags, rather than treating declined rows as a pass.
+the repaired `f32` and finer-origin `f64` cases. The ordinary oracle refuses those old answers
+even when both sides send the same bytes. The [release comparison](#compare-a-release-with-its-candidate)
+selects the known v0.3.1 answers by source history. For older tags without a release oracle, use the
+same compatible older kit on both sides rather than treating declined rows as a pass.
 
 None of CI's own checks builds the probe: Corten is at `../work/crates/corten` only after
 `build.sh` has put a commit there. `corten fmt --check`, which CI runs over `bench`, reads its
@@ -426,8 +427,8 @@ cmp answers-off/pipeline-own.http answers-on/pipeline-own-strict.http
 
 For the off count, likewise omit `--strict-pipelining` and select `--cases get-own,pipeline-own`.
 Strict JSON readings, captures (including `.unsupported`), and capture digests use a `-strict`
-case suffix and are not ordinary comparison inputs. The hosted comparison uses the standard
-builds and does not select this mode.
+case suffix and are not ordinary comparison inputs. Hosted and release comparisons use the
+standard builds. The count command refuses strict mode with the historical release oracle.
 
 ### Allocator diagnostics
 
@@ -512,19 +513,30 @@ readings out of Git and record the report's conclusions and evidence in the
 release-preparation pull request. If a probe does not build, keep its build log
 and apply the separate documented release procedure; do not report a comparison.
 
-For a case known to answer differently at a specific tag commit, the release
-oracle checks the exact historical expectation on the tag and the ordinary
-expectation on the candidate. It lists the reason and both normalized answer
-digests instead of comparing counts. The rest of the two answers must still
-agree after removing only the declared change and any verified build markers.
-This does not accept a different answer on
-another tag, or exclude a case merely because the tool failed. The exact
-`App::own_http1` capability record and the ordinary refusal still account for
-cases an older tag cannot run. A candidate that loses native support refuses the comparison.
-For a hyper-only tag and a native-only candidate, the report explicitly says that unsuffixed
-slots compare two different connections, hyper on the tag and Corten on the candidate.
-The tag refuses the `-own` slots as usual. This pairing is for releases only. The release's
-oracle checks both sides of any declared connection-dependent wire difference; an
+An older build with no `App::own_http1` may not recognize an own-connection-only
+probe mode. For `fin-reply`, the reader checks the switch against the same binary
+in its `check-mode`. The binary must still exit with the exact switch refusal;
+the build's `without` record alone does not count as evidence.
+
+For a case with a known historical answer, the release oracle selects each side's
+expectation from its exact source history before capture. Use a full clone, not a
+shallow checkout. For the known v0.3.1 responses, a candidate with the corresponding
+change uses the current expectation for its connection; a patch descended from the
+tag without that change uses the same historical expectation as the tag. The saved
+pair binds those selections. If expectations match, the collector checks the answers
+and counts the case on both sides. The CONNECT refusal cases use a fresh connection
+for each request, including when both builds keep the historical answer. A failed
+answer check never selects a different expectation.
+
+The collector also binds the connection mode for each side. A candidate that loses
+the tag's native support refuses the comparison. For a hyper-only tag and a
+native-only candidate, unsuffixed slots compare two different connections, hyper on
+the tag and Corten on the candidate. The report labels this release-only pairing.
+The tag must explicitly refuse the `-own` slots. For v0.3.1, the oracle checks the
+declared connection-dependent wire differences on both sides as well as the
+source-history differences. For each declared difference the report lists the reason
+and both answer digests instead of comparing counts. The remaining bytes must still
+agree after removing only the declared change and any verified build markers. An
 unexplained difference fails. Other cases must give the same complete answer with
 `Date` and `ETag` masked. To normalize a build-identity difference, the reader
 checks each probe's shell key and versioned runtime URLs against its own page,

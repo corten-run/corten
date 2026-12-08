@@ -119,6 +119,23 @@ test("a Node pin bump alone runs every Catalog app, both JSON jobs and both Evid
   }
 });
 
+test("the Live Phoenix Mix inputs do not select unrelated Catalog builds", () => {
+  const live = ["bench/live/apps/phoenix/mix.exs", "bench/live/apps/phoenix/mix.lock"];
+  const catalog = ["bench/fullstack/apps/phoenix/mix.exs", "bench/fullstack/apps/phoenix/mix.lock"];
+  for (const path of live) {
+    assert.deepEqual(selectScope(allApps, [path]), { apps: [], json: false }, path);
+    assert.equal(selectEvidence([path]), true, path);
+    assert.equal(selectKernel([path]), true, path);
+  }
+  assert.deepEqual(selectScope(allApps, [...live, ...catalog]), { apps: ["phoenix"], json: false });
+  const refresh = [...live, ...catalog, "bench/fullstack/server-refresh.md", "changelog.d/branch-bench-phoenix-bandit-1.md"];
+  assert.deepEqual(selectScope(allApps, refresh), { apps: ["corten", "phoenix"], json: true });
+  for (const path of ["bench/live/apps/phoenix/mix.lock.bak", "bench/live/apps/phoenix/Dockerfile",
+    "bench/live/apps/newapp/mix.lock", "bench/live/parity.mjs"]) {
+    assert.deepEqual(selectScope(allApps, [...live, path]), { apps: allApps, json: true }, path);
+  }
+});
+
 test("the Live Laravel Composer lock does not select unrelated Catalog builds", () => {
   const live = "bench/live/apps/laravel/composer.lock";
   const catalog = "bench/fullstack/apps/laravel/composer.lock";
@@ -419,6 +436,29 @@ test("cloud-account settlement tests keep workload coverage without selecting Ca
   assert.deepEqual(selectScope(allApps, [...paths, "changelog.d/branch-i2665-account-clock-1.md"]), { apps: [], json: false });
   assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/apps/rails/app.rb"]), { apps: ["rails"], json: false });
   for (const shared of ["bench/workloads/cloud-account.mjs", paths[1] + ".bak"]) {
+    assert.deepEqual(selectScope(allApps, [...paths, shared]), { apps: allApps, json: true }, shared);
+  }
+});
+
+test("the isolated host durability test keeps its own checks without selecting Catalog", () => {
+  const path = "bench/workloads/isolated/host-lifetime-durability.test.mjs";
+  const paths = [path, "changelog.d/branch-i2795-durable-sample-prefix-1.md"];
+  assert.ok(existsSync(new URL(path, root)));
+  assert.deepEqual(selectScope(allApps, paths), { apps: [], json: false });
+  assert.equal(selectEvidence(paths), true);
+  assert.equal(selectKernel(paths), true);
+  assert.ok(packageScripts["check:groups:evidence:core"].split(" ").includes(path));
+  const kernelDriver = readFileSync(new URL("scripts/benchmark-kernel-ci.sh", root), "utf8");
+  assert.ok(kernelDriver.split(/\s+/).includes(path));
+
+  assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/apps/rails/app.rb"]),
+    { apps: ["rails"], json: false });
+  const jsonInput = "bench/fullstack/apps/aspnet-aot/Dockerfile";
+  assert.ok(existsSync(new URL(jsonInput, root)));
+  for (const changes of [[...paths, jsonInput], [jsonInput, ...paths]]) {
+    assert.deepEqual(selectScope(allApps, changes), { apps: [], json: true });
+  }
+  for (const shared of ["bench/workloads/isolated/host-lifetime.mjs", `${path}.bak`]) {
     assert.deepEqual(selectScope(allApps, [...paths, shared]), { apps: allApps, json: true }, shared);
   }
 });
@@ -1805,6 +1845,9 @@ test("example browser groups omit only audited placement changes in the verified
   const audited = ["bench/placement/model.mjs", "bench/placement/pilot.mjs", "bench/placement/stats.test.mjs", "bench/placement/README.md",
     "bench/placement/run.sh", "bench/placement/trend.test.mjs", "bench/placement/turn-tools.mjs", "bench/placement/turns.sh",
     "bench/placement/verify.test.mjs"];
+  // The header-mask PR has this complete placement-only diff, not just a guide or test change.
+  const headerMask = ["bench/placement/README.md", "bench/placement/answers.mjs",
+    "bench/placement/answers.test.mjs", "bench/placement/mask.mjs", "changelog.d/branch-i2199-placement-mask-fields-1.md"];
   const note = "changelog.d/branch-placement-1.md";
   const current = () => ({ ...env, ...prEvent(git("rev-parse", "HEAD")),
     EXAMPLE_PR_BASE: git("rev-parse", "HEAD^1"), EXAMPLE_PR_HEAD: git("rev-parse", "HEAD^2") });
@@ -1832,6 +1875,17 @@ test("example browser groups omit only audited placement changes in the verified
     { GITHUB_EVENT_NAME: "workflow_dispatch" }, { GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/tags/v1.0.0" },
     { GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main" },
   ]) assert.equal(await runExampleSmoke({ ...event, ...overrides }, cwd), true);
+
+  git("switch", "--quiet", "--detach", "main");
+  for (const path of headerMask) write(path, "header-mask change\n");
+  merge(commit());
+  assert.equal(await runExampleSmoke(current(), cwd), false, "the complete header-mask change is placement-only");
+
+  git("switch", "--quiet", "--detach", "main");
+  for (const path of headerMask) write(path, "header-mask change\n");
+  write("examples/watchlist/src/main.rs", "same PR also changes an example\n");
+  merge(commit());
+  assert.equal(await runExampleSmoke(current(), cwd), true, "the same placement change does not hide an example edit");
 
   git("switch", "--quiet", "--detach", "main");
   rename("bench/placement/turn-tools.mjs", "scripts/smoke/placement.mjs");

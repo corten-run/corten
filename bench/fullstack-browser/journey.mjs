@@ -6,7 +6,7 @@ import { settings, alertsFromReadback, nativeFailures, sha256 } from "./contract
 import { architecture, classifyDisabledPreloads, LeptosSubmitTeardownError, nativeDOM, nativeForm, NuxtSubmitTeardownError, observeLeptosSubmit, observeNuxtSubmit, observeNetwork, responseDocument,
   sanitizeNative, visibleDOM, observedContext, closeObservedContext } from "./observe.mjs";
 import { UpstreamAudit, reconcileUpstream, upstreamReadFailures } from "./upstream.mjs";
-import { reconcileRequests } from "./ledger.mjs";
+import { capturedLandingIconSettlement, reconcileRequests } from "./ledger.mjs";
 import { accountsForActionResources, astroEnhancedAction, cleanupObserved, cortenHoverReleaseAt, replayDocumentNavigation, replayJSReplacement,
   replayHotwireDocumentResources, replayLeptosDocumentResources, replaySvelteKitDocumentResources, unattributedCleanup,
   usesReplacementDocumentResources } from "./document-navigation.mjs";
@@ -550,7 +550,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
         }
       } : undefined;
       evidence.platformLifecycle = await lifecycle.finishObservation({ observationMs: settings.observationMs, realms: [...lifecycle.realms.keys()] }, beforeSeal);
-      if (evidence.nativeCleanup?.landingResources) evidence.nativeCleanup.terminalResources = await resources.checkpoint();
+      if (evidence.nativeCleanup?.landingResources)
+        evidence.nativeCleanup.terminalResources = await resources.checkpoint();
     }
     catch (error) { evidence.failures.push(`Platform terminal observation: ${error.message}`); }
     evidence.platformLifecycle ??= lifecycle?.snapshot() ?? null;
@@ -621,6 +622,11 @@ export async function runJourney({ browser, app, base, profile, records, readbac
     // The replacement proofs may check the closure suffix for contradictions,
     // but the application journal and request ledger above stay sealed.
     evidence.harnessClosedLifecycle = lifecycle?.snapshot() ?? null;
+    // Derive from the sealed application journal without extending the observation.
+    if (evidence.nativeCleanup?.terminalResources && evidence.nativeCleanup.landingResources) {
+      const icon = capturedLandingIconSettlement(evidence, settings.maxCleanupMs);
+      if (icon) evidence.nativeCleanup.landingIconSettlement = icon;
+    }
     if (network && lifecycle && evidence.cleanup.contextClosed && profile.js && evidence.architecture === "corten"
       && evidence.nativeCleanup?.outcome === "unsupported")
       evidence.harnessClosedErrors = { at: performance.now(), runtime: runtimeErrors.length, network: network.failures.length };
