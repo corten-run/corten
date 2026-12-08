@@ -69,16 +69,24 @@ function savedFiles(folder, native = false) {
   ancestors.reverse();
   const checkReparse = () => {
     if (process.platform !== "win32") return;
-    // Check ancestors and each directory before enumeration, including NTFS tags
-    // Node does not classify as symlinks. No saved value is interpolated as code.
-    execFileSync("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+    // Check each entry's enumerated attributes, then recheck directories before
+    // descending. No saved value is interpolated as code.
+    const reparseExit = 42;
+    try { execFileSync("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
       "$ErrorActionPreference='Stop'; $inputPaths=ConvertFrom-Json ([Console]::In.ReadToEnd()); " +
       "$drive=[IO.DriveInfo]::new([IO.Path]::GetPathRoot($inputPaths.root)); if($drive.DriveType -in @([IO.DriveType]::Network,[IO.DriveType]::Unknown,[IO.DriveType]::NoRootDirectory)){throw 'Local evidence drive required'}; " +
-      "function Attributes($p){$a=[IO.File]::GetAttributes($p); if(($a -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'Reparse evidence path forbidden'}; return $a}; " +
-      "foreach($p in $inputPaths.ancestors){$null=Attributes $p}; $script:nodes=0; " +
-      "function Walk($p,$depth){$script:nodes++; if($depth -gt 3 -or $script:nodes -gt $inputPaths.maxNodes){throw 'Evidence inventory exceeds bounds'}; " +
-      "$a=Attributes $p; if(($a -band [IO.FileAttributes]::Directory) -ne 0){foreach($child in [IO.Directory]::GetFileSystemEntries($p)){Walk $child ($depth+1)}}}; Walk $inputPaths.root 0"],
-    { input: JSON.stringify({ root, ancestors, maxNodes: native ? 50100 : 100 }), windowsHide: true, stdio: ["pipe", "pipe", "pipe"], timeout: 15000 });
+      `function RefuseReparse($a){if(($a -band [IO.FileAttributes]::ReparsePoint) -ne 0){exit ${reparseExit}}}; ` +
+      "foreach($p in $inputPaths.ancestors){RefuseReparse ([IO.File]::GetAttributes($p))}; $script:nodes=1; " +
+      "function Walk($p,$depth){$a=[IO.File]::GetAttributes($p); RefuseReparse $a; " +
+      "if(($a -band [IO.FileAttributes]::Directory) -eq 0){throw 'Evidence directory changed'}; " +
+      "foreach($child in ([IO.DirectoryInfo]::new($p)).EnumerateFileSystemInfos()){$script:nodes++; " +
+      "if($depth -ge 3 -or $script:nodes -gt $inputPaths.maxNodes){throw 'Evidence inventory exceeds bounds'}; " +
+      "$a=$child.Attributes; RefuseReparse $a; if(($a -band [IO.FileAttributes]::Directory) -ne 0){Walk $child.FullName ($depth+1)}}}; Walk $inputPaths.root 0"],
+    { input: JSON.stringify({ root, ancestors, maxNodes: native ? 50100 : 100 }), windowsHide: true, stdio: ["pipe", "pipe", "pipe"], timeout: 15000 }); }
+    catch (error) {
+      if (error.status === reparseExit) throw new Error("Reparse evidence path forbidden");
+      throw error;
+    }
   };
   checkReparse();
   ancestors.forEach(inspect);

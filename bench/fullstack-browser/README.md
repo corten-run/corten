@@ -375,8 +375,9 @@ Relative folders resolve against the repository containing the validator, not th
 working directory; absolute local folders may be relocated. The explicit commit must match
 the saved producer commit. No Browser, Docker, Git, remote service or installed browser
 package is required. Git replacement/graft configuration cannot affect replay because no
-Git query runs. On Windows, the stock PowerShell file-attribute reader also checks reparse
-tags without interpreting saved paths as code. Recorded external paths are never opened.
+Git query runs. On Windows, the stock PowerShell file-attribute reader checks each entry
+for reparse points as it lists a directory, rechecking directories before descending.
+Saved paths are not interpreted as code. Recorded external paths are never opened.
 
 Replay checks all ten candidates, all 24 current profiles and all ten native capture files,
 canonical producer JSON, fixture/plan/settings/options, dirty and image/build provenance,

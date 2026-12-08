@@ -526,7 +526,7 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
           }
         };
         for (const row of externalFailures) {
-          if (row.retiredDownload) {
+          if (row.retiredDownload || row.collectedPreplan) {
             checkCustody(() => recheckExternalFailedHost(root, row, manifest));
             continue;
           }
@@ -548,7 +548,7 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
         const setupIdleChecks = checkCustody(() => setupRetirements.map((row) =>
           recheckSetupRetirement(root, row, indexedCustody, { evidence: row.group === options.group })));
         for (const row of exitOneRetirements)
-          checkCustody(() => recheckExitOneRetirement(root, row, { evidence: row.group === options.group }));
+          checkCustody(() => recheckExitOneRetirement(root, row));
         for (const row of ordinaryScopedRetirements) checkCustody(() => recheckOrdinaryScopedRetirement(root, row, indexedCustody));
         checkCustody(() => checkUnboundExitOne(current.fleetRoot));
         if (beforeCreate === "dispatch" && setupIdleChecks.length) {

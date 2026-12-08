@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { eventPaths } from "./benchmark-scope.mjs";
+import { canReuseGinExamples } from "./ci-rust-scope.mjs";
 
 // These standalone placement tools, tests and guide are not inputs to the example smoke drivers.
 // Keep this exact: an unfamiliar neighbor can be a shared build or runtime input.
@@ -19,8 +20,8 @@ const standalonePlacement = new Set([
 ]);
 const changeNote = /^changelog\.d\/(?:pr-[1-9]\d*|branch-[a-z0-9]+(?:-[a-z0-9]+)*)-[1-9]\d*\.md$/;
 
-/** @param {NodeJS.ProcessEnv} env @param {string} [cwd] */
-export async function runExampleSmoke(env, cwd) {
+/** @param {NodeJS.ProcessEnv} env @param {string} [cwd] @param {typeof fetch} [fetchRun] */
+export async function runExampleSmoke(env, cwd, fetchRun) {
   const { GITHUB_EVENT_NAME, GITHUB_SHA, EXAMPLE_PR_BASE, EXAMPLE_PR_HEAD } = env;
   if (GITHUB_EVENT_NAME !== "pull_request") return true;
   try {
@@ -29,8 +30,11 @@ export async function runExampleSmoke(env, cwd) {
     }).trim().split(" ");
     if (!base || !head || extra || merge !== GITHUB_SHA || base !== EXAMPLE_PR_BASE || head !== EXAMPLE_PR_HEAD) return true;
     const paths = await eventPaths(env, cwd, env);
-    return !paths?.some(path => standalonePlacement.has(path)) ||
-      !paths.every(path => standalonePlacement.has(path) || changeNote.test(path));
+    if (paths?.some(path => standalonePlacement.has(path)) &&
+        paths.every(path => standalonePlacement.has(path) || changeNote.test(path))) return false;
+    return !await canReuseGinExamples({
+      ...env, PR_BASE: EXAMPLE_PR_BASE, PR_HEAD: EXAMPLE_PR_HEAD, PR_BASE_REF: env.EXAMPLE_PR_BASE_REF,
+    }, cwd, fetchRun);
   } catch {
     return true;
   }

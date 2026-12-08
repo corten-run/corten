@@ -10,7 +10,7 @@ import { roundName, selection, stagedFleet } from "./cloud-contract.mjs";
 import { digest, physical, regular } from "./cloud-local.mjs";
 import { full } from "./cloud-options.mjs";
 import { createContradiction, createErroredCustody, createErroredReceipt, createRecheckLock, failedSetupRetirementFile, verifyCreateErrored,
-  exitOneReadLocks, exitOneTerminalSha256, failedExitOneCandidate, failedExitOneScope, verifyFailedExitOneRetirement, verifySettledNativeRetirement,
+  failedExitOneCandidate, failedExitOneScope, verifySettledNativeRetirement,
   verifyUnusedEvidence } from "./cloud-retirement.mjs";
 import { assertContinuationPeerGroups, continuationIndex, continuationIndexSha256, continuationPeer, differsCatalogRoster, fleetBatchLock, fleetLockSnapshot, fleetRoot, historicalChildLocks, notCreated, outside, present, readCreateQuarantine, readFleet, readGroup,
   manifestOnly, observeExitOneRetirement, postedContradiction, readExternalFailedHost, readLaunchIntent, readRemainingIntent, recheckCollectedGroup, recheckExternalFailedHost, recheckIndexedLaunchCustody, recheckSetupAttempt, recheckSetupRetirement, reportBatch, sameReportBatch,
@@ -95,18 +95,12 @@ function indexedCatalogProof(fleet, saved) {
 const retirementFile = (kind) => ({ "native-failed": "failed-native-host.json", "setup-failed": failedSetupRetirementFile, unused: "unused-host.json" })[kind];
 const lockBytes = (root) => { const bytes = fleetBatchLock(root); return bytes && digest(bytes); };
 
-function verifyRetryRetirement(saved, processStart, retainedLocks, exitOne) {
+function verifyRetryRetirement(saved, processStart, retainedLocks) {
   const { local, state, stateRoot } = saved, { kind, evidenceSha256 } = state.retirement;
   if (kind === "setup-failed") return verifySetupRetry(saved);
   assert.ok(!present(join(local, "stream-recovery.lock")), "group recovery remains active");
   if (kind === "native-failed") {
-    if (exitOne) {
-      assert.equal(saved.outcome, "available", "exit-one retirement still holds custody");
-      exitOneReadLocks(local);
-      const { grouped, assertCustody } = verifyFailedExitOneRetirement(local, state, evidenceSha256, true);
-      retainedLocks.push(() => { exitOneReadLocks(local); assertCustody(); });
-      return exitOneTerminalSha256(grouped.terminal);
-    } else if (saved.outcome === "available") return verifySettledNativeRetirement(local, state).terminalSha256;
+    if (saved.outcome === "available") return verifySettledNativeRetirement(local, state).terminalSha256;
     else {
       const sameLocks = historicalChildLocks(saved, processStart);
       assert.ok(sameLocks, "unresolved custody for the selected group");
@@ -298,15 +292,14 @@ async function scanContinuation(root, { repo, interrupted, inspect, processStart
                 assert.ok(launch, "no original exit-one launch intent");
                 if (exitOne) {
                   const exact = { ...binding, reservationSha256: exitOne.reservationSha256 };
-                  exact.terminalSha256 = selected ? verifyRetryRetirement(saved, processStart, retainedLocks, exitOne)
-                    : observeExitOneRetirement(root, exact);
-                  if (!selected) retainedLocks.push(() => recheckExitOneRetirement(root, exact, { evidence: false }));
+                  exact.terminalSha256 = observeExitOneRetirement(root, exact);
+                  retainedLocks.push(() => recheckExitOneRetirement(root, exact));
                   exitOneRetirements.push(exact);
                 } else {
                   bindOrdinaryRetirement(binding, observeOrdinaryScopedRetirement(root, binding));
                 }
               } else {
-                const terminalSha256 = verifyRetryRetirement(saved, processStart, retainedLocks, false);
+                const terminalSha256 = verifyRetryRetirement(saved, processStart, retainedLocks);
                 if (state.retirement.kind === "native-failed" && terminalSha256) bindOrdinaryRetirement(binding, terminalSha256);
               }
             }
