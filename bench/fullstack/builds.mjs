@@ -390,7 +390,7 @@ export function readStep(output) {
 /** How many processes a failed step's container lost to its memory cap (0 when none, or not said). */
 export const oomKills = (/** @type {string} */ output) => Number(/^BENCH oomKills (\d+)\s*$/m.exec(output)?.[1] ?? 0);
 
-/** A quiet Docker build or commit must return exactly one full local image ID. */
+/** The Docker image store's inspect or commit must return exactly one full local image ID. */
 export function buildImageId(/** @type {string} */ stdout) {
   const id = stdout.trim();
   if (!/^sha256:[a-f0-9]{64}$/.test(id)) throw new Error("Docker did not return a full build image ID");

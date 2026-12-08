@@ -744,11 +744,11 @@ function rebuildParentMinutes(/** @type {ReturnType<typeof calls>} */ list, /** 
  */
 function measuredStepSeconds(/** @type {string} */ source, /** @type {number} */ imageSeconds) {
   assert.equal(source.split("const hour = 3_600_000;").length, 2, "build.mjs's hour moved");
-  assert.equal(source.split('spawnSync("docker", args, { encoding: "utf8", maxBuffer: 256 * 2 ** 20, timeout: options.timeout ?? hour, input: options.input });').length, 2,
+  assert.equal(source.split('spawnSync("docker", args, { encoding: "utf8", maxBuffer: 256 * 2 ** 20, timeout: options.timeout ?? hour, killSignal, input: options.input });').length, 2,
     "build.mjs's docker wrapper does not pass on the timeout it is given");
   const starts = [...source.matchAll(/docker\(\["start", "-a", container\], \{ timeout: (\d+) \* (hour|60_000) \}\);/g)];
   // The only other start is the bounded untimed mold setup. It cannot start a measured step.
-  const mold = /function moldImage\([^\n]+\) \{\s*const id = createBuildContainer\(name, deps, "apt-get update -qq && apt-get install -y -qq mold > \/dev\/null"\);\s*try \{\s*must\(\["start", "-a", id\], \{ timeout: hour \}\);/;
+  const mold = /function moldImage\([^\n]+\) \{\s*return withBuildContainer\(name, deps, "apt-get update -qq && apt-get install -y -qq mold > \/dev\/null", cpus, \(id\) => \{\s*must\(\["start", "-a", id\], \{ timeout: hour \}\);/;
   const moldSetup = mold.exec(source)?.[0];
   assert.ok(moldSetup, "build.mjs's untimed mold setup does not use its own bounded start");
   assert.ok(starts.length === 1 && (source.replace(moldSetup, "").match(/"start"/g) ?? []).length === 1,
@@ -1359,9 +1359,11 @@ fs.appendFileSync(process.env.BUILD_TEST_TRACE, JSON.stringify(a) + "\\n");
 if (a[0] === "info") console.log(a[2].includes("NCPU") ? 4 : a[2].includes("MemTotal") ? 17179869184 : "overlayfs");
 if (a[0] === "build") {
   // The mutable deps tag resolves to a different image when used by a later Dockerfile.
-  console.log(a.some((t) => t.endsWith(":mold")) ? id("f") : a.includes("--target") ? id("9")
-    : process.env.BAD_BUILD ? "PRIVATE-IMAGE-CANARY" : id("1"));
+  // Older Buildx can print a config digest the containerd store cannot use as an image ID.
+  console.log(a.includes("--target") ? id("9") : id("f"));
 }
+if (a[0] === "image" && a[1] === "inspect") console.log(process.env.BAD_BUILD ? "PRIVATE-IMAGE-CANARY" : id("1"));
+if (a[0] === "create" && a.includes(id("f"))) { console.error("no such runnable image"); process.exit(1); }
 if (a[0] === "create") console.log(process.env.BAD_CONTAINER ? "PRIVATE-CONTAINER-CANARY" : cid());
 if (a[0] === "commit") {
   // Resolving a reused name after create commits the replacement, not the created container.
@@ -1369,24 +1371,42 @@ if (a[0] === "commit") {
   console.log(id(!/^[a-f0-9]{64}$/.test(container) ? "f"
     : { deps: "2", built: "3", dev: "4", tested: "5", checked: "6", mold: "7", "mold-dev": "8" }[tag.split(":")[1]]));
 }
-if (a[0] === "start") console.log("BENCH ms 2\\nBENCH cpuUsec 100000\\nBENCH anonPeakBytes 1048576\\n   Compiling itempage v1.0");
+if (a[0] === "start" && process.env.BAD_START) { console.error("original attached-start failure"); process.exit(1); }
+if (a[0] === "start" && process.env.STALL_MARKER) {
+  fs.writeFileSync(process.env.STALL_MARKER, "attached");
+  process.on("SIGTERM", () => fs.writeFileSync(process.env.STALL_MARKER, "forwarded SIGTERM"));
+  setTimeout(() => fs.writeFileSync(process.env.STALL_MARKER, "remained attached"), 2_500);
+} else if (a[0] === "start") console.log("BENCH ms 2\\nBENCH cpuUsec 100000\\nBENCH anonPeakBytes 1048576\\n   Compiling itempage v1.0");
+if (a[0] === "rm" && process.env.BAD_REMOVE) { console.error("removal refused"); process.exit(1); }
 if (a[0] === "container") console.log(512);
 if (a[0] === "run") console.log(a.includes(id("8")) ? "mold" : "Linker: LLD");
 `, { mode: 0o700 });
     const env = { ...process.env, PATH: `${root}:${dirname(process.execPath)}:${process.env.PATH}`,
       BUILD_TEST_TRACE: trace, BAD_BUILD: "", BENCH_TIER: "defaults", BENCH_EDGE: "", BENCH_APPS: "corten",
       BENCH_BUILD_CPUS: "0-3", BENCH_BUILD_SCALE: "", BENCH_DOCKER_REBUILD_APPS: "" };
-    const run = (round, env, appName = "gin") => {
+    const shortenStart = "data:text/javascript;base64," + Buffer.from(`
+      import { spawn, spawnSync } from "node:child_process";
+      import { mock } from "node:test";
+      mock.module("node:child_process", { exports: { spawn, spawnSync(binary, args, options) {
+        const start = binary === "docker" && args[0] === "start";
+        return spawnSync(binary, args, start ? { ...options, timeout: 800 } : options);
+      } } });
+    `).toString("base64");
+    const run = (round, env, appName = "gin", status = 0) => {
       writeFileSync(trace, "");
-      const child = spawnSync(process.execPath, [join(fullstack, "build.mjs"), round, appName, "1"],
+      const mockStart = env.STALL_MARKER ? ["--experimental-test-module-mocks", "--import", shortenStart] : [];
+      const child = spawnSync(process.execPath, [...mockStart, join(fullstack, "build.mjs"), round, appName, "1"],
         { cwd: root, env, encoding: "utf8", timeout: 20_000 });
-      assert.equal(child.status, 0, child.stderr);
+      assert.equal(child.status, status, child.stderr);
       const calls = readFileSync(trace, "utf8").trim().split("\n").map((line) => JSON.parse(line));
-      const row = JSON.parse(readFileSync(join(fullstack, "results", round, "build.json"), "utf8"))[appName];
-      return { calls, row, output: child.stdout };
+      const rows = JSON.parse(readFileSync(join(fullstack, "results", round, "build.json"), "utf8"));
+      return { calls, row: rows[appName.split(",")[0]], rows, output: child.stdout };
     };
     const { calls, row } = run("positive", env), id = (digit) => `sha256:${digit.repeat(64)}`;
     assert.equal(row.complete, true);
+    const sourceTag = calls.find((a) => a[0] === "build" && a.includes("-f"))?.find((a) => a.startsWith("bb-gin:src-"));
+    assert.ok(sourceTag && /^bb-gin:src-[a-f0-9-]+$/.test(sourceTag));
+    assert.deepEqual(calls.filter((a) => a[0] === "image" && a[1] === "inspect").map((a) => a.at(-1)), [sourceTag]);
     assert.equal(row.inputs.stepImages, "docker-image-id/v1");
     assert.deepEqual(calls.filter(([verb]) => verb === "create").map((a) => [a[1], a[a.indexOf("bash") - 1]]),
       ["1", "2", "3", "2", "4"].map((digit) => ["--pull=never", id(digit)]));
@@ -1413,6 +1433,24 @@ if (a[0] === "run") console.log(a.includes(id("8")) ? "mold" : "Linker: LLD");
     assert.equal(molded.row.mold.clean.inputImageId, id("7"));
     assert.equal(molded.row.mold.rebuild.runs[0].inputImageId, id("8"));
     assert.deepEqual(molded.row.linkers, { dev: "lld", mold: "mold" });
+    const marker = join(root, "attached");
+    const stalled = run("stalled-client", { ...env, STALL_MARKER: marker });
+    assert.equal(readFileSync(marker, "utf8"), "attached", "Docker was killed, not left waiting after SIGTERM");
+    const start = stalled.calls.find((a) => a[0] === "start");
+    assert.deepEqual(stalled.calls.filter(([verb]) => verb === "rm"), [["rm", "-f", "-v", start?.at(-1)]]);
+    assert.match(stalled.row.failed, /ETIMEDOUT/);
+    assert.equal(stalled.row.deps, undefined);
+    for (const failsFirst of [false, true]) {
+      const pending = run(`cleanup-${failsFirst}`, { ...env, BAD_REMOVE: "1", BAD_START: failsFirst ? "1" : "" }, "gin,axum-maud", 4);
+      assert.deepEqual(Object.keys(pending.rows), ["gin"], "no later app starts after cleanup is unconfirmed");
+      assert.equal(pending.row.complete, false);
+      assert.equal(pending.row.deps, undefined, "do not publish a step whose cleanup failed");
+      const removed = pending.calls.find((a) => a[0] === "rm")?.at(-1);
+      assert.ok(removed && /^[a-f0-9]{64}$/.test(removed));
+      assert.ok(pending.row.failed.includes(removed));
+      assert.match(pending.row.failed, /cleanup unconfirmed/);
+      if (failsFirst) assert.match(pending.row.failed, /original attached-start failure/);
+    }
     const refusal = run("malformed", { ...env, BAD_BUILD: "1" });
     assert.equal(refusal.row.complete, false);
     assert.ok(!refusal.calls.some(([verb]) => verb === "create" || verb === "start"));

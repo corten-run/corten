@@ -46,6 +46,7 @@
 // a runaway build is stopped before it takes the machine. Results merge into results/<round>/build.json
 // only with the same recorded inputs. Needs Docker with cgroup v2.
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -54,6 +55,7 @@ import { isDeepStrictEqual } from "node:util";
 import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
 import { tier, viaEdge } from "./apps.mjs";
 import { buildImageId, buildRow, cargoBuilds, changeOf, contextOf, crateCost, median, oomKills, readStep, recipes, rustcPasses, sourceDockerfile, stepScript, timingUnits, touchThen } from "./builds.mjs";
+import { HALT_BUILD_EXIT } from "./round.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, "..", "..");
@@ -90,8 +92,12 @@ const scaleCores = (process.env.BENCH_BUILD_SCALE ?? "").split(",").map((c) => c
 const scaleApps = (process.env.BENCH_BUILD_SCALE_APPS ?? "corten,axum-maud").split(",");
 const dockerRebuildApps = (process.env.BENCH_DOCKER_REBUILD_APPS ?? "corten,axum-maud").split(",");
 const hour = 3_600_000;
-const docker = (/** @type {string[]} */ args, /** @type {{ input?: string, timeout?: number }=} */ options = {}) =>
-  spawnSync("docker", args, { encoding: "utf8", maxBuffer: 256 * 2 ** 20, timeout: options.timeout ?? hour, input: options.input });
+// An attached Docker client can forward SIGTERM and keep waiting. Stop the client at its
+// deadline, then remove the owned container explicitly by ID.
+const docker = (/** @type {string[]} */ args, /** @type {{ input?: string, timeout?: number }=} */ options = {}) => {
+  const killSignal = args[0] === "start" || args[0] === "rm" ? "SIGKILL" : "SIGTERM";
+  return spawnSync("docker", args, { encoding: "utf8", maxBuffer: 256 * 2 ** 20, timeout: options.timeout ?? hour, killSignal, input: options.input });
+};
 const must = (/** @type {string[]} */ args, /** @type {{ input?: string, timeout?: number }=} */ options) => {
   const r = docker(args, options);
   if (r.status !== 0) throw new Error(`docker ${args.slice(0, 3).join(" ")}: ${(r.stderr || r.error?.message || "").trim().slice(-2000)}`);
@@ -177,19 +183,20 @@ function snapshot(/** @type {string[]} */ names) {
 function step(name, image, command, { files = {}, take = {}, commit, cores: on } = {}) {
   const inputImageId = buildImageId(image);
   const pinned = on ? ["--cpuset-cpus", on, "--memory", String(memoryCap)] : cpus;
-  const container = createBuildContainer(name, inputImageId, stepScript(command), pinned);
-  try {
+  const receipt = withBuildContainer(name, inputImageId, stepScript(command), pinned, (container) => {
     for (const [path, text] of Object.entries(files)) {
       const local = join(scratch, "edit");
       writeFileSync(local, text);
       must(["cp", local, `${container}:${path}`]);
     }
     const started = docker(["start", "-a", container], { timeout: 2 * hour });
-    const result = readStep(started.stdout);
+    const output = started.stdout ?? "";
+    const result = readStep(output);
     if (started.status !== 0 || !result) {
-      const kills = oomKills(started.stdout);
+      const kills = oomKills(output);
       const killed = kills ? `, its processes killed ${kills} times for passing the ${(memoryCap / 2 ** 30).toFixed(1)} GiB memory cap` : "";
-      throw new Error(`${name} failed${killed}:\n${(started.stdout + started.stderr).trim().slice(-4000)}`);
+      const reason = started.error ? ` (${started.error.message})` : "";
+      throw new Error(`${name} failed${killed}${reason}:\n${(output + (started.stderr ?? "")).trim().slice(-4000)}`);
     }
     for (const [path, local] of Object.entries(take)) must(["cp", `${container}:${path}`, local]);
     let diskBytes, outputImageId;
@@ -198,35 +205,50 @@ function step(name, image, command, { files = {}, take = {}, commit, cores: on }
       if (written > 0) diskBytes = written;
       outputImageId = buildImageId(must(["commit", container, commit]));
     }
-    console.log(name, `${(result.ms / 1000).toFixed(1)} s, ${result.cpuS} CPU-s, ${result.peakMiB} MiB`);
     return { ...result, inputImageId, ...(diskBytes === undefined ? {} : { diskBytes }), ...(outputImageId === undefined ? {} : { outputImageId }) };
+  });
+  console.log(name, `${(receipt.ms / 1000).toFixed(1)} s, ${receipt.cpuS} CPU-s, ${receipt.peakMiB} MiB`);
+  return receipt;
+}
+
+/**
+ * Docker's name is for inspection, never authority to use or remove a container.
+ * @template T
+ * @param {string} name
+ * @param {string} image
+ * @param {string} command
+ * @param {string[]} pinned
+ * @param {(id: string) => T} run
+ */
+function withBuildContainer(name, image, command, pinned, run) {
+  const id = must(["create", "--pull=never", "--name", `bb-${name}`, ...pinned, image, "bash", "-c", command]).trim();
+  if (!/^[a-f0-9]{64}$/.test(id)) throw new Error("Docker did not return a full build container ID");
+  let cause;
+  try {
+    return run(id);
+  } catch (e) {
+    cause = e;
+    throw e;
   } finally {
-    removeBuildContainer(container);
+    if (docker(["rm", "-f", "-v", id], { timeout: 30_000 }).status !== 0) {
+      throw new UnconfirmedBuildCleanup(id, cause);
+    }
   }
 }
 
-/** Docker's name is for inspection, never authority to use or remove a container. */
-function createBuildContainer(
-  /** @type {string} */ name, /** @type {string} */ image, /** @type {string} */ command, pinned = cpus,
-) {
-  const id = must(["create", "--pull=never", "--name", `bb-${name}`, ...pinned, image, "bash", "-c", command]).trim();
-  if (!/^[a-f0-9]{64}$/.test(id)) throw new Error("Docker did not return a full build container ID");
-  return id;
-}
-
-function removeBuildContainer(/** @type {string} */ id) {
-  docker(["rm", "-f", "-v", id], { timeout: 30_000 });
+class UnconfirmedBuildCleanup extends Error {
+  constructor(/** @type {string} */ id, /** @type {unknown} */ cause) {
+    super(`Docker build container cleanup unconfirmed: ${id}` +
+      (cause instanceof Error ? `\nOriginal failure: ${cause.message}` : ""), { cause });
+  }
 }
 
 /** Install mold outside timing, but inherit the exact dependency image of the comparison. */
 function moldImage(/** @type {string} */ name, /** @type {string} */ deps, /** @type {string} */ tag) {
-  const id = createBuildContainer(name, deps, "apt-get update -qq && apt-get install -y -qq mold > /dev/null");
-  try {
+  return withBuildContainer(name, deps, "apt-get update -qq && apt-get install -y -qq mold > /dev/null", cpus, (id) => {
     must(["start", "-a", id], { timeout: hour });
     return buildImageId(must(["commit", "--change", 'ENV RUSTFLAGS="-C linker-features=-lld -C link-arg=-fuse-ld=mold"', id, tag]));
-  } finally {
-    removeBuildContainer(id);
-  }
+  });
 }
 
 /** The runs' median wall time, CPU-seconds and peak memory, and each run. */
@@ -239,7 +261,8 @@ const summary = (/** @type {{ ms: number, cpuS: number, peakMiB: number }[]} */ 
 
 function build(/** @type {string} */ name, /** @type {string} */ source) {
   const r = recipes[name];
-  const tag = (/** @type {string} */ what) => `bb-${name}:${what}`;
+  const sourceTag = `bb-${name}:src-${randomUUID()}`;
+  const tag = (/** @type {string} */ what) => what === "src" ? sourceTag : `bb-${name}:${what}`;
   const context = join(source, contextOf(name));
   const editPath = `${r.workdir}/${r.edit}`;
   const change = changeOf(name);
@@ -253,7 +276,7 @@ function build(/** @type {string} */ name, /** @type {string} */ source) {
   };
   // An earlier call stopped partway leaves this app's images; its results are measured again.
   const images = ["src", "deps", "built", "dev", "checked", "tested", "mold", "mold-dev"];
-  for (const what of images) docker(["rmi", "-f", tag(what)]);
+  for (const what of images) if (what !== "src") docker(["rmi", "-f", tag(what)]);
   /** @type {Record<string, any>} */
   const entry = { inputs, cpus: cpusLabel, memoryCap, storage, measuredAt: new Date().toISOString(), complete: false };
   out[name] = entry;
@@ -270,12 +293,15 @@ function build(/** @type {string} */ name, /** @type {string} */ source) {
     if (saveAs) imagesByStage.set(saveAs, receipt.outputImageId);
     return receipt;
   };
+  let cleanupUnconfirmed = false;
   try {
     const original = readFileSync(join(context, r.edit), "utf8");
     if (original.split(change.from).length !== 2) throw new Error(`${name}: ${r.edit} does not have exactly one ${change.from}`);
     const edited = { [editPath]: original.replace(change.from, change.to) };
     if (r.stage) must(["build", "-q", "--target", "tools", "-t", r.tools, join(source, r.stage)]);
-    imagesByStage.set("src", buildImageId(must(["build", "-q", "-t", tag("src"), "-f", "-", context], { input: sourceDockerfile(name) })));
+    must(["build", "-q", "-t", sourceTag, "-f", "-", context], { input: sourceDockerfile(name) });
+    // Older Buildx can print a config digest that the containerd store cannot run by ID.
+    imagesByStage.set("src", buildImageId(must(["image", "inspect", "--format", "{{.Id}}", sourceTag])));
     const d = keep("deps", measure("deps", "src", r.deps, { saveAs: "deps" }));
     const timingsFile = join(scratch, `${name}-timings.html`);
     // An app with no build step (builds.mjs) records none: its server runs the source as written.
@@ -308,6 +334,7 @@ function build(/** @type {string} */ name, /** @type {string} */ source) {
     /** Runs one group, recording its failure without stopping the others. */
     const apart = (/** @type {string} */ group, /** @type {() => void} */ run) => {
       try { run(); } catch (e) {
+        if (e instanceof UnconfirmedBuildCleanup) throw e;
         keep("loopsFailed", { ...entry.loopsFailed, [group]: e instanceof Error ? e.message.slice(0, 2000) : String(e) });
         console.log(`${name} ${group}: ${entry.loopsFailed[group]}`);
       }
@@ -366,6 +393,7 @@ function build(/** @type {string} */ name, /** @type {string} */ source) {
         }
       }
     } catch (e) {
+      if (e instanceof UnconfirmedBuildCleanup) throw e;
       keep("scaleFailed", e instanceof Error ? e.message.slice(0, 2000) : String(e));
       console.log(`${name} scaling: ${entry.scaleFailed}`);
     }
@@ -381,15 +409,22 @@ function build(/** @type {string} */ name, /** @type {string} */ source) {
       keep("rustcStep", measure("rustc", "built", command, { take: { "/tmp/rustc.txt": log } }));
       keep("rustc", rustcPasses(readFileSync(log, "utf8")));
     } catch (e) {
+      if (e instanceof UnconfirmedBuildCleanup) throw e;
       keep("diagnosticsFailed", e instanceof Error ? e.message.slice(0, 2000) : String(e));
       console.log(`${name} diagnostics: ${entry.diagnosticsFailed}`);
     }
   } catch (e) {
     // The steps that finished stay; the entry says which one failed.
+    if (e instanceof UnconfirmedBuildCleanup) {
+      cleanupUnconfirmed = true;
+      try { keep("failed", e.message.slice(0, 2000)); }
+      catch { console.error("Could not save the unconfirmed build cleanup"); }
+      throw e;
+    }
     keep("failed", e instanceof Error ? e.message.slice(0, 2000) : String(e));
     console.log(`${name}: ${entry.failed}`);
   } finally {
-    for (const what of images) docker(["rmi", "-f", tag(what)]);
+    if (!cleanupUnconfirmed) for (const what of images) docker(["rmi", "-f", tag(what)]);
   }
   save();
   // The Docker and editor loops, scripts of their own run after this app's results are saved, so
@@ -405,7 +440,15 @@ try {
   for (const name of names) if (!Object.hasOwn(recipes, name)) throw new Error(`no build recipe for ${name}`);
   const source = snapshot(names);
   for (const name of names) build(name, source);
+} catch (e) {
+  if (!(e instanceof UnconfirmedBuildCleanup)) throw e;
+  console.error(e.message);
+  process.exitCode = HALT_BUILD_EXIT;
 } finally {
-  rmSync(scratch, { recursive: true, force: true });
+  try { rmSync(scratch, { recursive: true, force: true }); }
+  catch (e) {
+    if (process.exitCode !== HALT_BUILD_EXIT) throw e;
+    console.error("Could not remove the build scratch directory");
+  }
 }
 for (const [name, e] of Object.entries(out)) console.log(buildRow(name, e));

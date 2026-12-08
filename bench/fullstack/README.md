@@ -1857,12 +1857,18 @@ three runs:
     name if those differ or the old rows do not record them.
     Each new measured step records the full local Docker image ID it consumed and, if the
     step committed an image, the ID it produced. Dependent steps use those IDs without
-    resolving the temporary tags again or pulling a replacement. Once Docker returns a full
+    resolving the temporary tags again or pulling a replacement. The source build gets a fresh
+    tag just for its own inspect; the runner uses Docker's local image ID from that inspect, not
+    the possibly different digest printed by Buildx. Once Docker returns a full
     container ID, the build uses it for every operation on that container, including cleanup.
     If Docker does not return a full ID, the build stops rather than trying the name. The
     untimed mold setup starts from the same exact dependency image as the default builds.
-    These are local image config IDs, not downloadable registry digests or a receipt for the
-    network, cache, or base image used to create them. Historical rows without the IDs remain readable;
+    The deadline kills the attached Docker client; the runner then removes the container by its
+    full ID. If removal is not confirmed, the failed step is not saved as measured, the ID is
+    reported, and the standalone runner and unattended round both stop rather than trying the
+    next app. These are IDs from Docker's local image store, not downloadable registry
+    digests or a receipt for the network, cache, or base image used to create them.
+    Historical rows without the IDs remain readable;
     start a new build round to record them. The separate Docker/BuildKit rebuild and
     language-server probes retain their own inputs.
     A checkout must have no tracked edits. `build.mjs` uses Git and

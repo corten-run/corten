@@ -21,6 +21,9 @@ export const steps = ["cold-start", "fixture", "api", "count", "conform", "brows
  */
 export const buildBudgetMinutes = 240;
 
+/** build.mjs could not confirm removal of a container it created. Do not reset or continue. */
+export const HALT_BUILD_EXIT = 4;
+
 /**
  * The apps that compile to native code build first, so a budget that runs out drops the
  * interpreted apps, whose builds are short and change little, rather than the stacks Corten is
@@ -703,6 +706,11 @@ export async function buildStep(all, built, { minutes, call, progress, skip, res
     const result = await call(limit, args);
     leftRunning("build", result, skip);
     const { stopped, code } = result;
+    if (code === HALT_BUILD_EXIT) {
+      const why = `build.mjs could not confirm container cleanup for ${app}`;
+      skip("build", `${why}, so the round stops here and nothing more runs on this host`);
+      throw new Error(why);
+    }
     if (stopped) {
       skip("build", `${stopped} (${app}; the next app's build goes on)`);
       reset();

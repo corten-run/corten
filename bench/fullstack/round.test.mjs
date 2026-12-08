@@ -115,6 +115,20 @@ test("a build.mjs that exits with an error or is killed skips that app's results
   assert.equal(log.filter((l) => l.startsWith("call")).length, 4);
 });
 
+test("a build with unconfirmed container cleanup stops before reset and the next app", async () => {
+  const all = calls("r13", "1", ["corten", "gin"], ["u1", "u2"], ["django"]);
+  const log = [];
+  await assert.rejects(buildStep(all, [], {
+    minutes: () => 0,
+    call: async (_limit, args) => { log.push(`call ${args.at(-1)}`); return { stopped: null, code: 4 }; },
+    progress: (what) => log.push(what),
+    skip: (_step, why) => log.push(why),
+    reset: () => assert.fail("unknown build cleanup is not a clean slate"),
+  }), /could not confirm container cleanup for corten/);
+  assert.deepEqual(log, ["build corten", "call corten",
+    "build.mjs could not confirm container cleanup for corten, so the round stops here and nothing more runs on this host"]);
+});
+
 /**
  * run-all.mjs's steps from count through the builds, run with recording effects: `outcome` is each
  * call's result by its script (by default it ends with 0).
@@ -1583,13 +1597,13 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
         }
         if (command !== "docker") return spawnSync(command, args, options);
         appendFileSync(process.env.BUILD_TRACE, args[0] + "\\n");
-        if (args[0] === "build" && args.includes("bb-fastapi:src")) {
+        if (args[0] === "build" && args.some(arg => arg.startsWith("bb-fastapi:src-"))) {
           const context = args.at(-1);
           appendFileSync(process.env.BUILD_TRACE, "fastapi context: tracked=" + existsSync(join(context, "templates/item.html")) +
             " untracked=" + existsSync(join(context, "templates/untracked-note.txt")) +
             " ignore=" + existsSync(join(context, ".dockerignore")) + "\\n");
         }
-        if (args[0] === "build" && args.includes("bb-corten:src")) {
+        if (args[0] === "build" && args.some(arg => arg.startsWith("bb-corten:src-"))) {
           const context = args.at(-1);
           appendFileSync(process.env.BUILD_TRACE, "root context: " + existsSync(join(context, "examples/card-market/src/views/alert.rs")) +
             " local git: " + existsSync(join(context, ".git")) + "\\n");
@@ -1603,6 +1617,7 @@ test("standalone build rounds refuse to mix source commits or build budgets", ()
         const imageId = (tag) => "sha256:" + createHash("sha256").update(tag).digest("hex") + "\\n";
         const stdout = args[0] === "info" ? info[args[2]] :
           args[0] === "build" ? imageId(args[args.indexOf("-t") + 1]) :
+          args[0] === "image" && args[1] === "inspect" ? imageId(args.at(-1)) :
           args[0] === "create" ? createHash("sha256").update(args[args.indexOf("--name") + 1]).digest("hex") + "\\n" :
           args[0] === "commit" ? imageId(args[2]) :
           args[0] === "start" ? "BENCH ms 100\\nBENCH cpuUsec 100000\\nBENCH anonPeakBytes 1048576\\n" :
