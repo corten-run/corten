@@ -167,8 +167,8 @@ const READ_MOST: usize = 256 * 1024;
 /// sixteen CRLFs.
 const EMPTY_LINES: usize = 32;
 /// The largest allocation a read buffer has while its connection waits for a request with
-/// nothing unread: one that may be larger (it grew for a head near the app's limit) is given up
-/// there.
+/// nothing unread: one that may be larger (it grew for a long head, or for a body taken in large
+/// pieces) is given up there.
 pub(crate) const KEPT_READ: usize = READ;
 /// How many bytes of answers are held before they are written, whatever else is ready.
 pub(crate) const FLUSH_AT: usize = 16 * 1024;
@@ -237,16 +237,16 @@ std::thread_local! {
 /// **What it holds.** One read's worth, and a read is made only when what it holds has no more of
 /// what the connection is reading (a head, or a body its app has asked for a piece of). The room a
 /// read is made for is a target that follows the reads before it ([`Inbox::poll_fill`] has the
-/// rule): [`FIRST`] bytes at first, growing while reads fill what they were offered (as they do
+/// rule): [`FIRST`] bytes at first, growing while reads fill what they were offered (as they can
 /// while a long head is still coming) and coming back toward [`READ`] when the pieces taken of them
 /// are small, never past [`READ_MOST`]. A read is offered all the room the buffer has, though, and
 /// room made for earlier reads, or for a head under a raised limit, can be kept; so one read can
 /// bring up to 256 KiB, or the head limit where that is larger. An allocation stays whole for as
-/// long as anything the app holds shares it: a body piece, or a header value of a request.
+/// long as anything the app holds shares it: a body piece, or a request's URL or header value.
 /// [`Inbox::settle`] gives up a grown one when the connection waits for a request with nothing
 /// unread. So a client that sends a pipeline of small requests, on a connection whose buffer has
 /// not grown, is read at most [`READ`] bytes at a time however fast it sends, and what it has sent
-/// beyond that waits in the socket.
+/// beyond that waits unread (in the socket, or in a transport such as TLS that reads ahead).
 ///
 /// **What it keeps.** Its buffer, for as long as the connection lives: the room its client's
 /// requests made it take, [`FIRST`] bytes for one that sends short requests one at a time. One
