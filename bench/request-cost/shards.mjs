@@ -104,7 +104,7 @@ function allowed(/** @type {typeof parts[number]} */ part, /** @type {readonly t
   const names = Object.keys(cases).filter((name) => Boolean(cases[name]?.turnover) === (part === "turnover"));
   return observed.flatMap((side) => [
     ...plan.flatMap(({ file }) => [`${side}/${file}`, `${side}/${file}.refused`]),
-    ...names.flatMap((name) => [`${side}/answers/${name}.http`, `${side}/answers/${name}.unsupported`]),
+    ...names.flatMap((name) => [`${side}/answers/${name}.http`, `${side}/answers/${name}.http.connection`, `${side}/answers/${name}.unsupported`]),
   ]);
 }
 

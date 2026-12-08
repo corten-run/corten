@@ -150,14 +150,20 @@ function printed(file, measured, page = 4_096, native = false) {
   return JSON.stringify({ ...of, bytes: Math.round(grown / of.connections), before, after: before + grown, grown, page, seconds: 0.6, ...observed, allocator: { ...observed.allocator, live: grown } }) + "\n";
 }
 
+/** @param {string} file @param {Buffer} bytes @param {boolean} native */
+function bindAnswer(file, bytes, native = false) {
+  writeFileSync(`${file}.connection`, `${native ? "native" : "historical"} ${createHash("sha256").update(bytes).digest("hex")}\n`);
+}
+
 /**
  * A directory with two builds' runs, each a file as `readings` names it, and their answers.
  * `edit` changes the figures before they are written; a figure set to null leaves no file.
  * @param {import("node:test").TestContext} t
  * @param {(base: ReturnType<typeof figures>, head: ReturnType<typeof figures>) => void} [edit]
  * @param {string[]} [nativeSides]
+ * @param {boolean} [bindAnswers]
  */
-function builds(t, edit = () => {}, nativeSides = []) {
+function builds(t, edit = () => {}, nativeSides = [], bindAnswers = true) {
   const directory = mkdtempSync(join(tmpdir(), "request-cost-compare-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const [base, head] = [figures(), figures()];
@@ -166,7 +172,12 @@ function builds(t, edit = () => {}, nativeSides = []) {
     const at = join(directory, side);
     mkdirSync(join(at, "answers"), { recursive: true });
     const native = nativeSides.includes(side);
-    for (const name of names) writeFileSync(join(at, "answers", `${name}.http`), answer(name, native));
+    for (const name of names) {
+      const file = join(at, "answers", `${name}.http`);
+      const bytes = answer(name, native);
+      writeFileSync(file, bytes);
+      if (bindAnswers) bindAnswer(file, bytes, native);
+    }
     const write = (/** @type {string} */ file, /** @type {number[] | number | null} */ measured) => measured !== null && writeFileSync(join(at, file), printed(file, measured, build.page, native));
     for (const [name, counts] of Object.entries(build.count)) write(`count-${name}.json`, counts);
     for (const [name, counts] of Object.entries(build.deep)) write(`count-16-${name}.json`, counts);
@@ -200,7 +211,7 @@ const legacy = (name) => {
 
 function releaseBuilds(t, { baseOwn = false, headOwn = true, headNative = false, baseGet = null, headGet = null,
   sameProbe = false, identity = RELEASE, beforeAnswers = () => {}, afterDigests = () => {} } = {}) {
-  const paths = builds(t, undefined, headNative ? (baseOwn ? ["base", "head"] : ["head"]) : []);
+  const paths = builds(t, undefined, headNative ? (baseOwn ? ["base", "head"] : ["head"]) : [], false);
   const mixed = headNative && !baseOwn;
   const changes = differences(identity, mixed);
   const root = dirname(paths.base);
@@ -330,6 +341,30 @@ test("a native-only verdict distinguishes answer slots from configurations", (t)
   const found = compare(base, head);
   assert.equal(found.status, 0, found.markdown);
   assert.match(found.markdown, /all 77 slots \(55 distinct configurations\)/);
+});
+
+test("a manual comparison refuses an answer left by the other collection mode", (t) => {
+  for (const native of [true, false]) {
+    const { base, head } = builds(t, undefined, native ? ["base", "head"] : []);
+    for (const side of [base, head]) writeFileSync(join(side, "own-http1"), "with\n");
+    const options = { native, description: counting };
+    assert.equal(compare(base, head, options).status, 0);
+
+    const file = join(base, "answers", "get.http");
+    // This header is not singled out by the GET oracle, but the saved bytes must still match.
+    const stale = Buffer.from(answer("get", !native).toString("latin1").replace("\r\ndate:", "\r\nx-other-mode: 1\r\ndate:"), "latin1");
+    writeFileSync(file, stale);
+    const refused = () => {
+      const found = compare(base, head, options);
+      assert.equal(found.status, 1);
+      assert.match(found.markdown, /`get` has no answer on base .*capture is not bound to the .* collection mode/);
+    };
+    refused(); // The old answer alone, left beside the new mode's record.
+    bindAnswer(file, stale, !native);
+    refused(); // The old answer and its own record.
+    rmSync(`${file}.connection`);
+    refused(); // A capture from before the mode was recorded.
+  }
 });
 
 test("history distinguishes a patch, a mixed successor, and a main-line candidate before any response", () => {
@@ -1659,7 +1694,10 @@ test("a description that declares no way fails only when the rule does not hold,
 
 test("builds that answer differently are said to and fail nothing; a case either build gave no whole answer to is not a pass", (t) => {
   const differ = builds(t);
-  writeFileSync(join(differ.head, "answers", "post.http"), Buffer.from(answer("post").latin1Slice().replace("date: -", "date: -\r\nvary: accept"), "latin1"));
+  const post = join(differ.head, "answers", "post.http");
+  const changed = Buffer.from(answer("post").latin1Slice().replace("date: -", "date: -\r\nvary: accept"), "latin1");
+  writeFileSync(post, changed);
+  bindAnswer(post, changed);
   const said = compare(differ.base, differ.head, { description: counting });
   assert.equal(said.status, 0);
   assert.match(said.markdown, /^\*\*Passes as counted\.\*\*.*\n\nThe two builds answer differently in `post`: a count of two builds that answer differently compares two different jobs, which the review weighs\.$/m);
@@ -2290,7 +2328,10 @@ test("base and head that are one binary pass under any declaration, whatever the
     build.count.text = null;
   });
   for (const at of [inside, missing]) sums(at, `${SUM}\n`, `${SUM}\n`);
-  writeFileSync(join(missing.head, "answers", "post.http"), Buffer.from(answer("post").latin1Slice().replace("date: -", "date: -\r\nvary: accept"), "latin1"));
+  const post = join(missing.head, "answers", "post.http");
+  const changed = Buffer.from(answer("post").latin1Slice().replace("date: -", "date: -\r\nvary: accept"), "latin1");
+  writeFileSync(post, changed);
+  bindAnswer(post, changed);
   rmSync(join(missing.head, "answers", "get.http"));
   const one = "**One binary: nothing compared.** Base and head built the same probe, byte for byte (SHA-256 `" + SUM + "`), so any figures below are the runner's readings of one binary and decide nothing, whatever the description declares (README.md, The hosted job). As two builds the rule would ";
   for (const [description, read] of /** @type {[string, string][]} */ ([[counting, readCounted], [measuring, readMeasured], ["", "Read from the description: no declaration line."]])) {

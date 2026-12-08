@@ -256,7 +256,7 @@ read|read-release|diagnose)
       evidence=()
       if [ "$releasing" = no ]; then evidence+=("$at/own-http1"); fi
       for name in "${cases[@]}"; do
-        evidence+=("$at/answers/$name.http" "$at/answers/$name.unsupported")
+        evidence+=("$at/answers/$name.http.connection" "$at/answers/$name.http" "$at/answers/$name.unsupported")
       done
       while read -r file _; do
         evidence+=("$at/$file" "$at/$file.refused" "$at/$file.said")

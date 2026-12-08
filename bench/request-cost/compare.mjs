@@ -61,7 +61,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { allocatorTotals, isAllocatorCalls, nonRequestCalls, watchSweep } from "./allocations.mjs";
 import { COUNTED, FLOOR_WORD, TURNOVER_ALLOCATION_PACE, WARM, checkIdleSample, idleRise, median, sent } from "./figures.mjs";
-import { REFUSAL, builtNativeOnly, builtWithoutOwnHttp1 } from "./own-http1.mjs";
+import { REFUSAL, answerConnection, builtNativeOnly, builtWithoutOwnHttp1 } from "./own-http1.mjs";
 import { casesFor, OFFER_REPLIES, postReadBounds, recorded } from "./requests.mjs";
 import { POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
 import { discardPlan } from "./abandoned-upload.mjs";
@@ -359,10 +359,10 @@ function taken(directory, { file, expect }, digest) {
 /**
  * A case's capture: the bytes the case must get (empty for a silent close), or the probe's
  * exact refusal and no capture at all. A directory with both files has contradictory evidence.
- * @param {string} directory @param {string} name @param {import('./requests.mjs').Case | undefined} scenario
+ * @param {string} directory @param {string} name @param {import('./requests.mjs').Case | undefined} scenario @param {boolean} native
  * @returns {{ bytes: Buffer, why: string | null, unsupported?: string }}
  */
-function captured(directory, name, scenario) {
+function captured(directory, name, scenario, native) {
   const file = join(directory, "answers", `${name}.http`);
   const refusal = join(directory, "answers", `${name}.unsupported`);
   const present = existsSync(file);
@@ -374,7 +374,13 @@ function captured(directory, name, scenario) {
   }
   try {
     if (!present || (bytes.length === 0 && scenario?.turnover !== "no-answer")) return { bytes, why: "no capture" };
-    return { bytes, why: recorded(name, bytes, scenario).why };
+    const { why } = recorded(name, bytes, scenario);
+    if (why !== null) return { bytes, why };
+    const binding = `${file}.connection`;
+    if (!existsSync(binding) || readFileSync(binding, "utf8") !== answerConnection(native, bytes)) {
+      return { bytes, why: `capture is not bound to the ${native ? "native" : "historical"} collection mode; recapture the answer` };
+    }
+    return { bytes, why: null };
   } catch (error) {
     return { bytes, why: /** @type {Error} */ (error).message };
   }
@@ -515,7 +521,7 @@ export function compare(base, head, { description = "", names = { base: "base", 
   const evidence = (/** @type {"base" | "head"} */ side) => {
     const built = unbuilt[side] === undefined;
     const figures = new Map(runs.map((reading) => [reading.file, built ? taken(at[side], reading) : { figure: null, why: "", refused: [], unsupported: undefined }]));
-    const answers = new Map(namesOfCases.map((name) => [name, built ? captured(at[side], name, cases[name]) : { bytes: Buffer.alloc(0), why: "no capture", unsupported: undefined }]));
+    const answers = new Map(namesOfCases.map((name) => [name, built ? captured(at[side], name, cases[name], native) : { bytes: Buffer.alloc(0), why: "no capture", unsupported: undefined }]));
     const recorded = built && builtWithoutOwnHttp1(join(at[side], "own-http1"));
     const refused = (/** @type {boolean} */ turnover) => {
       const needs = (/** @type {string | number} */ name) => cases[name]?.own === true && Boolean(cases[name]?.turnover) === turnover;

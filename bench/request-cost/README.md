@@ -121,10 +121,13 @@ both builds on Corten's connection in every slot. The unsuffixed cases use the n
 answer and I/O checks where a twin exists. Both names remain in the plan so every slot has a
 reading: 77 slots, 55 distinct configurations. The other unsuffixed cases run their unchanged
 requests natively. A probe without native support cannot be paired this way. For a manual
-native comparison, set `REQUEST_COST_NATIVE=1` on both builds' `count.mjs` and `idle.mjs`
-commands and on `compare.mjs`, and keep the verified capability files with the readings.
-Every JSON receipt must name the collection mode: `connection: "native"` or
-`connection: "historical"`. Read receipts without that field with their original kit.
+native comparison, set `REQUEST_COST_NATIVE=1` on both builds' `count.mjs` (including
+`--answers`) and `idle.mjs` commands and on `compare.mjs`, and keep the verified capability
+files with the readings. Every JSON receipt must name the collection mode: `connection: "native"`
+or `connection: "historical"`. The same mode and the SHA-256 of each masked `.http` answer
+are saved beside it in `<case>.http.connection`. The ordinary comparison refuses a missing
+or mismatched record; recapture the answer in the selected mode. Read older receipts and
+captures with their original kit.
 
 **Historical switchable comparisons.** The probe explicitly selects the connection, regardless of
 the app default: every case without `-own` runs on hyper. All but `get-handed-own`,
@@ -1083,8 +1086,9 @@ but a change to this shared kit can change how either probe is built or checked.
 check is not independent evidence that base lacked the method or that its switch-on rows ran.
 
 The same comparison of two builds counted on a host of one's own: put the `--json` outputs
-in files as `--readings` names them, `--answers` captures under `answers/`, and copy each
-binary's `.own-http1` file to `own-http1` in its readings directory, as `job.sh read` does.
+in files as `--readings` names them, keep the `--answers` captures and their `.http.connection`
+records under `answers/`, and copy each binary's `.own-http1` file to `own-http1` in its readings
+directory, as `job.sh read` does.
 Keep the kit revision with saved readings. Reopen older results with the kit that produced
 them; a newer kit can require cases the older kit never ran.
 

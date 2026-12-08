@@ -35,6 +35,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { allocatorCalls, nonRequestCalls } from "./allocations.mjs";
 import { COUNTED, WARM, each, median, sent } from "./figures.mjs";
+import { answerConnection } from "./own-http1.mjs";
 import { WithoutOwnHttp1, connect, counted, send, sendEach, start } from "./probe.mjs";
 import { historicalExpected } from "./release-differences.mjs";
 import { cases, countCases, recorded, screenDocument, selectConnection, unexpectedScreenDocument } from "./requests.mjs";
@@ -198,7 +199,7 @@ async function answers(/** @type {string} */ directory) {
   mkdirSync(directory, { recursive: true });
   // If a probe refuses or stops early, no old answer may stand in for a selected case.
   for (const name of names) {
-    for (const suffix of ["http", "unsupported"]) rmSync(join(directory, `${caseName(name)}.${suffix}`), { force: true });
+    for (const suffix of ["http.connection", "http", "unsupported"]) rmSync(join(directory, `${caseName(name)}.${suffix}`), { force: true });
   }
   // Preserve the order within each group, but leave every kept capture before a turnover
   // capture can spend time waiting for a probe or its EOF.
@@ -208,9 +209,12 @@ async function answers(/** @type {string} */ directory) {
 
 /** @param {string} directory @param {string} file @param {Buffer | string} bytes */
 function writeAnswer(directory, file, bytes) {
-  writeFileSync(join(directory, file), bytes);
+  const path = join(directory, file);
+  writeFileSync(path, bytes);
   if (values["answer-digests"] !== undefined) {
     console.log(`${values["answer-digests"]} ${file} ${createHash("sha256").update(bytes).digest("hex")}`);
+  } else if (file.endsWith(".http")) {
+    writeFileSync(`${path}.connection`, answerConnection(nativeConnection, bytes));
   }
 }
 
