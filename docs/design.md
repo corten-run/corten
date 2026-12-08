@@ -11767,19 +11767,24 @@ rules something out.
        with the default features, and none failed. Where the connections differ, Corten follows
        RFC 9110 and RFC 9112, as the cases below explain.
 
-    Instructions are not cycles. The cycle cost of Corten's reads, writes, timers and wakeups
-    on `get` is not established, nor is the 3% `get` cycle reduction the former condition
-    asked for. The refusal rules, the half-close rule and `main`'s asset preconditions changed
-    after the cycle reading. The hosted counts for each change show no rise, but do not extend
-    the earlier cycle results to this head.
+    Instructions are not cycles. The refusal rules, the half-close rule and `main`'s asset
+    preconditions changed after the cycle reading on `4614847263`. The hosted counts for each
+    change show no rise, but do not extend those cycle results to a later head. The deferred
+    `get` reading was taken on its own, below.
 
     That default originally kept `App::own_http1(false)` as an escape hatch. The maintainer
     [waived shipping a release with that default before removal](https://github.com/corten-run/corten/issues/2846#issuecomment-7470411326)
     because Corten is not yet stable. `App::own_http1` and the hyper serving path are removed.
     Hyper and its Tokio adapter remain dev-dependencies for the unchanged differential gate.
     Apps that needed flush-before-next-request ordering select `App::strict_pipelining(true)`.
-    The separate deferred `get` cycle reading remains a condition for merging the removal,
-    not a result of the native-vs-native request-cost comparison. The comparisons below between
+    The removal's remaining condition was the deferred `get` cycle reading, taken on `main` at
+    `fc9f13cc68`, the last tree with both connections, and not inferred from the native-vs-native
+    request-cost comparison. Its [gate](https://github.com/corten-run/corten/issues/2846#issuecomment-7523893731)
+    measured Corten's connection against hyper's in user-plus-kernel cycles per request over 42
+    placements of the `get` fixture (one staged `GET` outstanding per kept connection): A/A
+    resolved, change -8.32% with upper bound -8.01%, so it meets the +1% margin and establishes
+    the 3% reduction for that workload only, not for other workloads or the unpadded release
+    link. The comparisons below between
     the two connections are historical measurements or tests of the reference, not runtime choices.
 
     [Choice 25](#choice-axum-router), step 2, kept hyper's protocol because framing is
@@ -14983,7 +14988,9 @@ rules something out.
     13 against 15 allocations on `get`, and fewer live bytes over 5,000 idle connections,
     above); measured (one earlier dedicated-host reading on `4614847263`, with the switch
     on against off: -11.64% cycles on `post` across 89 placements and -5.63% on `switch`
-    across 18; the ineligible `get` pilot gave no comparison); measured (the canonical gate
+    across 18; the ineligible `get` pilot gave no comparison); measured (the deferred `get`
+    reading on `fc9f13cc68`, one dedicated-host gate of 42 placements after a pilot that sized
+    it: -8.32% cycles per request, upper bound -8.01%, A/A resolved); measured (the canonical gate
     at `3064be1fda`, seed 20261124, one comparison per feature set, pinned totals and no
     failures in either); platform (RFC 9110 and RFC 9112 for the differences from hyper,
     as recorded below); measured (instructions and allocations a request and bytes an idle connection
@@ -15377,6 +15384,7 @@ rules something out.
 
     Last checked: 2026-12-08, `4c7edd3280`: source inspection of the native-only serving path,
     retained test-only hyper oracle and response encoder, with the release waiver linked above;
+    2026-12-08, the deferred `get` gate on `fc9f13cc68` read as above;
     2026-12-06 for authority-form CONNECT at `1fae14c577`: the paired wire tests
     saw EOF after a 407 and the same opaque echo on an accepted tunnel, including early bytes.
     Both connections rejected nonempty framing before the handler, kept the root API out of
