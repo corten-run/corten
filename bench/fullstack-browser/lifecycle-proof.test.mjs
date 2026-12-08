@@ -217,7 +217,7 @@ test("Home's pre-wire icon needs the landing document and no later response", { 
     }
     res.setHeader("content-type", "text/html");
     if (req.url === "/") {
-      res.end(`<!doctype html>${outgoing ? '<link rel="icon" href="data:,">' : ""}<h1>Home</h1>`);
+      res.end(`<!doctype html>${outgoing || lateLandingIcon ? '<link id="home-icon" rel="icon" href="data:,">' : ""}<h1>Home</h1>`);
       return;
     }
     const click = outgoing ? ` onclick="event.preventDefault();document.getElementById('late').href='/favicon.ico';setTimeout(() => location.assign('/'), 200)"` : "";
@@ -227,10 +227,11 @@ test("Home's pre-wire icon needs the landing document and no later response", { 
   });
   server.listen(0, "127.0.0.1"); await once(server, "listening");
   const base = `http://127.0.0.1:${server.address().port}`;
-  let browser;
+  let browser, lateLandingIcon;
   try {
     ({ browser } = await launchNativeChromium(chromium));
-    const cases = [["landing Home", false], ["outgoing item", true],
+    const cases = [["landing Home", false], ["late landing Home", false], ["outgoing item", true],
+      ["late landing Home, then wire receipt", false, "Network.responseReceivedExtraInfo"],
       ["late request extra info", false, "Network.requestWillBeSentExtraInfo"],
       ["late response extra info", false, "Network.responseReceivedExtraInfo"],
       ["late response", false, "Network.responseReceived"],
@@ -241,6 +242,18 @@ test("Home's pre-wire icon needs the landing document and no later response", { 
     for (const [name, old, lateReceipt, unrelated] of cases) await t.test(name, { timeout: 10000 }, async (control) => {
       outgoing = old; alert = null; message = "";
       const earlyDetach = name === "early observer detach";
+      lateLandingIcon = name.startsWith("late landing Home");
+      if (lateLandingIcon) {
+        const { cleanup } = ResourceAudit.prototype;
+        control.mock.method(ResourceAudit.prototype, "cleanup", async function (...args) {
+          const observed = await cleanup.apply(this, args);
+          // Trigger a real Chromium icon only after the Playwright ledger has settled.
+          const canceled = once(this.cdp, "Network.loadingFailed", { signal: AbortSignal.timeout(2500) });
+          await this.page.evaluate(() => { document.getElementById("home-icon").href = "/favicon.ico"; });
+          await canceled;
+          return observed;
+        });
+      }
       if (lateReceipt || earlyDetach) {
         const { finishObservation } = PlatformLifecycle.prototype;
         control.mock.method(PlatformLifecycle.prototype, "finishObservation", async function (...args) {
@@ -268,7 +281,17 @@ test("Home's pre-wire icon needs the landing document and no later response", { 
       const doc = j.documents.findLast((d) => d.realm === (old ? cleanup.before : cleanup.after).realm);
       assert.ok(doc);
       assert.deepEqual([icon.frame, icon.loader, icon.document.urlSha256], [doc.frame, doc.loader, doc.identityObservation.documentSha256]);
-      assert.ok(cleanup.navigation.at <= icon.receivedAt && terminal?.canceled && terminal.receivedAt <= cleanup.landingSettledAt);
+      assert.ok(cleanup.navigation.at <= icon.receivedAt && terminal?.canceled);
+      if (lateLandingIcon) {
+        assert.ok(cleanup.landingSettledAt < icon.receivedAt && terminal.receivedAt < j.boundaries.terminalStartedAt);
+        assert.ok(terminal.receivedAt - cleanup.navigation.at <= settings.maxCleanupMs);
+        assert.deepEqual(cleanup.landingIconSettlement, { request: icon.request, dispatchReceivedAt: icon.receivedAt, terminalReceivedAt: terminal.receivedAt });
+        const afterSettlement = terminal.receivedAt - cleanup.landingSettledAt, beforeTerminal = j.boundaries.terminalStartedAt - terminal.receivedAt;
+        control.diagnostic(`Native cancel ${afterSettlement.toFixed(2)} ms after Playwright settlement, ${beforeTerminal.toFixed(2)} ms before terminal observation`);
+      } else {
+        assert.ok(terminal.receivedAt <= cleanup.landingSettledAt);
+        assert.equal(cleanup.landingIconSettlement, undefined);
+      }
       const landing = j.documents.findLast((d) => d.realm === cleanup.after.realm);
       const commit = j.events.find((e) => e.event === "Page.frameNavigated" && e.frame === landing.frame && e.loader === landing.loader);
       assert.ok(old ? terminal.receivedAt < commit.receivedAt : commit.receivedAt <= icon.receivedAt);
@@ -295,7 +318,24 @@ test("Home's pre-wire icon needs the landing document and no later response", { 
           completed: saved.cleanup.closeCompletedAt, failures: saved.harnessClosedLifecycle.observationFailures.map(({ phase, at }) => ({ phase, at })) }));
       assert.equal(reconcileNativeNetwork(saved, false).outcome, expected === "unknown" ? "unknown" : "reconciled");
       if (old) assert.match(replay.reason, /Native-only icon attempt lacks an in-window/);
-      else if (!lateReceipt && !earlyDetach) {
+      else if (lateLandingIcon && lateReceipt) assert.match(replay.reason, /Post-seal network receipt contradicts a pre-wire icon attempt/);
+      else if (lateLandingIcon && !lateReceipt) {
+        const legacy = structuredClone(saved);
+        delete legacy.nativeCleanup.landingIconSettlement;
+        assert.match(replayJSReplacement(legacy, profile, settings).reason, /Native-only icon attempt lacks an in-window/);
+        const forged = structuredClone(saved);
+        forged.nativeCleanup.landingIconSettlement.dispatchReceivedAt = cleanup.landingSettledAt;
+        assert.match(replayJSReplacement(forged, profile, settings).reason, /settlement does not match the bounded cancellation/);
+        const afterTerminalStart = structuredClone(saved);
+        afterTerminalStart.platformLifecycle.boundaries.terminalStartedAt = icon.receivedAt;
+        const settlementRefusal = /settlement does not match the bounded cancellation/;
+        assert.match(reconcileNativeNetwork(afterTerminalStart, false).reasons.join("; "), settlementRefusal);
+        const undrained = structuredClone(saved);
+        undrained.platformLifecycle.events = undrained.platformLifecycle.events.filter((r) => r.request !== icon.request || r.event !== terminal.event);
+        assert.match(reconcileNativeNetwork(undrained, false).reasons.join("; "), /lacks an ordered terminal receipt/);
+        const maxCleanupMs = (cleanup.landingSettledAt + terminal.receivedAt) / 2 - cleanup.navigation.at;
+        assert.match(replayJSReplacement(saved, profile, { ...settings, maxCleanupMs }).reason, settlementRefusal);
+      } else if (!lateReceipt && !earlyDetach) {
         const missingClose = structuredClone(saved);
         missingClose.harnessClosedLifecycle.observationFailures = [];
         assert.equal(replayJSReplacement(missingClose, profile, settings).outcome, "unknown");
