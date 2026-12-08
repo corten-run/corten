@@ -486,14 +486,16 @@ jobs:
           EXAMPLE_GROUP: ${{ matrix.group }}
           EXAMPLE_PR_BASE: ${{ github.event.pull_request.base.sha }}
           EXAMPLE_PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXAMPLE_PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          GITHUB_TOKEN: ${{ github.event_name == 'pull_request' && github.token || '' }}
         run: |
           case "$EXAMPLE_GROUP" in
             chromium-examples|firefox-feeds|webkit-gallery) ;;
             *) exit 0 ;;
           esac
           decision=run
-          # A PR that changes the selector or its diff helper must run the examples.
-          tooling=(scripts/ci-example-scope.mjs scripts/benchmark-scope.mjs)
+          # A PR that changes the workflow, selector or its proof helpers must run the examples.
+          tooling=(.github/workflows/ci.yml scripts/ci-example-scope.mjs scripts/benchmark-scope.mjs scripts/ci-rust-scope.mjs)
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && [[ "$EXAMPLE_PR_BASE" =~ ^[0-9a-f]{40}$ ]] &&
             git diff --quiet --no-ext-diff --no-textconv "$EXAMPLE_PR_BASE" HEAD -- "${tooling[@]}" &&
             git diff --quiet --no-ext-diff --no-textconv HEAD -- "${tooling[@]}"; then
@@ -780,7 +782,7 @@ jobs:
               firefox-feeds) test "$(cat "$RUNNER_TEMP/ran")" = listings-resources ;;
               *) exit 1 ;;
             esac
-            echo "Skipped $SMOKE_GROUP browser tests: only listed standalone placement files and optional changelog notes changed."
+            echo "Skipped $SMOKE_GROUP browser tests: standalone placement scope or verified exact-base Gin dependency scope."
             exit 0
           fi
           if [ "$APPARATUS_DECISION" = skip ]; then

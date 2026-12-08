@@ -211,9 +211,12 @@ document, so the layout is never stale.
 ## Corten's own connection
 
 `corten::serve` reads requests and bodies, including on kept HTTP/1.0 connections. It also
-handles HTTP/1.1 [protocol switches](#websockets-and-relays) and opt-in [CONNECT tunnels](#connect-tunnels)
-on the calling runtime and on [per-core workers](#one-event-loop-per-core). [Design Choice 78](../design.md#choice-own-http1)
-records the evidence and the differential tests against hyper.
+handles HTTP/1.1 [protocol switches](#websockets-and-relays) and opt-in
+[CONNECT tunnels](#connect-tunnels) on the calling runtime and on
+[per-core workers](#one-event-loop-per-core). [Design Choice 78](../design.md#choice-own-http1)
+records why Corten's connection serves every app, the differential tests against hyper, and
+what would reopen the decision. Its deferred `get` cycle reading applies only to the tested
+workload on the earlier tree with both serving paths.
 
 `App::own_http1` was removed. Drop calls that passed `true`. If you passed `false` to wait
 for each previous answer to flush, use `App::strict_pipelining(true)`. Replace raw hyper
@@ -430,7 +433,7 @@ for a two-byte `POST`, against hyper's 22,839 and 19. The same body sent as one 
 26,427 to 22,973 instructions, and a body of 2,000 one-byte chunks from 5,361,141 to 2,897,164.
 A waiting connection held 7,423 bytes against hyper's 8,471, after a request with a body as
 well as one without. [Choice 78](../design.md#choice-own-http1) gives the readings for the
-merged code. The first placement runs predate the revised handoff and the reading of bodies
+default decision. The first placement runs predate the revised handoff and the reading of bodies
 here. Later plans measured cycles for a small fixed-length body, a body in small chunks and
 bodyless requests, and separately for the 16-answer flush limit. None measures latency.
 
@@ -440,8 +443,9 @@ used Corten's connection. [`bench/request-cost`](../../bench/request-cost/README
 `dfc2ea497` against `a68bf1b5c`: `get-browser-own` went from 23,497 to 22,172 instructions per
 request (5.64% fewer) and 16 to 13 allocations; the compressed `page-browser-own` went from
 211,055 to 209,734 instructions (0.63% fewer) and 23 to 20 allocations. The former hyper serving
-path did not use this code. The two earlier idle-memory misses stand as published in
-[Choice 78](../design.md#choice-own-http1); the current allocator live-byte medians were unchanged.
+path did not use this code. The two earlier idle-memory misses stand as published in the
+[archived header-name comparison](https://github.com/corten-run/corten/blob/58d5a53290183c0ae31d467e77f671fc899f8b36/docs/design.md#L14329-L14470);
+the later allocator live-byte medians were unchanged.
 The [maintainer's ruling on 2026-11-29](https://github.com/corten-run/corten/pull/2233#issuecomment-7253336178)
 decides the counted lane for the header-name change without reclassifying either reading.
 
@@ -2408,6 +2412,8 @@ error page for a browser, JSON for `Accept: application/json`. A route with no s
 webhook, an OAuth callback, a call between services, a public API) is called by programs, and
 most HTTP clients send `Accept: */*` or nothing. A handler that returns `JsonResult<T>` answers
 every failure of its route as JSON, a path that does not parse included, wherever the route is.
+See [Choosing a status](requests-and-forms.md#choosing-a-status) for a handler that returns a
+normal 200 or chooses a 400, and when to use 409 or 422 instead.
 Routes that share a prefix and its settings (cross-origin callers) go in a module of their own,
 `#[corten::routes(api = ApiRoot)]`, whose `api` function `App::api` takes. Each route names its
 handler, as any routes module's does, so an API route nobody serves does not compile; the

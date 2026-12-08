@@ -333,6 +333,13 @@ the PR may also include changelog fragments and edit the existing dependency not
 (`bench/fullstack/README.md` for SvelteKit, `bench/fullstack/server-refresh.md` for the others)
 and, for FastAPI or Django, its own `README.md` or `production.md` respectively.
 
+For the Gin dependency case only, these branches can also reuse the example browser
+smokes from a successful CI push on the exact main base. All three example groups and
+their individual smoke steps must have passed in that attempt; a skipped step or
+unavailable proof runs them normally. The Listings Feed resource fixture, benchmark
+checks and the adapter's Catalog parity still run under their normal rules. A change
+to the workflow or its scoping tools also runs the examples.
+
 A `codex/request-cost-` branch can reuse only `rust-release`, and keeps `rust-checks` and
 `request-cost`. This is for regular-file modifications to the exact collector and test paths
 listed in [`ci-rust-scope.mjs`](scripts/ci-rust-scope.mjs), with optional changelog fragments.
