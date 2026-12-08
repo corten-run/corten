@@ -3825,12 +3825,12 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
         let (features, expected) = if cfg!(feature = "compress") {
             (
                 "with `compress` (as `--all-features` builds it, and CI)",
-                (255_846, 1_972, [233, 8, 59, 321, 112, 28, 0, 3, 960, 0, 248], 30, 1, 0),
+                (255_981, 1_837, [232, 8, 59, 300, 0, 26, 0, 3, 961, 0, 248], 30, 1, 0),
             )
         } else {
             (
                 "without `compress` (as the default features build it)",
-                (255_884, 1_934, [233, 8, 59, 283, 112, 28, 0, 3, 960, 0, 248], 36, 1, 0),
+                (256_012, 1_806, [232, 8, 59, 269, 0, 26, 0, 3, 961, 0, 248], 35, 1, 0),
             )
         };
         let limit_or_grammar = all.listed
@@ -3924,6 +3924,8 @@ fn own_and_hyper_answer_every_stream_alike_at_more_seeds() {
         all.half_closes += found.half_closes;
         all.answered_on += found.answered_on;
         all.closing_http10 += found.closing_http10;
+        all.connects += found.connects;
+        all.half_close_connects += found.half_close_connects;
     }
     // The stricter classes and the tenth, each held to fewer than one stream in 2,000, are a few
     // streams at a seed of this size, as many as the bound allows give or take a few: their bound
@@ -4072,6 +4074,12 @@ fn the_streams_other_seeds_failed_on_are_listed_by_their_class() {
         (4_404_362_606, 8_423),
         (6_101_454_330, 16_977),
         (6_101_607_416, 13_891),
+        // Both connections now refuse a CONNECT outside the registered endpoint.
+        (8_800_333_435, 7_918),
+        (8_803_000_859, 19_185),
+        (8_803_000_859, 35_353),
+        (8_803_167_573, 17_284),
+        (8_804_667_999, 37_678),
     ];
     for (seed, index) in alike {
         let found = watched(seed, bases, vec![std::iter::once(index)], STALLED);
@@ -4092,7 +4100,7 @@ fn the_streams_other_seeds_failed_on_are_listed_by_their_class() {
         (6_705_550_640, 12_832, ANSWERED_ON),
         (6_706_493_201, 12_721, ANSWERED_ON),
         (5_303_407_935, 34_870, ANSWERED_ON),
-        (7_701_572_881, 24_419, CONNECT_REFUSED),
+        (7_701_572_881, 24_419, HALF_CLOSE),
         (7_705_505_011, 14_264, LIMIT_OR_GRAMMAR),
         (4_402_042_081, 7_833, UNUSED_UPGRADE),
         (4_401_299_513, 31_435, HALF_CLOSE),
@@ -4101,11 +4109,6 @@ fn the_streams_other_seeds_failed_on_are_listed_by_their_class() {
         (6_103_827_163, 21_402, CHUNK_LINE),
         (6_100_000_013, 33_002, ANSWERED_ON),
         (7_300_865_401, 18_093, ANSWERED_ON),
-        (8_800_333_435, 7_918, CONNECT_REFUSED),
-        (8_803_000_859, 19_185, CONNECT_REFUSED),
-        (8_803_000_859, 35_353, CONNECT_REFUSED),
-        (8_803_167_573, 17_284, CONNECT_REFUSED),
-        (8_804_667_999, 37_678, CONNECT_REFUSED),
         (8_802_584_074, 8_929, HALF_CLOSE),
         (20_261_202, 28_468, CHUNK_LINE),
         (6_101_454_330, 34_295, ANSWERED_ON),
@@ -5691,6 +5694,7 @@ async fn exchanged(
 /// occur in fewer than one stream in 200, and each stricter class in fewer than one in 2,000, as
 /// do the requests answered on behind hyper's close.
 fn bounded(found: &Found) {
+    assert_eq!((found.connects, found.half_close_connects), (0, 0), "neither connection opens unadmitted CONNECTs");
     let limits_and_switches = found.listed
         - found.bare_lfs
         - found.both_framings
@@ -6306,37 +6310,19 @@ fn the_gate_lists_only_the_exact_switch_differences() {
     assert_eq!(switch_difference(offer.as_bytes(), &short, &whole), Some(UNUSED_UPGRADE), "and without one");
 }
 
-/// Stream 54149 reduced to its kept CONNECT and the malformed head. A narrow pipe can cut
-/// hyper's refusal without changing the agreed refusal version or any preceding answer.
+/// Stream 54149 reduced to a refused CONNECT and bytes behind it. A CONNECT refusal
+/// ends the connection even if the request asked for HTTP/1.0 keep-alive.
 #[tokio::test(start_paused = true)]
-async fn an_http_1_0_refusal_after_connect_is_whole_on_the_own_connection() {
+async fn an_http_1_0_connect_refusal_ignores_keep_alive() {
     let sent = b"CONNECT localhost:443 HTTP/1.0\r\nhost: localhost\r\nconnection: keep-alive\r\n\r\nGET / HTTP/1.2\r\n\r\n";
-    let (hyper, own) = (serve(false, 700), serve(true, 700));
-    let refused = b"HTTP/1.0 400 Bad Request\r\ncontent-length: 0\r\ndate: -\r\n\r\n";
-    let mut cut = None;
-    for pipe in std::iter::once(512).chain(64..1200) {
-        let stream = Stream { index: 0, writes: vec![sent.to_vec()], closes: false, pipe };
-        let (theirs, ours) = (exchange(&hyper, &stream).await, exchange(&own, &stream).await);
-        let wire = ours.wire();
-        let (prior, last) = final_head(&wire).unwrap();
-        // The host check's 501 to the tunnel, then the parser's refusal.
-        assert!(prior.starts_with(b"HTTP/1.0 501 ") && last == refused, "{ours:?}");
-        assert!(ours.closed && theirs.closed, "pipe {pipe}: {theirs:?}\n{ours:?}");
-        if theirs != ours {
-            let other = theirs.wire();
-            let tail = other.strip_prefix(prior).expect("each preceding answer agrees");
-            let tail = refusal_prefix(tail).expect("a cut Date still has the shape of a Date");
-            assert!(refused.starts_with(&tail) && tail.len() < refused.len(), "{theirs:?}");
-            if tail.starts_with(b"HTTP/1.0 400") {
-                let candidate = switch_difference(sent, &theirs, &ours).expect("the agreed version determines the refusal");
-                assert_eq!(candidate.listed(&theirs, None, &ours, false), Some(UNUSED_UPGRADE));
-                cut = Some((pipe, tail.len()));
-                break;
-            }
-        }
+    let stream = Stream { index: 0, writes: vec![sent.to_vec()], closes: false, pipe: WIDE };
+    for own in [false, true] {
+        let result = exchange(&serve(own, 700), &stream).await;
+        let wire = result.wire();
+        assert!(wire.starts_with(b"HTTP/1.0 501 ") && wire.ends_with(b"\r\n\r\nNot implemented."), "{result:?}");
+        assert!(!wire.windows(b"connection:".len()).any(|field| field.eq_ignore_ascii_case(b"connection:")), "{result:?}");
+        assert!(result.closed && all(&result).len() == 1, "{result:?}");
     }
-    let (pipe, bytes) = cut.expect("hyper cuts this refusal on at least one size of pipe");
-    println!("HTTP/1.0 refusal: hyper wrote a {bytes}-byte prefix on a {pipe}-byte pipe; own sent the whole head");
 }
 
 /// The judge fails what the gate says it fails: a difference is never taken for none, and a
@@ -7621,6 +7607,69 @@ async fn handlers_run_ahead_of_a_client_that_reads_nothing_on_cortens_connection
             }
         }
     }
+}
+
+/// A CONNECT success changes the meaning of the very next byte. A refusal closes instead.
+#[tokio::test(start_paused = true)]
+async fn both_connections_tunnel_at_the_same_byte_and_close_a_refusal() {
+    use crate::http::IntoResponse;
+    const EARLY: &[u8] = b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n\0";
+    let mut runs = Vec::new();
+    for (own, strict) in [(false, false), (true, false), (true, true)] {
+        let app = app().strict_pipelining(strict).connect(|mut req| async move {
+            if !req.headers().contains_key("proxy-authorization") {
+                return (StatusCode::PROXY_AUTHENTICATION_REQUIRED, "credentials needed").into_response();
+            }
+            let on = crate::upgrade::on(&mut req);
+            tokio::spawn(async move {
+                let mut io = on.await.unwrap();
+                let mut buf = vec![0; EARLY.len() + 1];
+                io.read_exact(&mut buf).await.unwrap();
+                io.write_all(&buf).await.unwrap();
+            });
+            (StatusCode::OK, [(header::CONTENT_LENGTH, "7"), (header::TRANSFER_ENCODING, "chunked")], "ignored").into_response()
+        });
+        let server = serve_app(app, own, 32768);
+        let (mut io, peer) = tokio::io::duplex(16384);
+        server.send(peer).unwrap();
+        let wire = tokio::time::timeout(Duration::from_secs(5), async {
+            io.write_all(b"CONNECT localhost:443 HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
+            let mut refused = Vec::new();
+            io.read_to_end(&mut refused).await.unwrap();
+            assert!(refused.starts_with(b"HTTP/1.1 407 ") && refused.ends_with(b"credentials needed"));
+            let (mut io, peer) = tokio::io::duplex(16384);
+            server.send(peer).unwrap();
+            io.write_all(&[
+                b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n".as_slice(),
+                b"CONNECT localhost:443 HTTP/1.1\r\nhost: localhost\r\nproxy-authorization: fixture\r\ncontent-length: 0\r\nconnection: upgrade\r\nupgrade: echo\r\n\r\n",
+                EARLY,
+            ].concat()).await.unwrap();
+            let mut earlier = Vec::new();
+            while !earlier.ends_with(b"\r\n\r\nhi") {
+                earlier.push(io.read_u8().await.unwrap());
+            }
+            assert!(earlier.starts_with(b"HTTP/1.1 200 "));
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(io.read_u8().await.unwrap());
+            }
+            let text = String::from_utf8_lossy(&head).to_ascii_lowercase();
+            assert!(
+                text.starts_with("http/1.1 200 ") && !text.contains("content-length:") && !text.contains("transfer-encoding:"),
+                "{text}"
+            );
+            io.write_all(b"!").await.unwrap();
+            let mut echo = Vec::new();
+            io.read_to_end(&mut echo).await.unwrap();
+            assert_eq!(echo, [EARLY, b"!"].concat());
+            (undated(&refused), undated(&head), echo)
+        })
+        .await
+        .expect("both handshakes and the echo complete");
+        runs.push(wire);
+    }
+    assert_eq!(runs[0], runs[1]);
+    assert_eq!(runs[0], runs[2]);
 }
 
 /// Compare a real upgrade in both modes, including an interactive continue and every split

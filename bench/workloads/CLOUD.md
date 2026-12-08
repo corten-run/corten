@@ -3034,6 +3034,15 @@ and unusedness. No POST/DELETE or failed enclosing operation is retried, and an
 existing deletion intent still permits only fresh absence reconciliation. Other
 commands, including a create's action GET, cannot use the account terminal reply.
 
+A failed exact `GET /v2/droplets/{id}` can also release the collect lock after
+an observed request or response failure closes all native provider resources
+and the owned worker exits cleanly within the original deadline. The parent
+binds the terminal reply to the pending exact GET, not to a create action or
+DELETE. The failed GET is neither proof of absence nor authority to delete.
+No provider call is retried here. A saved deletion intent stays in force and
+permits only absence confirmation on the next collect. An unconfirmed close,
+pending mutation, cancellation or deadline still retains custody.
+
 In the grouped launch worker, the fixed placement catalog GETs use the same private closure evidence for
 `request-error`, `response-error` and `response-aborted`. The failure must occur
 inside the original catalog deadline, all native requests, assigned sockets and
@@ -3302,8 +3311,10 @@ daemons, including fwupd, and application leaks still fail. Container, network,
 boot, participant and lifetime/resource gates are unchanged. Old inventories do
 not acquire proof from later observations: failed historical r21 stays invalid.
 
-Collection hashes the remote archive, reserves a download destination, preserves
-interrupted bytes and verifies SHA256 before extraction. A separate synced copy is
+Ordinary collection hashes the remote archive, checks the exact host for the
+transfer, then reserves a download destination before SFTP can start. A failed
+host lookup does not leave a download file. Collection preserves interrupted
+bytes and verifies SHA256 before extraction. A separate synced copy is
 kept as `results.tgz`. The original download remains retained too. A retry never
 replaces an unexplained download/archive. For an ordinary collect of a terminal
 unit with a closed monitor, the controller retains the original boot-bound hash
