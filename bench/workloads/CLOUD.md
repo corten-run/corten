@@ -914,8 +914,9 @@ journal must match the saved registration and local closure. Keep the archive an
 operator proof. As with v1, the proof must bind the terminal host, stopped
 controller and exact absence, and the original locks stay untouched. An interrupted
 custody download may leave its original reservation copy and an empty placeholder.
-Keep both files: the receipt also binds them, and requires exactly one acknowledged
-pre-campaign custody probe, with no download command or other custody files. Later
+Keep both files: the receipt also binds them. After the original wrapper's terminal
+unit query, read-only archive check and download, it allows exactly one acknowledged
+pre-campaign custody probe, with no custody download command or other custody files. Later
 admissions check the saved reservation, monitor, locks and receipt, and the
 same-account census, without reopening the archive or walking the extraction.
 This does not qualify the attempt, and does not authorize DELETE.

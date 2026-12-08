@@ -10,6 +10,7 @@ import { bootstrapMarker, remoteFiles } from "./cloud-remote.mjs";
 import { bootstrapWorkspaceScript, portableEvidenceSegment, savedLoadLayout, savedPlacement, stagedFleet, terminalUnit } from "./cloud-contract.mjs";
 import { absentLaunchRow, beforeAbsentLaunch, preloginUserDataFor, unitQuery } from "./cloud-options.mjs";
 import { sealedMonitor, settledMonitor } from "./cloud-control-stream.mjs";
+import { idleArchiveScript } from "./cloud-sealed-collection.mjs";
 import { quote } from "./cloud-transport.mjs";
 import { acknowledgedBootstrapSeal, guardianSha256, guardianSource, knownGuardianSource, savedGuardianSource } from "./cloud-control-runtime.mjs";
 import { verifyControlSession, verifyControlSetupQuery } from "./cloud-control-session.mjs";
@@ -1241,17 +1242,26 @@ export function verifyInterruptedPreplanProbe(local, state, prior, issuing) {
     && !row.request.seal && row.request.epoch === "collection" && row.request.invocation.channel === "ssh"
     && row.request.invocation.deadlineMs === 11 * 60000,
   "interrupted custody requires exactly one acknowledged pre-campaign probe and no download command");
+  const collection = prior.control.ledger.filter(({ request }) => request.epoch === "collection");
+  const invocation = collection.map(({ request }) => request.invocation);
   const originalDownload = digest(JSON.stringify([`root@${state.ip}:/bench/results.tgz`, join(local, "results.tgz.download")]));
-  assert.ok(prior.control.ledger.every(({ request: { epoch, invocation } }) => epoch !== "collection"
-    || (invocation.channel === "sftp" ? invocation.requestSha256 === originalDownload
-      : invocation.channel === "ssh" && invocation.requestSha256 !== row.request.invocation.requestSha256)),
-  "interrupted custody reservation contains earlier custody activity");
+  assert.ok(collection.length === 3 && collection.every(r => r.localTerminal === true && r.code === 0 && !r.request.seal)
+    && invocation[0].channel === "ssh" && invocation[0].deadlineMs === 60000
+    && invocation[1].channel === "ssh" && invocation[1].deadlineMs === 15 * 60000
+    && invocation[2].channel === "sftp" && invocation[2].deadlineMs === 15 * 60000
+    && invocation[2].requestSha256 === originalDownload,
+  "interrupted custody requires only the original wrapper collection before its probe");
   // The already issued receipt binds both small files and the full state.
   // Do not regenerate a historical command using today's workload registry.
   if (issuing) {
     const grouped = preplanGroup(local, state, (dir, saved) => groupedFailureEvidence(dir, saved, () => {}));
-    const expected = digest(`set -euo pipefail\n${failedNativeScript(state, null, null, grouped)}\n`);
-    assert.equal(row.request.invocation.requestSha256 === expected, true, "interrupted custody probe command differs");
+    const command = (script) => digest(`set -euo pipefail\n${script}\n`);
+    const query = unitQuery(prior) + " --all --property=Job --property=SubState --property=ControlPID";
+    const archive = idleArchiveScript(prior, grouped.registration.host.bootId, digest(remoteFiles(prior)[prior.unit]));
+    assert.ok(invocation[0].requestSha256 === command(query) && invocation[1].requestSha256 === command(archive),
+      "interrupted custody original wrapper collection commands differ");
+    assert.equal(row.request.invocation.requestSha256 === command(failedNativeScript(state, null, null, grouped)), true,
+      "interrupted custody probe command differs");
   }
 }
 

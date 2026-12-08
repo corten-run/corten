@@ -20,6 +20,7 @@ import { inspectCampaign } from "./cloud-validation.mjs";
 import { assertFleetCensus, bootstrapWorkspaceScript, captureSshOwner, fleetPlan, installSshIngress, preloginUserData, reservation, savedLoadLayout, savedPlacement, tags, verifySshIngress } from "./cloud-contract.mjs";
 import { checkQuarantineCensus, collectedPreplanFailureBinding, externalFailedHostBinding, readExternalFailedHost, readFleet, readLaunchIntent, recheckContinuationPeers, recheckCreateQuarantine, recheckSetupAttempt, retainedDownloadBinding, unacknowledgedCreateBinding, verifyCollectedGroup } from "./fleet-verify.mjs";
 import { unitQuery } from "./cloud-options.mjs";
+import { idleArchiveScript } from "./cloud-sealed-collection.mjs";
 import { controlRequest, guardianSha256 } from "./cloud-control-runtime.mjs";
 import { createErroredReceipt, createErroredRecord, failedNativeScript, groupedFailure, offlineNeverStarted, setupEvidence, terminalSetupScript, unusedEvidence, unusedHostScript } from "./cloud-retirement.mjs";
 import { continuationAdmission, continuationLock, inspectContinuation } from "./group-continuation.mjs";
@@ -507,20 +508,21 @@ function interruptDownload(slot, group, round) {
 async function futureCatalogController(changedGroup = "catalog-page") {
   const files = ["group-continuation.mjs", "fleet-verify.mjs", "cloud-contract.mjs", "fleet.mjs"];
   if (changedGroup === "json-api") files.push("cloud-options.mjs", "cloud-remote.mjs", "cloud-retirement.mjs");
+  const suffix = `?future-${changedGroup}-roster`;
   const aliases = new Map(files.map((file) => {
     const original = new URL(file, import.meta.url).href;
-    return [original, original + "?future-catalog-roster"];
+    return [original, original + suffix];
   }));
   const hook = registerHooks({
     resolve(specifier, context, next) {
-      if (context.parentURL?.endsWith("?future-catalog-roster") && specifier.startsWith(".")) {
+      if (context.parentURL?.endsWith(suffix) && specifier.startsWith(".")) {
         const alias = aliases.get(new URL(specifier, context.parentURL).href);
         if (alias) return { url: alias, shortCircuit: true };
       }
       return next(specifier, context);
     },
     load(url, context, next) {
-      if (!url.endsWith("?future-catalog-roster")) return next(url, context);
+      if (!url.endsWith(suffix)) return next(url, context);
       let source = fs.readFileSync(new URL(url), "utf8");
       if (url === aliases.get(new URL("cloud-contract.mjs", import.meta.url).href)) {
         const roster = "group, contractSha256: contractSha256(group), apps: selectedApps(group),";
@@ -1241,10 +1243,18 @@ test("collected pre-campaign failure binds an interrupted custody download witho
     const prior = path.join(local, "failed-native-reservation.json");
     const partial = path.join(local, "failed-native-results.tgz.download");
     const stateFile = path.join(local, "state.json");
+    const scope = { ...groupedFailure(local, state), preplan: true };
+    const collect = (s, command, args, deadline) =>
+      ({ request: controlRequest(s, command, args, deadline, "collection"), localTerminal: true, code: 0 });
+    state.control.ledger.push(collect(state, "ssh",
+      [unitQuery(state) + " --all --property=Job --property=SubState --property=ControlPID"], 60000));
+    state.control.ledger.push(collect(state, "ssh",
+      [idleArchiveScript(state, scope.registration.host.bootId, digest(remoteFiles(state)[state.unit]))], 15 * 60000));
+    state.control.ledger.push(collect(state, "scp",
+      [`root@${state.ip}:/bench/results.tgz`, path.join(local, "results.tgz.download")], 15 * 60000));
     const original = JSON.stringify(state);
     fs.writeFileSync(prior, original);
     fs.writeFileSync(partial, "");
-    const scope = { ...groupedFailure(local, state), preplan: true };
     const request = controlRequest(state, "ssh", [failedNativeScript(state, null, null, scope)], 11 * 60000, "collection");
     const row = { request, localTerminal: true, code: 0 };
     state.control.ledger.push(row);
@@ -1272,7 +1282,14 @@ test("collected pre-campaign failure binds an interrupted custody download witho
     packed.control.ledger.push({ ...row, request: controlRequest(packed, "ssh",
       [failedNativeScript(state, null, null, scope)], 11 * 60000, "collection") });
     fs.writeFileSync(stateFile, JSON.stringify(packed));
-    await assert.rejects(bind, /earlier custody activity/);
+    await assert.rejects(bind, /only the original wrapper collection/);
+    const substituted = JSON.parse(original);
+    // Match the normal archive read's envelope but substitute an unrelated command.
+    substituted.control.ledger.at(-2).request.invocation.requestSha256 = digest("unknown archive command");
+    fs.writeFileSync(prior, JSON.stringify(substituted));
+    substituted.control.ledger.push(row);
+    fs.writeFileSync(stateFile, JSON.stringify(substituted));
+    await assert.rejects(bind, /original wrapper collection commands differ/);
     fs.writeFileSync(prior, original);
     fs.writeFileSync(stateFile, saved);
     const originalRequest = row.request.invocation.requestSha256;
