@@ -596,7 +596,13 @@ test("a replaced staged file is left alone under the same lock", async (t) => {
 
 const fakePage = (waitFor) => ({
   getByRole: () => ({ and: () => ({}) }),
-  locator: () => ({ filter: () => ({ waitFor }) }),
+  locator: () => ({ filter: () => ({
+    waitFor,
+    async elementHandle() {
+      await waitFor();
+      return { async dispose() {} };
+    },
+  }) }),
   url: () => "http://127.0.0.1",
 });
 
@@ -605,12 +611,13 @@ test("a paired save only yields its visibility time if the observed shelf still 
   const attempt = (rendered, observedHeading = "New") => {
     let ms = 0;
     const page = fakePage(async () => { if (ms) ms = 7; });
-    page.evaluate = async (_, { home, edit }) => {
+    page.evaluate = async (_, { home, edit, observedRoot }) => {
       assert.equal(ms, 7, "the DOM is checked after heading visibility");
       assert.equal(home, "http://127.0.0.1/");
       assert.deepEqual(edit, { before: "Old", after: "New" });
+      assert.ok(observedRoot);
       ms = 25;
-      return { rendered, headingMatches: observedHeading === edit.after, homeMatches: true };
+      return { rendered, headingMatches: observedHeading === edit.after, homeMatches: true, sameDocument: true };
     };
     return observePairedSave(page, { app: "control", home: "http://127.0.0.1/", shelf, before: "Old", after: "New", timeoutMs: 100,
       save() { ms = 1; } }, () => ms);
@@ -666,7 +673,34 @@ test("a paired save refuses a matching shelf reached by navigation after timing"
       app: "control", home, shelf: [{ href: "/items/item_5", title: "Card Name 5" }],
       before: "Old", after: "New", timeoutMs: 5000,
       save: () => page.locator("h1").evaluate((h) => { h.textContent = "New"; }),
-    }), /home URL/);
+    }), /document/);
+  });
+});
+
+test("a paired save refuses a matching shelf in a replacement at the same URL", { timeout: 15_000 }, async () => {
+  await withProbePage(await chromium.launch({ timeout: 5000 }), 5000, async (page) => {
+    const home = "http://fixture.invalid/";
+    let loads = 0;
+    await page.route(home, (route) => route.fulfill({
+      contentType: "text/html",
+      body: ++loads === 1 ? "<main><h1>Old</h1></main>" :
+        '<main><h1>New</h1><a href="/items/item_5"><strong>Card Name 5</strong></a></main>',
+    }));
+    await page.goto(home);
+    const input = {
+      getByRole: page.getByRole.bind(page), locator: page.locator.bind(page), url: page.url.bind(page),
+      async evaluate(read, edit) {
+        await page.reload();
+        assert.equal(page.url(), home);
+        return page.evaluate(read, edit);
+      },
+    };
+    await assert.rejects(observePairedSave(input, {
+      app: "control", home, shelf: [{ href: "/items/item_5", title: "Card Name 5" }],
+      before: "Old", after: "New", timeoutMs: 5000,
+      save: () => page.locator("h1").evaluate((h) => { h.textContent = "New"; }),
+    }), /document/);
+    assert.equal(loads, 2);
   });
 });
 
@@ -834,7 +868,9 @@ test("a save must change the visible heading in the existing tab", { timeout: 30
       response.setHeader("content-type", "text/html; charset=utf-8");
       const stale = request.url === "/stale" ? "<h2>After save</h2>" : "<h2 hidden></h2>";
       const script = ["/with-stream", "/same-document"].includes(request.url) ? "stream" : "watch";
-      response.end(`<!doctype html><h1>${readFileSync(file, "utf8")}</h1>${stale}<script src="/${script}.js"></script>`);
+      const shelf = request.url === "/with-stream" ?
+        '<a href="/items/item_5"><strong>Card Name 5</strong></a>' : "";
+      response.end(`<!doctype html><main><h1>${readFileSync(file, "utf8")}</h1>${stale}${shelf}</main><script src="/${script}.js"></script>`);
     }
   });
   await new Promise((resolve, reject) => {
@@ -912,6 +948,42 @@ test("a save must change the visible heading in the existing tab", { timeout: 30
       }
     });
   }
+
+  await t.test("paired saves bind the ready dev document through the shelf check", async (child) => {
+    const page = await browser.newPage();
+    child.after(() => page.close());
+    const origin = `http://127.0.0.1:${address.port}`;
+    const home = `${origin}/with-stream`;
+    const stream = await watchDevStream(page, `${origin}/events`, 5000);
+    let before = "Before save";
+    writeFileSync(file, before);
+    await page.goto(home);
+    await stream.readyInitial(before, "Stale marker");
+    const original = await page.evaluate(() => performance.timeOrigin);
+    const sample = (input, after) => observePairedSave(input, {
+      app: "control", home, shelf: [{ href: "/items/item_5", title: "Card Name 5" }],
+      before, after, timeoutMs: 5000, stream,
+      save() {
+        writeFileSync(file, after);
+        for (const response of subscribers) response.write(`event: save\ndata: ${after}\n\n`);
+      },
+    });
+    assert.ok(await sample(page, "First save") > 0);
+    assert.notEqual(await page.evaluate(() => performance.timeOrigin), original);
+    before = "First save";
+    const input = {
+      getByRole: page.getByRole.bind(page), locator: page.locator.bind(page), url: page.url.bind(page),
+      async evaluate(read, args) {
+        const first = stream.beforeSave();
+        await page.reload();
+        await stream.readyInitial("Second save", "First save");
+        assert.notEqual(stream.beforeSave(), first);
+        assert.equal(page.url(), home);
+        return page.evaluate(read, args);
+      },
+    };
+    await assert.rejects(sample(input, "Second save"), /document/);
+  });
 
   await t.test("a stale marker refuses before writing", async (child) => {
     writeFileSync(file, "Before save");

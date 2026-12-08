@@ -233,9 +233,10 @@ export function expectedShelf(fixture) {
 
 /** @param {import('@playwright/test').Page} page @param {ReturnType<typeof expectedShelf>} expected
  * @param {string} app @param {number} timeoutMs @param {string} home
- * @param {{before: string, after: string}} [edit] */
-export async function verifyShelf(page, expected, app, timeoutMs, home, edit) {
-  const { rendered, headingMatches, homeMatches } = await bounded(() => page.evaluate(({ home, edit }) => {
+ * @param {{before: string, after: string}} [edit]
+ * @param {import('@playwright/test').ElementHandle | null} [observedRoot] */
+export async function verifyShelf(page, expected, app, timeoutMs, home, edit, observedRoot = null) {
+  const { rendered, headingMatches, homeMatches, sameDocument } = await bounded(() => page.evaluate(({ home, edit, observedRoot }) => {
     // Read the URL and the plain-text heading and shelf in one browser turn.
     const homeMatches = location.href === home;
     const visible = (/** @type {Element} */ element) => {
@@ -251,9 +252,13 @@ export async function verifyShelf(page, expected, app, timeoutMs, home, edit) {
       return { href: link.getAttribute("href"), title: title && title.childElementCount === 0 && visible(link) && visible(title)
         ? title.innerText : undefined };
     });
-    return { rendered, headingMatches, homeMatches };
-  }, { home, edit: edit ? { before: edit.before, after: edit.after } : null }),
+    return { rendered, headingMatches, homeMatches, sameDocument: !observedRoot || observedRoot.ownerDocument === document };
+  }, { home, edit: edit ? { before: edit.before, after: edit.after } : null, observedRoot }).catch((error) => {
+    if (!observedRoot) throw error;
+    throw new Error(`${app} could not read the observed document for the fixture check`, { cause: error });
+  }),
   timeoutMs, `Reading the ${app} fixture shelf timed out`);
+  if (!sameDocument) throw new Error(`${app} did not retain the observed document for the fixture check`);
   if (!homeMatches) throw new Error(`${app} did not retain its configured home URL during the fixture check`);
   if (!headingMatches) throw new Error(`${app} did not retain the edited heading with the matched fixture shelf`);
   if (rendered.length !== expected.length || rendered.some(({ href, title }, i) =>
@@ -266,7 +271,27 @@ export async function verifyShelf(page, expected, app, timeoutMs, home, edit) {
  * @param {Parameters<typeof observeSave>[1] & {app: string, home: string, shelf: ReturnType<typeof expectedShelf>}} sample
  * @param {() => number} [now] */
 export async function observePairedSave(page, { app, home, shelf, ...edit }, now) {
-  const elapsedMs = await observeSave(page, edit, now);
-  await verifyShelf(page, shelf, app, edit.timeoutMs, home, edit);
-  return elapsedMs;
+  /** @type {import('@playwright/test').ElementHandle | null} */
+  let root = null;
+  return withProbeCleanup(async () => {
+    const elapsedMs = await observeSave(page, edit, now, async (matched, timeout, message) => {
+      let abandoned = false;
+      try {
+        root = await bounded(async () => {
+          // Obtain the element in the operation that first matches the edited heading.
+          const handle = await matched.elementHandle({ timeout });
+          if (abandoned) await handle.dispose();
+          return handle;
+        }, timeout, message);
+      } finally {
+        abandoned = true;
+      }
+    });
+    if (!root) throw new Error(`${app} did not capture the observed document`);
+    await verifyShelf(page, shelf, app, edit.timeoutMs, home, edit, root);
+    return elapsedMs;
+  }, () => {
+    const held = root;
+    if (held) return bounded(() => held.dispose(), edit.timeoutMs, "Releasing the observed document timed out");
+  }, "releasing the observed document");
 }

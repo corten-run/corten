@@ -263,14 +263,14 @@ export async function watchDevStream(page, url, timeoutMs) {
       requireCurrent(expected);
     },
     async visibleAfter(/** @type {string} */ previous, /** @type {import('@playwright/test').Locator} */ document,
-        /** @type {number} */ budget) {
+        /** @type {number} */ budget, observe = waitVisible) {
       const deadline = performance.now() + budget;
       await waitFor(() => !!loader && loader !== previous, budget, "The save did not replace the dev document");
       const expected = loader;
       if (!expected || expected === previous) throw new Error("The save did not replace the dev document");
       const remaining = Math.ceil(deadline - performance.now());
       if (remaining <= 0) throw new Error("The replacement document missed the visibility deadline");
-      await waitVisible(document, remaining, "The edit did not replace the heading before the deadline");
+      await observe(document, remaining, "The edit did not replace the heading before the deadline");
       requireCurrent(expected);
       return expected;
     },
@@ -285,8 +285,10 @@ export async function watchDevStream(page, url, timeoutMs) {
  * @param {import('@playwright/test').Page} page
  * @param {{before: string, after: string, save: () => void, timeoutMs: number, stream?: ReturnType<typeof watchDevStream>}} edit
  * @param {() => number} now
+ * @param {typeof waitVisible} observe
  */
-export async function observeSave(page, { before, after, save, timeoutMs, stream }, now = () => performance.now()) {
+export async function observeSave(page, { before, after, save, timeoutMs, stream }, now = () => performance.now(),
+    observe = waitVisible) {
   if (!before || !after || before === after || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     throw new Error("Save observation needs two distinct headings and a positive timeout");
   }
@@ -300,8 +302,8 @@ export async function observeSave(page, { before, after, save, timeoutMs, stream
   if (remaining <= 0) throw new Error("Save observation deadline expired during the write");
   const document = documentWith(page, after, before);
   let changed = "";
-  if (stream) changed = await stream.visibleAfter(previous, document, remaining);
-  else await waitVisible(document, remaining, "The edit did not replace the heading before the deadline");
+  if (stream) changed = await stream.visibleAfter(previous, document, remaining, observe);
+  else await observe(document, remaining, "The edit did not replace the heading before the deadline");
   const elapsedMs = now() - start;
   if (elapsedMs >= timeoutMs) throw new Error("Save observation deadline expired before visibility was recorded");
   if (page.url() !== url) {
