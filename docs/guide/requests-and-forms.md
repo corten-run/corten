@@ -2650,11 +2650,11 @@ what the client can do next. Use `400 Bad Request` for a request the handler can
 its input format, `422 Unprocessable Content` for well-formed input that fails validation,
 and `409 Conflict` when the request conflicts with the resource's current state, such as a
 name already in use. Let routing and extractors keep their own answers: an unknown route is
-404, a method supported by the app but not by the matched route is 405, and a method the
-app does not implement is 501. `Json<T>` distinguishes malformed JSON (400), unsupported
-content type (415), a body over its bound (413), and a value that does not fit the input type
-(422). For field errors in a browser form, use `req.invalid(..)` to draw the form again with
-status 422 and messages next to the inputs.
+404. For a matched route, a method the app supports but the route does not is 405, and a
+method the app does not implement is 501. `Json<T>` distinguishes malformed JSON (400),
+unsupported content type (415), a body over its bound (413), and a value that does not fit
+the input type (422). For field errors in a browser form, use `req.invalid(..)` to draw the
+form again with status 422 and messages next to the inputs.
 
 This handler reads a plain-text record in the form `label=ready`. It returns the label as JSON
 with status 200, or chooses 400 when the record is missing its required `label=` prefix:
