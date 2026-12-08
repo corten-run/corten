@@ -27,6 +27,7 @@ const notCatalogInputs = new Set([
   "bench/live/apps/laravel/composer.lock", "bench/live/apps/laravel/Dockerfile", "bench/live/apps/laravel/README.md",
   "bench/live/apps/laravel/test/inputs.mjs", "bench/workloads/deployments.test.mjs",
   "bench/workloads/cloud-account-settlement.test.mjs", "bench/workloads/cloud-account-settlement-fixture.mjs",
+  "bench/workloads/isolated/host-lifetime-durability.test.mjs",
 ]);
 const catalogShared = [".github/workflows/catalog.yml", "scripts/catalog-scope.mjs", "bench/load-tool.mjs",
   // The classic TypeScript compiler native replay's binding parser loads, and its package.
