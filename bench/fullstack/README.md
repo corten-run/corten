@@ -1867,7 +1867,13 @@ three runs:
     The deadline kills the attached Docker client; the runner then removes the container by its
     full ID. If removal is not confirmed, the failed step is not saved as measured, the ID is
     reported, and the standalone runner and unattended round both stop rather than trying the
-    next app. An unattended deadline or signal also stops the round before reset: reaping the
+    next app. A direct build writes `.build-pending` in the round's results directory before
+    changing Docker. It keeps the marker if the client is lost or its cleanup is unconfirmed.
+    A direct retry, unattended reset or droplet relaunch refuses that marker rather than using
+    a completed result or a reboot of the client as proof about Docker. This is not a lock
+    between distinct rounds on one Docker host. Reconcile the work on the original Docker host
+    before clearing its marker or starting more work there. An unattended deadline or signal
+    also stops the round before reset: reaping the
     client does not prove that a daemon-side build container ended. The unattended build step
     records its boot ID before any app starts. Restarting or relaunching the same round cannot
     clear an unfinished build step unless the recorded and current boot IDs prove a reboot.

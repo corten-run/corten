@@ -29,7 +29,7 @@
 // BENCH_PASSES (1 unless set, droplet.mjs --passes) runs each load phase that many times, the apps
 // taking turns, and summarize.mjs reports their median and range (passes.mjs).
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,7 +37,7 @@ import { apiContainer, apps, network, pageApps, pageOnly, runArgs, tier, viaEdge
 import { admitCount, beginCount, COUNT_OUTPUT, COUNT_OUTPUT_ARG, countBoot, readCount, syncDirectory } from "./count-admission.mjs";
 import { edgeBase, reachApp, startEdge, stopEdge } from "./edge.mjs";
 import { passesOf } from "./passes.mjs";
-import { appendLine, buildRestartError, buildStep, calls, countRestartError, idleMinutes, mayStart, resumeAt, roundNameError, runSteps, startMinutes, steps, stepsUntil, superviseCall } from "./round.mjs";
+import { JOURNALED_BUILD_ARG, PENDING_DIRECT_BUILD, appendLine, buildRestartError, buildStep, calls, countRestartError, idleMinutes, mayStart, resumeAt, roundNameError, runSteps, startMinutes, steps, stepsUntil, superviseCall } from "./round.mjs";
 import { EVERY_EVENT } from "./count-perf.mjs";
 import { k6Image } from "./load-tool.mjs";
 
@@ -57,6 +57,11 @@ const docker = (/** @type {string[]} */ ...args) => spawnSync("docker", args, { 
 const sleep = (/** @type {number} */ ms) => new Promise((r) => setTimeout(r, ms));
 const progressFile = join(here, `results-${round}.progress`);
 const results = join(here, "results", round);
+const refusePendingBuild = () => {
+  if (lstatSync(join(results, PENDING_DIRECT_BUILD), { throwIfNoEntry: false })) {
+    throw new Error("build container custody is unresolved; reconcile this round on its original Docker host before continuing");
+  }
+};
 let countId = "";
 /** This boot's ID, or null where it cannot be read. */
 const bootId = () => { try { return readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() || null; } catch { return null; } };
@@ -105,6 +110,7 @@ const runCall = async (/** @type {number} */ limit, /** @type {string[]} */ args
 };
 
 const call = async (/** @type {number} */ limit, /** @type {string[]} */ args) => {
+  if (unattended && args[0] === "build.mjs") return runCall(limit, [...args, JOURNALED_BUILD_ARG]);
   if (args[0] !== "count.mjs") return runCall(limit, args);
   const stage = mkdtempSync(join(dirname(results), ".count-"));
   try {
@@ -131,6 +137,7 @@ const call = async (/** @type {number} */ limit, /** @type {string[]} */ args) =
 // directories. Then the item API starts again
 // on its cores.
 const reset = () => {
+  refusePendingBuild();
   // docker-rebuild.mjs's builders first, with their state volumes: their containers match bb- too,
   // and buildx rm on a builder whose container is gone leaves its volume.
   for (const builder of docker("buildx", "ls", "--format", "{{.Name}}").stdout?.split("\n").filter((n) => n.startsWith("bb-dr-")) ?? []) docker("buildx", "rm", "-f", builder);
@@ -221,6 +228,7 @@ function keepKernelLog(start) {
 /** Whether a failed round may record "failed" in its progress file: not when that would end a line cut short (below). */
 let recordFailure = true;
 try {
+  refusePendingBuild();
   /** @type {string | null} */
   let first = from;
   /** The apps whose builds have started, before a restart or in this start: none is built again. @type {string[]} */

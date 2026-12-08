@@ -62,7 +62,7 @@ import { checkCountCollection, countFinish, COUNT_OUTPUT, COUNT_RECEIPT, syncDir
 import { ARCHIVE, pack } from "./pack.mjs";
 import { live } from "../live/apps.mjs";
 import { passesOf } from "./passes.mjs";
-import { browserSuite, clearAfterCustody, fixtureError, hostOnlyFile, hoursFor, launchLock, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, roundNameError, roundOutputTarArgs, parseSnapshot, snapshotsEnded, startSettled, startUnit, steps, takeLaunch, unit, unitSnapshot, uploadedSourceDirty } from "./round.mjs";
+import { browserSuite, clearAfterCustody, fixtureError, hostOnlyFile, hoursFor, launchLock, noPendingDirectBuild, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, roundNameError, roundOutputTarArgs, parseSnapshot, snapshotsEnded, startSettled, startUnit, steps, takeLaunch, unit, unitSnapshot, uploadedSourceDirty } from "./round.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../..");
@@ -529,7 +529,9 @@ const launch = async () => {
     // below, its log), cleared under the lock in one step with a second custody check that must read
     // as the first did and only reads, so a unit that started again since refuses (round.mjs,
     // clearAfterCustody).
-    await custodyStep(() => retry(3, () => remote(clearAfterCustody({ lock, token, custody: relaunchCustody(unitName, progressFile, { observe: true }), expected: String(custody.stdout ?? ""), clear: `${from ? "mkdir -p /bench" : "rm -rf /bench && mkdir -p /bench"} && rm -f ${suiteDir}/results-${round}.progress` }), 2, { quiet: true }), lockLost));
+    const noDirectBuild = noPendingDirectBuild("/bench/bench/fullstack/results");
+    const clear = `${noDirectBuild}\n${from ? "mkdir -p /bench" : "rm -rf /bench && mkdir -p /bench"} && rm -f ${suiteDir}/results-${round}.progress`;
+    await custodyStep(() => retry(3, () => remote(clearAfterCustody({ lock, token, custody: relaunchCustody(unitName, progressFile, { observe: true }), expected: String(custody.stdout ?? ""), clear }), 2, { quiet: true }), lockLost));
     if (!resumeFullstack) {
       await retry(3, () => scp(tarball, `root@${host}:/bench/src.tgz`));
       remove(tarball);

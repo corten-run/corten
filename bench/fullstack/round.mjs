@@ -331,14 +331,8 @@ export function countRestartError(progress, bootId) {
 }
 const BOOT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/**
- * An unfinished build may have left daemon-side containers. The start is written and synced
- * before the first app; only its end or a known different boot permits automatic reset.
- * The caller checks countRestartError first, including the torn progress-line check.
- * @param {string} progress
- * @param {string | null} bootId
- */
-export function buildRestartError(progress, bootId) {
+/** @param {string} progress */
+export function unfinishedBuildStart(progress) {
   /** @type {string | undefined | null} */
   let started = null;
   for (const line of progress.split("\n")) {
@@ -347,6 +341,40 @@ export function buildRestartError(progress, bootId) {
     if (what === "start") started = boot;
     if (what === "end") started = null;
   }
+  return started;
+}
+
+/** The unattended child must be the app the current boot's build journal just recorded.
+ * @param {string} progress
+ * @param {string | null} boot
+ * @param {string} app
+ */
+export function journalOwnsBuild(progress, boot, app) {
+  if (!boot || !BOOT_ID.test(boot) || !progress.endsWith("\n") || unfinishedBuildStart(progress) !== boot) return false;
+  const [, what, recorded, ...extra] = progress.slice(0, -1).split("\n").at(-1)?.split(" ") ?? [];
+  return what === "build" && recorded === app && extra.length === 0;
+}
+
+export const JOURNALED_BUILD_ARG = "--journaled-build";
+export const PENDING_DIRECT_BUILD = ".build-pending";
+
+/** A launch can replace the checkout, so preserve unresolved direct custody in every round.
+ * @param {string} results absolute Fullstack results directory on the droplet
+ */
+export const noPendingDirectBuild = (results) =>
+  `(shopt -s dotglob; for marker in ${quote(results)}/*/${PENDING_DIRECT_BUILD}; do
+    [ ! -e "$marker" ] && [ ! -L "$marker" ] || exit 4
+  done) || { echo 'build container custody is unresolved; nothing is cleared' >&2; exit 4; }`;
+
+/**
+ * An unfinished build may have left daemon-side containers. The start is written and synced
+ * before the first app; only its end or a known different boot permits automatic reset.
+ * The caller checks countRestartError first, including the torn progress-line check.
+ * @param {string} progress
+ * @param {string | null} bootId
+ */
+export function buildRestartError(progress, bootId) {
+  const started = unfinishedBuildStart(progress);
   if (started === null) return null;
   const why = !started || !BOOT_ID.test(started) ? "its build step's start recorded no boot ID"
     : !bootId || !BOOT_ID.test(bootId) ? "this boot's ID cannot be read"

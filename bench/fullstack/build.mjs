@@ -47,7 +47,7 @@
 // only with the same recorded inputs. Needs Docker with cgroup v2.
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -55,11 +55,14 @@ import { isDeepStrictEqual } from "node:util";
 import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
 import { tier, viaEdge } from "./apps.mjs";
 import { buildImageId, buildRow, cargoBuilds, changeOf, contextOf, crateCost, median, oomKills, readStep, recipes, rustcPasses, sourceDockerfile, stepScript, timingUnits, touchThen } from "./builds.mjs";
-import { HALT_BUILD_EXIT } from "./round.mjs";
+import { HALT_BUILD_EXIT, JOURNALED_BUILD_ARG, PENDING_DIRECT_BUILD, journalOwnsBuild, unfinishedBuildStart } from "./round.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, "..", "..");
-const [round = "r1", appsArg = Object.keys(recipes).join(","), runsArg = "3"] = process.argv.slice(2);
+const args = process.argv.slice(2);
+const journaled = args.at(-1) === JOURNALED_BUILD_ARG;
+if (journaled) args.pop();
+const [round = "r1", appsArg = Object.keys(recipes).join(","), runsArg = "3"] = args;
 const runs = Number(runsArg);
 if (!Number.isSafeInteger(runs) || runs < 1) throw new Error("runs must be a positive integer");
 const git = (/** @type {string[]} */ args, { timeout = 15_000, env = fixtureGitEnv() } = {}) => {
@@ -104,6 +107,54 @@ const must = (/** @type {string[]} */ args, /** @type {{ input?: string, timeout
   return r.stdout;
 };
 const outFile = join(here, "results", round, "build.json");
+const buildDir = dirname(outFile);
+const pending = join(buildDir, PENDING_DIRECT_BUILD);
+const progressFile = join(here, `results-${round}.progress`);
+const pendingMessage = "build container custody is unresolved; reconcile this round on its original Docker host before continuing";
+
+function syncDirectory(/** @type {string} */ path) {
+  if (process.platform === "win32") return;
+  const dir = openSync(path, "r");
+  try { fsyncSync(dir); } catch (e) { if (!["EINVAL", "ENOTSUP"].includes(/** @type {NodeJS.ErrnoException} */ (e).code ?? "")) throw e; }
+  finally { closeSync(dir); }
+}
+
+// The unattended runner already holds an unfinished, boot-bound journal for the app. Otherwise
+// claim this round exclusively, before changing Docker or build.json. A killed client or
+// uncertain Docker reply leaves this marker, not just a failure message in a result row.
+function claimBuild() {
+  if (lstatSync(pending, { throwIfNoEntry: false })) throw new UnconfirmedBuildContainer(pendingMessage);
+  const progress = lstatSync(progressFile, { throwIfNoEntry: false }) ? readFileSync(progressFile, "utf8") : "";
+  if (journaled) {
+    let boot = null;
+    try { boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(); } catch {}
+    if (!journalOwnsBuild(progress, boot, appsArg)) throw new UnconfirmedBuildContainer("build is not bound to this boot's unattended journal");
+    return null;
+  }
+  if ((progress.length && !progress.endsWith("\n")) || unfinishedBuildStart(progress) !== null) {
+    throw new UnconfirmedBuildContainer(pendingMessage);
+  }
+  mkdirSync(buildDir, { recursive: true });
+  const token = `direct-build/v1 ${randomUUID()}\n`;
+  let fd;
+  try { fd = openSync(pending, "wx"); }
+  catch (e) {
+    if (/** @type {NodeJS.ErrnoException} */ (e).code === "EEXIST") throw new UnconfirmedBuildContainer(pendingMessage);
+    throw e;
+  }
+  try { writeFileSync(fd, token); fsyncSync(fd); } finally { closeSync(fd); }
+  syncDirectory(buildDir);
+  syncDirectory(dirname(buildDir));
+  syncDirectory(here);
+  return token;
+}
+
+function releaseBuild(/** @type {string} */ token) {
+  if (readFileSync(pending, "utf8") !== token) throw new UnconfirmedBuildContainer(pendingMessage);
+  unlinkSync(pending);
+  syncDirectory(buildDir);
+}
+
 // These are the conditions this runner can compare, not a build-context or host evidence seal.
 const inputs = { commit, uploadSha256, ...(commit === null ? {} : { contextSource: "git-archive/v1" }),
   stepImages: "docker-image-id/v1", tier, viaEdge, runs, cores, memoryCap, storage, scaleCores, scaleApps, dockerRebuildApps };
@@ -123,7 +174,8 @@ const load = () => {
   }
   return saved;
 };
-const out = load();
+/** @type {ReturnType<typeof load>} */
+let out;
 // Written after every step, through a file synced and then renamed into place, so a call stopped
 // partway (or a kernel panic) keeps the steps it finished and never leaves half a file.
 const save = () => {
@@ -133,12 +185,9 @@ const save = () => {
   renameSync(`${outFile}.tmp`, outFile);
   // The rename is the directory's to keep. Windows cannot fsync a directory handle (EPERM), and
   // some mounts refuse it; the results are saved either way.
-  if (process.platform !== "win32") {
-    const dir = openSync(dirname(outFile), "r");
-    try { fsyncSync(dir); } catch (e) { if (!["EINVAL", "ENOTSUP"].includes(/** @type {NodeJS.ErrnoException} */ (e).code ?? "")) throw e; } finally { closeSync(dir); }
-  }
+  syncDirectory(buildDir);
 };
-const scratch = mkdtempSync(join(tmpdir(), "corten-build-"));
+let scratch = "";
 
 // Source and (where separate) tools-stage contexts must come from the recorded commit. Docker
 // still applies each context's own .dockerignore. Creating the snapshot is outside all timings.
@@ -445,17 +494,27 @@ function build(/** @type {string} */ name, /** @type {string} */ source) {
 try {
   const names = appsArg.split(",");
   for (const name of names) if (!Object.hasOwn(recipes, name)) throw new Error(`no build recipe for ${name}`);
-  const source = snapshot(names);
+  const token = claimBuild();
+  let source;
+  try {
+    out = load();
+    scratch = mkdtempSync(join(tmpdir(), "corten-build-"));
+    source = snapshot(names);
+  } catch (e) {
+    if (token !== null) releaseBuild(token);
+    throw e;
+  }
   for (const name of names) build(name, source);
+  if (token !== null) releaseBuild(token);
 } catch (e) {
   if (!(e instanceof UnconfirmedBuildContainer)) throw e;
   console.error(e.message);
   process.exitCode = HALT_BUILD_EXIT;
 } finally {
-  try { rmSync(scratch, { recursive: true, force: true }); }
+  try { if (scratch) rmSync(scratch, { recursive: true, force: true }); }
   catch (e) {
     if (process.exitCode !== HALT_BUILD_EXIT) throw e;
     console.error("Could not remove the build scratch directory");
   }
 }
-for (const [name, e] of Object.entries(out)) console.log(buildRow(name, e));
+for (const [name, e] of Object.entries(out ?? {})) console.log(buildRow(name, e));

@@ -1,7 +1,7 @@
 // Tests for builds.mjs: node --test bench/fullstack/builds.test.mjs (npm run check runs it).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { dirname } from "node:path";
 import { join } from "node:path";
@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { parse as parseYaml } from "yaml";
 import { allApps } from "./apps.mjs";
 import { buildImageId, buildRow, cargoBuilds, changeOf, contextOf, copyFilter, crateCost, dockerfileOf, oomKills, compiledIn, ranARun, ranSteps, readStep, rebuildTimeoutMs, recipes, runChange, rustcPasses, sourceDockerfile, stepScript, timingUnits, touchThen } from "./builds.mjs";
-import { calls, compiledFirst, idleMinutes } from "./round.mjs";
+import { JOURNALED_BUILD_ARG, PENDING_DIRECT_BUILD, calls, compiledFirst, idleMinutes } from "./round.mjs";
 import { imageBuildTimeoutMs as catalogBuildTimeoutMs } from "../catalog/contract.mjs";
 import { imageBuildTimeoutMs as marketplaceBuildTimeoutMs } from "../marketplace/run-contract.mjs";
 import { nativeDeployment } from "../mixed-production/source-audit.mjs";
@@ -1363,6 +1363,10 @@ const cid = () => fs.readFileSync(process.env.BUILD_TEST_TRACE, "utf8").split("\
 fs.appendFileSync(process.env.BUILD_TEST_TRACE, JSON.stringify(a) + "\\n");
 if (a[0] === "info") console.log(a[2].includes("NCPU") ? 4 : a[2].includes("MemTotal") ? 17179869184 : "overlayfs");
 if (a[0] === "build") {
+  if (process.env.BUILD_TEST_PENDING && !fs.existsSync(process.env.BUILD_TEST_PENDING)) {
+    console.error("no pending marker before Docker build");
+    process.exit(41);
+  }
   // The mutable deps tag resolves to a different image when used by a later Dockerfile.
   // Older Buildx can print a config digest the containerd store cannot use as an image ID.
   console.log(a.includes("--target") ? id("9") : id("f"));
@@ -1410,7 +1414,8 @@ if (a[0] === "container") console.log(512);
       writeFileSync(trace, "");
       const mockStart = env.STALL_MARKER ? ["--experimental-test-module-mocks", "--import", shortenStart] : [];
       const child = spawnSync(process.execPath, [...mockStart, join(fullstack, "build.mjs"), round, appName, "1"],
-        { cwd: root, env, encoding: "utf8", timeout: 20_000 });
+        { cwd: root, env: { ...env, BUILD_TEST_PENDING: join(fullstack, "results", round, PENDING_DIRECT_BUILD) },
+          encoding: "utf8", timeout: 20_000 });
       assert.equal(child.status, status, child.stderr);
       const calls = readFileSync(trace, "utf8").trim().split("\n").map((line) => JSON.parse(line));
       const rows = JSON.parse(readFileSync(join(fullstack, "results", round, "build.json"), "utf8"));
@@ -1418,6 +1423,7 @@ if (a[0] === "container") console.log(512);
     };
     const { calls, row } = run("positive", env), id = (digit) => `sha256:${digit.repeat(64)}`;
     assert.equal(row.complete, true);
+    assert.equal(existsSync(join(fullstack, "results", "positive", PENDING_DIRECT_BUILD)), false);
     const sourceTag = calls.find((a) => a[0] === "build" && a.includes("-f"))?.find((a) => a.startsWith("bb-gin:src-"));
     assert.ok(sourceTag && /^bb-gin:src-[a-f0-9-]+$/.test(sourceTag));
     assert.deepEqual(calls.filter((a) => a[0] === "image" && a[1] === "inspect").map((a) => a.at(-1)), [sourceTag]);
@@ -1478,7 +1484,39 @@ if (a[0] === "container") console.log(512);
       assert.ok(pending.row.failed.includes(removed));
       assert.match(pending.row.failed, /cleanup unconfirmed/);
       if (failsFirst) assert.match(pending.row.failed, /original attached-start failure/);
+      const marker = join(fullstack, "results", `cleanup-${failsFirst}`, PENDING_DIRECT_BUILD);
+      const token = readFileSync(marker, "utf8");
+      assert.match(token, /^direct-build\/v1 [0-9a-f-]{36}\n$/);
+      writeFileSync(trace, "");
+      const retry = spawnSync(process.execPath, [join(fullstack, "build.mjs"), `cleanup-${failsFirst}`, "axum-maud", "1"],
+        { cwd: root, env, encoding: "utf8", timeout: 20_000 });
+      assert.equal(retry.status, 4, retry.stderr);
+      assert.match(retry.stderr, /build container custody is unresolved/);
+      assert.ok(readFileSync(trace, "utf8").trim().split("\n").filter(Boolean)
+        .every((line) => JSON.parse(line)[0] === "info"), "no Docker mutation on a refused retry");
+      assert.deepEqual(JSON.parse(readFileSync(join(fullstack, "results", `cleanup-${failsFirst}`, "build.json"), "utf8")), pending.rows);
+      assert.equal(readFileSync(marker, "utf8"), token);
     }
+    const journal = join(fullstack, "results-managed.progress");
+    const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+    const invoke = (extra = []) => {
+      writeFileSync(trace, "");
+      return spawnSync(process.execPath, [join(fullstack, "build.mjs"), "managed", "gin", "1", ...extra],
+        { cwd: root, env, encoding: "utf8", timeout: 20_000 });
+    };
+    const recorded = `t start build ${boot}\nt build gin\n`;
+    for (const progress of ["", recorded.trimEnd(), recorded.replace("build gin", "build axum-maud")]) {
+      writeFileSync(journal, progress);
+      const child = invoke([JOURNALED_BUILD_ARG]);
+      assert.equal(child.status, 4, child.stderr);
+      assert.match(child.stderr, /not bound to this boot's unattended journal/);
+    }
+    writeFileSync(journal, recorded);
+    assert.match(invoke().stderr, /build container custody is unresolved/);
+    const child = invoke([JOURNALED_BUILD_ARG]);
+    assert.equal(child.status, 0, child.stderr);
+    assert.equal(JSON.parse(readFileSync(join(fullstack, "results", "managed", "build.json"), "utf8")).gin.complete, true);
+    assert.equal(existsSync(join(fullstack, "results", "managed", PENDING_DIRECT_BUILD)), false);
     const refusal = run("malformed", { ...env, BAD_BUILD: "1" });
     assert.equal(refusal.row.complete, false);
     assert.ok(!refusal.calls.some(([verb]) => verb === "create" || verb === "start"));

@@ -15,6 +15,7 @@ import { acknowledgments, countRow, measurePerfCounts, parsePerCpuCounts, parseP
 import { maxPasses } from "./passes.mjs";
 import { roundsIn } from "./trend.mjs";
 import { appendLine, browserSuite, buildBudgetMinutes, buildStep, buildsLeft, calls, clearAfterCustody, compiledFirst, countHalt, countRestartError, fixtureError, fullstackHours, hostOnlyFile, hoursFor, launchLock, mayStart, outputReleaseMs, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, resumeAt, roundNameError, roundOutputTarArgs, runSteps, snapshotsEnded, startMinutes, startSettled, startUnit, steps, stepsUntil, superviseCall, takeLaunch, unit, unitSnapshot, uploadedSourceDirty } from "./round.mjs";
+import { PENDING_DIRECT_BUILD, noPendingDirectBuild } from "./round.mjs";
 
 test("a new round starts at its first step, or at from", () => {
   assert.deepEqual(resumeAt(""), { ended: null, skip: null, app: null, next: "cold-start", boots: 0, built: [] });
@@ -1988,7 +1989,7 @@ test("an unattended run-all.mjs that starts again in the boot its count step sta
   }
 });
 
-test("an unattended build restart refuses before Docker reset unless the boot changed", { skip: process.platform !== "linux" && "an unattended round runs on Linux only" }, () => {
+test("an unattended build restart requires a changed boot and no unresolved direct build", { skip: process.platform !== "linux" && "an unattended round runs on Linux only" }, () => {
   const bench = resolve(import.meta.dirname, "..");
   const root = mkdtempSync(join(tmpdir(), "run-all-build-restart-"));
   try {
@@ -2006,7 +2007,10 @@ test("an unattended build restart refuses before Docker reset unless the boot ch
     const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
     const other = boot === "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" ? "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee" : "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
     const progressFile = join(here, "results-r1.progress");
-    for (const first of [boot, other]) {
+    const pending = join(here, "results", "r1", PENDING_DIRECT_BUILD);
+    mkdirSync(dirname(pending), { recursive: true });
+    for (const [first, direct] of [[boot, false], [other, true], [other, false]]) {
+      if (direct) writeFileSync(pending, "");
       writeFileSync(progressFile, `t boot\nt start build ${first}\nt build corten\n`);
       const child = spawnSync(process.execPath, [join(here, "run-all.mjs"), "r1", "10", "build", "build", "--unattended"], {
         cwd: here, encoding: "utf8", timeout: 20_000,
@@ -2015,7 +2019,23 @@ test("an unattended build restart refuses before Docker reset unless the boot ch
       });
       const progress = readFileSync(progressFile, "utf8");
       assert.ok(!existsSync(rebuilt), "the previously started app was not built again");
-      if (first === boot) {
+      if (direct) {
+        assert.equal(child.status, 1, child.stdout + child.stderr);
+        assert.match(child.stdout, /build container custody is unresolved/);
+        assert.ok(!existsSync(marker), "a known reboot of a journaled build does not settle a direct build");
+        assert.equal(readFileSync(pending, "utf8"), "");
+        const clearGuard = `${noPendingDirectBuild(join(here, "results"))}\nprintf cleared`;
+        const attempt = spawnSync("bash", ["-c", clearGuard], { encoding: "utf8" });
+        assert.equal(attempt.status, 4, attempt.stderr);
+        assert.equal(attempt.stdout, "");
+        rmSync(pending);
+        const otherRound = join(here, "results", ".other", PENDING_DIRECT_BUILD);
+        mkdirSync(dirname(otherRound));
+        symlinkSync(join(root, "not-created"), otherRound);
+        const dangling = spawnSync("bash", ["-c", clearGuard], { encoding: "utf8" });
+        assert.equal(dangling.status, 4, dangling.stderr);
+        rmSync(otherRound);
+      } else if (first === boot) {
         assert.equal(child.status, 1, child.stdout + child.stderr);
         assert.match(child.stdout, /stopped in its build step.*Docker build containers may still run/);
         assert.ok(!existsSync(marker), "no Docker command was reached");
@@ -2026,6 +2046,9 @@ test("an unattended build restart refuses before Docker reset unless the boot ch
         assert.ok(existsSync(marker), "reset was reached after a known different boot");
         assert.match(progress, / finished [a-f0-9]+\n$/);
         assert.equal(progress.split("\n").filter((line) => line.endsWith(`start build ${boot}`)).length, 1);
+        const attempt = spawnSync("bash", ["-c", `${noPendingDirectBuild(join(here, "results"))}\nprintf cleared`], { encoding: "utf8" });
+        assert.equal(attempt.status, 0, attempt.stderr);
+        assert.equal(attempt.stdout, "cleared");
       }
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
