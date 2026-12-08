@@ -1,14 +1,14 @@
-//! Corten's default HTTP/1.1 server connection. An app can select hyper's instead
-//! ([`crate::serve`]). Why Corten uses it:
+//! Corten's HTTP/1.1 server connection ([`crate::serve`]).
+//! Why Corten uses it:
 //! `docs/design.md#choice-own-http1`.
 //!
 //! [`serve`] is one connection: a loop that reads a request's head ([`head`]), calls the
 //! connection's service with it, reads the request's body as the app asks for it ([`body`]),
 //! writes the answer, and goes on to the next request, including on a kept HTTP/1.0 connection.
-//! A final 101 with the current request's switch takes the watched IO and unread bytes instead,
-//! once the request has ended and the answer is flushed. The service ([`crate::app::Connection`]),
-//! watched IO ([`crate::watch::Watched`]), connection cap, HTTP timeouts and shutdown are shared
-//! with the separately selected hyper path.
+//! A committed 101 or successful CONNECT takes the watched IO and unread bytes instead,
+//! once the request has ended and the answer is flushed. The test-only hyper reference
+//! uses the same router, connection cap, HTTP timeouts and shutdown policy but reads
+//! and writes its own wire bytes.
 //!
 //! **A request's body.** Where it ends is said by its head, read as hyper's server reads one
 //! ([`head::Framing`]), and found in the bytes by [`body::Decoder`]. The app is given what

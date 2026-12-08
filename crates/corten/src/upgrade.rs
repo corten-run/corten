@@ -868,7 +868,7 @@ fn rounds(state: &mut [u32; 5], words: &[u32; 20], k: u32, mix: impl Fn(u32, u32
 }
 
 /// The answer that switches the connection: a 101, from [`Upgrade::websocket`] or
-/// [`Upgrade::switch`]. On either connection its work starts only once the request's final
+/// [`Upgrade::switch`]. Its work starts only once the request's final
 /// response, after middleware, is this 101 and still selects what the helper selected:
 /// `websocket` alone for [`Upgrade::websocket`], and for [`Upgrade::switch`] the `Upgrade` the
 /// answer has when it is converted to a response (one set with [`Switch::header`] included). A
@@ -879,11 +879,8 @@ fn rounds(state: &mut [u32; 5], words: &[u32; 20], k: u32, mix: impl Fn(u32, u32
 /// replacing it with another response, starts nothing either. A rebuilt 101 that keeps every
 /// line and the extensions of this one is still this switch.
 ///
-/// The own connection ([`crate::serve`]) starts the work only once the 101 has gone
-/// through the transport. hyper's connection does too, except after a request body the handler
-/// dropped that hyper could not drain in its one attempt (a chunked one, or one of a length
-/// whose bytes had not all come): then it can start the work while the 101 waits, and lose the
-/// 101 if the transport's writes wait (`docs/design.md#limit-protocol-switch`).
+/// The connection starts the work only once the request's end is known and the 101 has been
+/// flushed through the transport (`docs/design.md#limit-protocol-switch`).
 pub struct Switch {
     res: Response,
     registered: Option<Registered>,

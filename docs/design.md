@@ -2039,7 +2039,8 @@ rules something out.
     rounds of 10, so the cycles do not tell the builds apart and the count does; no script in
     the repository drives either run); bet (no app serves `corten::Router` by a server that
     leaves the length of a body of known size unsaid; nothing here has counted what serves
-    Corten apps; at the time Corten's own loop used hyper's HTTP/1 server). Corten's encoder now supplies the exact length by Choice 78; platform, an accepted cost (migration step 1, the docs as
+    Corten apps; at the time Corten's loop used hyper's HTTP/1 server); reasoned (Corten's
+    encoder now supplies the exact length by Choice 78); platform, an accepted cost (migration step 1, the docs as
     read on 2026-11-13: a CloudWatch alarm on CloudFront's `5xxErrorRate` counts every `501`,
     since the metric has no dimension but `DistributionId` and `Region`
     ([Types of metrics for CloudFront](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/programming-cloudwatch-metrics.html)),
@@ -3634,8 +3635,8 @@ rules something out.
     told the same thing with either body: an answer of no bytes is refused as empty before
     whether it is held whole is read.
 
-    Stands on: verified (Corten supplies `Body::empty()` for a body with no length or length zero);
-    historical reference behavior (hyper serving HTTP/1.1: a request with no length or a length of zero,
+    Stands on: reasoned (Corten supplies `Body::empty()` for a body with no length or length zero);
+    platform (hyper's historical reference behavior serving HTTP/1.1: a request with no length or a length of zero,
     with `Expect: 100-continue` or asking to switch protocols as without, is handed on with a
     body that has ended, is no bytes long and has no channel to the connection behind it, and
     any other with one that has not ended, a chunked one whatever it holds); platform (RFC 9110,
@@ -14969,7 +14970,8 @@ rules something out.
     write by looking at what the client sent and can hold an answer back from a client that is
     waiting for it.
 
-    Stands on: maintainer decision (the prerelease waiver linked above); platform (RFC 9110
+    Stands on: value (one serving path and deliberate dependencies, with the maintainer's
+    prerelease waiver linked above); platform (RFC 9110
     9.3.6 and RFC 9112 6.3: an authority-form CONNECT with any
     successful status ends HTTP at the empty line; neither framing field is permitted;
     RFC 9931 section 8, which updates RFC 9112: a proxy closes a refused CONNECT without
@@ -15374,7 +15376,7 @@ rules something out.
     it has; a front end named above changes the case it writes a name in; hyper is fixed
     where the gate met it, which lets the gate send bodies over pipes that hold
     little; or hyper flushes a 101 before it fulfills the upgrade, which takes the sentence on
-    hyper's hand-over off [Limit 13](#limit-protocol-switch) once its fixed test reads so.
+    reference gate's list once its fixed test reads so.
 
     Last checked: 2026-12-08, native-only serving port on `fc9f13cc68`, the release waiver
     and the retained differential oracle. 2026-12-06 for authority-form CONNECT at `1fae14c577`: the paired wire tests

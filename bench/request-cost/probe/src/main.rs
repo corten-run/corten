@@ -457,14 +457,14 @@ async fn wait_for_quiet_timeout() -> &'static str {
     std::future::pending().await
 }
 
-#[cfg(feature = "own-http1")]
+#[cfg(any(feature = "own-http1", feature = "native-http1"))]
 #[corten::routes]
 mod fin_reply_routes {
     #[route("/wait", get = crate::wait_then_reply)]
     pub struct Wait;
 }
 
-#[cfg(feature = "own-http1")]
+#[cfg(any(feature = "own-http1", feature = "native-http1"))]
 async fn wait_then_reply(ended: corten::ConnectionInfo<std::sync::Arc<tokio::sync::Notify>>) -> &'static str {
     ended.0.notified().await;
     // Also stay pending for a poll if the transport already saw EOF before this handler starts.
