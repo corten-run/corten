@@ -1153,7 +1153,7 @@ impl Stream {
     }
 
     /// Whether Corten's own HTTP/1.1 connection handed this stream off, not hyper's.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn is_own(&self) -> bool {
         matches!(self.0, StreamIo::Native(_))
     }
