@@ -449,7 +449,7 @@ test("turnover figures include the other threads' instructions, allocations and 
   const calls = await running("count.mjs", ["--cases", "close", "--json", "--allocations"], { ...asked, STAND_IN_REQUIRE_PACE: "160" });
   assert.equal(calls.status, 0, calls.stderr);
   assert.deepEqual(JSON.parse(calls.stdout), {
-    kind: "allocations", case: "close", depth: 1, requests: 1000, allocations: 17_000, frees: 1000,
+    kind: "allocations", case: "close", depth: 1, requests: 1000, connection: "historical", allocations: 17_000, frees: 1000,
     calls: { malloc: 17_000, free: 1000 }, serving: { allocations: 16_000, frees: 0, calls: { malloc: 16_000 } }, others: { allocations: 1000, frees: 1000 },
     watchFrees: { warm: 240, counted: 1000 },
     watchProfiles: {
