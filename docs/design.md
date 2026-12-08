@@ -13084,17 +13084,17 @@ rules something out.
     Building or converting a `Switch` starts nothing; it registers the work with the request's
     offer, and conversion adds the marker with the selection, so either may happen on any
     thread. Middleware runs after both, so neither can know the final response. The work starts
-    where that response is handed to the connection: the own connection's final-response
-    check, and on hyper's connection the future whose output hyper is given, `watch::Answer`.
-    Only the switch-off connection waits on hyper's `OnUpgrade`, which hyper can fulfill on
-    an ordinary close of a connection whose upgrade
+    at Corten's final-response check. The former hyper serving path used `watch::Answer` to
+    inspect the response before returning it to hyper. The test oracle retains that reference
+    behavior, waiting on hyper's `OnUpgrade`, which hyper can fulfill on an ordinary close of
+    a connection whose upgrade
     went unused. hyper 1.12 also fulfills it, dropping a 101 still in its write buffer, once a
     body the handler dropped has closed its read side: hyper makes one attempt to drain a
     dropped body and closes its read side whenever that attempt does not reach the body's end,
     whatever the framing (a chunked body, read by the fixed test before this round, and one of
     a length whose bytes had not all come when the handler answered, read by the same test
-    since). So the work there can start before the 101 is sent or without it, as on `main`,
-    which waits on the same handle ([Limit 13](#limit-protocol-switch)). That future holds the request's offer and drops it, with any work and handle
+    since). So reference work can start before the 101 is sent or without it. That future
+    holds the request's offer and drops it, with any work and handle
     left in it, when hyper drops the future after its answer, so a dropped or replaced
     `Switch`, an ordinary response, an error or a panic starts no work, even where middleware
     kept the marker. The own connection does not expose `OnUpgrade`.
@@ -15541,7 +15541,7 @@ rules something out.
     default features, 705 listed (230, 1 of them held by a replay, 8, 59, 288 and 120; 40
     refusals replayed), the set now pinned without `compress`, none failed in either;
     2026-12-02, the hosted request-cost count of `f4caf8036` against `main` at `31f71a87f`,
-    which meets the Revisit-when condition above for a count with the switch off more than 48 instructions
+    which met the former revisit condition for a count with the switch off more than 48 instructions
     from `main`: `switch` counts 58 fewer (42,394 and 42,336; 95 fewer against `66beb9449` at
     an earlier head of the same change), and every other case with the switch off 5 to 17
     more. A fall leaves what the switch-off path costs no higher, so the Choice stands, and
