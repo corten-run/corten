@@ -1,9 +1,9 @@
 // Bounded app-local correctness proof. The oracle is used only after actual browser capture.
 import assert from 'node:assert/strict';
 import { chromium } from '@playwright/test';
-import { writeFile } from 'node:fs/promises';
 import { createLiveWorkload, validateLiveCapture, liveCaptureSchema, liveContracts } from '../../../../workloads/live.mjs';
 import { wireEvents, wireSnapshots, wireResources, wireResumes, reverbEvents } from '../wire.mjs';
+import { writeBrowserReceipt } from './browser-receipt.mjs';
 
 const base = process.argv[2];
 assert.ok(base, 'native app URL required');
@@ -113,8 +113,4 @@ try {
     } finally { clearTimeout(deadline); await context.close(); }
   }
 } finally { await browser.close(); }
-if (profile === 'bounded') await writeFile(new URL('./receipts/browser-raw.jsonl', import.meta.url), receipts.flatMap(({ scenario, settings, capture, network }) => [
-  JSON.stringify({ kind: 'case', scenario, settings, schema: capture.schema, contract: capture.contract }),
-  ...capture.records.map(record => JSON.stringify({ kind: 'application-record', scenario, record })),
-  ...network.map(record => JSON.stringify({ kind: 'native-network-record', scenario, record })),
-]).join('\n') + '\n');
+if (profile === 'bounded') await writeBrowserReceipt(receipts);
