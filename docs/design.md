@@ -11993,9 +11993,9 @@ rules something out.
     whenever unread input is buffered, even if all it holds is an incomplete head.
 
     An answer marked with a version HTTP/1.1 cannot say (`Version::HTTP_09`, `Version::HTTP_3`)
-    is marked HTTP/1.1 in one place Corten's connection (and hyper's reference in tests) takes
-    every answer through, the future it
-    comes back by (`watch::Answer`), with a `debug!` as hyper's for HTTP/2: an answer's version
+    is marked HTTP/1.1 by one function, `watch::said_as_http11`, which the future every answer
+    comes back by calls on Corten's connection (`watch::Answer`) and in tests on hyper's
+    reference (`ReferenceAnswer`), with a `debug!` as hyper's for HTTP/2: an answer's version
     is a marker, and hyper's encoder writes one marked HTTP/2 as HTTP/1.1 and panics at any
     version but HTTP/1.0 and HTTP/1.1. This only normalizes the marker before the answer is
     encoded; the encoding that follows is the one an answer marked HTTP/1.1 gets. An ordinary
@@ -12596,9 +12596,9 @@ rules something out.
     chunk's size, and a CR alone in a trailer and where the body's last line should be; a
     chunk longer than its size is refused where its CR should be. Behind the chunk of
     size zero come the trailers, kept until the empty line that ends the body: fewer bytes of
-    them than the app lets a head be (`App::max_request_head`, which Corten gives hyper for
-    both) and 100 lines at the most, and a trailer `httparse` does not take for a header line
-    (a space before its colon, a folded one, one with no colon) is refused. A body that is
+    them than the app lets a head be (`App::max_request_head`, which the test reference gives
+    hyper for both) and 100 lines at the most, and a trailer `httparse` does not take for a
+    header line (a space before its colon, a folded one, one with no colon) is refused. A body that is
     refused fails the app's read with hyper's own words (`error reading a body from
     connection`), the app answers what it answers to that (a 400 from `Json`, `Form`, `String`
     and `Bytes`), and the connection is closed behind the answer, since where the next request

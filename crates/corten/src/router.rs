@@ -1232,7 +1232,8 @@ impl Future for RouterFuture {
 
     // Always, not left to the compiler: when it had two callers, the future of hyper's connection
     // and the one of Corten's own (`crate::h1`), the compiler kept it a function of its own, which
-    // cost a request 34 instructions it does not cost inlined (docs/design.md#choice-own-http1).
+    // cost a request on hyper's connection 34 instructions it did not cost inlined
+    // (docs/design.md#choice-own-http1).
     // Test builds still have both callers, through hyper's reference connection.
     #[inline(always)]
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {

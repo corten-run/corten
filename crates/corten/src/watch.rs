@@ -487,8 +487,8 @@ pub(crate) struct Answer<F> {
 
 /// Returns HTTP/1.1 for an answer of a version HTTP/1.1 cannot say (HTTP/0.9, HTTP/3), as hyper writes
 /// one marked HTTP/2, with a `debug!` as hyper's for that: an answer's version is a marker, and
-/// Corten's connection (and hyper's reference in tests) writes it as HTTP/1.1, or as HTTP/1.0 to
-/// an HTTP/1.0 request.
+/// Corten's connection (and hyper's reference in tests) writes it as HTTP/1.1, or an ordinary
+/// reply to an HTTP/1.0 request as HTTP/1.0.
 #[cold]
 #[inline(never)]
 pub(crate) fn said_as_http11(version: http::Version) -> http::Version {
@@ -509,7 +509,8 @@ where
             Err(never) => match never {},
         };
         // hyper writes an answer marked HTTP/2 as HTTP/1.1 and panics at any version but these
-        // three, so Corten's connection and hyper's reference in tests are given one of them.
+        // three; Corten's connection is given one of them as well, as hyper's reference in tests
+        // is by its own future (`ReferenceAnswer`).
         let version = res.version();
         if !matches!(version, http::Version::HTTP_10 | http::Version::HTTP_11 | http::Version::HTTP_2) {
             *res.version_mut() = said_as_http11(version);

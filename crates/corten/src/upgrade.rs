@@ -468,8 +468,8 @@ enum Registered {
 /// since every line the rule names is compared on the final answer against the selection and
 /// against the request as it came over the wire ([`Offer::accepts`]); one that changes any of
 /// them starts nothing. A 101 with a helper's marker (Corten's, or in tests that of hyper's
-/// reference connection) that does not commit its own request's switch is an empty 500 that
-/// closes, on Corten's connection and on the reference ([`has_commit`]). One that
+/// reference connection) that does not commit its own request's switch starts nothing and is
+/// replaced with a refusal ([`has_commit`]). One that
 /// carries its own connection's valid marker and also a marker of the other connection's kind
 /// commits by its own; the foreign marker authorizes nothing and starts nothing.
 #[derive(Clone)]
@@ -634,8 +634,8 @@ impl Drop for Offered {
 }
 
 /// Whether a 101 carries a helper's marker (Corten's, or in tests that of hyper's reference
-/// connection): its access event waits for
-/// the connection, which sends it as this request's switch or replaces it ([`Commit`]).
+/// connection): on HTTP/1.1 its access event waits for the connection, which sends it as this
+/// request's switch or replaces it ([`Commit`]).
 pub(crate) fn has_commit<B>(res: &http::Response<B>) -> bool {
     #[cfg(test)]
     if res.extensions().get::<HyperCommit>().is_some() {
