@@ -1,1 +1,1 @@
-- Fullstack Browser saved replay on Windows checks reparse points as it lists evidence files instead of looking up every file twice. [Browser evidence issue](https://github.com/corten-run/corten/issues/2349).
+- Fullstack Browser saved replay on Windows checks reparse points as it lists evidence files instead of looking up every file twice. [#2349 Fullstack Browser r122 exhausts the 50,000-file native evidence budget](https://github.com/corten-run/corten/issues/2349).
