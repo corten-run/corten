@@ -37,7 +37,7 @@ import { allocatorCalls, nonRequestCalls } from "./allocations.mjs";
 import { COUNTED, WARM, each, median, sent } from "./figures.mjs";
 import { WithoutOwnHttp1, connect, counted, send, sendEach, start } from "./probe.mjs";
 import { historicalExpected } from "./release-differences.mjs";
-import { cases, countCases, screenDocument, unexpectedScreenDocument } from "./requests.mjs";
+import { cases, countCases, recorded, screenDocument, unexpectedScreenDocument } from "./requests.mjs";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -214,13 +214,16 @@ function writeAnswer(directory, file, bytes) {
 /** @param {string} directory @param {string} name */
 async function capture(directory, name) {
   const { configuration, hosts, own, accessLog, turnover } = /** @type {typeof cases[string]} */ (cases[name]);
+  const expected = historical.get(name);
   const deadline = AbortSignal.timeout(CAPTURE_MS);
   let probe;
   try {
     probe = await start(binary, configuration, { cpu, port, hosts, own, strict, accessLog, deadline });
     let bytes;
     if (turnover) {
-      bytes = await sendEach(name, port, 3, CAPTURE_MS, { deadline });
+      bytes = await sendEach(name, port, 3, CAPTURE_MS, {
+        deadline, check: expected && ((caseName, answer) => recorded(caseName, answer, expected)),
+      });
     } else {
       const connection = await connect(name, port, undefined, deadline);
       try {
@@ -229,7 +232,7 @@ async function capture(directory, name) {
           const wrong = unexpectedScreenDocument(await connection.answer());
           if (wrong) throw new Error(`screen-json document control: ${wrong}`);
         }
-        bytes = await send(connection, name, 3, 1, undefined, historical.get(name));
+        bytes = await send(connection, name, 3, 1, undefined, expected);
         await connection.finishCapture();
       } finally {
         connection.socket.destroy();

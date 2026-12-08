@@ -153,6 +153,42 @@ test("the historical release oracle cannot be used for strict pipelining", () =>
   assert.equal(result.stdout, "");
 });
 
+test("release turnover capture and counting require the selected historical answer", { skip }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "request-cost-historical-turnover-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const name = "connect-tunnel";
+  const caseArgs = ["--cases", name];
+  const historical = ["--historical-v031", name];
+  const capture = ["--answers", directory, "--answer-digests", "capture"];
+  const reading = ["--reps", "1", "--json"];
+  const old = { STAND_IN_CONNECT: "old" };
+  const current = { STAND_IN_CONNECT: "current" };
+  const path = join(directory, `${name}.http`);
+
+  const captured = await running("count.mjs", [...caseArgs, ...historical, ...capture], old);
+  assert.equal(captured.status, 0, captured.stderr);
+  const bytes = readFileSync(path);
+  assert.match(bytes.latin1Slice(), /^HTTP\/1\.1 404 Not Found/);
+  assert.equal(captured.stdout, `capture ${name}.http ${createHash("sha256").update(bytes).digest("hex")}\n`);
+  assert.deepEqual(captured.connections?.map((rows) => rows.length), [1, 1, 1]);
+
+  const wrongCapture = await running("count.mjs", [...caseArgs, ...historical, ...capture], current);
+  assert.equal(wrongCapture.status, 1, wrongCapture.stderr);
+  assert.equal(wrongCapture.stdout, "");
+  assert.equal(existsSync(path), false);
+  for (const { options, fixture } of [{ options: historical, fixture: current }, { options: [], fixture: old }]) {
+    const wrongCount = await running("count.mjs", [...caseArgs, ...options, ...reading], fixture);
+    assert.equal(wrongCount.status, 1, wrongCount.stderr);
+    assert.equal(wrongCount.stdout, "");
+  }
+  const counted = await running("count.mjs", [...caseArgs, ...historical, ...reading], old);
+  assert.equal(counted.status, 0, counted.stderr);
+  assert.equal(JSON.parse(counted.stdout).case, name);
+  const stock = await running("count.mjs", [...caseArgs, ...capture], current);
+  assert.equal(stock.status, 0, stock.stderr);
+  assert.match(readFileSync(path, "latin1"), /^HTTP\/1\.1 501 Not Implemented/);
+});
+
 test("strict pipelining readings are distinct and require the probe to acknowledge the setting", { skip }, async () => {
   const options = ["--strict-pipelining", "--cases", "pipeline-own", "--depth", "16", "--json"];
   const measured = await running("count.mjs", options);

@@ -620,7 +620,7 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
     const OLD: &str = "GET /case HTTP/1.0\r\nhost: localhost\r\n\r\n";
     const OLD_KEPT: &str = "GET /case HTTP/1.0\r\nhost: localhost\r\nconnection: keep-alive\r\n\r\n";
     const UPGRADE: &str = "GET /case HTTP/1.1\r\nhost: localhost\r\nconnection: upgrade\r\nupgrade: test\r\n\r\n";
-    const TUNNEL: &str = "CONNECT /case HTTP/1.1\r\nhost: localhost\r\n\r\n";
+    const TUNNEL: &str = "CONNECT localhost:443 HTTP/1.1\r\nhost: localhost\r\n\r\n";
     /// What the route writes on the connection it is switched to, then shuts it.
     const SWITCHED: &[u8] = b"switched";
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -631,7 +631,6 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
         HelperSwitch,
         RawSwitch,
         Tunnel,
-        RefusedTunnel,
     }
     /// What a connection did with an answer: the bytes it sent, how often it shut its transport
     /// down, the access events and the warnings and errors logged.
@@ -684,7 +683,7 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
                     } else {
                         crate::router::any(move |mut req: Request<Body>| {
                             ran.lock().unwrap().push("case");
-                            let mut response = if matches!(then, Then::RawSwitch | Then::Tunnel) {
+                            let mut response = if then == Then::RawSwitch {
                                 let on = hyper::upgrade::on(&mut req);
                                 let switched = switched.clone();
                                 tokio::spawn(async move {
@@ -720,6 +719,25 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
                     .route("/case", case)
                     .route("/after", tagged_route("after"));
                 let app = App::new(Routes::from(table)).own_http1(own).max_request_head(HEAD_LIMIT).access_log(true);
+                let app = if then == Then::Tunnel {
+                    let (ran, switched) = (ran.clone(), switched.clone());
+                    app.connect(move |mut req: Request<Body>| {
+                        ran.lock().unwrap().push("case");
+                        let on = crate::upgrade::on(&mut req);
+                        let switched = switched.clone();
+                        tokio::spawn(async move {
+                            let mut io = on.await.unwrap();
+                            switched.fetch_add(1, Relaxed);
+                            io.write_all(SWITCHED).await.unwrap();
+                            io.shutdown().await.unwrap();
+                        });
+                        let mut response = reply("case", Body::empty());
+                        *response.version_mut() = version;
+                        ready(response)
+                    })
+                } else {
+                    app
+                };
                 let shut = Arc::new(AtomicUsize::new(0));
                 let wrap = {
                     let shut = shut.clone();
@@ -731,11 +749,7 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
                 connect.send(io).unwrap();
                 logged.0.lock().unwrap().clear();
                 let panics = PANICS.get();
-                let (status, then) = match then {
-                    Then::Tunnel if own => (501, Then::RefusedTunnel),
-                    Then::ReplacedInformational => (500, then),
-                    _ => (status, then),
-                };
+                let status = if then == Then::ReplacedInformational { 500 } else { status };
                 // hyper writes its replacement as HTTP/1.1; Corten's own connection, in the request's version.
                 let minor = if own && then == Then::ReplacedInformational { 0 } else { minor };
                 let after = if matches!(then, Then::HelperSwitch | Then::RawSwitch | Then::Tunnel) { "" } else { AFTER };
@@ -758,11 +772,8 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
                 );
                 let named =
                     |name| head.headers.iter().filter(move |line| line.name.eq_ignore_ascii_case(name)).map(|line| line.value);
-                if matches!(then, Then::RefusedTunnel | Then::ReplacedInformational) {
+                if then == Then::ReplacedInformational {
                     assert!(named("x-reply-tag").next().is_none(), "{scenario:?}: {head:?}");
-                    if then == Then::RefusedTunnel {
-                        assert!(named("connection").eq([b"close".as_slice()]), "{scenario:?}: {head:?}");
-                    }
                     assert!(named("content-length").eq([b"0".as_slice()]), "{scenario:?}: {head:?}");
                 } else {
                     assert!(named("x-reply-tag").eq([b"case".as_slice()]), "{scenario:?}: {head:?}");
@@ -780,11 +791,6 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
                     Then::HelperSwitch | Then::RawSwitch | Then::Tunnel => {
                         assert_eq!(rest, SWITCHED, "{scenario:?}; the route's bytes through the switched connection");
                         assert_eq!(switched.load(Relaxed), 1, "{scenario:?}; the route's upgrade future given the socket");
-                    }
-                    Then::RefusedTunnel => {
-                        assert!(rest.is_empty(), "{scenario:?}; no body or further reply: {rest:?}");
-                        assert_eq!(switched.load(Relaxed), 0, "{scenario:?}; the route did not get the socket");
-                        assert_eq!(shut.load(Relaxed), 1, "{scenario:?}; the transport shut down");
                     }
                 }
                 let ran = ran.lock().unwrap().clone();
@@ -808,9 +814,10 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
                         assert!(seen.others.is_empty(), "{scenario:?}; no warning or error: {:?}", seen.others);
                     }
                     let case = format!(" status={status}");
+                    let path = if then == Then::Tunnel { "path=\"\"" } else { "path=\"/case\"" };
                     assert!(
                         seen.access.iter().any(|(level, _, line)| *level == tracing::Level::INFO
-                            && line.contains("path=\"/case\"")
+                            && line.contains(path)
                             && line.contains(&case)),
                         "{scenario:?}; the answer's access event: {:?}",
                         seen.access

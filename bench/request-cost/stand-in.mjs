@@ -50,6 +50,7 @@
 //   STAND_IN_CAPTURE_LOG         append the configurations and modes started to this file
 //   STAND_IN_OPTIONS            serve the OPTIONS * 204; trailing adds bytes and stall waits on EOF
 //   STAND_IN_OPTIONS_FIN        in stall mode, record reply count at the client's FIN
+//   STAND_IN_CONNECT            old or current response for the release turnover control
 import { once } from "node:events";
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
 import net from "node:net";
@@ -83,6 +84,7 @@ function serve() {
   const trace = process.env.STAND_IN_MISSING_RESET && options.find((arg) => arg.startsWith("--log-file="))?.slice("--log-file=".length);
   if (trace) writeFileSync(trace, "");
   const hang = configuration === "switch" && process.env.STAND_IN_HUNG_TURNOVER;
+  const connectAnswer = configuration === "api" && process.env.STAND_IN_CONNECT;
   if (process.env.STAND_IN_CAPTURE_LOG) appendFileSync(process.env.STAND_IN_CAPTURE_LOG, `${configuration} ${process.env.PROBE_OWN_HTTP1 ? "on" : "off"}\n`);
   writeFileSync(
     join(/** @type {string} */ (state), "started.json"),
@@ -113,7 +115,7 @@ function serve() {
   let missingPause = false;
   let pending = 0;
   let forgotten = 0;
-  if (out && (configuration === "switch" || trace)) {
+  if (out && (configuration === "switch" || connectAnswer || trace)) {
     setInterval(() => {
       const delay = process.env.STAND_IN_DELAY_WATCHES;
       if (delay && delay === ["warm", "counted"][parts.length]) return;
@@ -230,6 +232,17 @@ function serve() {
         const first = /** @type {string} */ (head.split("\r\n")[0]);
         const http10 = first.endsWith(" HTTP/1.0");
         const line = first.replace(/ HTTP\/1\.[01]$/, "");
+        if (line.startsWith("CONNECT ") && connectAnswer) {
+          const old = connectAnswer === "old";
+          const status = old ? "404 Not Found" : "501 Not Implemented";
+          const body = old ? '{"title":"Not Found","status":404}' : "Not implemented.";
+          const type = old ? "content-type: application/problem+json\r\n" : "";
+          part.closed += 1;
+          pending += 1;
+          release();
+          socket.end(`HTTP/1.1 ${status}\r\n${type}content-length: ${body.length}\r\nconnection: close\r\n\r\n${body}`, "latin1");
+          return;
+        }
         if (configuration === "api" && line === "OPTIONS *" && process.env.STAND_IN_OPTIONS) {
           options += 1;
           socket.write("HTTP/1.1 204 No Content\r\nallow: GET,HEAD,POST,OPTIONS\r\n\r\n", "latin1");

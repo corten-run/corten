@@ -759,14 +759,14 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     launchHostKey(local, state);
     return result;
   }
-  const transport = async (binary, args, timeout, allowFail, deferCleanup, checkTransfer, startupProbe = false) => {
+  const transport = async (binary, args, timeout, allowFail, deferCleanup, withTransfer, startupProbe = false) => {
     await own(); requireMarkerState(); assert.ok(state.id && state.ip, "bound host required");
     const mixedRecovery = state.group === "mixed-production" && (options.cancelMixedWait || options.retireFailedNative && !groupedPreplan);
     const pinnedKey = mixedRecovery ? mixedWait.knownHostsSha256 : options.r21MeasuredCheckout ? recoveryApproval.knownHostsSha256 : undefined;
     if (pinnedKey) assert.equal(fileHash(join(local, "known_hosts")), pinnedKey, "native host keys changed");
     if (existsSync(join(local, "known_hosts"))) regular(join(local, "known_hosts"), 1024 * 1024);
     let startedAtMs;
-    const invoke = (hostOptions) => {
+    const invoke = (hostOptions, checkTransfer) => {
       requireMarkerState();
       checkTransfer?.(true);
       let registration;
@@ -802,13 +802,17 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
       startedAtMs = Date.now();
       return execute(binary, [...hostOptions, ...args], timeout, allowFail, undefined, undefined, registration);
     };
-    const result = !pinnedKey && state.launchHostKeySha256 ? await usingLaunchHostKey(invoke, deferCleanup)
-      : await invoke(pinnedKey ? [...pinnedHostOptions(join(local, "known_hosts")), ...sshLimits] : sshOptions);
-    if (pinnedKey) assert.equal(fileHash(join(local, "known_hosts")), pinnedKey, "native host keys changed during transport");
-    return { ...result, startedAtMs };
+    const send = async (checkTransfer) => {
+      const result = !pinnedKey && state.launchHostKeySha256
+        ? await usingLaunchHostKey((hostOptions) => invoke(hostOptions, checkTransfer), deferCleanup)
+        : await invoke(pinnedKey ? [...pinnedHostOptions(join(local, "known_hosts")), ...sshLimits] : sshOptions, checkTransfer);
+      if (pinnedKey) assert.equal(fileHash(join(local, "known_hosts")), pinnedKey, "native host keys changed during transport");
+      return { ...result, startedAtMs };
+    };
+    return withTransfer ? withTransfer(send) : send();
   };
   const ssh = (script, timeout = 60000, allowFail = false, deferCleanup) => transport("ssh", [`root@${state.ip}`, script], timeout, allowFail, deferCleanup);
-  const scp = (from, to, checkTransfer) => transport("scp", ["-q", from, to], 15 * 60000, undefined, undefined, checkTransfer);
+  const scp = (from, to, withTransfer) => transport("scp", ["-q", from, to], 15 * 60000, undefined, undefined, withTransfer);
   async function waitForSsh() {
     const windowMs = 120000, spacingMs = 5000, attempts = windowMs / spacingMs;
     let previous = now(); const deadline = previous + windowMs;
@@ -2266,20 +2270,22 @@ else ${pack}; fi` : pack, 11 * 60000);
             };
             checkObservation();
           }
-          // Reserve the destination before SCP, so a crash cannot make it look retryable.
-          const transfer = async (checkDestination) => {
-            const custody = checkDestination && ((empty) => {
-              checkCollectionLock?.(); requireMarkerState(); checkObservation?.(); checkDestination(empty);
-            });
-            await scp(`root@${state.ip}:/bench/results.tgz`, download, custody);
-            custody?.();
-            durableCopy(download, `${archive}.synced`, hash, { archive, check: custody });
-            checkCollectionLock?.();
-          };
-          if (checkCollectionLock || markerStateBytes) {
-            checkCollectionLock?.(); requireMarkerState();
-            await withReservedDownload(download, transfer);
-          } else { durable(download, ""); await transfer(); }
+          // Reserve after the host lookup, but before staging or sending the transfer.
+          await scp(`root@${state.ip}:/bench/results.tgz`, download, async (send) => {
+            const transfer = async (checkDestination) => {
+              const custody = checkDestination && ((empty) => {
+                checkCollectionLock?.(); requireMarkerState(); checkObservation?.(); checkDestination(empty);
+              });
+              await send(custody);
+              custody?.();
+              durableCopy(download, `${archive}.synced`, hash, { archive, check: custody });
+              checkCollectionLock?.();
+            };
+            if (checkCollectionLock || markerStateBytes) {
+              checkCollectionLock?.(); requireMarkerState();
+              await withReservedDownload(download, transfer);
+            } else { durable(download, ""); await transfer(); }
+          });
           state.archiveSha256 = hash;
           verifyArchive(); checkCollectionLock?.(); save();
         } else verifyArchive();

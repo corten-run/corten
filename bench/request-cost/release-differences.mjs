@@ -75,8 +75,9 @@ export function differences(identity) {
 
 export function historicalExpected(name) {
   const row = cases[name];
-  assert.ok(prior.has(name) && row && !row.own && !row.turnover && !row.afterPost && !row.before && !row.split &&
-    !row.hosts && !row.accessLog, `${name}: the release oracle only handles known ordinary kept requests`);
+  const turnover = name === "connect-tunnel" || name === "connect-portless" ? "close" : undefined;
+  assert.ok(prior.has(name) && row && !row.own && row.turnover === turnover && !row.afterPost && !row.before && !row.split &&
+    !row.hosts && !row.accessLog, `${name}: unexpected request shape for this release oracle`);
   return { ...row, ...prior.get(name).expected };
 }
 

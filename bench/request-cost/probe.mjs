@@ -349,8 +349,8 @@ export async function send(connection, name, count, depth = 1, reads, expected) 
 
 /** Each request opens a socket: receive the complete answer through server EOF, or reset after the upload prefix or a whole kept answer.
  * @param {string} name @param {number} port @param {number} count @param {number} [patience]
- * @param {{ deadline?: AbortSignal, pace?: typeof TURNOVER_ALLOCATION_PACE, resetRead?: (signal: AbortSignal) => Promise<void>, headRead?: (socket: net.Socket) => Promise<void>, firstRead?: (socket: net.Socket) => Promise<void>, heldFin?: {waiting(signal: AbortSignal): Promise<void>, drained(signal: AbortSignal): Promise<void>} }} [how] */
-export async function sendEach(name, port, count, patience = 30_000, { deadline, pace, headRead, firstRead, heldFin, resetRead } = {}) {
+ * @param {{ deadline?: AbortSignal, check?: typeof recorded, pace?: typeof TURNOVER_ALLOCATION_PACE, resetRead?: (signal: AbortSignal) => Promise<void>, headRead?: (socket: net.Socket) => Promise<void>, firstRead?: (socket: net.Socket) => Promise<void>, heldFin?: {waiting(signal: AbortSignal): Promise<void>, drained(signal: AbortSignal): Promise<void>} }} [how] */
+export async function sendEach(name, port, count, patience = 30_000, { deadline, check = recorded, pace, headRead, firstRead, heldFin, resetRead } = {}) {
   const { request: wire, afterPost, quiet, replyAfterFin, discardUpload, closingDrain, bodyReset, stalledOffer } = /** @type {typeof cases[string]} */ (cases[name]);
   const upload = discardUpload ? abandonedUpload(port, true) : bodyReset ? resetUpload(port) : undefined;
   const request = upload ? Buffer.alloc(0) : wire(port);
@@ -415,7 +415,7 @@ export async function sendEach(name, port, count, patience = 30_000, { deadline,
       if (await gone) throw new Error(`${name}: the probe connection did not close cleanly`);
       await heldFin?.drained(signal);
       const answer = Buffer.concat(chunks, size);
-      const { why, bytes: same } = recorded(name, answer);
+      const { why, bytes: same } = check(name, answer);
       if (why) throw new Error(`${name}: ${why}\n${answer.subarray(0, 400).latin1Slice()}`);
       first ??= same;
       if (!same.equals(first)) throw new Error(`${name}: an answer different from the first`);
@@ -497,8 +497,11 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
       await observed.through(prior + head + first, 30_000);
       prior += head + first + tail;
     } : undefined;
+    /** @type {typeof recorded | undefined} */
+    const check = expected && ((caseName, answer) => recorded(caseName, answer, expected));
     const requests = (/** @type {number} */ count, /** @type {typeof TURNOVER_ALLOCATION_PACE | undefined} */ pace = undefined) =>
-      connection ? send(connection, name, count, depth, reads, expected) : sendEach(name, port, count, undefined, { pace, headRead, firstRead, heldFin, resetRead });
+      connection ? send(connection, name, count, depth, reads, expected)
+        : sendEach(name, port, count, undefined, { check, pace, headRead, firstRead, heldFin, resetRead });
     await requests(WARM);
     if (turnover) await sleep(TURNOVER_SETTLE_MS);
     const began = performance.now();
