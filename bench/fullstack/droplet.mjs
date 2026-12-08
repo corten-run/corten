@@ -62,7 +62,7 @@ import { checkCountCollection, countFinish, COUNT_OUTPUT, COUNT_RECEIPT, syncDir
 import { ARCHIVE, pack } from "./pack.mjs";
 import { live } from "../live/apps.mjs";
 import { passesOf } from "./passes.mjs";
-import { browserSuite, clearAfterCustody, currentRoundLog, fixtureError, hostOnlyFile, hoursFor, launchLock, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, roundNameError, roundOutputTarArgs, parseSnapshot, snapshotsEnded, startSettled, startUnit, steps, takeLaunch, unit, unitSnapshot, uploadedSourceDirty } from "./round.mjs";
+import { browserSuite, clearAfterCustody, currentRoundLog, fenceResumeLog, fixtureError, hostOnlyFile, hoursFor, launchLock, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, roundNameError, roundOutputTarArgs, parseSnapshot, snapshotsEnded, startSettled, startUnit, steps, takeLaunch, unit, unitSnapshot, uploadedSourceDirty } from "./round.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../..");
@@ -588,17 +588,20 @@ const launch = async () => {
       harden: `node harden.mjs ${only ? only.join(",") : "all"} ${round} && echo all done`,
     }[suite];
     const script = `/bench/round-${round}.sh`;
-    await custodyStep(() => retry(3, () => remote(owns + "\n" + [
+    const configureRound = () => remote(owns + "\n" + [
       // The matched tier's edge has cores 4-9, so its round needs 16 vCPUs, or k6 gets too few.
       write(script, `cd ${suiteDir}\n${edged ? 'if [ "$(nproc)" -lt 16 ]; then echo "round failed: the matched tier needs 16 vCPUs (the edge on 4-9, k6 on 10 and up), this host has $(nproc)"; exit 1; fi\n' : ""}export ${env}\n${command}\n`),
       // The full comparison's calls have their own limits and its builds a budget (round.mjs: they
       // fit in hoursFor(passes) together); the unit's limit is a backstop. live and browser take about an hour.
       write(`/etc/systemd/system/${unitName}.service`, unit({ description: `corten benchmark round ${round} (${suite})`, script, log, atBoot: suite === "fullstack", hours: suite === "fullstack" ? hoursFor(passes) : suite === "harden" ? 5 : 3 })),
-      // A new round starts a new log; one going on from a step keeps it.
-      from ? `touch ${log}` : `: > ${log}`,
+      // A resumed unit may start at boot before the explicit start call.
+      from ? fenceResumeLog(lock, token, log) : `: > ${log}`,
       "systemctl daemon-reload",
       suite === "fullstack" ? `systemctl enable --quiet ${unitName}` : "true",
-    ].join(" && "), 2), lockLost));
+    ].join(" && "), 2);
+    // After an unacknowledged enable the unit could have run on reboot. Do not append
+    // another boundary after output that may already belong to this resume.
+    await custodyStep(async () => from ? configureRound() : retry(3, configureRound, lockLost));
     // The start runs once, under the same flock as the other steps, after the lock check (round.mjs,
     // startUnit), and says it has settled only when systemctl's start succeeded. Any other return
     // may only have lost systemd's reply while the job goes on, and nothing read afterwards can tie
@@ -609,7 +612,7 @@ const launch = async () => {
     // as a started round is, and collected from or destroyed only once the watch has seen it end. A
     // lost lock (exit 4) started nothing, and is refused (custodyRefused).
     mayDestroy = false;
-    const begun = remote(startUnit(lock, token, unitName, from ? log : undefined), 2, { quiet: true, allowFail: true });
+    const begun = remote(startUnit(lock, token, unitName), 2, { quiet: true, allowFail: true });
     const out = String(begun.stdout ?? "");
     if (begun.status !== 0 && !lockLost(begun) && startSettled(out)) {
       process.stdout.write(out);

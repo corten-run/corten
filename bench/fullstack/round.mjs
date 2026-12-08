@@ -551,6 +551,15 @@ export const takeLaunch = (lock, token) => [
 
 const resumeLogBoundary = "\n--- corten-bench standalone resume ---\n";
 
+/** Fence the old log before enabling a resumed unit, which may first start at boot. */
+export const fenceResumeLog = (/** @type {string} */ lock, /** @type {string} */ token, /** @type {string} */ log) => [
+  "{",
+  ownsLaunch(lock, token),
+  `(printf %s ${quote(resumeLogBoundary)} >> ${quote(log)} && sync -d -- ${quote(log)}) || { echo "could not save the resume log boundary; the unit is not enabled" >&2; exit 4; }`,
+  ownsLaunch(lock, token),
+  "}",
+].join("\n");
+
 /** @param {string} log */
 export const currentRoundLog = (log) => {
   const from = log.lastIndexOf(resumeLogBoundary);
@@ -568,14 +577,9 @@ export const currentRoundLog = (log) => {
  * @param {string} lock
  * @param {string} token
  * @param {string} unitName
- * @param {string} [resumeLog] - Keep the earlier log, but fence it off before starting.
  */
-export const startUnit = (lock, token, unitName, resumeLog) => [
+export const startUnit = (lock, token, unitName) => [
   ownsLaunch(lock, token),
-  ...(resumeLog ? [
-    `(printf %s ${quote(resumeLogBoundary)} >> ${quote(resumeLog)} && sync -d -- ${quote(resumeLog)}) || exit 1`,
-    ownsLaunch(lock, token),
-  ] : []),
   `systemctl start ${quote(unitName)}; started=$?`,
   `[ "$started" = 0 ] && echo "start settled 0"`,
   `[ "$started" = 0 ] && systemctl is-active --quiet ${quote(unitName)} || exit 1`,

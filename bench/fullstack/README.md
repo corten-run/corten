@@ -1471,7 +1471,9 @@ three runs:
    cannot then be confirmed ended, nothing is downloaded and the droplet is left, with how to delete
    it. The log's `all done` only says whether a round that has ended finished or stopped short.
    A `--from` start keeps the earlier log and appends and syncs a boundary under the launch lock
-   before starting the unit. The watcher, including a later `--collect`, reads only the log after the
+   before enabling the unit, in case it first starts on reboot. The controller does not retry
+   that configuration step after a lost reply: another boundary could hide output already written
+   by the resumed unit. The watcher, including a later `--collect`, reads only the log after the
    latest boundary. Logs from older launchers without a boundary are still read in full.
    Fullstack publication also requires a
    complete progress finish naming the downloaded count receipt and a summary whose instruction

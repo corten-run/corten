@@ -14,7 +14,7 @@ import { admitCount, beginCount, checkCountCollection, countFinish, countIdentit
 import { acknowledgments, countRow, measurePerfCounts, parsePerCpuCounts, parsePerfCounts, passEvents, perfCountArgs, perfProbeArgs, PROBE_SETS, probeVerdict, runBounded, selectedCpus, UnconfirmedPerf } from "./count-perf.mjs";
 import { maxPasses } from "./passes.mjs";
 import { roundsIn } from "./trend.mjs";
-import { appendLine, browserSuite, buildBudgetMinutes, buildStep, buildsLeft, calls, clearAfterCustody, compiledFirst, countHalt, countRestartError, fixtureError, fullstackHours, hostOnlyFile, hoursFor, launchLock, mayStart, outputReleaseMs, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, resumeAt, roundNameError, roundOutputTarArgs, runSteps, snapshotsEnded, startMinutes, startSettled, startUnit, steps, stepsUntil, superviseCall, takeLaunch, unit, unitSnapshot, uploadedSourceDirty } from "./round.mjs";
+import { appendLine, browserSuite, buildBudgetMinutes, buildStep, buildsLeft, calls, clearAfterCustody, compiledFirst, countHalt, countRestartError, fenceResumeLog, fixtureError, fullstackHours, hostOnlyFile, hoursFor, launchLock, mayStart, outputReleaseMs, ownsLaunch, quote, relaunchCustody, relaunchError, releaseLaunch, resumeAt, roundNameError, roundOutputTarArgs, runSteps, snapshotsEnded, startMinutes, startSettled, startUnit, steps, stepsUntil, superviseCall, takeLaunch, unit, unitSnapshot, uploadedSourceDirty } from "./round.mjs";
 
 test("a new round starts at its first step, or at from", () => {
   assert.deepEqual(resumeAt(""), { ended: null, skip: null, app: null, next: "cold-start", boots: 0, built: [] });
@@ -629,7 +629,11 @@ test("startUnit says its start settled only when systemctl start succeeded, and 
     const log = join(root, "systemctl.log");
     const run = (/** @type {Record<string, string>} */ fake, token = "launch-a", /** @type {string | undefined} */ resumeLog = undefined) => {
       rmSync(log, { force: true });
-      const r = spawnSync("bash", ["-c", startUnit(lock, token, "corten-bench-r1", resumeLog)], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_SYSTEMCTL_LOG: log, ...fake } });
+      const script = [
+        ...(resumeLog ? [fenceResumeLog(lock, token, resumeLog), "systemctl enable --quiet corten-bench-r1"] : []),
+        startUnit(lock, token, "corten-bench-r1"),
+      ].join("\n");
+      const r = spawnSync("bash", ["-c", script], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_SYSTEMCTL_LOG: log, ...fake } });
       return { ...r, settled: startSettled(r.stdout), calls: existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [] };
     };
     const resume = join(root, "old log with spaces");
@@ -639,12 +643,12 @@ test("startUnit says its start settled only when systemctl start succeeded, and 
     assert.deepEqual(unowned.calls, []);
     assert.equal(readFileSync(resume, "utf8"), "all done\n");
     const unwritable = run({}, "launch-a", root);
-    assert.equal(unwritable.status, 1);
+    assert.equal(unwritable.status, 4);
     assert.equal(unwritable.settled, false);
     assert.deepEqual(unwritable.calls, []);
     writeFileSync(join(bin, "sync"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
     const unsynced = run({}, "launch-a", resume);
-    assert.equal(unsynced.status, 1);
+    assert.equal(unsynced.status, 4);
     assert.equal(unsynced.settled, false);
     assert.deepEqual(unsynced.calls, []);
     assert.equal(readFileSync(resume, "utf8"), "all done\n\n--- corten-bench standalone resume ---\n");
