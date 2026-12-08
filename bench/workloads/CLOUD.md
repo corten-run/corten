@@ -2324,6 +2324,15 @@ runtime receipt change. The unmarked r191 job, packer and unit are identical
 across that change. All archive, launch, monitor and retirement checks still
 apply; this does not make r191 a result.
 
+For [#2956 Retire the sealed failed Fullstack Browser r196 host after the replay deadline](https://github.com/corten-run/corten/issues/2956),
+the same procedure admits the dedicated monitored Browser r196 measured at
+`dc8e204b97584b7bae75183cc4f0d3583e49f1e9`. Preview for r196 and require policy
+`r196-fullstack-browser-sealed-exit-one-retirement-only`, operation
+`observe-terminal-and-retire` and the exact `w196` root. Its replay deadline is
+not a terminal proof: the original archive and the two host observations must
+still agree on exit 1 and inactive work before DELETE. This retires the host
+without qualifying the run. No source-compatibility exception is granted.
+
 ### Earlier Failed Native Migrations
 
 The shared `cloud-retirement.mjs:failedNativePolicy` allowlist also admits only the
