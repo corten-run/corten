@@ -11009,7 +11009,7 @@ rules something out.
     way calls for them;
     or a later reading finds a regression attributable to code counted under the former
     switch-on exception, when those counts can help trace the cause; or the request-cost kit
-    stops exercising either connection in the cases that cover it, so changes on that connection
+    stops exercising the native connection in the cases that cover it, so changes on that path
     become the fifth kind again; or a pull request counted
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
@@ -12094,7 +12094,7 @@ rules something out.
     runtime and the connection's runtime shuts down, the inner request can be answered 500 when
     polling a borrowed timer reaches the shut-down driver, or be answered as any whose deadline
     fires if it made its own timer. That is the corner in [Choice 77](#choice-deadline-timer),
-    cost 6; neither connection fixes the outcome. When `main` gained that Choice, this
+    cost 6; the native connection does not fix the outcome. When `main` gained that Choice, this
     branch's connection had no wrapper, every deadline on it made its own timer as all did
     before, and seven tests said so with the suite on Corten's connection, six of `main`'s and
     one written here for the handoff
@@ -12128,9 +12128,8 @@ rules something out.
     body is asked for its next piece and ends its answer as a failure does, so the answers
     before it are sent; a handler's panic is the router's to answer, as on hyper's connection. A
     body that panics where it is asked how long it is or whether it has ended (`size_hint` and
-    `is_end_stream`), or as it is dropped, is caught by neither connection and ends its
-    connection's task; here the answers before it that had not been sent go with it, where
-    hyper had written each as it was made. A second review asked for those calls to be guarded
+    `is_end_stream`), or as it is dropped, is not caught and ends the connection's task. Earlier
+    answers that had not been sent go with it, where hyper had written each as it was made. A second review asked for those calls to be guarded
     or the limit said, and it is said (here, in the module and in the guide's list): only a
     body type of the app's own answers them with the app's code, hyper guards none of them, and
     a guard would put a guarded call or two more on every answer for what is a defect in that
@@ -13079,8 +13078,8 @@ rules something out.
     names is compared on the final answer against the request as it came over the wire. On
     the own connection, a requested 101 without a marker also gives a 500; an unrequested 101
     with no marker at all sends just its head and closes on HTTP/1.1. On HTTP/1.0 there is no
-    offer and the encoder substitutes the empty 500 described above. Hyper's connection sends
-    a 101 with no marker as it is: raw hyper upgrades using `OnUpgrade` are not checked.
+    offer and the encoder substitutes the empty 500 described above. The hyper fallback used
+    to send a 101 with no marker as it was: raw hyper upgrades using `OnUpgrade` were not checked.
 
     Building or converting a `Switch` starts nothing; it registers the work with the request's
     offer, and conversion adds the marker with the selection, so either may happen on any
@@ -15374,7 +15373,7 @@ rules something out.
     reference gate's list once its fixed test reads so.
 
     Last checked: 2026-12-08, `4c7edd3280`: source inspection of the native-only serving path,
-    retained test-only hyper oracle and response encoder; the release waiver is linked above.
+    retained test-only hyper oracle and response encoder, with the release waiver linked above;
     2026-12-06 for authority-form CONNECT at `1fae14c577`: the paired wire tests
     saw EOF after a 407 and the same opaque echo on an accepted tunnel, including early bytes.
     Both connections rejected nonempty framing before the handler, kept the root API out of
