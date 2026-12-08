@@ -190,10 +190,12 @@ structured and Cargo's only compiler error is
 that the probe's guarded call in `switched` has no such method. The diagnostic must point to
 that call in the copied source; moving it keeps the match, but changing the guard, signature
 or call requires updating the matcher. Before saving a build with the switch, `build.sh` checks
-both modes on the compiled probe with an uncounted loopback GET: only hyper sends the test
-answer's `Trailer` header. After the absent-method diagnostic, the same wire check identifies the default. A
-verified always-native probe is rebuilt with its native cases and records `native`. A verified
-hyper-only probe records `without`; a probe with both modes records `with`.
+both modes on the compiled probe over loopback: a method that fills the request head limit
+gets a complete, empty, closing 501 from Corten or a 431 from hyper. Any other answer fails
+the check. After the absent-method diagnostic, the same check identifies the default. A
+verified always-native probe is rebuilt with its native cases and must give the native answer
+with and without requesting the switch before recording `native`. A verified hyper-only probe
+records `without`; a probe with both modes records `with`.
 The launcher accepts the probe's exact `NO own_http1:` line only with exit status 1, the
 switch requested and a `without` build record. Any other stop before `READY` fails the run.
 For an accepted refusal, `count.mjs` and `idle.mjs` print the line in place of a figure, as

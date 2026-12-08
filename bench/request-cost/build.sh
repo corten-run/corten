@@ -113,8 +113,12 @@ rm "$directory/locked.txt"
 if [ "$capability" != without ]; then
     (
         unset HOSTS PROBE_ALLOCATOR PROBE_IDLE_MEMORY PROBE_OWN_HTTP1 PROBE_ACCESS_LOG
-        "$directory/target/release/probe" 0 check-mode
-        PROBE_OWN_HTTP1=1 "$directory/target/release/probe" 0 check-mode
+        proof() {
+            detected=$("$directory/target/release/probe" 0 check-mode) || return
+            [ "$detected" = "$1" ] || { echo "build.sh: expected $1 connection proof, got $detected" >&2; return 1; }
+        }
+        if [ "$capability" = native ]; then proof native; else proof without; fi
+        PROBE_OWN_HTTP1=1 proof native
         if [ -n "$suffix" ]; then
             PROBE_OWN_HTTP1=1 "$directory/target/release/probe" 0 check-mode --strict-pipelining
         fi
