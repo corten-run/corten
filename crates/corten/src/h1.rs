@@ -65,20 +65,21 @@
 //! head's bytes are its request's while it is answered (its header values share them), and a look
 //! for the client's end behind a head that filled the buffer is given another, of [`READ`] bytes at
 //! the most: so while a request without a body is answered a connection holds no more of what its
-//! client sent than the app's limit and a read.
+//! client sent than the app's limit and a read (whose room can be what an earlier read made,
+//! [`Inbox`]).
 //!
 //! Of a request's body the connection holds one read and nothing more of its own: a piece is the
 //! read's own bytes, shared and not copied, and is the app's from when it is given, one piece at
 //! the most given and not taken. So a body its handler does not read costs the server what came
 //! with the head, a part of one read, however much the client sends; and a body the handler reads
 //! costs one read at a time, of [`READ`] bytes unless the reads fill and the app takes what they
-//! bring whole, when a read is offered twice the last piece and [`READ_MOST`] at the most (or the
-//! room an earlier read made, up to the head limit where that is larger, [`Inbox`]). A chunk's size
-//! line and extensions are counted and dropped as they are read ([`body::EXTENSIONS`] bytes of
-//! extensions in a body, then it fails), so a body of one-byte chunks, or of extensions alone,
-//! holds a read as any other does. Trailers are kept until the body's end, in a buffer of their own
-//! that holds no more than the app's limit on a head and 100 lines; what the app is given of them
-//! is a header map made from that.
+//! bring whole, when a read is offered twice the last piece and [`READ_MOST`] at the most; and a
+//! buffer that grew before can offer any read more, up to the head limit where that is larger
+//! ([`Inbox`]). A chunk's size line and extensions are counted and dropped as they are read
+//! ([`body::EXTENSIONS`] bytes of extensions in a body, then it fails), so a body of one-byte
+//! chunks, or of extensions alone, holds a read as any other does. Trailers are kept until the
+//! body's end, in a buffer of their own that holds no more than the app's limit on a head and 100
+//! lines; what the app is given of them is a header map made from that.
 //!
 //! **When an answer cannot be finished.** A body that fails, or panics, before any byte of its
 //! answer has gone ends the connection without that answer: the answers before it are sent, and
@@ -240,14 +241,15 @@ std::thread_local! {
 /// offered (4 KB, 8 KB and so on), and more than [`READ`] only while the client's bytes are taken
 /// in pieces that large: at most twice the largest piece taken of the read before, up to
 /// [`READ_MOST`]. Those are the sizes room is made for, and a read is offered all the room the
-/// buffer has. An allocation made larger before (for a head, or for larger pieces) is taken back
-/// whole while nothing else holds a part of it, and is given up only when the room left in it is
-/// more than four times what reads are now made for, when a part of it is still held, or when the
-/// connection waits with nothing unread ([`KEPT_READ`]); until then a read can be offered all of
-/// it, up to 256 KiB or the head limit, whichever is larger. A head read under a limit raised past
-/// [`READ_MOST`] is offered more than that too, up to the limit. So a client that sends a pipeline
-/// of small requests, on a connection whose buffer has not grown, is read [`READ`] bytes at a time
-/// however fast it sends, and what it has sent beyond that waits in the socket.
+/// buffer has. An allocation made larger before (for a head, or for larger pieces) can be taken
+/// back whole while nothing else holds a part of it, so a read can be offered all of it, up to
+/// 256 KiB or the head limit, whichever is larger. It is given up when the room left in it is more
+/// than four times what reads are now made for, or when the connection waits with nothing unread
+/// ([`KEPT_READ`]), and replaced when a read needs room it cannot take back ([`Inbox::poll_fill`]).
+/// A head read under a limit raised past [`READ_MOST`] is offered more than that too, up to the
+/// limit. So a client that sends a pipeline of small requests, on a connection whose buffer has not
+/// grown, is read [`READ`] bytes at a time however fast it sends, and what it has sent beyond that
+/// waits in the socket.
 ///
 /// **What it keeps.** Its buffer, for as long as the connection lives: the room its client's
 /// requests made it take, [`FIRST`] bytes for one that sends short requests one at a time. One
