@@ -3034,6 +3034,15 @@ and unusedness. No POST/DELETE or failed enclosing operation is retried, and an
 existing deletion intent still permits only fresh absence reconciliation. Other
 commands, including a create's action GET, cannot use the account terminal reply.
 
+A failed exact `GET /v2/droplets/{id}` can also release the collect lock after
+an observed request or response failure closes all native provider resources
+and the owned worker exits cleanly within the original deadline. The parent
+binds the terminal reply to the pending exact GET, not to a create action or
+DELETE. The failed GET is neither proof of absence nor authority to delete.
+No provider call is retried here. A saved deletion intent stays in force and
+permits only absence confirmation on the next collect. An unconfirmed close,
+pending mutation, cancellation or deadline still retains custody.
+
 In the grouped launch worker, the fixed placement catalog GETs use the same private closure evidence for
 `request-error`, `response-error` and `response-aborted`. The failure must occur
 inside the original catalog deadline, all native requests, assigned sockets and
