@@ -1027,7 +1027,7 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       rmSync(join(root, "hook"), { force: true });
       if (hook) writeFileSync(join(root, "hook"), hook);
       for (const file of ["log", "systemctl", "started", "jobs", "flips", "download-start"]) rmSync(join(root, file), { force: true });
-      rmSync(join(fullstack, "results"), { recursive: true, force: true });
+      for (const app of ["fullstack", "browser", "live"]) rmSync(join(tree, "bench", app, "results"), { recursive: true, force: true });
       rmSync(join(fullstack, "diagnostics"), { recursive: true, force: true });
       const argv = [...(fast ? ["--import", fastTimers] : []), join(fullstack, "droplet.mjs"), "r1", ...(collect ? ["--collect"] : [...(create ? ["--ssh-key", "1"] : ["--host", "203.0.113.9"]), ...extra, ...(detach ? ["--detach"] : [])])];
       return { argv, options: { cwd: tree, encoding: /** @type {const} */ ("utf8"), env: { ...env, ...(create ? { FAKE_DOCTL_CREATE: "1" } : {}), ...(collect ? { FAKE_DOCTL_LIST: "4242 corten-bench-r1 203.0.113.9" } : {}), ...fake } } };
@@ -1471,7 +1471,6 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
       }
       const result = suite === "live" ? join(tree, "bench", "live", "results", "r1") : join(fullstack, "results", ".suites", suite, "r1");
       const outputs = suite === "browser" ? [result, join(tree, "bench", "browser", "results", "r1")] : [result];
-      for (const output of outputs) rmSync(output, { recursive: true, force: true });
       return { argv, options, outputs };
     };
     for (const suite of /** @type {const} */ (["live", "harden", "browser"])) {
@@ -1496,6 +1495,18 @@ if (process.env.FAKE_PROGRESS_AFTER_PUBLISH) writeFileSync(process.env.FAKE_PROG
         for (const output of outputs) assert.ok(existsSync(join(output, "marker.txt")));
       });
     }
+    await t.test("an occupied Browser destination is not overlaid and prevents first-half publication", () => {
+      const { argv, options, outputs } = prepareSuiteCollection("browser");
+      mkdirSync(outputs[1], { recursive: true });
+      const existing = join(outputs[1], "existing.txt");
+      writeFileSync(existing, "keep me");
+      const r = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
+      assert.equal(r.status, 1, r.stdout + r.stderr);
+      assert.ok(!existsSync(outputs[0]));
+      assert.deepEqual(readdirSync(outputs[1]), ["existing.txt"]);
+      assert.equal(readFileSync(existing, "utf8"), "keep me");
+      assert.equal((r.stdout.match(/archive kept at /g) ?? []).length, 2);
+    });
     await t.test("an unacknowledged delete reports failure and retains the collector's custody", () => {
       const { argv, options, outputs } = prepareSuiteCollection("live");
       options.env.FAKE_DELETE_ALWAYS_FAIL = "1";
