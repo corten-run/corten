@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { publicURL, publicInput, sha256, transportOf } from "./contract.mjs";
+import { evidenceEpochMs, publicURL, publicInput, sha256, transportOf } from "./contract.mjs";
 import { snapshotPage } from "../marketplace/check.mjs";
 import { intentionalDisabledPreload, isScriptPreload } from "../catalog/check.mjs";
 import { discoverReactEndpoint } from "./bindings.mjs";
@@ -17,21 +17,21 @@ export async function observedContext(browser, options, observation, role) {
   if (!observation) return browser.newContext(options);
   const row = { id: randomUUID(), role, app: observation.app, case: observation.case, source: observation.source,
     javaScriptEnabled: options.javaScriptEnabled ?? true,
-    createStartedAt: Date.now(), createdAt: null, closeStartedAt: null, closeEventAt: null, closeCompletedAt: null, absentAfter: null };
+    createStartedAt: evidenceEpochMs(), createdAt: null, closeStartedAt: null, closeEventAt: null, closeCompletedAt: null, absentAfter: null };
   observation.contexts.push(row);
-  const context = await browser.newContext(options); row.createdAt = Date.now();
+  const context = await browser.newContext(options); row.createdAt = evidenceEpochMs();
   observation.byContext.set(context, row); observation.byRequest.set(context.request, row);
-  context.on("close", () => { row.closeEventAt = Math.floor(performance.timeOrigin + performance.now()); });
+  context.on("close", () => { row.closeEventAt = evidenceEpochMs(); });
   return context;
 }
 export async function closeObservedContext(browser, context, observation) {
   const row = observation?.byContext.get(context);
   const closeStartedAt = performance.now();
-  if (row) row.closeStartedAt = Math.floor(performance.timeOrigin + closeStartedAt);
+  if (row) row.closeStartedAt = evidenceEpochMs(closeStartedAt);
   await context.close();
   const closeCompletedAt = performance.now();
   if (row) {
-    row.closeCompletedAt = Math.floor(performance.timeOrigin + closeCompletedAt);
+    row.closeCompletedAt = evidenceEpochMs(closeCompletedAt);
     row.absentAfter = !browser.contexts().includes(context);
   }
   return { closeStartedAt, closeCompletedAt };

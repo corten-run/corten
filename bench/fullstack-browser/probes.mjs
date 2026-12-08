@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { sha256 } from "./contract.mjs";
+import { evidenceEpochMs, sha256 } from "./contract.mjs";
 import { readStore } from "./journey.mjs";
 import { observedContext, closeObservedContext } from "./observe.mjs";
 import { expectedMutationBaseline, fallbackProbeKinds, leptosActionPath, leptosActionProbeBody, leptosActionProbeKinds, mutationProbeInput } from "./navigation.mjs";
@@ -58,10 +58,10 @@ export async function mutationProbes({ app, browser, context, page, base, profil
       evidence.attempts.push(row);
       try {
         const body = spec.data === undefined ? { form: fields } : { data: spec.data };
-        const startedAt = spec.data === undefined ? null : Date.now();
+        const startedAt = spec.data === undefined ? null : evidenceEpochMs();
         const response = await context.request.post(base + spec.path, { ...body, headers: { ...spec.headers, ...(native.csrf ? { "x-csrf-token": native.csrf } : {}) }, maxRedirects: 0, timeout: 15000 });
         row.status = response.status(); await response.body();
-        if (startedAt !== null) row.response = { startedAt, finishedAt: Date.now() };
+        if (startedAt !== null) row.response = { startedAt, finishedAt: evidenceEpochMs() };
         // Read even if the rejection status is wrong, so a mutated store survives
         // in the evidence rather than being hidden behind the status assertion.
         row.readback = await readStore(base, readback, context.request, observation, `rejection-${spec.kind}`, startedAt !== null);

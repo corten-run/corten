@@ -922,3 +922,22 @@ test("readback reads an independent store and refuses message-shaped success", a
   await assert.rejects(readStore("http://127.0.0.1", { path: "/store" }), /cookie jar/);
   assert.throws(() => alertsFromReadback({ alerts: [{ item_id: "item_2", email: "a@b.test", target_minor: 125, csrf: "SECRET" }] }));
 });
+
+test("independent reads stay inside the browser context when wall time changes", async (t) => {
+  const observation = { contexts: [], byContext: new WeakMap(), byRequest: new WeakMap(), app: "nextjs", case: "fixture-en-US-desktop-js" };
+  const response = { status: () => 200, headers: () => ({ "content-type": "application/json" }),
+    body: async () => Buffer.from('{"alerts":[]}') };
+  const context = new EventEmitter(), active = [];
+  context.request = { get: async () => response };
+  context.close = async () => { active.pop(); context.emit("close"); };
+  const browser = { newContext: async () => { active.push(context); return context; }, contexts: () => active };
+  await observedContext(browser, {}, observation, "mutation-other");
+  const wallTime = Date.now();
+  t.mock.method(Date, "now", () => wallTime + 60000);
+  const read = await readStore("http://127.0.0.1", { path: "/store" }, context.request, observation, "other-final");
+  await closeObservedContext(browser, context, observation);
+  const [row] = observation.contexts;
+  assert.equal(read.outcome, "read");
+  assert.equal(read.context, row.id);
+  assert.ok(row.createdAt <= read.startedAt && read.startedAt <= read.finishedAt && read.finishedAt <= row.closeStartedAt);
+});

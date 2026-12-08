@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { settings, alertsFromReadback, nativeFailures, sha256 } from "./contract.mjs";
+import { settings, alertsFromReadback, evidenceEpochMs, nativeFailures, sha256 } from "./contract.mjs";
 import { architecture, classifyDisabledPreloads, LeptosSubmitTeardownError, nativeDOM, nativeForm, NuxtSubmitTeardownError, observeLeptosSubmit, observeNuxtSubmit, observeNetwork, responseDocument,
   sanitizeNative, visibleDOM, observedContext, closeObservedContext } from "./observe.mjs";
 import { UpstreamAudit, reconcileUpstream, upstreamReadFailures } from "./upstream.mjs";
@@ -138,8 +138,8 @@ export async function readStore(base, specification, request, observation = null
   assert.ok(request?.get, "readback requires the browser context's API cookie jar");
   const observed = { observer: randomUUID(), outcome: "failed", via: "independent-read", path: specification.path, status: null, alerts: null };
   if (observation) Object.assign(observed, { requestId: randomUUID(), context: observation.byRequest.get(request)?.id ?? null,
-    app: observation.app, case: observation.case, round: observation.round, source: observation.source, phase, startedAt: Date.now(), finishedAt: null, responseEvidence: null });
-  else if (withClock) Object.assign(observed, { startedAt: Date.now(), finishedAt: null });
+    app: observation.app, case: observation.case, round: observation.round, source: observation.source, phase, startedAt: evidenceEpochMs(), finishedAt: null, responseEvidence: null });
+  else if (withClock) Object.assign(observed, { startedAt: evidenceEpochMs(), finishedAt: null });
   if (withClock) observed.clock = { startedAt: performance.now(), finishedAt: null };
   try {
     const response = await request.get(base + specification.path, { maxRedirects: 0, headers: { accept: "application/json", "cache-control": "no-cache" }, timeout: 5000 });
@@ -154,7 +154,7 @@ export async function readStore(base, specification, request, observation = null
         { requestId: observed.requestId, responseSha256: observed.responseSha256, path: observed.path, status: observed.status }); }
       catch { observed.captureFailure = "public-readback-unproved"; }
     }
-    if (observation || withClock) observed.finishedAt = Date.now();
+    if (observation || withClock) observed.finishedAt = evidenceEpochMs();
     if (withClock) observed.clock.finishedAt = performance.now();
     return { ...observed, outcome: "read" };
   } catch (e) { e.readback = { ...observed, reason: e.message }; throw e; }

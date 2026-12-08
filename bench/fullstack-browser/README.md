@@ -245,6 +245,8 @@ journal receipt and native initial/terminal clock envelope, including incomplete
 never proved an enhancement. Unknown, orphaned, duplicate or contradictory phases remain invalid.
 Every native sample must also admit one common monotonic-clock offset inside its own host
 round-trip. Merely transplanting a timestamp within the outer native envelope is insufficient.
+Browser context boundaries and independent store and mutation readbacks use the same
+monotonic clock mapped to epoch milliseconds. Replay still refuses reads outside their context.
 The native-journal saved regression remains blocked for its explicitly uncollected semantic/source/
 response/cleanup proof; admitting its clock receipts does not qualify that diagnostic.
 Handler parameters participate in lexical shadow checks. Prop reassignment (including property
