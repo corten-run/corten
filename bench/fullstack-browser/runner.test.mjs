@@ -16,7 +16,7 @@ import { observeNetwork, architecture, classifyDisabledPreloads, observedContext
 import { readStore, waitForSemanticChange } from "./journey.mjs";
 import { browserDockerLimits, imageEvidence, captureLiveInputs, run } from "./run.mjs";
 import { replayLiveInputs, replayPrerequisite, nativeAttemptCells, validateContextReceipts, validateCaseParticipant, validateExecutionSources, replayDOMObservation, validateDOMIdentity, nativeToolIdentities, reconcileNativeNetwork } from "./verify.mjs";
-import { sha256 } from "./contract.mjs";
+import { evidenceEpochMs, sha256 } from "./contract.mjs";
 import { nativeBuildArgs } from "./build.mjs";
 import { navigationDestination, normalizeSvelteKitCase } from "./navigation.mjs";
 import { missingAction } from "./probes.mjs";
@@ -24,6 +24,7 @@ import { discoverReactEndpoint } from "./bindings.mjs";
 import { ExecutionLedger, replayExecution, participantSnapshot } from "./native-execution.mjs";
 import { OwnedDocker } from "./run.mjs";
 import { NativeNetworkAudit } from "./cancellations.mjs";
+import { inspectBrowserParticipants } from "../workloads/isolated/host-lifetime.mjs";
 
 test("isolated runner binds Docker actor limits and refuses to start outside the delegated scope", async () => {
   assert.deepEqual(browserDockerLimits("application", true), ["--cpus", "1", "--memory", "1073741824", "--cpuset-cpus", "1"]);
@@ -681,6 +682,76 @@ test("native context terminal observations require unique context and actual clo
   for (const changed of [{ ...context, absentAfter: false }, { ...context, closeEventAt: null }, { ...context, createdAt: 1 }, { ...context, closeCompletedAt: 16 }])
     assert.equal(validateContextReceipts([changed], terminal, execution), false);
   assert.equal(validateContextReceipts([context], { ...terminal, contextsBefore: [context.id] }, execution), false);
+});
+
+test("grouped Docker receipts stay on the host clock through a forward step", (t) => {
+  const base = evidenceEpochMs(), task = "browser-abcdef", app = "nextjs", profile = plan.cases[0], key = profile.key;
+  const id = "a".repeat(64), imageId = "sha256:" + "b".repeat(64);
+  const ledger = new ExecutionLedger({ record: (_name, value) => value },
+    { task, commit: "a".repeat(40), startedAt: base, monotonicStartedAt: base });
+  const owned = new OwnedDocker(task, ledger, true);
+  let wallAt = base;
+  t.mock.method(Date, "now", () => wallAt);
+  const record = (offset, event) => { wallAt = base + offset; return owned.record(event); };
+  const zero = "0001-01-01T00:00:00Z";
+  const created = { Status: "created", Running: false, Paused: false, Restarting: false, OOMKilled: false, Dead: false,
+    Pid: 0, ExitCode: 0, StartedAt: zero, FinishedAt: zero };
+  const running = { ...created, Status: "running", Running: true, Pid: 123, StartedAt: new Date(base + 130).toISOString() };
+  const terminal = { ...running, Status: "exited", Running: false, Pid: 0, FinishedAt: new Date(base + 600).toISOString() };
+  const image = { Id: imageId, Config: { Entrypoint: ["node"], Cmd: ["server.mjs"] } };
+  const snapshot = (State) => participantSnapshot({ Id: id, Image: imageId, Name: "/clock-test", State, RestartCount: 0, Mounts: [],
+    Config: { ...image.Config, Env: [`MARKETPLACE_SOURCE=${profile.source}`], Labels: { "agent.owner": "codex", "agent.task": task } },
+    HostConfig: { NanoCpus: 1e9, CpuQuota: 0, CpuPeriod: 0, CpusetCpus: "1", Memory: 2 ** 30, NetworkMode: "bridge" } }, image);
+  const meta = { role: "application", app, case: key }, participant = (phase, state) => ({ event: "participant", ...meta, phase, snapshot: snapshot(state) });
+  record(100, participant("created", created));
+  record(120, { event: "command", operation: "start", ...meta, id, code: 0 });
+  record(140, participant("running", running));
+  // Wall time steps forward 100 ms before the case; the app then exits 10 ms before its terminal inspect.
+  record(550, { event: "browser-window", app, case: key, startedAt: base + 300, endedAt: base + 550,
+    monotonicWindow: { startedAt: base + 200, endedAt: base + 450 } });
+  assert.equal(record(610, participant("terminal", terminal)).at - Date.parse(terminal.FinishedAt), 10);
+  record(710, { event: "remove", kind: "container", id, code: 0 });
+  record(720, { event: "inventory", kind: "container", scope: "all", code: 0, ids: [] });
+  for (const kind of ["container", "network", "image", "volume"])
+    record(730, { event: "inventory", kind, scope: "owned", code: 0, ids: [] });
+  const value = ledger.finish({ endedAt: base + 800, monotonicEndedAt: base + 700 });
+  const replay = (receipt = value) => replayExecution({ json: () => receipt }, null, { isolated: true });
+  const execution = replay();
+  assert.deepEqual(execution.blocked, []);
+  const [p] = execution.participants;
+  assert.equal(p.window.endedAt, base + 610);
+  assert.equal(execution.processWindows[0].startedAt, base + 300);
+
+  const context = { id: "clock-context", role: "application", app, case: key, source: profile.source, javaScriptEnabled: profile.js,
+    createStartedAt: base + 210, createdAt: base + 220, closeStartedAt: base + 400, closeEventAt: base + 410,
+    closeCompletedAt: base + 420, absentAfter: true };
+  const closed = { closeStartedAt: base + 640, disconnectedAt: base + 650, closeCompletedAt: base + 660, contextsBefore: [], connectedAfter: false };
+  assert.equal(validateContextReceipts([context], closed, execution), true);
+  assert.equal(validateContextReceipts([context], closed, { ...execution, monotonic: undefined }), false);
+  for (const change of [(v) => { delete v.monotonicWindow; },
+    (v) => { delete v.events.find((e) => e.event === "browser-window").monotonicWindow; },
+    (v) => { v.events.find((e) => e.event === "browser-window").monotonicWindow.endedAt = base + 701; }]) {
+    const altered = structuredClone(value); change(altered);
+    assert.throws(() => replay(altered));
+  }
+
+  const path = `/system.slice/docker-${id}.scope`, cgroup = `0::${path}\n`;
+  const stat = `123 (native) S ${[1, ...Array(17).fill(0), 1230, 0].join(" ")}`;
+  const group = (path, procs, cpu = "100000 100000", memory = String(2 ** 30)) => ({ path, files: {
+    "cgroup.procs": procs, "cgroup.events": "populated 1", "cpu.stat": "usage_usec 1", "cpu.max": cpu,
+    "cpuset.cpus.effective": "1", "memory.current": "1", "memory.peak": "1", "memory.max": memory, "memory.events": "oom_kill 0",
+  } });
+  const sample = (offset, state, kernel = null) => ({ at: base + offset, docker: { inventory: state ? [id] : [], gaps: [],
+    participants: state ? [{ startedAt: base + offset, endedAt: base + offset + 2, container: { id, imageId, state, restartCount: 0 }, kernel }] : [] } });
+  const observation = { context: { dockerBaseline: [], bootId: "boot" }, samples: [sample(0), sample(350, running,
+    { bootId: "boot", at: base + 351, stat, cgroup, groups: [group(path, "123")],
+      ancestors: [group("/system.slice", ""), group("/", "", null, null)],
+      processes: [{ stat, cgroup, executableSha256: "c".repeat(64) }] }), sample(700, terminal), sample(900)] };
+  const subject = { schema: "native-browser-host-subject/v2", ...execution };
+  assert.equal(inspectBrowserParticipants(subject, observation), true);
+  const wrongClock = structuredClone(subject);
+  wrongClock.participants[0].window.endedAt -= 100;
+  assert.throws(() => inspectBrowserParticipants(wrongClock, observation), /invalid Browser Docker terminal receipt/);
 });
 
 test("native journey identity must match its original execution participant and process window", () => {

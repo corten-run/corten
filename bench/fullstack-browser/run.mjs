@@ -70,6 +70,9 @@ export function imageEvidence(info, commit) {
     builtCommit, builtDirty, imageSourceVerified: builtCommit === commit && builtDirty === "false",
     buildContextSha256: labels["run.corten.browser.context-sha256"] ?? null };
 }
+// The isolated host sampler and Docker timestamps both use host wall time.
+const executionTime = (isolated) => isolated ? Date.now() : evidenceEpochMs();
+
 export class OwnedDocker {
   #retainedTeardownId;
   constructor(task, ledger = null, isolated = false, browserDockerGate) {
@@ -77,7 +80,7 @@ export class OwnedDocker {
     this.browserDockerGate = browserDockerGate;
     this.participants = new Map(); this.volumes = new Map(); this.imageIds = new Map();
   }
-  record(event) { return this.ledger?.append({ ...event, at: evidenceEpochMs() }); }
+  record(event) { return this.ledger?.append({ ...event, at: executionTime(this.isolated) }); }
   async acknowledged(operation, meta, args) {
     const retainCreateId = (stdout) => {
       if (operation !== "create" || !/^[a-f0-9]{64}$/.test(stdout ?? "")) return null;
@@ -335,7 +338,7 @@ export async function run(args) {
   const task = `browser-${randomUUID().slice(0, 12)}`;
   const commit = await command("git", ["rev-parse", "HEAD"]);
   const dirty = await command("git", ["status", "--porcelain", "--untracked-files=normal"]);
-  const summary = { schema: recordSchema, group: "fullstack-browser", startedAt: new Date(evidenceEpochMs()).toISOString(), task, effectivePlan: plan, settings,
+  const summary = { schema: recordSchema, group: "fullstack-browser", startedAt: new Date(executionTime(options.isolated)).toISOString(), task, effectivePlan: plan, settings,
     code: { commit, dirty: Boolean(dirty), status: dirty,
       runnerFiles: Object.fromEntries(readdirSync(here).filter((p) => p.endsWith(".mjs")).sort().map((p) => [p, sha256(readFileSync(join(here, p)))])),
       runnerDiffSha256: sha256(await command("git", ["diff", "HEAD", "--", "bench/fullstack-browser"])) },
@@ -348,7 +351,8 @@ export async function run(args) {
       "No load, production HTTP, repeated timing, build, CPU, memory or instruction qualification"], cleanupFailures: [], failures: [] };
   const save = () => saveSummary(folder, summary);
   save();
-  const store = new EvidenceStore(folder), ledger = new ExecutionLedger(store, { task, commit, startedAt: evidenceEpochMs() });
+  const store = new EvidenceStore(folder), ledger = new ExecutionLedger(store, { task, commit, startedAt: executionTime(options.isolated),
+    monotonicStartedAt: options.isolated ? evidenceEpochMs() : undefined });
   const readCell = (cell) => cell.evidence === null ? cell : { ...cell, evidence: store.readJSON(cell.evidence) };
   const owned = new OwnedDocker(task, ledger, options.isolated, browserDockerGate);
   const native = summary.native = { schema: "native-browser-run/v2", source: null, sourceBinding: null, inputsBefore: null, inputsAfter: null,
@@ -462,10 +466,13 @@ export async function run(args) {
           const base = await address(id);
           const before = await inspect(id);
           await ready(base, profile.steps[0].path, () => interrupted);
-          const caseStartedAt = evidenceEpochMs();
+          const caseStartedAt = executionTime(options.isolated);
+          const monotonicStartedAt = options.isolated ? evidenceEpochMs() : undefined;
           const cell = await runJourney({ browser, app, base, profile, records, readback: targets[app].readback, counters,
             bindingArtifact: summary.bindingArtifacts[app] ?? null, observation: { ...observation, app, case: profile.key, source: profile.source } });
-          owned.record({ event: "browser-window", app, case: profile.key, startedAt: caseStartedAt, endedAt: evidenceEpochMs() });
+          const monotonicWindow = options.isolated ? { startedAt: monotonicStartedAt, endedAt: evidenceEpochMs() } : undefined;
+          owned.record({ event: "browser-window", app, case: profile.key, startedAt: caseStartedAt, endedAt: executionTime(options.isolated),
+            ...(monotonicWindow && { monotonicWindow }) });
           const after = await inspect(id);
           cell.evidence.provenance = { containerId: id, imageId: before.Image, startedAt: before.State.StartedAt, source: profile.source,
             stillSameProcess: after.State.Running && before.State.StartedAt === after.State.StartedAt && before.RestartCount === after.RestartCount,
@@ -522,9 +529,10 @@ export async function run(args) {
     try {
       if (source) native.inputsAfter = store.record("inputs-after", captureLiveInputs(store, source));
       if (summary.browser) native.toolsAfter = store.record("tools-after", captureTools(store, { browserExecutable: summary.browser.executable }));
-      native.execution = ledger.finish({ endedAt: evidenceEpochMs() }); native.manifest = store.seal();
+      const monotonicEndedAt = options.isolated ? evidenceEpochMs() : undefined;
+      native.execution = ledger.finish({ endedAt: executionTime(options.isolated), monotonicEndedAt }); native.manifest = store.seal();
     } catch (error) { summary.failures.push(`Native evidence seal: ${error.message}`); summary.qualificationPassed = false; }
-    summary.finishedAt = new Date(evidenceEpochMs()).toISOString(); save();
+    summary.finishedAt = new Date(executionTime(options.isolated)).toISOString(); save();
   }
   return summary;
 }

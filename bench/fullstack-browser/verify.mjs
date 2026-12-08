@@ -846,6 +846,7 @@ export function validateSaved(input = {}) {
 
 export function validateContextReceipts(contexts, terminal, execution) {
   need(Array.isArray(contexts) && contexts.length <= 1000, "Malformed native context inventory");
+  const { executionWindow, processWindows } = execution.monotonic ?? execution;
   const ids = new Set(); let complete = true;
   for (const c of contexts) {
     exactKeys(c, ["id", "role", "app", "case", "source", "javaScriptEnabled", "createStartedAt", "createdAt", "closeStartedAt", "closeEventAt", "closeCompletedAt", "absentAfter"], "Unknown context receipt");
@@ -855,14 +856,14 @@ export function validateContextReceipts(contexts, terminal, execution) {
     same(c.javaScriptEnabled, c.role === "application" ? nativeCaseJS.get(c.case) : false, "Native context JS configuration differs from fixed role/case");
     if (c.source === null) complete = false;
     else same(c.source, nativeCaseSources.get(c.case), "Native context source differs from fixed case");
-    const windows = execution.processWindows.filter((w) => w.app === c.app && w.case === c.case);
+    const windows = processWindows.filter((w) => w.app === c.app && w.case === c.case);
     if (windows.length !== 1) { complete = false; continue; }
     const times = [windows[0].startedAt, c.createStartedAt, c.createdAt, c.closeStartedAt, c.closeEventAt, c.closeCompletedAt, windows[0].endedAt];
     if (!times.every(finite) || !times.every((v, i) => !i || times[i - 1] <= v) || c.absentAfter !== true) complete = false;
   }
   if (!terminal) return false;
   exactKeys(terminal, ["closeStartedAt", "contextsBefore", "disconnectedAt", "closeCompletedAt", "connectedAfter"], "Unknown native browser terminal receipt");
-  const times = [execution.executionWindow.startedAt, terminal.closeStartedAt, terminal.disconnectedAt, terminal.closeCompletedAt, execution.executionWindow.endedAt];
+  const times = [executionWindow.startedAt, terminal.closeStartedAt, terminal.disconnectedAt, terminal.closeCompletedAt, executionWindow.endedAt];
   return complete && Array.isArray(terminal.contextsBefore) && terminal.contextsBefore.length === 0 && terminal.connectedAfter === false
     && times.every(finite) && times.every((v, i) => !i || times[i - 1] <= v);
 }
@@ -1121,6 +1122,8 @@ async function validateNativeV2(input) {
     same(sha256(JSON.stringify(targets)), summary.targetsSha256, "Bundled target manifest differs from run");
     const executionValue = root("execution", "execution"),
       execution = replayExecution(reader, n.execution, { isolated: summary.options?.isolated === true });
+    need(summary.options?.isolated !== true || execution.monotonic, "Missing monotonic Browser windows for isolated execution");
+    const browserWindows = (execution.monotonic ?? execution).processWindows;
     same([executionValue.task, executionValue.commit], [summary.task, input.commit], "Native execution identity differs");
     need(Date.parse(summary.startedAt) <= execution.executionWindow.startedAt && execution.executionWindow.endedAt <= Date.parse(summary.finishedAt), "Native execution outside producer run");
     for (const reason of execution.blocked) block(`execution:${reason}`);
@@ -1158,7 +1161,7 @@ async function validateNativeV2(input) {
       if (!validateCaseParticipant(app, cell.case, e, execution)) block("application-process-binding-missing");
       const context = n.contexts.find((c) => c.id === e.context && c.role === "application" && c.app === app && c.case === cell.case);
       if (!context || contextIds.has(e.context)) { block("application-context-binding-missing"); proof.readbacks = false; } else contextIds.add(e.context);
-      const windows = execution.processWindows.filter((w) => w.app === app && w.case === cell.case), j = e.platformLifecycle;
+      const windows = browserWindows.filter((w) => w.app === app && w.case === cell.case), j = e.platformLifecycle;
       if (windows.length !== 1 || !finite(e.clock?.timeOrigin) || !j || Math.floor(e.clock.timeOrigin + j.boundaries.startedAt) < windows[0].startedAt
         || Math.ceil(e.clock.timeOrigin + j.boundaries.endedAt) > windows[0].endedAt + 1) block("native-case-process-window-unbound");
       const key = `${app}/${cell.case}`, tail = e.lateHomeTail;
