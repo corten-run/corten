@@ -1,1 +1,1 @@
-The [Fullstack Browser benchmark](../bench/fullstack-browser/README.md#observations) can verify Next Pages cleanup through native document destruction when the registered resources stay bound to that document and the marked Home stays clean.
+- Fullstack Browser can verify Next Pages cleanup when the original document is destroyed and the new Home stays clean. [#2965 Fullstack Browser needs applicable cleanup evidence after a document replacement](https://github.com/corten-run/corten/issues/2965)
