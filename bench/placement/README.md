@@ -47,7 +47,7 @@ that is not in this table is refused, so a misspelled field is not read as one l
 | `workloads[].K` | `"pilot"`, the smallest K the sizing check passes from this plan's pilot, or a number from 5 to 254. |
 | `workloads[].sizedFrom` | With a number for K, and only then: which eligible A/A the number was sized from, in words a reader can follow to it (where it is kept, its run, its comparison). The declaration and the report print it. |
 | `workloads[].seed` | The seed of the order its placements run in. |
-| `workloads[].reads` | The thresholds this run reads across placements: `["margin"]`, `["reduction"]` or both. In a pull request's comparison, one a single build already read outside its band is left out and stays as that build read it, but for the margin of a workload read for the catalog's `page` or `json`: see [what it does not do](#what-it-does-not-do), item 14. The reading before `App::own_http1` becomes the default reads the margin on every workload, with the reduction too on one read for a CPU-cost win, and a workload held to the margin alone declares `reduction: null`, since no single build decides it ([design Choice 78](../../docs/design.md#choice-own-http1)), so the report's line for a threshold left out never prints for it. |
+| `workloads[].reads` | The thresholds this run reads across placements: `["margin"]`, `["reduction"]` or both. In a pull request's comparison, one a single build already read outside its band is left out and stays as that build read it, but for the margin of a workload read for the catalog's `page` or `json`: see [what it does not do](#what-it-does-not-do), item 14. The former requirement for making `App::own_http1` the default asked for the margin on every workload, with the reduction too on one read for a CPU-cost win; no single build would decide it. The maintainer waived that reading, not the kit's checks ([design Choice 78](../../docs/design.md#choice-own-http1)). |
 | `workloads[].reduction` | The smallest worthwhile reduction as a fraction (`0.02`), or `null` when the plan declares no benefit side. |
 | `workloads[].recordsSpread` | Whether the plan declares, before the run, that its A/A records a placement spread. Must be `false` with `balancedPhase`. |
 | `workloads[].balancedPhase` | Optional, `true` or absent. Read this workload in [balanced-phase blocks](#balanced-phase-blocks); K, including the pilot's K, counts blocks for this workload alone. |
@@ -56,7 +56,11 @@ that is not in this table is refused, so a misspelled field is not read as one l
 
 With no method, body, chunk sizes or batch specified, the single GET still uses curl for its
 answer check. Timed turns use [`get.lua`](get.lua) unless the plan counts an exact refusal
-with [`refusal.lua`](refusal.lua). To read a POST, for
+with [`refusal.lua`](refusal.lua). To time a 304, set `status` and `request.countStatus` both to
+304, declare `request.method: "GET"` and `If-None-Match` or `If-Modified-Since`, and omit the request body.
+[`not-modified.lua`](not-modified.lua) then counts each 304 and refuses a different status or
+incomplete accounting. Historical uncounted 304 plans are still readable as saved, but do not
+establish the status of each timed reply. To read a POST, for
 example, declare `{"path":"/post","headers":["Content-Type: text/plain"],"method":"POST","body":"ok"}`.
 To send it with `Transfer-Encoding: chunked` instead of `Content-Length`, add `"chunked":[1,1]`.
 The list must be nonempty and add up to the UTF-8 byte length of `body`. The kit prefixes each
@@ -71,10 +75,16 @@ can reconnect without counting the unanswered requests as failures.
 
 For each capture, the checker makes one loopback connection, writes the complete batch at once
 and reads all its replies in order. It uses the request-cost kit's length-framed reader: each
-reply must be a final HTTP/1.0 or HTTP/1.1 response with one `Content-Length` and a status
-that allows content. Declarative plans cannot name 1xx, 204, 205 or 304; observing any of these
-statuses cannot pass either. Chunked and close-delimited responses are also unsupported in this
-mode.
+reply normally must be a final HTTP/1.0 or HTTP/1.1 response with one `Content-Length` and a status
+that allows content. An exact 304 is the exception: one reply ends at its headers (at most 64 KiB)
+and the comparison seals two empty bodies. A 304 can carry a representation length in HTTP, but
+this workload refuses a nonzero length or transfer coding because `wrk` can wait for content that
+won't arrive. Declarative plans still do not support 1xx, 204 or 205, or chunked and close-delimited
+responses.
+The one-reply 304 capture rejects surplus bytes already received with the headers. It closes
+at the message boundary and does not assert that a kept connection would never send later bytes.
+For an exact 304, replay verifies the three captured header blocks against the comparison's
+seal and re-derives the counted CSV from the raw turns.
 The whole batch has 10 seconds and a 16 MiB receive limit. Every reply must have the plan's
 status; comparison and the mask checks run at each reply position. For a batch, the kept
 response files are numbered in order. The header diff labels each block `reply N:` and
@@ -471,9 +481,18 @@ while it ran.
 | The host and the counters | `run.sh` | The plan's CPU model and CPUs, the CPU model of the A/A a K was checked from, and every counter above zero and at 100% for an attached process, before any turn. |
 | The mask | `verify.sh`, `answers.mjs`, `mask.mjs` | Every masked value differs between two starts of the base's unpadded binary; one with a stated range is also within it in every compared answer (the two starts are checked for presence and difference only). Both read each answer's final response's header block, never an interim `1xx` one's header lines or a trailer `curl` writes after it, and the comparison masks a header in that block alone, comparing the others with nothing masked. Only answers of the plan's status are evidence: one of another status stops the run. A masked header the two starts send alike stops the run, with a range or without. |
 | Answers | `plan.mjs`, `verify.sh`, `turns.sh`, `answers.mjs` | Each placement answers as its unpadded binary, and a placement's two binaries alike or exactly as the plan's expected difference says, before its turns. The default GET is captured by curl; the declarative check compares every reply to the generated request batch, in order. Every fact about a reply is taken from the captured bytes, the headers' difference by the system `diff`. The kit writes `diff.txt`, `bodies.txt` and a handoff that seals the outcome and both files' SHA-256s. Anything already at a file it writes, a wrong status, a cut-short reply or a capture past 10 s fails the placement. `verify.sh` records a placement only after checking the handoff written for it. |
-| Turns | `turns.sh`, `answers.mjs` | Every turn on a fresh start on the server's CPU, its `perf` and `wrk` output written to files created new for that turn and kept byte for byte; a failed request, output that is not exactly one complete `RESULT` line of decimal counts and each counter once in a row that ends with a newline, or a counter that is zero or whose percentage is not `100.00` (or `100`) as written, fails the placement, and nothing is run again. |
+| Turns | `turns.sh`, `turn-tools.mjs`, `answers.mjs` | Every turn on a fresh start on the server's CPU, its `perf` and `wrk` output written to files created new for that turn and kept byte for byte. Each tool must exit within the turn's seconds plus five, measured from its own start. Failure or interruption while the tools are supervised stops the direct tools and publishes no row. A failed request, output that is not exactly one complete `RESULT` line of decimal counts and each counter once in a row that ends with a newline, or a counter that is zero or whose percentage is not `100.00` (or `100`) as written, fails the placement, and nothing is run again. |
 | The results are the plan's run | `report.mjs` | Refuses results whose plan, pads, order, binaries, records or files named by path are not what the plan gives. |
 | Eligibility and K | `pilot.mjs`, `plan.mjs --sized-from` | The A/A may size a run, on this plan's setup as far as item 11 below compares it, and the K passes under each model kept, at that K itself. A K nothing checked is said to be unchecked in every reading. |
+
+The turn supervisor runs on the driver CPU and keeps the tool arguments and intended load window.
+On a tool failure or loss of its shell, it sends TERM to the tools it still owns, waits up to two
+seconds before KILL, and allows two more seconds to observe exit. It refuses an unconfirmed cleanup.
+The tool failure and its shell cleanup record use `turn-<pair>-<side>.perf.tools.log`, not an
+unread stderr pipe. The placement runner names that log on failure after the turn shell exits.
+It does not signal unrelated processes or recursively stop a substituted tool's descendants; the
+stock `perf` command's `sleep` is itself bounded, and the placement's outer deadline still covers
+the whole group. The new supervisor is a changed apparatus input, not evidence of unchanged timing.
 
 `report.md` states, for each threshold the plan declares, pass, miss, not resolved or no bound, or
 that this run does not read it; both readings of the A/A; the benefit side when one is declared;
@@ -534,7 +553,9 @@ side's aligned sections, its list and the second pads' lines.
     sends that value; whether a range may stand on the plan's word when two starts agree is a
     question for the rule, which the kit does not answer.
 13. `report.mjs` takes each recorded turn's counters and `wrk` result from the counts `turns.sh`
-    wrote after checking them; it does not read the raw turn logs again.
+    wrote after checking them. For exact 304 workloads it also derives those counts from the raw
+    turn logs and requires the counts and order to match the CSV; it does not reread raw turn
+    logs for other workloads.
 14. It neither declares nor takes the counts of the catalog's `page` and `json` that item 2 asks
     of a plan that reads a probe across placements. The plan file has no field for them, so they
     go in the posted plan, before the plan's first turn and before either count is taken. Nor

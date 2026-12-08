@@ -1,22 +1,32 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
-import { preloginUserData, roundName, savedLoadLayout, savedPlacement, selection, stagedFleet, terminalUnit, validateState } from "./cloud-contract.mjs";
+import { preloginUserData, roundName, savedLoadLayout, savedPlacement, savedRuntimeObservations, selection, stagedFleet, terminalUnit, validateState } from "./cloud-contract.mjs";
 
-export const useBootstrapSshKeepalive = (fleet) => stagedFleet(fleet) && !!fleet.single && !fleet.single.offlineHandoff
-  && ["json-api", "fullstack-browser"].includes(fleet.single.group);
+const browserKeepalive = "browser-5s";
+export function bootstrapSshKeepalive(fleet) {
+  if (!stagedFleet(fleet) || !fleet.single || fleet.single.offlineHandoff) return;
+  if (fleet.single.group === "fullstack-browser") return browserKeepalive;
+  if (fleet.single.group === "json-api") return true;
+}
 const keepaliveSuffix = "+ssh-keepalive";
-const keepaliveMode = (mode) => typeof mode === "string" && mode.endsWith(keepaliveSuffix);
-export const bootstrapProviderMode = (mode, fleet) => useBootstrapSshKeepalive(fleet) ? mode + keepaliveSuffix : mode;
+const browserKeepaliveSuffix = "+ssh-keepalive5";
+const modeSuffix = (mode) => typeof mode === "string"
+  && [keepaliveSuffix, browserKeepaliveSuffix].find((suffix) => mode.endsWith(suffix));
+export function bootstrapProviderMode(mode, fleet) {
+  const policy = bootstrapSshKeepalive(fleet);
+  return policy === browserKeepalive ? mode + browserKeepaliveSuffix : policy ? mode + keepaliveSuffix : mode;
+}
 export function providerBaseMode(mode) {
-  if (!keepaliveMode(mode)) return mode;
-  const base = mode.slice(0, -keepaliveSuffix.length);
+  const suffix = modeSuffix(mode);
+  if (!suffix) return mode;
+  const base = mode.slice(0, -suffix.length);
   assert.ok(base && base !== "legacy" && !base.includes("+"), "SSH keepalive requires a dedicated allocation");
   return base;
 }
 // On the supported Ubuntu image the early cloud-init service precedes sshd.
 // The root-session gate still determines whether provisioning can proceed.
-const keepaliveUserData = preloginUserData + `    ssh_keepalive() (
+const keepaliveBootData = (interval) => preloginUserData + `    ssh_keepalive() (
       for ssh_unit in ssh.service ssh.socket; do
         ssh_state=$(timeout -k 2s 5s systemctl show --property=ActiveState --value "$ssh_unit") || exit 1
         test "$ssh_state" = inactive || exit 1
@@ -29,7 +39,7 @@ const keepaliveUserData = preloginUserData + `    ssh_keepalive() (
       ssh_stage=$(mktemp -- "$ssh_dir/.corten-benchmark-keepalive.XXXXXXXX") || exit 1
       ssh_probe=
       trap 'rm -f -- "$ssh_stage"; test -z "$ssh_probe" || rm -f -- "$ssh_probe"' EXIT
-      printf '%s\\n' 'ClientAliveInterval 10' 'ClientAliveCountMax 2' > "$ssh_stage" || exit 1
+      printf '%s\\n' 'ClientAliveInterval ${interval}' 'ClientAliveCountMax 2' > "$ssh_stage" || exit 1
       test ! -L "$ssh_dropin" || exit 1
       ssh_publish=1
       if test -e "$ssh_dropin"; then
@@ -65,14 +75,20 @@ const keepaliveUserData = preloginUserData + `    ssh_keepalive() (
         END { exit(rejected || count != 1) }
       ' "$@" > "$ssh_probe" || exit 1
       ssh_config=$(timeout -k 2s 5s /usr/sbin/sshd -G -f "$ssh_probe") || exit 1
-      printf '%s\\n' "$ssh_config" | grep -Fxq 'clientaliveinterval 10' || exit 1
+      printf '%s\\n' "$ssh_config" | grep -Fxq 'clientaliveinterval ${interval}' || exit 1
       printf '%s\\n' "$ssh_config" | grep -Fxq 'clientalivecountmax 2' || exit 1
       test "$ssh_publish" = 0 || ln -T -- "$ssh_stage" "$ssh_dropin"
     )
     if ! ssh_keepalive; then printf '%s\\n' 'Optional benchmark SSH keepalive was not confirmed' >&2; fi
 `;
-export const preloginUserDataFor = (sshKeepalive) => sshKeepalive === true ? keepaliveUserData : preloginUserData;
-export const providerUserData = (mode) => mode === "legacy" ? undefined : preloginUserDataFor(keepaliveMode(mode));
+const keepaliveUserData = keepaliveBootData(10), browserKeepaliveUserData = keepaliveBootData(5);
+export const preloginUserDataFor = (policy) => policy === browserKeepalive ? browserKeepaliveUserData
+  : policy === true ? keepaliveUserData : preloginUserData;
+export function providerUserData(mode) {
+  if (mode === "legacy") return;
+  const suffix = modeSuffix(mode);
+  return preloginUserDataFor(suffix === browserKeepaliveSuffix ? browserKeepalive : suffix === keepaliveSuffix);
+}
 
 // A disposition of one fenced DELETE, not a diagnostic or permission to retry.
 export const unsentDelete = Object.freeze({ status: 1, stdout: "", stderr: "", deleteNotDispatched: true });
@@ -96,11 +112,12 @@ const providerCodes = ["provider-command", "provider-credential", "provider-outp
   "create-action-response", "create-action-pending", "create-action-errored", "create-errored-absent", "delete-request", "delete-http",
   "action-request", "action-http", "action-response", "bootstrap-marker"];
 const providerStatuses = [200, 201, 202, 204, 301, 302, 303, 304, 307, 308, 400, 401, 403, 404, 405, 408, 409, 410, 413, 415, 422, 429, 500, 501, 502, 503, 504];
-export const catalogClosureDetails = Object.freeze(["request-error", "response-error", "response-aborted"]);
+export const readClosureDetails = Object.freeze(["request-error", "response-error", "response-aborted"]);
 const providerDetails = {
   "account-request": ["internal-refusal", "connect", "send", "request-error", "response-error", "response-aborted",
     "response-status", "body-limit", "invalid-json", "deadline", "cancelled"],
-  "catalog-request": [...catalogClosureDetails, "internal-refusal", "connect", "send", "response-status", "body-limit", "deadline", "cancelled"],
+  "catalog-request": [...readClosureDetails, "internal-refusal", "connect", "send", "response-status", "body-limit", "deadline", "cancelled"],
+  "get-request": readClosureDetails,
   "create-request": ["internal-refusal", "connect", "send", "request-error", "response-error", "response-aborted",
     "response-status", "body-limit", "invalid-json", "deadline", "cancelled"],
   "create-link-href": ["non-string", "malformed-uri", "credentials-or-fragment", "foreign-origin",
@@ -180,7 +197,8 @@ export function full(value, pattern, label) {
 }
 export function validateOptions(o) {
   assert.ok(o && typeof o === "object" && !Array.isArray(o));
-  const allowed = ["round", "stateDir", "detach", "collect", "r21MeasuredCheckout", "absentMeasuredCheckout", "sealedMeasuredCheckout", "exitArchiveSha256", "unusedBootstrapKnownHosts", "cancelMixedWait", "retireFailedNative", "commit", "sshKey", "accountId", "context", "deliverAudit", "auditGroup", "campaign", "approveSubject", "group", "fleet"];
+  const allowed = ["round", "stateDir", "detach", "collect", "r21MeasuredCheckout", "absentMeasuredCheckout", "sealedMeasuredCheckout", "exitArchiveSha256", "unusedBootstrapKnownHosts", "recoverBootstrapMarker", "cancelMixedWait", "retireFailedNative", "commit", "sshKey", "accountId", "context", "deliverAudit", "auditGroup", "campaign", "approveSubject", "group", "fleet"];
+  allowed.push("absentLaunchArchive", "absentLaunchSha256", "absentLaunchId", "recoverSettledBootstrap");
   assert.ok(Object.keys(o).every((k) => allowed.includes(k)), "unknown option/override");
   roundName(o.round); assert.ok(Number(o.round.slice(1)) >= 17, "official campaigns start at r17");
   assert.ok(typeof o.stateDir === "string" && isAbsolute(o.stateDir) && !/[\r\n\0]/.test(o.stateDir)
@@ -208,6 +226,19 @@ export function validateOptions(o) {
     assert.ok(typeof o.sealedMeasuredCheckout === "string" && isAbsolute(o.sealedMeasuredCheckout)
       && !/^[\\/]{2}|["$%\r\n\0]/.test(o.sealedMeasuredCheckout), "absolute local measured checkout required");
   }
+  if (o.recoverBootstrapMarker !== undefined || o.recoverSettledBootstrap !== undefined)
+    assert.ok((o.recoverBootstrapMarker === true && o.recoverSettledBootstrap === undefined
+      || o.recoverSettledBootstrap === true && o.recoverBootstrapMarker === undefined) && o.collect
+      && !o.r21MeasuredCheckout && !o.absentMeasuredCheckout && !o.sealedMeasuredCheckout
+      && o.unusedBootstrapKnownHosts === undefined, "bootstrap recovery is a separate collection mode");
+  if ([o.absentLaunchArchive, o.absentLaunchSha256, o.absentLaunchId].some((value) => value !== undefined)) {
+    assert.ok(o.collect && !o.r21MeasuredCheckout && !o.absentMeasuredCheckout && !o.sealedMeasuredCheckout
+      && !o.unusedBootstrapKnownHosts && !o.recoverBootstrapMarker && !o.recoverSettledBootstrap, "absent launch is a separate collection mode");
+    assert.ok(typeof o.absentLaunchArchive === "string" && isAbsolute(o.absentLaunchArchive)
+      && !/^[\\/]{2}|["$%\r\n\0]/.test(o.absentLaunchArchive), "absolute local guest archive required");
+    full(o.absentLaunchSha256, /[a-f0-9]{64}/, "independently verified guest archive digest required");
+    full(o.absentLaunchId, /[1-9]\d*/, "exact saved droplet ID required");
+  }
   if (o.detach) {
     full(o.commit, /[a-f0-9]{40}/, "full measured commit required"); full(o.sshKey, /[1-9]\d*/, "SSH key ID required");
     providerIdentity({ accountId: o.accountId, context: o.context });
@@ -225,16 +256,20 @@ export function validateOptions(o) {
     full(o.approveSubject, /[a-f0-9]{64}/, "explicit operator-approved subject required");
   } else assert.ok(o.auditGroup === undefined && o.campaign === undefined && o.approveSubject === undefined, "audit options require delivery");
   return Object.freeze({ ...o, ...(o.deliverAudit !== undefined ? { auditGroup: o.auditGroup ?? "json-api" } : {}),
+    ...(o.absentLaunchArchive !== undefined ? { absentLaunchArchive: resolve(o.absentLaunchArchive) } : {}),
     ...(o.unusedBootstrapKnownHosts !== undefined ? { unusedBootstrapKnownHosts: resolve(o.unusedBootstrapKnownHosts) } : {}) });
 }
 export function parseDropletArgs(args) {
   const o = { round: args[0] }, seen = new Set();
   const values = { "--state-dir": "stateDir", "--commit": "commit", "--ssh-key": "sshKey", "--account-id": "accountId", "--context": "context", "--deliver-audit": "deliverAudit", "--audit-group": "auditGroup", "--campaign": "campaign", "--approve-subject": "approveSubject", "--group": "group", "--fleet": "fleet", "--unused-bootstrap-known-hosts": "unusedBootstrapKnownHosts",
     "--r21-measured-checkout": "r21MeasuredCheckout", "--absent-measured-checkout": "absentMeasuredCheckout",
-    "--sealed-measured-checkout": "sealedMeasuredCheckout", "--exit-archive-sha256": "exitArchiveSha256" };
+    "--sealed-measured-checkout": "sealedMeasuredCheckout", "--exit-archive-sha256": "exitArchiveSha256",
+    "--absent-launch-archive": "absentLaunchArchive", "--absent-launch-sha256": "absentLaunchSha256", "--absent-launch-id": "absentLaunchId" };
   for (let i = 1; i < args.length; i++) {
     const flag = args[i]; assert.ok(!seen.has(flag), "duplicate option"); seen.add(flag);
     if (flag === "--retire-failed-native") o.retireFailedNative = true;
+    else if (flag === "--recover-bootstrap-marker") o.recoverBootstrapMarker = true;
+    else if (flag === "--recover-settled-bootstrap") o.recoverSettledBootstrap = true;
     else if (flag === "--cancel-mixed-wait") o.cancelMixedWait = true;
     else if (flag === "--detach" || flag === "--collect") o[flag.slice(2)] = true;
     else if (Object.hasOwn(values, flag)) { const value = args[++i]; assert.ok(value && !value.startsWith("--"), "option needs value"); o[values[flag]] = value; }
@@ -269,6 +304,86 @@ export function cancellationState(value) {
     full(value[key], /[a-f0-9]{64}/, "cancellation evidence hash");
 }
 export const unitQuery = (s) => `systemctl show ${s.unit} --property=Id --property=LoadState --property=FragmentPath --property=ActiveState --property=Restart --property=MainPID --property=ExecMainCode --property=ExecMainStartTimestamp`;
+const commandSha256 = (command) => createHash("sha256").update(`set -euo pipefail\n${command}\n`).digest("hex");
+const matchesSsh = (row, sha256) => row?.request.invocation.channel === "ssh"
+  && row.request.invocation.requestSha256 === sha256;
+const acknowledgedSsh = (row, command) => row?.localTerminal === true && row.code === 0 && matchesSsh(row, commandSha256(command));
+// The original bootstrapReadScript with its SSH stdin framing. Keep this
+// historical digest without importing controller code into the provider worker.
+const bootstrapMarkerReadSha256 = "cd8e72c1140baa750ca9cdd8c1c605531ecc625c0b35b5c79eeba6f176bf78f0";
+
+export const bootstrapMarkerRecoveryPolicy = "failed-bootstrap-marker-only";
+export const settledBootstrapRecoveryPolicy = "failed-settled-bootstrap-only";
+export function settledBootstrapRecoveryRow(s) {
+  if (s.group !== "fullstack-browser" || s.fleet?.single?.group !== s.group || s.fleet.single.offlineHandoff
+    || !s.id || !s.ip || !s.createIntentAt || !s.launchHostKeySha256 || s.bootstrapReady
+    || s.control?.monitor?.phase !== "pending" || s.control.monitor.registrationSha256 || s.control.sealed.length
+    || s.fullGroupQualified !== false || s.preBootstrapTerminal?.markerReceiptSha256) return;
+  const { ledger } = s.control, rows = ledger.filter((row) => row.request.epoch === "bootstrap");
+  if (s.preBootstrapTerminal) {
+    if (s.status !== "starting" && !(s.status === "retired" && s.retirement?.kind === "setup-failed")) return;
+    if (ledger.at(-1)?.setupProofRejected) return;
+    if (!ledger.slice(rows.length).every((row) => row.request.epoch === "collection" && row.localTerminal)) return;
+  } else if (s.status !== "running" || rows.length !== ledger.length || s.evidence || s.archiveSha256 || s.deletionIntentAt) return;
+  const start = rows.findIndex((row) => acknowledgedSsh(row, `systemctl start ${s.unit}`));
+  if (start < 0 || rows.length - start < 3 || rows.some((row, i) => row !== ledger[i]
+    || !row.localTerminal || row.request.seal)
+    || rows.slice(0, start).some((row) => row.code !== 0)) return;
+  const query = unitQuery(s);
+  if (!rows.slice(start + 1, start + 3).every((row) => acknowledgedSsh(row, query))) return;
+  // Only later, positively settled recovery reads may have a nonzero exit.
+  // A transport loss remains pending, never a reason to send another probe.
+  const sha256 = commandSha256(query);
+  if (rows.slice(start + 3).some((row) => row.code === 255 || row.request.invocation.deadlineMs !== 30000 || !matchesSsh(row, sha256))) return;
+  const last = rows.at(-1);
+  // A recovered terminal observation was made after both original reads.
+  if (s.preBootstrapTerminal && (rows.length - start < 4 || last.code !== 0
+    || last.request.invocation.id !== s.preBootstrapTerminal.invocation)) return;
+  return last;
+}
+
+export function bootstrapMarkerRecoveryRow(s) {
+  if (s.group !== "fullstack-browser" || s.fleet?.single?.group !== s.group || s.fleet.single.offlineHandoff
+    || !s.id || !s.ip || !s.createIntentAt || !s.launchHostKeySha256 || s.bootstrapReady
+    || s.control?.monitor?.phase !== "pending" || s.control.monitor.registrationSha256 || s.control.sealed.length
+    || s.fullGroupQualified !== false) return;
+  const recovered = s.preBootstrapTerminal?.markerReceiptSha256;
+  if (recovered ? !(s.status === "starting" || s.status === "retired" && s.retirement?.kind === "setup-failed")
+    : s.status !== "running" || s.preBootstrapTerminal || s.evidence || s.archiveSha256 || s.deletionIntentAt) return;
+  const ledger = s.control.ledger, rows = ledger.filter((row) => row.request.epoch === "bootstrap"), last = rows.at(-1);
+  if (rows.length < 3 || !rows.every((row, i) => row === ledger[i] && !row.request.seal)
+    || !rows.slice(0, -1).every((row) => row.localTerminal)
+    || !rows.some((row) => acknowledgedSsh(row, `systemctl start ${s.unit}`))
+    || !acknowledgedSsh(rows.at(-2), unitQuery(s)) || !matchesSsh(last, bootstrapMarkerReadSha256)
+    || last.request.invocation.deadlineMs > 30000) return;
+  if (recovered ? last.localTerminal && [0, 3].includes(last.code) && ledger.slice(rows.length).every((row) => row.request.epoch === "collection")
+    : last.localTerminal === false && rows.length === ledger.length) return last;
+}
+export const absentLaunchPolicy = "collect-absent-failed-launch-only";
+export function absentLaunchRow(s) {
+  if (s.status !== "running" || s.preBootstrapTerminal !== undefined ||
+    ["archiveSha256", "evidenceSha256", "evidence", "extractionAttempts", "validation", "evidenceOutcome", "exitCode", "collectedAt",
+    "pendingRetirement", "retirement", "deletionIntentAt", "destroyedAt", "auditIntent", "auditIntents", "createPending",
+    "createErrored", "createContradicted"].some((key) => s[key] !== undefined)) return;
+  return bootstrapMarkerRecoveryRow(s);
+}
+
+export function absentLaunchOriginal(s) {
+  if (!s.pendingRetirement) return absentLaunchRow(s) && s;
+  const { pendingRetirement, archiveSha256, evidenceSha256, evidence, extractionAttempts, ...original } = s;
+  if (pendingRetirement.kind === "setup-failed" && archiveSha256 && evidenceSha256 && evidence
+    && extractionAttempts?.length === 1 && extractionAttempts[0] === evidence && absentLaunchRow(original)) return original;
+}
+
+// Reverse only the absence publication; no bootstrap acknowledgement is invented.
+export function beforeAbsentLaunch(s) {
+  const { retirement, destroyedAt, archiveSha256, evidenceSha256, evidence, extractionAttempts, ...prior } = s;
+  assert.ok(s.status === "retired" && retirement?.kind === "setup-failed" && destroyedAt && !s.deletionIntentAt
+    && extractionAttempts?.length === 1 && extractionAttempts[0] === evidence, "invalid absent launch retirement");
+  prior.status = "running";
+  assert.ok(absentLaunchRow(prior), "retired launch was not an unregistered marker failure");
+  return prior;
+}
 function reappearance(r) {
   assert.ok(r && typeof r === "object" && !Array.isArray(r) && JSON.stringify(Object.keys(r).sort()) === '["at","dropletId","via"]'
     && ["exact-get", "inventory"].includes(r.via) && typeof r.at === "string" && new Date(r.at).toISOString() === r.at
@@ -276,13 +391,16 @@ function reappearance(r) {
 }
 export function controllerState(s, round, options) {
   validateState(s, round, options);
-  if (Object.hasOwn(s, "sshKeepalive"))
-    assert.ok(s.sshKeepalive === true && useBootstrapSshKeepalive(s.fleet) && s.quietBootstrap === "prelogin" && s.control?.monitor,
+  if (Object.hasOwn(s, "sshKeepalive")) {
+    const policy = bootstrapSshKeepalive(s.fleet);
+    // Existing Browser hosts retain the original 10-second create payload.
+    assert.ok(policy && (s.sshKeepalive === true || s.sshKeepalive === policy) && s.quietBootstrap === "prelogin" && s.control?.monitor,
       "SSH keepalive requires monitored prelogin custody");
+  }
   const allowed = ["schema", "round", "commit", "token", "name", "tag", "unit", "host", "selection", "createdAt", "status", "id", "ip",
     "createIntentAt", "archiveSha256", "evidenceSha256", "extractionAttempts", "evidence", "evidenceOutcome", "collectedAt", "deletionIntentAt", "destroyedAt",
     "fullGroupQualified", "exitCode", "validation", "auditIntent", "auditIntents", "provider", "group", "fleet", "retirement", "pendingRetirement", "bootstrapReady", "preBootstrapTerminal", "mixedCancellation", "control", "benchPackage", "gitSource", "trixieUpstream", "quietBootstrap", "remainingPlacement", "launchHostKeySha256", "createErrored", "createPending", "createContradicted",
-    "skipHostChromium", "rootSessionDiagnostic", "boundedBootstrapApt", "nobleSecurityMirror", "sshKeepalive"];
+    "skipHostChromium", "rootSessionDiagnostic", "boundedBootstrapApt", "suspendBootstrapNeedrestart", "nobleSecurityMirror", "sshKeepalive"];
   assert.ok(Object.keys(s).every((k) => allowed.includes(k)), "unknown controller state field");
   providerIdentity(s.provider);
   if (s.fleet) assert.deepEqual(s.provider, s.fleet.provider, "fleet account/context differs");
@@ -298,18 +416,21 @@ export function controllerState(s, round, options) {
   }
   if (s.preBootstrapTerminal !== undefined) {
     const p = s.preBootstrapTerminal, m = s.control?.monitor;
-    assert.deepEqual(Object.keys(p).sort(), ["hostId", "invocation", "ip", "monitorId", "stdout"]);
+    const recovered = p.markerReceiptSha256 !== undefined;
+    assert.deepEqual(Object.keys(p).sort(), ["hostId", "invocation", "ip", ...(recovered ? ["markerReceiptSha256"] : []), "monitorId", "stdout"]);
     assert.ok(s.status === "starting" || s.status === "retired" && s.retirement?.kind === "setup-failed");
     assert.ok(m?.phase === "pending" && !m.registrationSha256 && !s.bootstrapReady && !s.control.sealed.length);
     assert.ok(!s.validation && !s.collectedAt && !s.evidenceOutcome && s.exitCode === undefined);
     assert.ok(s.id === p.hostId && s.ip === p.ip && m.id === p.monitorId);
     assert.ok(typeof p.stdout === "string" && Buffer.byteLength(p.stdout) <= 4096 && terminalUnit(p.stdout, s));
     const rows = s.control.ledger.filter((r) => r.request.epoch === "bootstrap"), last = rows.at(-1);
-    const matched = (row, command) => row.localTerminal && row.code === 0 && row.request.invocation.channel === "ssh"
-      && row.request.invocation.requestSha256 === createHash("sha256").update(`set -euo pipefail\n${command}\n`).digest("hex");
     assert.ok(rows.length > 1 && rows.every((r, i) => r === s.control.ledger[i] && r.localTerminal && !r.request.seal)
       && s.control.ledger.slice(rows.length).every((r) => r.request.epoch === "collection"));
-    assert.ok(rows.some((r) => matched(r, `systemctl start ${s.unit}`)) && matched(last, unitQuery(s)) && last.request.invocation.id === p.invocation);
+    if (recovered) {
+      full(p.markerReceiptSha256, /[a-f0-9]{64}/, "recovered marker receipt digest");
+      assert.equal(bootstrapMarkerRecoveryRow(s), last, "recovered marker custody differs");
+    } else assert.ok(rows.some((r) => acknowledgedSsh(r, `systemctl start ${s.unit}`)) && acknowledgedSsh(last, unitQuery(s)));
+    assert.equal(last.request.invocation.id, p.invocation);
   }
   if (s.mixedCancellation !== undefined) {
     assert.equal(s.group, "mixed-production"); assert.equal(s.round, "r21");
@@ -339,7 +460,7 @@ export function controllerState(s, round, options) {
     assert.deepEqual(Object.keys(s.retirement).sort(), ["evidenceSha256", "kind"]);
     assert.ok(["unused", "setup-failed", "native-failed"].includes(s.retirement.kind));
     full(s.retirement.evidenceSha256, /[a-f0-9]{64}/, "retirement evidence hash");
-    assert.ok(s.deletionIntentAt, "retirement requires a durable deletion intent");
+    if (!s.deletionIntentAt) beforeAbsentLaunch(s);
     for (const key of ["validation", "exitCode", "collectedAt", "evidenceOutcome"])
       assert.equal(s[key], undefined, "retirement cannot claim native campaign execution");
     if (s.retirement.kind === "unused") {
@@ -348,7 +469,7 @@ export function controllerState(s, round, options) {
     } else assert.ok(s.archiveSha256 && s.evidenceSha256 && s.evidence, "failed setup requires preserved archive evidence");
   }
   if (s.pendingRetirement !== undefined) {
-    // The digest of a v2 or v3 setup receipt, saved just before the receipt is published.
+    // The digest of a setup retirement receipt, saved before publishing the receipt.
     // An interrupted receipt is recovered only with exactly these bytes.
     const p = s.pendingRetirement;
     assert.ok(p && typeof p === "object" && !Array.isArray(p), "pending retirement record required");
@@ -421,7 +542,7 @@ export function controllerState(s, round, options) {
   }
   if (s.evidence) assert.ok(s.archiveSha256 && s.evidenceSha256, "unhashed evidence");
   if (s.collectedAt || s.status === "collected") assert.ok(s.evidence && s.validation && ["validated", "failed", "blocked"].includes(s.evidenceOutcome), "incomplete collection state");
-  if (s.destroyedAt) assert.ok(s.deletionIntentAt, "deletion confirmation without intent");
+  if (s.destroyedAt && !s.deletionIntentAt) beforeAbsentLaunch(s);
   if (s.exitCode !== undefined) assert.ok(Number.isInteger(s.exitCode) && s.exitCode >= 0 && s.exitCode <= 255, "exit code");
   if (s.validation !== undefined) {
     assert.deepEqual(Object.keys(s.validation).sort(), ["status", "campaign", "collectionIntegrity"].sort());
@@ -473,6 +594,8 @@ export function campaignOutcome(report, s, exitCode) {
   assert.deepEqual(report.selection, s.selection, "complete current native selection required");
   const loadLayout = savedLoadLayout(s);
   assert.equal(report.loadLayout, loadLayout, "replayed group load layout differs from reservation");
+  const runtimeObservations = savedRuntimeObservations(s);
+  assert.equal(report.runtimeObservations, runtimeObservations, "replayed Live runtime observations differ from reservation");
   const placement = savedPlacement(s);
   assert.equal(report.placement, placement, "replayed host placement differs from reservation");
   full(report.campaign, new RegExp(`${s.round}-[a-f0-9]{16}`), "native campaign identity");
@@ -524,6 +647,7 @@ export function campaignOutcome(report, s, exitCode) {
     if (s.control?.monitor?.phase === "closed") fields.push("supervisedTerminal");
     if (offline) fields.push("offlineTerminal", "offlineIngress");
     if (loadLayout) fields.push("loadLayout");
+    if (runtimeObservations) fields.push("runtimeObservations");
     if (placement) fields.push("placement");
     assert.deepEqual(Object.keys(report).sort(), fields.sort(), "verified inspection schema differs");
     assert.deepEqual(report.blockers, []);

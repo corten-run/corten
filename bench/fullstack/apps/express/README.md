@@ -32,7 +32,8 @@ requests, observes upstream socket closure and checks recovery. Raw responses, s
 image identity and a summary stay in ignored `tests/results/`; labeled containers are removed.
 `--quick` skips only deadline/disconnect probes. This is focused correctness evidence, not a
 native serialization audit receipt, clean-image provenance or load readiness.
-`--regressions-only` runs just the case-alias regression probes. Test containers have a
+`--regressions-only` runs the case-alias and complete/truncated upstream 404 probes.
+Test containers have a
 one-CPU, 1 GiB budget; Linux hosts receive an explicit host-gateway mapping.
 
 The native source audit is still pending. Existing parsers do not enforce requested-record

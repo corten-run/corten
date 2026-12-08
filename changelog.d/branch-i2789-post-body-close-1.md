@@ -1,0 +1,1 @@
+- Request Cost verifies one close sequence per connection in both own HTTP/1.1 post-body cases, without changing Corten's HTTP behavior. See [#2789 Make the two post-body Request Cost allocation windows use one verified close sequence](https://github.com/corten-run/corten/issues/2789).

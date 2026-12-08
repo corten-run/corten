@@ -169,6 +169,37 @@ Per-app manifests hash the saved gzip bytes. `verify.mjs` reopens bytes, checks 
 scenario completeness, matches application snapshots/events against native HTTP/SSE evidence,
 reruns the shared oracle and checks the saved aggregates and complete coverage ledger.
 
+For a new standalone Live Delivery or Recoverable Live round, pass
+`--runtime-observations` to include `runtime-observations.json`. After the app's
+last journey and any fan-out measurements, the runner checks the exact owned
+container and image recorded by the journeys and runs a bounded version command
+before removing the container. Replay checks the round, commit, and exact
+image and container for each app with a verified journey. The receipt stores
+only normalized versions or a fixed unavailable reason, never command output.
+The saved journeys bind the round and the probe and parser manifest. A fresh
+Node process checks the parser bytes before loading them, without inheriting
+the runner's loaders or module cache. The source diff includes local changes to
+the shared version parser on opted-in rounds.
+If cancellation leaves no saved journey, the receipt is empty and cannot
+independently establish the probe source or report a version. Replay refuses
+a version when a retained journey or fan-out prefix proves that the probe
+could not have run.
+Compiled apps without a supported probe report unavailable; a cancellation
+before the probe does not infer a version. These are observations from the
+running image instance, not compiler versions or load qualification. Older
+rounds have no receipt unless they explicitly requested it.
+
+The isolated `native-feed-runtime-observations` recipe for both Live groups
+requires the same native feed and fan-out windows as `native-feed-measure`.
+Replay requires the recipe's measured-source binding: the receipt and plan
+cannot supply their own expected probe or parser hashes. For a new monitored
+single-group cloud attempt, select the recipe at
+[preparation](../workloads/CLOUD.md#live-runtime-observations-opt-in).
+Default jobs omit the flag. The short-lived probe runs outside the workload
+windows but still inside the monitored command, not outside its custody or
+cleanup checks. Live Delivery records its workload-end clock before the
+last probe, after it has written the measured window manifests.
+
 Checked-in bounded native captures are under `evidence/native-delivery/` and
 `bench/recoverable-live/evidence/native-recovery/`. They are raw correctness evidence from a
 concurrently loaded local workstation, not a framework ranking or a passing whole group.

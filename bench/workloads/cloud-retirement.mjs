@@ -1,20 +1,20 @@
 // Retirement evidence is separate from benchmark qualification. No operations on import.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { lstatSync, opendirSync, readdirSync } from "node:fs";
-import { dirname, join, posix } from "node:path";
+import { closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, readdirSync, readSync } from "node:fs";
+import { dirname, join, posix, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { digest, evidenceEnvelope, evidenceFileIdentity, fileHash, physical, pinEvidenceTree, regular, scanEvidenceLines, treeHash, verifiedEvidenceTree } from "./cloud-local.mjs";
 import { bootstrapMarker, remoteFiles } from "./cloud-remote.mjs";
-import { bootstrapWorkspaceScript, portableEvidenceSegment, savedLoadLayout, savedPlacement, stagedFleet } from "./cloud-contract.mjs";
-import { preloginUserDataFor } from "./cloud-options.mjs";
+import { bootstrapWorkspaceScript, portableEvidenceSegment, savedLoadLayout, savedPlacement, stagedFleet, terminalUnit } from "./cloud-contract.mjs";
+import { absentLaunchRow, beforeAbsentLaunch, preloginUserDataFor, unitQuery } from "./cloud-options.mjs";
 import { sealedMonitor, settledMonitor } from "./cloud-control-stream.mjs";
 import { quote } from "./cloud-transport.mjs";
 import { acknowledgedBootstrapSeal, guardianSha256, guardianSource, knownGuardianSource, savedGuardianSource } from "./cloud-control-runtime.mjs";
-import { verifyControlSetupQuery } from "./cloud-control-session.mjs";
+import { verifyControlSession, verifyControlSetupQuery } from "./cloud-control-session.mjs";
 import { verifyControlWatcher } from "./isolated/control-admission.mjs";
 import setupDrainSource from "./cloud-setup-drain-source.mjs";
-import { verifyStreamDrain, verifyStreamSeal } from "./isolated/control-stream.mjs";
+import { streamLimits, verifyStreamDrain, verifyStreamSeal } from "./isolated/control-stream.mjs";
 import { hostObservationBytes, processIdentity, processRecordKey } from "./isolated/host-observation.mjs";
 import { campaignRounds, jsonPreparationRound, nativeArtifactRoot } from "./registry.mjs";
 import { deploymentSha256 } from "./deployments.mjs";
@@ -238,8 +238,8 @@ function originalFailedWrapper(local, state, verifyTree = verifyEvidenceTree, ex
   return { extracted, folder, subtrees };
 }
 
-function verifyNativeEntryLog(extracted, state, exit) {
-  const job = remoteFiles(state)["job.sh"].split("\n");
+function verifyNativeEntryLog(extracted, state, exit, source = remoteFiles(state)["job.sh"]) {
+  const job = source.split("\n");
   const stage = job.lastIndexOf("bootstrap_stage=native-entry");
   assert.ok(stage >= 0 && job[stage + 1]?.startsWith("node 'bench/workloads/isolated/campaign-entry.mjs' "), "native-entry source differs");
   const line = Buffer.from(`benchmark job failed: stage=native-entry line=${stage + 2} exit=${exit}\n`);
@@ -248,11 +248,11 @@ function verifyNativeEntryLog(extracted, state, exit) {
   assert.ok(start >= 0 && (start === 0 || log[start - 1] === 10) && log.subarray(start).equals(line), "source-bound final native-entry failure required");
 }
 
-function verifyPreplanArchive({ extracted, folder }, state) {
+function verifyPreplanArchive({ extracted, folder }, state, source) {
   const dir = opendirSync(folder);
   try { assert.ok(dir.readSync() === null, "preplan failure requires an empty archived campaign"); }
   finally { dir.closeSync(); }
-  verifyNativeEntryLog(extracted, state, 2);
+  verifyNativeEntryLog(extracted, state, 2, source);
 }
 
 export function groupedPreplanFailure(local, state) {
@@ -267,6 +267,8 @@ export const failedExitOneAttempts = Object.freeze([
     policy: "r78-client-heavy-sealed-exit-one-retirement-only" }),
   Object.freeze({ round: "r175", group: "fullstack-browser", commit: "c610af4f6090bad7ba3b38aa206f15ff0ef9bd57",
     policy: "r175-fullstack-browser-sealed-exit-one-retirement-only" }),
+  Object.freeze({ round: "r191", group: "fullstack-browser", commit: "b89c0b7d9d480ff69c54859276441c42c110bf3b",
+    policy: "r191-fullstack-browser-sealed-exit-one-retirement-only" }),
 ]);
 export const isFailedExitOnePolicy = (policy) => failedExitOneAttempts.some((attempt) => attempt.policy === policy);
 export function failedExitOneScope(s) {
@@ -371,7 +373,7 @@ function exitOneLifetime(directory, state, grouped, campaign, binding, pid, comm
         }
       }
       assert.ok(members.size === 0);
-    }, state.round === "r175" ? hostObservationBytes : undefined);
+    }, state.group === "fullstack-browser" ? hostObservationBytes : undefined);
     assert.ok(count === terminal.samples && observed);
   } catch {
     throw new Error("sealed command lifetime identity or terminal membership differs");
@@ -440,7 +442,7 @@ function exitOneCampaign(state, grouped, { extracted, folder, subtrees }, campai
       && Number.isInteger(command.code) && command.code >= 0 && command.code <= 255
       && command.signal === null && command.error === null, "normal observed command exit required");
     assert.equal(command.success, command.code === 0, "command success contradicts exit code");
-    if (state.round === "r175") assert.equal(command.code, 1, "r175 requires the observed Browser exit one");
+    if (state.group === "fullstack-browser") assert.equal(command.code, 1, "the pinned Browser attempt requires an observed command exit one");
     for (const event of [reserved, sealed]) {
       for (const [key, value] of Object.entries(phaseBinding)) assert.equal(event[key], value);
       assert.equal(event.transferDestination, undefined);
@@ -481,8 +483,49 @@ function retirementGuardian(state, kind) {
     || state.status === "retired" && state.retirement?.kind === kind && knownGuardianSource(helper);
 }
 
-export function verifyFailedExitOneCustody(local, state, { pin = false } = {}) {
+export const exitOneTerminalSha256 = ({ id, campaign, sealSha256 }) => digest(JSON.stringify([id, campaign, sealSha256]));
+
+// The append-only monitor journal independently recorded the seal before writing
+// the terminal sidecar. The receipt anchors the registration and archive, not a
+// journal digest. Check the first and last frames, not the intervening progress.
+function verifySealedRetirementJournal(path, state, terminal) {
+  const { id, registrationSha256 } = state.control.monitor;
+  const prefix = state.round + "-";
+  assert.ok(terminal.id === id && typeof terminal.campaign === "string" && terminal.campaign.startsWith(prefix)
+    && /^[a-f0-9]{16}$/.test(terminal.campaign.slice(prefix.length)), "exit-one monitor terminal campaign differs");
+  const before = lstatSync(path);
+  assert.ok(before.isFile() && before.nlink === 1 && before.size <= streamLimits.journalBytes, "bounded exit-one monitor journal required");
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  try {
+    const stat = fstatSync(fd), { size } = stat;
+    assert.ok(stat.isFile() && stat.nlink === 1 && stat.dev === before.dev && stat.ino === before.ino
+      && size === before.size, "exit-one monitor journal changed");
+    const head = Buffer.alloc(Math.min(size, streamLimits.frameBytes + 1));
+    const start = Math.max(0, size - (streamLimits.frameBytes + 2));
+    const tail = size <= head.length ? head : Buffer.alloc(size - start);
+    assert.equal(readSync(fd, head, 0, head.length, 0), head.length);
+    if (tail !== head) assert.equal(readSync(fd, tail, 0, tail.length, start), tail.length);
+    const first = head.indexOf(10), last = tail.lastIndexOf(10, tail.length - 2);
+    assert.ok(first > 0 && last >= 0 && tail.at(-1) === 10, "incomplete exit-one monitor journal");
+    const frame = (raw, kind) => {
+      const value = JSON.parse(raw);
+      assert.deepEqual(Object.keys(value).sort(), ["id", "kind", "payload", "schema", "sequence"], "exit-one monitor frame differs");
+      assert.ok(value.schema === "benchmark-control-frame/v1" && value.id === id && value.kind === kind, "exit-one monitor frame differs");
+      return value;
+    };
+    const registered = frame(head.toString("utf8", 0, first), "registered");
+    assert.ok(registered.sequence === 1 && digest(JSON.stringify(registered.payload)) === registrationSha256,
+      "exit-one monitor journal registration differs");
+    const ended = frame(tail.toString("utf8", last + 1, tail.length - 1), "terminal");
+    assert.ok(Number.isSafeInteger(ended.sequence) && ended.sequence > 1 && ended.sequence <= 1000000, "exit-one monitor terminal sequence differs");
+    assert.deepEqual(ended.payload, { id, nativeTerminal: true, campaign: terminal.campaign, sealSha256: terminal.sealSha256 },
+      "exit-one monitor terminal differs from journal");
+  } finally { closeSync(fd); }
+}
+
+export function verifyFailedExitOneCustody(local, state, { pin = false, recordsOnly = false } = {}) {
   assert.ok(failedExitOneScope(state), "only a pinned monitored attempt can use exit-one retirement");
+  assert.ok(!recordsOnly || !pin && state.status === "retired" && state.destroyedAt, "completed exit-one retirement required");
   assert.ok(retirementGuardian(state, "native-failed"), "original control source changed");
   assert.deepEqual(state.control.sealed, ["bootstrap"], "collection epoch is foreclosed");
   assert.ok(acknowledgedBootstrapSeal(state.control.ledger.filter(({ request }) => request.epoch === "bootstrap"), state.control.helperSha256),
@@ -502,19 +545,21 @@ export function verifyFailedExitOneCustody(local, state, { pin = false } = {}) {
   };
   publications();
   const fleetRoot = dirname(dirname(local)), launch = join(fleetRoot, "launch-intent.json"), fleet = join(fleetRoot, `fleet-${state.round}.json`);
-  const files = [launch, fleet, ...["known_hosts", "results.tgz", "monitor-registration.json", "monitor-local-closed.json", "monitor-terminal.json"]
-    .map(name => join(local, name))];
+  const journal = join(local, "monitor-journal.jsonl");
+  const files = [launch, fleet, recordsOnly ? journal : join(local, "results.tgz"),
+    ...["known_hosts", "monitor-registration.json", "monitor-local-closed.json", "monitor-terminal.json"].map(name => join(local, name))];
   const inputs = files.map(path => [path, evidenceFileIdentity(path)]);
   const grouped = { ...groupedFailure(local, state), exitOne: true };
+  if (recordsOnly) verifySealedRetirementJournal(journal, state, grouped.terminal);
   assert.deepEqual(grouped.roots, ["/bench/campaign", `/bench/repo/${grouped.phases.timing}`]);
   grouped.roots.push("/bench/control");
   let tree;
   const paths = ["campaign", `campaign/${grouped.terminal.campaign}/${exitOnePhase(state)}/native`, "control"];
-  const inspected = failedNativeArchiveEvidence(local, state, grouped, groupedFailure, (...args) => {
+  const inspected = recordsOnly ? undefined : failedNativeArchiveEvidence(local, state, grouped, groupedFailure, (...args) => {
     tree = verifiedEvidenceTree(...args, paths);
     return tree.hashes;
   });
-  tree.unchanged();
+  tree?.unchanged();
   const launchIntentSha256 = fileHash(launch, 1024 * 1024), fleetManifestSha256 = fileHash(fleet, 1024 * 1024);
   const assertCustody = (includeTree = true, authored = false) => {
     if (includeTree && pin) tree.unchanged();
@@ -523,12 +568,13 @@ export function verifyFailedExitOneCustody(local, state, { pin = false } = {}) {
       assert.ok(evidenceFileIdentity(path) === before, "local exit-one custody changed");
   };
   assertCustody(false);
-  return { grouped, hashes: inspected.exitOneHashes, launchIntentSha256, fleetManifestSha256, assertCustody };
+  return { grouped, hashes: inspected?.exitOneHashes, launchIntentSha256, fleetManifestSha256, assertCustody };
 }
-export function handoffLocks(local, holdingOperationLock = false, continuation = false) {
+export function handoffLocks(local, holdingOperationLock = false, continuation = false, indexedBatchLock = false) {
   const base = dirname(local), fleet = dirname(base);
   const paths = [join(local, "stream-recovery.lock"), join(local, "audit-delivery.lock"), join(local, createRecheckLock),
-    join(base, ".groups-launch.lock"), join(fleet, ".fleet-operation.lock")];
+    join(base, ".groups-launch.lock")];
+  if (!indexedBatchLock) paths.push(join(fleet, ".fleet-operation.lock"));
   if (!continuation) paths.push(join(dirname(fleet), ".continuation-operation.lock"));
   if (!holdingOperationLock) paths.push(join(local, "operation.lock"));
   assert.ok(paths.every(path => !lstatSync(path, { throwIfNoEntry: false })), "handoff recovery has competing or retained custody");
@@ -1095,7 +1141,7 @@ export function failedExitOneObservation(raw, state, started, finished, { groupe
   return observation;
 }
 
-export function verifyFailedExitOneRetirement(local, state, expectedSha256 = state.retirement.evidenceSha256, pin = false) {
+export function verifyFailedExitOneRetirement(local, state, expectedSha256 = state.retirement.evidenceSha256, pin = false, recordsOnly = false) {
   const path = join(local, "failed-native-host.json"), original = join(local, "failed-native-reservation.json");
   const files = [path, original].map(path => [path, evidenceFileIdentity(path)]);
   const bytes = regular(path, 65536), record = JSON.parse(bytes);
@@ -1106,9 +1152,11 @@ export function verifyFailedExitOneRetirement(local, state, expectedSha256 = sta
   assert.match(record.controllerCommit, /^[a-f0-9]{40}$/);
   assert.notEqual(record.controllerCommit, state.commit);
   assert.equal(state.status, "retired");
-  const custody = verifyFailedExitOneCustody(local, state, { pin });
+  const custody = verifyFailedExitOneCustody(local, state, { pin, recordsOnly });
   const { grouped, launchIntentSha256, fleetManifestSha256 } = custody;
-  assert.ok(record.evidenceFingerprint === exitOneEvidenceFingerprint(local, state), "exit-one retirement evidence fingerprint changed");
+  assert.match(record.evidenceFingerprint, /^[a-f0-9]{64}$/);
+  if (!recordsOnly)
+    assert.ok(record.evidenceFingerprint === exitOneEvidenceFingerprint(local, state), "exit-one retirement evidence fingerprint changed");
   assert.ok(record.launchIntentSha256 === launchIntentSha256 && record.fleetManifestSha256 === fleetManifestSha256,
     "exit-one launch or fleet changed");
   const prior = regular(original, 1024 * 1024);
@@ -1126,7 +1174,12 @@ export function verifyFailedExitOneRetirement(local, state, expectedSha256 = sta
     assert.ok(row.localTerminal && row.code === 0 && row.request.epoch === "collection" && row.request.seal === undefined
       && row.request.invocation.channel === "ssh" && row.request.invocation.deadlineMs === (first ? 60000 : 660000)
       && row.request.invocation.requestSha256 === digest(`set -euo pipefail\n${script}\n`), "exit-one probe acknowledgement differs");
-    return failedExitOneObservation(JSON.stringify(proof), state, startedAtMs, finishedAtMs, custody);
+    if (!recordsOnly) return failedExitOneObservation(JSON.stringify(proof), state, startedAtMs, finishedAtMs, custody);
+    const observation = failedNativeObservation(JSON.stringify(proof), state, startedAtMs, finishedAtMs, grouped);
+    assert.equal(observation.archiveSha256, state.archiveSha256, "original remote archive differs");
+    assert.equal(observation.snapshotSha256,
+      deploymentSha256({ roots: observation.roots, metadataSha256: observation.metadataSha256 }), "exit-one snapshot differs");
+    return observation;
   };
   const first = check(record.observation, null, probeRows[0]), final = check(record.fence, first, probeRows[1]);
   const intent = Date.parse(state.deletionIntentAt);
@@ -1168,7 +1221,8 @@ function verifyEvidenceTree(path, expected, message) {
   assert.equal(treeHash(path), expected, message);
 }
 
-export function verifyHandoffCustody(local, state, handoff, pin = false) {
+export function verifyHandoffCustody(local, state, handoff, pin = false, recordsOnly = false) {
+  assert.ok(!recordsOnly || !pin && state.status === "retired" && state.destroyedAt, "completed handoff retirement required");
   const launch = join(dirname(dirname(local)), "launch-intent.json");
   const inputs = pin ? [launch, ...["failed-native-capture.json", "failed-native-reservation.json", "results.tgz",
     "failed-native-results.tgz", "known_hosts", "monitor-registration.json", "monitor-local-closed.json", "monitor-terminal.json"]
@@ -1179,7 +1233,8 @@ export function verifyHandoffCustody(local, state, handoff, pin = false) {
   assert.notEqual(handoff.controllerCommit, capture.controllerCommit, "distinct repair controller required");
   assert.equal(fileHash(launch, 1024 * 1024), handoff.launchIntentSha256, "approved handoff launch intent changed");
   const trees = [];
-  verifyFailedNativeCustodyEvidence(local, state, capture, grouped, false, groupedFailure,
+  if (recordsOnly) verifySealedRetirementJournal(join(local, "monitor-journal.jsonl"), state, grouped.terminal);
+  else verifyFailedNativeCustodyEvidence(local, state, capture, grouped, false, groupedFailure,
     pin ? (...args) => { trees.push(pinEvidenceTree(...args)); } : verifyEvidenceTree);
   const assertCustody = pin ? (includeTrees = true) => {
     if (includeTrees) for (const unchanged of trees) unchanged();
@@ -1193,14 +1248,15 @@ export function verifyHandoffCustody(local, state, handoff, pin = false) {
   return { grouped, capture, assertCustody };
 }
 
-function verifyFailedNativeCustodyEvidence(local, state, capture, grouped, requiredEligibility, readGrouped, verifyTree = verifyEvidenceTree) {
+function verifyFailedNativeCustodyEvidence(local, state, capture, grouped, requiredEligibility, readGrouped,
+  verifyTree = verifyEvidenceTree, recordsOnly = false) {
   const preplan = Object.hasOwn(capture, "scope");
   if (preplan) assert.ok(capture.scope === "grouped-preplan", "unknown custody scope");
   if (preplan && grouped === undefined) grouped = preplanGroup(local, state, readGrouped);
   assert.equal(grouped?.preplan === true, preplan, "custody preplan scope differs");
-  const { retirementAllowed, campaign, pending } = failedNativeArchiveEvidence(local, state, grouped, readGrouped, verifyTree);
-  if (requiredEligibility === true) assert.ok(retirementAllowed, "ambiguous native outcome permits custody only");
-  if (requiredEligibility === false) assert.ok(!retirementAllowed, "handoff requires a captured native-validated campaign");
+  const archive = recordsOnly ? undefined : failedNativeArchiveEvidence(local, state, grouped, readGrouped, verifyTree);
+  if (archive && requiredEligibility === true) assert.ok(archive.retirementAllowed, "ambiguous native outcome permits custody only");
+  if (archive && requiredEligibility === false) assert.ok(!archive.retirementAllowed, "handoff requires a captured native-validated campaign");
   assert.equal(capture.schema, "benchmark-failed-native-custody/v1");
   assert.equal(capture.measuredCommit, state.commit);
   assert.match(capture.controllerCommit, /^[a-f0-9]{40}$/);
@@ -1218,7 +1274,14 @@ function verifyFailedNativeCustodyEvidence(local, state, capture, grouped, requi
   assert.equal(digest(original), capture.reservationSha256);
   verifyFailedNativeReservation(state, JSON.parse(original), grouped);
   assert.match(capture.evidence, /^custody-[A-Za-z0-9]+$/);
+  assert.match(capture.evidenceSha256, /^[a-f0-9]{64}$/, "custody extraction digest required");
   const observation = failedNativeObservation(JSON.stringify(capture.observation), state, capture.startedAtMs, capture.finishedAtMs, grouped);
+  assert.equal(capture.scriptSha256, digest(failedNativeScript(state, null, null, grouped)));
+  if (recordsOnly) {
+    assert.ok(grouped && requiredEligibility === true && state.destroyedAt, "completed grouped retirement required");
+    return capture;
+  }
+  const { campaign, pending } = archive;
   if (requiredEligibility === false) {
     const present = (path) => observation.roots.some(root => root.path === "/bench/repo/" + path && root.present);
     assert.ok(pending.every(({ artifactRoot }) => present(artifactRoot)), "uncaptured pending native root");
@@ -1226,7 +1289,6 @@ function verifyFailedNativeCustodyEvidence(local, state, capture, grouped, requi
     if (!present(grouped.phases.timing))
       physical(join(local, state.evidence, "campaign", campaign, `00-${state.group}-timing`, "native"));
   }
-  assert.equal(capture.scriptSha256, digest(failedNativeScript(state, null, null, grouped)));
   assert.equal(fileHash(join(local, "failed-native-results.tgz")), observation.archiveSha256, "custody archive changed");
   const extracted = join(local, capture.evidence); physical(extracted);
   verifyTree(extracted, capture.evidenceSha256, "custody extraction changed");
@@ -1278,14 +1340,24 @@ export function verifyHistoricalFailedNativeRetirement(local, state, settledOwne
     (dir, saved) => groupedFailureEvidence(dir, saved, settledOwner));
 }
 
-function replayFailedNativeRetirement(local, state, expectedSha256, readGrouped, pin = false) {
+// Launch can check an already-destroyed host's ordinary grouped retirement
+// records without rereading the archived payload. Retirement and report replay
+// still validate the full archive and extraction.
+export function verifySettledNativeRetirement(local, state, settledOwner) {
+  assert.ok(state.status === "retired" && state.destroyedAt && state.retirement.kind === "native-failed");
+  return replayFailedNativeRetirement(local, state, state.retirement.evidenceSha256,
+    settledOwner ? (dir, saved) => groupedFailureEvidence(dir, saved, settledOwner) : groupedFailure, false, true);
+}
+
+function replayFailedNativeRetirement(local, state, expectedSha256, readGrouped, pin = false, settledOnly = false) {
   const bytes = regular(join(local, "failed-native-host.json"));
   assert.match(expectedSha256, /^[a-f0-9]{64}$/);
   assert.equal(digest(bytes), expectedSha256, "failed-native retirement receipt changed");
   const record = JSON.parse(bytes);
   if (record.schema === "benchmark-failed-native-retirement/v3") {
     assert.ok(!pin, "approved handoff retirement receipt required");
-    return verifyFailedExitOneRetirement(local, state, expectedSha256).record;
+    const checked = verifyFailedExitOneRetirement(local, state, expectedSha256, false, settledOnly);
+    return settledOnly ? { record: checked.record, terminalSha256: exitOneTerminalSha256(checked.grouped.terminal) } : checked.record;
   }
   const handoff = record.schema === "benchmark-failed-native-retirement/v2";
   assert.deepEqual(Object.keys(record).sort(), ["capture", "confirmation", "finishedAtMs", "rehash", "schema", "scriptSha256", "startedAtMs",
@@ -1298,14 +1370,16 @@ function replayFailedNativeRetirement(local, state, expectedSha256, readGrouped,
   if (handoff) {
     assert.equal(state.status, "retired");
     assert.deepEqual(Object.keys(record.handoff).sort(), ["captureSha256", "controllerCommit", "launchIntentSha256"]);
-    const checked = verifyHandoffCustody(local, state, record.handoff, pin);
+    const checked = verifyHandoffCustody(local, state, record.handoff, pin, settledOnly);
     assert.deepEqual(record.capture, checked.capture, "retirement did not preserve the original handoff capture");
     grouped = checked.grouped;
     assertCustody = checked.assertCustody;
   } else {
     grouped = record.capture.scope === "grouped-preplan" ? preplanGroup(local, state, readGrouped)
       : record.capture.controllerCommit === state.commit ? readGrouped(local, state) : undefined;
-    verifyFailedNativeCustodyEvidence(local, state, record.capture, grouped, true, readGrouped);
+    verifyFailedNativeCustodyEvidence(local, state, record.capture, grouped, true, readGrouped, undefined, settledOnly && !!grouped);
+    if (settledOnly && grouped?.terminal.kind === "terminal")
+      verifySealedRetirementJournal(join(local, "monitor-journal.jsonl"), state, grouped.terminal);
   }
   assert.deepEqual(Object.keys(record.rehash).sort(), ["finishedAtMs", "observation", "scriptSha256", "startedAtMs"]);
   const rehash = failedNativeObservation(JSON.stringify(record.rehash.observation), state, record.rehash.startedAtMs, record.rehash.finishedAtMs, grouped);
@@ -1315,6 +1389,8 @@ function replayFailedNativeRetirement(local, state, expectedSha256, readGrouped,
   const withoutTime = ({ observedAtMs, ...rest }) => rest;
   assert.deepEqual(withoutTime(rehash), withoutTime(record.capture.observation), "remote custody rehash differs");
   assert.deepEqual(withoutTime(final), withoutTime(record.capture.observation), "predelete custody differs");
+  if (settledOnly) return { record, ...(grouped?.terminal.kind === "terminal"
+    ? { terminalSha256: exitOneTerminalSha256(grouped.terminal) } : {}) };
   return pin ? { record, assertCustody } : record;
 }
 
@@ -1673,6 +1749,56 @@ export const watcherDeadlineFailure = `{"helperLine":${deadlineLines[0]}}\n`;
 export class SetupWatcherProofMissing extends Error {}
 const proofMissing = (ok, message) => { if (!ok) throw new SetupWatcherProofMissing(message); };
 
+// This SSH read creates no guardian request. Only the already-issued marker's
+// original receipt can settle it; the normal retirement query still proves custody.
+export function bootstrapMarkerRecoveryScript(state, row) {
+  const { id, token } = row.request.invocation;
+  return `/usr/bin/timeout 25 /usr/bin/python3 - ${quote(token)} ${quote(id)} ${quote(state.unit)} <<'CORTEN_MARKER_RECOVERY'
+import json, os, pathlib, stat, subprocess, sys
+token, identifier, unit = sys.argv[1:]
+root = pathlib.Path('/run/corten-bench-control-' + token)
+assert root.is_dir() and not root.is_symlink()
+def read(path, limit):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as f:
+        info = os.fstat(f.fileno())
+        assert stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= limit
+        data = f.read(limit + 1)
+        assert len(data) == info.st_size
+    return data
+assert not any(p.name.startswith(('seal-', 'admission-', 'stream-', 'intrusion-')) or
+               p.name in ('campaign-active.json', 'window.json', 'watch-failure-' + identifier + '.json')
+               for p in root.iterdir())
+campaign = pathlib.Path('/bench/campaign')
+if os.path.lexists(campaign):
+    assert campaign.is_dir() and not campaign.is_symlink() and next(campaign.iterdir(), None) is None
+def record(kind, limit=8192):
+    return json.loads(read(root / (kind + '-' + identifier + '.json'), limit))
+marker = pathlib.Path('/bench/bootstrap-ready.json')
+stdout = subprocess.check_output(${JSON.stringify(unitQuery(state).split(" "))}, timeout=5).decode()
+assert [line for line in stdout.splitlines() if line.startswith('ActiveState=')] in (['ActiveState=inactive'], ['ActiveState=failed'])
+assert subprocess.check_output(['systemctl', 'show', unit, '--all', '--property=Job'], timeout=5) == b'Job=\\n'
+print(json.dumps(dict(request=record('request'), receipt=record('receipt', 8 * 1024 * 1024), result=record('result'),
+    marker=read(marker, 1024).decode() if os.path.lexists(marker) else None,
+    host=dict(hostname=os.uname().nodename, bootId=pathlib.Path('/proc/sys/kernel/random/boot_id').read_text().strip()),
+    stdout=stdout)))
+CORTEN_MARKER_RECOVERY`;
+}
+
+export function bootstrapMarkerRecoveryEvidence(state, row, raw) {
+  assert.ok(typeof raw === "string" && Buffer.byteLength(raw) <= 8 * 1024 * 1024, "bounded marker recovery proof required");
+  const { request, receipt, result, marker, host, stdout } = JSON.parse(raw);
+  assert.deepEqual(request, row.request, "marker recovery request differs");
+  assert.equal(receipt.schema, "benchmark-control-session/v2", "original marker drain receipt required");
+  verifyControlSession(row.request.invocation, receipt);
+  assert.deepEqual(receipt.host, host, "marker recovery boot differs");
+  assert.deepEqual(receipt.result, result, "marker recovery result differs");
+  assert.ok([0, 3].includes(result.code), "marker command did not positively settle");
+  assert.ok(marker === `${JSON.stringify(bootstrapMarker(state))}\n` || result.code === 3 && marker === null, "marker recovery identity differs");
+  assert.ok(typeof stdout === "string" && Buffer.byteLength(stdout) <= 4096 && terminalUnit(stdout, state), "marker recovery unit is not terminal");
+  return { code: result.code, terminal: { hostId: state.id, ip: state.ip, monitorId: state.control.monitor.id,
+    invocation: row.request.invocation.id, markerReceiptSha256: digest(JSON.stringify(receipt)), stdout } };
+}
+
 // An archived watch-failure names an earlier bootstrap control whose watcher stopped
 // before its receipt. Each must be exactly one settled bootstrap ledger row without an
 // archived receipt, and must be the deadline expiry above. The record is diagnostic:
@@ -1696,6 +1822,23 @@ export function setupWatcherFailures(state, local) {
     failures.push({ sequence: rows[0].request.sequence, id, failureSha256: digest(bytes) });
   }
   return failures.sort((a, b) => a.sequence - b.sequence).map(({ id, failureSha256 }) => ({ id, failureSha256 }));
+}
+
+// Preview may classify the last command from the saved marker and watcher
+// records. Only collect verifies the archive and uses a fresh proof to retire.
+export function setupProofRefused(state, local, exit, failures) {
+  const rows = state.control.ledger, last = rows.at(-1);
+  if (last?.setupProofRejected) return true;
+  if (!(last?.localTerminal && last.code > 0 && last.code < 255 && last.request.epoch === "collection"
+    && last.request.invocation.channel === "ssh" && state.evidence)) return false;
+  if (exit === undefined) {
+    const extracted = join(local, state.evidence); physical(extracted);
+    const marker = regular(join(extracted, "exit-code"), 16).toString("utf8");
+    exit = Number(marker.trim());
+    assert.ok(Number.isInteger(exit) && exit >= 1 && exit <= 255 && marker === `${exit}\n`, "nonzero setup exit required");
+    failures = setupWatcherFailures(state, local);
+  }
+  return last.request.invocation.requestSha256 === digest(`set -euo pipefail\n${terminalSetupScript(state, exit, rows.length - 1, failures)}\n`);
 }
 
 // The common tooling marker does not prove native entry. Retirement still
@@ -1858,6 +2001,11 @@ export function setupEvidence(raw, state, script, exitCode, startedAtMs, finishe
     assert.deepEqual(row.request, proof.requests.at(-1));
     assert.equal(row.request.invocation.requestSha256, digest(`set -euo pipefail\n${script}\n`), "setup query payload source differs");
     const drained = new Map((failures.length ? proof.drained : []).map((entry) => [entry.id, entry]));
+    if (state.preBootstrapTerminal?.markerReceiptSha256) {
+      const index = proof.requests.findIndex((row) => row.invocation.id === state.preBootstrapTerminal.invocation);
+      assert.ok(proof.receipts[index] && digest(JSON.stringify(proof.receipts[index])) === state.preBootstrapTerminal.markerReceiptSha256,
+        "recovered marker receipt differs from the fresh setup proof");
+    }
     for (let i = 0; i < sequence; i++) {
       const entry = drained.get(proof.requests[i].invocation.id);
       if (entry) { assert.equal(entry.result.code, state.control.ledger[i].code); continue; }
@@ -1882,12 +2030,98 @@ export function setupEvidence(raw, state, script, exitCode, startedAtMs, finishe
 }
 
 export const failedSetupRetirementFile = "failed-setup-host.json";
+export const absentLaunchArchiveBounds = { compressed: 2 * 1024 * 1024, content: 8 * 1024 * 1024, tar: 16 * 1024 * 1024,
+  nodes: 512, nameBytes: 64 * 1024, memberBytes: 64 * 1024 };
+export function absentLaunchLocks(local, holdingOperationLock, continuation) {
+  handoffLocks(local, holdingOperationLock, continuation);
+  assert.ok(!readdirSync(local).some((name) => name.startsWith("monitor-")), "monitor custody exists; preserve reservation");
+}
+
+export function readAbsentLaunchArchive(options) {
+  const bytes = regular(resolve(options.absentLaunchArchive), absentLaunchArchiveBounds.compressed);
+  assert.ok(digest(bytes) === options.absentLaunchSha256, "guest archive digest differs");
+  return bytes;
+}
+
+export function verifyAbsentLaunchTree(local, extracted, state) {
+  const row = absentLaunchRow(state);
+  assert.ok(row, "unregistered failed Browser launch required");
+  const job = regular(join(local, "job.sh"), 1024 * 1024);
+  // Use the acknowledged upload hash, not the recovery checkout's generator.
+  const jobCheck = digest(`set -euo pipefail\nprintf '%s  %s\\n' '${digest(job)}' '/bench/job.sh' | sha256sum --check --status\n`);
+  assert.ok(state.control.ledger.some(({ request, localTerminal, code }) => localTerminal && code === 0
+    && request.invocation.channel === "ssh" && request.invocation.requestSha256 === jobCheck), "saved job differs from acknowledged upload");
+  assert.ok(regular(join(extracted, "exit-code"), 16).equals(Buffer.from("2\n")), "preplan exit 2 required");
+  const folder = join(extracted, "campaign"); physical(folder);
+  verifyPreplanArchive({ extracted, folder }, state, job.toString("utf8"));
+  const source = regular(join(extracted, "host.txt"), 64 * 1024).toString("utf8").split("\n")
+    .filter((line) => line.startsWith("source-commit="));
+  assert.ok(source.length === 1 && source[0] === `source-commit=${state.commit}`, "archived source commit differs");
+  const control = join(extracted, "control"); physical(control);
+  const binding = { round: state.round, commit: state.commit, token: state.token, helperSha256: state.control.helperSha256 };
+  const read = (name, limit = 16 * 1024) => JSON.parse(regular(join(control, name), limit));
+  assert.ok(isDeepStrictEqual(read("binding.json"), binding), "guest archive binding differs");
+  assert.ok(fileHash(join(control, "helper.py"), 1024 * 1024) === binding.helperSha256, "archived helper digest differs");
+  const ledger = new Map(state.control.ledger.map((entry) => [entry.request.invocation.id, entry]));
+  const names = new Set(readdirSync(control)), results = new Map();
+  for (const [id, entry] of ledger) {
+    if (!entry.localTerminal) continue;
+    assert.ok(names.has(`request-${id}.json`), "archived acknowledged request missing");
+    assert.ok(names.has(`registration-${id}.json`), "archived acknowledged registration missing");
+    assert.ok(names.has(`result-${id}.json`), "archived acknowledged result missing");
+    const result = read(`result-${id}.json`);
+    assert.ok(result?.transport === "exited" && result.code === entry.code, "archived control result differs");
+    results.set(id, result);
+  }
+  let bootId;
+  for (const name of names) {
+    if (["binding.json", "helper.py", "mutex"].includes(name)) continue;
+    const match = /^(request|start|launcher|registration|receipt|result|watch-failure)-([a-f0-9]{32})\.json$/.exec(name);
+    const entry = match && ledger.get(match[2]);
+    assert.ok(entry, "unexpected archived control evidence");
+    const kind = match[1];
+    if (kind === "request") assert.ok(isDeepStrictEqual(read(name), entry.request), "archived request differs");
+    if (kind !== "receipt" && kind !== "registration") continue;
+    const record = read(name, kind === "receipt" ? absentLaunchArchiveBounds.content : undefined);
+    assert.ok(isDeepStrictEqual(record?.invocation, entry.request.invocation), "archived control invocation differs");
+    const boot = record.host?.bootId;
+    assert.ok(typeof boot === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(boot)
+      && isDeepStrictEqual(record.host, { hostname: state.name, bootId: boot }), "archived control host differs");
+    bootId ??= boot;
+    assert.ok(boot === bootId, "archived control boot differs");
+    // These earlier receipts corroborate saved acknowledgements; they never stand in for the missing marker.
+    if (kind === "receipt") assert.ok(record.schema === "benchmark-control-session/v2" && entry.localTerminal
+      && isDeepStrictEqual(record.result, results.get(match[2])), "archived control result differs");
+  }
+  const id = row.request.invocation.id;
+  assert.ok(names.has(`request-${id}.json`), "archived marker request missing");
+  const failure = read(`watch-failure-${id}.json`);
+  assert.ok(failure && Object.keys(failure).length === 1 && Number.isSafeInteger(failure.helperLine) && failure.helperLine > 0
+    && !lstatSync(join(control, `receipt-${id}.json`), { throwIfNoEntry: false }), "original marker watcher failure without drain required");
+}
+
+export function absentLaunchReceipt(state, { archiveSha256, evidenceSha256, evidence, destroyedAt }, controllerCommit, launch) {
+  return { schema: "benchmark-absent-failed-launch/v1", controllerCommit, launch, reservationSha256: digest(JSON.stringify(state)),
+    hostId: state.id, exactGetHttpStatus: 404, destroyedAt, archiveSha256, evidenceSha256, evidence };
+}
+
 export function verifyFailedSetupRetirement(local, state) {
   assert.equal(state.retirement?.kind, "setup-failed");
   const bytes = regular(join(local, failedSetupRetirementFile), state.control ? 8 * 1024 * 1024 : 4096);
   assert.equal(digest(bytes), state.retirement.evidenceSha256, "setup retirement receipt changed");
   const record = JSON.parse(bytes);
   const extracted = join(local, state.evidence), campaign = join(extracted, "campaign");
+  if (state.deletionIntentAt === undefined) {
+    const original = beforeAbsentLaunch(state);
+    assert.ok(/^[a-f0-9]{40}$/.test(record.controllerCommit) && record.controllerCommit !== original.commit
+      && /^[a-f0-9]{64}$/.test(record.launch), "absent launch receipt source differs");
+    assert.ok(isDeepStrictEqual(record, absentLaunchReceipt(original, state, record.controllerCommit, record.launch)),
+      "absent launch receipt differs");
+    assert.ok(fileHash(join(local, "results.tgz"), absentLaunchArchiveBounds.compressed) === state.archiveSha256, "setup archive changed");
+    assert.ok(treeHash(extracted, absentLaunchArchiveBounds) === state.evidenceSha256, "setup evidence changed");
+    verifyAbsentLaunchTree(local, extracted, original);
+    return record;
+  }
   assert.equal(fileHash(join(local, "results.tgz")), state.archiveSha256, "setup archive changed");
   assert.equal(treeHash(extracted), state.evidenceSha256, "setup evidence changed");
   if (lstatSync(campaign, { throwIfNoEntry: false })) {

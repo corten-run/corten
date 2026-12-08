@@ -5,7 +5,9 @@ import { nightly } from "../marketplace/droplet-contract.mjs";
 import { groupDescriptor } from "../catalog/group.mjs";
 import { descriptor as jsonDescriptor } from "../json-api/contract.mjs";
 import { groupNames } from "./registry.mjs";
+import { selection } from "./cloud-contract.mjs";
 import { documentedCoverage } from "./docs.mjs";
+import { coverage } from "./evidence.mjs";
 import { plan } from "./plan.mjs";
 import { deploymentPlan } from "./deployments.mjs";
 import { runnerFor } from "./run.mjs";
@@ -37,18 +39,79 @@ test("planning discovers current official options, but never fabricates ready ev
       assert.equal(p.execution.runner, "bench/json-api/run.mjs");
       assert.deepEqual(p.execution.descriptor, jsonDescriptor());
       assert.equal(p.execution.status, "requires-exact-image-json-gates-and-independent-native-source-audits");
-      assert.match(p.execution.cloud, /not-integrated/);
+      assert.match(p.execution.cloud, /native runner does not launch or collect droplets/);
     } else {
       assert.equal(p.execution.status, "native-apparatus-requires-complete-qualification");
       assert.equal(p.execution.runner, runnerFor(name).entry);
       assert.ok(readFileSync(new URL(`../../${p.execution.runner}`, import.meta.url), "utf8").length > 0);
-      assert.match(p.execution.cloud, /not-integrated/);
+      assert.match(p.execution.cloud, /native runner does not launch or collect droplets/);
     }
   }
 });
 test("documented group and retained evidence matrices are generated from the registry", () => {
   const doc = readFileSync(new URL("README.md", import.meta.url), "utf8");
   assert.equal(doc, documentedCoverage(doc), "run node bench/workloads/docs.mjs");
+});
+
+test("planning does not give supplied evidence a new workload contract", () => {
+  const name = "live-delivery";
+  const [cell] = coverage(name).cells;
+  const measured = { ...cell, implementation: "implemented", parity: "passed", measurement: "complete",
+    reason: "Reported by the supplied ledger", artifact: "native.json", metrics: { rps: 1 } };
+  const ledger = { ...coverage(name, [measured]), readyForLoad: true };
+  assert.throws(() => plan(name, ledger.cells), /versioned coverage ledger/);
+  assert.throws(() => plan(name, null), /versioned coverage ledger/);
+  for (const mismatch of [
+    { schema: "benchmark-group-coverage/v0" }, { registry: "old-registry" }, { group: "recoverable-live" },
+    { contractSha256: "0".repeat(64) }, { apps: ledger.apps.slice(0, -1) }, { cases: [] },
+  ]) {
+    assert.throws(() => plan(name, { ...ledger, ...mismatch }), /does not match the current group contract/);
+  }
+  const failed = { ...cell, implementation: "implemented", parity: "failed", reason: "Retained failure" };
+  const failedLedger = coverage(name, [failed]);
+  assert.equal(plan(name, failedLedger).coverage.cells[0].parity, "failed");
+  assert.throws(() => plan(name, { ...failedLedger, cells: failedLedger.cells.slice(1) }), /every adapter\/case/);
+  assert.throws(() => plan(name, { ...ledger, cells: [] }), /every adapter\/case/);
+  assert.throws(() => plan(name, { ...failedLedger, cells: [failedLedger.cells[1], ...failedLedger.cells.slice(1)] }), /duplicate coverage cell/);
+  assert.throws(() => plan(name, { ...ledger, cells: [{ ...measured, parity: "failed" }, ...ledger.cells.slice(1)] }), /unequal work/);
+  const supplied = plan(name, ledger);
+  assert.equal(supplied.coverageSource, "supplied-ledger-not-replayed");
+  assert.deepEqual(supplied.coverage, coverage(name, [measured]));
+  assert.ok(!Object.hasOwn(supplied.coverage, "readyForLoad"));
+  assert.ok(!Object.hasOwn(plan(name), "coverageSource"));
+});
+
+test("planning keeps coverage fields, not extra verdicts from supplied cells", () => {
+  const name = "live-delivery";
+  const [cell] = coverage(name).cells;
+  const measured = { ...cell, implementation: "implemented", parity: "passed", measurement: "complete",
+    artifact: "native.json", measurementArtifact: "measurements.json", metrics: { rps: 1 } };
+  const extra = { readyForLoad: true, qualification: { verified: true }, provenance: { commit: "unknown" } };
+  const ledger = coverage(name, [{ ...measured, ...extra }]);
+  assert.deepEqual(plan(name, ledger).coverage.cells[0], measured);
+  for (const field of ["artifact", "measurementArtifact"]) {
+    const bad = { ...ledger, cells: [{ ...measured, measurement: "failed", metrics: undefined, [field]: extra }, ...ledger.cells.slice(1)] };
+    assert.throws(() => plan(name, bad), /artifact references must be strings/);
+  }
+});
+
+test("each group supported by the fleet points to it without promising availability or qualification", () => {
+  const plans = selection().groups.map(({ group, apps }) => ({ group, apps, p: JSON.parse(JSON.stringify(plan(group))) }));
+  assert.deepEqual(plans.filter(({ p }) => !p.execution.groupedFleet).map(({ group }) => group), [],
+    "fleet groups missing from the read-only plans");
+  for (const { group, apps, p } of plans) {
+    const { groupedFleet, cloud } = p.execution;
+    assert.deepEqual(p.selected, apps, group);
+    assert.equal(groupedFleet?.runner, "bench/workloads/fleet.mjs", group);
+    assert.equal(groupedFleet.hostContract, "bench/workloads/cloud-contract.mjs");
+    assert.equal(groupedFleet.runbook, "bench/workloads/CLOUD.md");
+    assert.equal(groupedFleet.status, "plan-only; saved placement, approval and native qualification required");
+    if (group !== "catalog-page") {
+      for (const key of ["host", "loadLayout", "cpus"]) assert.ok(!Object.hasOwn(groupedFleet, key), `${group} ${key}`);
+      assert.doesNotMatch(cloud ?? "", /not-integrated/);
+    }
+    assert.ok(p.coverage.cells.every(({ measurement }) => measurement === "not-run"));
+  }
 });
 
 test("planning lists the paired reload probe separately from official inventory and coverage", () => {

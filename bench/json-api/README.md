@@ -493,6 +493,18 @@ including retry behavior. The bundle may use `json-api-native-audits/v2`. No pos
 audit is generated here. V1 audits still admit successful phases but cannot establish
 failed-API bounds. Audit truth/independence remains the operator's source-review boundary.
 
+Corten's native Catalog and Marketplace record routes use one direct HTTP/1.1 GET
+and drive its connection in the request future. The existing ten-second deadline
+covers connecting and reading. A 404 denotes a missing record only after its HTTP
+body is complete; other unsuccessful statuses likewise consume and discard their
+bodies. The request return or deadline drops the local socket without waiting for
+a background task. This does not prove the peer finished its own work. Page and
+form reads keep their existing pooled clients.
+
+Express's native Catalog and Marketplace record routes discard an upstream 404's
+body without buffering it. Only a complete response denotes a missing record;
+an incomplete one fails as a source error without retrying.
+
 ASP.NET and ASP.NET AOT's native JSON routes use HTTP/1.1 GETs with explicit empty
 content, no Expect handshake and no redirect follow. This keeps connection pooling
 but prevents the pinned .NET runtime's automatic replay when the upstream received

@@ -34,7 +34,7 @@ price-alert form that posts and patches a message), and the same item as JSON, b
 | aspnet-aot | ASP.NET Core 10 minimal API published with native AOT, the item as JSON only | [apps/aspnet-aot](apps/aspnet-aot) | not yet |
 | spring | Spring Boot 4.1.1, Java 25, Thymeleaf on Tomcat, htmx | [apps/spring](apps/spring) | not yet |
 | gin | Gin 1.12.0, Go 1.27, templ 0.3, htmx | [apps/gin](apps/gin) | not yet |
-| drogon | Drogon 1.9.14 (C++), CSP views, JsonCpp, htmx | [apps/drogon](apps/drogon) | not yet |
+| drogon | Drogon 1.9.14 plus its response framing fix (C++), CSP views, JsonCpp, htmx | [apps/drogon](apps/drogon) | not yet |
 | django | Django 6.1.4, Python 3.15.2, Gunicorn 27.0.1 (3 sync workers), htmx | [apps/django](apps/django) | not yet |
 | fastapi | FastAPI 0.162.2, Python 3.14, Jinja2, `fastapi run` (uvicorn, one process; under the matched tier's profile, uvicorn run directly), htmx | [apps/fastapi](apps/fastapi) | not yet |
 | express | Express 5.3.0, Node 24, EJS 7, htmx | [apps/express](apps/express) | not yet |
@@ -1733,7 +1733,9 @@ three runs:
     `nproc` and Node's `availableParallelism()` see four, though `os.cpus()` lists the host's),
     with up to 12 GiB of memory, from its toolchain image with its source copied in (its own build context and
     `.dockerignore`). The commands, image, directory, environment and fetched files are its
-    Dockerfile's (`builds.mjs`; `builds.test.mjs` checks each against the Dockerfile):
+    Dockerfile's (`builds.mjs`; `builds.test.mjs` checks each against the Dockerfile). Each step
+    keeps its log and peak memory sample in a private temporary directory and removes them when it
+    exits, so overlapping host-side checks cannot read one another's files.
     - Dependencies: the Dockerfile's dependency layer, the one Docker keeps while only the app's
       files change (`npm install`, `dotnet restore`, `mix deps.get` and `deps.compile`,
       `bundle install`, `go mod download`, Drogon's own build from source). The Rust
@@ -2893,6 +2895,10 @@ those writes; discard the disposable checkout afterward. Keep receipts outside G
 probe is not scheduled by any official workload or included in a production ranking.
 
 ## What the repository keeps
+
+The Fullstack browser summary takes the median from available JS heap samples only.
+If no sample is available, the summary records `null` and prints `heap unavailable`, not `0 MB`.
+This does not rewrite previously saved summaries.
 
 1. A round keeps its summaries and its log as files: `summary.json`, which the tables above come
    from, and `run.log`, `commit.txt`, `host.txt`, `skipped.txt`, `build.json`,

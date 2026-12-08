@@ -50,7 +50,7 @@ func (r *catalogRecord) matchingFields(prefix string) []catalogField {
 type catalogSource struct {
 	fixture    map[string]*catalogRecord
 	client     *http.Client
-	jsonClient *http.Client
+	jsonClient *recordJSONClient
 	base       string
 }
 
@@ -74,8 +74,8 @@ func newCatalogSource() (*catalogSource, error) {
 			}
 		}
 	} else {
-		s.client = newRecordHTTPClient(false)
-		s.jsonClient = newRecordHTTPClient(true)
+		s.client = newRecordHTTPClient()
+		s.jsonClient = newRecordJSONClient()
 	}
 	return s, nil
 }
@@ -92,11 +92,12 @@ func (s *catalogSource) load(ctx context.Context, id string, mode recordReadMode
 	if err != nil {
 		return nil, err
 	}
-	client := s.client
+	var res *http.Response
 	if mode == recordJSON {
-		client = s.jsonClient
+		res, err = s.jsonClient.Do(req)
+	} else {
+		res, err = s.client.Do(req)
 	}
-	res, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}

@@ -258,7 +258,7 @@ impl<T: IntoResponse, E: IntoResponse> IntoResponse for Result<T, E> {
 
 /// `body` as a response with `content_type`.
 #[inline]
-fn typed(body: Body, content_type: &'static str) -> Response {
+pub(crate) fn typed(body: Body, content_type: &'static str) -> Response {
     let mut res = Response::new(body);
     let headers = res.headers_mut();
     // Room for the headers `App` adds too, so the map is allocated once, as a page's and JSON's
@@ -276,7 +276,7 @@ fn typed(body: Body, content_type: &'static str) -> Response {
 /// answer's before.
 pub(crate) const APP_HEADERS: usize = 12;
 
-const TEXT: &str = "text/plain; charset=utf-8";
+pub(crate) const TEXT: &str = "text/plain; charset=utf-8";
 const OCTETS: &str = "application/octet-stream";
 
 macro_rules! bodies {

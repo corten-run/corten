@@ -11,10 +11,14 @@ The catalog generator likewise explicitly sets readable modes on its synthetic f
 and mount directory; neither change opens private results or campaign state.
 
 Both record sources use request-context-aware Go HTTP clients with redirects
-disabled and a ten-second whole-response timeout. The native JSON routes do not
-reuse upstream connections, avoiding Go's automatic retry on a reused GET.
-They require one complete JSON record and the end of the response body before
-returning success. Existing page and form reads keep their pooled client.
+disabled and a ten-second whole-response timeout. Each native JSON fetch uses
+one Go HTTP/1 connection: it dials under the same deadline, sends one GET
+without retrying, and closes the connection locally before responding. A
+successful record needs exactly one typed JSON document and a complete body;
+a missing record or other upstream status needs a complete body too. A framing
+error or read timeout does not count as an ordinary 404. Invalid JSON and
+interrupted exchanges can fail after local close without proving that the
+remote peer finished. Existing page and form reads keep their pooled client.
 The same sources serve their existing native templ pages; templates, localization,
 forms and legacy item transport are not replaced. Native timeout errors return
 504, cancellation errors 408, and other source failures 502. Record-page source
@@ -34,7 +38,9 @@ go vet ./...
 
 The focused socket tests cover fixture/API reads, JSON methods and errors,
 headers/body stalls, caller disconnects, partial responses, and a lost upstream
-response that must not trigger another fetch. They are
+response that must not trigger another fetch. The terminal exchange controls
+check body bytes separately from the return of the owned socket's close, and
+check that a canceled dial returns before the handler responds. They are
 functional checks, not independent serialization-audit receipts or a load baseline.
 
 ## Marketplace request traces

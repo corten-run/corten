@@ -79,6 +79,9 @@ function serve() {
   const rest = argv.filter((arg) => !arg.startsWith("--"));
   const [port, configuration] = /** @type {[string, string]} */ (rest.slice(-2));
   const out = options.find((option) => option.startsWith("--callgrind-out-file="))?.slice("--callgrind-out-file=".length);
+  // The wire client still sends its RST. Omit just the selected receive from the stand-in's syscall log.
+  const trace = process.env.STAND_IN_MISSING_RESET && options.find((arg) => arg.startsWith("--log-file="))?.slice("--log-file=".length);
+  if (trace) writeFileSync(trace, "");
   const hang = configuration === "switch" && process.env.STAND_IN_HUNG_TURNOVER;
   if (process.env.STAND_IN_CAPTURE_LOG) appendFileSync(process.env.STAND_IN_CAPTURE_LOG, `${configuration} ${process.env.PROBE_OWN_HTTP1 ? "on" : "off"}\n`);
   writeFileSync(
@@ -105,7 +108,7 @@ function serve() {
   let missingPause = false;
   let pending = 0;
   let forgotten = 0;
-  if (out && configuration === "switch") {
+  if (out && (configuration === "switch" || trace)) {
     setInterval(() => {
       const delay = process.env.STAND_IN_DELAY_WATCHES;
       if (delay && delay === ["warm", "counted"][parts.length]) return;
@@ -183,6 +186,8 @@ function serve() {
   const server = net.createServer({ allowHalfOpen: true }, (socket) => {
     part.opened += 1;
     sockets.add(socket);
+    const serial = connections.length + 1;
+    if (trace) appendFileSync(trace, "SYSCALL[7,1](288) sys_accept4 ( 3, 0x10, 0x20, 526336 ) [sync] --> Success(0x4)\n");
     // What this connection holds until it is closed, and the page it leaves behind once it is.
     let held = 2;
     hold(held);
@@ -196,6 +201,7 @@ function serve() {
     let options = 0;
     let unread = "";
     socket.on("data", (chunk) => {
+      if (trace) appendFileSync(trace, `SYSCALL[7,1](45) sys_recvfrom ( 4, 0x10, ${chunk.length}, 0, 0x0, 0x0 ) [sync] --> Success(${chunk.length})\n`);
       unread += chunk.latin1Slice();
       const heads = [];
       for (;;) {
@@ -280,6 +286,12 @@ function serve() {
       socket.end(options && process.env.STAND_IN_OPTIONS === "trailing" ? "extra" : undefined);
     });
     socket.on("close", () => {
+      if (trace) {
+        part.closed++;
+        pending++;
+        if (serial !== Number(process.env.STAND_IN_MISSING_RESET)) appendFileSync(trace, "SYSCALL[7,1](45) sys_recvfrom ( 4, 0x10, 128, 0, 0x0, 0x0 ) [sync] --> Failure(0x68)\n");
+        appendFileSync(trace, "SYSCALL[7,1](3) sys_close ( 4 ) [sync] --> Success(0)\n");
+      }
       sockets.delete(socket);
       release();
     });
@@ -353,7 +365,8 @@ function serve() {
     control.listen(0, "127.0.0.1", () => {
       writeFileSync(join(/** @type {string} */ (state), `control-${process.pid}`), String(/** @type {net.AddressInfo} */ (control.address()).port));
       const mode = process.env.STAND_IN_READY_MODE ?? (process.env.PROBE_OWN_HTTP1 === "1" ? "on" : "off");
-      if (hang !== "startup") process.stderr.write(`READY ${configuration} on ${port}${mode === "legacy" ? "" : ` own_http1=${mode}`}\n`);
+      const strict = options.includes("--strict-pipelining") && !process.env.STAND_IN_IGNORE_STRICT ? " strict_pipelining=on" : "";
+      if (hang !== "startup") process.stderr.write(`READY ${configuration} on ${port}${mode === "legacy" ? "" : ` own_http1=${mode}`}${strict}\n`);
     });
   });
 }
