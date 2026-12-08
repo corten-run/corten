@@ -46,7 +46,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use corten_protocol::{apply_ops, check_seq, Patch, SnapshotRef};
+use corten_protocol::{apply_ops, check_seq, Op, Patch, SnapshotRef};
 pub use corten_protocol::{patch_json, Applied, ApplyError, Change, Cursor, Row, SyncReason};
 use futures_util::{stream, Stream, StreamExt};
 use http::{header, request::Parts, HeaderName, HeaderValue, Response};
@@ -140,6 +140,13 @@ struct Batch {
     seq: u64,
     frame: Bytes,
     ends: bool,
+}
+
+fn check_patch_row_ids<T: Row>(patch: &Patch<T>) -> Result<(), ApplyError> {
+    if patch.changes.iter().any(|op| matches!(op, Op::Upsert { id, value } if id != value.id())) {
+        return Err(ApplyError::Invalid("upsert key does not match the row id".into()));
+    }
+    Ok(())
 }
 
 impl<T: Row> Feed<T> {
@@ -260,7 +267,8 @@ impl<T: Row> Feed<T> {
     /// Applies one patch from the log this feed follows, as written by [`patch_json`]. The JSON is
     /// sent to clients byte for byte, so every instance streams identical events. A patch at or
     /// below the current `seq` is a duplicate and is ignored; one further ahead is a gap, and the
-    /// caller should load fresh rows and call [`Feed::reset`].
+    /// caller should load fresh rows and call [`Feed::reset`]. If an upsert in the next patch
+    /// has a different key from the row's id, the whole patch is invalid and nothing changes.
     pub fn apply(&self, json: &str) -> Result<Applied, ApplyError>
     where
         T: DeserializeOwned,
@@ -270,6 +278,7 @@ impl<T: Row> Feed<T> {
         if check_seq(state.seq, patch.seq)? == Applied::Duplicate {
             return Ok(Applied::Duplicate);
         }
+        check_patch_row_ids(&patch)?;
         // Before the rows change, as in a write.
         state.snapshot.stale();
         apply_ops(&mut state.rows, patch.changes);
@@ -328,20 +337,26 @@ impl<T: Row> Feed<T> {
     /// Adds patches the rows already include (as [`patch_json`] wrote them, oldest first) to the
     /// front of the replay log, so a cursor from before this feed was loaded still resumes. They
     /// must be consecutive and end right before the oldest patch in the log (at `seq` when the log
-    /// is empty). Returns how many were kept; the log's limits still apply, newest first.
-    pub fn backfill(&self, patches: impl IntoIterator<Item = String>) -> Result<usize, ApplyError> {
+    /// is empty). Every upsert's key must match the id of its decoded row. An invalid batch is
+    /// refused without changing replay history. Returns how many were kept; the log's limits
+    /// still apply, newest first.
+    pub fn backfill(&self, patches: impl IntoIterator<Item = String>) -> Result<usize, ApplyError>
+    where
+        T: DeserializeOwned,
+    {
         let mut parsed = Vec::new();
         for json in patches {
-            let patch: Patch<serde::de::IgnoredAny> = Patch::parse(&json)?;
+            let patch: Patch<T> = Patch::parse(&json)?;
+            check_patch_row_ids(&patch)?;
             parsed.push((patch.seq, json));
         }
         let mut state = self.lock();
-        let end = state.log.front().map_or(state.seq, |b| b.seq - 1);
-        let start = (end + 1).checked_sub(parsed.len() as u64).filter(|s| *s > 0);
-        let consecutive = parsed.iter().zip(start.into_iter().flat_map(|s| s..)).all(|((seq, _), want)| *seq == want);
         if parsed.is_empty() {
             return Ok(0);
         }
+        let end = state.log.front().map_or(state.seq, |b| b.seq - 1);
+        let start = end.checked_sub((parsed.len() - 1) as u64).filter(|s| *s > 0);
+        let consecutive = parsed.iter().zip(start.into_iter().flat_map(|s| s..=end)).all(|((seq, _), want)| *seq == want);
         if start.is_none() || !consecutive {
             let (first, last) = (parsed[0].0, parsed[parsed.len() - 1].0);
             return Err(ApplyError::Invalid(format!("backfill {first}..={last} does not end at {end}")));
@@ -1254,6 +1269,58 @@ mod tests {
         assert!(matches!(a.apply("{\"seq\":12}"), Err(ApplyError::Invalid(_))));
         assert_eq!(a.read(|rows| rows["i2"].n), 1);
         assert_eq!(a.seq(), 11);
+    }
+
+    #[tokio::test]
+    async fn replay_boundary_follower_refuses_an_entire_split_patch() {
+        let (feed, _) = followers();
+        let before = snapshot_of(&feed).await;
+        let cached_version = feed.lock().snapshot.version;
+        let good = Item { id: "i1".into(), n: 20 };
+        let split = Item { id: "new".into(), n: 21 };
+        let invalid = patch_json(11, &[Change::Upsert { id: "i1", value: &good }, Change::Upsert { id: "old", value: &split }]);
+        assert!(matches!(feed.apply(&invalid), Err(ApplyError::Invalid(_))));
+        assert_eq!(snapshot_of(&feed).await, before);
+        assert_eq!(
+            feed.read(|rows| rows.get("i1").map(|row| row.n)),
+            before.1.iter().find(|row| row.id == "i1").map(|row| row.n)
+        );
+        assert!(feed.read(|rows| !rows.contains_key("old") && !rows.contains_key("new")));
+        assert!(feed.lock().log.is_empty());
+        assert_eq!(feed.lock().snapshot.version, cached_version);
+        assert_eq!(feed.apply(&patch(11, "i1", 20)), Ok(Applied::Applied));
+        assert_eq!(feed.apply(&invalid), Ok(Applied::Duplicate));
+    }
+
+    #[tokio::test]
+    async fn replay_boundary_backfill_refuses_a_split_patch_without_losing_good_history() {
+        let feed = Feed::follow("g7", 12, [Item { id: "i1".into(), n: 12 }]);
+        let newest = patch(13, "i1", 13);
+        assert_eq!(feed.apply(&newest), Ok(Applied::Applied));
+        let split = patch_json(12, &[Change::Upsert { id: "old", value: &Item { id: "new".into(), n: 12 } }]);
+        assert!(matches!(feed.backfill([patch(11, "i1", 11), split]), Err(ApplyError::Invalid(_))));
+        assert_eq!(snapshot_of(&feed).await, (13, vec![Item { id: "i1".into(), n: 13 }]));
+        assert!(body_text(feed.live(cursor(&feed, 10))).await.contains("cursor-expired"));
+        let mut replay = feed.live(cursor(&feed, 12)).into_body();
+        assert!(read_events(&mut replay, 2).await.contains(&newest));
+        assert_eq!(feed.backfill([patch(11, "i1", 11), patch(12, "i1", 12)]), Ok(2));
+    }
+
+    #[test]
+    fn replay_boundary_empty_backfill_at_the_last_sequence() {
+        let feed = Feed::<Item>::follow("g7", u64::MAX, []);
+        assert_eq!(feed.backfill([]), Ok(0));
+    }
+
+    #[tokio::test]
+    async fn replay_boundary_backfill_replays_a_suffix_ending_at_the_last_sequence() {
+        let feed = Feed::follow("g7", u64::MAX, [Item { id: "i1".into(), n: 13 }]);
+        let before = patch(u64::MAX - 1, "i1", 12);
+        let last = patch(u64::MAX, "i1", 13);
+        assert_eq!(feed.backfill([before.clone(), last.clone()]), Ok(2));
+        let mut replay = feed.live(cursor(&feed, u64::MAX - 2)).into_body();
+        let replay = read_events(&mut replay, 3).await;
+        assert!(replay.contains(&before) && replay.contains(&last), "{replay}");
     }
 
     #[tokio::test]
