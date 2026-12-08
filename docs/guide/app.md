@@ -281,9 +281,11 @@ behind that request's answer. What the answer is then is the reader's: `Json`,
 send when the handler first asks for the body, and is told nothing if the handler answers
 without asking. The app's usual body limits and request deadline still apply.
 
-The body is read from the socket only as the handler asks for it, a read at a time. What its
-client has sent beyond that waits in the socket, so a handler that reads slowly holds its
-client back, and a body no handler reads costs the server what came with its head. The connection has no body-read timeout of its own. A slow body is bounded by the
+The body is read from the connection only as the handler asks for it, a read at a time. What its
+client has sent beyond that waits unread (in the socket, or in a TLS layer that reads ahead), so
+a handler that reads slowly holds its client back, and a body no handler reads costs the server
+what came with its head. The connection has no body-read timeout of its own. A slow body is
+bounded by the
 request deadline and any limits the reader sets, but a background task that keeps the body
 unread after the answer can keep the connection open without a body-read deadline. A body its
 handler left unfinished is read past only where that takes no waiting, two more pieces of

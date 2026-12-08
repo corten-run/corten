@@ -260,12 +260,12 @@ pub(crate) struct Inbox {
     small: u8,
     /// The largest piece taken since the last read of [`Inbox::poll_fill`].
     most: usize,
-    /// The buffer's allocation is larger than a waiting connection keeps ([`KEPT_READ`]), or one
-    /// was since the connection last waited: it was made for a long head, or for a body taken in
-    /// large pieces. (What the buffer says of its room is not enough to tell: it counts from what
-    /// has been taken. Every allocation is made here, of a size that is known, and none is made
-    /// larger afterwards; the one a look is given is no larger than the bound, and leaves this as
-    /// it was, so the connection begins again from its first size when it next waits.)
+    /// The allocation [`Inbox::poll_fill`] last gave the buffer is larger than a waiting connection
+    /// keeps ([`KEPT_READ`]): it was made for a long head, or for a body taken in large pieces.
+    /// (What the buffer says of its room is not enough to tell: it counts from what has been taken.
+    /// Every allocation is made here, of a size that is known, and none is made larger afterwards;
+    /// the one a look is given is no larger than the bound, and leaves this as it was, so the
+    /// connection begins again from its first size when it next waits.)
     grown: bool,
     /// The last read filled what it was offered: more of what the client sent with those bytes
     /// may wait unread (in the socket, or in a transport that reads ahead).
@@ -1313,7 +1313,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     ///
     /// A piece is what had arrived of the body, to the body's end or its chunk's; the line that
     /// ends a chunked body, with its trailers, is a piece of its own. Where a read of this
-    /// connection's ended inside a chunk with more of it in the socket (`cut`), what follows to
+    /// connection's ended inside a chunk with more of it still to come (`cut`), what follows to
     /// the chunk's end is the same piece: hyper, whose reads are longer, would have had it in
     /// one. hyper's pieces end where its own reads do too, which this does not follow: the
     /// bound in bytes is in their place.
