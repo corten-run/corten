@@ -4,7 +4,8 @@ import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, readdirSync, readSync } from "node:fs";
 import { dirname, join, posix, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { digest, evidenceEnvelope, evidenceFileIdentity, fileHash, physical, pinEvidenceTree, regular, scanEvidenceLines, treeHash, verifiedEvidenceTree } from "./cloud-local.mjs";
+import { digest, evidenceEnvelope, evidenceFileIdentity, fileHash, physical, pinEvidenceTree, regular, scanEvidenceLines, treeHash,
+  verifiedEvidenceTree, verifyArchiveTree } from "./cloud-local.mjs";
 import { bootstrapMarker, remoteFiles } from "./cloud-remote.mjs";
 import { bootstrapWorkspaceScript, portableEvidenceSegment, savedLoadLayout, savedPlacement, stagedFleet, terminalUnit } from "./cloud-contract.mjs";
 import { absentLaunchRow, beforeAbsentLaunch, preloginUserDataFor, unitQuery } from "./cloud-options.mjs";
@@ -231,6 +232,10 @@ function preplanGroup(local, state, readGrouped = groupedFailure) {
 
 function originalFailedWrapper(local, state, verifyTree = verifyEvidenceTree, exit = 2) {
   assert.equal(fileHash(join(local, "results.tgz")), state.archiveSha256, "original failed archive changed");
+  return originalFailedExtraction(local, state, verifyTree, exit);
+}
+
+function originalFailedExtraction(local, state, verifyTree, exit) {
   const extracted = join(local, state.evidence); physical(extracted);
   const subtrees = verifyTree(extracted, state.evidenceSha256, "original failed extraction changed");
   assert.ok(regular(join(extracted, "exit-code"), 16).equals(Buffer.from(`${exit}\n`)), "custody requires the saved failure exit, not a successful report");
@@ -258,6 +263,18 @@ function verifyPreplanArchive({ extracted, folder }, state, source) {
 export function groupedPreplanFailure(local, state) {
   const grouped = preplanGroup(local, state);
   verifyPreplanArchive(originalFailedWrapper(local, state), state);
+  return grouped;
+}
+
+// Only v4 SOURCE binding needs to compare archive contents with the extraction.
+// The stopped-owner, receipt replay and admission checks keep their existing APIs.
+export async function verifyGroupedPreplanSourceArchive(local, state) {
+  const grouped = preplanGroup(local, state), archive = join(local, "results.tgz"), identity = evidenceFileIdentity(archive);
+  const wrapper = originalFailedExtraction(local, state, verifiedEvidenceTree, 2);
+  verifyPreplanArchive(wrapper, state);
+  await verifyArchiveTree(archive, wrapper.extracted, state.archiveSha256);
+  wrapper.subtrees.unchanged();
+  assert.ok(evidenceFileIdentity(archive) === identity, "original failed archive changed during source binding");
   return grouped;
 }
 
