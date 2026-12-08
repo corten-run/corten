@@ -372,6 +372,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
           finally { await nuxtForm?.dispose().catch(() => {}); }
         }
         row.resourcesAtDOM = await resources.checkpoint();
+        if (app === "nextjs" && profile.js)
+          row.resourcesAtDOM = await afterNextBootstrapClock(resources, row.resourcesAtDOM, deadline);
         if (traceHotwire) {
           const settled = await afterHotwireRenderFrame(page, resources, row.resourcesAtDOM, deadline);
           if (settled !== row.resourcesAtDOM) {
@@ -652,7 +654,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       && isDeepStrictEqual(evidence.requestLedger, evidence.harnessClosedRequestLedger)) evidence.lateHomeTail = lateHomeTail;
     if (lifecycle) try { await lifecycle.close(); } catch (error) { evidence.failures.push(`Platform observer detach: ${error.message}`); }
   }
-  if (usesReplacementDocumentResources(app) && profile.js) {
+  if ((usesReplacementDocumentResources(app) || usesReplacementDocumentResources(evidence.architecture)) && profile.js) {
     if (evidence.jsDocumentNavigationProof?.replacementDocumentResources?.length !== profile.steps.length)
       evidence.gaps.push("Document resource proof unavailable");
   } else if (traceNuxt ? evidence.jsDocumentNavigationProof?.nuxtDocumentResources?.length !== profile.steps.length
@@ -678,6 +680,21 @@ export async function observedFrame(page, deadline) {
       new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("Native render frame not observed within the action deadline")), Math.max(0, deadline - performance.now())); }),
     ]);
   } finally { clearTimeout(timer); }
+}
+
+async function afterNextBootstrapClock(resources, sample, deadline) {
+  const timers = sample.unattributedDetails.filter((r) => r.kind === "timers");
+  // The reviewed Pages bootstrap's idle callback arms a 3,800 ms one-shot
+  // timeout. The call site only bounds a wait; it never excuses an active timer.
+  const dwell = 3800;
+  if (sample.unattributed.timers !== 1 || timers.length !== 1
+    || timers[0].source[1] !== "    at /_next/static/chunks/2341-gvujx0dq.js:1:17438"
+    || performance.now() + dwell >= deadline) return sample;
+  await new Promise((resolve) => setTimeout(resolve, dwell));
+  const settled = await resources.checkpoint();
+  assert.ok(settled.at <= deadline && settled.realm === sample.realm && settled.scope === sample.scope
+    && isDeepStrictEqual(settled.document, sample.document), "Next bootstrap resource checkpoint changed document or exceeded the action deadline");
+  return settled;
 }
 
 export async function afterHotwireRenderFrame(page, resources, sample, deadline) {

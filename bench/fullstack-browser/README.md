@@ -775,6 +775,14 @@ same requirement for listeners on connected elements outside that scope. The sep
 proof must confirm the old document was destroyed and Home is clean. This does not excuse
 new registrations, timers, subscriptions, or retained resources on a replaced Marketplace scope.
 
+Next Pages uses the same proof for Window, Document and connected elements outside
+the Marketplace root. Enhanced writes still use the original document. The known
+Pages bootstrap timeout gets at most one bounded resource-only wait per action, within
+the existing deadline; an active timer still blocks proof. The marked Home must have
+no Script requests and remain the same clean native document through the seal. Run
+`CORTEN_NATIVE_NEXT=1 node --test bench/fullstack-browser/next-native.test.mjs`
+with the pinned tools and Docker to check both script modes on the production image.
+
 `lifecycle.mjs` correlates observed instrumentation realms with native default execution
 contexts, frame/loader commits, target discovery and page WebSocket/EventSource receipts.
 The native journal is frozen before harness context closure; the post-harness journal is
