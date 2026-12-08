@@ -72,10 +72,8 @@
 //! read's own bytes, shared and not copied, and is the app's from when it is given, one piece at
 //! the most given and not taken. So a body its handler does not read costs the server what came
 //! with the head, a part of one read, however much the client sends; and a body the handler reads
-//! costs one read at a time, of [`READ`] bytes unless the reads fill and the app takes what they
-//! bring in large pieces, when a read is offered up to twice the largest piece taken since the last
-//! [`Inbox::poll_fill`] and [`READ_MOST`] at the most; and a buffer that grew before can offer any
-//! read more, up to the head limit where that is larger ([`Inbox`]). A chunk's size line and
+//! costs one read at a time, of a size that follows the reads before it and is never more than
+//! 256 KiB, or the head limit where that is larger ([`Inbox`]). A chunk's size line and
 //! extensions are counted and dropped as they are read ([`body::EXTENSIONS`] bytes of extensions in
 //! a body, then it fails), so a body of one-byte chunks, or of extensions alone, holds a read as
 //! any other does. Trailers are kept until the body's end, in a buffer of their own that holds no
@@ -115,8 +113,8 @@
 //!
 //! **What a connection that waits for a request holds.** Its two buffers, each as large as its
 //! client made it and no larger than a bound: the read buffer begins at [`FIRST`] bytes and
-//! grows when a read fills it, and one whose allocation may be more than [`KEPT_READ`] is freed
-//! when the connection waits with nothing unread; the buffer of answers begins at [`OUT_FIRST`]
+//! grows when a read fills it, and one whose allocation may be more than [`KEPT_READ`] is given
+//! up when the connection waits with nothing unread; the buffer of answers begins at [`OUT_FIRST`]
 //! and one of more than [`OUT_KEPT`] is freed when the connection waits with nothing unsent.
 //! Beside them, the places of the last head's lines (32 bytes a line, and room for more than
 //! [`LINES_KEPT`] lines is freed there too) and the header map of the last answer, emptied, with
@@ -169,7 +167,7 @@ const READ_MOST: usize = 256 * 1024;
 /// sixteen CRLFs.
 const EMPTY_LINES: usize = 32;
 /// The largest allocation a read buffer has while its connection waits for a request with
-/// nothing unread: one that may be larger (it grew for a head near the app's limit) is freed
+/// nothing unread: one that may be larger (it grew for a head near the app's limit) is given up
 /// there.
 pub(crate) const KEPT_READ: usize = READ;
 /// How many bytes of answers are held before they are written, whatever else is ready.
@@ -237,22 +235,18 @@ std::thread_local! {
 /// here), so no byte of it is written twice.
 ///
 /// **What it holds.** One read's worth, and a read is made only when what it holds has no more of
-/// what the connection is reading (a head, or a body its app has asked for a piece of). A read is
-/// offered [`FIRST`] bytes at first and about twice as much after each that fills what it was
-/// offered (4 KB, 8 KB and so on), up to [`READ_MOST`]; once pieces have been taken since the last
-/// [`Inbox::poll_fill`], the next is offered at most twice the largest of them, or [`READ`] where
-/// that is more. So reads stay larger than [`READ`] only while the client's bytes are taken in
-/// pieces that large or a head is still coming. Those are the sizes room is made for, and a read is
-/// offered all the room the buffer has. An allocation made larger before (for a head, or for larger
-/// pieces) can be taken back whole while nothing else holds a part of it, so a read can be offered
-/// all of it, up to 256 KiB or the head limit, whichever is larger. [`Inbox::poll_fill`] gives it
-/// up when the room left in it is far more than reads now need, or replaces it when a read needs
-/// room it cannot take back, and [`Inbox::settle`] gives up a grown one when the connection waits
-/// for a request with nothing unread (an allocation stays whole for as long as any piece the app
-/// holds shares it). Under a limit raised past [`READ_MOST`], a head read can be offered more than
-/// that too, up to the limit. So a client that sends a pipeline of small requests, on a connection
-/// whose buffer has not grown, is read [`READ`] bytes at a time however fast it sends, and what it
-/// has sent beyond that waits in the socket.
+/// what the connection is reading (a head, or a body its app has asked for a piece of). The room a
+/// read is made for is a target that follows the reads before it ([`Inbox::poll_fill`] has the
+/// rule): [`FIRST`] bytes at first, growing while reads fill what they were offered (as they do
+/// while a long head is still coming) and coming back toward [`READ`] when the pieces taken of them
+/// are small, never past [`READ_MOST`]. A read is offered all the room the buffer has, though, and
+/// room made for earlier reads, or for a head under a raised limit, can be kept; so one read can
+/// bring up to 256 KiB, or the head limit where that is larger. An allocation stays whole for as
+/// long as anything the app holds shares it: a body piece, or a header value of a request.
+/// [`Inbox::settle`] gives up a grown one when the connection waits for a request with nothing
+/// unread. So a client that sends a pipeline of small requests, on a connection whose buffer has
+/// not grown, is read at most [`READ`] bytes at a time however fast it sends, and what it has sent
+/// beyond that waits in the socket.
 ///
 /// **What it keeps.** Its buffer, for as long as the connection lives: the room its client's
 /// requests made it take, [`FIRST`] bytes for one that sends short requests one at a time. One
@@ -264,7 +258,7 @@ pub(crate) struct Inbox {
     room: usize,
     /// How many reads in a row filled little of what they were offered.
     small: u8,
-    /// The largest piece taken since the last read.
+    /// The largest piece taken since the last read of [`Inbox::poll_fill`].
     most: usize,
     /// The buffer's allocation is larger than a waiting connection keeps ([`KEPT_READ`]), or one
     /// was since the connection last waited: it was made for a long head. (What the buffer says
@@ -283,7 +277,7 @@ impl Inbox {
         Inbox { buf: BytesMut::new(), room: FIRST, small: 0, most: 0, grown: false, filled: false }
     }
 
-    /// The connection begins to wait for a request: a buffer that grew is freed if nothing is
+    /// The connection begins to wait for a request: a buffer that grew is given up if nothing is
     /// unread, and the next read is offered what a connection's first is.
     pub(crate) fn settle(&mut self) {
         if self.grown && self.buf.is_empty() {
@@ -357,8 +351,8 @@ impl Inbox {
         cx: &mut Context<'_>,
         limit: usize,
     ) -> Poll<io::Result<usize>> {
-        // The pieces the last read was taken in say how much this one is offered. Nothing taken
-        // of it (a head that has not ended) leaves the room as it is.
+        // The pieces taken since the last of these reads set the room this one is made for.
+        // Nothing taken (a head that has not ended) leaves the room as it is.
         if self.most > 0 {
             self.room = self.room.min(self.most.saturating_mul(2).clamp(READ, READ_MOST));
         }
@@ -963,7 +957,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     }
 
     /// The connection waits for a request: what holds nothing and has more room than a waiting
-    /// connection keeps is freed ([`KEPT_READ`], [`OUT_KEPT`], [`LINES_KEPT`]). (While part of a
+    /// connection keeps is given up ([`KEPT_READ`], [`OUT_KEPT`], [`LINES_KEPT`]). (While part of a
     /// head waits for the rest, or an answer for its client to take it, that buffer stays.)
     fn rest(&mut self) {
         self.inbox.settle();
