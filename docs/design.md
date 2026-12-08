@@ -11980,7 +11980,10 @@ rules something out.
     little; or hyper flushes a 101 before it fulfills the upgrade, which takes the corresponding
     difference off the reference gate's list once its fixed test reads so.
 
-    Last checked: 2026-11-27, [request framing against RFC 9112](https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L15406-L15412)
+    Last checked: 2026-12-08, `4c7edd3280`: source inspection of the native-only serving path,
+    retained test-only hyper oracle and response encoder, with the release waiver linked above;
+    2026-12-08, the deferred `get` gate on `fc9f13cc68` read as above;
+    2026-11-27, [request framing against RFC 9112](https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L15406-L15412)
     at `a5496b2f8`; 2026-11-29, [upgrade and tunnel boundaries against RFC 9110 and RFC 9112](https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L15466-L15475)
     at `74fa66f5e` and `d170f412a`;
     2026-12-02, the dedicated host HttpArena runs at `4614847263`, including
@@ -12005,9 +12008,6 @@ rules something out.
     redirects with no handoff. At `c2f38ece1d` CONNECT retained document mode after a method
     rewrite while the ordinary browser POST still got its runtime redirect. The full prior
     account distinguishes those controls from the in-process tests and gives the exact cases.
-    2026-12-08, `4c7edd3280`: source inspection of the native-only serving path, retained
-    test-only hyper oracle and response encoder, with the release waiver linked above;
-    2026-12-08, the deferred `get` gate on `fc9f13cc68` read as above.
 
 79. <a id="choice-per-core"></a>**An app may serve connections on single-threaded event loops;
     the caller's runtime stays the default.** On Linux `App::per_core()` starts one loop per
