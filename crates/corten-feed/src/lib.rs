@@ -223,10 +223,12 @@ impl<T: Row> Feed<T> {
     ///
     /// If a row still in the feed returns a different id from its key, the write panics before
     /// publishing. The feed will not serve those rows; replace them with [`Feed::recover`]
-    /// or start a new generation.
+    /// or start a new generation. An exhausted cursor panics before calling the closure; the
+    /// current rows remain readable, but further writes need a new generation.
     pub fn write<R>(&self, f: impl FnOnce(&mut Tx<'_, T>) -> R) -> R {
         let mut state = self.lock();
         let state = &mut *state;
+        let seq = state.seq.checked_add(1).expect("feed cursor exhausted; start a new generation");
         let mut tx = Tx {
             rows: &mut state.rows,
             snapshot: &mut state.snapshot,
@@ -249,7 +251,6 @@ impl<T: Row> Feed<T> {
                 None => Change::Remove { id },
             })
             .collect();
-        let seq = state.seq + 1;
         let json = patch_json(seq, &changes);
         self.publish(state, seq, &json);
         state.write_keys = None;
@@ -426,8 +427,8 @@ impl<T: Row> Feed<T> {
                 }
             }
             Some(Cursor { epoch, seq }) if epoch == self.inner.epoch => {
-                let oldest = state.log.front().map_or(last + 1, |b| b.seq);
-                if seq + 1 < oldest {
+                let before_oldest = state.log.front().map_or(last, |b| b.seq.saturating_sub(1));
+                if seq < before_oldest {
                     Err(SyncReason::CursorExpired)
                 } else {
                     Ok((state.log.iter().filter(|b| b.seq > seq).cloned().collect::<Vec<_>>(), last))
@@ -879,7 +880,28 @@ mod tests {
         .is_err());
         assert!(!feed.recover(u64::MAX, [Item { id: "replacement".into(), n: 1 }]));
         assert_eq!(feed.seq(), u64::MAX);
-        assert!(catch_unwind(AssertUnwindSafe(|| feed.read(|rows| rows.len()))).is_err());
+        assert!(feed.read(|rows| rows.contains_key("old")));
+    }
+
+    #[tokio::test]
+    async fn recovery_to_the_last_cursor_expires_the_old_stream() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let previous = u64::MAX - 1;
+        let feed = Feed::follow("test", previous, [Item { id: "old".into(), n: 0 }]);
+        assert!(catch_unwind(AssertUnwindSafe(|| {
+            feed.write(|tx| tx.get_mut("old").unwrap().id = "moved".into());
+        }))
+        .is_err());
+        assert!(feed.recover(previous, [Item { id: "replacement".into(), n: 1 }]));
+        assert!(body_text(feed.live(cursor(&feed, previous))).await.contains("cursor-expired"));
+        let mut terminal = feed.live(cursor(&feed, u64::MAX)).into_body();
+        assert_eq!(read_events(&mut terminal, 1).await, "retry: 1000\n\n");
+        assert!(catch_unwind(AssertUnwindSafe(|| {
+            feed.write(|tx| tx.get_mut("replacement").unwrap().n = 2);
+        }))
+        .is_err());
+        assert_eq!(snapshot_of(&feed).await, (u64::MAX, vec![Item { id: "replacement".into(), n: 1 }]));
     }
 
     #[derive(Clone, Serialize)]

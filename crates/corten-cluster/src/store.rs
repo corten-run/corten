@@ -195,9 +195,7 @@ impl Write {
             self.tx.rollback().await?;
             return Err("a feed upsert key must match its row id".into());
         }
-        let seq = if changes.is_empty() { None } else {
-            Some(append(&mut self.tx, &self.feed, encode_changes(changes)?).await?)
-        };
+        let seq = if changes.is_empty() { None } else { Some(append(&mut self.tx, &self.feed, encode_changes(changes)?).await?) };
         let committed_at = now_ms();
         if let Some(idem) = &self.idempotency_key {
             sqlx::query("UPDATE corten_idempotency SET seq = $2, committed_at = $3 WHERE key = $1")

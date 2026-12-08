@@ -442,8 +442,9 @@ panics before publishing a patch. The feed refuses new row reads and further wri
 you replace its rows from a trusted source. Read the last committed sequence with `Feed::seq`
 before loading those rows, then pass it and the rows to `Feed::recover`. Recovery advances the
 cursor as it replaces the rows, so a second recovery for the same cursor cannot overwrite
-the first and a disconnected client cannot resume on the old rows. If the sequence cannot
-advance, start a new feed generation. With a Postgres-backed clustered feed,
+the first and a disconnected client cannot resume on the old rows. At the last possible
+sequence the rows remain readable, but further writes need a new feed generation.
+With a Postgres-backed clustered feed,
 `Write::commit` rolls the transaction back if an upsert's key differs from its row's id.
 
 The row type goes from the feed to the script, checked at each step. `Feed<Stock>` answers
