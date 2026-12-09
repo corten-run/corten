@@ -147,7 +147,7 @@ test("accepts a reviewed navigation timer while navigating, never at settle", ()
   assert.equal(check(input), true);
 });
 
-function actionTimerFixture() {
+function actionTimerFixture({ earlyWakeMs = 0 } = {}) {
   function pair(at, clock) {
     const { sample, receipt } = fixture(clock);
     sample.observer = receipt.observer = String(at);
@@ -171,7 +171,7 @@ function actionTimerFixture() {
     svelteKitResourceReceipt: async () => {
       calls.push("receipt"); now = Math.max(now, afterReceipt.observedAt); return afterReceipt;
     } };
-  const clock = { now: () => now, pause: async (ms) => { calls.push(ms); now += ms; } };
+  const clock = { now: () => now, pause: async (ms) => { calls.push(ms); now += ms - (calls.length === 1 ? earlyWakeMs : 0); } };
   return { row, j, before, receipt, after, afterReceipt, calls, resources,
     settle(deadline = 400) { return settleSvelteKitNavigationTimer(row, resources, lifecycle, deadline, clock); } };
 }
@@ -188,6 +188,13 @@ test("one post-timing SvelteKit check observes the exact router timer disappear"
   assert.equal(row.resources, after);
   assert.equal(row.svelteKitRuntimeResources, afterReceipt);
   assert.equal(replaySvelteKitDocumentSample(journal, row.resources, row.svelteKitRuntimeResources, window), true);
+});
+
+test("an early wake still gives the SvelteKit timer its full observation interval", async () => {
+  const f = actionTimerFixture({ earlyWakeMs: 0.25 });
+  await f.settle();
+  assert.deepEqual(f.calls, [248, 1, "checkpoint", "receipt"]);
+  assert.equal(f.row.resources, f.after);
 });
 
 test("SvelteKit timer settlement never substitutes changed or late evidence", async () => {

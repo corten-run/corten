@@ -714,9 +714,8 @@ export async function settleSvelteKitNavigationTimer(row, resources, lifecycle, 
     || !replaySvelteKitDocumentSample(initial, before, receipt, { start: first.at, end: initial.boundaries.endedAt, settled: false })) return;
   // The action timing and transient DOM sample are already recorded. Only try
   // one further checkpoint, with the same observation allowance as cleanup.
-  const remaining = releaseAt - now();
-  if (remaining > 0) await pause(Math.ceil(remaining));
-  if (now() < releaseAt || now() >= deadline) return;
+  for (let remaining; (remaining = releaseAt - now()) > 0;) await pause(Math.ceil(remaining));
+  if (now() >= deadline) return;
   let timeout;
   try {
     const [after, afterReceipt] = await Promise.race([
