@@ -12,9 +12,14 @@ validator or production feature gate changes belong to this dependency refresh.
 | --- | --- | --- | --- |
 | 2026-12-07 | `rust:1.100.0-trixie` at `sha256:e19840879045c951c905d0eaa9887f3439c62000e429963371b376bac8d38c31` | `rust:1.100.1-trixie` at `sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2` | [Rust 1.100.1](https://github.com/rust-lang/rust/releases/tag/1.100.1) fixes an Iterator inference regression. The [official image tag](https://hub.docker.com/v2/repositories/library/rust/tags/1.100.1-trixie) was rebuilt after the audit; the selected index is the 2026-12-04 build and its linux/amd64 config records `RUST_VERSION=1.100.1`. |
 
-The refreshed pin covers the twelve benchmark build Dockerfiles, the standalone
-build and cost tools, and the future Live deployment labels. The placement
-example and trend plans use Rust 1.100.1 for both sides of a new comparison.
+The refreshed pin covers ten benchmark build Dockerfiles, the standalone build
+and cost tools, and the future Live deployment labels. The placement example
+and trend plans use Rust 1.100.1 for both sides of a new comparison. Fullstack
+Leptos and Corten Marketplace keep the Rust 1.100.0 pin for their Fullstack
+Browser builds. A future upgrade needs a production Chromium check of any
+changed asset hashes and their call sites. The separate Live Leptos builder
+does not supply those Browser assets.
+
 The Debian builder layers changed with the image; the separate final runtime
 image pins and package locks did not. Earlier rounds stay on their recorded
 source and images. Registry metadata verifies the input, not app builds,

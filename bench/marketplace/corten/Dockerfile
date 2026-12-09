@@ -1,5 +1,5 @@
 # The root context supplies the same local framework as the other Corten benchmarks.
-FROM rust:1.100.1-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2 AS build
+FROM rust:1.100.0-trixie@sha256:e19840879045c951c905d0eaa9887f3439c62000e429963371b376bac8d38c31 AS build
 RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libzstd-dev && rm -rf /var/lib/apt/lists/*
 ENV ZSTD_SYS_USE_PKG_CONFIG=1
 WORKDIR /src
