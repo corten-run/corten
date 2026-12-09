@@ -43,6 +43,13 @@ async function api(t, mode, h, failureReady = () => !h || beforeProvisioning(h.l
         req.socket.destroy(); return;
       }
       if (["hang", "cancel", "catalog-hang"].includes(mode)) return;
+      if (mode === "malformed-http") {
+        req.socket.end("HTTP/1.1 503 Service Unavailable\r\nNot-A-Header\r\n\r\n"); return;
+      }
+      if (mode === "early-hints") {
+        res.writeEarlyHints({ link: "</asset.js>; rel=preload; as=script" });
+        req.socket.end(); return;
+      }
       if (["aborted", "catalog-aborted"].includes(mode)) {
         res.writeHead(200); res.flushHeaders(); res.write('{"partial":'); setImmediate(() => res.destroy()); return;
       }
@@ -229,7 +236,8 @@ test("locked marketplace catalog request releases custody only after proved nati
 
 test("native account rejection requires request/response/socket close and typed terminal reply plus exit0", { timeout: 20000 }, async (t) => {
   for (const [mode, code, detail] of [["http503", "account-http"], ["invalid-json", "account-request", "invalid-json"],
-    ["reset-repeat", "account-request", "request-error"], ["aborted", "account-request", "response-aborted"]]) await t.test(mode, async (t) => {
+    ["reset-repeat", "account-request", "request-error"], ["aborted", "account-request", "response-aborted"],
+    ["malformed-http", "account-request", "request-error"], ["early-hints", "account-request", "request-error"]]) await t.test(mode, async (t) => {
     const a = await api(t, mode), w = worker(t, a);
     const attempts = mode === "reset-repeat" ? 3 : 1;
     await assert.rejects(w.run(account, 5000), (error) => failed(error, code, detail));
@@ -237,7 +245,7 @@ test("native account rejection requires request/response/socket close and typed 
     assert.equal(w.child.exitCode, 0); assert.equal(w.child.signalCode, null);
     assert.equal(w.state().consumes, 1); assert.equal(w.state().requests, attempts); assert.equal(w.state().credentialExited, true);
     assert.equal(w.state().requestClose, attempts); assert.equal(w.state().socketClose, attempts);
-    assert.equal(w.state().responseClose, mode === "reset-repeat" ? 0 : 1);
+    assert.equal(w.state().responseClose, ["reset-repeat", "malformed-http", "early-hints"].includes(mode) ? 0 : 1);
     const terminal = w.messages.find((value) => value.schema === "cloud-provider-account-failed/v2");
     assert.ok(terminal); assert.equal(terminal.disposition, "resources-closed");
     assert.equal(a.calls.length, attempts);

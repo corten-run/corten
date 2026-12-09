@@ -3073,10 +3073,11 @@ after lock release. Ordinary confirmed shutdown releases the locks normally.
 After settled credential consumption, the exact account command's private native request path observes
 actual `ClientRequest`, any `IncomingMessage`, and assigned socket close events.
 All requests dispatched by that engine must have closed; `destroy()`, `end`, an
-HTTP failure or a diagnostic label alone is not proof. A native `request-error`
-before any response (including informational responses) on `GET /v2/account`
-permits a fresh complete read only after that closure proof, a 100 ms pause and a
-cancellation checkpoint. At most three requests share the original command deadline,
+HTTP failure or a diagnostic label alone is not proof. A native connection reset,
+broken pipe or socket timeout on `GET /v2/account` before Node emits a response or
+informational response permits a fresh complete read only after that closure proof,
+a 100 ms pause and a cancellation checkpoint. HTTP parser errors do not qualify.
+At most three requests share the original command deadline,
 including credential consumption, pauses and closure. They use the same pinned token,
 HTTPS verification and response bounds. The controller
 still checks account identity and capacity where it did before. Cancellation,

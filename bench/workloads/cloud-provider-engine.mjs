@@ -15,6 +15,7 @@ import { readClosureDetails, providerBaseMode, providerDiagnostic, providerFailu
 
 const origin = "https://api.digitalocean.com";
 const accountRetryPauseMs = 100;
+const accountRetryErrors = new Set(["ECONNRESET", "EPIPE", "ETIMEDOUT"]);
 const stopped = (uncertain = false, diagnostic) => Object.assign(new Error("provider control failed; preserve state/evidence/host"),
   uncertain ? { controlUncertain: true } : {}, diagnostic ? { providerDiagnostic: diagnostic } : {});
 const refused = (diagnostic) => ({ status: 1, stdout: "", stderr: "", providerDiagnostic: diagnostic, error: stopped(false, diagnostic) });
@@ -233,7 +234,8 @@ function restRequest({ method, path, credential, body, timeout, readDeadline = I
       failureDetail = "internal-refusal";
       if (account) req.once("information", () => { informationSeen = true; });
       req.on("error", (error) => finish("request-error", undefined,
-        account && !outcome && record.native && !record.responseSeen && !informationSeen && Error.isError(error)));
+        account && !outcome && record.native && !record.responseSeen && !informationSeen && Error.isError(error)
+          && accountRetryErrors.has(Object.getOwnPropertyDescriptor(error, "code")?.value)));
       const timerStart = now();
       if (readCode && !(timerStart < expires)) { finish("deadline"); return; }
       const remaining = Math.max(1, expires - timerStart);
