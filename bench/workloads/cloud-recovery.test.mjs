@@ -557,6 +557,42 @@ test("a torn destroyedAt save on an ordinary restart after a lost DELETE acknowl
   assert.ok(readFileSync(join(h.local, stage.name)).equals(stage.bytes));
 });
 
+for (const replacement of [false, true]) test(`an absence-only retry refuses a ${replacement ? "replaced" : "modified"} destroyedAt stage`, async (t) => {
+  const h = harness(t, { deleteLost: true }); h.seed();
+  await assert.rejects(h.task().collect(), /acknowledgement/);
+  const intent = readFileSync(h.statePath);
+  let stage, fd, tampered;
+  t.mock.method(fs, "openSync", ((original) => (path, flags, ...rest) => {
+    const opened = original(path, flags, ...rest);
+    if (flags === "wx" && destroyedStage.test(basename(String(path)))) { stage = path; fd = opened; }
+    return opened;
+  })(fs.openSync));
+  t.mock.method(fs, "fsyncSync", ((original) => (target) => {
+    original(target);
+    if (target !== fd || tampered) return;
+    const bytes = readFileSync(stage);
+    if (replacement) {
+      unlinkSync(stage);
+      tampered = bytes;
+    } else {
+      const value = JSON.parse(bytes);
+      value.destroyedAt = new Date(Date.parse(value.destroyedAt) + 1000).toISOString();
+      tampered = Buffer.from(`${JSON.stringify(value, null, 2)}\n`);
+    }
+    writeFileSync(stage, tampered);
+  })(fs.fsyncSync));
+  syncBuiltinESMExports();
+  try { await assert.rejects(h.task().collect(), /retirement state stage changed/); }
+  finally { fs.openSync.mock.restore(); fs.fsyncSync.mock.restore(); syncBuiltinESMExports(); }
+  assert.ok(readFileSync(h.statePath).equals(intent));
+  assert.ok(readFileSync(stage).equals(tampered));
+  assert.equal(h.deletes, 1);
+  assert.equal(await h.task().collect(), 1);
+  assert.ok(h.saved().destroyedAt);
+  assert.equal(h.deletes, 1);
+  assert.ok(readFileSync(stage).equals(tampered));
+});
+
 test("settled upload approval binds the exact measured checkout, reservation, host and key", async (t) => {
   const h = await stoppedUpload(t), s = h.saved(), key = join(h.local, "known_hosts");
   const plan = () => unusedPlan(h, key);
