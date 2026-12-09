@@ -1031,10 +1031,13 @@ If that approved placement recheck fails before launch intent, no worker capable
 of a provider write has started. When the read-only transport close is uncertain,
 the controller can release the attempt and continuation locks if the attempt
 still contains just its original reservation and lock, and both lock identities
-and owner records still match. An intent that appeared during placement or a
-replaced lock prevents this release. The launch still refuses with the original
-placement diagnostic. This does not change lock retention for other uncertainty,
-including in preparation, collection, or after launch intent.
+and owner records still match. It rechecks the continuation lock after reading
+the attempt manifest and owner, and checks each lock identity immediately before
+unlinking that lock. The two unlinks are not atomic: a mismatch found before the
+first unlink stops both removals; a later mismatch stops the remaining removal.
+An intent that appeared during placement prevents this release. The launch still
+refuses with the original placement diagnostic. This does not change lock retention
+for other uncertainty, including in preparation, collection, or after launch intent.
 Admission adds a fixed label: `lock-busy` means the
 continuation lock exists (not that its owner is live); `lock-check` means some
 other lock operation failed. `batch-owner` means the indexed fleet's batch

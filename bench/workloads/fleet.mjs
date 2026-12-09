@@ -411,8 +411,7 @@ export async function fleetMain(args, deps = {}, preIntentFailures) {
     return await runFleet({ ...options, root: attemptRoot }, deps, {
       ...continuation, onAttemptLock() { attemptLockOwned = true; },
       releaseAfterPlacementRefusal(releaseAttempt) {
-        checkLockOwner(lockIdentity);
-        releaseAttempt();
+        releaseAttempt(() => checkLockOwner(lockIdentity));
         release(lockIdentity);
       },
       onReady() {
@@ -514,8 +513,10 @@ async function runFleet(options, { repo = checkout, spawn, providerFactory, insp
     assert.equal(regular(lock, 1024 * 1024).toString(), owner, "fleet-lock-changed");
   };
   let uncertain = false, ownsLock = false;
-  const releaseAttempt = () => {
+  const releaseAttempt = (identity, checkContinuation) => {
     physical(root); assert.equal(regular(lock, 1024 * 1024).toString(), owner, "fleet-lock-changed");
+    checkContinuation?.();
+    if (identity !== undefined) assert.equal(evidenceFileIdentity(lock), identity, "fleet-lock-changed");
     unlinkSync(lock); ownsLock = false; syncDirectory(root);
   };
   let preIntentStage = continuation ? "initial-plan" : undefined;
@@ -567,11 +568,8 @@ async function runFleet(options, { repo = checkout, spawn, providerFactory, insp
         // uncertain close cannot leave an allocation in flight.
         if (approvedIndependentDetach && (error?.controlTreeUncertain || error?.controlUncertain)) {
           try {
-            continuation.releaseAfterPlacementRefusal(() => {
-              recheckLockedAttempt(repeated.fleet);
-              assert.equal(evidenceFileIdentity(lock), lockIdentity, "fleet-lock-changed");
-              releaseAttempt();
-            });
+            recheckLockedAttempt(repeated.fleet);
+            continuation.releaseAfterPlacementRefusal((checkContinuation) => releaseAttempt(lockIdentity, checkContinuation));
           } catch { /* Preserve custody and report the original placement refusal. */ }
         }
         throw error;
