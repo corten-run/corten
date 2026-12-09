@@ -165,15 +165,24 @@ test("Spring's Catalog and Mixed recipes use the same pinned base images", () =>
   for (const image of catalog) assert.match(image, /@sha256:[a-f0-9]{64}$/);
 });
 
-test("native .NET CI tests use each production SDK", () => {
+test("ASP.NET production recipes, rebuild timing and Catalog checks use the same pinned SDK", () => {
+  const sdk = recipes.aspnet.tools;
+  assert.match(sdk, /^mcr\.microsoft\.com\/dotnet\/sdk:11\.0\.101@sha256:[0-9a-f]{64}$/);
+  const [aspnet, aot, live] = ["fullstack/apps/aspnet", "fullstack/apps/aspnet-aot", "live/apps/aspnet"]
+    .map((app) => instructionsOf(readFileSync(join(repo, "bench", app, "Dockerfile"), "utf8"))
+      .filter((line) => line.startsWith("FROM ")));
+  for (const recipe of [aspnet, aot, live]) {
+    assert.equal(recipe.length, 2);
+    assert.equal(recipe[0], `FROM ${sdk} AS build`);
+  }
+  assert.match(aspnet[1], /^FROM mcr\.microsoft\.com\/dotnet\/aspnet:11\.0\.1@sha256:[0-9a-f]{64}$/);
+  assert.equal(aspnet[1], live[1]);
+  assert.match(aot[1], /^FROM mcr\.microsoft\.com\/dotnet\/runtime-deps:11\.0\.1@sha256:[0-9a-f]{64}$/);
   const workflow = parseYaml(readFileSync(join(repo, ".github/workflows/catalog.yml"), "utf8"));
   for (const [app, job, name] of [
     ["aspnet", "parity", "Test native Razor alert persistence and render failures"],
     ["aspnet-aot", "json-aot", "Test reflection-disabled native record sources"],
   ]) {
-    const dockerfile = readFileSync(join(repo, "bench/fullstack/apps", app, "Dockerfile"), "utf8");
-    const sdk = /^FROM (mcr\.microsoft\.com\/dotnet\/sdk:\S+) AS build$/m.exec(dockerfile)?.[1];
-    assert.ok(sdk, `${app}: production SDK required`);
     const step = workflow.jobs[job].steps.find((step) => step.name === name);
     assert.ok(step, `${app}: native CI test required`);
     const images = step.run.match(/mcr\.microsoft\.com\/dotnet\/sdk:\S+/g);
