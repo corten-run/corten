@@ -96,7 +96,9 @@ test("SvelteKit data URLs name only the measured item routes and the trailing-sl
   ]) assert.equal(svelteKitDataDestination(base + suffix), null, suffix);
 });
 
-function fixture({ sameDocument = true, js = true, architecture = "corten", svelteKitHome = false, hotwireHome = false } = {}) {
+function fixture({ sameDocument = true, js = true, architecture = "corten", svelteKitHome = false, hotwireHome = false,
+  sourceOrigin = origin } = {}) {
+  const origin = sourceOrigin;
   const target = { target: "page", context: "browser-context", type: "page", scheme: "about:", path: null };
   const namespace = { event: "native-network-observer", namespaceKind: "observer-assigned", observerSession: "network", targetId: "page", receivedAt: 7 };
   const svelteKit = architecture === "sveltekit", astro = architecture === "astro";
@@ -236,7 +238,7 @@ test("same-document HTML GETs reconcile without changing native transport or ori
 
 test("a pre-wire default icon can belong to an observed same-document route", () => {
   function withIcon() {
-    const { evidence, journal } = fixture();
+    const { evidence, journal } = fixture({ sourceOrigin: "http://127.0.0.1:8080" });
     const [initial, route] = journal.documents;
     const commit = journal.events.find((r) => r.event === "Page.frameNavigated" && r.loader === initial.loader);
     const fetchEnd = journal.events.find((r) => r.event === "Network.loadingFinished" && r.request === "request-2");
