@@ -419,9 +419,10 @@ A resource the page loads can be aborted the same way, and the page's console li
 told of the error Chromium logs for it (the exact text
 `Failed to load resource: net::ERR_NETWORK_CHANGED`); a check that needed the resource still fails
 on its own, and what the runtime logs for a loss it recovers from is still seen.
-The Gallery's first integer-step failure reports each fixture script's observed HTTP status and
-first browser failure category separately, including `network-changed` when Chromium reports it.
-It logs neither script URLs nor raw browser error text.
+When the Gallery's first scripted `End` assertion returns false, the integer-step report gives each
+fixture script's last observed HTTP status and first browser failure category, including
+`network-changed` when Chromium reports it. The status and failure may come from different requests.
+The report logs neither script URLs nor raw browser error text.
 
 The watchlist and ui-gallery smokes gate the initial HTTP navigation on each new Linux WebKit
 page, including new tabs in an existing context. A fast `Cross-Origin-Opener-Policy: same-origin`
