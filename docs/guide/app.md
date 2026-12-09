@@ -2580,6 +2580,10 @@ own rather than one a later revision defines (`-32022` in `2026-07-28`), so a cl
 later revision first reads the 400 as an earlier server's, as that revision says, and falls back
 to `initialize`.
 
+For a JSON-RPC request with an `id`, send `"jsonrpc": "2.0"`. A missing, numeric,
+or different version is an invalid request (`-32600`, with the request's `id`).
+This is the message version, not the separate `MCP-Protocol-Version` header.
+
 APIs nest as areas do, so each feature owns its JSON routes as it owns its pages. A feature's
 module has a prefix under the app's (`/api/forecast-calibration` in `/api`), and both are
 mounted:
