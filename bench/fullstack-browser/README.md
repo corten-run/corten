@@ -770,7 +770,9 @@ hydrated writes, the runner and readers require the observed same-origin update 
 match the POST digest and the form's component to call `save`. No full URL, POST body
 or call arguments are retained by this check. The detached method, action and fields
 must still match the connected form.
-The probe must still show an unchanged detached root and no resources, requests, or errors.
+The probe dispatches a prevented submit on that exact detached form, even when its listener
+ledger is empty. A retained native `onsubmit` is not an inert declaration. The probe must
+still show an unchanged detached root and no resources, requests, or errors.
 The declaration does not account for document-wide listeners, subscriptions or timers.
 For an ordinary no-JS full-document journey, native CDP destruction and the replacement
 binding can prove retirement instead. The dead realm's DOM, counts and event probe stay null.

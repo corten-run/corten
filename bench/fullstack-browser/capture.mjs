@@ -76,7 +76,7 @@ export function releasedLivewireForm(cleanup, last, observationMs) {
     || dom.enhancementUnavailable !== true || dom.scope !== scope || detached?.enhancement !== null
     || connected.method !== "POST" || detached.method !== connected.method || detached.action !== connected.action
     || !Array.isArray(connected.fields) || !isDeepStrictEqual(detached.fields, connected.fields)
-    || retired?.scope !== scope || retired.connected !== false || probe?.scope !== scope) return false;
+    || retired?.scope !== scope || retired.connected !== false || probe?.scope !== scope || probe.livewireSubmit !== true) return false;
   const sameForm = (sample, live) => sample?.component === component && sample.scope === scope && sample.connected === live && sample.registered === live;
   const times = [before.at, receipt.before.at, navigation.at, released.at, receipt.released?.at, probe.at, receipt.final?.at, probe.afterAt];
   const empty = (owned) => ["subscriptions", "connections", "listeners", "timers", "pendingTasks"].every((key) => owned?.[key] === 0);

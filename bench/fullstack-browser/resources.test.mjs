@@ -11,7 +11,7 @@ import { hotwireResourceObserverSource, installResourceObserver, ResourceAudit }
 import { hotwireResourceOwners, PlatformLifecycle } from "./lifecycle.mjs";
 import { astroClientRouterPath } from "./navigation.mjs";
 import { nativeDOM, nativeForm, observeNetwork } from "./observe.mjs";
-import { readLivewireForm, readRetiredDOM } from "./retired.mjs";
+import { probeRetainedLivewireSubmit, readLivewireForm, readRetiredDOM } from "./retired.mjs";
 import { lacksLivewireRetirement, lacksLivewireWrite, projectForm, releasedLivewireForm } from "./capture.mjs";
 
 test("read the same retained Livewire form before and after the runtime unregisters it", async () => {
@@ -46,6 +46,30 @@ test("read the same retained Livewire form before and after the runtime unregist
   } finally { await browser.close(); }
 });
 
+test("the retained form's native submit property runs even if the listener ledger is empty", async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    await page.setContent('<article class="marketplace"><h1>Original</h1><section class="marketplace__alert">'
+      + '<form method="post" wire:submit="save"></form></section></article>');
+    await page.evaluate(installResourceObserver);
+    const { scope } = await page.evaluate(() => globalThis.__fullstackBrowserAudit.checkpoint());
+    const root = await page.locator("article").elementHandle(), form = await root.$("form");
+    await root.evaluate((root) => {
+      const form = root.querySelector("form");
+      form.onsubmit = (event) => {
+        if (event.defaultPrevented) root.querySelector("h1").textContent = "Changed";
+      };
+      root.remove();
+    });
+    const result = await page.evaluate((scope) => globalThis.__fullstackBrowserAudit.probe(scope), scope);
+    assert.equal(result.owned.listeners, 0);
+    assert.match(result.before, />Original</);
+    assert.match(result.after, />Original</);
+    assert.match(await root.evaluate(probeRetainedLivewireSubmit, form), />Changed</);
+  } finally { await browser.close(); }
+});
+
 test("the retired declaration does not excuse a missing component proof or a live probe", () => {
   const counts = { subscriptions: 0, connections: 0, listeners: 0, timers: 0, pendingTasks: 0 };
   const snapshot = (at, connected) => ({ at, component: "old", scope: "item", connected, registered: connected });
@@ -55,7 +79,7 @@ test("the retired declaration does not excuse a missing component proof or a liv
     dom: { scope: "item", livewireDeclaration: true, enhancementUnavailable: true,
       form: { method: "POST", action: "/item", fields: ["email"], enhancement: null } },
     retired: { scope: "item", connected: false, owned: counts },
-    probe: { scope: "item", at: 8, afterAt: 14, owned: counts, afterResources: counts, requests: [], errors: [],
+    probe: { scope: "item", at: 8, afterAt: 14, livewireSubmit: true, owned: counts, afterResources: counts, requests: [], errors: [],
       beforeSha256: "a".repeat(64), immediateSha256: "a".repeat(64), afterSha256: "a".repeat(64) },
     livewireForm: { before: snapshot(3, true), released: snapshot(7, false), final: snapshot(12, false) },
   };
@@ -83,6 +107,7 @@ test("the retired declaration does not excuse a missing component proof or a liv
     (v) => { v.dom.form.fields.push("unexpected"); },
     (v) => { v.dom.form.action = "/other"; },
     (v) => { v.dom.form.method = "GET"; },
+    (v) => { delete v.probe.livewireSubmit; },
     (v) => { v.probe.owned.listeners = 1; },
     (v) => { v.probe.afterSha256 = "b".repeat(64); },
     (v) => { v.probe.requests.push({}); },

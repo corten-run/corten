@@ -13,6 +13,16 @@ export function readLivewireForm(root, { form, expected }) {
   return { component, connected, registered: registered !== undefined };
 }
 
+export function probeRetainedLivewireSubmit(root, form) {
+  const forms = root.querySelectorAll(".marketplace__alert form");
+  if (root.isConnected || forms.length !== 1 || forms[0] !== form || form.isConnected)
+    throw new Error("Retired Livewire form is not the exact detached element");
+  const event = new SubmitEvent("submit", { bubbles: true, cancelable: true });
+  event.preventDefault();
+  form.dispatchEvent(event);
+  return root.outerHTML;
+}
+
 // Reads the retained native node, never reattaches it or builds oracle markup.
 // Visibility checks belong to the connected-page reader; detached nodes are not visible.
 export function readRetiredDOM(root, metadata) {
@@ -50,7 +60,8 @@ export function readRetiredDOM(root, metadata) {
   }
   const react = Object.keys(form).find((key) => key.startsWith("__reactProps$"));
   const vue = Object.getOwnPropertySymbols(form).find((key) => key.description === "_vei");
-  const otherEnhanced = typeof form[react]?.onSubmit === "function" || typeof form[vue]?.onSubmit?.value === "function";
+  const otherEnhanced = typeof form[react]?.onSubmit === "function" || typeof form[vue]?.onSubmit?.value === "function"
+    || metadata.livewireForm && typeof form.onsubmit === "function";
   const wire = [...form.attributes].filter((attribute) => attribute.name.startsWith("wire:submit"));
   const components = [...root.querySelectorAll("[wire\\:id]")]; if (root.hasAttribute("wire:id")) components.push(root);
   const ancestor = root.parentElement?.closest("[wire\\:id]"); if (ancestor) components.push(ancestor);

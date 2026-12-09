@@ -74,7 +74,8 @@ test("Livewire projects the same form declaration on both sides without reviving
     navigation: { at: 30, via: "native-header-link", path: "/" },
     livewireForm: { before: sample(29, true), released: sample(33, false), final: sample(40, false) },
     retired: { scope, owned: counts, connected: false },
-    probe: { ...e.nativeCleanup.probe, scope, owned: counts, at: 35, afterAt: 41, beforeSha256: hash, immediateSha256: hash, afterSha256: hash },
+    probe: { ...e.nativeCleanup.probe, scope, owned: counts, at: 35, afterAt: 41, livewireSubmit: true,
+      beforeSha256: hash, immediateSha256: hash, afterSha256: hash },
     dom: { observer: "detached", scope, path: form.action, page: {}, error: null, form, components: ["alert", "other"],
       livewireDeclaration: true, enhancementUnavailable: true } };
   const project = () => projectCase({ evidence: e }, profile, "laravel", { ...oracleSettings(settings), cleanupObservationMs: 5 });
