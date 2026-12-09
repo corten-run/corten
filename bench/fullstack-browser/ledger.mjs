@@ -396,8 +396,11 @@ export function reconcileNativeNetwork(evidence, documentNavigation = evidence.d
       for (const { dispatch, terminal, retainedHome } of network.browserAttempts) {
         // The existing same-document cleanup proof below checks both
         // checkpoints and the history binding. There is no late cutoff here.
+        const route = retainedHome && network.routeReads.find(({ doc }) => doc === retainedHome);
+        const retainedSample = route?.hotwireHistory ? c?.hotwireHomeResources
+          : route?.svelteKitHistory ? c?.svelteKitTerminalResources : target;
         const retainedWindow = retainedHome && {
-          start: c?.navigation?.at, end: target?.at, sample: target, observer: retainedHome.observer, path: c?.navigation?.path,
+          start: c?.navigation?.at, end: retainedSample?.at, sample: retainedSample, observer: retainedHome.observer, path: c?.navigation?.path,
         };
         // Only this exact cancellation can use the later native cutoff. The
         // action and ordinary Playwright landing windows do not move.
