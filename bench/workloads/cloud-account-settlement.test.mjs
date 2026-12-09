@@ -19,7 +19,7 @@ const account = ["account", "get", "--output", "json", "--context", context];
 const exactGet = ["compute", "droplet", "get", "123", "--output", "json", "--context", context];
 const raw = "SYNTHETIC_ONLY_CREDENTIAL_A";
 async function api(t, mode, h, failureReady = () => !h || beforeProvisioning(h.local)) {
-  const calls = [], responses = [], sockets = new Set(); let firstFailure = -1, armed = true;
+  const calls = [], responses = [], sockets = new Set(); let firstFailure = -1, failures = 0, armed = true;
   const translate = h && syntheticProviderRequest(h);
   const server = createServer(async (req, res) => {
     assert.equal(req.headers.authorization, `Bearer ${raw}`);
@@ -35,13 +35,21 @@ async function api(t, mode, h, failureReady = () => !h || beforeProvisioning(h.l
     const mutation = mode === "action" && path === "/v2/actions/456" || mode === "post" && method === "POST" || mode === "delete" && method === "DELETE";
     const failingRead = method === "GET" && path === (mode.startsWith("catalog-") ? "/v2/regions?page=1&per_page=200"
       : mode.startsWith("get-reset") ? "/v2/droplets/123" : "/v2/account");
-    const fail = armed && (firstFailure === -1 || mode === "reset-repeat") && (mutation || failingRead && failureReady());
+    const fail = armed && (mode === "reset-repeat" || failures < (mode === "reset-twice" ? 2 : 1)) && (mutation || failingRead && failureReady());
     if (fail && mode !== "success") {
+      failures++;
       if (firstFailure === -1) firstFailure = calls.length - 1;
-      if (mode.startsWith("get-reset") || ["action", "post", "delete", "reset", "reset-repeat", "refused-create", "catalog-reset"].includes(mode)) {
+      if (mode.startsWith("get-reset") || ["action", "post", "delete", "reset", "reset-twice", "reset-repeat", "refused-create", "catalog-reset"].includes(mode)) {
         req.socket.destroy(); return;
       }
       if (["hang", "cancel", "catalog-hang"].includes(mode)) return;
+      if (mode === "malformed-http") {
+        req.socket.end("HTTP/1.1 503 Service Unavailable\r\nNot-A-Header\r\n\r\n"); return;
+      }
+      if (mode === "early-hints") {
+        res.writeEarlyHints({ link: "</asset.js>; rel=preload; as=script" });
+        req.socket.end(); return;
+      }
       if (["aborted", "catalog-aborted"].includes(mode)) {
         res.writeHead(200); res.flushHeaders(); res.write('{"partial":'); setImmediate(() => res.destroy()); return;
       }
@@ -228,15 +236,16 @@ test("locked marketplace catalog request releases custody only after proved nati
 
 test("native account rejection requires request/response/socket close and typed terminal reply plus exit0", { timeout: 20000 }, async (t) => {
   for (const [mode, code, detail] of [["http503", "account-http"], ["invalid-json", "account-request", "invalid-json"],
-    ["reset-repeat", "account-request", "request-error"], ["aborted", "account-request", "response-aborted"]]) await t.test(mode, async (t) => {
+    ["reset-repeat", "account-request", "request-error"], ["aborted", "account-request", "response-aborted"],
+    ["malformed-http", "account-request", "request-error"], ["early-hints", "account-request", "request-error"]]) await t.test(mode, async (t) => {
     const a = await api(t, mode), w = worker(t, a);
-    const attempts = mode === "reset-repeat" ? 2 : 1;
+    const attempts = mode === "reset-repeat" ? 3 : 1;
     await assert.rejects(w.run(account, 5000), (error) => failed(error, code, detail));
     await w.run.close(); await w.run.close();
     assert.equal(w.child.exitCode, 0); assert.equal(w.child.signalCode, null);
     assert.equal(w.state().consumes, 1); assert.equal(w.state().requests, attempts); assert.equal(w.state().credentialExited, true);
     assert.equal(w.state().requestClose, attempts); assert.equal(w.state().socketClose, attempts);
-    assert.equal(w.state().responseClose, mode === "reset-repeat" ? 0 : 1);
+    assert.equal(w.state().responseClose, ["reset-repeat", "malformed-http", "early-hints"].includes(mode) ? 0 : 1);
     const terminal = w.messages.find((value) => value.schema === "cloud-provider-account-failed/v2");
     assert.ok(terminal); assert.equal(terminal.disposition, "resources-closed");
     assert.equal(a.calls.length, attempts);
@@ -367,11 +376,11 @@ test("native deadline, cancellation and unobserved resource close stay uncertain
   });
 });
 
-test("a reset after bootstrap sequence 5 does not replay provisioning", { timeout: 20000 }, async (t) => {
+test("two closed account failures after bootstrap sequence 5 do not replay provisioning", { timeout: 20000 }, async (t) => {
   const h = harness(t, { active: true });
   const remoteCalls = () => h.calls.filter(([bin]) => bin === "ssh" || bin === "scp").map((row) => JSON.stringify(row));
   let settledRows, settledCalls, approval;
-  const a = await api(t, "reset", h, () => {
+  const a = await api(t, "reset-twice", h, () => {
     const { status, control } = h.saved();
     if (status !== "preparing" || control.ledger.length !== 6 || !control.ledger.every((row) => row.localTerminal && row.code === 0)) return false;
     settledRows = control.ledger; settledCalls = remoteCalls(); return true;
@@ -383,7 +392,7 @@ test("a reset after bootstrap sequence 5 does not replay provisioning", { timeou
   assert.equal(await productionMain([...args, "--print-approval"], deps), 3);
   assert.equal(await productionMain([...args, "--approve-reviewed-merged-ready", approval], deps), 3);
   assert.ok(a.injected); assert.equal(settledRows.at(-1).request.sequence, 5);
-  assert.deepEqual(a.calls.slice(a.firstFailure, a.firstFailure + 2), Array.from({ length: 2 }, () => ({ method: "GET", path: "/v2/account" })));
+  assert.deepEqual(a.calls.slice(a.firstFailure, a.firstFailure + 3), Array.from({ length: 3 }, () => ({ method: "GET", path: "/v2/account" })));
   assert.equal(a.calls.filter((row) => row.method === "POST").length, 1);
   assert.equal(a.calls.filter((row) => row.method === "DELETE").length, 0);
   assert.equal(workers[1].state().consumes, 1); assert.equal(workers[1].child.exitCode, 0);
