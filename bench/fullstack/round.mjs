@@ -8,7 +8,7 @@ import { posix } from "node:path";
 import { HALT_EXIT } from "./count-perf.mjs";
 import { hostCountError, journalBudget, journalName, readCountProgress, steps } from "./count-progress.mjs";
 
-export { buildRestartError, countRestartError, hostCountError, journalOwnsBuild, readCountProgress, steps } from "./count-progress.mjs";
+export { buildRestartError, countRestartError, hostCountError, journalOwnsBuild, readCountProgress, steps, unfinishedBuildStart } from "./count-progress.mjs";
 
 /**
  * How long the build step may run, all apps together (minutes): it starts no app's build past this,

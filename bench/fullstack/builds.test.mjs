@@ -1384,7 +1384,7 @@ test("standalone build steps consume the exact images emitted by their predecess
   /** @type {string | undefined} */
   let held;
   try {
-    const files = ["scripts/fixture-git.mjs", ...["build", "builds", "build-custody", "apps", "conformance", "inventory", "edge", "round", "count-perf"]
+    const files = ["scripts/fixture-git.mjs", ...["build", "builds", "build-custody", "apps", "conformance", "inventory", "edge", "round", "count-perf", "count-progress"]
       .map((module) => `bench/fullstack/${module}.mjs`)];
     for (const file of files) {
       const target = join(root, file);
