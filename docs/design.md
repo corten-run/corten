@@ -11876,11 +11876,13 @@ rules something out.
     does not permit persistence, the response says close, the body ends at EOF without a
     length, or both test clients sent FIN after the pipes accepted all their planned bytes.
     The FIN case cannot excuse leaving another buffered request unanswered.
-    The judge walks the framing and accepts only removal of the
+    The judge requires each answered request to have no transfer coding and at most one
+    decimal Content-Length, and accepts only removal of the
     exact `keep-alive` tokens with their separators or empty field in a canonically spaced list.
     The joined line cannot prove the boundaries of the app's original fields. Direct tests
     check that untouched fields keep their spacing and that an opaque member cannot hide a
-    separate ASCII token. A status, body, other header or closure difference remains unlisted.
+    separate ASCII token. An opaque response field can veto reuse but cannot grant it.
+    A status, body, other header or closure difference remains unlisted.
     The [earlier branch record](https://github.com/corten-run/corten/commit/5660c66f22256bf82dbececa3f876fb27dfd8763)
     counted 248 of these differences in each 257,818-stream Linux release run, with no failures.
     Those totals are evidence for that tree, not for the later response-header joining changes.
@@ -11890,7 +11892,8 @@ rules something out.
     measurements or substitutes for the hosted release builds.
 
     The [hosted checks](../CONTRIBUTING.md#checks) run the long gate at seed 20261124 for both
-    feature sets and at nine more seeds of 30,000 streams. A verdict applies to the exact
+    feature sets and at nine more seeds of 30,000 streams. The closing HTTP/1.0 class is
+    independently bounded to fewer than one stream in 200. A verdict applies to the exact
     tested tree, not to an untested merge or each constituent change. Follow the CONTRIBUTING
     rule for verified reuse. The audited Request Cost tooling scope requires both long gate
     steps and the release suite green on the exact base push; candidate Rust checks and Request

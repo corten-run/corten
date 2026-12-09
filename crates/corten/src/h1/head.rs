@@ -578,7 +578,8 @@ fn http10_headers(
                     keep_alive = false;
                     break 'fields;
                 }
-                says = says || token.eq_ignore_ascii_case(b"keep-alive");
+                // An opaque field can veto reuse, but cannot newly grant it.
+                says = says || token.eq_ignore_ascii_case(b"keep-alive") && value.to_str().is_ok();
             }
         }
         if keep_alive && !says {

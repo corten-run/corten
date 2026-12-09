@@ -1474,7 +1474,11 @@ fn closing_http10_line<'a>(mut sent: &[u8], wire: &'a [u8], sent_fin: bool) -> O
         let has_body = request.method != Some("HEAD") && !matches!(code, 204 | 304);
         let end = if has_body { response_body_size(&response, body, true)? } else { 0 };
         let rest = body.get(end..)?;
-        let next = unanswered_from(sent, 1);
+        // This exception needs its own proof of the request boundary, not the first
+        // length picked by the general request walker.
+        let size = exact_fixed_request_body(request.headers)?;
+        let received = sent.len() - request_head;
+        let next = (size <= received).then(|| request_head + size);
         if !rest.is_empty() {
             pos += head + end;
             sent = &sent[next?..];
@@ -1489,22 +1493,7 @@ fn closing_http10_line<'a>(mut sent: &[u8], wire: &'a [u8], sent_fin: bool) -> O
         // A successful half-close can explain the final answer closing. If the final request
         // did not finish, prove its head and one decimal length with too few body bytes, not
         // a malformed body boundary or a missing pipelined answer.
-        let final_fin =
-            sent_fin && !request.headers.iter().any(|field| field.name.eq_ignore_ascii_case("transfer-encoding")) && {
-                let mut lengths = request.headers.iter().filter(|field| field.name.eq_ignore_ascii_case("content-length"));
-                let received = sent.len() - request_head;
-                match lengths.next() {
-                    None => received == 0,
-                    Some(length) => {
-                        lengths.next().is_none()
-                            && length.value.iter().all(u8::is_ascii_digit)
-                            && std::str::from_utf8(length.value)
-                                .ok()
-                                .and_then(|value| value.parse::<usize>().ok())
-                                .is_some_and(|size| size >= received)
-                    }
-                }
-            };
+        let final_fin = sent_fin && size >= received;
         if next.is_none() && !final_fin {
             return None;
         }
@@ -1535,6 +1524,18 @@ fn closing_http10_line<'a>(mut sent: &[u8], wire: &'a [u8], sent_fin: bool) -> O
         }
         return found;
     }
+}
+
+fn exact_fixed_request_body(fields: &[httparse::Header<'_>]) -> Option<usize> {
+    if fields.iter().any(|field| field.name.eq_ignore_ascii_case("transfer-encoding")) {
+        return None;
+    }
+    let mut lengths = fields.iter().filter(|field| field.name.eq_ignore_ascii_case("content-length"));
+    let Some(length) = lengths.next() else { return Some(0) };
+    if lengths.next().is_some() || length.value.is_empty() || !length.value.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    std::str::from_utf8(length.value).ok()?.parse().ok()
 }
 
 #[test]
@@ -5775,7 +5776,8 @@ async fn exchanged(
 
 /// As on the switches branch before the merge, the head-limit and switch classes together
 /// occur in fewer than one stream in 200, and each stricter class in fewer than one in 2,000, as
-/// do the requests answered on behind hyper's close.
+/// do the requests answered on behind hyper's close. Closing HTTP/1.0 token differences
+/// are separately bounded to fewer than one in 200.
 fn bounded(found: &Found) {
     assert_eq!((found.connects, found.half_close_connects), (0, 0), "neither connection opens unadmitted CONNECTs");
     let limits_and_switches = found.listed
@@ -5796,6 +5798,7 @@ fn bounded(found: &Found) {
         (LONG_METHOD, found.long_methods, 2_000),
         (HALF_CLOSE, found.half_closes, 200),
         (ANSWERED_ON, found.answered_on, 2_000),
+        (CLOSING_HTTP10, found.closing_http10, 200),
     ];
     for (class, listed, one_in) in classes {
         assert!(listed * one_in < found.streams, "{listed} of {} streams differ by {class:?}", found.streams);
