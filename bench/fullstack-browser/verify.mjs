@@ -164,6 +164,9 @@ function requests(rows) {
     if (r.livewireSaveComponent !== undefined) need(r.method === "POST" && r.transport === "livewire"
       && (r.livewireSaveComponent === null || text(r.livewireSaveComponent) && r.components.includes(r.livewireSaveComponent)),
     "Malformed Livewire save component");
+    if (r.livewireRequest !== undefined) need(r.method === "POST" && r.transport === "livewire" && object(r.livewireRequest)
+      && Object.keys(r.livewireRequest).sort().join() === "at,documentSha256" && hash.test(r.livewireRequest.documentSha256)
+      && (r.livewireRequest.at === null || finite(r.livewireRequest.at)), "Malformed Livewire request clock");
     need(r.bytes === null || object(r.bytes) && ["encodedBody", "headers", "decodedBody"].every((k) => r.bytes[k] === null || integer(r.bytes[k])), "Malformed measured request bytes");
     if (r.completed && !r.failure && !r.captureError && !(r.status >= 300 && r.status < 400)) need(r.bytes && integer(r.bytes.decodedBody) && hash.test(r.bodySha256), "Successful native request lacks measured body/hash receipts");
   }
@@ -608,7 +611,7 @@ export function replayCell(cell, profile, app, summary, records, block, endpoint
           need(endpoint && writeDestination(posts[0], { app, architecture: e.architecture, js: profile.js, form: row.formBefore }) === endpoint, "Native write lacks independent form binding");
         }
         if (enhancement) same(posts[0].transport, enhancement.transport, "Native enhancement transport mismatch");
-        need(!lacksLivewireWrite(e.steps[index - 1]?.dom, row.formBefore, posts[0], { app, js: profile.js, architecture: e.architecture }),
+        need(!lacksLivewireWrite(e.steps[index - 1]?.dom, row, posts[0], { app, js: profile.js, architecture: e.architecture }, e.clock),
           missingLivewireWrite);
         need((step.kind === "accepted-write" ? [200, 201, 202, 204, 302, 303] : [200, 302, 303, 400, 422]).includes(posts[0].status), "Unexpected native POST status");
         const accepted = profile.steps.find((s) => s.kind === "accepted-write");

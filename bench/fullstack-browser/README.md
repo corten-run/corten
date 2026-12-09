@@ -766,10 +766,12 @@ URL identity or change the full-document replacement checks.
 For Livewire, the retired alert form may still declare `wire:submit="save"`. The native runner
 and both readers require the original form in the original scope: its connected component must
 be registered before Home and absent both before and after the retired-page probe. For
-hydrated writes, the runner and readers require the observed same-origin update URL to
-match the POST digest and the form's component to call `save`. No full URL, POST body
-or call arguments are retained by this check. The detached method, action and fields
-must still match the connected form.
+hydrated writes, an isolated observer must see exactly one trusted submit on the mounted
+form that declares `wire:submit="save"`. The same-document POST must start after the
+submit in that action, match the observed same-origin update URL digest, and call `save`
+on the bound component. A separate fetch with no trusted submit is not enough. No full
+URL, POST body or call arguments are retained by this check. The detached method, action
+and fields must still match the connected form.
 The probe dispatches a prevented submit on that exact detached form, even when its listener
 ledger is empty. A retained native `onsubmit` is not an inert declaration. The probe must
 still show an unchanged detached root and no resources, requests, or errors.

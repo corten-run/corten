@@ -64,6 +64,12 @@ export function observeNetwork(page) {
         if (frame === page.mainFrame()) row.leptos = { documentSha256: sha256(frame.url()), at: null, payloadSha256: leptosPayloadSha256(request) };
       } catch { /* An unavailable native frame leaves the write unproved. */ }
     }
+    if (row.method === "POST" && row.transport === "livewire" && formBinding?.updateUrlSha256 === row.urlSha256) {
+      try {
+        const frame = request.frame();
+        if (frame === page.mainFrame()) row.livewireRequest = { documentSha256: sha256(frame.url()), at: null };
+      } catch { /* An unavailable native frame leaves the write unproved. */ }
+    }
     notify();
     track((async () => {
       let input = publicInput(request, formBinding);
@@ -88,6 +94,7 @@ export function observeNetwork(page) {
     if (!row || !response) return;
     row.completed = true;
     if (row.leptos) row.leptos.at = request.timing().startTime;
+    if (row.livewireRequest) row.livewireRequest.at = request.timing().startTime;
     const size = await request.sizes();
     // responseBodySize is the encoded body, not the decoded body. Header sizes
     // are Playwright's HTTP size estimate, not TLS/link-layer traffic.
@@ -189,6 +196,55 @@ export async function observeNuxtSubmit(cdp, window) {
       return Number.isFinite(result.value.at) ? { window: window.id, form: window.form.backendNodeId, at: result.value.at } : null;
     } catch { throw new NuxtSubmitTeardownError(); }
     finally { await release().catch(() => {}); }
+  };
+}
+
+export class LivewireSubmitTeardownError extends Error {
+  constructor() { super("Could not confirm removal of the mounted Livewire submit observer"); }
+}
+
+export async function observeLivewireSubmit(cdp, formReceipt) {
+  if (!formReceipt?.updateUrlSha256 || !formReceipt.component) return null;
+  const { frameTree } = await boundedSend(cdp, "Page.getFrameTree");
+  const { executionContextId: contextId } = await boundedSend(cdp, "Page.createIsolatedWorld",
+    { frameId: frameTree.frame.id, worldName: "corten-livewire-submit" });
+  const group = `livewire-submit-${randomUUID()}`;
+  const arm = (component) => {
+    const selector = ".marketplace__alert form", forms = document.querySelectorAll(selector);
+    const form = forms[0], url = location.href;
+    const matches = () => form instanceof HTMLFormElement && form.isConnected && location.href === url
+      && document.querySelectorAll(selector).length === 1 && document.querySelector(selector) === form
+      && form.method === "post" && form.closest('[wire\\:id]')?.getAttribute("wire:id") === component
+      && form.getAttribute("wire:submit") === "save";
+    if (forms.length !== 1 || !matches()) return null;
+    const stop = new AbortController(), elapsedMs = Object.getOwnPropertyDescriptor(Event.prototype, "timeStamp").get;
+    let count = 0, at = null;
+    form.addEventListener("submit", (event) => {
+      count++;
+      const buttons = form.querySelectorAll('[type="submit"]');
+      if (matches() && event instanceof SubmitEvent && event.isTrusted && event.target === form
+        && buttons.length === 1 && event.submitter === buttons[0] && event.submitter.form === form)
+        at = performance.timeOrigin + elapsedMs.call(event);
+    }, { capture: true, passive: true, signal: stop.signal });
+    return () => { stop.abort(); return { removed: true, at: count === 1 ? at : null, url }; };
+  };
+  const release = () => boundedSend(cdp, "Runtime.releaseObjectGroup", { objectGroup: group }).catch(() => {});
+  let armed;
+  try {
+    armed = await boundedSend(cdp, "Runtime.evaluate", { expression: `(${arm.toString()})(${JSON.stringify(formReceipt.component)})`,
+      contextId, objectGroup: group, silent: true });
+  } catch { throw new LivewireSubmitTeardownError(); }
+  if (!armed.exceptionDetails && armed.result?.subtype === "null") { await release(); return null; }
+  if (armed.exceptionDetails || !armed.result?.objectId) throw new LivewireSubmitTeardownError();
+  return async () => {
+    try {
+      const { result, exceptionDetails } = await boundedSend(cdp, "Runtime.callFunctionOn",
+        { objectId: armed.result.objectId, functionDeclaration: "function () { return this(); }", returnByValue: true, silent: true });
+      if (exceptionDetails || result?.value?.removed !== true) throw new LivewireSubmitTeardownError();
+      const { at, url } = result.value;
+      return Number.isFinite(at) ? { at, component: formReceipt.component, documentSha256: sha256(url) } : null;
+    } catch { throw new LivewireSubmitTeardownError(); }
+    finally { await release(); }
   };
 }
 

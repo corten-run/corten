@@ -30,14 +30,18 @@ const mountedLivewirePath = (native) => {
   return form?.method === "POST" && ownsLivewireForm(native, form.component)
     && typeof path === "string" && /^\/(?!\/)/.test(path) && !/[\\?#\s\x00-\x1f\x7f]/.test(path) ? path : null;
 };
-export const missingLivewireWrite = "Livewire POST lacks its mounted alert-form save call or exact endpoint";
-export function lacksLivewireWrite(previous, form, post, mode) {
+export const missingLivewireWrite = "Livewire POST lacks its trusted mounted alert-form submit, save call, or exact endpoint";
+export function lacksLivewireWrite(previous, row, post, mode, clock) {
   if (!livewireFormMode(mode)) return false;
+  const { formBefore: form, livewireSubmit: submit } = row, request = post?.livewireRequest;
   const path = mountedLivewirePath(previous?.native), component = previous?.native?.form?.component;
+  const start = clock?.timeOrigin + row.dispatchStartedAt, settled = start + row.timing?.settledObservedMs;
   return !path || form?.updatePath !== path || form.method !== "POST" || form.component !== component || form.binding !== "wire:submit"
     || !/^[a-f0-9]{64}$/.test(form.updateUrlSha256 ?? "") || post?.urlSha256 !== form.updateUrlSha256
     || post?.path !== path || post.method !== "POST" || post.transport !== "livewire"
-    || post.livewireSaveComponent !== component || !Array.isArray(post.components) || !post.components.includes(component);
+    || post.livewireSaveComponent !== component || !Array.isArray(post.components) || !post.components.includes(component)
+    || submit?.component !== component || !/^[a-f0-9]{64}$/.test(submit?.documentSha256 ?? "") || submit.documentSha256 !== request?.documentSha256
+    || ![start, submit.at, request.at, settled].every(Number.isFinite) || !(start <= submit.at && submit.at <= request.at && request.at <= settled);
 }
 export function projectForm(native, mode) {
   const value = native.form;
@@ -177,8 +181,8 @@ export function projectCase(cell, profile, app, settings, bindingArtifact = null
     if (!leptos && !svelteKit && !hotwire && !accountsForActionResources(jsNavigation, row.action.id)) empty(row.resources.unattributed);
     assert.deepEqual(row.resources.unsupported, []);
     const env = { app, architecture: e.architecture, js: profile.js, form: row.formBefore };
-    if (row.action.input) assert.ok(!lacksLivewireWrite(e.steps[index - 1]?.dom, row.formBefore,
-      row.requests.find((r) => r.method === "POST"), env), missingLivewireWrite);
+    if (row.action.input) assert.ok(!lacksLivewireWrite(e.steps[index - 1]?.dom, row,
+      row.requests.find((r) => r.method === "POST"), env, e.clock), missingLivewireWrite);
     let retired = [];
     if (row.retired) {
       if (navigation || jsNavigation?.actions.includes(row.action.id)) retired = [{ scope: row.retired.scope, owned: null, basis: "platform-destruction" }];

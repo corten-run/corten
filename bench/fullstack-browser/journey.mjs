@@ -3,7 +3,7 @@ import { performance } from "node:perf_hooks";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { settings, alertsFromReadback, evidenceEpochMs, nativeFailures, sha256 } from "./contract.mjs";
-import { architecture, classifyDisabledPreloads, LeptosSubmitTeardownError, nativeDOM, nativeForm, NuxtSubmitTeardownError, observeLeptosSubmit, observeNuxtSubmit, observeNetwork, responseDocument,
+import { architecture, classifyDisabledPreloads, LeptosSubmitTeardownError, LivewireSubmitTeardownError, nativeDOM, nativeForm, NuxtSubmitTeardownError, observeLeptosSubmit, observeLivewireSubmit, observeNuxtSubmit, observeNetwork, responseDocument,
   sanitizeNative, visibleDOM, observedContext, closeObservedContext } from "./observe.mjs";
 import { UpstreamAudit, reconcileUpstream, upstreamReadFailures } from "./upstream.mjs";
 import { capturedLandingIconSettlement, reconcileRequests } from "./ledger.mjs";
@@ -224,7 +224,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
   const runtimeErrors = [];
   const started = performance.now();
   const leptosWrites = app === "leptos" && profile.js;
-  evidence.clock = { origin: "node.performance.now", startedAt: started, ...(observation || leptosWrites || traceNuxt ? { timeOrigin: performance.timeOrigin } : {}) };
+  evidence.clock = { origin: "node.performance.now", startedAt: started, ...(observation || leptosWrites || traceNuxt || traceLivewire ? { timeOrigin: performance.timeOrigin } : {}) };
   const upstream = new UpstreamAudit(counters);
   evidence.upstreamLedger = upstream.ledger;
   const closeCaseContext = async () => {
@@ -325,6 +325,8 @@ export async function runJourney({ browser, app, base, profile, records, readbac
         }
         catch (error) { await leptosForm.finish(); throw error; }
       }
+      const finishLivewireSubmit = traceLivewire && step.input && evidence.architecture === "livewire"
+        ? await observeLivewireSubmit(cdp, row.formBefore) : null;
       network.bindForm(row.formBefore);
       const at = performance.now();
       row.dispatchStartedAt = at;
@@ -373,6 +375,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
           row.timing.settledObservedMs = performance.now() - at;
         } finally {
           if (leptosForm) row.leptosSubmit = await leptosForm.finish();
+          if (finishLivewireSubmit) row.livewireSubmit = await finishLivewireSubmit();
           try { if (finishNuxtSubmit) row.nuxtSubmit = await finishNuxtSubmit(); }
           finally { await nuxtForm?.dispose().catch(() => {}); }
         }
@@ -415,7 +418,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
       } catch (e) {
         // An isolated-world listener may still be installed. Do not read more
         // page evidence; stop the journey and close the context before sealing.
-        if (e instanceof LeptosSubmitTeardownError || e instanceof NuxtSubmitTeardownError) throw e;
+        if (e instanceof LeptosSubmitTeardownError || e instanceof LivewireSubmitTeardownError || e instanceof NuxtSubmitTeardownError) throw e;
         row.failures.push(e.message);
         // A timeout must retain the page that actually failed, not only the
         // planned action. Extraction may itself fail; retain that reason too.
@@ -496,7 +499,7 @@ export async function runJourney({ browser, app, base, profile, records, readbac
           if (!endpoint || !posts[0] || writeDestination(posts[0], { app, architecture: evidence.architecture, js: profile.js, form: row.formBefore }) !== endpoint) row.failures.push("Write did not use the independently discovered native form/update endpoint");
         }
         if (enhancement && posts[0]?.transport !== enhancement.transport) row.failures.push("Native write transport differs from its mounted enhancement");
-        if (lacksLivewireWrite(evidence.steps.at(-2)?.dom, row.formBefore, posts[0], { app, js: profile.js, architecture: evidence.architecture }))
+        if (lacksLivewireWrite(evidence.steps.at(-2)?.dom, row, posts[0], { app, js: profile.js, architecture: evidence.architecture }, evidence.clock))
           row.failures.push(missingLivewireWrite);
         const allowed = step.kind === "accepted-write" ? [200, 201, 202, 204, 302, 303] : [200, 302, 303, 400, 422];
         if (!allowed.includes(posts[0]?.status)) row.failures.push("Native write returned unexpected status");
