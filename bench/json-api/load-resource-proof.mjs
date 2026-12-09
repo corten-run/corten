@@ -69,8 +69,18 @@ function withParts(fd, parts, index, fn) {
   return withDir(`${fdPath(fd)}/${parts[index]}`, (next) => withParts(next, parts, index + 1, fn));
 }
 
+export function pairedLoadClock(wall = Date.now, monotonic = () => performance.now()) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const before = monotonic(), at = wall(), after = monotonic();
+    const span = after - before;
+    // Do not report a pair straddling scheduler preemption as a clock step.
+    if (span >= 0 && span <= 1) return { at, monotonic: before + span / 2 };
+  }
+  throw new Error("load acquisition clock pairing unavailable");
+}
+
 const linux = {
-  clock: () => ({ at: Date.now(), monotonic: performance.now() }),
+  clock: pairedLoadClock,
   withProcess(pid, fn) {
     assert.equal(process.platform, "linux", "load sampler requires the Docker host's Linux PID namespace");
     const path = `/proc/${pid}`;

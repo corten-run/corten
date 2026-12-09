@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { inspect } from "node:util";
-import { acquireLoadResources, LoadResourceLifetimeEnded, loadResourceCaptureSchema, loadResourceFirstSlot, replayLoadResources, replayScheduledLoadResources } from "./load-resource-proof.mjs";
+import { acquireLoadResources, clockDelta, LoadResourceLifetimeEnded, loadResourceCaptureSchema, loadResourceFirstSlot, pairedLoadClock, replayLoadResources, replayScheduledLoadResources } from "./load-resource-proof.mjs";
 
 const id = "a".repeat(64), pid = 42, path = `/system.slice/docker-${id}.scope`;
 const mount = "36 27 0:29 / /sys/fs/cgroup rw,nosuid,nodev,noexec,relatime - cgroup2 cgroup rw";
@@ -54,6 +54,22 @@ function fixture(terminalMs = 3500) {
     plan: { firstAt: epoch + 100, count: 4 } };
 }
 const samples = () => Array.from({ length: 4 }, (_, i) => capture(i));
+
+test("a descheduled clock read is resampled without allowing an actual clock step", () => {
+  const previous = { at: epoch, monotonic: 0 };
+  // Date.now read at +10 ms, then a pause before reading performance.now.
+  assert.throws(() => clockDelta(previous, { at: epoch + 10, monotonic: 18 }), /clock discontinuity/);
+  const walls = [epoch + 10, epoch + 20], monotonic = [10, 18, 20, 20.25];
+  const next = pairedLoadClock(() => walls.shift(), () => monotonic.shift());
+  assert.deepEqual(next, { at: epoch + 20, monotonic: 20.125 });
+  assert.equal(clockDelta(previous, next), 21_000_000n);
+
+  const stepped = [30, 30.25];
+  assert.throws(() => clockDelta(next, pairedLoadClock(() => epoch + 50, () => stepped.shift())), /clock discontinuity/);
+  let count = 0;
+  assert.throws(() => pairedLoadClock(() => epoch, () => 10 * count++), /clock pairing unavailable/);
+  assert.equal(count, 6);
+});
 
 test("saved load resource identities refuse mismatches without quoting the changed cgroup path", () => {
   const secret = "SAVEDCGROUPCANARY", changed = `/${secret}${path}`;
