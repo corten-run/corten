@@ -106,7 +106,7 @@ test("a retried closing read cannot hide a step between the opening and closing 
   assert.throws(() => sample(21, 23), /clock discontinuity/);
 });
 
-test("a wall step between acquisitions is refused when either adjoining read was retried", () => {
+test("a wall step cannot escape one endpoint of a neighboring acquisition after a retry", () => {
   function row(sequence, wall, mono) {
     return capture(sequence, { clock: () => pairedLoadClock(() => epoch + wall.shift(), () => mono.shift()) });
   }
@@ -116,6 +116,13 @@ test("a wall step between acquisitions is refused when either adjoining read was
   assert.throws(() => loadResourceInterval(previous, next(3)), /clock discontinuity/);
   const saved = JSON.parse(JSON.stringify([previous, next(3)]));
   assert.equal(loadResourceInterval(...saved).delta, 250_000);
+  // The next opening still agrees with the wider close, but the next closing
+  // reading exceeds its range even though the retained point is within 2 ms.
+  const earlier = row(0, [100, 101, 111], [100, 100, 102, 110, 111, 111]);
+  const later = (step) => row(1, [1101, 1103 + step], [1101, 1101, 1103, 1104]);
+  assert.equal(loadResourceInterval(earlier, later(0)).delta, 250_000);
+  assert.throws(() => loadResourceInterval(earlier, later(3)), /clock discontinuity/);
+  assert.equal(loadResourceInterval(...JSON.parse(JSON.stringify([earlier, later(3)]))).delta, 250_000);
 });
 
 test("saved load resource identities refuse mismatches without quoting the changed cgroup path", () => {

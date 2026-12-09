@@ -179,12 +179,7 @@ export function acquireLoadResources({ id, pid, sequence }, source = linux) {
   return row;
 }
 
-export function clockDelta(a, b) {
-  for (const clock of [a, b]) assert.ok(natural(clock?.at) && Number.isFinite(clock.monotonic) && clock.monotonic >= 0, "load acquisition clock missing");
-  const wall = b.at - a.at, monotonic = b.monotonic - a.monotonic;
-  // Checks clock consistency, not lifetime or coverage tolerance. Date.now floors to milliseconds.
-  assert.ok(wall >= 0 && monotonic >= 0 && Math.abs(wall - monotonic) <= clockToleranceMs, "load acquisition clock discontinuity");
-  // Compare discarded brackets across live readings without adding any saved fields.
+function checkInterruptedClockReads(a, b) {
   const left = interruptedClockReads.get(a), right = interruptedClockReads.get(b);
   if (left || right) {
     const point = ({ at, monotonic }) => ({ at, before: monotonic, after: monotonic });
@@ -192,6 +187,14 @@ export function clockDelta(a, b) {
       for (const y of [...(right ?? []), point(b)]) assertClockBrackets(x, y);
     }
   }
+}
+
+export function clockDelta(a, b) {
+  for (const clock of [a, b]) assert.ok(natural(clock?.at) && Number.isFinite(clock.monotonic) && clock.monotonic >= 0, "load acquisition clock missing");
+  const wall = b.at - a.at, monotonic = b.monotonic - a.monotonic;
+  // Checks clock consistency, not lifetime or coverage tolerance. Date.now floors to milliseconds.
+  assert.ok(wall >= 0 && monotonic >= 0 && Math.abs(wall - monotonic) <= clockToleranceMs, "load acquisition clock discontinuity");
+  checkInterruptedClockReads(a, b);
   return msNs(b.at + 1) - msNs(a.at);
 }
 function validateRow(row, id, pid) {
@@ -212,7 +215,12 @@ export function loadResourceInterval(previous, row) {
   const elapsedMin = Math.min(row.begin.at - previous.end.at - 1, row.begin.monotonic - previous.end.monotonic);
   const delta = row.usageUsec - previous.usageUsec;
   assert.ok(elapsedMin > 0 && delta >= 0, "overlapping load acquisitions or reset CPU counter");
-  if (interruptedClockReads.has(previous.end) || interruptedClockReads.has(row.begin)) clockDelta(previous.end, row.begin);
+  // Check retries against both endpoints of the neighboring live acquisition.
+  // The outer endpoints were already checked by clockDelta above. On replay
+  // there are no discarded readings, so the saved-clock rules are unchanged.
+  checkInterruptedClockReads(previous.begin, row.begin);
+  checkInterruptedClockReads(previous.end, row.begin);
+  checkInterruptedClockReads(previous.end, row.end);
   return { elapsedMin, delta };
 }
 
