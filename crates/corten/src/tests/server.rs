@@ -2191,6 +2191,17 @@ async fn a_switched_connection_after_a_step_counts_against_max_connections() {
 async fn connect_work_uses_its_own_shutdown_signal_on_both_connections() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    async fn open(addr: std::net::SocketAddr, request: &[u8]) -> tokio::net::TcpStream {
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream.write_all(request).await.unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(stream.read_u8().await.unwrap());
+        }
+        assert!(head.starts_with(b"HTTP/1.1 200"), "{head:?}");
+        stream
+    }
+
     // Draining is process-wide. Keep both connection checks inside one isolated test child.
     const CHILD: &str = "CORTEN_TEST_CONNECT_DRAIN_CHILD";
     if std::env::var_os(CHILD).is_none() {
@@ -2214,6 +2225,9 @@ async fn connect_work_uses_its_own_shutdown_signal_on_both_connections() {
         return;
     }
 
+    const CONNECT: &[u8] = b"CONNECT localhost:443 HTTP/1.1\r\nhost: localhost\r\n\r\n";
+    const EARLY: &[u8] = b"CONNECT localhost:443 HTTP/1.1\r\nhost: localhost\r\nx-return: yes\r\n\r\n";
+    struct Lookup(bool);
     let mut opened = Vec::new();
     for own in [false, true] {
         let (started, mut starts) = tokio::sync::mpsc::unbounded_channel();
@@ -2222,8 +2236,14 @@ async fn connect_work_uses_its_own_shutdown_signal_on_both_connections() {
             let (started, ended) = (started.clone(), ended.clone());
             async move {
                 let deny = req.headers().contains_key("x-refuse");
+                let early = req.headers().contains_key("x-return");
                 let mut answer = crate::upgrade::tunnel(&mut req, move |mut stream, signal| async move {
-                    started.send(deny).unwrap();
+                    // Caller lookups use this same typed slot. Two handoffs must not share it.
+                    let value = signal.found::<Lookup>().get_or_init(|| async { Lookup(early) }).await.0;
+                    started.send((deny, value, signal.reason(), signal.clone())).unwrap();
+                    if early {
+                        return;
+                    }
                     let reason = signal.aborted().await;
                     stream.shutdown().await.unwrap();
                     ended.send(reason).unwrap();
@@ -2248,22 +2268,34 @@ async fn connect_work_uses_its_own_shutdown_signal_on_both_connections() {
         refused.read_to_string(&mut refusal).await.unwrap();
         assert!(refusal.starts_with("HTTP/1.1 403"), "{refusal:?}");
 
-        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
-        stream.write_all(b"CONNECT localhost:443 HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
-        let mut head = Vec::new();
-        while !head.ends_with(b"\r\n\r\n") {
-            head.push(stream.read_u8().await.unwrap());
-        }
-        assert!(head.starts_with(b"HTTP/1.1 200"), "{head:?}");
-        assert_eq!(starts.recv().await, Some(false), "refused CONNECT must not start");
-        opened.push((stream, starts, ends, stop, server));
+        let mut early = open(addr, EARLY).await;
+        let (denied, value, reason, retained) = starts.recv().await.unwrap();
+        assert!(!denied, "refused CONNECT must not start");
+        assert_eq!((value, reason), (true, None));
+        assert_eq!(early.read(&mut [0]).await.unwrap(), 0, "early callback returned");
+        assert!(!retained.is_aborted(), "returning is not process drain");
+        let stream = open(addr, CONNECT).await;
+        let (denied, value, reason, _) = starts.recv().await.unwrap();
+        assert!(!denied, "refused CONNECT must not start");
+        assert!(!value, "separate callbacks must not share their lookup state");
+        assert_eq!(reason, None);
+        opened.push((addr, stream, retained, starts, ends, stop, server));
     }
 
     crate::shutdown();
     crate::shutdown_signal().await;
-    for (mut stream, mut starts, mut ends, stop, server) in opened {
+    for (addr, mut stream, retained, mut starts, mut ends, stop, server) in opened {
         assert_eq!(ends.recv().await, Some(crate::Abort::Shutdown));
         assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
+        assert_eq!(retained.reason(), Some(crate::Abort::Shutdown), "retained tunnel signal observes drain");
+        assert!(retained.is_aborted());
+        assert_eq!(retained.aborted().await, crate::Abort::Shutdown);
+        // The test owns the server's stop future, so it can force a handoff after process drain.
+        let mut late = open(addr, CONNECT).await;
+        let (denied, value, reason, _) = starts.recv().await.unwrap();
+        assert_eq!((denied, value, reason), (false, false, Some(crate::Abort::Shutdown)));
+        assert_eq!(ends.recv().await, Some(crate::Abort::Shutdown));
+        assert_eq!(late.read(&mut [0]).await.unwrap(), 0);
         assert!(starts.try_recv().is_err(), "only the successful CONNECT started");
         stop.send(()).unwrap();
         server.await.unwrap().unwrap();
