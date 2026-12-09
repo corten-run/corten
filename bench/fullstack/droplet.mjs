@@ -52,8 +52,8 @@
 // marked skipped (in the build step, it goes on with the app after the one that was building).
 // A watcher that has lost contact cannot confirm exclusive custody and never power-cycles it.
 import { spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, rmSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { createReadStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, rmSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -330,7 +330,7 @@ const hostInfo = "(lscpu; lscpu -e; free -m; uname -r; docker --version; node --
 // No legal round name begins with a dot. A suite download never extracts over a Fullstack
 // replay directory, even if one appears after the download has started.
 const fullstackResults = ["browser", "harden"].includes(suite) ? join(here, "results", ".suites", suite) : join(here, "results");
-/** @typedef {{ snapshot: string, progress: string | null }} End */
+/** @typedef {{ snapshot: string, progress: string | null, logDigest?: string }} End */
 /** @type {End | null} */
 let watchedEnd = null;
 let lostEnd = false;
@@ -399,6 +399,9 @@ const downloadAll = async (/** @type {string} */ label, publish = false) => {
     const id = watchedEnd && countFinish(progressLine(watchedEnd.progress));
     try {
       unpackDownload(download);
+      const hash = createHash("sha256");
+      for await (const bytes of createReadStream(join(extracted, "run.log"))) hash.update(bytes);
+      if (hash.digest("hex") !== watchedEnd?.logDigest) throw new Error("archived Fullstack log differs from the watch");
       if (!publish || !id || lstatSync(result, { throwIfNoEntry: false })) return false;
       const count = checkCountCollection(extracted, id);
       if (!count) return false;
@@ -841,7 +844,7 @@ const watch = async (/** @type {boolean} */ once) => {
       while (all.length && all.at(-1) === "") all.pop();
       const [uptime = "", beforeLine = "", ...rest] = all;
       const afterLine = rest.pop() ?? "";
-      const report = suite === "fullstack" ? /^log complete ([01]) ([01]) (\d+)$/.exec(rest.pop() ?? "") : null;
+      const report = suite === "fullstack" ? /^log complete ([01]) ([01]) (\d+) ([0-9a-f]{64})$/.exec(rest.pop() ?? "") : null;
       const progress = suite === "fullstack" ? progressRecord(rest.shift()) : null;
       const last = progressLine(progress);
       const id = countFinish(last);
@@ -859,7 +862,7 @@ const watch = async (/** @type {boolean} */ once) => {
       if (suite !== "fullstack" || complete) shown = total;
       const unreadable = !parseSnapshot(before) || !parseSnapshot(after);
       const ended = snapshotsEnded(before, after);
-      const end = { snapshot: before.trim(), progress };
+      const end = { snapshot: before.trim(), progress, ...(complete ? { logDigest: report[4] } : {}) };
       if (ended && suite === "fullstack" && !complete) return { state: "log-unreadable", end: null };
       const done = suite === "fullstack" ? report?.[1] === "1" : doneMarker.test(text);
       if (ended && !failed && (id || done)) return { state: "finished", end };

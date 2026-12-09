@@ -578,25 +578,51 @@ export const fenceResumeLog = (/** @type {string} */ lock, /** @type {string} */
 ].join("\n");
 
 export const logPreviewRows = 32;
+/** Runs on the standalone host. It must not close over anything in this module. */
+async function reportRoundLog(/** @type {string} */ marker, /** @type {number} */ limit) {
+  const { createHash } = await import("node:crypto");
+  const { StringDecoder } = await import("node:string_decoder");
+  const hash = createHash("sha256");
+  const decoder = new StringDecoder("utf8");
+  const preview = /** @type {string[]} */ ([]);
+  let done = false, failed = false, rows = 0, first = true;
+  let pending = "";
+  const line = (/** @type {string} */ raw, /** @type {boolean} */ terminated) => {
+    const text = raw.replaceAll("\r", "");
+    const boundary = !first && terminated && text === marker;
+    first = false;
+    if (boundary) {
+      done = failed = false;
+      rows = 0;
+      return;
+    }
+    done ||= text.includes("all done");
+    failed ||= text.includes("round failed");
+    if (/^\d{4}-|step failed|step \S+ skipped|all done|round failed|browser suite|^\|/.test(text)) {
+      preview[rows++ % limit] = text.slice(0, 512);
+    }
+  };
+  for await (const bytes of process.stdin) {
+    hash.update(bytes);
+    const text = pending + decoder.write(bytes);
+    let start = 0, end;
+    while ((end = text.indexOf("\n", start)) !== -1) {
+      line(text.slice(start, end), true);
+      start = end + 1;
+    }
+    pending = text.slice(start);
+  }
+  line(pending + decoder.end(), false);
+  for (let i = Math.max(0, rows - limit); i < rows; i++) console.log(preview[i % limit]);
+  console.log(`log complete ${+done} ${+failed} ${rows} ${hash.digest("hex")}`);
+}
+
 /** Read on the host, returning only a bounded display preview and the tail segment's verdict. */
 export const summarizeRoundLog = (/** @type {string} */ log) => {
   // A lost read may already have yielded an old finish. Do not print the summary unless
   // both the reader and the filter succeed. The intact log is transferred in the archive.
-  const filter = String.raw`
-    { gsub(/\r/, "") }
-    NR > 1 && $0 == boundary { done = failed = rows = 0; next }
-    {
-      if (index($0, "all done")) done = 1
-      if (index($0, "round failed")) failed = 1
-      if ($0 ~ /^[0-9][0-9][0-9][0-9]-|step failed|step [^[:space:]]+ skipped|all done|round failed|browser suite|^\|/)
-        preview[rows++ % limit] = substr($0, 1, 512)
-    }
-    END {
-      for (i = (rows > limit ? rows - limit : 0); i < rows; i++) print preview[i % limit]
-      printf "log complete %d %d %.0f\n", done, failed, rows
-    }
-  `;
-  const command = `cat ${quote(log)} 2>/dev/null | LC_ALL=C awk -v boundary=${quote(resumeLogMarker)} -v limit=${logPreviewRows} ${quote(filter)}`;
+  const source = `await (${reportRoundLog.toString()})(${JSON.stringify(resumeLogMarker)}, ${logPreviewRows})`;
+  const command = `cat ${quote(log)} 2>/dev/null | node --input-type=module -e ${quote(source)} 2>/dev/null`;
   return `if report=$(bash -o pipefail -c ${quote(command)}); then printf '%s\\n' "$report"; else echo 'log unreadable'; fi`;
 };
 
