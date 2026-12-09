@@ -1933,7 +1933,9 @@ syncBuiltinESMExports();`;
       assert.match(collected.stdout, /downloading the results/);
       assert.ok(collected.calls.some((c) => c.includes("tar -czf /tmp/results.tgz")), "archive preparation was not attempted");
       assert.equal(readFileSync(join(dirname(remoteProgress), "results", "r1", "run.log"), "utf8"), "truncated\n");
-      assert.ok(!collected.downloaded && !collected.deleted, collected.stdout);
+      assert.ok(!existsSync(join(remote, "results.tgz")), "a failed log copy produced an archive");
+      assert.ok(!collected.calls.some((c) => c.startsWith("scp ")), "a failed archive was transferred");
+      assert.ok(!collected.deleted, collected.stdout);
       assert.equal(readFileSync(remoteLog, "utf8"), done);
     });
     // The unit exited without printing a new completion. Retain the old log,
