@@ -4543,28 +4543,12 @@ async fn within_deadline<S: crate::app::Steps>(
     next: Next<'_, S>,
     deadline: Option<std::time::Duration>,
 ) -> Result<Response, Late> {
-    let req = pending.take();
-    if let Some(limit) = deadline {
-        within(limit, next.run(req)).await
-    } else {
-        Ok(next.run(req).await)
-    }
-}
-
-/// [`within`] waited its limit, and what the future's last poll waited for of the request body
-/// ([`crate::extract::Arriving`]).
-struct Late(Waited);
-
-/// `fut`'s output, or [`Late`] once it has waited `limit`. The timer starts the first time `fut`
-/// is not ready, so a handler that answers at once (a page rendered from memory) never registers
-/// one: about 600 ns a request measured with `tokio::time::timeout`. It is the connection's where
-/// the connection keeps one ([`crate::deadline`]). Each poll of `fut` starts
-/// with no wait for the body marked, so the mark read when the timer fires is that poll's.
-async fn within<F: Future>(limit: std::time::Duration, fut: F) -> Result<F::Output, Late> {
     use std::{pin::pin, task::Poll};
-    let mut fut = pin!(fut);
+    let mut fut = pin!(next.run(pending.take()));
     let mut timer = pin!(crate::deadline::Timer::Unset);
     std::future::poll_fn(|cx| {
+        let Some(limit) = deadline else { return fut.as_mut().poll(cx).map(Ok) };
+        // The mark at timeout belongs to this poll. A ready answer never registers a timer.
         crate::extract::forget_wait();
         if let Poll::Ready(out) = fut.as_mut().poll(cx) {
             return Poll::Ready(Ok(out));
@@ -4574,7 +4558,11 @@ async fn within<F: Future>(limit: std::time::Duration, fut: F) -> Result<F::Outp
     .await
 }
 
-/// Like `within`, with one more possible stage: filling a page that no typed route has filled.
+/// The deadline expired, and what the future's last poll waited for of the request body
+/// ([`crate::extract::Arriving`]).
+struct Late(Waited);
+
+/// Like `within_deadline`, with one more possible stage: filling a page that no typed route has filled.
 async fn within_late<S: crate::app::Steps>(
     pending: Inbound<'_>,
     next: Next<'_, S>,
