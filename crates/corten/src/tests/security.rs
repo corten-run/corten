@@ -2278,7 +2278,7 @@ fn an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert() {
                 }
                 let (mut one, mut each) = (lines_answer(kind), lines_answer(kind));
                 let said = format!("{name}, {scope}: {kind}, nonce taken {taken}, the runtime's {swap}");
-                if !applied.ready(&mut one, &lines, slot.as_ref(), csp, seen.caller) {
+                if !applied.ready(&mut one, &lines, slot.as_ref(), csp, seen.caller, None) {
                     assert_eq!(lines_of(one.headers()), lines_of(each.headers()), "{said}: left as it was");
                     left += 1;
                     return false;
@@ -2344,6 +2344,54 @@ async fn a_document_whose_policy_denies_no_feature_still_says_where_its_reports_
         let ours = if document { vec![r#"csp="https://reports.example/csp""#] } else { Vec::new() };
         assert_eq!(of("reporting-endpoints"), ours, "{path}");
         assert!(of("permissions-policy").is_empty(), "{path}: the policy has no feature to deny");
+    }
+}
+
+/// The private native optimization is invisible to a public router and to an outer Tower
+/// layer that reads and edits the policy. Compare every line, including its position.
+#[tokio::test]
+async fn a_native_api_s_policy_is_the_public_routers_even_through_an_outer_layer() {
+    let app = || lines_app(crate::security::Policy::new().hsts(), false);
+    for layered in [false, true] {
+        let router = app().router();
+        let app = if layered {
+            app().layer(OuterFn(|req: crate::http::Request, next: Router| async move {
+                let mut res = next.oneshot(req).await.unwrap();
+                assert!(res.headers().contains_key(header::STRICT_TRANSPORT_SECURITY));
+                assert!(res
+                    .headers_mut()
+                    .insert(header::REFERRER_POLICY, http::HeaderValue::from_static("no-referrer"))
+                    .is_some());
+                res
+            }))
+        } else {
+            app()
+        };
+        let (addr, stop, server) = on_the_wire(app).await;
+        let mut wire = Wire::to(addr).await;
+        for path in
+            ["/closed/text", "/walled/api/text", "/closed/nothing", "/closed/no-referrer", "/closed/no-store", "/open/text"]
+        {
+            let (_, mut expected, body) = lines_sent(&router, "GET", path, &[("host", "localhost")]).await;
+            if layered {
+                expected.iter_mut().find(|(n, _)| n == "referrer-policy").unwrap().1 = b"no-referrer".to_vec();
+            }
+            let req = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+            let (status, head, got) = wire.ask(req.as_bytes()).await;
+            assert_eq!(status, 200, "{path}: {head}");
+            let fields: Vec<_> = head
+                .lines()
+                .skip(1)
+                .filter_map(|line| line.split_once(": "))
+                .filter(|(name, _)| !matches!(*name, "date" | "content-length"))
+                .map(|(name, value)| (name.to_owned(), value.as_bytes().to_vec()))
+                .collect();
+            assert_eq!(fields, expected, "{path}: layered {layered}");
+            assert_eq!(got.as_bytes(), body, "{path}");
+        }
+        drop(wire);
+        stop.send(()).unwrap();
+        server.await.unwrap().unwrap();
     }
 }
 
@@ -2524,7 +2572,7 @@ async fn an_answer_given_its_scope_s_lines_in_one_pass_is_tagged_as_one_whose_li
                     // The answer as the pass leaves it, or none when the pass leaves it alone.
                     let one = || {
                         let mut res = lines_answer(kind);
-                        applied.ready(&mut res, &lines, slot.as_ref(), csp, caller).then_some(res)
+                        applied.ready(&mut res, &lines, slot.as_ref(), csp, caller, None).then_some(res)
                     };
                     // The same answer with each line inserted by the stages.
                     let each = || {
@@ -2593,7 +2641,7 @@ async fn a_scope_line_that_leaves_an_answer_untagged_or_is_part_of_its_tag_has_i
     let one = |kind: &str, lines: &http::HeaderMap| {
         let mut res = lines_answer(kind);
         let lines = crate::security::Lines::from(lines);
-        assert!(applied.ready(&mut res, &lines, Some(&slot), csp, false), "{kind}: given its lines in one pass");
+        assert!(applied.ready(&mut res, &lines, Some(&slot), csp, false, None), "{kind}: given its lines in one pass");
         res
     };
     // The scope's lines themselves: all an answer that brought none has.

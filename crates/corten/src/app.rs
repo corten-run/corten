@@ -1430,7 +1430,11 @@ impl<M: Middleware> App<M> {
     /// and supplies `Content-Length` from the body's exact size when the answer allows a length
     /// and the loop frames it by none other. The router can supply it for `HEAD`, whose body it
     /// drops.
-    pub fn router(mut self) -> Router {
+    pub fn router(self) -> Router {
+        self.build_router(false)
+    }
+
+    fn build_router(mut self, native: bool) -> Router {
         let dev = self.dev.unwrap_or_else(|| std::env::var_os("CORTEN_DEV").is_some());
         let bounds = self.drain().each;
         // An API inside another takes what it leaves unset from the nearest one around it, which
@@ -1751,10 +1755,13 @@ impl<M: Middleware> App<M> {
         let plain = scopes.prefixed.iter().all(|(_, scope)| scope.middleware.is_empty());
         let shared = Arc::new(shared);
         let access = self.access_log.then(|| scopes.clone());
+        // Only the private native service can finish a policy on the wire. The public
+        // router and every outer layer must receive the ordinary, complete header map.
+        let direct = native && !dev && !self.access_log && self.layers.is_empty();
         let mut router = if plain {
-            staged(table, self.connect, Layer { shared, bounds, policy, scopes, steps: Plain(self.middleware) })
+            staged(table, self.connect, Layer { shared, bounds, policy, scopes, steps: Plain(self.middleware) }, direct)
         } else {
-            staged(table, self.connect, Layer { shared, bounds, policy, scopes, steps: Scoped(self.middleware) })
+            staged(table, self.connect, Layer { shared, bounds, policy, scopes, steps: Scoped(self.middleware) }, direct)
         };
         // A lane makes no API's check; a route whose scope its path finds may be another API's.
         let names = access.map(|scopes| {
@@ -1979,7 +1986,11 @@ where
     let connections = Connections { drain: app.drain(), ..app.connections };
     let finishing = app.finishing.clone();
     // Built first: a startup panic (a misplaced area) starts no task.
-    let router = app.router();
+    #[cfg(not(test))]
+    let native = true;
+    #[cfg(test)]
+    let native = !connections.reference;
+    let router = app.build_router(native);
     let running = Running::start(tasks, finishing.signal().clone());
     let stopped = std::sync::OnceLock::new();
     let stop = async {
@@ -3143,6 +3154,7 @@ impl NotPages {
 struct At<S> {
     layer: Arc<Layer<S>>,
     scope: Option<Arc<Scope>>,
+    wire: Option<crate::security::Wire>,
 }
 
 /// A handle to the request held once in the stage future. Each stage moves it to the next,
@@ -3193,7 +3205,7 @@ impl<S: Steps> crate::router::Stages for At<S> {
             let accepts_coding = coding.any();
             #[cfg(not(feature = "compress"))]
             let accepts_coding = cache::accepts_a_coding(pending.get().headers());
-            let (res, asset) = self.layer.secure(pending, route, accepts_coding, self.scope.as_deref()).await;
+            let (res, asset) = self.layer.secure(pending, route, accepts_coding, self.scope.as_deref(), self.wire.as_ref()).await;
             #[cfg(feature = "compress")]
             let res = crate::compress::finish(res, coding, asset).await;
             #[cfg(not(feature = "compress"))]
@@ -3211,10 +3223,13 @@ impl<S: Steps> crate::router::Stages for At<S> {
 
 /// `table`'s routes, each through `layer` with the scope its route is in; an unknown URL and a
 /// route whose requests may be in another scope, with the one the request's path is in.
-fn staged<S: Steps>(table: Table, connect: Option<Route>, layer: Layer<S>) -> Router {
+fn staged<S: Steps>(table: Table, connect: Option<Route>, layer: Layer<S>, direct: bool) -> Router {
     let layer = Arc::new(layer);
     let at = |scope: Option<&Arc<Scope>>| -> Arc<dyn crate::router::Stages> {
-        Arc::new(At { layer: layer.clone(), scope: scope.cloned() })
+        let wire = scope
+            .filter(|s| direct && s.mount.as_ref().is_some_and(|m| m.origins().is_empty()))
+            .and_then(|s| crate::security::Wire::of(&s.lines));
+        Arc::new(At { layer: layer.clone(), scope: scope.cloned(), wire })
     };
     // One for each scope, which all its routes share.
     let scopes = &layer.scopes;
@@ -3352,8 +3367,10 @@ impl<S: Steps> Layer<S> {
         route: Route,
         accepts_coding: bool,
         scope: Option<&Scope>,
+        wire: Option<&crate::security::Wire>,
     ) -> (Response, Option<Box<crate::assets::PendingMatch>>) {
         let req = pending.get();
+        let wire = wire.filter(|_| !accepts_coding && matches!(*req.method(), http::Method::GET | http::Method::POST));
         let headers = req.headers();
         let mut origin = Origin::new(headers);
         // A request for another name (a DNS-rebound page), or one HTTP does not allow, runs
@@ -3510,7 +3527,8 @@ impl<S: Steps> Layer<S> {
         }
         // An answer that brings none of its scope's lines is given them all in one pass; any
         // other has each inserted.
-        let ready = self.policy.ready(&mut res, &scope.lines, nonce.as_ref(), csp, caller);
+        let wire = wire.filter(|_| !drew_key && !caller && asset.is_none() && res.status() == http::StatusCode::OK);
+        let ready = self.policy.ready(&mut res, &scope.lines, nonce.as_ref(), csp, caller, wire);
         if !ready {
             // First: the security headers reserve room for `Cache-Control` and `Vary` too.
             self.policy.headers(&mut res, nonce.as_ref(), csp, vary);

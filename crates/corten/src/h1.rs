@@ -1643,7 +1643,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         // encoding as HEAD so the encoder does not synthesize Content-Length: 0; unlike
         // HEAD this is the last HTTP answer. Keep one copy of the ordinary header writer.
         let framing = Asked { head: TUNNEL || asked.head, ..asked };
-        let written = head::write(&mut self.out, parts.status, parts.version, &mut parts.headers, known, framing)
+        let policy = body.body.policy();
+        let written = head::write(&mut self.out, parts.status, parts.version, &mut parts.headers, known, framing, policy)
             .map(|(coding, last)| (coding, TUNNEL || last));
         if written.is_ok() {
             // The next request's headers are built in this map: none of this answer's may remain.

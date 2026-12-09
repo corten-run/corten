@@ -3295,9 +3295,12 @@ rules something out.
     word). How the search is compiled decides more than the change does on a tagged
     page: at `dd17a6e8c`, which handed the stage the byte itself where `10bfc8a21` hands it by
     reference, `page-browser` counted 211,891, 55 more, the lookup of `Cache-Control` a call
-    there). A scope now keeps those lines in an ordered slice rather than the map used to build
-    them: a request copies every line in order and never looks up a name in the source. The
-    destination is still the ordinary response header map. With rustc 1.100.1 on x86-64 Linux
+    there). A scope keeps those lines in an ordered slice rather than the map used to build
+    them. Normally a request copies them in order to the response header map. The private native
+    server can instead write a buffered API answer's fixed policy lines directly from bytes
+    compiled from that same slice. `Cache-Control` stays in the map for compression. Public
+    routers, outer layers and access logging always see the ordinary map; a CORS scope, coding
+    offer, changed headers or ineligible body also keeps the ordinary path. With rustc 1.100.1 on x86-64 Linux
     the scope is 256 bytes with `types` and 248 without (80 fewer in each); `own` and the tag
     byte are still adjacent. Against `5b9c876e6d`, the request-cost probe's median of three
     instruction counts fell by 91 on `get`, 90 on `post`, `text` and `text-browser`; `page`

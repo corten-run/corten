@@ -1289,6 +1289,47 @@ fn ours_first(res: &mut Response, ours: &HeaderValue) {
 /// The CSP of JSON-only routes ([`crate::App::api`]): nothing loads, nothing frames them.
 const API_CSP: &str = "default-src 'none'; frame-ancestors 'none'";
 
+/// A private native API response can defer these ordinary policy fields until its head is
+/// written. Cache-Control stays in the map for compression. A different order or any field
+/// that needs special HTTP framing makes the scope ineligible, rather than skipping a field.
+pub(crate) struct Wire {
+    run: DeferredPolicy,
+    cache: HeaderValue,
+}
+
+#[derive(Clone)]
+pub(crate) struct DeferredPolicy(pub(crate) Arc<Vec<u8>>);
+
+impl Wire {
+    pub(crate) fn of(lines: &Lines) -> Option<Self> {
+        let mut wire = Vec::new();
+        let mut fields = lines.0.iter();
+        while let Some((name, value)) = fields.next() {
+            if name == header::CACHE_CONTROL {
+                return (!wire.is_empty() && fields.next().is_none())
+                    .then(|| Self { run: DeferredPolicy(wire.into()), cache: value.clone() });
+            }
+            if !matches!(
+                *name,
+                header::CONTENT_SECURITY_POLICY
+                    | header::CONTENT_SECURITY_POLICY_REPORT_ONLY
+                    | header::X_CONTENT_TYPE_OPTIONS
+                    | header::REFERRER_POLICY
+                    | header::X_FRAME_OPTIONS
+                    | header::STRICT_TRANSPORT_SECURITY
+            ) && name.as_str() != "cross-origin-opener-policy"
+            {
+                return None;
+            }
+            wire.extend_from_slice(name.as_str().as_bytes());
+            wire.extend_from_slice(b": ");
+            wire.extend_from_slice(value.as_bytes());
+            wire.extend_from_slice(b"\r\n");
+        }
+        None
+    }
+}
+
 impl Applied {
     /// `import_map` is the text of the app's import map, allowed by its hash. `areas` are the
     /// prefixes of the areas that add to the policy, with what each adds: a page in one gets the
@@ -1492,14 +1533,30 @@ impl Applied {
     /// does differently for who asked to an answer this takes. Returns whether it did; `res` is
     /// untouched when not.
     #[inline]
-    pub(crate) fn ready(&self, res: &mut Response, lines: &Lines, nonce: Option<&NonceSlot>, csp: &Csp, caller: bool) -> bool {
+    pub(crate) fn ready(
+        &self,
+        res: &mut Response,
+        lines: &Lines,
+        nonce: Option<&NonceSlot>,
+        csp: &Csp,
+        caller: bool,
+        wire: Option<&Wire>,
+    ) -> bool {
         // A page brings more than its type: it is told apart here, without a call.
-        res.headers().len() <= 1 && self.give(res, lines, nonce, csp, caller)
+        res.headers().len() <= 1 && self.give(res, lines, nonce, csp, caller, wire)
     }
 
-    /// [`Applied::ready`], for an answer with one header at most.
+    /// The ready path, for an answer with one header at most.
     #[inline(never)]
-    fn give(&self, res: &mut Response, lines: &Lines, nonce: Option<&NonceSlot>, csp: &Csp, caller: bool) -> bool {
+    fn give(
+        &self,
+        res: &mut Response,
+        lines: &Lines,
+        nonce: Option<&NonceSlot>,
+        csp: &Csp,
+        caller: bool,
+        wire: Option<&Wire>,
+    ) -> bool {
         let kind = match res.headers().iter().next() {
             None => None,
             Some((name, kind)) if name == header::CONTENT_TYPE => Some(kind),
@@ -1520,6 +1577,11 @@ impl Applied {
             {
                 return false;
             }
+        }
+        if let Some(wire) = wire.filter(|wire| res.body_mut().defer_policy(&wire.run)) {
+            debug_assert!(nonce.is_none() && !caller);
+            res.headers_mut().insert(header::CACHE_CONTROL, wire.cache.clone());
+            return true;
         }
         let headers = res.headers_mut();
         // Room for them and one more (`Vary`), as `headers` reserves: the map grows at most once.
