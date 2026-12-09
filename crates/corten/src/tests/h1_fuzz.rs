@@ -1578,6 +1578,22 @@ fn closing_http10_lists_only_the_final_keep_alive_token_difference() {
 }
 
 #[test]
+fn closing_http10_refuses_unproved_framing_even_without_fin() {
+    let hyper = closed_with(b"HTTP/1.0 200 OK\r\ncontent-length: 4\r\nconnection: keep-alive\r\n\r\ndata");
+    let own = closed_with(b"HTTP/1.0 200 OK\r\ncontent-length: 4\r\n\r\ndata");
+    let base = b"POST / HTTP/1.0\r\ncontent-length: 4\r\n\r\ndata";
+    assert!(closing_http10_difference(base, base, &hyper, &own, false));
+    // These are in-memory judge inputs, not requests sent to either server.
+    for sent in [
+        &b"POST / HTTP/1.0\r\ncontent-length: 4\r\ncontent-length: 5\r\n\r\ndata"[..],
+        &b"POST / HTTP/1.0\r\ncontent-length: 4, 5\r\n\r\ndata"[..],
+        &b"POST / HTTP/1.0\r\ntransfer-encoding: chunked\r\n\r\n0\r\n\r\n"[..],
+    ] {
+        assert!(!closing_http10_difference(sent, sent, &hyper, &own, false), "{sent:?}");
+    }
+}
+
+#[test]
 fn closing_http10_requires_both_fins_when_the_request_would_otherwise_keep_its_connection() {
     let hyper = closed_with(b"HTTP/1.0 200 OK\r\ncontent-length: 4\r\nconnection: keep-alive\r\n\r\ndata");
     let own = closed_with(b"HTTP/1.0 200 OK\r\ncontent-length: 4\r\n\r\ndata");

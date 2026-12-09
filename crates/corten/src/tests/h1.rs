@@ -788,9 +788,11 @@ fn http_1_0_removes_keep_alive_beside_an_opaque_connection_member() {
     use crate::h1::head::{self, Asked, Coding, Known};
     use ::http::Version;
 
-    for (keeps, field, expected) in [
-        (false, &b"x-\xe9, keep-alive"[..], &b"connection: x-\xe9\r\n"[..]),
-        (true, &b"x-\xe9, close, keep-alive"[..], &b"connection: x-\xe9, close\r\n"[..]),
+    for (keeps, version, field, expected) in [
+        (false, Version::HTTP_11, &b"x-\xe9, keep-alive"[..], &b"connection: x-\xe9\r\n"[..]),
+        (true, Version::HTTP_11, &b"x-\xe9, close, keep-alive"[..], &b"connection: x-\xe9, close\r\n"[..]),
+        (true, Version::HTTP_10, &b"x-\xe9, keep-alive"[..], &b"connection: x-\xe9\r\n"[..]),
+        (true, Version::HTTP_2, &b"x-\xe9, keep-alive"[..], &b"connection: x-\xe9\r\n"[..]),
     ] {
         let mut headers = HeaderMap::new();
         headers.append(header::CONNECTION, HeaderValue::from_bytes(field).unwrap());
@@ -798,7 +800,7 @@ fn http_1_0_removes_keep_alive_beside_an_opaque_connection_member() {
         let framing = head::write(
             &mut bytes,
             StatusCode::OK,
-            Version::HTTP_11,
+            version,
             &mut headers,
             Known::Exactly(2),
             Asked { head: false, http11: false, keep_alive: keeps },
