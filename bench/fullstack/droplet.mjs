@@ -343,7 +343,10 @@ const downloadArchive = async (/** @type {string} */ remoteDir, /** @type {strin
   const prepareResult = suite === "browser"
     ? `{ [ -d results/${round} ] && [ ! -L results/${round} ] || { echo 'Browser producer round directory is absent or is not a directory' >&2; exit 4; }; }`
     : `mkdir -p results/${round}`;
-  await retry(3, () => remote(`${fence}\ncd ${remoteDir} && ${prepareResult} && (cp ${log} results/${round}/run.log 2>/dev/null || true) && (${hostInfo} || true) > results/${round}/host.txt 2>&1 && tar -czf /tmp/results.tgz -C results ${round}`, 5), lockLost);
+  const copyLog = `cp ${log} results/${round}/run.log`;
+  // Fullstack retirement needs the log itself, not an older or partial copy in the results.
+  const saveLog = suite === "fullstack" ? copyLog : `(${copyLog} 2>/dev/null || true)`;
+  await retry(3, () => remote(`${fence}\ncd ${remoteDir} && ${prepareResult} && ${saveLog} && (${hostInfo} || true) > results/${round}/host.txt 2>&1 && tar -czf /tmp/results.tgz -C results ${round}`, 5), lockLost);
   const diagnostics = join(here, "diagnostics");
   mkdirSync(diagnostics, { recursive: true });
   const stage = mkdtempSync(join(diagnostics, `${round}-`));
@@ -945,10 +948,10 @@ try {
     }
   }
 } catch (e) {
-  // A run that waits for its round (not --collect, which leaves the droplet for the next look) and
-  // cannot go on keeps what the round measured, then destroys the droplet as it would at the end,
-  // but only when its unit reads ended before the download and the same after it (below). If the
-  // download fails too, the droplet stays for a --collect. A start not acknowledged may have
+  // After a lost Fullstack watch, a unit-only read is not enough to collect or retire the host.
+  // For other suites a run that waits for its round and cannot go on can keep what it measured
+  // and destroy the droplet if the same unit reads ended before and after the download (below).
+  // If the download fails too, the droplet stays for a --collect. A start not acknowledged may have
   // started the round, which goes on by itself, and so may a start that succeeded whose round the
   // watch has not seen end: the droplet is left for a --collect. A launch refused for its custody
   // (another launch holds or took the lock, the round's unit could not be confirmed stopped, or its
@@ -965,7 +968,7 @@ try {
   // Only a round whose unit reads ended (inactive or failed with no job queued, in two snapshots
   // that agree) before the download and the same after it is downloaded from and destroyed: a
   // watch that lost the droplet for a while says nothing of whether the round is still running.
-  if (watching && !collect && !collectionToken && !mayDestroy && !resumeSetup && !startUnknown && !startUnconfirmed) {
+  if (suite !== "fullstack" && watching && !collect && !collectionToken && !mayDestroy && !resumeSetup && !startUnknown && !startUnconfirmed) {
     const why = String(/** @type {any} */ (e).message).split("\n")[0];
     const seen = endedNow();
     if (seen === null) console.log(`the round could not go on (${why}), and ${unitName} on the droplet at ${host} could not be confirmed ended (inactive or failed with no job queued, in two snapshots that agree): it is not ended, or could not be read, so nothing is downloaded and the droplet is left as it is${deleteHint()}`);

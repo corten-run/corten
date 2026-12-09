@@ -1499,10 +1499,11 @@ three runs:
    diagnostics. A failed archive or transfer leaves the host for a new collect; a malformed
    Browser archive cannot authorize deletion after the other archive succeeds.
    A unit still active, changing, or whose snapshot could not
-   be read is watched on (`--collect` leaves it, exit 3). A launch or `--attach` whose watch gives
-   up (the droplet stopped answering) downloads and destroys under the same rule: when the unit
-   cannot then be confirmed ended, nothing is downloaded and the droplet is left, with how to delete
-   it. The log's `all done` only says whether a round that has ended finished or stopped short.
+   be read is watched on (`--collect` leaves it, exit 3). If the watch gives up because a
+   Fullstack droplet stops answering, try a fresh `--collect`: an ended-unit read alone does not
+   authorize download or deletion. The other suites can still download after a lost watch
+   when the unit is confirmed ended before and after the download. The log's `all done`
+   only says whether a round that has ended finished or stopped short.
    A `--from` start keeps the earlier log and appends and syncs a boundary under the launch lock
    before enabling the unit, in case it first starts on reboot. The controller does not retry
    that configuration step after a lost reply: another boundary could hide output already written
@@ -1516,6 +1517,8 @@ three runs:
    latest boundary. Logs from older launchers without a boundary are still read in full.
    When the Fullstack unit has ended but its complete log cannot be read, the watcher
    exits 3 without downloading or destroying; a partial log cannot prove a finish.
+   If copying that log into the archive fails, there is no transfer or deletion; a later
+   collect can retry while the original log is still on the host.
    Fullstack publication also requires a
    complete progress finish naming the downloaded count receipt and a summary whose instruction
    values match the admitted rows. A plain finish is not proof of an older count. The collector
