@@ -17,6 +17,9 @@ Each native app gets one CPU, 1 GiB memory and
 a fresh container/store per case. The independent numeric upstream gets one CPU and 256 MiB.
 The browser runs on the host, outside that budget; these are development diagnostics, not
 isolated performance measurements.
+The runner passes the installed Chromium executable explicitly to the headless launch and
+records that same executable. Playwright's default headless launch selects a different
+binary, Headless Shell, whose renderer does not match the recorded Chromium executable.
 
 The [isolated campaign](../workloads/isolated/CAMPAIGN.md) adds `--isolated`. Its
 delegated command cgroup places Chromium and the Node driver on logical CPUs 4-7;
@@ -242,6 +245,8 @@ journal receipt and native initial/terminal clock envelope, including incomplete
 never proved an enhancement. Unknown, orphaned, duplicate or contradictory phases remain invalid.
 Every native sample must also admit one common monotonic-clock offset inside its own host
 round-trip. Merely transplanting a timestamp within the outer native envelope is insufficient.
+Browser context boundaries and independent store and mutation readbacks use the same
+monotonic clock mapped to epoch milliseconds. Replay still refuses reads outside their context.
 The native-journal saved regression remains blocked for its explicitly uncollected semantic/source/
 response/cleanup proof; admitting its clock receipts does not qualify that diagnostic.
 Handler parameters participate in lexical shadow checks. Prop reassignment (including property
@@ -370,8 +375,9 @@ Relative folders resolve against the repository containing the validator, not th
 working directory; absolute local folders may be relocated. The explicit commit must match
 the saved producer commit. No Browser, Docker, Git, remote service or installed browser
 package is required. Git replacement/graft configuration cannot affect replay because no
-Git query runs. On Windows, the stock PowerShell file-attribute reader also checks reparse
-tags without interpreting saved paths as code. Recorded external paths are never opened.
+Git query runs. On Windows, the stock PowerShell file-attribute reader checks each entry
+for reparse points as it lists a directory, rechecking directories before descending.
+Saved paths are not interpreted as code. Recorded external paths are never opened.
 
 Replay checks all ten candidates, all 24 current profiles and all ten native capture files,
 canonical producer JSON, fixture/plan/settings/options, dirty and image/build provenance,
@@ -769,6 +775,14 @@ Marketplace scope must stay live and unchanged within that document. React Route
 same requirement for listeners on connected elements outside that scope. The separate native
 proof must confirm the old document was destroyed and Home is clean. This does not excuse
 new registrations, timers, subscriptions, or retained resources on a replaced Marketplace scope.
+
+Next Pages uses the same proof for Window, Document and connected elements outside
+the Marketplace root. Enhanced writes still use the original document. The known
+Pages bootstrap timeout gets at most one bounded resource-only wait per action, within
+the existing deadline; an active timer still blocks proof. The marked Home must have
+no Script requests and remain the same clean native document through the seal. Run
+`CORTEN_NATIVE_NEXT=1 node --test bench/fullstack-browser/next-native.test.mjs`
+with the pinned tools and Docker to check both script modes on the production image.
 
 `lifecycle.mjs` correlates observed instrumentation realms with native default execution
 contexts, frame/loader commits, target discovery and page WebSocket/EventSource receipts.

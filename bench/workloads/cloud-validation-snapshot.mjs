@@ -20,6 +20,7 @@ export const validationPaths = Object.freeze([
   "bench/catalog/raw.mjs",
   "bench/catalog/record-attempt.mjs",
   "bench/catalog/report.mjs",
+  "bench/catalog/runtime-version.mjs",
   "bench/catalog/stats.mjs",
   "bench/catalog/timed.mjs",
   "bench/catalog/verify.mjs",
@@ -97,6 +98,7 @@ export const validationPaths = Object.freeze([
   "bench/live/native.mjs",
   "bench/live/parity.mjs",
   "bench/live/resources.mjs",
+  "bench/live/runtime-observations.mjs",
   "bench/live/verify.mjs",
   "bench/live/wire.mjs",
   "bench/load-tool.mjs",
@@ -303,6 +305,12 @@ export function localCompiler(root = checkout) {
 // closure to the already-approved measured commit, including nested worker entry.
 // One process, bounded time/output, no fetch, filters, hooks or working-tree writes.
 // root/readGit are trusted local test seams, never options read from evidence.
+const historicalLiveSources = new Set(["bench/catalog/runtime-version.mjs", "bench/live/runtime-observations.mjs"]);
+const liveReplayClosure = "// replay-closure: live-runtime-observations/v1";
+// An older measured commit may predate these imports. Keep the absence bound to
+// the snapshot that actually read that commit; a missing row alone proves nothing.
+const historicalOmissions = new WeakMap();
+
 export function captureValidation(commit, { root = checkout, readGit = spawnSync } = {}) {
   try {
     assert.match(commit, /^[a-f0-9]{40}$/);
@@ -317,10 +325,16 @@ export function captureValidation(commit, { root = checkout, readGit = spawnSync
     });
     assert.equal(result.status, 0); assert.ok(!result.error);
     let offset = 0;
-    const objects = paths.map((path) => {
+    const missing = new Set();
+    const objects = paths.flatMap((path) => {
       const end = result.stdout.indexOf(10, offset);
       assert.ok(end >= offset);
       const header = result.stdout.subarray(offset, end).toString("ascii");
+      if (historicalLiveSources.has(path) && header === `${commit}:${path} missing`) {
+        missing.add(path);
+        offset = end + 1;
+        return [];
+      }
       assert.match(header, /^[a-f0-9]{40} blob [0-9]+$/);
       const size = Number(header.split(" ")[2]);
       assert.ok(Number.isSafeInteger(size) && size > 0 && size <= 1024 * 1024);
@@ -328,7 +342,7 @@ export function captureValidation(commit, { root = checkout, readGit = spawnSync
       assert.equal(bytes.length, size); assert.equal(result.stdout[end + 1 + size], 10);
       assert.equal(createHash("sha1").update(`blob ${size}\0`).update(bytes).digest("hex"), header.split(" ")[0]);
       offset = end + size + 2;
-      return { path, source: text(bytes), sha256: hash(bytes) };
+      return [{ path, source: text(bytes), sha256: hash(bytes) }];
     });
     assert.equal(offset, result.stdout.length);
     const [manifest, lock, benchManifest, benchLock] = objects.slice(-packageMetadata.length).map((row) => JSON.parse(row.source));
@@ -336,10 +350,19 @@ export function captureValidation(commit, { root = checkout, readGit = spawnSync
     pinnedPackage(benchManifest, benchLock, "typescript", "6.0.3", typescriptIntegrity);
     // Metadata comes from the measured commit; executable dependencies come
     // from pinned same-read bytes, never a package resolver or mutable manifest.
-    const sources = objects.slice(0, -packageMetadata.length);
+    // The older worker has a tighter budget. Presence in Git is not enough:
+    // standalone runners already shipped these modules before sealed replay
+    // admitted them. Read the capability from the same hash-checked worker.
+    const worker = objects.find((row) => row.path === entryPath);
+    const supportsLiveReceipts = worker.source.split("\n").includes(liveReplayClosure);
+    if (supportsLiveReceipts) assert.equal(missing.size, 0);
+    const omitted = supportsLiveReceipts ? new Set() : historicalLiveSources;
+    const sources = objects.slice(0, -packageMetadata.length).filter((row) => !omitted.has(row.path));
     sources.push(dependency(root, typescriptPath, typescriptSha256, 16 * 1024 * 1024));
     for (const [path, sha256] of Object.entries(semverSources)) sources.push(dependency(root, path, sha256, 64 * 1024));
-    return { root: pathToFileURL(root + "/").href, sources };
+    const snapshot = { root: pathToFileURL(root + "/").href, sources };
+    if (omitted.size) historicalOmissions.set(snapshot, { commit, omitted });
+    return snapshot;
   } catch { throw validationFailure(); }
 }
 
@@ -347,11 +370,16 @@ export function captureValidation(commit, { root = checkout, readGit = spawnSync
 // can supply a snapshot, worker implementation, module, command or package.
 export function validationTask(input, { snapshot = captureValidation(input.commit), WorkerClass = Worker } = {}) {
   try {
+    const marked = Object.hasOwn(input, "runtimeObservations");
     assert.deepEqual(Object.keys(input).sort(), input.action === "actor-role-preflight"
-      ? ["action", "commit", "group", "mode", "round"] : ["commit", "folder", "round"]);
+      ? ["action", "commit", "group", "mode", "round", ...(marked ? ["runtimeObservations"] : [])] : ["commit", "folder", "round"]);
+    if (marked) assert.ok(input.runtimeObservations === true && typeof input.group === "string");
     assert.match(input.commit, /^[a-f0-9]{40}$/);
     const { sources, root } = snapshot;
-    assert.deepEqual(sources.map((row) => row.path), [...validationPaths, typescriptPath, ...Object.keys(semverSources)]);
+    const historical = historicalOmissions.get(snapshot);
+    if (historical) assert.ok(!marked && historical.commit === input.commit);
+    assert.deepEqual(sources.map((row) => row.path),
+      [...validationPaths.filter((path) => !historical?.omitted.has(path)), typescriptPath, ...Object.keys(semverSources)]);
     const base = new URL(root);
     assert.equal(base.protocol, "file:"); assert.ok(base.href.endsWith("/"));
     for (const row of sources) {

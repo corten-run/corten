@@ -2,12 +2,12 @@
 name = "corten-run"
 version.workspace = true
 edition = "2021"
-description = "A full-stack Rust web framework: pages in html!, fragment patches, typed handlers and live feeds, on hyper."
+description = "A full-stack Rust web framework with its own HTTP/1.1 server: pages in html!, fragment patches, typed handlers and live feeds."
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 rust-version.workspace = true
-keywords = ["web", "framework", "html", "server-rendering", "hyper"]
+keywords = ["web", "framework", "html", "server-rendering", "http"]
 categories = ["web-programming::http-server", "template-engine"]
 readme = "../../README.md"
 
@@ -32,7 +32,7 @@ http = "1"
 http-body = "1"
 # Already in hyper's tree: the projections `Body`'s wrappers and the event stream's pacing need,
 # without `unsafe` in Corten.
-pin-project-lite = "0.2"
+pin-project-lite = "0.2.19"
 # HTTP/1.1 on each connection (`corten::serve`), and a connection that switches protocols
 # (`corten::upgrade`). 1.12 is the first release that appends `close` to a response's
 # `Connection` when keep-alive is off; earlier ones replace it, dropping the `upgrade` a 426 must
@@ -124,7 +124,7 @@ zones = ["dep:jiff"]
 all-features = true
 
 [dev-dependencies]
-tokio = { version = "1", features = ["io-util", "macros", "rt", "rt-multi-thread", "test-util", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "rt-multi-thread", "test-util", "time"] }
 http-body-util = "0.1"
 tower = { version = "0.5", features = ["util"] }
 # `rc` for the tests that read an `Arc` or `Rc` as an app with that feature does.

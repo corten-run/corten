@@ -9,8 +9,91 @@ function address(value) {
   try { const url = new URL(value); return { scheme: url.protocol, path: ["http:", "https:", "ws:", "wss:"].includes(url.protocol) ? url.pathname : null }; }
   catch { return { scheme: null, path: null }; }
 }
+const loopbackHTTP = (url) => url?.protocol === "http:" && url.hostname === "127.0.0.1" && !url.username && !url.password;
 const targetInfo = (t) => ({ target: t.targetId, context: t.browserContextId ?? null, type: t.type,
-  opener: t.openerId ?? null, openerFrame: t.openerFrameId ?? null, ...address(t.url) });
+  opener: t.openerId ?? null, openerFrame: t.openerFrameId ?? null, ...address(t.url),
+  ...(t.type === "browser_ui" && t.url === "chrome://omnibox-popup.top-chrome/" && t.canAccessOpener === false
+    && t.attached === false && t.openerId === undefined && t.openerFrameId === undefined ? { startupOmnibox: true } : {}) });
+
+export function unfilteredTargetDiscovery(events, initial) {
+  const rows = events.filter((e) => e.event === "Target.setDiscoverTargets"), [ack] = rows;
+  if (rows.length !== 1 || !isDeepStrictEqual(ack.params, { discover: true }) || !isDeepStrictEqual(ack.result, {})
+    || !Number.isFinite(ack.startedAt) || !Number.isFinite(ack.receivedAt) || !Number.isFinite(initial?.startedAt)
+    || !(0 <= ack.startedAt && ack.startedAt <= ack.receivedAt && ack.receivedAt <= initial.startedAt)
+    || events.indexOf(ack) >= events.indexOf(initial)) return null;
+  return ack;
+}
+
+const browserPolicyTimeoutMs = 1000;
+function backForwardCacheDisabled(argv) {
+  const delimiter = argv.indexOf("--", 1);
+  const switches = argv.slice(1, delimiter === -1 ? undefined : delimiter);
+  return switches.includes("--disable-back-forward-cache") && !switches.some((arg) => {
+    const [, name, value] = /^(?:--?|\/)([^=]+)(?:=(.*))?$/.exec(arg) ?? [];
+    return name?.toLowerCase() === "enable-back-forward-cache" || name?.toLowerCase() === "enable-features"
+      && value?.split(",").some((feature) => /^\*?BackForwardCache(?:$|[<:])/.test(feature.trim()));
+  });
+}
+
+function observedBackForwardCacheDisabled(events, target, discovery) {
+  const rows = events.filter((e) => e.event === "browser-bfcache-policy"), [row] = rows;
+  if (rows.length !== 1 || !discovery || !target?.target || !target.context) return false;
+  const { startedAt, receivedAt } = row;
+  return isDeepStrictEqual(row, { event: "browser-bfcache-policy", startedAt, receivedAt,
+    target: target.target, context: target.context, disabled: true })
+    && Number.isFinite(startedAt) && Number.isFinite(receivedAt)
+    && 0 <= startedAt && startedAt <= receivedAt && receivedAt <= discovery.startedAt
+    && receivedAt - startedAt <= browserPolicyTimeoutMs
+    && events.indexOf(row) < events.indexOf(discovery);
+}
+
+export function targetsContinuousThroughSeal(journal, discovery, initial, terminal) {
+  const { events, target } = journal, endedAt = journal.boundaries?.endedAt;
+  if (!discovery || !Number.isFinite(endedAt) || events.indexOf(initial) >= events.indexOf(terminal)) return false;
+  const live = new Map();
+  const sameIdentity = (a, b) => a && a.type === b.type && a.context === b.context;
+  // Chromium emits the existing targets before acknowledging discovery.
+  // Array order also distinguishes a transition tied with either census.
+  for (const e of events) {
+    if (e.receivedAt > endedAt) break;
+    if (e === initial || e === terminal) {
+      if (new Set(e.targets.map((t) => t?.target)).size !== live.size || e.targets.length !== live.size
+        || e.targets.some((t) => !t || !sameIdentity(live.get(t.target), t))) return false;
+      continue;
+    }
+    if (!["Target.targetCreated", "Target.targetInfoChanged", "Target.targetDestroyed"].includes(e.event)) continue;
+    if (e.receivedAt < discovery.startedAt || typeof e.target !== "string" || !e.target) return false;
+    if (e.event === "Target.targetDestroyed") {
+      if (e.target === target?.target || !live.delete(e.target)) return false;
+    } else if (e.event === "Target.targetCreated") {
+      if (live.has(e.target)) return false;
+      live.set(e.target, e);
+    } else {
+      if (!sameIdentity(live.get(e.target), e)) return false;
+    }
+  }
+  return true;
+}
+
+// Keep Chromium's built-in UI in the ledger, but do not treat it as an app page.
+export function startupOmniboxTarget(journal, initial, terminal, discovery) {
+  const page = journal.target;
+  if (!page?.context || !discovery) return null;
+  const isOmnibox = (t) => t?.startupOmnibox === true && t.context === page.context && t.type === "browser_ui"
+    && t.scheme === "chrome:" && t.path === null && t.opener === null && t.openerFrame === null;
+  const matches = initial.targets.filter(isOmnibox);
+  if (matches.length !== 1) return null;
+  const { target } = matches[0];
+  if (typeof target !== "string" || !target || target === page.target) return null;
+  const final = terminal.targets.filter((t) => t?.target === target);
+  if (final.length !== 1 || !isOmnibox(final[0])) return null;
+  const changes = journal.events.filter((e) => e.target === target
+    && ["Target.targetCreated", "Target.targetInfoChanged", "Target.targetDestroyed"].includes(e.event));
+  if (changes.length !== 1 || changes[0].event !== "Target.targetCreated" || !isOmnibox(changes[0])
+    || journal.events.indexOf(changes[0]) >= journal.events.indexOf(discovery)
+    || !(discovery.startedAt <= changes[0].receivedAt && changes[0].receivedAt <= discovery.receivedAt)) return null;
+  return target;
+}
 const notFound = (message) => /Protocol error \(Runtime\.evaluate\): (?:uniqueContextId not found|Cannot find context with specified (?:unique )?id)$/.test(message ?? "");
 const sameOrigin = (a, b) => { try { return new URL(a).origin === new URL(b).origin; } catch { return false; } };
 const urlHash = (value) => typeof value === "string" ? createHash("sha256").update(value).digest("hex") : null;
@@ -225,7 +308,7 @@ function parserURLs() {
   const audit = globalThis.__fullstackBrowserAudit?.checkpoint();
   const asset = (url) => ({ url, path: new URL(url).pathname, sameOrigin: new URL(url).origin === location.origin });
   return { realm: audit?.realm, scope: audit?.scope, path: location.pathname, url: location.href,
-    preloads: [...document.querySelectorAll("link[rel][href]")].map((el) => ({ rel: el.rel, as: el.as,
+    preloads: [...document.querySelectorAll('link:is([rel~="preload" i],[rel~="modulepreload" i],[rel~="prefetch" i])[href]')].map((el) => ({ rel: el.rel, as: el.as,
       ...(el.as === "fetch" ? { unconditional: !el.hasAttribute("media") } : {}), ...asset(el.href) })),
     assets: [...document.querySelectorAll('link[rel~="stylesheet"][href],img[src]')].map((el) => ({
       type: el.localName === "link" ? "Stylesheet" : "Image", ...asset(el.localName === "link" ? el.href : el.currentSrc || el.src) })) };
@@ -277,11 +360,15 @@ export class PlatformLifecycle {
       for (const context of this.contexts.values()) context.live = false;
     });
     cdp.on("Page.frameNavigated", ({ frame: f, type }) => {
-      const row = record("Page.frameNavigated", { frame: f.id, parent: f.parentId ?? null, loader: f.loaderId, navigationType: type ?? null, ...address(f.url) }); this.frames.set(f.id, row);
+      const url = URL.parse(f.url);
+      const iconOrigin = f.id === this.target?.target && !f.parentId && loopbackHTTP(url);
+      const row = record("Page.frameNavigated", { frame: f.id, parent: f.parentId ?? null, loader: f.loaderId, navigationType: type ?? null, ...address(f.url),
+        ...(iconOrigin ? { iconDocumentSha256: urlHash(f.url), defaultIconSha256: urlHash(url.origin + "/favicon.ico") } : {}) });
+      this.frames.set(f.id, row);
     });
     const astroHistory = this.contextConfiguration.astroHistory === true;
     if (this.contextConfiguration.leptosHome || this.contextConfiguration.svelteKitData || this.contextConfiguration.hotwireHome === true || astroHistory
-      || this.contextConfiguration.nuxtDocumentResources === true)
+      || this.contextConfiguration.nuxtDocumentResources === true || this.contextConfiguration.nextDocumentResources === true)
       cdp.on("Page.navigatedWithinDocument", ({ frameId, navigationType, url }) => {
       const destination = URL.parse(url), loader = this.frames.get(frameId)?.loader;
       if (frameId !== this.target?.target) return;
@@ -310,7 +397,12 @@ export class PlatformLifecycle {
       const data = this.contextConfiguration.svelteKitData === true && e.frameId === this.target?.target && e.type === "Fetch" && e.request.method === "GET"
         && svelteKitDataDestination(e.request.url);
       const astroInitiator = astroHistory ? this.astroFetchCaller(e) : null;
-      record("Network.requestWillBeSent", { request: e.requestId, frame: e.frameId ?? null, loader: e.loaderId, type: e.type, method: e.request.method, at: e.timestamp, wall: e.wallTime * 1000, ...address(e.request.url), urlSha256: urlHash(e.request.url),
+      const destination = address(e.request.url), possibleIcon = e.type === "Other" && destination.path === "/favicon.ico";
+      const prefetchPurpose = possibleIcon && Object.entries(e.request.headers ?? {}).some(([name, value]) =>
+        name.toLowerCase() === "sec-purpose" && typeof value === "string" && /^\s*prefetch\s*(?:;|$)/i.test(value));
+      record("Network.requestWillBeSent", { request: e.requestId, frame: e.frameId ?? null, loader: e.loaderId, type: e.type, method: e.request.method, at: e.timestamp, wall: e.wallTime * 1000, ...destination, urlSha256: urlHash(e.request.url),
+        ...(prefetchPurpose ? { prefetchPurpose: true } : {}),
+        ...(possibleIcon && e.request.isLinkPreload === true ? { linkPreload: true } : {}),
         ...(this.contextConfiguration.leptosHome && opening?.protocol === "http:" && opening.hostname === "127.0.0.1" && opening.pathname !== "/"
           ? { homeUrlSha256: urlHash(opening.origin + "/") } : {}),
         ...(markedHome && loopback && opening.href === opening.origin + opening.pathname
@@ -333,6 +425,7 @@ export class PlatformLifecycle {
         noSpeculativePurpose: e.headers !== null && typeof e.headers === "object" && !Array.isArray(e.headers)
           && !Object.keys(e.headers).some((key) => /^(sec-purpose|purpose)$/i.test(key)),
       } : {}) }));
+    cdp.on("Network.responseReceivedExtraInfo", (e) => record("Network.responseReceivedExtraInfo", { request: e.requestId }));
     cdp.on("Network.responseReceived", (e) => {
       const style = this.contextConfiguration.javaScriptEnabled === false && e.type === "Document" ? stylePreloadHashes(e.response) : [];
       record("Network.responseReceived", { request: e.requestId, frame: e.frameId ?? null, loader: e.loaderId, type: e.type, status: e.response.status, at: e.timestamp,
@@ -365,6 +458,13 @@ export class PlatformLifecycle {
     const { targetInfo: t } = await this.cdp.send("Target.getTargetInfo");
     this.target = { target: t.targetId, context: t.browserContextId ?? null, type: t.type };
     if (this.targets) {
+      const observedFrom = performance.now();
+      try {
+        const { arguments: argv } = await boundedSend(this.targets, "Browser.getBrowserCommandLine", undefined, browserPolicyTimeoutMs);
+        if (Array.isArray(argv) && argv.every((arg) => typeof arg === "string"))
+          this.events.push({ event: "browser-bfcache-policy", startedAt: observedFrom, receivedAt: performance.now(),
+            target: this.target.target, context: this.target.context, disabled: backForwardCacheDisabled(argv) });
+      } catch { /* No attestation. Keep argv and browser errors out of the journal. */ }
       const startedAt = performance.now(), params = { discover: true };
       try {
         const result = await boundedSend(this.targets, "Target.setDiscoverTargets", params);
@@ -383,7 +483,7 @@ export class PlatformLifecycle {
       const { targetInfos } = await boundedSend(this.targets, "Target.getTargets", undefined, timeoutMs);
       const targets = targetInfos.map((t) => ({ ...targetInfo(t),
         ...(phase === "terminal" && (this.contextConfiguration.svelteKitData || this.contextConfiguration.hotwireHome === true
-          || this.contextConfiguration.nuxtDocumentResources === true)
+          || this.contextConfiguration.nuxtDocumentResources === true || this.contextConfiguration.nextDocumentResources === true)
           && t.targetId === this.target?.target ? { urlSha256: urlHash(t.url) } : {}) }));
       sink.events.push({ event: "Target.getTargets", phase, startedAt, receivedAt: performance.now(), targets,
         observedContexts: [...this.contexts.values()].filter((c) => c.live).map(({ context, uniqueId, frame, default: isDefault }) => ({ context, uniqueId, frame, default: isDefault })),
@@ -674,7 +774,9 @@ export class PlatformLifecycle {
         if (JSON.stringify(publicRows) !== JSON.stringify(doc[key])) throw new Error("Parser declarations changed during URL identity observation");
       }
       for (const key of ["preloads", "assets"]) doc[key] = observed[key].map(({ url, ...row }) => ({ ...row, urlSha256: urlHash(url) }));
-      doc.identityObservation = { startedAt, finishedAt: performance.now(), uniqueId: binding.uniqueId, documentSha256: urlHash(observed.url) };
+      const url = URL.parse(observed.url);
+      doc.identityObservation = { startedAt, finishedAt: performance.now(), uniqueId: binding.uniqueId, documentSha256: urlHash(observed.url),
+        ...(loopbackHTTP(url) ? { loopbackPort: Number(url.port || 80) } : {}) };
     }).catch(() => { this.observationFailures.push({ phase: "parser-url-identity", at: performance.now(), error: "Native parser URL identity observation unavailable or changed" }); });
     this.pendingDocuments.push(pending); return pending;
   }
@@ -958,7 +1060,7 @@ function networkCoverage(journal, requests, sockets = [], routeReads = [], histo
               || e.frame === doc.frame && e.default === true)
             || e.event === "Runtime.executionContextDestroyed" && (e.context === binding.context || e.uniqueId === binding.uniqueId))))
         reasons.push("Leptos Home has no bound same-document history observation");
-      else historyHomes.push({ before, doc, document: prior.document });
+      else historyHomes.push({ before, doc, document: prior.document, landing });
     } else if (matched.length === 1 && documents.length === 1
       && (!prior || prior.document !== document || prior.doc.identityObservation.documentSha256 === identity.documentSha256)) {
       inventories.add(document);
@@ -994,12 +1096,94 @@ export function replacedRealm(before, after) {
     reason: "A destroyed realm cannot supply a fresh retired-DOM observation; no zero counts or successful event probe are invented" };
 }
 
+export function defaultIconForDocument(dispatch, doc) {
+  const identity = doc.identityObservation, port = identity?.loopbackPort;
+  return doc.frame === dispatch.frame && doc.loader === dispatch.loader && doc.path === dispatch.document?.path
+    && identity?.documentSha256 === dispatch.document?.urlSha256
+    && Number.isInteger(port) && port >= 1 && port <= 65535
+    && dispatch.urlSha256 === urlHash(new URL(`http://127.0.0.1:${port}/favicon.ico`).href);
+}
+
+export function nativeRequestClock(events) {
+  // Network coverage validates the clock samples. A late delivery does not
+  // prove that the native event happened after a host-side boundary.
+  const clocks = events.filter((r) => r.event === "native-clock-sample" && ["initial-native-clock", "terminal-native-clock"].includes(r.phase));
+  const earliest = Math.max(...clocks.map((r) => r.startedAt - r.at * 1000));
+  const latest = Math.min(...clocks.map((r) => r.receivedAt - r.at * 1000));
+  if (clocks.length !== 2 || !(earliest <= latest)) return null;
+  const earliestHost = (row) => earliest + row.at * 1000;
+  const latestHost = (row) => Math.min(row.receivedAt, latest + row.at * 1000);
+  const observedAfterNativeStart = (row) => Number.isFinite(row.at) && row.at >= 0 && earliestHost(row) <= row.receivedAt;
+  const dispatchedAfter = (row, actionAt) => observedAfterNativeStart(row) && earliestHost(row) > actionAt;
+  // The response clock was matched to its independent network-stack receipt.
+  const startedAfter = ({ dispatch, response }, actionAt) => {
+    const at = response?.timing?.requestTime;
+    return Number.isFinite(at) && at >= 0 && earliestHost({ at }) > actionAt && dispatchedAfter(dispatch, actionAt);
+  };
+  return { dispatchedAfter, startedAfter, latestHost, observedAfterNativeStart };
+}
+
+// Playwright omits favicon URLs indiscriminately. Account separately for
+// an icon at the default URL, without guessing whether HTML declared it.
+const contradictsPreWireIcon = (event) => ["Network.requestWillBeSentExtraInfo", "Network.responseReceivedExtraInfo",
+  "Network.responseReceived", "Network.loadingFinished", "native-document-body", "native-response-body"].includes(event);
+
+export const nativeNetworkEvent = (row) => (typeof row?.event === "string" && row.event.startsWith("Network."))
+  || row?.event === "native-response-body" || row?.event === "native-document-body";
+
+function canceledBrowserIcons(journal, requests, home) {
+  const candidates = new Map(), contradicted = new Set(), bound = new Map();
+  for (const { dispatch: d, response, terminal: t } of requests) {
+    if (d.frame === journal.target?.target && d.scheme === "http:" && d.path === "/favicon.ico"
+      && d.type === "Other" && d.method === "GET" && d.sameDocumentOrigin === true
+      && d.prefetchPurpose === undefined && d.linkPreload === undefined
+      && d.redirectStatus === null && d.redirectResponse === null && d.redirectHasExtraInfo === false
+      && isDeepStrictEqual(d.initiator, { type: "other", scheme: null, path: null, urlSha256: null, sameDocumentOrigin: false, line: null, request: null })
+      && !response && t?.event === "Network.loadingFailed" && t.canceled === true && t.errorText === "net::ERR_ABORTED"
+      && t.blockedReason === null && t.receivedAt <= journal.boundaries?.endedAt) candidates.set(d, t);
+  }
+  if (!candidates.size) return bound;
+  const documents = requests.filter(({ dispatch, response, terminal }) =>
+    dispatch.type === "Document" && response && terminal?.event === "Network.loadingFinished");
+  const seen = new Set(), clock = home && nativeRequestClock(journal.events);
+  let commit = null;
+  for (const e of journal.events) {
+    if (e.frame === journal.target?.target) {
+      if (e.event === "Page.frameNavigated") commit = e;
+      if (e.event === "Page.frameDetached") commit = null;
+    }
+    if (e.event === "Network.requestWillBeSent") {
+      if (seen.has(e.request)) contradicted.add(e.request);
+      seen.add(e.request);
+      const canceled = candidates.get(e);
+      if (!canceled || commit?.parent !== null || commit.scheme !== "http:" || commit.loader !== e.loader
+        || e.document?.scheme !== "http:" || !/^[a-f0-9]{64}$/.test(commit.iconDocumentSha256 ?? "")
+        || commit.defaultIconSha256 !== e.urlSha256) continue;
+      const committed = documents.find(({ dispatch: d, response, terminal }) => d.frame === e.frame && d.loader === e.loader
+        && d.urlSha256 === commit.iconDocumentSha256 && d.path === commit.path && d.scheme === "http:"
+        && response.at <= e.at
+        && d.receivedAt <= response.receivedAt && response.receivedAt <= commit.receivedAt && commit.receivedAt <= terminal.receivedAt);
+      if (!committed) continue;
+      if (e.document.path === commit.path && e.document.urlSha256 === commit.iconDocumentSha256
+        && journal.documents?.some((doc) => defaultIconForDocument(e, doc)
+          && doc.observedAt >= commit.receivedAt && doc.observedAt <= journal.boundaries.endedAt)) bound.set(e, null);
+      // The proved history URL is live on this commit's original loader and
+      // default context, not a second HTTP Document or an alias for the old URL.
+      else if (home?.document === committed && defaultIconForDocument(e, home.doc)
+        && clock?.dispatchedAfter(e, home.landing.receivedAt) && canceled.receivedAt <= home.doc.historyHome.seenAt)
+        bound.set(e, home.doc);
+    } else if (contradictsPreWireIcon(e.event)) contradicted.add(e.request);
+  }
+  for (const d of bound.keys()) if (contradicted.has(d.request)) bound.delete(d);
+  return bound;
+}
+
 // Reuse the native redirect/clock/commit coverage rules without interpreting
 // JavaScript or assigning a Playwright request to a native dispatch.
 export function nativeNetworkRequests(journal, preNetworkBlocks = new Set()) {
-  const requests = [], reasons = [], routeReads = [], historyHomes = [], live = new Map(), events = journal?.events, b = journal?.boundaries;
+  const requests = [], browserAttempts = [], reasons = [], routeReads = [], historyHomes = [], live = new Map(), events = journal?.events, b = journal?.boundaries;
   if (!Array.isArray(events) || !b || ![b.startedAt, b.applicationStartedAt, b.terminalStartedAt, b.endedAt].every((v, i, all) => Number.isFinite(v) && v >= 0 && (!i || all[i - 1] <= v)))
-    return { requests, routeReads, historyHomes, reasons: ["Native network journal/window unavailable"] };
+    return { requests, browserAttempts, routeReads, historyHomes, reasons: ["Native network journal/window unavailable"] };
   const identities = redirectDispatchIdentities(events);
   for (const e of events) {
     if (e.event === "Network.requestWillBeSent" && ["http:", "https:"].includes(e.scheme)) {
@@ -1027,9 +1211,18 @@ export function nativeNetworkRequests(journal, preNetworkBlocks = new Set()) {
     if (!extras.has(e.request)) extras.set(e.request, []); extras.get(e.request).push(e);
   }
   for (const request of extras.keys()) if (!chains.has(request)) reasons.push("Orphan native network-stack dispatch receipt");
+  const coverage = networkCoverage(journal, requests, [], routeReads, historyHomes);
+  const home = !coverage.length && Array.isArray(journal.observationFailures) && !journal.observationFailures.length
+    && historyHomes.length === 1 ? historyHomes[0] : null;
+  const icons = canceledBrowserIcons(journal, requests, home);
   const clock = events.find((e) => e.event === "native-clock-sample" && e.phase === "initial-native-clock"), endClock = events.find((e) => e.event === "native-clock-sample" && e.phase === "terminal-native-clock");
   for (const [request, chain] of chains) {
     const stack = extras.get(request) ?? [];
+    if (chain.length === 1 && icons.has(chain[0].dispatch)) {
+      const retainedHome = icons.get(chain[0].dispatch);
+      browserAttempts.push(retainedHome ? { ...chain[0], retainedHome } : chain[0]);
+      continue;
+    }
     // A classified disabled preload can stop before it reaches the HTTP stack.
     // Only its independently observed browser-side dispatch/failure survives.
     if (preNetworkBlocks.has(request)) {
@@ -1044,8 +1237,8 @@ export function nativeNetworkRequests(journal, preNetworkBlocks = new Set()) {
         || requestTime !== undefined && requestTime !== e.at) reasons.push("Native/network-stack dispatch clock identity differs");
     });
   }
-  reasons.push(...networkCoverage(journal, requests, [], routeReads, historyHomes));
-  return { requests, routeReads, historyHomes, reasons: [...new Set(reasons)] };
+  reasons.push(...coverage);
+  return { requests: requests.filter((r) => !icons.has(r.dispatch)), browserAttempts, routeReads, historyHomes, reasons: [...new Set(reasons)] };
 }
 
 // This proof is deliberately separate from the shared DOM/event-probe oracle.
@@ -1112,22 +1305,30 @@ export function validatePlatformRetirement(journal, { realm, retiredAt, observat
   }
   if (JSON.stringify([...contexts.values()].map(contextKey).sort()) !== JSON.stringify(terminal[0].observedContexts.map(contextKey).sort())) unknown("Continuous execution-context ledger differs from terminal inventory");
   const live = new Map(initial[0].targets.map((t) => [t.target, t]));
+  const discovery = unfilteredTargetDiscovery(events, initial[0]);
+  if (!discovery) unknown("Unfiltered target discovery acknowledgement absent or out of order");
+  if (!observedBackForwardCacheDisabled(events, target, discovery))
+    unknown("Bounded startup observation that Chromium disabled back-forward cache absent");
+  const omnibox = startupOmniboxTarget(journal, initial[0], terminal[0], discovery);
   if (live.size !== initial[0].targets.length || new Set(terminal[0].targets.map((t) => t.target)).size !== terminal[0].targets.length) unknown("Duplicate inventory target identities");
   const inspectTarget = (t) => {
+    if (typeof t.target !== "string" || !t.target || typeof t.type !== "string" || !t.type) {
+      unknown("Missing native target identity"); return;
+    }
     if (!t.context && t.type !== "browser") unknown(`Target ${t.target} has unknown browser-context ownership`);
-    if (t.context === target?.context && (t.target !== target.target || t.type !== "page")) unknown(`Application-context target ${t.target} (${t.type}) lacks complete owned page coverage`);
+    if (t.context === target?.context && t.target !== omnibox && (t.target !== target.target || t.type !== "page")) unknown(`Application-context target ${t.target} (${t.type}) lacks complete owned page coverage`);
     if (t.target === target?.target && t.context !== target.context) unknown("Owned target changed browser-context identity");
   };
   initial[0].targets.forEach(inspectTarget); terminal[0].targets.forEach(inspectTarget);
   if (!initial[0].targets.some((t) => t.target === target?.target && t.context === target.context)
     || !terminal[0].targets.some((t) => t.target === target?.target && t.context === target.context)) unknown("Owned page target absent from boundary inventory");
-  for (const e of events.filter((e) => e.receivedAt > initial[0].receivedAt && e.receivedAt <= terminal[0].receivedAt)) {
-    if (["Target.targetCreated", "Target.targetInfoChanged"].includes(e.event)) { inspectTarget(e); live.set(e.target, e); }
-    if (e.event === "Target.targetDestroyed") { if (!live.has(e.target)) unknown("Unmatched target destruction"); live.delete(e.target); }
+  if (!targetsContinuousThroughSeal(journal, discovery, initial[0], terminal[0])) unknown("Native target discovery interrupted before journal seal");
+  for (const e of events) {
+    if (e.receivedAt > b.endedAt) break;
+    if (["Target.targetCreated", "Target.targetInfoChanged"].includes(e.event)) inspectTarget(e);
+    if (e.event === "Page.frameNavigated" && e.frame !== target?.target) unknown("Child-frame navigation requires additional ownership coverage");
+    if (e.event === "Runtime.executionContextCreated" && e.frame && e.frame !== target?.target) unknown("Child execution context requires additional ownership coverage");
   }
-  const expected = terminal[0].targets.filter((t) => t.context === target?.context).map((t) => t.target).sort();
-  const actual = [...live.values()].filter((t) => t.context === target?.context).map((t) => t.target).sort();
-  if (JSON.stringify(actual) !== JSON.stringify(expected)) unknown("Discovery events do not reconcile with terminal app-context inventory");
   const bindings = journal.realms.filter((r) => r.realm === realm);
   if (bindings.length !== 1) { unknown("Retired realm has no unique observed native binding"); return finish(); }
   const old = bindings[0]; result.binding = old;
@@ -1240,6 +1441,7 @@ export function classifyNoJSRequests(journal) {
       }
     }
   }
+  const icons = canceledBrowserIcons(journal, result.requests);
   for (const row of result.requests) {
     const r = row.dispatch;
     if (!row.terminal) { result.reasons.push(`Unfinished request ${r.request}`); continue; }
@@ -1247,6 +1449,7 @@ export function classifyNoJSRequests(journal) {
       || row.response.type !== r.type || !Number.isInteger(row.response.status) || row.response.status < 100 || row.response.status > 599)) {
       result.reasons.push(`Request ${r.request} lacks a matched native response/status receipt`); continue;
     }
+    if (icons.has(r)) { row.classification = "browser-icon-aborted-before-wire"; continue; }
     if (r.type === "Document") {
       if (!r.frame || !r.loader) result.reasons.push(`Document ${r.request} lacks native frame/loader ownership`);
       else if (row.terminal.event === "Network.loadingFailed") row.classification = "failed-document";

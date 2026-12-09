@@ -77,6 +77,11 @@ export const frameworkInitializers = new Set([
   "a307d1ea8a62bde455b50027f533ab7f6ee0dbbf7feb6d73a99fac0983547e35",
   "5789b647ecb47e26693679d0cadda1aefdf0f40e82d8ce6daa757b76408cd6d1",
   "f422586bc6313cc39935fc7c3ddba364fa8640d833d9c72be6eaa6c539ac6a09",
+  // The marked cleanup page repacks Next Head and its initializer dependencies
+  // with different local names. Require the exact output and close the same edges.
+  "9cfc5510c0e053e05c12480eee318e88d30c8fdd11b1fe653e50aa3bafe4e23c",
+  "78d1aae3c2c60bc2d97e146359c83add0368ec7c5223829abbc80f03cf6393d4",
+  "cfbc7073bcee2a763229a6732083c917ed0ddcf7067523ffe873292d58b30da3",
 ]);
 
 // The dispatcher contract also depends on these exact emitted ReactDOM/scheduler

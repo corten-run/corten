@@ -1,0 +1,1 @@
+- An interrupted download with an empty placeholder no longer strands a benchmark retry after independently verified pre-campaign host retirement. [#2972 Admit a verified pre-campaign retirement after an interrupted custody download](https://github.com/corten-run/corten/issues/2972)

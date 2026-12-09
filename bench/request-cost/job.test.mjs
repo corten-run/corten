@@ -44,6 +44,7 @@ const standIns = {
   // node compare.mjs --readings: the two required runs or the separate idle diagnostic.
   "compare.mjs": [
     `if (process.argv.includes("--allocator")) console.log(${JSON.stringify(allocatorPlan.map(({ file, script, options }) => [file, script, ...options].join(" ")).join("\n"))});`,
+    'else if (process.argv.at(-1) === "turnover") console.log("count-switch.json count.mjs --json --cases switch");',
     'else console.log("count-get.json count.mjs --json --cases get\\nidle-silent-1.json idle.mjs --json --silent");',
   ],
   "release.mjs": [
@@ -52,9 +53,11 @@ const standIns = {
     'const [mode, root, side, group, id] = process.argv.slice(2);',
     'if (mode !== "pair") readFileSync(join(root, "release-pair.json"));',
     'if (mode === "pair") console.log(JSON.stringify({ tag: root, base: process.env.STAND_IN_TAG, head: side }));',
-    'else if (mode === "changed") console.log("prefill-f32");',
+    'else if (mode === "changed") console.log(process.env.STAND_IN_HISTORICAL ? "" : "prefill-f32");',
+    'else if (mode === "matching-historical") console.log(process.env.STAND_IN_HISTORICAL ?? "");',
     'else if (mode === "plan") {',
     '  console.log("count-get.json count.mjs --json --cases get");',
+    '  if (process.env.STAND_IN_HISTORICAL) console.log("count-prefill-f32.json count.mjs --json --cases prefill-f32");',
     '  const turn = process.env.STAND_IN_TURNOVER;',
     '  if (turn) console.log(`count-${turn}.json count.mjs --json --cases ${turn}`);',
     '}',
@@ -68,7 +71,7 @@ const standIns = {
     `  if (process.argv[8] !== "${RELEASE_ID}") process.exit(2);`,
     '  const at = join(root, side, "answers");',
     '  mkdirSync(at, { recursive: true });',
-    '  writeFileSync(join(at, "prefill-f32.http"), side);',
+    '  if (!process.env.STAND_IN_HISTORICAL) writeFileSync(join(at, "prefill-f32.http"), side);',
     '  appendFileSync(join(root, "release-answers"), `${side} historical\\n`);',
     '} else if (mode === "record-answers") {',
     '  const file = `${group === "kept" ? "get" : process.env.STAND_IN_TURNOVER}.http`;',
@@ -148,7 +151,10 @@ function fixture(t, { merged = true, escapedPath = false, realPlan = false } = {
   const [copy, checkout, builds, calls] = ["kit", "checkout", escapedPath ? "builds\\with a backslash" : "builds", "calls"].map((name) => join(at, name));
   mkdirSync(copy);
   mkdirSync(checkout);
-  for (const file of ["job.sh", "requests.mjs"]) copyFileSync(join(kit, file), join(copy, file));
+  copyFileSync(join(kit, "job.sh"), join(copy, "job.sh"));
+  // Exercise the real case list without keeping a second list of its module dependencies.
+  const requests = new URL("./requests.mjs", import.meta.url).href;
+  writeFileSync(join(copy, "requests.mjs"), `export { cases } from ${JSON.stringify(requests)};\n`);
   for (const [name, lines] of Object.entries(standIns)) writeFileSync(join(copy, name), `${name.endsWith(".sh") ? "#!/bin/sh\n" : ""}${lines.join("\n")}\n`);
   copyFileSync(join(copy, "count.mjs"), join(copy, "idle.mjs"));
   if (realPlan) {
@@ -241,6 +247,19 @@ test("a release excludes changed captures from ordinary collection and seals onl
   assert.equal(left("release-complete"), null);
   assert.equal(left("release-readings"), `started\n${row("base")}`);
   assert.equal(left("release-reading.tmp"), null);
+});
+
+test("a matching historical case is captured and counted on both release sides", { skip }, (t) => {
+  const { builds, base, head, job, called, left } = fixture(t);
+  assert.equal(job({ STAND_IN_TAG: base }, "build-release", builds, "v0.3.1", head).status, 0);
+  const read = job({ STOP_AT: later(), STAND_IN_HISTORICAL: "prefill-f32" }, "read-release", builds, "3");
+  assert.equal(read.status, 0, read.stderr);
+  assert.equal(left("release-complete"), "finished");
+  for (const [side, commit] of [["base", base], ["head", head]]) {
+    assert.equal(left(`${side}/answers/prefill-f32.http`), "an answer");
+    assert.ok(called().some((call) => call.startsWith(`${commit} --answers `) && call.endsWith("--historical-v031 prefill-f32")));
+    assert.ok(called().includes(`${commit} --json --cases prefill-f32 --historical-v031 prefill-f32`));
+  }
 });
 
 test("release answer receipts follow completed capture groups and precede their figures", { skip }, (t) => {
@@ -380,6 +399,37 @@ test("hosted distinct probes still capture two sets and clear the prior marker",
   assert.equal(read.status, 0, read.stderr);
   assert.equal(left("collection"), `pair ${left("base/sha256")?.trim()} ${left("head/sha256")}`);
   assert.deepEqual(called().filter((call) => call.endsWith("--json --cases get")), [`${base} --json --cases get`, `${head} --json --cases get`]);
+});
+
+test("each hosted part captures only its cases and keeps distinct probe readings paired", { skip }, (t) => {
+  for (const part of ["kept", "turnover"]) {
+    const { builds, base, head, job, called, left } = fixture(t);
+    assert.equal(job({ STAND_IN_DIFFERS: head }, "build", builds).status, 0);
+    const run = job({ STOP_AT: later() }, "read", builds, "3", "--reuse-identical", "--part", part);
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(left("collection") ?? "", /^pair /);
+    const group = part === "kept" ? kept : turnover;
+    const name = part === "kept" ? "get" : "switch";
+    assert.deepEqual(called(), [
+      `${base} --answers ${join(builds, "base", "answers")} --cases ${group}`,
+      `${head} --answers ${join(builds, "head", "answers")} --cases ${group}`,
+      `${base} --json --cases ${name}`,
+      `${head} --json --cases ${name}`,
+      ...(part === "kept" ? [`${base} --json --silent`, `${head} --json --silent`] : []),
+    ]);
+    for (const side of ["base", "head"]) {
+      assert.notEqual(left(`${side}/count-${name}.json`), null);
+      assert.equal(left(`${side}/count-${part === "kept" ? "switch" : "get"}.json`), null);
+    }
+  }
+});
+
+test("a mistyped part refuses before capturing any answers", { skip }, (t) => {
+  const { builds, job, called } = fixture(t);
+  assert.equal(job({}, "build", builds).status, 0);
+  const run = job({ STOP_AT: later() }, "read", builds, "3", "--reuse-identical", "--part", "both");
+  assert.equal(run.status, 2, run.stderr);
+  assert.deepEqual(called(), []);
 });
 
 test("rebuilding removes the hosted collection receipt before it can describe new build hashes", { skip }, (t) => {

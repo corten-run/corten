@@ -1,14 +1,75 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { linkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { inside } from "./evidence.mjs";
 import { parseCampaignArgs, readAuditInbox, runCampaignEntry } from "./campaign-entry.mjs";
 import { groupNames } from "../registry.mjs";
 
 const temporary = mkdtempSync(join(os.tmpdir(), "isolated-entry-test-"));
 const commit = "a".repeat(40), args = ["r17", "--commit", commit, "--state-dir", "/bench/campaign"];
+const cli = fileURLToPath(new URL("./campaign-entry.mjs", import.meta.url));
+const privateText = "/proc/54321/cmdline: private fixture value";
+
+function entryMocks(refusal) {
+  const url = (module) => JSON.stringify(new URL(module, import.meta.url).href);
+  return `import assert from "node:assert/strict";
+    import { mock } from "node:test";
+    import * as contracts from ${url("./campaign-contract.mjs")};
+    const refusal = ${JSON.stringify(refusal)}, privateText = ${JSON.stringify(privateText)};
+    const fault = Object.assign(new Error(privateText), { stage: privateText, code: privateText });
+    let reached = false, stopped = false, disposed = false;
+    function fail(stage) {
+      if (stage !== refusal) return;
+      reached = true;
+      throw fault;
+    }
+    mock.module(${url("./campaign-contract.mjs")}, { exports: { ...contracts, bindGroupCampaign(input) {
+      fail("plan-binding"); return input;
+    } } });
+    mock.module(${url("./control-admission.mjs")}, { exports: {
+      bootstrapControl() { fail("bootstrap-marker"); return {}; },
+      async waitControlAdmission() { fail("bootstrap-admission"); return { apparatus: {} }; },
+      controlOperation() { fail("activation"); },
+    } });
+    mock.module(${url("./control-stream-remote.mjs")}, { exports: { async superviseControlStream() {
+      fail("monitor-connect"); return { dispose() { disposed = true; } };
+    } } });
+    const handle = {};
+    mock.module(${url("./campaign.mjs")}, { exports: { createCampaign() {
+      fail("initialization");
+      return {
+        async begin() { fail("begin"); return handle; },
+        status() { fail("post-begin"); reached = true; return { state: "preserved-uncertain" }; },
+        stop(actual, reason) { assert.equal(actual, handle); assert.equal(reason, privateText); stopped = true; },
+      };
+    } } });
+    process.on("exit", () => {
+      assert.equal(reached, true);
+      assert.equal(stopped, refusal === "post-begin");
+      assert.equal(disposed, ["activation", "plan-binding", "begin", "post-begin", "nonterminal"].includes(refusal));
+    });`;
+}
+
+for (const refusal of ["arguments", "initialization", "bootstrap-marker", "bootstrap-admission", "monitor-connect",
+  "activation", "plan-binding", "begin", "post-begin", "nonterminal"]) test(`CLI refusal: ${refusal}`, () => {
+  const argv = refusal === "arguments" ? [...args.slice(0, -1), privateText] : [...args, "--group", "json-api"];
+  const preload = refusal === "arguments" ? [] : ["--experimental-test-module-mocks", "--disable-warning=ExperimentalWarning",
+    "--import", "data:text/javascript," + encodeURIComponent(entryMocks(refusal))];
+  const result = spawnSync(process.execPath, [...preload, cli, ...argv], { encoding: "utf8", timeout: 15000 });
+  assert.ifError(result.error);
+  assert.equal(result.signal, null);
+  assert.equal(result.status, 2);
+  assert.equal(result.stdout, "");
+  const expected = refusal === "nonterminal" ? "" : refusal === "post-begin"
+    ? "isolated-campaign-failed; preserve owned state and native evidence\n"
+    : `isolated-campaign-failed; stage=${refusal}\n`;
+  assert.equal(result.stderr, expected);
+});
+
 test("fixed entry grammar refuses filters, extra paths, duplicate args, stale identity shapes", () => {
   assert.deepEqual(parseCampaignArgs(args), { round: "r17", commit, stateRoot: "/bench/campaign" });
   for (const input of [[], [...args, "--apps", "corten"], ["r16", ...args.slice(1)], ["r017", ...args.slice(1)],
@@ -43,6 +104,18 @@ test("fixed entry accepts one exact registry group, never app filters or overrid
       { round: "r17", commit, stateRoot: "/bench/campaign", group: "json-api", placement });
     assert.throws(() => parseCampaignArgs([...args, "--group", "catalog-page", "--placement", placement]), /unknown group placement/);
   }
+});
+test("fixed entry accepts only a final Live runtime observation marker", () => {
+  const flag = "--runtime-observations";
+  for (const group of ["live-delivery", "recoverable-live"]) {
+    const base = [...args, "--group", group], expected = { ...parseCampaignArgs(base), runtimeObservations: true };
+    assert.deepEqual(parseCampaignArgs([...base, flag]), expected);
+    assert.deepEqual(parseCampaignArgs([...base, "--placement", "dedicated-sfo2", flag]), { ...expected, placement: "dedicated-sfo2" });
+    for (const extra of [[flag, flag], [flag, "true"], [flag, "--placement", "dedicated-sfo2"]])
+      assert.throws(() => parseCampaignArgs([...base, ...extra]));
+  }
+  assert.throws(() => parseCampaignArgs([...args, flag]), /require one Live group/);
+  assert.throws(() => parseCampaignArgs([...args, "--group", "json-api", flag]), /require one Live group/);
 });
 test("private inbox has bounded physical bytes, never follows producer hardlinks", () => {
   for (const group of ["json-api", "mixed-production"]) {

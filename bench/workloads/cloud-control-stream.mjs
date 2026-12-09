@@ -225,6 +225,22 @@ export function requireUnfinishedJournal(path, monitorId) {
   assert.ok(registered, "monitor journal requires reconciliation");
 }
 
+export function requirePreplanJournal(local, registration) {
+  const { code, signal } = JSON.parse(regular(join(local, "monitor-local-closed.json"), 8192));
+  const required = (ok) => assert.ok(ok, "monitor journal requires reconciliation");
+  required(Number.isInteger(code) && code >= 0 && code <= 255 && signal === null
+    || code === null && typeof signal === "string" && /^SIG[A-Z0-9]+$/.test(signal));
+  const expected = [
+    { kind: "local-closed", code, signal, remoteTerminal: false },
+    { schema: "benchmark-control-frame/v1", id: registration.id, sequence: 1, kind: "registered", payload: registration },
+  ];
+  let rows = 0;
+  // The journal reader walks backward from closure to registration.
+  for (const frame of journalFrames(join(local, "monitor-journal.jsonl"), true))
+    required(rows < expected.length && isDeepStrictEqual(frame, expected[rows++]));
+  required(rows === expected.length);
+}
+
 // A complete export is not a delivery. Match only the stopped JSON audit wait,
 // not an arbitrary prefix of a stream that may have accepted an audit.
 export function requireStoppedJsonAuditWait(local, state) {

@@ -11,13 +11,14 @@
 #   from two. An unsuccessful build leaves its error or timeout's status and timing at
 #   <directory>/<side>/unbuilt (see compare.mjs's STOPPED) and fails nothing here.
 #   Exit status 1, with nothing built, when there is no merge base.
-# bash job.sh read <directory> <cpu> [--reuse-identical]
+# bash job.sh read <directory> <cpu> [--reuse-identical [--part kept|turnover]]
 #   Each build's switch capability, then the kept answers and readings (including idle) on both
 #   sides, then the turnover answers and readings. `compare.mjs --readings` names the runs.
 #   Each runs on base then head, the probe held to <cpu>. Clears both builds' previous evidence
 #   first. A build with `unbuilt` is not run at all, whatever it left.
 #   With --reuse-identical, check fresh checksums and, for matching probes, the capability
 #   records. Record the selected collection mode and collect head alone only when both agree.
+#   --part selects a disjoint subset of the hosted plan in a separate build-directory copy.
 #   Just before launching timeout, sample the clock and skip the run if it is at or past
 #   STOP_AT (seconds since the epoch, required); otherwise the limit is the time left at that
 #   sample, at most 120 seconds, with 10 seconds' grace before KILL. A run that fails or is
@@ -35,7 +36,7 @@
 #   only documented changed answers separately; node release.mjs report verifies completeness.
 set -eo pipefail
 
-usage() { echo "usage: bash job.sh build <directory> | bash job.sh read <directory> <cpu> [--reuse-identical] | bash job.sh diagnose <directory> <cpu> <new-diagnostic-directory> | bash job.sh build-release <new-directory> vX.Y.Z <candidate-commit> | bash job.sh read-release <directory> <cpu>" >&2; exit 2; }
+usage() { echo "usage: bash job.sh build <directory> | bash job.sh read <directory> <cpu> [--reuse-identical [--part kept|turnover]] | bash job.sh diagnose <directory> <cpu> <new-diagnostic-directory> | bash job.sh build-release <new-directory> vX.Y.Z <candidate-commit> | bash job.sh read-release <directory> <cpu>" >&2; exit 2; }
 kit=$(cd "$(dirname "$0")" && pwd -P)
 builds=${2:-}
 
@@ -131,13 +132,22 @@ build|build-release)
 read|read-release|diagnose)
   mode=$1
   releasing=no
+  part=()
   if [ "$mode" = read-release ]; then
     [ $# -eq 3 ] || usage
     mode=read
     releasing=yes
   fi
   if [ "$mode" = read ]; then
-    [ $# -eq 3 ] || { [ $# -eq 4 ] && [ "$4" = --reuse-identical ]; } || usage
+    case $# in
+      3) ;;
+      4) [ "$4" = --reuse-identical ] || usage ;;
+      6)
+        [ "$4" = --reuse-identical ] && [ "$5" = --part ] || usage
+        case "$6" in kept|turnover) part=(--part "$6") ;; *) usage ;; esac
+        ;;
+      *) usage ;;
+    esac
   else
     [ $# -eq 4 ] || usage
   fi
@@ -185,19 +195,26 @@ read|read-release|diagnose)
   }
   output=$builds
   sides=(base head)
+  historical_args=()
   if [ "$mode" = read ]; then
     plan=readings
     if [ "$releasing" = yes ]; then
       changed=$(node "$kit/release.mjs" changed "$builds")
+      common_historical=$(node "$kit/release.mjs" matching-historical "$builds")
+      if [ -n "$common_historical" ]; then historical_args=(--historical-v031 "$common_historical"); fi
       rm -f -- "$output/release-complete" "$output/release-readings" "$output/release-answers" "$output/release-reading.tmp"
       node "$kit/release.mjs" plan "$builds" > "$output/$plan"
     else
-      node "$kit/compare.mjs" --readings > "$output/$plan"
+      node "$kit/compare.mjs" --readings "${part[@]}" > "$output/$plan"
     fi
     groups=$(node -p 'const {cases} = require(process.argv[1]); [false, true].map(turn => Object.keys(cases).filter(name => Boolean(cases[name].turnover) === turn).join(",")).join(" ")' "$kit/requests.mjs")
     kept=${groups%% *}
     turnover=${groups#* }
     IFS=, read -r -a cases <<< "$kept,$turnover"
+    case "${part[1]:-}" in
+      kept) turnover= ;;
+      turnover) kept= ;;
+    esac
     rm -f -- "$builds/collection"
     # Clear both sides before looking for a probe or checking the cutoff. Keep unrelated captures,
     # commits, checksums and build logs.
@@ -275,7 +292,7 @@ read|read-release|diagnose)
         fi
         [ -n "$binary" ] || continue
         if [ "$releasing" = yes ]; then
-          if ! digests=$(within node "$kit/count.mjs" "$binary" --cpu "$cpu" --answers "$builds/$side/answers" --cases "$group" --answer-digests "$release_id" < /dev/null); then
+          if ! digests=$(within node "$kit/count.mjs" "$binary" --cpu "$cpu" --answers "$builds/$side/answers" --cases "$group" --answer-digests "$release_id" "${historical_args[@]}" < /dev/null); then
             echo "::warning::not every answer from $side"
             return 1
           fi
@@ -343,12 +360,14 @@ read|read-release|diagnose)
       out=$output/$side/$file
       stdout=$out
       if [ "$releasing" = yes ]; then stdout=$output/release-reading.tmp; fi
+      answer_args=()
+      if [ "$script" = count.mjs ]; then answer_args=("${historical_args[@]}"); fi
       for attempt in 1 2; do
         echo "$(date +%T) $side $file, attempt $attempt"
         if [ "$releasing" = yes ]; then binary=$(release_probe "$side"); fi
         status=0
         # shellcheck disable=SC2086 # the options are words
-        within node "$kit/$script" "$binary" --cpu "$cpu" $options > "$stdout" 2> "$out.said" < /dev/null || status=$?
+        within node "$kit/$script" "$binary" --cpu "$cpu" $options "${answer_args[@]}" > "$stdout" 2> "$out.said" < /dev/null || status=$?
         if [ "$status" = 0 ]; then
           if [ "$releasing" = yes ]; then
             digest=$(sha256sum < "$stdout")

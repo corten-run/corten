@@ -41,9 +41,10 @@ export function record(number, read = api) {
   }
   const run = current();
   const { jobs, total_count } = json(`actions/runs/${run.id}/attempts/1/jobs`);
-  assert(total_count === 1 && jobs.length === 1 && jobs[0].name === "request-cost"
-    && jobs[0].status === "completed" && Number.isSafeInteger(jobs[0].id), "missing exact-attempt job");
-  const job = jobs[0];
+  const verdicts = jobs.filter((job) => job.name === "request-cost");
+  assert(total_count === jobs.length && verdicts.length === 1 && verdicts[0].status === "completed"
+    && Number.isSafeInteger(verdicts[0].id), "missing unique exact-attempt verdict job");
+  const job = verdicts[0];
   const log = read(`actions/jobs/${job.id}/logs`).split(/\r?\n/);
   // job.sh builds from HEAD^1 and HEAD^2 of the checked-out PR merge. The run's
   // association identifies the PR but can still name its base before a later push.

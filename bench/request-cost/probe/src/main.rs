@@ -230,22 +230,33 @@ async fn check_mode(address: std::net::SocketAddr, own: bool) -> std::io::Result
     Ok(())
 }
 
+#[cfg(feature = "own-http1")]
+mod fin_reply;
+mod stalled_offer;
+#[cfg(feature = "strict-pipelining")]
+mod strict_check;
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: <port> <api|short-head|pages|public-page|answers|rebuilt|screen|check-mode|switch|prefills|quiet>";
+    let usage = "usage: <port> <api|short-head|pages|public-page|answers|rebuilt|screen|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|discard|stalled-offer>";
     let port: u16 = args.get(1).ok_or(usage)?.parse()?;
+    let strict = match args.get(3).map(String::as_str) {
+        None => false,
+        Some("--strict-pipelining") if matches!(args[2].as_str(), "api" | "check-mode") => true,
+        Some(_) => return Err("--strict-pipelining is supported only with the api and check-mode configurations".into()),
+    };
     if args.get(2).is_some_and(|name| name == "rebuilt") {
         if own_http1()? {
             return Err("rebuilt is counted on hyper's connection alone".into());
         }
         // Select hyper before the middleware changes the app's type, as every other row does.
         let (app, own) = switched(App::new(rebuilt::router()), false)?;
-        let listener = listen(port, "rebuilt", own)?;
+        let listener = listen(port, "rebuilt", own, false)?;
         return Ok(corten::serve_on(vec![listener], app.middleware(Rebuild)).await?);
     }
     let app = match args.get(2).map(String::as_str) {
-        Some("api") => App::new(Routes::new()).api(url::api),
+        Some("api" | "stalled-offer") => App::new(Routes::new()).api(url::api),
         Some("short-head") => App::new(Routes::new()).api(url::api).max_request_head(300),
         Some("quiet") => App::new(quiet_routes::router()).send_timeout(std::time::Duration::from_millis(4)),
         Some("pages") => App::new(pages::router()),
@@ -255,12 +266,48 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("prefills") => App::new(prefills_routes::router()),
         Some("check-mode") => App::new(mode_check::router()),
         Some("switch") => App::new(socket_switch::router()),
+        Some("unsendable-head") => App::new(unsendable::router()),
+        #[cfg(feature = "own-http1")]
+        Some("fin-reply") => App::new(fin_reply_routes::router()),
+        Some("discard") => App::new(discard_routes::router()).send_timeout(std::time::Duration::from_millis(4)),
         _ => return Err(usage.into()),
     };
     let requested = own_http1()?;
     let (app, own) = switched(app, requested)?;
+    if strict && !own {
+        return Err("--strict-pipelining requires Corten's own HTTP/1.1 connection".into());
+    }
+    #[cfg(feature = "strict-pipelining")]
+    let app = app.strict_pipelining(strict);
+    #[cfg(not(feature = "strict-pipelining"))]
+    if strict {
+        return Err("the probe was not built with strict pipelining".into());
+    }
     let app = access_log(app)?;
-    let listener = listen(port, &args[2], own)?;
+    #[cfg(feature = "strict-pipelining")]
+    if strict && args[2] == "check-mode" {
+        strict_check::check(app, App::new(mode_check::router()).own_http1(true)).await?;
+        eprintln!("connection check passed (strict_pipelining=on; batching rejected by the strict check)");
+        return Ok(());
+    }
+    #[cfg(feature = "own-http1")]
+    if args[2] == "fin-reply" {
+        if !own {
+            return Err("fin-reply requires Corten's own HTTP/1.1 connection".into());
+        }
+        let listener = listen(port, &args[2], own, strict)?;
+        let wrap = |stream| std::future::ready(Ok::<_, std::io::Error>(fin_reply::AfterFin::new(stream)));
+        return Ok(corten::serve_wrapped_with(vec![listener], wrap, app).await?);
+    }
+    if args[2] == "stalled-offer" {
+        if !own {
+            return Err("stalled-offer requires Corten's own HTTP/1.1 connection".into());
+        }
+        let listener = listen(port, &args[2], own, strict)?;
+        let wrap = |stream| std::future::ready(Ok::<_, std::io::Error>(stalled_offer::StalledOffer::new(stream)));
+        return Ok(corten::serve_wrapped(vec![listener], wrap, app).await?);
+    }
+    let listener = listen(port, &args[2], own, strict)?;
     let address = listener.local_addr()?;
     let serve = corten::serve_on(vec![listener], app);
     if args[2] == "check-mode" {
@@ -275,7 +322,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn listen(port: u16, configuration: &str, own: bool) -> Result<tokio::net::TcpListener, Box<dyn std::error::Error>> {
+fn listen(
+    port: u16,
+    configuration: &str,
+    own: bool,
+    strict: bool,
+) -> Result<tokio::net::TcpListener, Box<dyn std::error::Error>> {
     check_allocator()?;
     if std::env::var_os("PROBE_IDLE_MEMORY").is_some() {
         idle_memory::start()?;
@@ -287,7 +339,8 @@ fn listen(port: u16, configuration: &str, own: bool) -> Result<tokio::net::TcpLi
     socket.bind(([127, 0, 0, 1], port).into())?;
     let listener = socket.listen(4096)?;
     let mode = if own { "on" } else { "off" };
-    eprintln!("READY {configuration} on {port} own_http1={mode}");
+    let order = if strict { " strict_pipelining=on" } else { "" };
+    eprintln!("READY {configuration} on {port} own_http1={mode}{order}");
     Ok(listener)
 }
 
@@ -377,11 +430,55 @@ mod prefills_routes {
 mod prefills;
 
 #[corten::routes]
+mod unsendable {
+    #[route("/unsendable-head", get = crate::wrong_length, unstaged)]
+    pub struct WrongLength;
+}
+
+async fn wrong_length() -> ([(corten::http::header::HeaderName, &'static str); 1], &'static str) {
+    ([(corten::http::header::CONTENT_LENGTH, "3")], "ok")
+}
+
+#[corten::routes]
 mod quiet_routes {
     #[route("/wait", get = crate::wait_for_quiet_timeout)]
     pub struct Wait;
 }
 
 async fn wait_for_quiet_timeout() -> &'static str {
+    std::future::pending().await
+}
+
+#[cfg(feature = "own-http1")]
+#[corten::routes]
+mod fin_reply_routes {
+    #[route("/wait", get = crate::wait_then_reply)]
+    pub struct Wait;
+}
+
+#[cfg(feature = "own-http1")]
+async fn wait_then_reply(ended: corten::ConnectionInfo<std::sync::Arc<tokio::sync::Notify>>) -> &'static str {
+    ended.0.notified().await;
+    // Also stay pending for a poll if the transport already saw EOF before this handler starts.
+    tokio::task::yield_now().await;
+    "waited"
+}
+
+#[corten::routes]
+mod discard_routes {
+    #[route("/discard", post = crate::read_one_then_leave)]
+    pub struct Discard;
+}
+
+async fn read_one_then_leave(request: corten::http::Request) -> &'static str {
+    use futures_util::StreamExt;
+
+    let mut body = request.into_body().into_data_stream();
+    match body.next().await {
+        Some(Ok(first)) if first.as_ref() == b"x" => {}
+        _ => return "wrong first piece",
+    }
+    drop(body);
+    // Corten, not a racing handler timer, must finish this incomplete upload.
     std::future::pending().await
 }

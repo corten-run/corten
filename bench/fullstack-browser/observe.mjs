@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { publicURL, publicInput, sha256, transportOf } from "./contract.mjs";
+import { evidenceEpochMs, publicURL, publicInput, sha256, transportOf } from "./contract.mjs";
 import { snapshotPage } from "../marketplace/check.mjs";
 import { intentionalDisabledPreload, isScriptPreload } from "../catalog/check.mjs";
 import { discoverReactEndpoint } from "./bindings.mjs";
@@ -17,18 +17,24 @@ export async function observedContext(browser, options, observation, role) {
   if (!observation) return browser.newContext(options);
   const row = { id: randomUUID(), role, app: observation.app, case: observation.case, source: observation.source,
     javaScriptEnabled: options.javaScriptEnabled ?? true,
-    createStartedAt: Date.now(), createdAt: null, closeStartedAt: null, closeEventAt: null, closeCompletedAt: null, absentAfter: null };
+    createStartedAt: evidenceEpochMs(), createdAt: null, closeStartedAt: null, closeEventAt: null, closeCompletedAt: null, absentAfter: null };
   observation.contexts.push(row);
-  const context = await browser.newContext(options); row.createdAt = Date.now();
+  const context = await browser.newContext(options); row.createdAt = evidenceEpochMs();
   observation.byContext.set(context, row); observation.byRequest.set(context.request, row);
-  context.on("close", () => { row.closeEventAt = Date.now(); });
+  context.on("close", () => { row.closeEventAt = evidenceEpochMs(); });
   return context;
 }
 export async function closeObservedContext(browser, context, observation) {
   const row = observation?.byContext.get(context);
-  if (row) row.closeStartedAt = Date.now();
+  const closeStartedAt = performance.now();
+  if (row) row.closeStartedAt = evidenceEpochMs(closeStartedAt);
   await context.close();
-  if (row) { row.closeCompletedAt = Date.now(); row.absentAfter = !browser.contexts().includes(context); }
+  const closeCompletedAt = performance.now();
+  if (row) {
+    row.closeCompletedAt = evidenceEpochMs(closeCompletedAt);
+    row.absentAfter = !browser.contexts().includes(context);
+  }
+  return { closeStartedAt, closeCompletedAt };
 }
 
 export function classifyDisabledPreloads(rows, dom, javaScriptEnabled) {
@@ -305,7 +311,7 @@ export function nativeDOM() {
   }
   return { scriptPaths, nextPage, turbo, turboDisabled, components: [...new Set(wire.map((el) => el.getAttribute("wire:id")))],
     hasMetaCsp: Boolean(document.querySelector('meta[http-equiv="Content-Security-Policy" i]')),
-    preloads: [...document.querySelectorAll("link[rel][href]")].map((el) => ({ rel: el.rel, as: el.as,
+    preloads: [...document.querySelectorAll('link:is([rel~="preload" i],[rel~="modulepreload" i],[rel~="prefetch" i])[href]')].map((el) => ({ rel: el.rel, as: el.as,
       ...(el.as === "fetch" ? { unconditional: !el.hasAttribute("media") } : {}),
       path: new URL(el.href).pathname, sameOrigin: new URL(el.href).origin === location.origin })),
     assets: [...document.querySelectorAll('link[rel~="stylesheet"][href],img[src]')].map((el) => ({
@@ -364,9 +370,9 @@ export function architecture(app, native) {
 }
 async function retainedDOM(page, observation, identity) {
   try {
-    const readWindow = { startedAt: Date.now(), finishedAt: null };
+    const readWindow = { startedAt: evidenceEpochMs(), finishedAt: null };
     const dom = await collectBrowserDOM(page, identity);
-    readWindow.finishedAt = Date.now();
+    readWindow.finishedAt = evidenceEpochMs();
     const expected = { observer: dom.observer, ...identity, readInterval: dom.readInterval, url: dom.url };
     const responseEvidence = retainBrowserDOMProjection(observation.store, dom, expected);
     return { ...expected, readWindow, responseEvidence, page: dom.result.page, error: dom.result.error?.text ?? null,
