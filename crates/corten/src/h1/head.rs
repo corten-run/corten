@@ -682,7 +682,7 @@ pub(crate) fn write(
             out.extend_from_slice(kind.as_bytes());
             out.extend_from_slice(b"\r\n");
         }
-        out.extend_from_slice(policy);
+        out.extend_from_slice(policy.as_bytes());
     }
     // Like drain, iter visits each name's values together, in the map's order.
     for (name, value) in fields {
