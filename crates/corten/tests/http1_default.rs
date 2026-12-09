@@ -17,8 +17,9 @@ async fn trailed() -> ([(&'static str, &'static str); 2], &'static str) {
 }
 
 #[tokio::test]
-async fn the_public_server_defaults_to_cortens_connection_and_can_use_hyper() {
-    for (app, trailer) in [(App::new(url::router()), false), (App::new(url::router()).own_http1(false), true)] {
+async fn the_public_server_does_not_announce_trailers_it_will_not_send() {
+    {
+        let app = App::new(url::router());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(corten::serve_on(vec![listener], app));
@@ -37,6 +38,6 @@ async fn the_public_server_defaults_to_cortens_connection_and_can_use_hyper() {
         assert!(head.starts_with("HTTP/1.1 200 "), "{answer:?}");
         assert_eq!(body, "2\r\nok\r\n0\r\n\r\n");
         // Hyper announces the trailer; Corten's connection drops the header.
-        assert_eq!(head.lines().any(|line| line.eq_ignore_ascii_case("trailer: x-test")), trailer, "{answer:?}");
+        assert!(!head.lines().any(|line| line.eq_ignore_ascii_case("trailer: x-test")), "{answer:?}");
     }
 }

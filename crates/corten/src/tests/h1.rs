@@ -1,4 +1,4 @@
-//! Corten's own HTTP/1.1 connection ([`crate::h1`], [`App::own_http1`]) over a socket: what it
+//! Corten's own HTTP/1.1 connection ([`crate::h1`]) over a socket: what it
 //! refuses, when it keeps a connection, how it pipelines requests and switches protocols,
 //! that every limit an app sets holds on it, and where what it answers is
 //! what hyper's connection answers, byte for byte but `Date`, and where it is not (trailers, a
@@ -35,7 +35,7 @@ impl Served {
         let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
         let addr = listeners[0].local_addr().unwrap();
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-        let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app.own_http1(own), async {
+        let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app.test_connection(own), async {
             let _ = stopped.await;
         }));
         Served { addr, stop, server }
@@ -262,9 +262,8 @@ fn last() -> String {
 
 /// An answer of each kind, to a request of each kind, is the same bytes from Corten's connection
 /// as from hyper's: the status line, each header's name, value and place, how the body is framed
-/// and what closes the connection. Only the `Date` is left out. The requests with a body are read
-/// and answered by Corten's connection, as are the HTTP/1.0 ones that keep it. The request that
-/// asks to switch is hyper's on both, behind the answers of Corten's own.
+/// and what closes the connection. Only `Date` is left out. The cases include request bodies,
+/// kept HTTP/1.0 connections and an unused upgrade offer.
 #[tokio::test]
 async fn an_answer_is_hypers_byte_for_byte() {
     let hyper = Served::start(App::new(routes()), false).await;
@@ -709,8 +708,8 @@ async fn an_http_1_0_client_keeps_its_connection_only_if_it_asks() {
 
 const KEEP_10: &str = "GET / HTTP/1.0\r\nConnection: Keep-Alive\r\n\r\n";
 
-/// Neither a repeated token nor a look-alike hands the socket to hyper. Check each head whole
-/// and across every cut, and count handlers as well as replies to the pipelined request.
+/// An exact `keep-alive` token keeps an HTTP/1.0 connection unless `close` is present; a
+/// look-alike does not. Check each head whole and split, counting handlers as well as replies.
 #[tokio::test(start_paused = true)]
 async fn http_1_0_tokens_keep_the_native_connection() {
     for (lines, kept) in [
@@ -1551,7 +1550,7 @@ async fn a_pipeline_is_bounded_by_answers_and_bytes() {
                 }
                 Ok(Response::new(Body::from("h".repeat(long))))
             });
-            crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
+            crate::watch::Answer { inner, watch: None, connect: false }
         }
     }
     /// How many handlers ran and the size of each write, by the time nothing can wake the
@@ -1813,7 +1812,7 @@ async fn pipelined_handlers_wait_for_each_flush_in_strict_mode() {
                     async { "ok" }
                 }
             };
-            let app = App::new(Routes::from(Table::new().route("/", get(answer)))).own_http1(own).strict_pipelining(strict);
+            let app = App::new(Routes::from(Table::new().route("/", get(answer)))).test_connection(own).strict_pipelining(strict);
             let (mut client, stop, server) = piped_pipeline(app, &writes);
             let input = GET.repeat(REQUESTS - 1) + &format!("GET / HTTP/1.1\r\n{HOST}connection: close\r\n\r\n");
             client.write_all(input.as_bytes()).await.unwrap();
@@ -1902,7 +1901,7 @@ async fn strict_pipelining_waits_for_a_pending_flush_after_an_upload_ends() {
             }
         };
         let table = Table::new().route("/", get(answer).post(upload));
-        let app = App::new(Routes::from(table)).own_http1(own).strict_pipelining(true);
+        let app = App::new(Routes::from(table)).test_connection(own).strict_pipelining(true);
         let (mut client, stop, server) = piped_pipeline(app, &writes);
         client.write_all(format!("{GET}POST / HTTP/1.1\r\n{HOST}content-length: 1\r\n\r\n").as_bytes()).await.unwrap();
         let wire = several(&mut client, 2).await;
@@ -1967,7 +1966,7 @@ async fn strict_pipelining_waits_for_the_final_flush_after_100_continue() {
         }
     };
     let table = Table::new().route("/", get(answer).post(upload));
-    let app = App::new(Routes::from(table)).own_http1(true).strict_pipelining(true);
+    let app = App::new(Routes::from(table)).strict_pipelining(true);
     let (mut client, stop, server) = piped_pipeline(app, &writes);
     client
         .write_all(format!("{GET}POST / HTTP/1.1\r\n{HOST}content-length: 5\r\nexpect: 100-continue\r\n\r\n").as_bytes())
@@ -2140,7 +2139,7 @@ async fn a_reset_is_seen_before_resuming_a_handler_or_body() {
                 };
                 Ok::<_, std::convert::Infallible>(Response::new(body))
             });
-            crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
+            crate::watch::Answer { inner, watch: None, connect: false }
         });
         let mut serving = std::pin::pin!(crate::h1::serve(io, service, HTTP, Some(Duration::from_secs(30)), false, &ending));
         assert!(poll_once(serving.as_mut()).await.is_pending());
@@ -2168,7 +2167,7 @@ async fn a_waiting_handler_checks_for_eof_after_dropping_its_buffered_body() {
                 drop(request);
                 writes.lock().unwrap().reset = reset;
                 let inner = std::future::pending::<Result<Response, std::convert::Infallible>>();
-                crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
+                crate::watch::Answer { inner, watch: None, connect: false }
             });
             let ending = AtomicBool::new(false);
             let quiet = Duration::from_millis(100);
@@ -2232,7 +2231,7 @@ async fn an_upload_reset_reaches_the_body_reader_but_its_answer_is_not_started()
                 std::task::Poll::<Option<Result<Bytes, std::io::Error>>>::Pending
             }))))
         });
-        crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
+        crate::watch::Answer { inner, watch: None, connect: false }
     });
     let ending = AtomicBool::new(false);
     let mut serving = std::pin::pin!(crate::h1::serve(io, service, HTTP, None, false, &ending));
@@ -2472,7 +2471,7 @@ async fn a_closing_connection_waits_only_when_input_has_arrived() {
                 released.await.unwrap();
                 Ok::<_, std::convert::Infallible>(Response::new(Body::from("closing")))
             });
-            crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
+            crate::watch::Answer { inner, watch: None, connect: false }
         });
         let ending = AtomicBool::new(false);
         let mut serving = std::pin::pin!(crate::h1::serve(io, service, HTTP, None, false, &ending));
@@ -2521,7 +2520,7 @@ async fn a_pipeline_resumes_only_after_the_blocked_flush_completes() {
             }
             Ok::<_, std::convert::Infallible>(Response::new(Body::empty()))
         });
-        crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
+        crate::watch::Answer { inner, watch: None, connect: false }
     });
     PARSED.set(0);
     let mut serving = std::pin::pin!(crate::h1::serve(io, service, HTTP, None, false, &ending));
@@ -2581,7 +2580,7 @@ async fn a_flush_while_the_sixteenth_requests_body_waits_controls_the_next_batch
                 }
                 Ok::<_, std::convert::Infallible>(Response::new(Body::empty()))
             });
-            crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
+            crate::watch::Answer { inner, watch: None, connect: false }
         });
         PARSED.set(0);
         let mut serving = std::pin::pin!(crate::h1::serve(io, service, HTTP, None, false, &ending));
@@ -2741,7 +2740,7 @@ async fn answers_made_are_sent_before_the_connection_closes() {
 /// What a handler puts in an answer cannot end a line of its head, or the head. A value or a
 /// name with a CR, an LF or a NUL is refused where the handler makes it, by `http`'s own types,
 /// which every byte of a head passes before it is written. What the client sent to be reflected
-/// is in no line of the answer, and the answer is hyper's.
+/// is in no line of the answer, and Corten's answer matches the reference.
 #[tokio::test]
 async fn a_handler_cannot_split_an_answer() {
     static REFUSED: AtomicUsize = AtomicUsize::new(0);
@@ -2828,7 +2827,7 @@ impl tower_service::Service<Request<Body>> for Hi {
     fn call(&mut self, _: Request<Body>) -> Self::Future {
         self.0.fetch_add(1, SeqCst);
         let inner = std::future::ready(Ok(Response::new(Body::from("hi"))));
-        crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
+        crate::watch::Answer { inner, watch: None, connect: false }
     }
 }
 
@@ -2836,7 +2835,7 @@ impl tower_service::Service<Request<Body>> for Hi {
 const KEPT_POST_10: &str = "POST /read HTTP/1.0\r\nhost: localhost\r\nconnection: keep-alive\r\ncontent-length: 5\r\n\r\nhello";
 
 /// All former handoff reasons go through the ordinary listener. The thread-local counter
-/// observes the actual hyper constructor, with a switch-off connection as a positive control.
+/// stays unchanged there and increments for the test reference as a positive control.
 #[tokio::test]
 async fn own_http_1_never_constructs_a_hyper_connection() {
     use crate::app::HYPER_CONNECTIONS;
@@ -2860,8 +2859,8 @@ async fn own_http_1_never_constructs_a_hyper_connection() {
     assert_eq!(HYPER_CONNECTIONS.get(), before + 1);
 }
 
-/// A request with a body, of either framing, with `Expect` or on HTTP/1.0, is not hyper's: the
-/// connection answers it, and is not handed over.
+/// Corten answers requests with either body framing, with `Expect`, or on HTTP/1.0, without
+/// switching protocols.
 #[tokio::test(start_paused = true)]
 async fn a_request_with_a_body_is_not_hypers() {
     let with = |line: &str, body: &str| format!("POST /read HTTP/1.1\r\n{HOST}{line}\r\n\r\n{body}");
@@ -2886,7 +2885,7 @@ async fn a_request_with_a_body_is_not_hypers() {
                 String::from_utf8(got).unwrap()
             };
             let (handed, got) = tokio::join!(serving, asking);
-            assert!(handed.is_none(), "{request:?}: the connection is not hyper's");
+            assert!(handed.is_none(), "{request:?}: the connection did not switch");
             let answered: Vec<u16> = statuses(&got).into_iter().filter(|status| *status != 100).collect();
             assert_eq!(answered.len(), handled.load(SeqCst), "{request:?}: {got}");
             assert!(!answered.is_empty() && answered.iter().all(|status| *status == 200), "{request:?}: {got}");
@@ -3657,7 +3656,7 @@ impl<F: FnMut(Request<Body>) -> Response> tower_service::Service<Request<Body>> 
 
     fn call(&mut self, req: Request<Body>) -> Self::Future {
         let inner = std::future::ready(Ok((self.0)(req)));
-        crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
+        crate::watch::Answer { inner, watch: None, connect: false }
     }
 }
 
@@ -3718,7 +3717,7 @@ async fn the_buffer_of_answers_holds_what_is_unsent_and_no_more() {
     };
     let both = async { tokio::join!(serving, asking) };
     let (handed, (each, unread)) = tokio::time::timeout(Duration::from_secs(60), both).await.expect("the client is done");
-    assert!(handed.is_none(), "no request here is hyper's");
+    assert!(handed.is_none(), "no request here switches");
     assert_eq!(handled.load(SeqCst), 1 + unread + ROUNDS, "every request was answered");
     let (most, room) = OUT.get();
     assert!(most >= 4_000, "answers waited in the buffer for their client: {most} bytes at the most");
@@ -4144,7 +4143,7 @@ async fn a_head_that_comes_a_byte_a_read_is_copied_a_bounded_number_of_times() {
     MOVED.set((0, 0));
     let serving = crate::h1::serve(io, Hi(handled.clone()), OwnHttp1 { head: 256 * 1024, ..HTTP }, None, false, &ending);
     let handed = tokio::time::timeout(Duration::from_secs(300), serving).await.expect("the head is read and answered");
-    assert!(handed.is_none(), "no request here is hyper's");
+    assert!(handed.is_none(), "no request here switches");
     let answers = String::from_utf8(output.lock().unwrap().clone()).unwrap();
     assert_eq!((handled.load(SeqCst), statuses(&answers)), (1, vec![200]), "{answers}");
     let (moves, copied) = MOVED.get();
@@ -4202,6 +4201,23 @@ async fn an_answers_trailers_are_dropped_and_its_trailer_line_with_them() {
     }
     hyper.stop().await;
     own.stop().await;
+}
+
+/// Hyper's reference writes the response's custom reason phrase; Corten writes the status's own.
+#[tokio::test]
+async fn an_answer_uses_the_status_codes_standard_reason_phrase() {
+    let answer = || async {
+        let mut response = Response::new(Body::from("hi"));
+        response.extensions_mut().insert(hyper::ext::ReasonPhrase::from_static(b"Custom Reason"));
+        response
+    };
+    let request = format!("GET / HTTP/1.1\r\n{HOST}connection: close\r\n\r\n");
+    for (own, expected) in [(false, "HTTP/1.1 200 Custom Reason"), (true, "HTTP/1.1 200 OK")] {
+        let served = Served::start(App::new(Routes::from(Table::new().route("/", get(answer)))), own).await;
+        let wire = served.closed(&request).await;
+        served.stop().await;
+        assert_eq!(wire.split_once("\r\n").unwrap().0, expected, "{wire}");
+    }
 }
 
 /// How long the handlers and the streamed body of [`half_closing_app`] wait: long enough that a
@@ -4400,7 +4416,7 @@ async fn a_half_close_keeps_a_quiet_bound_without_a_send_timeout() {
                 let body = Body::from_stream(futures_util::stream::pending::<Result<Bytes, std::io::Error>>());
                 Ok::<_, std::convert::Infallible>(Response::new(body))
             });
-            crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
+            crate::watch::Answer { inner, watch: None, connect: false }
         });
         let ending = AtomicBool::new(false);
         let mut serving = std::pin::pin!(crate::h1::serve(io, service, HTTP, None, false, &ending));
@@ -4433,8 +4449,7 @@ fn served_without_a_clock(app: App) -> (std::net::SocketAddr, tokio::sync::onesh
         runtime.block_on(async move {
             let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
             listening.send(listeners[0].local_addr().unwrap()).unwrap();
-            let _server =
-                tokio::spawn(crate::app::run(listeners, crate::app::plain, app.own_http1(true), std::future::pending()));
+            let _server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, std::future::pending()));
             let _ = stopped.await;
         });
         crate::h1::CLOCKLESS.get()
@@ -4648,7 +4663,7 @@ async fn a_handler_that_reads_its_upload_through_a_set_is_given_the_read_error()
             *seen.lock().unwrap() = reads.next().await;
             Ok::<_, std::convert::Infallible>(Response::new(Body::from("read")))
         });
-        crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
+        crate::watch::Answer { inner, watch: None, connect: false }
     });
     let ending = AtomicBool::new(false);
     let mut serving = std::pin::pin!(crate::h1::serve(io, service, HTTP, None, false, &ending));
@@ -4889,7 +4904,7 @@ async fn an_upload_read_past_the_header_timeout_closes_as_main_does(dropped: boo
         });
         let inner = std::future::ready(Ok::<_, std::convert::Infallible>(Response::new(Body::from("made"))));
         let head = watch.busy();
-        crate::watch::Answer { inner, watch: Some((watch.clone(), head)), connect: false, hyper_offer: () }
+        crate::watch::Answer { inner, watch: Some((watch.clone(), head)), connect: false }
     });
     let ending = AtomicBool::new(false);
     let serving = crate::h1::serve(io, service, HTTP, send, false, &ending);
@@ -4971,7 +4986,7 @@ async fn a_live_upload_gets_a_visible_failure_at_the_discard_cap_but_can_wait_ju
                 waiting.await.unwrap();
                 Ok::<_, std::convert::Infallible>(Response::new(Body::from("slow")))
             });
-            crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
+            crate::watch::Answer { inner, watch: None, connect: false }
         });
         let server = tokio::spawn(async move {
             assert!(crate::h1::serve(io, service, HTTP, Some(Duration::from_secs(1)), false, &AtomicBool::new(false))
@@ -5046,7 +5061,7 @@ async fn a_waiting_request_does_not_split_the_malformed_head_behind_it() {
             released.await.unwrap();
             Ok::<_, std::convert::Infallible>(Response::new(Body::from("first")))
         });
-        crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
+        crate::watch::Answer { inner, watch: None, connect: false }
     });
     let ending = AtomicBool::new(false);
     let mut serving = std::pin::pin!(crate::h1::serve(io, service, HTTP, None, false, &ending));
@@ -5630,7 +5645,7 @@ async fn a_connection_over_a_wrapped_io_answers_as_a_plain_one_does() {
         let addr = listeners[0].local_addr().unwrap();
         let step = |tcp: TcpStream| std::future::ready(Ok::<_, std::convert::Infallible>((super::server::Held::unseen(tcp), ())));
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-        let server = tokio::spawn(crate::app::run(listeners, step, App::new(routes()).own_http1(own), async {
+        let server = tokio::spawn(crate::app::run(listeners, step, App::new(routes()).test_connection(own), async {
             let _ = stopped.await;
         }));
         let mut got = Vec::new();
@@ -5643,8 +5658,8 @@ async fn a_connection_over_a_wrapped_io_answers_as_a_plain_one_does() {
         assert_eq!(statuses(&all), [200; 8], "own: {own}: {all:.300}");
         assert_eq!(all.matches("\r\n\r\nread 5").count(), 3, "own: {own}: each body was read once");
         got.push(dateless(&all));
-        // One request at a time: a request without a body, one with, the one that makes the
-        // connection hyper's, and one of each behind it.
+        // One request at a time: one without a body, one with, a kept HTTP/1.0 POST, then
+        // another of each.
         let mut client = TcpStream::connect(addr).await.unwrap();
         for request in [GET, post.as_str(), KEPT_POST_10, GET, post.as_str()] {
             client.write_all(request.as_bytes()).await.unwrap();
@@ -5709,7 +5724,7 @@ async fn the_most_read_behind_a_given_up_upload_is_its_first_reads_and_the_disca
     let service = tower::service_fn(|request: Request<Body>| {
         drop(request);
         let inner = Box::pin(std::future::pending::<Result<Response<Body>, std::convert::Infallible>>());
-        crate::watch::Answer { inner, watch: None, connect: false, hyper_offer: () }
+        crate::watch::Answer { inner, watch: None, connect: false }
     });
     let ending = AtomicBool::new(false);
     let serving =

@@ -134,7 +134,7 @@ impl Server {
         let stopped = async {
             let _ = stopped.await;
         };
-        let app = app.own_http1(own);
+        let app = app.test_connection(own);
         let task = if let Some(flush) = flush {
             let wrap = move |io| {
                 std::future::ready(Ok::<_, std::convert::Infallible>((
@@ -1389,7 +1389,7 @@ async fn per_core_serves_connect_tunnels_on_both_connections() {
         let addr = listener.local_addr().unwrap();
         // Which connection handed the tunnel off, as the stream itself says.
         let (seen, mut handed) = mpsc::unbounded_channel();
-        let app = App::new(Routes::new()).per_core().own_http1(own).connect(move |mut req| {
+        let app = App::new(Routes::new()).per_core().test_connection(own).connect(move |mut req| {
             let seen = seen.clone();
             async move {
                 assert!(super::server::on_per_core_worker());
@@ -1819,11 +1819,11 @@ async fn closing_a_refused_tunnel_offer_releases_its_live_hyper_receiver() {
     assert!(head(&mut peer).await.starts_with("HTTP/1.1 101 "));
     let mut req = Request::connect("localhost:443").body(Body::empty()).unwrap();
     req.extensions_mut().insert(handles.try_recv().unwrap());
-    let offer = crate::upgrade::HyperOffer::for_request(&mut req, true).unwrap();
+    let offer = crate::upgrade::oracle::HyperOffer::for_request(&mut req, true).unwrap();
     let retained = req.extensions().clone();
     drop(req);
     let mut refusal = StatusCode::FORBIDDEN.into_response();
-    assert!(!crate::upgrade::finish_hyper_connect(Some(&offer), ::http::Version::HTTP_11, &mut refusal));
+    assert!(!crate::upgrade::oracle::finish_hyper_connect(Some(&offer), ::http::Version::HTTP_11, &mut refusal));
     assert!(
         tokio::time::timeout(Duration::from_millis(10), peer.read_u8()).await.is_err(),
         "the receiver still owns the open transport"
@@ -2225,8 +2225,8 @@ async fn stalled_switch(own: bool, mode: u8, path: &str, fields: &str, body: &st
 /// chunked body the handler read. Where the handler dropped a body hyper could not drain in its
 /// one attempt (a chunked one, or one of a length whose bytes have not all come), hyper ends its
 /// HTTP connection, and hands over the socket, while the 101 still waits: the work starts early,
-/// and over a transport whose writes waited, the 101 hyper still held is never sent
-/// (`docs/design.md#limit-protocol-switch`). This records hyper's connection as it is.
+/// and over a transport whose writes waited, the 101 hyper still held is never sent. This
+/// records hyper's connection as it is (`docs/design.md#choice-own-http1`, Revisit when).
 #[tokio::test(start_paused = true)]
 async fn a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection() {
     let switched = |got: &[u8]| got.starts_with(b"HTTP/1.1 101 ") && got.ends_with(b"\r\n\r\nswitched");
@@ -2636,7 +2636,7 @@ async fn access_logging_counts_a_switch_once_on_each_connection() {
     let (mut expected, mut switches) = (0, 0);
     for (own, data) in [(false, false), (false, true), (true, false), (true, true)] {
         let route = get(|upgrade: Upgrade| async move { upgrade.switch(HeaderMap::new(), |_, _| async {}) });
-        let app = routes(Table::new().route("/switch", route)).access_log(true).own_http1(own);
+        let app = routes(Table::new().route("/switch", route)).access_log(true).test_connection(own);
         let (connect, accepted) = mpsc::unbounded_channel();
         let (stop, stopped) = oneshot::channel::<()>();
         let stopped = async {

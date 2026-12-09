@@ -381,17 +381,15 @@ async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunke
         answer(format!("{method} {path} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n{lines}\r\n{body}"))
     };
 
-    let own = std::env::var_os("CORTEN_TEST_OWN_HTTP1").as_deref() == Some(std::ffi::OsStr::new("1"));
-    let ended = |stays_on_own| if own && stays_on_own { OWN_ENDED } else { HYPER_ENDED };
     // A length of zero, with `Expect` or without, frames no body, and stays on Corten's own.
-    for (method, lines, stays_on_own) in [
-        ("GET", "", true),
-        ("POST", "content-length: 0\r\n", true),
-        ("POST", "content-length: 0\r\nexpect: 100-continue\r\n", true),
-        ("DELETE", "", true),
+    for (method, lines) in [
+        ("GET", ""),
+        ("POST", "content-length: 0\r\n"),
+        ("POST", "content-length: 0\r\nexpect: 100-continue\r\n"),
+        ("DELETE", ""),
     ] {
         let got = ask(method, "/told", lines, "").await;
-        assert!(got.starts_with("HTTP/1.1 200") && got.ends_with(ended(stays_on_own)), "{method} with {lines:?}: {got}");
+        assert!(got.starts_with("HTTP/1.1 200") && got.ends_with(OWN_ENDED), "{method} with {lines:?}: {got}");
         let got = ask(method, "/none", lines, "").await;
         assert!(got.starts_with("HTTP/1.1 200") && got.ends_with("Some(0)"), "{method} with {lines:?}, no byte allowed: {got}");
     }
@@ -400,21 +398,20 @@ async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunke
     // A request that asks to switch protocols has no body either, and still brings what switches.
     let got =
         answer("GET /told HTTP/1.1\r\nhost: localhost\r\nconnection: close, Upgrade\r\nupgrade: websocket\r\n\r\n".into()).await;
-    let switching = if own { OWN_ENDED.to_owned() } else { HYPER_ENDED.replace("switches false", "switches true") };
-    assert!(got.starts_with("HTTP/1.1 200") && got.ends_with(&switching), "{got}");
+    assert!(got.starts_with("HTTP/1.1 200") && got.ends_with(OWN_ENDED), "{got}");
     // A CONNECT also has no body, but neither connection exposes hyper's unchecked upgrade.
     let got = ask("CONNECT", "/refused", "", "").await;
-    assert!(got.starts_with("HTTP/1.1 403") && got.ends_with(ended(true)), "{got}");
+    assert!(got.starts_with("HTTP/1.1 403") && got.ends_with(OWN_ENDED), "{got}");
     // Without a length or a request to keep the connection, HTTP/1.0 stays on Corten's own.
     let got = answer("GET /told HTTP/1.0\r\nhost: localhost\r\n\r\n".into()).await;
-    assert!(got.starts_with("HTTP/1.0 200") && got.ends_with(ended(true)), "{got}");
+    assert!(got.starts_with("HTTP/1.0 200") && got.ends_with(OWN_ENDED), "{got}");
     // The connection goes on to its next request.
     let got = answer(
         "GET /told HTTP/1.1\r\nhost: localhost\r\n\r\nGET /told HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n".into(),
     )
     .await;
     assert_eq!(got.matches("HTTP/1.1 200").count(), 2, "{got}");
-    assert_eq!(got.matches(ended(true)).count(), 2, "{got}");
+    assert_eq!(got.matches(OWN_ENDED).count(), 2, "{got}");
 
     // Chunked, the end of the body is in the body: nothing is known of it until it is read.
     const OPEN: &str = "ended false, length None, whole false, Body(..), keeps a stream, switches false; read";
@@ -439,8 +436,7 @@ async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunke
     assert!(got.starts_with("HTTP/1.0 200") && got.ends_with(sized), "{got}");
     // A length on a request that asks to switch protocols is a body to read, like any other.
     let got = ask("POST", "/told", "connection: Upgrade\r\nupgrade: websocket\r\ncontent-length: 2\r\n", "hi").await;
-    let expected = if own { sized.to_owned() } else { sized.replace("switches false", "switches true") };
-    assert!(got.starts_with("HTTP/1.1 200") && got.ends_with(&expected), "{got}");
+    assert!(got.starts_with("HTTP/1.1 200") && got.ends_with(sized), "{got}");
 
     stop.send(()).unwrap();
     server.await.unwrap().unwrap();
