@@ -507,7 +507,9 @@ struct Conn<I> {
     /// while they are held ([`Conn::drop_empty_lines`]).
     limit: usize,
     /// Answers written and not yet sent; the first `sent` bytes have gone to the IO. Kept from
-    /// one answer to the next with the room they made it take, up to [`OUT_KEPT`] (`Conn::rest`).
+    /// one answer to the next with the room they made it take, up to [`OUT_KEPT`], except that a
+    /// starting-size buffer with nothing queued goes to the thread's spare while the connection
+    /// waits (`Conn::rest`).
     out: Out,
     sent: usize,
     /// A body piece too large to copy, sent after `out` and followed by `after` (a chunk's end).
