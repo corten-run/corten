@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { inspectBrowserParticipants } from "./host-lifetime.mjs";
+import { captureBrowserParticipant, inspectBrowserParticipants } from "./host-lifetime.mjs";
 import { fixture, missing, stat } from "./test-fixtures/host-lifetime-observer.mjs";
 
 const id = "4f".repeat(32), other = "5e".repeat(32), image = "sha256:" + "b".repeat(64);
@@ -446,6 +446,35 @@ test("an executable change in a slow first capture retains its original retry bu
     stage: "kernel-census", operation: "executable-recheck-inode", code: "ERR_ASSERTION",
   });
   assert.equal(run.inspections, 2);
+});
+
+test("a closing name recheck cannot inspect after the caller deadline expires during its pause", async (t) => {
+  const f = await fixture(t, [], true);
+  const startedAt = new Date(f.clock).toISOString(), deadline = f.clock + 300;
+  let reads = 0, inspections = 0, pauses = 0;
+  f.docker = (argv) => {
+    assert.deepEqual(argv.slice(-3), ["container", "inspect", id]);
+    inspections++;
+    return JSON.stringify([{ Id: id, Image: image, RestartCount: 0, State: { Status: "running",
+      Running: true, Pid: 5000, Paused: false, Restarting: false, OOMKilled: false, Dead: false,
+      ExitCode: 0, StartedAt: startedAt, FinishedAt: zero } }]);
+  };
+  f.override = (path) => {
+    if (path === "/sys/fs/cgroup" + scope(id) + "/cgroup.procs") return "5000\n";
+    if (path === "/proc/5000/cgroup") return "0::" + scope(id) + "\n";
+    if (path === "/proc/5000/stat") {
+      if (++reads === 4) f.clock = deadline - 20;
+      return stat(5000, renamed(reads));
+    }
+  };
+  Atomics.wait.mock.mockImplementationOnce(() => {
+    pauses++;
+    f.clock = deadline;
+    return "timed-out";
+  });
+  assert.throws(() => captureBrowserParticipant(id, new Map(), undefined, deadline), { code: "deadline-inspect" });
+  assert.equal(pauses, 1);
+  assert.equal(inspections, 1);
 });
 
 test("an impossible calendar start time is not startup evidence", async (t) => {

@@ -104,9 +104,9 @@ at most one second old. It takes the whole capture again. The 250 ms start
 budget counts from a closing name failure, or from the first capture's start
 for a census executable change. The closing name check can come late in an otherwise
 valid first capture, without leaving time under a budget started at the opening inspect.
-No new attempt starts outside the original one-second continuity window or an
-earlier caller deadline. These bounds restrict when an attempt may start; the
-existing sample deadline still applies to the capture itself. A capture admitted
+No new attempt starts one second or more after that participant's opening
+inspect. Where the caller supplies a sample deadline, as in the gated Browser
+observer, it still bounds the whole sample and every Docker call. A capture admitted
 after a recheck must have the same Docker start time, PID and kernel start time as
 the failed one, checked before its executables are pinned; a mismatch is a gap at
 `startup-recheck` and leaves no executable proof. Any other failure, an older,

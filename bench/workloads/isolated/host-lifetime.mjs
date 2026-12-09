@@ -438,7 +438,8 @@ export function captureBrowserParticipant(id, executables = new Map(), pending, 
   // Docker started within the continuity window is rechecked: the whole capture
   // is taken again. A closing name check can fail late in the first capture;
   // budget that recheck from the failure, not the opening inspect. Never
-  // start beyond the original sample window or accept a different process.
+  // start outside the participant's one-second window or accept a different
+  // process. An earlier caller deadline still bounds the Docker reads.
   const began = performance.now();
   let bound, failed, retryUntil;
   for (let attempts = 1; ; attempts++) {
