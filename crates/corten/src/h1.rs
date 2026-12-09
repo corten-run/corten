@@ -961,8 +961,10 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     }
 
     /// The connection waits for a request: what holds nothing and has more room than a waiting
-    /// connection keeps is given up ([`KEPT_READ`], [`OUT_KEPT`], [`LINES_KEPT`]). (While part of a
-    /// head waits for the rest, or an answer for its client to take it, that buffer stays.)
+    /// connection keeps is given up ([`KEPT_READ`], [`OUT_KEPT`], [`LINES_KEPT`]), and an empty
+    /// answer buffer still at [`OUT_FIRST`] goes to the thread's spare for the next writer. (While
+    /// part of a head waits for the rest, or an answer for its client to take it, that buffer
+    /// stays.)
     fn rest(&mut self) {
         self.inbox.settle();
         if self.indices.capacity() > LINES_KEPT {
