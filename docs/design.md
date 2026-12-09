@@ -3304,7 +3304,13 @@ rules something out.
     there); measured (with compiled lines kept in an ordered slice, a scope is 256 bytes with
     `types` and 248 without it. The tag byte still follows `own`, at offsets 249 and 241
     respectively. One `a_scope_s_layout` test run per feature set, x86-64 Linux, rustc 1.100.1,
-    test profile); value
+    test profile);
+    measured (deferring the native API policy at `c9f167d73f`
+    against `a756eddc09`: on the request-cost probe, the median of three instruction counts
+    fell from 16,142 to 14,530 on `get-own` and from 18,206 to 16,590 on `post-own`. Each
+    gained one allocation: a buffered answer carries the policy beside its bytes. On the
+    HttpArena fixture's kept GET connection this cost 56 more requested bytes per answer;
+    the kit's idle live bytes did not rise); value
     (one way to do each thing, Value 5, and good defaults with easy overrides,
     Value 7; one place that says what goes around a route, the stages or an unstaged route's lane,
     for 71 to 86 instructions that keep the route inside the bound below, Value 5 within Value 1).
@@ -3372,10 +3378,14 @@ rules something out.
     know of; or when leaving the search out saves `text-browser` fewer than about 150
     instructions (565 at `10bfc8a21`); or when a scope comes to be larger than it was before
     it kept what its lines say, or to keep that where a request reads nothing else, which
-    `a_scope_s_layout` fails on.
+    `a_scope_s_layout` fails on. Revisit deferring a private API answer's lines if the ordinary
+    router and native writer disagree on their order or bytes, a later stage needs to read a
+    deferred field, or the saved work no longer justifies the extra allocation.
 
-    Last checked: 2026-12-09, the scope layout with ordered lines at `a756eddc09`, all features
-    and no default features; 2026-11-26, the tag of an answer that took the pass at `10bfc8a21` against
+    Last checked: 2026-12-09, deferred policy at `c9f167d73f` against the ordered scope lines
+    at `a756eddc09` (the request-cost probe, HttpArena request shapes and wire comparison), and
+    the scope layout with ordered lines at `a756eddc09`, all features and no default features;
+    2026-11-26, the tag of an answer that took the pass at `10bfc8a21` against
     `e87ad02da`, instructions and allocations a request and idle memory by
     `bench/request-cost` (valgrind 3.24.0, rustc 1.100.0; no cycles), a scope's size and
     its fields' offsets on both, and the crate's tests against eleven ways of breaking it. Ten
