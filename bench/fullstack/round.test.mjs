@@ -1962,16 +1962,31 @@ syncBuiltinESMExports();`;
       assert.equal(readFileSync(remoteLog, "utf8"), done);
     });
     await t.test("the Fullstack archive must contain the same log the watch read", () => {
-      const collected = launch({ collect: true, log: done, fast: true, fake: { FAKE_ARCHIVE_LOG_REPLACE: "1" } });
+      const { argv, options } = prepare({ collect: true, log: done, fast: true, fake: { FAKE_ARCHIVE_LOG_REPLACE: "1" } });
+      const remoteResult = join(dirname(remoteProgress), "results", "r1");
+      const id = beginCount(remoteResult);
+      const file = join(root, "fresh.json");
+      writeFileSync(file, JSON.stringify({ "corten/json": countRows(1000) }));
+      admitCount(remoteResult, id, file, ["corten/json"], 3);
+      writeFileSync(join(remoteResult, "summary.json"), JSON.stringify({
+        countAdmission: countIdentity(readCount(remoteResult)),
+        instructions: { "corten/json": { user: 1000, kernel: 1000, kernelLoad: "second", runs: 3, failed: 0 } },
+      }));
+      writeFileSync(remoteProgress, `t boot ${id}\nt finished ${id}\n`);
+      assert.equal(checkCountCollection(remoteResult, id)?.id, id);
+      const collected = outcome(spawnSync(process.execPath, argv, { ...options, timeout: 120_000 }));
       assert.match(collected.stdout, /downloading the results/);
       assert.ok(collected.calls.some((c) => c.startsWith("scp ")), collected.stdout);
       assert.equal(readFileSync(remoteLog, "utf8"), "replaced log\n");
       assert.ok(!collected.deleted, collected.stdout);
       assert.match(collected.stderr, /archived Fullstack log differs from the watch/);
+      assert.match(collected.stdout + collected.stderr, /archive kept at/);
+      assert.ok(!existsSync(join(fullstack, "results", "r1")), "the count was published despite the changed log");
     });
     await t.test("a large Fullstack resume log is classified at its last boundary and archived whole", () => {
       const body = "2026-11-27T00:10:00Z " + "x".repeat(1400) + "\n";
-      const log = `${done}\n--- corten-bench standalone resume ---\n${body.repeat(1024)}2026-11-27T00:11:00Z current progress\n`;
+      const oldLine = "x".repeat(2 * 1024 * 1024) + " round failed\n";
+      const log = `${done}${oldLine}\n--- corten-bench standalone resume ---\n${body.repeat(1024)}2026-11-27T00:11:00Z current progress\n`;
       assert.ok(Buffer.byteLength(log) > 1024 * 1024);
       const { argv, options } = prepare({ collect: true, log, fast: true });
       argv.push("--stall", "0.00001");
@@ -1988,7 +2003,7 @@ syncBuiltinESMExports();`;
       assert.equal(restored.status, 0, restored.stderr);
       assert.equal(createHash("sha256").update(restored.stdout).digest("hex"), createHash("sha256").update(log).digest("hex"));
 
-      const latestFinish = [done, "\n--- corten-bench standalone resume ---\n", done, body.repeat(1024)].join("");
+      const latestFinish = [done, "\n--- corten-bench standalone resume ---\n", "x".repeat(65531), "all done\n", body.repeat(1024)].join("");
       const ready = prepare({ collect: true, log: latestFinish, fast: true });
       ready.argv.push("--stall", "0.00001");
       const finished = outcome(spawnSync(process.execPath, ready.argv, { ...ready.options, timeout: 120_000 }));

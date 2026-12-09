@@ -1515,8 +1515,9 @@ three runs:
    rather than collecting it as the resumed attempt's result, even if the unit reads inactive.
    The watcher, including a later `--collect`, classifies only the log after the latest
    boundary, or the whole log for older launchers without a boundary. It scans on the host
-   and returns a bounded preview and verdict, so a long retained log does not fill the
-   SSH output buffer. The archive still carries the complete log, including older attempts.
+   without keeping a whole line in memory and returns only a bounded preview and verdict,
+   so a long retained log does not fill the SSH output buffer. The archive still carries the
+   complete log, including older attempts.
    When the Fullstack unit has ended but its complete log cannot be read, the watcher
    exits 3 without downloading or destroying; a partial log cannot prove a finish.
    If the copy fails, no archive is transferred. Publication and deletion require a regular

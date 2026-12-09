@@ -586,33 +586,49 @@ async function reportRoundLog(/** @type {string} */ marker, /** @type {number} *
   const decoder = new StringDecoder("utf8");
   const preview = /** @type {string[]} */ ([]);
   let done = false, failed = false, rows = 0, first = true;
-  let pending = "";
-  const line = (/** @type {string} */ raw, /** @type {boolean} */ terminated) => {
+  const width = 512, overlap = "round failed".length - 1;
+  let prefix = "", suffix = "", oversized = false, lineDone = false, lineFailed = false;
+  const piece = (/** @type {string} */ raw) => {
     const text = raw.replaceAll("\r", "");
-    const boundary = !first && terminated && text === marker;
+    const room = width - prefix.length;
+    oversized ||= text.length > room;
+    prefix += text.slice(0, room);
+    const scan = suffix + text;
+    lineDone ||= scan.includes("all done");
+    lineFailed ||= scan.includes("round failed");
+    suffix = scan.slice(-overlap);
+  };
+  const line = (/** @type {boolean} */ terminated) => {
+    const boundary = !first && terminated && !oversized && prefix === marker;
     first = false;
     if (boundary) {
       done = failed = false;
       rows = 0;
-      return;
+    } else {
+      done ||= lineDone;
+      failed ||= lineFailed;
+      if (lineDone || lineFailed || /^\d{4}-|step failed|step \S+ skipped|browser suite|^\|/.test(prefix)) {
+        preview[rows++ % limit] = prefix;
+      }
     }
-    done ||= text.includes("all done");
-    failed ||= text.includes("round failed");
-    if (/^\d{4}-|step failed|step \S+ skipped|all done|round failed|browser suite|^\|/.test(text)) {
-      preview[rows++ % limit] = text.slice(0, 512);
+    prefix = suffix = "";
+    oversized = lineDone = lineFailed = false;
+  };
+  const scanChunk = (/** @type {string} */ text) => {
+    let start = 0, end;
+    while ((end = text.indexOf("\n", start)) !== -1) {
+      piece(text.slice(start, end));
+      line(true);
+      start = end + 1;
     }
+    piece(text.slice(start));
   };
   for await (const bytes of process.stdin) {
     hash.update(bytes);
-    const text = pending + decoder.write(bytes);
-    let start = 0, end;
-    while ((end = text.indexOf("\n", start)) !== -1) {
-      line(text.slice(start, end), true);
-      start = end + 1;
-    }
-    pending = text.slice(start);
+    scanChunk(decoder.write(bytes));
   }
-  line(pending + decoder.end(), false);
+  scanChunk(decoder.end());
+  line(false);
   for (let i = Math.max(0, rows - limit); i < rows; i++) console.log(preview[i % limit]);
   console.log(`log complete ${+done} ${+failed} ${rows} ${hash.digest("hex")}`);
 }
