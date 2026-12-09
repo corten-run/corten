@@ -71,6 +71,7 @@ export async function svgNavigation(browser, report = check, bundle) {
         part("xlink-region", `<svg><a id="owned-xlink" xlink:href="/items/current" data-nav${ownedMark}><text>Legacy</text></a></svg>`) +
         part("math-region", `<math><a id="owned-math" href="/items/current" data-nav${ownedMark}>Math</a></math>`);
       const body = `<h1>${written ? "Written" : path}</h1><a id="go" href="/items/current" data-no-prefetch>Item</a><a id="alias" href="/older/current" data-no-prefetch>Alias</a>
+        ${home ? '<form name="implementation"></form>' : ""}
         <form method="post" action="/write" data-patch><button>Save</button></form>
         <form method="post" action="/write-unmark" data-patch><button>Save without marks</button></form>
         <form method="post" action="/patch" data-patch><button>Patch</button></form>${patchPanel(false)}`;
@@ -102,6 +103,10 @@ export async function svgNavigation(browser, report = check, bundle) {
     const drawn = (/** @type {string} */ label) => page.waitForFunction((label) => document.querySelector("main h1")?.textContent === label, label);
     // The full-load fixture leaves foreignObject's link unmarked so only the runtime can mark it.
     const loaded = await state();
+    const shadowed = await page.evaluate(() => document.implementation instanceof HTMLFormElement);
+    report("a form named implementation does not stop the first snapshot",
+      shadowed && loaded.marks === "page - - page page page" && !errors.length,
+      JSON.stringify({ shadowed, marks: loaded.marks, errors }));
     report("full load ranks HTML and foreignObject HTML without touching app marks", loaded.marks === "page - - page page page" &&
       loaded.ownedMarks === "page page page page" && loaded.foreignHTML && !errors.length, JSON.stringify({ loaded, errors }));
 
