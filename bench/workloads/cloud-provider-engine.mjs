@@ -11,9 +11,11 @@ import { debuglog } from "node:util";
 import { url as inspectorUrl } from "node:inspector";
 import { controlCheckpoint, controlEnvironment } from "./cloud-transport.mjs";
 import { fleetCatalogCommand, fleetCatalogSlugs, providerCreateHost } from "./cloud-contract.mjs";
-import { catalogClosureDetails, providerBaseMode, providerDiagnostic, providerFailure, providerUserData, quarantineCensusTargets, unsentDelete } from "./cloud-options.mjs";
+import { readClosureDetails, providerBaseMode, providerDiagnostic, providerFailure, providerUserData, quarantineCensusTargets, unsentDelete } from "./cloud-options.mjs";
 
 const origin = "https://api.digitalocean.com";
+const accountRetryPauseMs = 100;
+const accountRetryErrors = new Set(["ECONNRESET", "EPIPE", "ETIMEDOUT"]);
 const stopped = (uncertain = false, diagnostic) => Object.assign(new Error("provider control failed; preserve state/evidence/host"),
   uncertain ? { controlUncertain: true } : {}, diagnostic ? { providerDiagnostic: diagnostic } : {});
 const refused = (diagnostic) => ({ status: 1, stdout: "", stderr: "", providerDiagnostic: diagnostic, error: stopped(false, diagnostic) });
@@ -62,10 +64,11 @@ async function placementCatalog(call) {
   return catalog;
 }
 // Private object identity, never a caller-supplied property or public diagnostic.
-const closedReads = new WeakMap(), settledAccountFailures = new WeakSet(), settledCatalogFailures = new WeakSet();
+const closedReads = new WeakMap(), settledAccountFailures = new WeakSet(), settledCatalogFailures = new WeakSet(), settledGetFailures = new WeakSet();
 const unsentDeletes = new WeakSet(), dispatchRefusals = new WeakSet();
 export const isSettledAccountFailure = (error) => settledAccountFailures.has(error);
 export const isSettledCatalogFailure = (error) => settledCatalogFailures.has(error);
+export const isSettledGetFailure = (error) => settledGetFailures.has(error);
 const diagnosticOption = /^--(?:inspect(?:-brk|-wait)?|trace-tls|tls-keylog|heapsnapshot-signal|heap-prof|cpu-prof|report-on-signal|report-on-fatalerror|report-uncaught-exception|trace-events-enabled|trace-event-categories|experimental-network-inspection)$/;
 function nodeOptionArgs(text) {
   // Match Node's ParseNodeOptionsEnvVar: spaces separate arguments outside
@@ -111,11 +114,11 @@ function readClock(clock) {
 }
 
 function restRequest({ method, path, credential, body, timeout, readDeadline = Infinity, now = Date.now, interrupted = () => false,
-  deleteProofExpiresAtMs, catalog = false, settleCatalog = false }, connect, resources) {
+  deleteProofExpiresAtMs, catalog = false, settleCatalog = false, settleGet = false }, connect, resources) {
   return new Promise((resolve, reject) => {
     let settled = false, informationSeen = false, connectEntered = false, sendEntered = false, req, timer, cancellation, failureDetail = "internal-refusal";
     const account = method === "GET" && path === "/v2/account";
-    const readCode = account ? "account-request" : catalog ? "catalog-request" : undefined;
+    const readCode = account ? "account-request" : catalog ? "catalog-request" : settleGet ? "get-request" : undefined;
     const diagnosticCode = method === "POST" && path === "/v2/droplets" ? "create-request" : readCode;
     const started = now(), expires = Math.min(started + timeout, readDeadline);
     if (readCode && !(started < expires)) {
@@ -137,12 +140,12 @@ function restRequest({ method, path, credential, body, timeout, readDeadline = I
     const complete = (proof) => {
       if (settled) return;
       settled = true; clearTimeout(timer); clearInterval(cancellation); resources.notify.delete(closed);
-      const { detail, result, reset } = outcome;
+      const { detail, result, retakeAccount } = outcome;
       if (detail) {
         const error = stopped(true, diagnosticCode ? { code: diagnosticCode, detail } : undefined);
         if (deleteProofExpiresAtMs !== undefined && method === "DELETE" && !sendEntered && !record.responseSeen
           && (!connectEntered || req instanceof ClientRequest && req.destroyed && !req.headersSent)) unsentDeletes.add(error);
-        if (proof) closedReads.set(error, { at: lastTime, reset });
+        if (proof) closedReads.set(error, { at: lastTime, retakeAccount });
         reject(error);
       } else {
         if (proof) closedReads.set(result, { at: lastTime });
@@ -154,7 +157,7 @@ function restRequest({ method, path, credential, body, timeout, readDeadline = I
       if (inTime() && !interrupted()) complete(true);
       else { if (!outcome.detail) outcome = { detail: "internal-refusal" }; complete(false); }
     };
-    const finish = (detail, result, reset = false) => {
+    const finish = (detail, result, retakeAccount = false) => {
       if (settled) return;
       if (outcome) {
         // Expiry/cancellation during closure must not turn a rejected read into
@@ -165,12 +168,12 @@ function restRequest({ method, path, credential, body, timeout, readDeadline = I
         }
         return;
       }
-      outcome = { detail, result, reset };
+      outcome = { detail, result, retakeAccount };
       if (detail) {
         req?.destroy();
       }
       if (record.native && (account && !["internal-refusal", "connect", "deadline", "cancelled"].includes(detail)
-        || settleCatalog && catalogClosureDetails.includes(detail))) {
+        || (settleCatalog || settleGet) && readClosureDetails.includes(detail))) {
         resources.notify.add(closed); closed();
       } else complete(false);
     };
@@ -232,7 +235,7 @@ function restRequest({ method, path, credential, body, timeout, readDeadline = I
       if (account) req.once("information", () => { informationSeen = true; });
       req.on("error", (error) => finish("request-error", undefined,
         account && !outcome && record.native && !record.responseSeen && !informationSeen && Error.isError(error)
-          && Object.getOwnPropertyDescriptor(error, "code")?.value === "ECONNRESET"));
+          && accountRetryErrors.has(Object.getOwnPropertyDescriptor(error, "code")?.value)));
       const timerStart = now();
       if (readCode && !(timerStart < expires)) { finish("deadline"); return; }
       const remaining = Math.max(1, expires - timerStart);
@@ -275,18 +278,26 @@ export function createProviderEngine({ repo, spawn = spawnSync, connect = httpsR
   const nativeRequest = (options) => restRequest(options, connect, resources);
   request ??= (options) => options.method === "GET" && options.path === "/v2/account" ? requestAccount(options) : nativeRequest(options);
   async function requestAccount(options) {
-    try { return await nativeRequest(options); }
-    catch (error) {
-      const proof = closedReads.get(error);
-      if (!proof?.reset || unsafe || mutationPending) throw error;
-      // Spend the same command budget and keep the captured credential. No
-      // outward diagnostic can authorize a retry or stand in for native close.
-      try { await controlCheckpoint(interrupted); }
-      catch { throw stopped(true, providerFailure(error)); }
-      const current = options.now();
-      if (!(current >= proof.at && current < options.readDeadline))
-        throw stopped(true, providerFailure(error));
-      return nativeRequest({ ...options, timeout: Math.ceil(options.readDeadline - current) });
+    for (let attempt = 1; ; attempt++) {
+      try { return await nativeRequest(options); }
+      catch (error) {
+        const proof = closedReads.get(error);
+        if (attempt === 3 || !proof?.retakeAccount || unsafe || mutationPending) throw error;
+        // The private close proof, not the public diagnostic, authorizes a new
+        // GET with the same credential and command deadline.
+        const uncertain = () => stopped(true, providerFailure(error));
+        const current = options.now();
+        if (!(current >= proof.at && current < options.readDeadline) || interrupted()) throw uncertain();
+        if (options.readDeadline - current <= accountRetryPauseMs) throw error;
+        try {
+          await sleep(accountRetryPauseMs);
+          await controlCheckpoint(interrupted);
+        } catch { throw uncertain(); }
+        const next = options.now();
+        if (!(next >= current && next < options.readDeadline) || unsafe || mutationPending || resources.live.size)
+          throw uncertain();
+        options = { ...options, timeout: Math.ceil(options.readDeadline - next) };
+      }
     }
   }
   let credential, context;
@@ -315,7 +326,8 @@ export function createProviderEngine({ repo, spawn = spawnSync, connect = httpsR
   // engine's last await before the request: a throw refuses with nothing sent, and false is a
   // proof that expired, reported as unsent only where an unsent DELETE can be reported.
   return async (args, timeout = 60000, allowFail = false, deleteProofExpiresAtMs, _registration, guardDispatch) => {
-    const now = args?.[0] === "account" || args?.[1] === "placement" ? readClock(clock) : clock;
+    const get = args?.[0] === "compute" && args[1] === "droplet" && args[2] === "get";
+    const now = args?.[0] === "account" || args?.[1] === "placement" || get ? readClock(clock) : clock;
     const started = now(), deadline = started + timeout;
     assert.ok(Array.isArray(args) && args.at(-2) === "--context", "saved provider context required");
     if (args[2] === "create") assert.ok(host && args[7] === host.region, "provider create placement differs from authorized mode");
@@ -331,6 +343,7 @@ export function createProviderEngine({ repo, spawn = spawnSync, connect = httpsR
     // Only the launch worker can settle this failure. Read-only fleet previews
     // and a worker that attempted a mutation keep their existing refusal path.
     const settleCatalog = Boolean(host && createMode !== "legacy" && allowFail && !unsafe && !mutationStarted);
+    const settleGet = get && allowFail && !unsafe && !mutationPending;
     let requestEntered = false, posted;
     let code = "provider-command";
     let listTime = deadline - timeout;
@@ -364,13 +377,14 @@ export function createProviderEngine({ repo, spawn = spawnSync, connect = httpsR
         }
         assert.ok(fresh !== false, "current retirement proof expired");
       }
+      const observedRead = phase === "account" || phase === "catalog" || phase === "get" && settleGet;
       try { requestEntered = true; response = await request({ method, path, body, credential, timeout: remaining, interrupted,
-        ...(phase === "account" || phase === "catalog" ? { readDeadline: deadline, now } : {}),
+        ...(observedRead ? { readDeadline: deadline, now } : {}),
         ...(phase === "catalog" ? { catalog: true, settleCatalog } : {}),
+        ...(phase === "get" && settleGet ? { settleGet } : {}),
         ...(deleteProofExpiresAtMs === undefined ? {} : { deleteProofExpiresAtMs }) }); }
       catch (error) {
         if (reportUnsent && unsentDeletes.has(error)) throw error;
-        const observedRead = phase === "account" || phase === "catalog";
         const diagnostic = observedRead || phase === "create" ? providerFailure(error) : undefined;
         const failure = stopped(true, diagnostic?.code === `${phase}-request` ? diagnostic : undefined);
         if (observedRead && closedReads.has(error)) closedReads.set(failure, closedReads.get(error));
@@ -621,10 +635,12 @@ export function createProviderEngine({ repo, spawn = spawnSync, connect = httpsR
       const current = now();
       if (closedReads.has(error)) {
         const account = command[0] === "account";
-        if (!unsafe && !mutationPending && (account || command[1] === "placement" && settleCatalog)
+        const failures = account ? settledAccountFailures : command[1] === "placement" && settleCatalog ? settledCatalogFailures
+          : settleGet ? settledGetFailures : undefined;
+        if (!unsafe && !mutationPending && failures
           && current >= closedReads.get(error).at && current >= started && current < deadline && !interrupted()) {
           const failure = stopped(false, diagnostic);
-          (account ? settledAccountFailures : settledCatalogFailures).add(failure);
+          failures.add(failure);
           throw failure;
         }
         unsafe = true; throw stopped(true, diagnostic);

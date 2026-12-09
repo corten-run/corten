@@ -16,7 +16,7 @@ import { createProviderEngine } from "./cloud-engine-test-fixture.mjs";
 import { fleetPlan, preloginUserData, reservation, savedPlacement } from "./cloud-contract.mjs";
 import { groupNames } from "./registry.mjs";
 import { bootstrapReadScript, remoteFiles, sourceUrl } from "./cloud-remote.mjs";
-import { preloginUserDataFor, providerFailure } from "./cloud-options.mjs";
+import { preloginUserDataFor, providerFailure, unitQuery } from "./cloud-options.mjs";
 import { registration as streamRegistration } from "./test-fixtures/control-stream-fixture.mjs";
 import { controlRegistration, controlRequest, guardianSha256, guardianSource } from "./cloud-control-runtime.mjs";
 import { deploymentSha256 } from "./deployments.mjs";
@@ -1602,6 +1602,100 @@ test("Browser marker recovery binds a fresh descendant approval and does not dis
   assert.deepEqual(readFileSync(h.statePath), state);
 });
 
+for (const lastFault of ["replaced-lock", "unknown-exit"]) test(`settled Browser bootstrap recovery preserves exact custody (${lastFault})`, async (t) => {
+  const flags = { active: true }, g = groupProduction(t, flags, "fullstack-browser"), { h, deps, stdout } = g.p;
+  deps.compiler = () => true;
+  const launch = await g.approval(), spawn = deps.spawn, factory = deps.providerFactory;
+  const lock = join(h.local, "operation.lock");
+  let polls = 0, providerCalls = 0, launching = true, fault, checksWithPending = 0;
+  deps.spawn = (binary, argv, options) => {
+    if (binary === "ssh" && options.input?.endsWith(unitQuery(h.saved()) + "\n")) {
+      assert.ok(argv.includes("StrictHostKeyChecking=yes") && argv.includes("GlobalKnownHostsFile=none"));
+      polls++;
+      const { id } = h.saved().control.ledger.at(-1).request.invocation;
+      if (fault === "failed-exit") return { status: 1, stdout: "",
+        stderr: `CORTEN_CONTROL ${id} ${"d".repeat(64)}\nCORTEN_RESULT ${id} 1\n` };
+      if (fault === "unknown-exit") return { status: 255, stdout: "", stderr: "" };
+    }
+    return spawn(binary, argv, options);
+  };
+  deps.interrupted = () => {
+    if ((fault === "cancelled" || fault === "replaced-lock") && existsSync(h.statePath)
+      && h.saved().control.ledger.at(-1)?.localTerminal === false && ++checksWithPending === 2) {
+      // The first check sees the pending row in execute(); the second is
+      // inside the production dispatcher immediately before SSH.
+      if (fault === "cancelled") return true;
+      renameSync(lock, lock + ".held");
+      writeFileSync(lock, "competing owner\n");
+    }
+    return false;
+  };
+  deps.providerFactory = (options) => {
+    const run = factory(options);
+    return Object.assign((argv, ...rest) => {
+      providerCalls++;
+      if (launching && polls === 2 && argv[0] === "account") throw new Error("synthetic account stop");
+      return run(argv, ...rest);
+    }, { close: run.close });
+  };
+  await assert.rejects(productionMain(launch, deps), /synthetic account stop/);
+  launching = false;
+  const collect = [...g.p.args(), "--recover-settled-bootstrap"], count = providerCalls;
+  const preview = () => productionMain([...collect, "--print-approval"], deps);
+  await assert.rejects(preview(), /retained custody/);
+  assert.equal(existsSync(join(h.local, "operation.lock")), false);
+  const root = dirname(h.base);
+  unlinkSync(join(root, ".fleet-operation.lock"));
+  unlinkSync(join(dirname(root), continuationLock));
+  await assert.rejects(preview(), /merged repair controller required/);
+  flags.wrongHead = true;
+  deps.compiler = () => false; // Neither active nor terminal setup invokes native replay.
+  assert.equal(await preview(), 3);
+  const view = stdout.at(-1), bytes = readFileSync(h.statePath);
+  const apply = (hash = stdout.at(-1).approvalSha256) =>
+    productionMain([...collect, "--approve-reviewed-merged-ready", hash], deps);
+  assert.equal(view.recovery.policy, "failed-settled-bootstrap-only");
+  assert.equal(view.recovery.measuredCommit, commit);
+  assert.equal(view.recovery.invocation, h.saved().control.ledger.at(-1).request.invocation.id);
+  assert.equal(view.reservationSha256, digest(bytes));
+  assert.equal(view.launchHostKeySha256, digest(readFileSync(join(h.local, "known_hosts"))));
+  assert.match(view.declaration, /local-process-tree-gone/);
+  await assert.rejects(productionMain([...collect, "--approve-reviewed-merged-ready", "d".repeat(64)], deps), /exact action required/);
+  assert.equal(providerCalls, count);
+  assert.deepEqual(readFileSync(h.statePath), bytes);
+  fault = "cancelled";
+  await assert.rejects(apply(), /cancelled/);
+  assert.equal(checksWithPending, 2);
+  assert.equal(polls, 2);
+  assert.deepEqual(readFileSync(h.statePath), bytes, "a positively unsent probe leaves no row");
+  assert.equal(existsSync(lock), false);
+  fault = "failed-exit";
+  await assert.rejects(apply(), /settled bootstrap unit read failed/);
+  assert.equal(h.saved().control.ledger.at(-1).code, 1);
+  assert.equal(h.saved().control.ledger.at(-1).localTerminal, true);
+  assert.equal(await preview(), 3);
+  fault = undefined;
+  assert.equal(await apply(), 3);
+  assert.equal(polls, 4);
+  assert.equal(h.saved().preBootstrapTerminal, undefined);
+  assert.equal(await preview(), 3);
+  fault = lastFault; checksWithPending = 0;
+  if (fault === "replaced-lock") {
+    await assert.rejects(apply(), /lock.*(?:changed|replaced)/);
+    assert.equal(checksWithPending, 2);
+    assert.equal(polls, 4, "replaced lock refuses before SSH spawn");
+    assert.equal(readFileSync(lock, "utf8"), "competing owner\n");
+  } else {
+    await assert.rejects(apply(), /remote control completion uncertain/);
+    assert.equal(polls, 5);
+    assert.ok(existsSync(lock), "uncertain transport retains its lock");
+  }
+  assert.equal(h.saved().control.ledger.at(-1).localTerminal, false);
+  await assert.rejects(preview(), /exact pre-registration Browser custody/);
+  assert.equal(h.creates, 1);
+  assert.equal(h.deletes, 0);
+});
+
 async function absentBrowserLaunch(t) {
   const flags = { active: true }, { p, approval } = groupProduction(t, flags, "fullstack-browser");
   const { h, deps, stdout } = p;
@@ -1856,7 +1950,7 @@ for (const file of ["results.tgz", "failed-setup-host.json"]) {
 }
 
 test("an approved single-group POST uses the exact SSH policy already saved in the launch state", async (t) => {
-  for (const [group, policy, interval] of [["json-api", true, 10], ["fullstack-browser", "browser-5s", 5], ["catalog-page", undefined]]) {
+  for (const [group, policy, interval] of [["json-api", "browser-5s", 5], ["fullstack-browser", "browser-5s", 5], ["catalog-page", undefined]]) {
     const g = groupProduction(t, {}, group), { h, deps } = g.p, fake = deps.providerRequest, posts = [];
     deps.providerRequest = async (request) => {
       if (request.method !== "POST") return fake(request);

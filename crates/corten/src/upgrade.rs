@@ -20,8 +20,11 @@ use http::HeaderValue;
 use http::Method;
 use http::StatusCode;
 use http::Version;
-use hyper::upgrade::{OnUpgrade, Upgraded};
-use hyper_util::rt::TokioIo;
+#[cfg(test)]
+#[path = "upgrade_oracle.rs"]
+pub(crate) mod oracle;
+#[cfg(test)]
+use oracle::{HyperCommit, HyperRequest, OnUpgrade, TokioIo, TunnelHyper, Upgraded};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::{Abort, Error, Signal};
@@ -163,7 +166,9 @@ impl Upgrade {
             return Err(Error::corten("a switch from another site's page is refused, as a cross-site write is")
                 .with_status(StatusCode::FORBIDDEN));
         }
-        let on = parts.extensions.remove::<Native>().map(On::Native).or_else(|| {
+        let on = parts.extensions.remove::<Native>().map(On::Native);
+        #[cfg(test)]
+        let on = on.or_else(|| {
             let request = parts.extensions.remove::<HyperRequest>()?;
             Some(On::Hyper(request, parts.extensions.remove::<OnUpgrade>()?))
         });
@@ -277,8 +282,9 @@ impl Upgrade {
         let mut res = StatusCode::SWITCHING_PROTOCOLS.into_response();
         *res.headers_mut() = headers;
         let registered = match on {
+            #[cfg(test)]
             On::Hyper(request, on) => {
-                let start: StartHyper = Box::new(|on| {
+                let start: oracle::StartHyper = Box::new(|on| {
                     tokio::spawn(async move {
                         let Ok(upgraded) = on.await else { return };
                         work(Stream(StreamIo::Hyper(TokioIo::new(upgraded))), run).await;
@@ -312,6 +318,7 @@ where
 }
 
 enum On {
+    #[cfg(test)]
     Hyper(HyperRequest, OnUpgrade),
     Native(Native),
 }
@@ -319,9 +326,128 @@ enum On {
 impl On {
     fn wire_key(&self) -> Option<&WebSocketKey> {
         match self {
+            #[cfg(test)]
             Self::Hyper(request, _) => request.0.websocket_key.as_ref(),
             Self::Native(native) => native.0.websocket_key.as_ref(),
         }
+    }
+}
+
+/// Only the authority-form route gets this mark; a path route cannot open a tunnel.
+#[derive(Clone)]
+pub(crate) enum TunnelRoute {
+    Selected,
+    Admitted,
+}
+
+#[derive(Clone)]
+struct TunnelNative(Native);
+
+#[derive(Clone, Copy)]
+pub(crate) enum TunnelRefusal {
+    Content,
+    Continue,
+}
+
+impl TunnelRefusal {
+    pub(crate) fn response(self) -> Response {
+        match self {
+            Self::Content => crate::cache::unshared(StatusCode::BAD_REQUEST.into_response()),
+            Self::Continue => crate::cache::unshared(StatusCode::EXPECTATION_FAILED.into_response()),
+        }
+    }
+}
+
+/// A CONNECT has no content (RFC 9110 9.3.6). Any transfer coding or nonzero or invalid
+/// length is a 400 (RFC 9112 6.3, RFC 9110 15.5.1); the endpoint cannot honor a request for
+/// 100 Continue and answers 417 instead (RFC 9110 10.1.1 and 15.5.18).
+pub(crate) fn tunnel_framing(headers: &HeaderMap) -> Option<TunnelRefusal> {
+    if headers.contains_key(header::TRANSFER_ENCODING)
+        || headers.get_all(header::CONTENT_LENGTH).iter().any(|value| {
+            let digits = value.as_bytes();
+            digits.is_empty() || digits.iter().any(|&digit| digit != b'0')
+        })
+    {
+        Some(TunnelRefusal::Content)
+    } else if headers.get_all(header::EXPECT).iter().any(|value| crate::h1::head::has_token(value, "100-continue")) {
+        Some(TunnelRefusal::Continue)
+    } else {
+        None
+    }
+}
+
+/// Called at the tunnel endpoint, after policy and middleware, even when the handler does
+/// not take the socket. Check the wire framing as well as the headers a layer passed on;
+/// changing the headers cannot move the reader's HTTP boundary.
+pub(crate) fn admit_tunnel(req: &mut http::Request<impl Sized>) -> Result<(), TunnelRefusal> {
+    let native = req.extensions().get::<TunnelNative>();
+    let refusal = native.and_then(|offer| offer.0 .0.tunnel_refusal);
+    #[cfg(test)]
+    let hyper = req.extensions().get::<TunnelHyper>();
+    #[cfg(test)]
+    let refusal = refusal.or_else(|| hyper.and_then(|offer| offer.0 .0.tunnel_refusal));
+    let refusal = refusal.or_else(|| tunnel_framing(req.headers()));
+    if let Some(status) = refusal {
+        return Err(status);
+    }
+    if let Some(offer) = native {
+        offer.0 .0.admit();
+    }
+    #[cfg(test)]
+    if let Some(offer) = hyper.filter(|_| native.is_none()) {
+        offer.0 .0.admit();
+    }
+    req.extensions_mut().insert(TunnelRoute::Admitted);
+    Ok(())
+}
+
+/// Takes the socket of an [`App::connect`](crate::App::connect) request. Take the future
+/// before returning the response, then await it in the tunnel task, not in the handler.
+/// A non-success response or a closed connection fails the future. The stream retains
+/// the connection permit and includes any bytes read ahead.
+/// Use [`crate::draining`] to end long-running work at shutdown.
+pub fn on(req: &mut crate::http::Request) -> impl Future<Output = io::Result<Stream>> + use<> {
+    let mut native = None;
+    #[cfg(test)]
+    let mut hyper = None;
+    if matches!(req.extensions().get::<TunnelRoute>(), Some(TunnelRoute::Admitted)) {
+        if let Some(offer) = req.extensions_mut().remove::<TunnelNative>() {
+            let mut pending = offer.0 .0.pending.lock().expect("never poisoned");
+            if matches!(*pending, Pending::Admitted(())) {
+                let (send, take) = tokio::sync::oneshot::channel();
+                *pending = Pending::Work(Box::new(move |stream| {
+                    let _ = send.send(stream);
+                }));
+                native = Some(take);
+            }
+        }
+        #[cfg(test)]
+        if let Some(TunnelHyper(offer)) = req.extensions_mut().remove::<TunnelHyper>() {
+            let mut pending = offer.0.pending.lock().expect("never poisoned");
+            if let Pending::Admitted(handle) = &mut *pending {
+                if let Some(on) = handle.take() {
+                    let (send, take) = tokio::sync::oneshot::channel();
+                    *pending = Pending::Work((
+                        on,
+                        Box::new(|on| {
+                            let _ = send.send(on);
+                        }),
+                    ));
+                    hyper = Some(take);
+                }
+            }
+        }
+    }
+    async move {
+        if let Some(take) = native {
+            return take.await.map_err(io::Error::other);
+        }
+        #[cfg(test)]
+        if let Some(take) = hyper {
+            let on = take.await.map_err(io::Error::other)?;
+            return on.await.map(|io| Stream(StreamIo::Hyper(TokioIo::new(io)))).map_err(io::Error::other);
+        }
+        Err(io::Error::other("no CONNECT tunnel on this request"))
     }
 }
 
@@ -329,13 +455,10 @@ impl On {
 #[derive(Clone)]
 pub(crate) struct Native(Arc<Offer<Start>>);
 
-/// This request's offer on hyper's connection, which starts its work with hyper's upgrade.
-#[derive(Clone)]
-struct HyperRequest(Arc<Offer<HyperWork>>);
-
 /// The offer a [`Switch`] registered its work with.
 enum Registered {
     Native(Native),
+    #[cfg(test)]
     Hyper(HyperRequest),
 }
 
@@ -344,16 +467,13 @@ enum Registered {
 /// with the same lines and moves the whole extension map onto it has kept the helper's answer,
 /// since every line the rule names is compared on the final answer against the selection and
 /// against the request as it came over the wire ([`Offer::accepts`]); one that changes any of
-/// them starts nothing. A 101 with either connection's marker that does not commit its own
-/// request's switch is an empty 500 that closes, on both connections ([`has_commit`]). One that
+/// them starts nothing. A 101 with a helper's marker (Corten's, or in tests that of hyper's
+/// reference connection) that does not commit its own request's switch starts nothing and is
+/// replaced with a refusal ([`has_commit`]). One that
 /// carries its own connection's valid marker and also a marker of the other connection's kind
 /// commits by its own; the foreign marker authorizes nothing and starts nothing.
 #[derive(Clone)]
 struct Commit(Native, Selection, Subprotocol);
-
-/// [`Commit`] on hyper's connection.
-#[derive(Clone)]
-struct HyperCommit(HyperRequest, Selection, Subprotocol);
 
 /// The `Sec-WebSocket-Protocol` a [`Switch`] carried when it became a response: a WebSocket's
 /// final 101 must carry the same, as it must name the same `Upgrade` ([`Selection`]).
@@ -405,10 +525,11 @@ impl Selection {
     }
 }
 
-struct Offer<W> {
+struct Offer<W, H = ()> {
     protocols: Selection,
     websocket_key: Option<WebSocketKey>,
-    pending: Mutex<Pending<W>>,
+    tunnel_refusal: Option<TunnelRefusal>,
+    pending: Mutex<Pending<W, H>>,
 }
 
 /// A WebSocket handshake's fields as the request came over the wire.
@@ -451,11 +572,9 @@ impl WebSocketKey {
 }
 
 type Start = Box<dyn FnOnce(Stream) + Send>;
-type StartHyper = Box<dyn FnOnce(OnUpgrade) + Send>;
-type HyperWork = (OnUpgrade, StartHyper);
-
-enum Pending<W> {
-    Open,
+enum Pending<W, H> {
+    Open(H),
+    Admitted(H),
     Work(W),
     Closed,
 }
@@ -464,11 +583,22 @@ enum Pending<W> {
 /// Drop cancels it, so a stale upgrade cannot register or start work later.
 pub(crate) struct Offered {
     native: Native,
+    pub(crate) tunnel: bool,
     /// The client is still waiting for the connection to send 100 Continue.
     pub(crate) expects: bool,
 }
 
 impl Offered {
+    pub(crate) fn for_tunnel(extensions: &mut http::Extensions, refusal: Option<TunnelRefusal>) -> Self {
+        let native = Native(Arc::new(Offer::tunnel(refusal, ())));
+        extensions.insert(TunnelNative(native.clone()));
+        Self { native, expects: false, tunnel: true }
+    }
+
+    pub(crate) fn admitted(&self) -> bool {
+        matches!(*self.native.0.pending.lock().expect("never poisoned"), Pending::Admitted(_) | Pending::Work(_))
+    }
+
     #[cold]
     pub(crate) fn from_upgrade(headers: &HeaderMap, extensions: &mut http::Extensions, expects: bool) -> Option<Self> {
         if !connection_upgrades(headers) {
@@ -476,7 +606,7 @@ impl Offered {
         }
         let native = Native(Arc::new(Offer::new(headers)));
         extensions.insert(native.clone());
-        Some(Self { native, expects })
+        Some(Self { native, expects, tunnel: false })
     }
 
     pub(crate) fn selects(&self, res: &http::Response<crate::watch::Answered>) -> bool {
@@ -503,100 +633,36 @@ impl Drop for Offered {
     }
 }
 
-/// The end of a request's offer on hyper's connection that the future handing hyper its answer
-/// holds, as [`Offered`] is the own connection's. Dropped with that future, it drops the work
-/// and hyper's upgrade handle the request registered unless the final 101 started them, even
-/// if middleware kept the response's marker. A raw `OnUpgrade` stays on the request for an app
-/// that takes it, and is not checked here.
-pub(crate) struct HyperOffer(HyperRequest);
-
-impl HyperOffer {
-    /// Only a request hyper keeps an upgrade for has one; for any other this is one look at
-    /// extensions, which are empty.
-    #[inline]
-    pub(crate) fn for_request<B>(req: &mut http::Request<B>) -> Option<Self> {
-        if req.extensions().get::<OnUpgrade>().is_some() && req.method() == Method::GET {
-            Self::capture(req)
-        } else {
-            None
-        }
-    }
-
-    /// hyper keeps an upgrade for an HTTP/1.1 request with an `Upgrade` line whatever its
-    /// `Connection` says; the request offers a switch, as on the own connection
-    /// ([`Offered::from_upgrade`]), only if the `Connection` it came with names `upgrade`.
-    #[cold]
-    fn capture<B>(req: &mut http::Request<B>) -> Option<Self> {
-        if !connection_upgrades(req.headers()) {
-            return None;
-        }
-        let request = HyperRequest(Arc::new(Offer::new(req.headers())));
-        req.extensions_mut().insert(request.clone());
-        Some(Self(request))
-    }
-}
-
-impl Drop for HyperOffer {
-    fn drop(&mut self) {
-        drop(self.0 .0.close());
-    }
-}
-
-/// Whether a 101 carries a helper's marker of either connection: its access event waits for
-/// the connection, which sends it as this request's switch or replaces it ([`Commit`]).
+/// Whether a 101 carries a helper's marker (Corten's, or in tests that of hyper's reference
+/// connection): on HTTP/1.1 its access event waits for the connection, which sends it as this
+/// request's switch or replaces it ([`Commit`]).
 pub(crate) fn has_commit<B>(res: &http::Response<B>) -> bool {
-    res.extensions().get::<HyperCommit>().is_some() || res.extensions().get::<Commit>().is_some()
+    #[cfg(test)]
+    if res.extensions().get::<HyperCommit>().is_some() {
+        return true;
+    }
+    res.extensions().get::<Commit>().is_some()
 }
 
-/// At the final 101 on hyper's connection, as Corten's service hands it to hyper: the one place
-/// the helper's work is started there. A 101 that carries this request's marker and still
-/// selects what the helper selected starts it, waiting on hyper's upgrade, which yields the
-/// socket once hyper has sent the 101, and goes without a body, `Content-Length` or
-/// `Transfer-Encoding`, as on the own connection. One with a marker of either connection that does not
-/// becomes an empty 500 that closes, as on the own connection. Only a 101 with no marker at all
-/// (a raw hyper upgrade) is hyper's.
-#[cold]
-pub(crate) fn finish_hyper<B>(offer: Option<&HyperOffer>, res: &mut http::Response<B>, empty: impl FnOnce(&mut B))
-where
-    B: http_body::Body,
-{
-    let commit = res.extensions_mut().remove::<HyperCommit>();
-    if commit.is_none() && res.extensions().get::<Commit>().is_none() {
-        return;
-    }
-    let access = res.extensions_mut().remove::<crate::access::Deferred>();
-    let work = commit.and_then(|HyperCommit(request, selected, subprotocol)| {
-        offer.filter(|offer| Arc::ptr_eq(&offer.0 .0, &request.0) && request.0.accepts(res, &selected, &subprotocol))
-    });
-    if let Some(offer) = work {
-        // A 101 has no content (RFC 9110 15.2.2): a body and framing lines a layer gave it are not
-        // sent, as on the own connection, where hyper would write the length it was given.
-        let headers = res.headers_mut();
-        headers.remove(header::CONTENT_LENGTH);
-        headers.remove(header::TRANSFER_ENCODING);
-        empty(res.body_mut());
-        if let Pending::Work((on, start)) = offer.0 .0.close() {
-            start(on);
-        }
-    } else {
-        let headers =
-            [(header::CACHE_CONTROL, crate::cache::PRIVATE_NO_STORE), (header::CONNECTION, HeaderValue::from_static("close"))];
-        let (parts, _) = crate::cache::unshared((StatusCode::INTERNAL_SERVER_ERROR, headers).into_response()).into_parts();
-        *res.headers_mut() = parts.headers;
-        *res.extensions_mut() = parts.extensions;
-        *res.status_mut() = parts.status;
-        *res.version_mut() = parts.version;
-        empty(res.body_mut());
-        if access.is_none() {
-            tracing::warn!(target: "corten::h1", app_status = 101u16, wire_status = 500u16, "a 101 did not carry a valid switch for its current request");
+impl<W, H: Default> Offer<W, H> {
+    fn tunnel(tunnel_refusal: Option<TunnelRefusal>, handle: H) -> Self {
+        Self {
+            protocols: Selection::Lines(Vec::new()),
+            websocket_key: None,
+            tunnel_refusal,
+            pending: Mutex::new(Pending::Open(handle)),
         }
     }
-    if let Some(access) = access {
-        access.write(res);
-    }
-}
 
-impl<W> Offer<W> {
+    fn admit(&self) {
+        if self.tunnel_refusal.is_none() {
+            let mut pending = self.pending.lock().expect("never poisoned");
+            if let Pending::Open(handle) = &mut *pending {
+                *pending = Pending::Admitted(std::mem::take(handle));
+            }
+        }
+    }
+
     fn new(headers: &HeaderMap) -> Self {
         Self {
             protocols: Selection::from_headers(headers),
@@ -605,13 +671,14 @@ impl<W> Offer<W> {
                 accepted: OnceLock::new(),
                 subprotocols: headers.get_all(header::SEC_WEBSOCKET_PROTOCOL).iter().cloned().collect(),
             }),
-            pending: Mutex::new(Pending::Open),
+            tunnel_refusal: None,
+            pending: Mutex::new(Pending::Open(H::default())),
         }
     }
 
     fn register(&self, work: W) -> bool {
         let mut pending = self.pending.lock().expect("never poisoned");
-        if matches!(*pending, Pending::Open) {
+        if matches!(*pending, Pending::Open(_)) {
             *pending = Pending::Work(work);
             true
         } else {
@@ -619,7 +686,7 @@ impl<W> Offer<W> {
         }
     }
 
-    fn close(&self) -> Pending<W> {
+    fn close(&self) -> Pending<W, H> {
         std::mem::replace(&mut *self.pending.lock().expect("never poisoned"), Pending::Closed)
     }
 
@@ -803,7 +870,7 @@ fn rounds(state: &mut [u32; 5], words: &[u32; 20], k: u32, mix: impl Fn(u32, u32
 }
 
 /// The answer that switches the connection: a 101, from [`Upgrade::websocket`] or
-/// [`Upgrade::switch`]. On either connection its work starts only once the request's final
+/// [`Upgrade::switch`]. Its work starts only once the request's final
 /// response, after middleware, is this 101 and still selects what the helper selected:
 /// `websocket` alone for [`Upgrade::websocket`], and for [`Upgrade::switch`] the `Upgrade` the
 /// answer has when it is converted to a response (one set with [`Switch::header`] included). A
@@ -814,11 +881,8 @@ fn rounds(state: &mut [u32; 5], words: &[u32; 20], k: u32, mix: impl Fn(u32, u32
 /// replacing it with another response, starts nothing either. A rebuilt 101 that keeps every
 /// line and the extensions of this one is still this switch.
 ///
-/// The own connection ([`crate::App::own_http1`]) starts the work only once the 101 has gone
-/// through the transport. hyper's connection does too, except after a request body the handler
-/// dropped that hyper could not drain in its one attempt (a chunked one, or one of a length
-/// whose bytes had not all come): then it can start the work while the 101 waits, and lose the
-/// 101 if the transport's writes wait (`docs/design.md#limit-protocol-switch`).
+/// The connection starts the work only once the request's end is known and the 101 has been
+/// flushed through the transport (`docs/design.md#limit-protocol-switch`).
 pub struct Switch {
     res: Response,
     registered: Option<Registered>,
@@ -851,6 +915,7 @@ impl IntoResponse for Switch {
                 Registered::Native(native) => {
                     res.extensions_mut().insert(Commit(native, selected, subprotocol));
                 }
+                #[cfg(test)]
                 Registered::Hyper(request) => {
                     res.extensions_mut().insert(HyperCommit(request, selected, subprotocol));
                 }
@@ -921,13 +986,15 @@ impl<A: crate::Answer> crate::Answer for SwitchOr<A> {
     type Kind = crate::AnyAnswer;
 }
 
-/// The connection once switched: bytes both ways (`tokio::io::AsyncRead` and `AsyncWrite`).
-/// The work on it ends when the client closes it (a read gives 0) or the work returns, and its
-/// [`Signal`] aborts with [`Abort::Shutdown`] when the app begins to shut down; the work is
-/// not waited for then.
+/// The connection after a protocol switch or a successful CONNECT: bytes both ways
+/// (`tokio::io::AsyncRead` and `AsyncWrite`). An EOF is a read of zero bytes. The socket's
+/// connection permit is held until it is dropped. A [`Switch`] callback receives a [`Signal`]
+/// that aborts with [`Abort::Shutdown`] at process drain; a CONNECT task selects
+/// [`crate::draining`] itself. Neither task is waited for at shutdown.
 pub struct Stream(StreamIo);
 
 enum StreamIo {
+    #[cfg(test)]
     Hyper(TokioIo<Upgraded>),
     Native(Box<dyn Transport>),
 }
@@ -938,9 +1005,16 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Transport for T {}
 impl Stream {
     fn io(&mut self) -> Pin<&mut dyn Transport> {
         Pin::new(match &mut self.0 {
+            #[cfg(test)]
             StreamIo::Hyper(io) => io,
             StreamIo::Native(io) => io.as_mut(),
         })
+    }
+
+    /// Whether Corten's own HTTP/1.1 connection handed this stream off, not hyper's.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn is_own(&self) -> bool {
+        matches!(self.0, StreamIo::Native(_))
     }
 }
 
@@ -969,6 +1043,7 @@ impl AsyncWrite for Stream {
 
     fn is_write_vectored(&self) -> bool {
         match &self.0 {
+            #[cfg(test)]
             StreamIo::Hyper(io) => io.is_write_vectored(),
             StreamIo::Native(io) => io.is_write_vectored(),
         }
