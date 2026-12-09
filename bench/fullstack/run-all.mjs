@@ -31,13 +31,13 @@
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { apiContainer, apps, network, pageApps, pageOnly, runArgs, tier, viaEdge } from "./apps.mjs";
 import { admitCount, beginCount, COUNT_OUTPUT, COUNT_OUTPUT_ARG, countBoot, readCount, syncDirectory } from "./count-admission.mjs";
 import { edgeBase, reachApp, startEdge, stopEdge } from "./edge.mjs";
 import { passesOf } from "./passes.mjs";
-import { appendLine, buildStep, calls, countRestartError, idleMinutes, mayStart, resumeAt, roundNameError, runSteps, startMinutes, steps, stepsUntil, superviseCall } from "./round.mjs";
+import { appendLine, buildStep, calls, countProgressSnapshot, countRestartError, hostCountError, idleMinutes, mayStart, readCountProgress, resumeAt, roundNameError, runSteps, startMinutes, steps, stepsUntil, superviseCall } from "./round.mjs";
 import { EVERY_EVENT } from "./count-perf.mjs";
 import { k6Image } from "./load-tool.mjs";
 
@@ -226,7 +226,16 @@ try {
   /** The apps whose builds have started, before a restart or in this start: none is built again. @type {string[]} */
   let built = [];
   if (unattended) {
-    const text = existsSync(progressFile) ? readFileSync(progressFile, "utf8") : "";
+    const result = spawnSync("/bin/bash", ["-c", countProgressSnapshot(here)], {
+      encoding: "utf8", timeout: 60_000, env: { PATH: "/usr/bin:/bin" },
+    });
+    const snapshot = result.status === 0 ? readCountProgress(result.stdout) : null;
+    const name = basename(progressFile), peer = hostCountError(snapshot, name);
+    if (!snapshot || peer) {
+      recordFailure = false;
+      throw new Error(peer ?? "the host's progress journals could not be read");
+    }
+    const text = snapshot.journals.get(name) ?? "";
     const state = resumeAt(text, from);
     if (state.ended && text.endsWith("\n")) process.exit(0);
     // Before anything is written or cleaned: a count step whose perf may still run ends the round,
@@ -234,7 +243,7 @@ try {
     // ends that line first, and a start stopped part way through the append would leave the next
     // one no cut line to read, so every start refuses on it again instead. Otherwise the refusal
     // is recorded as the round's failure, which no later start goes on past.
-    const halted = countRestartError(text, bootId());
+    const halted = countRestartError(text, snapshot.boot);
     if (halted) {
       if (text.length && !text.endsWith("\n")) recordFailure = false;
       skip("count", halted);

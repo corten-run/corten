@@ -8,6 +8,36 @@ import { pathToFileURL } from "node:url";
 import zlib from "node:zlib";
 import { Answers, CONTINUE, OWN, cases, countCases, masked, named, recorded, screenDocument, unexpected, unexpectedScreenDocument } from "./requests.mjs";
 
+test("the cookie and redirect captures require one exact UTF-8 value", () => {
+  for (const [name, status, field, value, body] of [
+    ["cookie-path", "200 OK", "Set-Cookie", "a=1; Path=/caf\u00e9; SameSite=Lax; HttpOnly; Secure", "1"],
+    ["redirect-target", "301 Moved Permanently", "Location", "/caf\u00e9?city=Z\u00fcrich", ""],
+  ]) {
+    const start = `HTTP/1.1 ${status}\r\nContent-Length: ${body.length}\r\n`;
+    const line = `${field}: ${value}\r\n`;
+    const response = (/** @type {string} */ fields, /** @type {BufferEncoding} */ encoding = "utf8") =>
+      Buffer.from(start + fields + "\r\n" + body, encoding);
+    const right = response(line);
+    assert.equal(unexpected(name, right), null);
+    assert.deepEqual(recorded(name, right), { bytes: right, why: null });
+    assert.equal(unexpected(name, response(line.replace(": ", ":\r\n "))), "invalid response header field name");
+    for (const wrong of [response(""), response(line + line), response(line, "latin1"),
+      response(line.replace("\u00e9", "%C3%A9")), response(line.replace("\u00e9", "\u00c3\u00a9"))]) {
+      assert.equal(unexpected(name, wrong), `wrong or duplicate ${field}`);
+      assert.equal(recorded(name, wrong).why, `wrong or duplicate ${field}`);
+    }
+    const reason = "not one whole Content-Length answer and no more";
+    for (const wrong of [response(line + `Content-Length: ${body.length}\r\n`),
+      response(line + "Transfer-Encoding: chunked\r\n")]) {
+      assert.equal(unexpected(name, wrong), reason);
+      assert.equal(recorded(name, wrong).why, reason);
+    }
+    const missing = Buffer.from(`HTTP/1.1 ${status}\r\n${line}\r\n${body}`);
+    assert.equal(unexpected(name, missing), reason);
+    assert.throws(() => recorded(name, missing), /^Error: an answer without Content-Length:/);
+  }
+});
+
 test("the placement kit can load the one hashed request module without its neighbors", async t => {
   const dir = mkdtempSync(join(tmpdir(), "placement-request-module-"));
   const file = join(dir, "requests.mjs");
@@ -22,7 +52,7 @@ test("the placement kit can load the one hashed request module without its neigh
 
 test("pipelined counts omit split, turnover and HTTP/1.0 cases and refuse them when named", () => {
   assert.deepEqual(countCases(undefined, 1), Object.keys(cases));
-  const notPipelined = /^(?:(?:switch|close|get-10|empty-leading-lines|(?:long|short)-method-head|post-long-(?:many-fields|method-byte)|many-request-fields)(?:-own)?|get-10-log-own|unsendable-head-own|reset-own|quiet-timeout(?:-10)?-own|half-close-reply-own|abandoned-upload-cap-own|closing-drain-own|body-reset-own|stalled-offer-own)$/;
+  const notPipelined = /^(?:(?:switch|close|connect-tunnel|connect-portless|get-10|empty-leading-lines|(?:long|short)-method-head|post-long-(?:many-fields|method-byte)|many-request-fields)(?:-own)?|get-10-log-own|unsendable-head-own|reset-own|quiet-timeout(?:-10)?-own|half-close-reply-own|abandoned-upload-cap-own|closing-drain-own|body-reset-own|stalled-offer-own)$/;
   assert.deepEqual(countCases(undefined, 16), Object.keys(cases).filter((name) => !name.includes("-split") && !notPipelined.test(name)));
   for (const name of ["get-10", "get-10-own", "get-10-log-own"]) {
     assert.throws(() => countCases(`get,${name}`, 16), /does not pipeline HTTP\/1\.0/);
@@ -195,10 +225,11 @@ test("OPTIONS * requires a whole bodyless 204 with exactly the probe's methods",
 
 test("CONNECT over ordinary HTTP requires the exact refusal, not any non-success status", () => {
   for (const name of ["connect-tunnel", "connect-tunnel-own"]) {
-    assert.equal(unexpected(name, answer("Not implemented.", "", "501 Not Implemented")), null);
+    assert.equal(unexpected(name, answer("Not implemented.", "Connection: close\r\n", "501 Not Implemented")), null);
+    assert.match(String(unexpected(name, answer("Not implemented.", "", "501 Not Implemented"))), /Connection: close/);
     assert.match(String(unexpected(name, answer("Not implemented.", "Content-Length : 0\r\n", "501 Not Implemented"))), /invalid response header field name/);
     assert.match(String(unexpected(name, answer("Not implemented.", "", "400 Bad Request"))), /not a 501/);
-    assert.match(String(unexpected(name, answer("different", "", "501 Not Implemented"))), /not the body/);
+    assert.match(String(unexpected(name, answer("different", "Connection: close\r\n", "501 Not Implemented"))), /not the body/);
   }
 });
 
@@ -276,10 +307,10 @@ test("standalone head cases check exact status, body, framing and connection fie
     assert.match(String(wrong(sent.latin1Slice() + sent.latin1Slice())), /Content-Length/, name);
     assert.throws(() => countCases(name, 16), /one request per connection/, name);
   }
-  const fields = "Content-Type: text/plain; charset=utf-8\r\n";
+  const fields = "Content-Type: text/plain; charset=utf-8\r\nConnection: close\r\n";
   for (const name of ["connect-portless", "connect-portless-own"]) {
     assert.equal(unexpected(name, answer("Bad request.", fields, "400 Bad Request")), null);
-    assert.match(String(unexpected(name, answer("Bad request.", fields + "Connection: keep-alive, CLOSE\r\n", "400 Bad Request"))), /unexpected Connection: close/);
+    assert.match(String(unexpected(name, answer("Bad request.", fields + "Connection: keep-alive, CLOSE\r\n", "400 Bad Request"))), /single Connection: close/);
     assert.match(String(unexpected(name, answer("Not implemented.", fields, "501 Not Implemented"))), /not a 400/);
     assert.match(String(unexpected(name, answer("Bad request.", fields + "Content-Length: 12\r\n", "400 Bad Request"))), /Content-Length/);
   }
@@ -320,6 +351,8 @@ test("each case is its request, byte for byte, to its configuration", () => {
     media: ["answers", `GET /media HTTP/1.1\r\n${host}\r\n`],
     "media-stream": ["answers", `GET /media-stream HTTP/1.1\r\n${host}\r\n`],
     json: ["answers", `GET /json HTTP/1.1\r\n${host}\r\n`],
+    "cookie-path": ["response-fields", `GET /cookie-path HTTP/1.1\r\n${host}\r\n`],
+    "redirect-target": ["response-fields", `GET /redirect-target HTTP/1.1\r\n${host}\r\n`],
     "rebuilt-json": ["rebuilt", `GET /rebuilt-json HTTP/1.1\r\n${host}\r\n`],
     "screen-json": ["screen", `GET /listing HTTP/1.1\r\n${host}Accept: application/json\r\n\r\n`],
     "post-chunked": ["api", `POST /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Content-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n` +
@@ -328,8 +361,8 @@ test("each case is its request, byte for byte, to its configuration", () => {
       Array.from("123456789123456789", (digit) => `1 \t;probe=sample\r\n${digit}\r\n`).join("") + "0 \t;probe=sample\r\n\r\n"],
     "get-10": ["api", `GET /baseline11?a=1&b=2 HTTP/1.0\r\n${host}Connection: keep-alive\r\n\r\n`],
     "options-star": ["api", `OPTIONS * HTTP/1.1\r\n${host}\r\n`],
-    "connect-tunnel": ["api", `CONNECT localhost:8123 HTTP/1.1\r\n${host}\r\n`],
-    "connect-portless": ["api", `CONNECT localhost HTTP/1.1\r\n${host}\r\n`],
+    "connect-tunnel": ["api", `CONNECT localhost:8123 HTTP/1.1\r\n${host}Connection: close\r\n\r\n`, "close"],
+    "connect-portless": ["api", `CONNECT localhost HTTP/1.1\r\n${host}Connection: close\r\n\r\n`, "close"],
     "empty-leading-lines": ["api", `${"\r\n".repeat(34)}GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Connection: close\r\n\r\n`, "close"],
     "long-method-head": ["short-head", "A".repeat(300), "close"],
     "short-method-head": ["short-head", `${"A".repeat(20)} /${"x".repeat(278)}`, "close"],

@@ -140,7 +140,7 @@ async fn on_the_wire<M: crate::Middleware>(
 #[tokio::test]
 async fn a_host_refusal_does_not_advertise_the_routes_methods() {
     for own in [false, true] {
-        let app = App::new(wire_url::router()).policy(crate::security::Policy::new().host("shop.example")).own_http1(own);
+        let app = App::new(wire_url::router()).policy(crate::security::Policy::new().host("shop.example")).test_connection(own);
         let (addr, stop, server) = on_the_wire(app).await;
         for path in ["/spec", "/lane/spec"] {
             for (host, expected_status, expected_allow) in [("shop.example", 405, Some("GET,HEAD")), ("other.example", 421, None)]
@@ -183,7 +183,7 @@ async fn http_does_not_allow(own: bool) {
     use std::sync::atomic::Ordering::Relaxed;
     const GOOD: &[u8] = b"GET /spec HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n";
     WIRE_RUNS.store(0, Relaxed);
-    let app = App::new(wire_url::router()).error_page(test_error_page, ()).own_http1(own);
+    let app = App::new(wire_url::router()).error_page(test_error_page, ()).test_connection(own);
     let (addr, stop, server) = on_the_wire(app).await;
     let refused: &[&[u8]] = &[
         // No `Host` line; two that differ; two the same.
@@ -262,9 +262,15 @@ async fn http_does_not_allow(own: bool) {
         assert!(head.contains("\r\ncontent-type: text/plain; charset=utf-8\r\n"), "{asked:?}: {head}");
         assert!(head.contains("\r\nx-content-type-options: nosniff\r\n"), "{asked:?}: {head}");
         assert!(head.contains("\r\ncache-control: private, no-cache\r\n"), "{asked:?}: {head}");
-        assert!(!head.contains("\r\nconnection:"), "{asked:?}: {head}");
         assert_eq!(WIRE_RUNS.load(Relaxed), 0, "{asked:?} reached a handler");
-        // The connection is open: the next request on it is answered, by its handler.
+        if request.starts_with(b"CONNECT ") {
+            assert!(head.contains("\r\nconnection: close\r\n"), "{asked:?}: {head}");
+            assert!(!wire.more().await, "open after a refused CONNECT: {asked:?}");
+            wire = Wire::to(addr).await;
+        } else {
+            assert!(!head.contains("\r\nconnection:"), "{asked:?}: {head}");
+        }
+        // Only a CONNECT refusal requires a new connection for the next request.
         let (status, _, body) = wire.ask(GOOD).await;
         assert_eq!((status, body.as_str()), (200, "word spec"), "after {asked:?}");
         assert_eq!(WIRE_RUNS.swap(0, Relaxed), 1);
@@ -279,8 +285,8 @@ async fn http_does_not_allow(own: bool) {
         assert_eq!((status, body.as_str()), (400, "Bad request."), "{head}");
     }
     assert_eq!(WIRE_RUNS.load(Relaxed), 0);
-    // A target that is not UTF-8 does not reach the app: hyper cannot parse the line, answers a
-    // `400` of its own and closes the connection, as before.
+    // A target that is not UTF-8 fails in the wire parser: an empty `400` and a closed
+    // connection, without reaching the app.
     let mut unparsed = Wire::to(addr).await;
     let (status, head, body) = unparsed.ask(b"GET /caf\xE9 HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n").await;
     assert_eq!((status, body.as_str()), (400, ""), "{head}");
@@ -334,9 +340,8 @@ async fn http_does_not_allow(own: bool) {
         (b"CONNECT 127.0.0.1:8080 HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n", 501, "Not implemented."),
         (b"CONNECT [::1]:65535 HTTP/1.1\r\nHost: localhost\r\n\r\n", 501, "Not implemented."),
         (b"CONNECT localhost:0 HTTP/1.1\r\nHost: localhost\r\n\r\n", 501, "Not implemented."),
-        // A `CONNECT` to a path is a request as any other: no route in the app takes the method,
-        // so it is the router's `501`.
-        (b"CONNECT /spec HTTP/1.1\r\nHost: localhost\r\n\r\n", 501, ""),
+        // A wire CONNECT must name an authority even when its path would have matched a route.
+        (b"CONNECT /spec HTTP/1.1\r\nHost: localhost\r\n\r\n", 400, "Bad request."),
     ];
     let mut runs = 0;
     for (request, status, body) in answered {
@@ -348,6 +353,10 @@ async fn http_does_not_allow(own: bool) {
         }
         runs += usize::from(*status == 200);
         assert_eq!(WIRE_RUNS.load(Relaxed), runs, "{asked:?}");
+        if request.starts_with(b"CONNECT ") {
+            assert!(!wire.more().await, "open after a refused CONNECT: {asked:?}");
+            wire = Wire::to(addr).await;
+        }
     }
     // `OPTIONS *` says the methods the app's routes have, and every app has `GET`, `HEAD` and
     // `OPTIONS`; `*` with no `Host` is refused as any request with none is.
@@ -385,7 +394,7 @@ async fn http_does_not_allow(own: bool) {
 
     // An app that answers to any host reads the same rules: what it gives up is the names.
     WIRE_RUNS.store(0, Relaxed);
-    let any = App::new(wire_url::router()).policy(crate::security::Policy::new().any_host()).own_http1(own);
+    let any = App::new(wire_url::router()).policy(crate::security::Policy::new().any_host()).test_connection(own);
     let (addr, stop, server) = on_the_wire(any).await;
     let mut wire = Wire::to(addr).await;
     for request in [
@@ -425,7 +434,7 @@ async fn http_does_not_allow(own: bool) {
             let req = req.map(|body| Body::new(http_body_util::Limited::new(body, 1 << 20)));
             tokio::spawn(next.oneshot(req)).await.unwrap().unwrap()
         }))
-        .own_http1(own);
+        .test_connection(own);
     let (addr, stop, server) = on_the_wire(layered).await;
     let mut wire = Wire::to(addr).await;
     for request in [&b"GET /spec HTTP/1.1\r\n\r\n"[..], b"GET /lane/spec HTTP/1.1\r\nAccept: */*\r\n\r\n"] {
@@ -465,7 +474,7 @@ async fn only_the_answer_to_options_star_says_what_the_server_allows() {
             .route("/", get(|| async { "home" }))
             .route("/save", crate::router::post(|| async { "saved" }))
             .route("/swap", crate::router::put(|| async { "swapped" }));
-        let app = App::new(Routes::from(routes)).middleware(Flood).own_http1(own);
+        let app = App::new(Routes::from(routes)).middleware(Flood).test_connection(own);
         let (addr, stop, server) = on_the_wire(app).await;
         let mut wire = Wire::to(addr).await;
         for (request, status) in [

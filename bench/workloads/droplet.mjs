@@ -11,7 +11,8 @@ import { bootstrapMarker, bootstrapReadScript, remoteFiles } from "./cloud-remot
 import { archiveLimit, archiveMembers, digest, discardPublicationStage, durable, durableCopy, durableNew, evidenceFileIdentity, extractArchive, fileHash, finishLinkedPublication, physical, regular, resolveStateRoot, syncDirectory,
   pinEvidenceTree, treeHash, verifyArchiveTree, withReservedDownload, withVerifiedArchive } from "./cloud-local.mjs";
 import { absentCollectionCandidate, absentCollectionPolicy, absentLaunchOriginal, absentLaunchPolicy, bootstrapMarkerRecoveryPolicy, bootstrapMarkerRecoveryRow, campaignOutcome, controllerFailure, controllerState, erroredCreate, fleetCatalogResult, full,
-  bootstrapSshKeepalive, pendingCreate, providerAccount, providerFailure, sealedCollectionCandidate, sealedCollectionPolicy, unitQuery, unsentCreate, unsentDelete, validateOptions } from "./cloud-options.mjs";
+  bootstrapSshKeepalive, pendingCreate, providerAccount, providerFailure, sealedCollectionCandidate, sealedCollectionPolicy,
+  settledBootstrapRecoveryPolicy, settledBootstrapRecoveryRow, unitQuery, unsentCreate, unsentDelete, validateOptions } from "./cloud-options.mjs";
 import { auditDelivery, auditProtocol, auditScript } from "./cloud-audit.mjs";
 import { collectRefusal, inspectCampaign } from "./cloud-validation.mjs";
 import { captureValidation, validationTask } from "./cloud-validation-snapshot.mjs";
@@ -21,7 +22,7 @@ import { failedNativeArchive, failedNativeObservation, failedNativeScript, group
   absentLaunchArchiveBounds, absentLaunchLocks, absentLaunchReceipt, failedSetupRetirementFile, readAbsentLaunchArchive, verifyAbsentLaunchTree, verifyFailedSetupRetirement,
   bootstrapMarkerRecoveryEvidence, bootstrapMarkerRecoveryScript, handoffLocks, handoffRetirementPolicy, pinHandoffRetirement, verifyHandoffCustody,
   exitOneEvidenceFingerprint, failedExitOneObservation, failedExitOneScope, isFailedExitOnePolicy, verifyFailedExitOneCustody, verifyFailedExitOneRetirement,
-  interruptedFirstUpload, settledBootstrap, SetupWatcherProofMissing, setupWatcherFailures, terminalSetupScript, unusedBootstrap, unusedEvidence, unusedHostScript, verifyFailedNativeCustody, verifyFailedNativeReservation, verifyFailedNativeRetirement,
+  interruptedFirstUpload, settledBootstrap, setupProofRefused, SetupWatcherProofMissing, setupWatcherFailures, terminalSetupScript, unusedBootstrap, unusedEvidence, unusedHostScript, verifyFailedNativeCustody, verifyFailedNativeReservation, verifyFailedNativeRetirement,
   verifyUnusedEvidence, createErroredBytes, createErroredCustody, createErroredReceipt, createErroredRecord, createRecheckLock, pendingCreateErroredReceipt,
   verifyCreateErrored, offlineNeverStarted, createContradiction, contradictionStages, createReappeared, createReappearedWitness, publicationStages } from "./cloud-retirement.mjs";
 import { acknowledgedBootstrapSeal, controlRequest, controlRegistration, guardianSha256 } from "./cloud-control-runtime.mjs";
@@ -112,10 +113,13 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
   const absentLaunch = recoveryApproval?.policy === absentLaunchPolicy;
   const sealedRecovery = recoveryApproval?.policy === sealedCollectionPolicy;
   const markerRecovery = recoveryApproval?.policy === bootstrapMarkerRecoveryPolicy;
+  const settledRecovery = recoveryApproval?.policy === settledBootstrapRecoveryPolicy;
+  const startupRecoveryRow = settledRecovery ? settledBootstrapRecoveryRow : bootstrapMarkerRecoveryRow;
   assert.equal(options.absentMeasuredCheckout !== undefined, absenceOnly, "production absence approval required");
   assert.equal(options.absentLaunchArchive !== undefined, absentLaunch, "production absent launch approval required");
   assert.equal(options.sealedMeasuredCheckout !== undefined, sealedRecovery, "production sealed replay approval required");
   assert.equal(options.recoverBootstrapMarker !== undefined, markerRecovery, "production marker recovery approval required");
+  assert.equal(options.recoverSettledBootstrap !== undefined, settledRecovery, "production settled bootstrap recovery approval required");
   let state, preserveOperationLock = false, controlEpoch = "collection", sealing, monitor, verifyBootstrapPublication;
   let assertHandoffLock, assertHandoffCustody, handoffReceiptSha256, expectedHandoffState, afterSettle;
   // The lock this process's current locked() operation holds, while it holds it: its name
@@ -144,7 +148,11 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
       assert.equal(digest(regular(join(local, "failed-native-host.json"))), handoffReceiptSha256, "failed-native retirement receipt changed");
     assertHandoffState();
   };
-  const read = (path = local, round = options.round) => { boundary(path); return controllerState(JSON.parse(regular(join(path, "state.json"), 1024 * 1024)), round); };
+  const readReservation = (path = local) => {
+    boundary(path);
+    return regular(join(path, "state.json"), 1024 * 1024);
+  };
+  const read = (path = local, round = options.round) => controllerState(JSON.parse(readReservation(path)), round);
   const stateStage = (kind) => kind ? `${statePath}.${kind}-${randomBytes(16).toString("hex")}.tmp` : `${statePath}.tmp`;
   const requireSealedState = () => {
     if (!sealedStateBytes) return;
@@ -159,7 +167,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     markerLock.own();
     assert.ok(regular(statePath, 1024 * 1024).equals(markerStateBytes), "marker recovery state changed; preserve custody");
   };
-  const writeState = (value, replace = renameSync, kind = value.control?.monitor?.phase === "invalid" ? "revoked" : undefined, beforeArchiveReceipt) => {
+  const writeState = (value, replace = renameSync, kind = value.control?.monitor?.phase === "invalid" ? "revoked" : undefined, beforeArchiveReceipt, retirementFence) => {
     controllerState(value, options.round);
     // An interrupted ordinary save can leave its exclusive staging file behind.
     // Never consume it or let it prevent a failure-only write under retained custody.
@@ -168,23 +176,41 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     if (!pinnedRetirement) {
       requireSealedState();
       requireMarkerState();
-      const publish = () => {
+      const publish = (guard = () => {}) => {
         const authored = markerStateBytes && Buffer.from(bytes);
         if (authored) assert.ok(regular(staging, authored.length).equals(authored), "marker recovery state stage changed; preserve custody");
         requireMarkerState();
+        guard();
         replace(staging, statePath); syncDirectory(local);
         if (authored) markerStateBytes = authored;
       };
-      if (beforeArchiveReceipt) {
+      if (beforeArchiveReceipt || retirementFence) {
+        const changed = retirementFence ? "retirement state stage changed; preserve custody" : "archive transfer receipt stage changed; preserve custody";
         const fd = openSync(staging, "wx", 0o600);
         try {
           writeFileSync(fd, bytes); fsyncSync(fd); syncDirectory(local);
           const staged = handoffStateSnapshot(staging);
           assert.ok(sameStateVersion(staged.stat, fstatSync(fd, { bigint: true })) && staged.bytes.equals(Buffer.from(bytes)),
-            "archive transfer receipt stage changed; preserve custody");
-          requireSealedState(); beforeArchiveReceipt();
-          assert.ok(sameStateVersion(staged.stat, lstatSync(staging, { bigint: true })), "archive transfer receipt stage changed; preserve custody");
-          publish();
+            changed);
+          const unchanged = () => {
+            const current = lstatSync(staging, { bigint: true, throwIfNoEntry: false });
+            return current?.isFile() && sameStateVersion(staged.stat, current);
+          };
+          requireSealedState();
+          if (retirementFence) {
+            publish(() => {
+              try { retirementFence(); }
+              catch (error) {
+                if (unchanged()) unlinkSync(staging);
+                throw error;
+              }
+              assert.ok(unchanged(), changed);
+            });
+          } else {
+            beforeArchiveReceipt();
+            assert.ok(unchanged(), changed);
+            publish();
+          }
         } finally { closeSync(fd); }
       } else { durable(staging, bytes); requireSealedState(); publish(); }
       if (sealedStateBytes) sealedStateBytes = Buffer.from(bytes);
@@ -273,6 +299,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
       try { check(); }
       catch (error) {
         if (creating && argv[2] === "create") settleUnsentCreate();
+        registration?.recoveryProbe?.onUnsent();
         throw error;
       }
       const fresh = () => {
@@ -754,14 +781,14 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     launchHostKey(local, state);
     return result;
   }
-  const transport = async (binary, args, timeout, allowFail, deferCleanup, checkTransfer) => {
+  const transport = async (binary, args, timeout, allowFail, deferCleanup, withTransfer, startupProbe = false) => {
     await own(); requireMarkerState(); assert.ok(state.id && state.ip, "bound host required");
     const mixedRecovery = state.group === "mixed-production" && (options.cancelMixedWait || options.retireFailedNative && !groupedPreplan);
     const pinnedKey = mixedRecovery ? mixedWait.knownHostsSha256 : options.r21MeasuredCheckout ? recoveryApproval.knownHostsSha256 : undefined;
     if (pinnedKey) assert.equal(fileHash(join(local, "known_hosts")), pinnedKey, "native host keys changed");
     if (existsSync(join(local, "known_hosts"))) regular(join(local, "known_hosts"), 1024 * 1024);
     let startedAtMs;
-    const invoke = (hostOptions) => {
+    const invoke = (hostOptions, checkTransfer) => {
       requireMarkerState();
       checkTransfer?.(true);
       let registration;
@@ -771,6 +798,20 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
         const intent = controlRequest(state, binary, args, timeout ?? 60000, controlEpoch, sealing);
         state.control.ledger.push({ request: intent, localTerminal: false }); save();
         registration = controlRegistration(intent);
+        if (startupProbe) {
+          const fence = () => {
+            try {
+              requireMarkerState();
+              const row = state.control.ledger.at(-1);
+              assert.ok(row?.request === intent && row.localTerminal === false, "pending bootstrap observation changed");
+            } catch (error) { preserveOperationLock = true; throw error; }
+          };
+          registration = { ...registration, recoveryProbe: { beforeDispatch: fence, onUnsent: () => {
+            fence(); state.control.ledger.pop();
+            try { writeState(state, renameSync, "bootstrap-probe-unsent"); }
+            catch (error) { preserveOperationLock = true; throw error; }
+          } } };
+        }
         if (checkTransfer) {
           const pending = Buffer.from(stateBytes(state));
           const checkPending = (empty) => {
@@ -783,13 +824,17 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
       startedAtMs = Date.now();
       return execute(binary, [...hostOptions, ...args], timeout, allowFail, undefined, undefined, registration);
     };
-    const result = !pinnedKey && state.launchHostKeySha256 ? await usingLaunchHostKey(invoke, deferCleanup)
-      : await invoke(pinnedKey ? [...pinnedHostOptions(join(local, "known_hosts")), ...sshLimits] : sshOptions);
-    if (pinnedKey) assert.equal(fileHash(join(local, "known_hosts")), pinnedKey, "native host keys changed during transport");
-    return { ...result, startedAtMs };
+    const send = async (checkTransfer) => {
+      const result = !pinnedKey && state.launchHostKeySha256
+        ? await usingLaunchHostKey((hostOptions) => invoke(hostOptions, checkTransfer), deferCleanup)
+        : await invoke(pinnedKey ? [...pinnedHostOptions(join(local, "known_hosts")), ...sshLimits] : sshOptions, checkTransfer);
+      if (pinnedKey) assert.equal(fileHash(join(local, "known_hosts")), pinnedKey, "native host keys changed during transport");
+      return { ...result, startedAtMs };
+    };
+    return withTransfer ? withTransfer(send) : send();
   };
   const ssh = (script, timeout = 60000, allowFail = false, deferCleanup) => transport("ssh", [`root@${state.ip}`, script], timeout, allowFail, deferCleanup);
-  const scp = (from, to, checkTransfer) => transport("scp", ["-q", from, to], 15 * 60000, undefined, undefined, checkTransfer);
+  const scp = (from, to, withTransfer) => transport("scp", ["-q", from, to], 15 * 60000, undefined, undefined, withTransfer);
   async function waitForSsh() {
     const windowMs = 120000, spacingMs = 5000, attempts = windowMs / spacingMs;
     let previous = now(); const deadline = previous + windowMs;
@@ -820,15 +865,18 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     assert.fail("SSH unavailable within readiness budget");
   }
   const unit = async () => terminalUnit((await ssh(unitQuery(state))).stdout, state);
-  const requireActiveStartup = async (message) => {
-    const { stdout } = await ssh(unitQuery(state));
-    if (!terminalUnit(stdout, state)) return;
-    if (state.fleet?.single?.offlineHandoff) assert.fail(message);
+  const saveTerminalStartup = (stdout) => {
     // An acknowledged start and positive terminal observation, not an SSH
     // failure or missing monitor. Keep the original output and its ledger row.
     state.preBootstrapTerminal = { hostId: state.id, ip: state.ip, monitorId: state.control.monitor.id,
       invocation: state.control.ledger.at(-1).request.invocation.id, stdout };
-    state.status = "starting"; save(); assert.fail(message);
+    state.status = "starting"; save();
+  };
+  const requireActiveStartup = async (message) => {
+    const { stdout } = await ssh(unitQuery(state));
+    if (!terminalUnit(stdout, state)) return;
+    if (!state.fleet?.single?.offlineHandoff) saveTerminalStartup(stdout);
+    assert.fail(message);
   };
   async function publishBootstrapSeal(remaining) {
     remaining();
@@ -982,13 +1030,14 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     let failure;
     try {
       assertHandoffLock?.();
-      state = read(); check();
+      const original = readReservation();
+      state = controllerState(JSON.parse(original), options.round); check();
       // A closed reservation can have no retained launch owner. Competing
       // ordinary operations must still exclude its explicit stream recovery.
       if (name === "operation.lock" && state.fleet?.single)
         assert.ok(!lstatSync(join(local, recoveryLock), { throwIfNoEntry: false }), "stream recovery already holds custody");
       if (recovery) assert.equal(state.control?.monitor?.phase, "invalid", "only irrevocably failed monitoring can recover");
-      return await fn();
+      return await fn(original);
     }
     catch (error) { failure = error; throw error; }
     finally {
@@ -1122,7 +1171,8 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
   };
   const retirementFile = (kind) => kind === "setup-failed" ? "failed-setup-host.json" : "unused-host.json";
   const boundedSetupProof = (schema) => schema === "benchmark-failed-setup-retirement/v3"
-    || schema === "benchmark-failed-setup-retirement/v2" && state.preBootstrapTerminal?.markerReceiptSha256 !== undefined;
+    || schema === "benchmark-failed-setup-retirement/v2" && !!state.preBootstrapTerminal
+      && (state.preBootstrapTerminal.markerReceiptSha256 !== undefined || !!settledBootstrapRecoveryRow(state));
   // `interrupted` verifies a receipt left without its intent for archival only: a retry
   // has since appended controls, so it is checked against the ledger prefix it was
   // written for. Only a receipt for the final control can authorize a DELETE.
@@ -1147,6 +1197,42 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     assert.equal(digest(bytes), state.retirement.evidenceSha256, "retirement evidence changed");
     verifyRetirementRecord(bytes, state.retirement.kind, false, pins);
   };
+  const retirementLock = () => {
+    const held = heldLock;
+    assert.ok(held && ["operation.lock", recoveryLock].includes(held.name), "retirement requires this process's operation lock");
+    held.own();
+    return held;
+  };
+  const changedRetirement = "saved retirement reservation changed; preserve host";
+  const retirementReservation = (message) => {
+    requireMarkerState();
+    const saved = regular(statePath, 1024 * 1024);
+    try { assert.equal(stateBytes(JSON.parse(saved)), stateBytes(state)); }
+    catch { throw new assert.AssertionError({ message }); }
+    return saved;
+  };
+  const requireRetirementState = (held, saved, message) => {
+    requireMarkerState();
+    held.own();
+    assert.ok(regular(statePath, 1024 * 1024).equals(saved), message);
+  };
+  const saveRetirementState = (kind, fence) => {
+    check();
+    assert.ok(!pinnedRetirement, "grouped handoff state has its own publication fence");
+    writeState(state, renameSync, kind, undefined, fence);
+  };
+  const finishRetirementAbsence = async (original) => {
+    const held = retirementLock();
+    const fence = () => requireRetirementState(held, original, changedRetirement);
+    fence();
+    verifyRetirement(); fence();
+    await confirmDeleted(); fence();
+    if (!state.destroyedAt) {
+      state.destroyedAt = new Date().toISOString();
+      saveRetirementState("destroyed", fence);
+    }
+    return 1;
+  };
   const publishWithdrawal = (proof, restore, fence) => {
     const restoredBytes = Buffer.from(stateBytes(restore));
     // The proof itself cannot be renamed over state.json. Save the canonical
@@ -1161,9 +1247,8 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     state = restore;
     if (matchesWithdrawal(proof)) { unlinkSync(proof.path); syncDirectory(local); }
   };
-  const resumeDrainWithdrawal = async () => {
+  const resumeDrainWithdrawal = async (intent) => {
     if (state.status !== "retired" || state.retirement.kind !== "setup-failed" || state.destroyedAt) return;
-    const intent = regular(statePath, 1024 * 1024);
     if (!intent.equals(Buffer.from(stateBytes(state)))) return;
     // The pre-registration drain path can only have retired a starting state.
     // Reconstruct it, rather than loading any state from the stage.
@@ -1174,22 +1259,28 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     const path = join(local, retirementFile("setup-failed")), limit = 8 * 1024 * 1024;
     const receipt = regular(path, limit);
     if (digest(receipt) !== state.retirement.evidenceSha256 || !boundedSetupProof(JSON.parse(receipt).schema)) return;
+    const held = retirementLock();
+    const original = () => requireRetirementState(held, intent, changedRetirement);
+    original();
+    const host = await exactHost();
+    original();
     // Keep the intent if the operator already removed this host. The retired path
     // can then confirm absence; an inconclusive read throws without changing state.
-    if (await exactHost() === undefined) return;
+    if (host === undefined) return;
     verifyRetirementRecord(receipt, "setup-failed");
     const fence = () => {
       check();
       assert.ok(regular(path, limit).equals(receipt), "retirement evidence changed during drain withdrawal");
-      heldLock.own();
-      assert.ok(regular(statePath, 1024 * 1024).equals(intent), "saved retirement reservation changed; preserve host");
+      original();
     };
     fence(); publishWithdrawal(proof, restore, fence);
   };
-  const requireUnusedBootstrapCustody = () => {
+  const requireUnusedBootstrapCustody = (original = undefined) => {
     const interrupted = interruptedFirstUpload(state, local), uploads = interrupted || settledBootstrap(state, local);
     assert.ok(unusedBootstrapApproval && (uploads || unusedBootstrap(state)), "exact approved unused bootstrap required");
-    assert.equal(digest(regular(statePath, 1024 * 1024)), unusedBootstrapApproval.reservationSha256, "locked unused bootstrap reservation changed");
+    const current = regular(statePath, 1024 * 1024);
+    if (original) assert.ok(current.equals(original), changedRetirement);
+    assert.equal(digest(current), unusedBootstrapApproval.reservationSha256, "locked unused bootstrap reservation changed");
     const present = (path) => lstatSync(path, { throwIfNoEntry: false });
     assert.ok(!present(join(base, ".groups-launch.lock")) && (!state.group || !present(join(dirname(base), ".fleet-operation.lock"))),
       "original launch custody remains; preserve locks and host");
@@ -1230,9 +1321,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
   const retire = async (kind, evidence, finishedAtMs) => {
     // A retirement runs only under the exclusive lock this operation took, and refuses
     // before it writes a receipt, a digest or an intent if that lock is gone or replaced.
-    const held = heldLock;
-    assert.ok(held && ["operation.lock", recoveryLock].includes(held.name), "retirement requires this process's operation lock");
-    held.own();
+    const held = retirementLock();
     const pinned = options.unusedBootstrapKnownHosts !== undefined;
     // A drain proof shows a host state that can change, so like the pinned unused proof
     // its 60-second deadline from the query's start goes with the DELETE itself.
@@ -1249,10 +1338,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     // verification or a provider read refuses and is kept as made, never overwritten. Each
     // save below replaces them with the bytes it wrote.
     const changedReservation = "saved reservation changed before the deletion intent; preserve host";
-    requireMarkerState();
-    let trusted = regular(statePath, 1024 * 1024), intentSaved = false;
-    try { assert.equal(stateBytes(JSON.parse(trusted)), stateBytes(state)); }
-    catch { throw new assert.AssertionError({ message: changedReservation }); }
+    let trusted = retirementReservation(changedReservation), intentSaved = false;
     const path = join(local, retirementFile(kind));
     // A v2 or v3 setup receipt left without its intent is recovered against the ledger
     // prefix it names, using its own timestamps, so its bytes must also be the ones whose
@@ -1297,22 +1383,14 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     const requireCustody = () => {
       if (verified && !dispatched) requireEvidence();
       if (published && !dispatched) requirePublished();
-      requireMarkerState();
-      held.own();
-      assert.ok(regular(statePath, 1024 * 1024).equals(trusted), intentSaved
-        ? "saved retirement reservation changed; preserve host" : changedReservation);
+      requireRetirementState(held, trusted, intentSaved ? changedRetirement : changedReservation);
       if (bounded && !intentSaved) requireFreshProof();
     };
     // A state save writes and syncs its stage before the rename that replaces state.json, so
     // custody is checked again between the two: a change made while the stage was written
-    // refuses before the rename, and the stage this call created is removed unread.
-    const saveState = (kind) => {
-      check();
-      writeState(state, (stage, target) => {
-        try { requireCustody(); } catch (error) { unlinkSync(stage); throw error; }
-        renameSync(stage, target);
-      }, kind);
-    };
+    // refuses before the rename, removing only the stage if its identity and bytes
+    // still match what this call wrote.
+    const saveState = (kind) => saveRetirementState(kind, requireCustody);
     // The provider read awaits, so custody is checked again after it and before each
     // publication below: a lock or reservation changed during the read refuses with
     // nothing saved.
@@ -1454,12 +1532,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
     catch (error) { if (error instanceof SetupWatcherProofMissing) refuseSetup("setup-watcher-proof-missing"); throw error; }
     // An acknowledged refusal is not a missing result. Do not append more
     // controls on restart or treat the refusal as permission to retire.
-    const rows = state.control.ledger, last = rows.at(-1);
-    if (last?.setupProofRejected) refuseSetup("setup-host-proof-refused");
-    if (last?.localTerminal && last.code > 0 && last.code < 255 && last.request.epoch === "collection"
-      && last.request.invocation.channel === "ssh"
-      && last.request.invocation.requestSha256 === digest(`set -euo pipefail\n${terminalSetupScript(state, exit, rows.length - 1, failures)}\n`))
-      refuseSetup("setup-host-proof-refused");
+    if (setupProofRefused(state, local, exit, failures)) refuseSetup("setup-host-proof-refused");
     return failures;
   };
   // After registration a watcher failure still refuses before any query. The drain proof
@@ -1985,12 +2058,11 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
         await confirmDeleted(false);
         return recordVerifiedAbsence(report, sealedCollectionMonitor, original);
       });
-      if (options.unusedBootstrapKnownHosts !== undefined) return locked(async () => {
-        if (requireUnusedBootstrapCustody())
+      if (options.unusedBootstrapKnownHosts !== undefined) return locked(async (original) => {
+        if (requireUnusedBootstrapCustody(original))
           assert.equal((await execute("git", ["rev-parse", "HEAD"])).stdout.trim(), state.commit, "bootstrap uploads require the measured checkout");
         if (state.status === "preparing") return retireUnused();
-        verifyRetirement(); await confirmDeleted();
-        state.destroyedAt ??= new Date().toISOString(); save("destroyed"); return 1;
+        return finishRetirementAbsence(original);
       });
       const observed = read();
       if (observed.createPending && observed.status === "creating" && !observed.id && !observed.createErrored) return settlePendingCreate(observed);
@@ -2036,12 +2108,12 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
       const beforeRegistration = (s) => s.preBootstrapTerminal && s.control.ledger.every((row) => row.localTerminal)
         && !existsSync(join(base, ".groups-launch.lock")) && !readdirSync(local).some((name) => name.startsWith("monitor-"));
       let setupCandidate = !!observed.preBootstrapTerminal;
-      if (markerRecovery) {
-        assert.ok(bootstrapMarkerRecoveryRow(observed), "only an exact pre-registration Browser marker can use marker recovery");
+      if (markerRecovery || settledRecovery) {
+        assert.ok(startupRecoveryRow(observed), "exact pre-registration Browser custody required for bootstrap recovery");
         handoffLocks(local);
       }
       if (setupCandidate) assert.ok(beforeRegistration(observed), "ambiguous pre-bootstrap custody; preserve host");
-      if (observed.control?.monitor && !unusedCandidate && !setupCandidate && !markerRecovery) {
+      if (observed.control?.monitor && !unusedCandidate && !setupCandidate && !markerRecovery && !settledRecovery) {
         const { localStreamStatus, streamRecoveryReady } = await import("./cloud-control-stream.mjs");
         const status = localStreamStatus(local);
         if (["pending", "progress"].includes(status.kind)) {
@@ -2052,16 +2124,25 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
         failedMonitorRecovery = status.kind === "invalid";
         if (failedMonitorRecovery) assert.equal(observed.control.monitor.phase, "invalid", "foreground monitor has not settled");
       }
-      return locked(async () => {
-        if (markerRecovery) {
-          const row = bootstrapMarkerRecoveryRow(state);
+      return locked(async (original) => {
+        if (markerRecovery || settledRecovery) {
+          const row = startupRecoveryRow(state);
           assert.ok(row && state.control.helperSha256 === guardianSha256, "marker recovery custody or guardian differs");
           const original = regular(statePath, 1024 * 1024);
           assert.equal(digest(original), recoveryApproval.reservationSha256, "marker recovery reservation changed");
           assert.equal(stateBytes(JSON.parse(original)), stateBytes(state), "locked marker reservation differs from loaded state");
           markerStateBytes = original; markerLock = heldLock;
           requireMarkerState();
-          if (!setupCandidate) {
+          if (settledRecovery && !setupCandidate) {
+            controlEpoch = "bootstrap";
+            let result;
+            try { result = await transport("ssh", [`root@${state.ip}`, unitQuery(state)], 30000, true, undefined, undefined, true); }
+            finally { controlEpoch = "collection"; }
+            check(); requireMarkerState();
+            assert.ok(result.status === 0 && !result.error, "settled bootstrap unit read failed; preserve host");
+            if (!terminalUnit(result.stdout, state)) return 3;
+            saveTerminalStartup(result.stdout); setupCandidate = true;
+          } else if (!setupCandidate) {
             await own(); check(); requireMarkerState();
             const script = bootstrapMarkerRecoveryScript(state, row);
             const result = await usingLaunchHostKey((hostOptions) =>
@@ -2171,7 +2252,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
         if (setupCandidate) assert.ok(beforeRegistration(state), "ambiguous pre-bootstrap custody; preserve host");
         // ownedR21 above already excludes retired and pre-bootstrap reservations; the r21
         // test stays so the resume never runs for a measured checkout if that changes.
-        if (setupCandidate && !options.r21MeasuredCheckout) await resumeDrainWithdrawal();
+        if (setupCandidate && !options.r21MeasuredCheckout) await resumeDrainWithdrawal(original);
         if (sealedRecovery) {
           const { restore, proof, sha256 } = sealedWithdrawal(local, state, sealedStateBytes);
           assert.equal(sha256, recoveryApproval.withdrawalSha256, "approved withdrawal proof changed; preserve intent");
@@ -2182,11 +2263,7 @@ export function controller(input, { run = command, repo = checkout, sleep = (ms)
             fence(); publishWithdrawal(proof, restore, fence);
           }
         }
-        if (state.status === "retired") {
-          verifyRetirement();
-          await confirmDeleted();
-          state.destroyedAt ??= new Date().toISOString(); save("destroyed"); return 1;
-        }
+        if (state.status === "retired") return finishRetirementAbsence(original);
         if (state.deletionIntentAt) {
           // A prior verified, monitored collection may have timed out after DELETE.
           // No longer replay budget until this exact host is proved absent.
@@ -2239,20 +2316,22 @@ else ${pack}; fi` : pack, 11 * 60000);
             };
             checkObservation();
           }
-          // Reserve the destination before SCP, so a crash cannot make it look retryable.
-          const transfer = async (checkDestination) => {
-            const custody = checkDestination && ((empty) => {
-              checkCollectionLock?.(); requireMarkerState(); checkObservation?.(); checkDestination(empty);
-            });
-            await scp(`root@${state.ip}:/bench/results.tgz`, download, custody);
-            custody?.();
-            durableCopy(download, `${archive}.synced`, hash, { archive, check: custody });
-            checkCollectionLock?.();
-          };
-          if (checkCollectionLock || markerStateBytes) {
-            checkCollectionLock?.(); requireMarkerState();
-            await withReservedDownload(download, transfer);
-          } else { durable(download, ""); await transfer(); }
+          // Reserve after the host lookup, but before staging or sending the transfer.
+          await scp(`root@${state.ip}:/bench/results.tgz`, download, async (send) => {
+            const transfer = async (checkDestination) => {
+              const custody = checkDestination && ((empty) => {
+                checkCollectionLock?.(); requireMarkerState(); checkObservation?.(); checkDestination(empty);
+              });
+              await send(custody);
+              custody?.();
+              durableCopy(download, `${archive}.synced`, hash, { archive, check: custody });
+              checkCollectionLock?.();
+            };
+            if (checkCollectionLock || markerStateBytes) {
+              checkCollectionLock?.(); requireMarkerState();
+              await withReservedDownload(download, transfer);
+            } else { durable(download, ""); await transfer(); }
+          });
           state.archiveSha256 = hash;
           verifyArchive(); checkCollectionLock?.(); save();
         } else verifyArchive();

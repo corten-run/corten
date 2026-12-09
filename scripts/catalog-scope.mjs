@@ -2,7 +2,7 @@
 const workloadFilesForCortenOnly = new Set(["README.md", "docs.mjs", "plan.mjs", "plan.test.mjs",
   "multicore/README.md", "multicore/topology.mjs", "multicore-topology.test.mjs",
   "CLOUD.md", "cloud-production.mjs", "droplet.mjs", "fleet.mjs", "fleet.test.mjs", "fleet-production.test.mjs",
-  "fleet-provider-test-worker.mjs", "fleet-verify.mjs", "group-continuation.mjs",
+  "fleet-pre-upload-tests.mjs", "fleet-provider-test-worker.mjs", "fleet-verify.mjs", "group-continuation.mjs",
   "ci.test.mjs", "cloud-account-diagnostics.test.mjs", "cloud-bootstrap.test.mjs", "cloud-bootstrap-execution.test.mjs",
   "cloud-control-controller.test.mjs", "cloud-controller.test.mjs",
   "cloud-failed-native.test.mjs", "cloud-fleet.test.mjs", "cloud-grouped-failure.test.mjs", "cloud-preplan-archive.test.mjs",
@@ -22,10 +22,12 @@ const browserDOMFiles = new Set([browserDOMVerifier, "bench/fullstack-browser/na
 // Evidence and kernel still see all of them.
 const notCatalogInputs = new Set([
   "bench/live/apps/leptos/Cargo.lock", "bench/live/apps/topcoat/Cargo.lock",
+  "bench/live/apps/phoenix/mix.exs", "bench/live/apps/phoenix/mix.lock",
   "bench/live/apps/rails/Gemfile.lock", "bench/live/apps/rails/README.md",
   "bench/live/apps/laravel/composer.lock", "bench/live/apps/laravel/Dockerfile", "bench/live/apps/laravel/README.md",
   "bench/live/apps/laravel/test/inputs.mjs", "bench/workloads/deployments.test.mjs",
   "bench/workloads/cloud-account-settlement.test.mjs", "bench/workloads/cloud-account-settlement-fixture.mjs",
+  "bench/workloads/isolated/host-lifetime-durability.test.mjs",
 ]);
 const catalogShared = [".github/workflows/catalog.yml", "scripts/catalog-scope.mjs", "bench/load-tool.mjs",
   // The classic TypeScript compiler native replay's binding parser loads, and its package.
