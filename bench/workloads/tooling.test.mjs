@@ -49,7 +49,10 @@ test("the tools image refuses a security source it did not move to the mirror", 
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const dockerfile = readFileSync(new URL("test-tools.Dockerfile", import.meta.url), "utf8");
   const command = dockerfile.replace(/\\\r?\n/g, "").match(/^RUN (.*apt-get.*update.*)$/m)?.[1];
-  assert.ok(command);
+  assert.ok(command?.includes("sh /tmp/update-apt.sh"));
+  copyFileSync(new URL("../../scripts/benchmark-evidence-apt.sh", import.meta.url), join(cwd, "update-apt.sh"));
+  const fixtureCommand = command.replace("/etc/apt/sources.list.d/ubuntu.sources", '"$SOURCES"')
+    .replace("sh /tmp/update-apt.sh", "sh ./update-apt.sh");
   const sources = join(cwd, "ubuntu.sources"), calls = join(cwd, "calls");
   writeFileSync(join(cwd, "apt-get"), `#!/bin/sh
 if test "$*" = '--print-uris update'; then
@@ -61,7 +64,7 @@ fi
   const key = "Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n";
   for (const [scheme, status] of [["https", 1], ["http", 0]]) {
     writeFileSync(sources, `URIs: ${scheme}://security.ubuntu.com/ubuntu/\nSuites: noble-security\n${key}`);
-    const r = spawnSync("/bin/sh", ["-ec", command.replace("/etc/apt/sources.list.d/ubuntu.sources", '"$SOURCES"')],
+    const r = spawnSync("/bin/sh", ["-ec", fixtureCommand],
       { cwd, env: { PATH: `${cwd}:/usr/bin:/bin`, SOURCES: sources, CALLS: calls }, encoding: "utf8", timeout: 5000 });
     assert.ifError(r.error); assert.equal(r.status, status, r.stderr);
     assert.equal(existsSync(calls), status === 0);
@@ -174,8 +177,9 @@ test("Evidence image preparation never uses an unavailable main download or retr
 test("Benchmark Evidence binds the exact build inputs before letting Docker read the Git archive", { skip: process.platform !== "linux" }, t => {
   const root = new URL("../../", import.meta.url), cwd = mkdtempSync(join(tmpdir(), "ci-evidence-git-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  const inputs = ["bench/workloads/test-tools.Dockerfile", "scripts/benchmark-evidence-git.sh",
-    "scripts/benchmark-evidence-tools.sh", "package-lock.json", ".dockerignore"];
+  const script = "scripts/benchmark-evidence-tools.sh";
+  const inputs = ["bench/workloads/test-tools.Dockerfile", "scripts/benchmark-evidence-apt.sh",
+    "scripts/benchmark-evidence-git.sh", script, "package-lock.json", ".dockerignore"];
   for (const path of inputs) {
     const dest = join(cwd, path);
     mkdirSync(dirname(dest), { recursive: true });
@@ -185,7 +189,7 @@ test("Benchmark Evidence binds the exact build inputs before letting Docker read
   const workflowPath = ".github/workflows/benchmark-evidence.yml";
   mkdirSync(dirname(join(cwd, workflowPath)), { recursive: true });
   copyFileSync(new URL(workflowPath, root), join(cwd, workflowPath));
-  const script = inputs[2], artifact = join(cwd, "artifact"), archive = join(artifact, "git-install.tar.gz");
+  const artifact = join(cwd, "artifact"), archive = join(artifact, "git-install.tar.gz");
   const calls = join(cwd, "calls"), output = join(cwd, "output");
   const base = "mcr.microsoft.com/playwright@sha256:" + "a".repeat(64);
   const env = { ...process.env, PATH: `${cwd}:${process.env.PATH}`, CALLS: calls, OUTPUT_ARCHIVE: archive,
@@ -275,7 +279,7 @@ esac
   refuseMain(["reuse-main", download, base.replace(/a$/, "b"), row.input_key, main[4]]);
   refuseMain(["reuse-main", download, base, "unknown", main[4]]);
   refuseMain(["reuse-main", download, base, row.input_key, "f".repeat(64)], badDigest);
-  for (const path of inputs.slice(0, 2).concat(inputs.slice(3))) {
+  for (const path of inputs.filter(path => path !== script)) {
     const original = readFileSync(join(cwd, path));
     writeFileSync(join(cwd, path), Buffer.concat([original, Buffer.from("\n")]));
     refuse(reuse);

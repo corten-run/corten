@@ -780,7 +780,7 @@ impl<A: Send + 'static> Tools<A> {
             // A notification (`notifications/initialized`) or a response: nothing to answer.
             return answer(StatusCode::ACCEPTED.into_response());
         };
-        if message.get("jsonrpc") != Some(&json!("2.0")) || method.is_empty() {
+        if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0") || method.is_empty() {
             return rpc_error(id, StatusCode::OK, -32600, "invalid request".into());
         }
         let params = message.get("params").cloned().unwrap_or(Value::Null);
@@ -1304,6 +1304,23 @@ mod tests {
         assert_eq!(malformed(batch, &[]).await, (StatusCode::OK, error.clone()));
         assert_eq!(malformed(batch, &["2025-06-18"]).await, (StatusCode::OK, error.clone()));
         assert_eq!(malformed(batch, &["nonsense"]).await, (StatusCode::BAD_REQUEST, error));
+    }
+
+    #[tokio::test]
+    async fn a_request_requires_the_exact_jsonrpc_version_string() {
+        let error = json!({ "jsonrpc": "2.0", "id": 7, "error": { "code": -32600, "message": "invalid request" } });
+        for body in [
+            r#"{"id":7,"method":"tools/list"}"#,
+            r#"{"jsonrpc":null,"id":7,"method":"tools/list"}"#,
+            r#"{"jsonrpc":2.0,"id":7,"method":"tools/list"}"#,
+            r#"{"jsonrpc":"2.1","id":7,"method":"tools/list"}"#,
+        ] {
+            assert_eq!(malformed(body, &[]).await, (StatusCode::OK, error.clone()), "{body}");
+        }
+        let (status, body) = rpc(json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/list" }), false).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["id"], 7);
+        assert!(body["result"]["tools"].is_array());
     }
 
     #[tokio::test]
