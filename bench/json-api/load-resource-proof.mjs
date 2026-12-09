@@ -159,10 +159,10 @@ function groupSnapshot(group) {
   return { mount, groupObject, populated: true };
 }
 
-export function acquireLoadResources({ id, pid, sequence }, source = linux) {
+export function acquireLoadResources({ id, pid, sequence, previous }, source = linux) {
   assert.ok(containerId(id) && positive(pid) && natural(sequence), "exact load container, live PID and sequence required");
   const begin = source.clock();
-  const raw = source.withProcess(pid, (proc) => {
+  const read = (proc) => {
     const processBefore = processSnapshot(proc, pid, true);
     return source.withGroup(pathParts(processBefore.path, id), (group) => {
       const before = { ...processBefore, ...groupSnapshot(group) };
@@ -172,7 +172,17 @@ export function acquireLoadResources({ id, pid, sequence }, source = linux) {
       const groupAfter = groupSnapshot(group), after = { ...processSnapshot(proc, pid), ...groupAfter };
       return { before, after, usageUsec, memoryCurrent: Number(memory), inactiveFile };
     });
-  });
+  };
+  let raw;
+  try { raw = source.withProcess(pid, read); }
+  catch (error) {
+    // A wall-clock step must not make an otherwise required slot look optional.
+    if (previous && (error instanceof LoadProcessAbsentBeforeRead || error instanceof LoadProcessExitedBeforeCounters)) {
+      clockDelta(previous.end, begin);
+      checkInterruptedClockReads(previous.begin, begin);
+    }
+    throw error;
+  }
   const end = source.clock();
   const row = { sequence, begin, end, ...raw };
   validateRow(row, id, pid);

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { finalizeLoadResourceCapture, startLoadResourceCapture } from "./load-resource-capture.mjs";
-import { acquireLoadResources, LoadResourceLifetimeEnded, loadResourceCaptureSchema, replayScheduledLoadResources } from "./load-resource-proof.mjs";
+import { acquireLoadResources, LoadProcessAbsentBeforeRead, LoadResourceLifetimeEnded, loadResourceCaptureSchema, pairedLoadClock, replayScheduledLoadResources } from "./load-resource-proof.mjs";
 
 const id = "a".repeat(64), epoch = Date.parse("2026-11-24T23:00:00Z"), stamp = (ms) => new Date(epoch + ms).toISOString();
 function info(status, edits = {}) {
@@ -20,9 +20,9 @@ function fixture({ observations = [info("created"), info("running")], collect, n
   capture = startLoadResourceCapture({ id, now: () => now, monotonic: () => now - epoch,
     async wait(ms) { now += nextWait(ms); },
     async inspect(exact) { ids.push(exact); return observations.shift(); },
-    acquire(args) {
+    acquire(args, previous) {
       argumentsSeen.push({ ...args, at: now - epoch });
-      return collect ? collect(args, () => capture.stop()) : args;
+      return collect ? collect(args, () => capture.stop(), previous) : args;
     },
   });
   return { capture, argumentsSeen, ids };
@@ -79,7 +79,6 @@ test("a failed resource read is never waived by a clean terminal receipt", async
 });
 
 test("a pre-read absent PID plus matching Docker exit permits only the unneeded tail", async () => {
-  const { LoadProcessAbsentBeforeRead } = await import("./load-resource-proof.mjs");
   const beforeRead = new LoadProcessAbsentBeforeRead("load PID absent before opening its process directory");
   for (const [finish, proof, qualifies] of [
     [2999, info("exited"), true],
@@ -163,6 +162,42 @@ test("a later exit during unwind or a wall-clock step cannot excuse disappearanc
     assert.equal(result.capture.rows.length, 2);
     assert.throws(() => finalizeLoadResourceCapture(result, terminal({ finishedAt: stamp(jump ? 3100 : 3400) })),
       (error) => error === fault);
+  }
+});
+
+test("a backward clock step cannot turn either pre-counter exit into an optional tail", async () => {
+  const participant = { pid: 42, processObject: "1:2", startTicks: "3", groupObject: "4:5",
+    path: `/system.slice/docker-${id}.scope`, mount: "36 27 0:29 / /sys/fs/cgroup rw - cgroup2 cgroup rw", populated: true };
+  for (const absent of [false, true]) for (const step of [0, 10]) {
+    const finish = stamp(3995);
+    const f = fixture({ observations: [info("running"), info("exited", { FinishedAt: finish })],
+      collect(args, _stop, previous) {
+        const { sequence } = args;
+        if (sequence < 2) {
+          const monotonic = (sequence + 1) * 1000, clock = { at: epoch + monotonic, monotonic };
+          return { sequence, begin: clock, end: clock, before: participant, after: participant,
+            usageUsec: sequence * 1000, memoryCurrent: 4096, inactiveFile: 0 };
+        }
+        return acquireLoadResources({ ...args, previous }, {
+          clock: () => pairedLoadClock(() => epoch + 3995, () => 3995 + step),
+          withProcess(_pid, read) {
+            if (absent) throw new LoadProcessAbsentBeforeRead("load PID absent before opening its process directory");
+            return read({ identity: () => participant.processObject,
+              read: () => `42 (exiting k6) Z ${Array(18).fill(0).join(" ")} 3 0\n` });
+          },
+          withGroup() { assert.fail("no counters before exit"); },
+        });
+      } });
+    await new Promise(setImmediate);
+    const result = await f.capture.stop(), life = terminal({ finishedAt: finish });
+    assert.equal(result.capture.rows.length, 2);
+    if (step) {
+      assert.throws(() => finalizeLoadResourceCapture(result, life), /load acquisition clock discontinuity/);
+      assert.deepEqual(f.ids, [id], "a clock fault cannot enter exit corroboration");
+    } else {
+      assert.equal(replayScheduledLoadResources(finalizeLoadResourceCapture(result, life), life, { memoryBytes: 8192, quota: 4 }).samples, 2);
+      assert.deepEqual(f.ids, absent ? [id, id] : [id]);
+    }
   }
 });
 
