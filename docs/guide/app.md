@@ -1427,9 +1427,9 @@ serving a buffered API answer directly, Corten can write the fixed security line
 response head rather than first copying them into the header map. The wire order and bytes are
 the same; public routers, outer layers, access logging and `corten dev` keep the ordinary path,
 and so does every answer the eligibility gate in [design Choice 28](../design.md#choice-fixed-stages)
-excludes: among others, a request that accepts a coding, a status other than `200`, a request
-marked personal (by reading the `Caller`, for example), and an answer with a header of its own
-besides `Content-Type`.
+excludes: among others, a request that accepts `gzip` or `br`, a status other than `200`, a
+request marked personal, and an answer with any header but one `Content-Type` before the policy
+is added.
 The original one-pass change was counted with
 `crates/corten/tests/router_cost.rs` the same way (the median of three runs each, which
 differed by at most 9; before at `c9666dc96` with the test as it is at the after commit,

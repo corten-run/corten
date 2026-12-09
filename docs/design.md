@@ -2728,16 +2728,16 @@ rules something out.
     map does not change. The private native server can instead write a buffered API answer's
     fixed policy lines directly from bytes compiled from that same slice; `Cache-Control` stays
     in the map for compression. Public routers, outer layers, access logging and `corten dev`
-    keep the ordinary path, on HTTP/1.0 and HTTP/1.1 alike. So do a route that finds its scope by
-    the request's path (a parameter or catch-all that can reach another scope's prefix), a scope
-    whose lines `Wire::of` does not compile, a CORS scope, any method other than `GET` or `POST`,
-    and a request that accepts a coding: with compression built in, one it negotiates (`zstd`,
-    `br` or `gzip`); without it, any coding other than identity the request accepts explicitly at
-    a positive weight, a wildcard included. So do any status other than `200`, a request marked
-    personal (reading the `Caller`, the `ClientZone` or a `ConnectionInfo` marks it) or that drew
-    a submit key, an answer with a cache mark, an answer whose headers before the policy is added
-    are anything but none or a single `Content-Type`, and ineligible bodies. This is the one full
-    statement of the eligibility gate, a closed list kept by hand.
+    keep the ordinary path; HTTP/1.0 and HTTP/1.1 requests can both defer. The eligibility gate
+    is the code, a closed list kept by hand, and the exact rule is read there: `staged` and
+    `Wire::of` (a scope fixed for the route, not found by the request's path, whose lines compile),
+    `At::run` (method, coding, status, personal mark, submit key, cache mark and body) and
+    `Applied::give` (the header map). Among what it excludes: a CORS scope, a method other than
+    `GET` or `POST`, a request that accepts a coding (with compression built in, one it
+    negotiates; without it, any coding but identity the request names at a positive weight, a
+    wildcard included), a status other than `200`, a request marked personal or that drew a
+    submit key, an answer with a cache mark, a header map that before the policy is added holds
+    anything but nothing or one `Content-Type` value, and any body but a plain whole buffered one.
     A new wrapper around the native router must build it with deferral off so the wrapper gets a
     complete header map; the check for a lost deferred policy runs only in debug and test builds.
     `a_native_api_s_policy_is_identical_with_and_without_deferral` checks which answers write the
