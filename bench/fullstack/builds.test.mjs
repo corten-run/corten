@@ -756,7 +756,7 @@ function measuredStepSeconds(/** @type {string} */ source, /** @type {number} */
   const readLinker = /function linker\([^\n]+\) \{\s*const command = "set -e; files=\$\(find [^\n]+\n\s*const out = withBuildContainer\(name, image, command, \[\], \(id\) => must\(\["start", "-a", id\], \{ timeout: 30_000 \}\)\);/;
   const linkerProbe = readLinker.exec(source)?.[0];
   assert.ok(linkerProbe, "build.mjs's untimed linker probe does not use its own bounded start");
-  const signal = 'const killSignal = args[0] === "start" || args[0] === "rm" ? "SIGKILL" : "SIGTERM";';
+  const signal = 'const killSignal = args[0] === "start" || args[0] === "rm" || args[0] === "build" ? "SIGKILL" : "SIGTERM";';
   assert.equal(source.split(signal).length, 2, "build.mjs no longer kills an attached client or bounded removal at its deadline");
   assert.ok(starts.length === 1 && (source.replace(moldSetup, "").replace(linkerProbe, "").replace(signal, "").match(/"start"/g) ?? []).length === 1,
     "build.mjs starts its measured steps other than in its one bounded call");
@@ -1444,6 +1444,7 @@ if (a[0] === "build") {
     console.error("no pending marker before Docker build");
     process.exit(41);
   }
+  if (process.env.LOST_IMAGE_BUILD) process.kill(process.pid, "SIGTERM");
   // The mutable deps tag resolves to a different image when used by a later Dockerfile.
   // Older Buildx can print a config digest the containerd store cannot use as an image ID.
   console.log(a.includes("--target") ? id("9") : id("f"));
@@ -1579,6 +1580,15 @@ if (a[0] === "container") console.log(512);
     assert.deepEqual(stalled.calls.filter(([verb]) => verb === "rm"), [["rm", "-f", "-v", start?.at(-1)]]);
     assert.match(stalled.row.failed, /ETIMEDOUT/);
     assert.equal(stalled.row.deps, undefined);
+    const lostImage = run("lost-image-build", { ...env, LOST_IMAGE_BUILD: "1" }, "gin,axum-maud", 4);
+    assert.deepEqual(Object.keys(lostImage.rows), ["gin"], "do not start the next app after an unacknowledged image build");
+    assert.match(lostImage.row.failed, /Docker image build completion unconfirmed/);
+    assert.equal(lostImage.row.deps, undefined);
+    assert.equal(lostImage.calls.filter(([verb]) => verb === "build").length, 1);
+    assert.equal(lostImage.calls.at(-1)?.[0], "build", "no Docker cleanup while the builder may still be running");
+    const imageMarker = join(fullstack, "results", "lost-image-build", PENDING_DIRECT_BUILD);
+    assert.match(readFileSync(imageMarker, "utf8"), /^direct-build\/v1 [0-9a-f-]{36}\n$/);
+    unlinkSync(imageMarker);
     for (const failsFirst of [false, true]) {
       const pending = run(`cleanup-${failsFirst}`, { ...env, BAD_REMOVE: "1", BAD_START: failsFirst ? "1" : "" }, "gin,axum-maud", 4);
       assert.deepEqual(Object.keys(pending.rows), ["gin"], "no later app starts after cleanup is unconfirmed");

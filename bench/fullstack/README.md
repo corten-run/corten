@@ -1941,7 +1941,9 @@ three runs:
     The deadline kills the attached Docker client; the runner then removes the container by its
     full ID. If removal is not confirmed, the failed step is not saved as measured, the ID is
     reported, and the standalone runner and unattended round both stop rather than trying the
-    next app. A direct or attended build writes `.build-pending` in the round's results directory before
+    next app. A failed tools or source image build also stops the round: the client's failure
+    does not show that the daemon's builder stopped, and the runner does not remove tags in its place.
+    A direct or attended build writes `.build-pending` in the round's results directory before
     changing Docker. It keeps the marker if the client is lost or its cleanup is unconfirmed.
     A build or round runner accepts a single directory name, never a path. A build, round reset
     or droplet relaunch refuses a pending marker in any round directly under the checkout's results,

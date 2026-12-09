@@ -82,9 +82,9 @@ const scaleApps = (process.env.BENCH_BUILD_SCALE_APPS ?? "corten,axum-maud").spl
 const dockerRebuildApps = (process.env.BENCH_DOCKER_REBUILD_APPS ?? "corten,axum-maud").split(",");
 const hour = 3_600_000;
 // An attached Docker client can forward SIGTERM and keep waiting. Stop the client at its
-// deadline, then remove the owned container explicitly by ID.
+// deadline. For measured containers, remove the owned container explicitly by ID.
 const docker = (/** @type {string[]} */ args, /** @type {{ input?: string, timeout?: number }=} */ options = {}) => {
-  const killSignal = args[0] === "start" || args[0] === "rm" ? "SIGKILL" : "SIGTERM";
+  const killSignal = args[0] === "start" || args[0] === "rm" || args[0] === "build" ? "SIGKILL" : "SIGTERM";
   return spawnSync("docker", args, { encoding: "utf8", maxBuffer: 256 * 2 ** 20, timeout: options.timeout ?? hour, killSignal, input: options.input });
 };
 const must = (/** @type {string[]} */ args, /** @type {{ input?: string, timeout?: number }=} */ options) => {
@@ -92,6 +92,12 @@ const must = (/** @type {string[]} */ args, /** @type {{ input?: string, timeout
   if (r.status !== 0) throw new Error(`docker ${args.slice(0, 3).join(" ")}: ${(r.stderr || r.error?.message || "").trim().slice(-2000)}`);
   return r.stdout;
 };
+function buildImage(/** @type {string[]} */ args, /** @type {string} */ tag, /** @type {{ input?: string }=} */ options) {
+  const r = docker(["build", ...args], options);
+  // A nonzero client exit can also be a disconnected caller. A remaining tag (or its absence)
+  // does not prove a BuildKit operation has ended; the CLI gives us no owned container to reap.
+  if (r.status !== 0) throw new UnconfirmedBuildWork(`Docker image build completion unconfirmed: ${tag}`);
+}
 const resultsRoot = join(here, "results");
 const buildDir = join(resultsRoot, round);
 const outFile = join(buildDir, "build.json");
@@ -114,7 +120,7 @@ function claimBuild() {
   let fd;
   try { fd = openSync(pending, "wx"); }
   catch (e) {
-    if (/** @type {NodeJS.ErrnoException} */ (e).code === "EEXIST") throw new UnconfirmedBuildContainer(pendingMessage);
+    if (/** @type {NodeJS.ErrnoException} */ (e).code === "EEXIST") throw new UnconfirmedBuildWork(pendingMessage);
     throw e;
   }
   try { writeFileSync(fd, token); fsyncSync(fd); } finally { closeSync(fd); }
@@ -125,7 +131,7 @@ function claimBuild() {
 }
 
 function releaseBuild(/** @type {string} */ token) {
-  if (readFileSync(pending, "utf8") !== token) throw new UnconfirmedBuildContainer(pendingMessage);
+  if (readFileSync(pending, "utf8") !== token) throw new UnconfirmedBuildWork(pendingMessage);
   unlinkSync(pending);
   syncDirectory(buildDir);
 }
@@ -266,7 +272,7 @@ function withBuildContainer(name, image, command, pinned, run) {
   const created = docker(["create", "--pull=never", "--name", dockerName, ...pinned, image, "bash", "-c", command]);
   const id = created.stdout?.trim() ?? "";
   if (created.status !== 0 || !/^[a-f0-9]{64}$/.test(id)) {
-    throw new UnconfirmedBuildContainer(`Docker build container creation unconfirmed: ${dockerName}`);
+    throw new UnconfirmedBuildWork(`Docker build container creation unconfirmed: ${dockerName}`);
   }
   let cause;
   try {
@@ -276,12 +282,12 @@ function withBuildContainer(name, image, command, pinned, run) {
     throw e;
   } finally {
     if (docker(["rm", "-f", "-v", id], { timeout: 30_000 }).status !== 0) {
-      throw new UnconfirmedBuildContainer(`Docker build container cleanup unconfirmed: ${id}`, cause);
+      throw new UnconfirmedBuildWork(`Docker build container cleanup unconfirmed: ${id}`, cause);
     }
   }
 }
 
-class UnconfirmedBuildContainer extends Error {
+class UnconfirmedBuildWork extends Error {
   constructor(/** @type {string} */ message, /** @type {unknown} */ cause = undefined) {
     super(message +
       (cause instanceof Error ? `\nOriginal failure: ${cause.message}` : ""), { cause });
@@ -352,8 +358,8 @@ function build(/** @type {string} */ name, /** @type {string} */ source, /** @ty
     const original = readFileSync(join(context, r.edit), "utf8");
     if (original.split(change.from).length !== 2) throw new Error(`${name}: ${r.edit} does not have exactly one ${change.from}`);
     const edited = { [editPath]: original.replace(change.from, change.to) };
-    if (r.stage) must(["build", "-q", "--target", "tools", "-t", r.tools, join(source, r.stage)]);
-    must(["build", "-q", "-t", sourceTag, "-f", "-", context], { input: sourceDockerfile(name) });
+    if (r.stage) buildImage(["-q", "--target", "tools", "-t", r.tools, join(source, r.stage)], r.tools);
+    buildImage(["-q", "-t", sourceTag, "-f", "-", context], sourceTag, { input: sourceDockerfile(name) });
     // Older Buildx can print a config digest that the containerd store cannot run by ID.
     imagesByStage.set("src", buildImageId(must(["image", "inspect", "--format", "{{.Id}}", sourceTag])));
     const d = keep("deps", measure("deps", "src", r.deps, { saveAs: "deps" }));
@@ -388,7 +394,7 @@ function build(/** @type {string} */ name, /** @type {string} */ source, /** @ty
     /** Runs one group, recording its failure without stopping the others. */
     const apart = (/** @type {string} */ group, /** @type {() => void} */ run) => {
       try { run(); } catch (e) {
-        if (e instanceof UnconfirmedBuildContainer) throw e;
+        if (e instanceof UnconfirmedBuildWork) throw e;
         keep("loopsFailed", { ...entry.loopsFailed, [group]: e instanceof Error ? e.message.slice(0, 2000) : String(e) });
         console.log(`${name} ${group}: ${entry.loopsFailed[group]}`);
       }
@@ -443,7 +449,7 @@ function build(/** @type {string} */ name, /** @type {string} */ source, /** @ty
         }
       }
     } catch (e) {
-      if (e instanceof UnconfirmedBuildContainer) throw e;
+      if (e instanceof UnconfirmedBuildWork) throw e;
       keep("scaleFailed", e instanceof Error ? e.message.slice(0, 2000) : String(e));
       console.log(`${name} scaling: ${entry.scaleFailed}`);
     }
@@ -459,16 +465,16 @@ function build(/** @type {string} */ name, /** @type {string} */ source, /** @ty
       keep("rustcStep", measure("rustc", "built", command, { take: { "/tmp/rustc.txt": log } }));
       keep("rustc", rustcPasses(readFileSync(log, "utf8")));
     } catch (e) {
-      if (e instanceof UnconfirmedBuildContainer) throw e;
+      if (e instanceof UnconfirmedBuildWork) throw e;
       keep("diagnosticsFailed", e instanceof Error ? e.message.slice(0, 2000) : String(e));
       console.log(`${name} diagnostics: ${entry.diagnosticsFailed}`);
     }
   } catch (e) {
     // The steps that finished stay; the entry says which one failed.
-    if (e instanceof UnconfirmedBuildContainer) {
+    if (e instanceof UnconfirmedBuildWork) {
       cleanupUnconfirmed = true;
       try { keep("failed", e.message.slice(0, 2000)); }
-      catch { console.error("Could not save the unconfirmed build container state"); }
+      catch { console.error("Could not save the unconfirmed build state"); }
       throw e;
     }
     keep("failed", e instanceof Error ? e.message.slice(0, 2000) : String(e));
@@ -504,7 +510,7 @@ export function runBuild() {
     for (const name of names) build(name, source, inputs);
     if (token !== null) releaseBuild(token);
   } catch (e) {
-    if (!(e instanceof UnconfirmedBuildContainer)) throw e;
+    if (!(e instanceof UnconfirmedBuildWork)) throw e;
     console.error(e.message);
     process.exitCode = HALT_BUILD_EXIT;
   } finally {
