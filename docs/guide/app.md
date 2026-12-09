@@ -3264,8 +3264,9 @@ fn proxy(upstream: SocketAddr, authorized: fn(&HeaderMap) -> bool) -> App {
 ```
 
 Return the response from `upgrade::tunnel`. The connection starts the callback after it sends
-the final `2xx` carrying this request's acceptance. Middleware can edit the response, but a
-refusal or a fresh response that loses the acceptance does not start the callback. Corten never
+the final `2xx` carrying this request's acceptance. Middleware can edit the response head or move
+its empty body onto a new response. A refusal or replacing the body drops the acceptance and does
+not start the callback. Corten never
 answers CONNECT in the browser runtime's modes,
 regardless of `corten` or `Accept`, even if middleware changes the method before the tunnel
 handler runs. Sign-in and handler redirects send an HTTP redirect with

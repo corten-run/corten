@@ -396,6 +396,7 @@ pub(crate) fn admit_tunnel(req: &mut http::Request<impl Sized>) -> Result<(), Tu
 /// Accepts an [`App::connect`](crate::App::connect) request. Authorize its destination and port
 /// before calling this, then return the response. The connection starts `run` only if its
 /// final successful answer still carries this request's acceptance, after sending its head.
+/// Middleware can edit the head; replacing the body discards the acceptance.
 /// The stream holds the connection permit and includes bytes read ahead. Like a protocol
 /// switch, the callback gets its own [`Signal`], aborted with [`Abort::Shutdown`] at drain.
 pub fn tunnel<F, Fut>(req: &mut crate::http::Request, run: F) -> crate::Result<Response>
@@ -433,9 +434,7 @@ where
     }
     let accepted =
         accepted.ok_or_else(|| Error::corten("no CONNECT tunnel on this request").with_status(StatusCode::NOT_IMPLEMENTED))?;
-    let mut res = StatusCode::OK.into_response();
-    res.extensions_mut().insert(TunnelCommit(accepted));
-    Ok(res)
+    Ok(Response::new(crate::body::Body::tunnel(TunnelCommit(accepted))))
 }
 
 /// This request's offer on the own connection, which starts its work on the socket.
@@ -454,8 +453,7 @@ enum Registered {
 }
 
 /// The successful answer returned by the tunnel helper, bound to its wire request.
-#[derive(Clone)]
-struct TunnelCommit(Registered);
+pub(crate) struct TunnelCommit(Registered);
 
 /// The marker a [`Switch`] adds when it is converted to a response: which request's helper
 /// registered the work, and what it selected, and nothing more. A layer that builds a fresh 101
@@ -598,8 +596,7 @@ impl Offered {
         Self { native, expects: false, tunnel: true }
     }
 
-    pub(crate) fn selects_tunnel(&self, res: &http::Response<impl Sized>) -> bool {
-        let commit = res.extensions().get::<TunnelCommit>();
+    pub(crate) fn selects_tunnel(&self, commit: Option<&TunnelCommit>) -> bool {
         match *self.native.0.pending.lock().expect("never poisoned") {
             Pending::Admitted(_) => commit.is_none(),
             Pending::Work(_) => {
@@ -769,7 +766,7 @@ where
 #[cold]
 pub(crate) fn finish_hyper_connect(offer: Option<&HyperOffer>, request_version: Version, res: &mut Response) -> bool {
     let status = res.status();
-    let switched = status.is_success() && offer.is_some_and(|offer| offer.commit_tunnel(res.extensions().get::<TunnelCommit>()));
+    let switched = status.is_success() && offer.is_some_and(|offer| offer.commit_tunnel(res.body().tunnel_commit()));
     let access = res.extensions_mut().remove::<crate::access::Deferred>();
     if switched {
         res.headers_mut().remove(header::CONTENT_LENGTH);

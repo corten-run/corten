@@ -1766,7 +1766,7 @@ async fn a_tunnel_callback_does_not_run_if_a_layer_replaces_the_success() {
 async fn a_connect_acceptance_cannot_be_reused_for_another_request() {
     for own in [false, true] {
         let (record, mut results) = mpsc::unbounded_channel();
-        let saved = Arc::new(Mutex::new(None::<::http::Extensions>));
+        let saved = Arc::new(Mutex::new(None::<Body>));
         let app = routes(Table::new())
             .connect(move |mut req| {
                 let record = record.clone();
@@ -1781,10 +1781,10 @@ async fn a_connect_acceptance_cannot_be_reused_for_another_request() {
             .layer(tower::util::MapResponseLayer::new(move |mut res: Response| {
                 if res.status() == StatusCode::OK {
                     let mut saved = saved.lock().unwrap();
-                    if let Some(first) = saved.as_ref() {
-                        *res.extensions_mut() = first.clone();
+                    if let Some(first) = saved.take() {
+                        *res.body_mut() = first;
                     } else {
-                        *saved = Some(res.extensions().clone());
+                        *saved = Some(res.into_body());
                         return StatusCode::FORBIDDEN.into_response();
                     }
                 }
@@ -1799,6 +1799,36 @@ async fn a_connect_acceptance_cannot_be_reused_for_another_request() {
             let start = tokio::time::timeout(WAIT, results.recv()).await.unwrap().unwrap();
             assert!(tokio::time::timeout(WAIT, start).await.unwrap().is_err());
             assert!(tail(&mut client).await.is_empty());
+        }
+        server.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn a_connect_acceptance_follows_the_body_not_the_head() {
+    for (own, keep) in [false, true].into_iter().flat_map(|own| [false, true].map(|keep| (own, keep))) {
+        let app = routes(Table::new())
+            .connect(|mut req| async move {
+                crate::upgrade::tunnel(&mut req, |mut stream, _| async move {
+                    stream.write_all(b"accepted").await.unwrap();
+                })
+            })
+            .layer(tower::util::MapResponseLayer::new(move |res: Response| {
+                let mut res = if keep { Response::new(res.into_body()) } else { res.map(|_| Body::empty()) };
+                *res.status_mut() = StatusCode::CREATED;
+                res
+            }));
+        let server = Server::start(app, own, None);
+        let mut client = server.client();
+        client.write_all(b"CONNECT localhost:443 HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
+        let answer = head(&mut client).await;
+        if keep {
+            assert!(answer.starts_with("HTTP/1.1 201 "), "{answer}");
+            assert!(!answer.contains("content-length:") && !answer.contains("transfer-encoding:"), "{answer}");
+            assert_eq!(tail(&mut client).await, b"accepted");
+        } else {
+            assert!(answer.starts_with("HTTP/1.1 501 ") && answer.contains("connection: close\r\n"), "{answer}");
+            assert_eq!(tail(&mut client).await, b"");
         }
         server.stop().await;
     }
