@@ -526,7 +526,7 @@ export async function productionMain(args, { spawn, streamSpawn, providerFactory
           }
         };
         for (const row of externalFailures) {
-          if (row.retiredDownload || row.collectedPreplan) {
+          if (row.retiredDownload || row.collectedPreplan || row.preUpload) {
             checkCustody(() => recheckExternalFailedHost(root, row, manifest));
             continue;
           }

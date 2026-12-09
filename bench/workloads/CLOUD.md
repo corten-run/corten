@@ -857,6 +857,28 @@ receipt and custody before a successor can allocate, using the complete account
 census to refuse the old ID, original name, or run tag. The receipt authorizes
 no SSH, delete, or publication; a retry needs a higher round and a new commit.
 
+The same v1 receipt can account for an already removed monitored host that
+stopped after workspace setup but before the first upload. Use the same
+`externalFailedHostBinding` helper while dispatch is stopped. Independently
+review the original stopped controller tree, a fresh, launch-key-pinned unused
+host observation before removal, and exact-ID 404 plus complete same-account
+inventory after removal. Bind that review in `operatorProofSha256` and keep its
+evidence outside Git and the reservation. There is no native archive to review
+in this case: refuse any evidence of an upload, start, queued work, or result.
+
+The reader accepts only a bound `preparing` attempt with a pending unregistered
+monitor, a recognized guardian source, and exactly two successful bootstrap SSH
+ledger entries: the no-op and the exact launch workspace command. It requires
+the original settled detach receipt with `controller-launch` and
+`account-request`/`request-error`. The child
+contains only `state.json`, `known_hosts`, and the staged `job.sh`, with no
+attempt or child locks; issuance also refuses a held shared lock. The receipt
+binds the exact launch, manifest, reservation, detach receipt, key, and staged
+job bytes. Later admission rechecks those bindings and the same-account census
+without opening archives. If the final local recheck refuses before the POST,
+the successor's unsent create intent is withdrawn. The receipt does not retire
+or qualify the saved attempt, resume its launch, or send a DELETE.
+
 If the workstation died after a supervised JSON API or Mixed Production audit
 delivery, it may have left the monitor `live` without writing close markers.
 Use `benchmark-external-failed-host/v2` only after independent review confirms
@@ -912,9 +934,18 @@ digest-pinned original wrapper matches its saved extraction, including exit 2
 from the exact native-entry command and an empty campaign. The complete monitor
 journal must match the saved registration and local closure. Keep the archive and
 operator proof. As with v1, the proof must bind the terminal host, stopped
-controller and exact absence, and the original locks stay untouched. Later
-admissions check the saved reservation, monitor, locks and receipt, and the
-same-account census, without reopening the archive or walking the extraction.
+controller and exact absence, and the original locks stay untouched. An interrupted
+custody download may leave its original reservation copy and an empty placeholder.
+Keep both files: the receipt also binds them. After the original wrapper's terminal
+unit query, read-only archive check and download, it allows exactly one acknowledged
+pre-campaign custody probe, with no custody download command or other custody files.
+Without the pair, only the original wrapper collection is allowed (or no collection
+records); audit epochs are not allowed in either case. Issuance checks the exact commands
+and keeps the file identities of all three locks and the close marker across archive
+verification. A same-byte replacement during issuance refuses. Later admissions check
+the receipt-bound ledger without rebuilding old commands from the current registry. They
+check the saved reservation, monitor, locks, receipt and same-account census without
+reopening the archive or walking the extraction.
 This does not qualify the attempt, and does not authorize DELETE.
 
 The same receipt can record external cleanup of a monitored attempt that stopped
@@ -942,9 +973,13 @@ takeover, collection or deletion on the old host.
 For an existing monitored external failure receipt for a bound droplet, replay
 can also recognize a Windows process whose start time is strictly later than the
 saved receipt and all three original locks. Ambiguous identity still refuses.
-The checks for issuing a new receipt or replaying an unbound posted create are
-unchanged. Replay neither changes old custody records nor replaces the
-same-account absence check before a new allocation.
+For the closed pre-campaign failure route, issuance and replay use the ordinary Windows
+process start after a successful signal-zero probe. If the probe returns `EPERM`,
+they may instead use the bounded local `Win32_Process` lookup. Either observation must
+prove reuse after the settled monitor and all three original locks. This is
+not a liveness exception for collecting or deleting the old host. Replay neither
+changes old custody records nor replaces the same-account absence check before a
+new allocation.
 
 When the launcher checkout advances or a measured checkout moves, use the
 optional sibling directory `ABSOLUTE_ROOT-checkouts/MEASURED_SHA` for that
@@ -992,6 +1027,17 @@ names exclusive acquisition of the attempt's `.fleet-operation.lock`.
 The controller rebuilds the action once under that lock and verifies the exact
 approval before rechecking placement or recording intent. A lock refusal does
 not establish who owns it or authorize removing it or retrying.
+If that approved placement recheck fails before launch intent, no worker capable
+of a provider write has started. When the read-only transport close is uncertain,
+the controller can release the attempt and continuation locks if the attempt
+still contains just its original reservation and lock, and both lock identities
+and owner records still match. It rechecks the continuation lock after reading
+the attempt manifest and owner, and checks each lock identity immediately before
+unlinking that lock. The two unlinks are not atomic: a mismatch found before the
+first unlink stops both removals; a later mismatch stops the remaining removal.
+An intent that appeared during placement prevents this release. The launch still
+refuses with the original placement diagnostic. This does not change lock retention
+for other uncertainty, including in preparation, collection, or after launch intent.
 Admission adds a fixed label: `lock-busy` means the
 continuation lock exists (not that its owner is live); `lock-check` means some
 other lock operation failed. `batch-owner` means the indexed fleet's batch
@@ -1954,6 +2000,16 @@ the next collect, which recovers them on a fresh proof once the evidence matches
 again. After the intent the deadline goes with the DELETE itself rather than with
 this check, so the absence read that follows a DELETE sent in time is not refused
 for it.
+
+On an ordinary or pinned unused absence-only retirement retry, the new collect
+binds the exact reservation bytes it first reads under its own lock. The same
+bytes must still be present after a pinned checkout check or an earlier drain
+withdrawal lookup, where applicable. The collect verifies the saved receipt and
+checks its lock and the bound bytes before and after confirming absence, then
+again after syncing the `destroyedAt` stage, before publishing it. Only the
+unchanged file written by this save may replace the reservation. A concurrent
+edit, replaced lock, or changed stage is retained, and the retry never sends
+another DELETE.
 
 After the intent, every retirement kind
 (unused, pinned unused and failed-setup v1, v2 and v3) checks through that same
@@ -3028,14 +3084,16 @@ after lock release. Ordinary confirmed shutdown releases the locks normally.
 After settled credential consumption, the exact account command's private native request path observes
 actual `ClientRequest`, any `IncomingMessage`, and assigned socket close events.
 All requests dispatched by that engine must have closed; `destroy()`, `end`, an
-HTTP failure or a diagnostic label alone is not proof. One native `ECONNRESET`
-before any response on `GET /v2/account` permits one read on a fresh connection,
-only after that closure proof and a cancellation checkpoint. Both attempts share
-the original command deadline, including credential consumption and closure, and
-use the same pinned token, HTTPS verification and response bounds. The controller
+HTTP failure or a diagnostic label alone is not proof. A native connection reset,
+broken pipe or socket timeout on `GET /v2/account` before Node emits a response or
+informational response permits a fresh complete read only after that closure proof,
+a 100 ms pause and a cancellation checkpoint. HTTP parser errors do not qualify.
+At most three requests share the original command deadline,
+including credential consumption, pauses and closure. They use the same pinned token,
+HTTPS verification and response bounds. The controller
 still checks account identity and capacity where it did before. Cancellation,
 expiry, reverse time, unknown resources and unresolved prior mutations fail closed.
-The account command keeps one clock record across both connections; once a
+The account command keeps one clock record across all connections; once a
 sample goes backwards, a later sample cannot make that command valid again.
 HTTP statuses, other errors and other commands cannot authorize this retry.
 Only a privately identified failed account read can produce the exact-key

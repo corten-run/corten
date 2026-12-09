@@ -14,6 +14,8 @@ import { fleetCatalogCommand, fleetCatalogSlugs, providerCreateHost } from "./cl
 import { readClosureDetails, providerBaseMode, providerDiagnostic, providerFailure, providerUserData, quarantineCensusTargets, unsentDelete } from "./cloud-options.mjs";
 
 const origin = "https://api.digitalocean.com";
+const accountRetryPauseMs = 100;
+const accountRetryErrors = new Set(["ECONNRESET", "EPIPE", "ETIMEDOUT"]);
 const stopped = (uncertain = false, diagnostic) => Object.assign(new Error("provider control failed; preserve state/evidence/host"),
   uncertain ? { controlUncertain: true } : {}, diagnostic ? { providerDiagnostic: diagnostic } : {});
 const refused = (diagnostic) => ({ status: 1, stdout: "", stderr: "", providerDiagnostic: diagnostic, error: stopped(false, diagnostic) });
@@ -138,12 +140,12 @@ function restRequest({ method, path, credential, body, timeout, readDeadline = I
     const complete = (proof) => {
       if (settled) return;
       settled = true; clearTimeout(timer); clearInterval(cancellation); resources.notify.delete(closed);
-      const { detail, result, reset } = outcome;
+      const { detail, result, retakeAccount } = outcome;
       if (detail) {
         const error = stopped(true, diagnosticCode ? { code: diagnosticCode, detail } : undefined);
         if (deleteProofExpiresAtMs !== undefined && method === "DELETE" && !sendEntered && !record.responseSeen
           && (!connectEntered || req instanceof ClientRequest && req.destroyed && !req.headersSent)) unsentDeletes.add(error);
-        if (proof) closedReads.set(error, { at: lastTime, reset });
+        if (proof) closedReads.set(error, { at: lastTime, retakeAccount });
         reject(error);
       } else {
         if (proof) closedReads.set(result, { at: lastTime });
@@ -155,7 +157,7 @@ function restRequest({ method, path, credential, body, timeout, readDeadline = I
       if (inTime() && !interrupted()) complete(true);
       else { if (!outcome.detail) outcome = { detail: "internal-refusal" }; complete(false); }
     };
-    const finish = (detail, result, reset = false) => {
+    const finish = (detail, result, retakeAccount = false) => {
       if (settled) return;
       if (outcome) {
         // Expiry/cancellation during closure must not turn a rejected read into
@@ -166,7 +168,7 @@ function restRequest({ method, path, credential, body, timeout, readDeadline = I
         }
         return;
       }
-      outcome = { detail, result, reset };
+      outcome = { detail, result, retakeAccount };
       if (detail) {
         req?.destroy();
       }
@@ -233,7 +235,7 @@ function restRequest({ method, path, credential, body, timeout, readDeadline = I
       if (account) req.once("information", () => { informationSeen = true; });
       req.on("error", (error) => finish("request-error", undefined,
         account && !outcome && record.native && !record.responseSeen && !informationSeen && Error.isError(error)
-          && Object.getOwnPropertyDescriptor(error, "code")?.value === "ECONNRESET"));
+          && accountRetryErrors.has(Object.getOwnPropertyDescriptor(error, "code")?.value)));
       const timerStart = now();
       if (readCode && !(timerStart < expires)) { finish("deadline"); return; }
       const remaining = Math.max(1, expires - timerStart);
@@ -276,18 +278,26 @@ export function createProviderEngine({ repo, spawn = spawnSync, connect = httpsR
   const nativeRequest = (options) => restRequest(options, connect, resources);
   request ??= (options) => options.method === "GET" && options.path === "/v2/account" ? requestAccount(options) : nativeRequest(options);
   async function requestAccount(options) {
-    try { return await nativeRequest(options); }
-    catch (error) {
-      const proof = closedReads.get(error);
-      if (!proof?.reset || unsafe || mutationPending) throw error;
-      // Spend the same command budget and keep the captured credential. No
-      // outward diagnostic can authorize a retry or stand in for native close.
-      try { await controlCheckpoint(interrupted); }
-      catch { throw stopped(true, providerFailure(error)); }
-      const current = options.now();
-      if (!(current >= proof.at && current < options.readDeadline))
-        throw stopped(true, providerFailure(error));
-      return nativeRequest({ ...options, timeout: Math.ceil(options.readDeadline - current) });
+    for (let attempt = 1; ; attempt++) {
+      try { return await nativeRequest(options); }
+      catch (error) {
+        const proof = closedReads.get(error);
+        if (attempt === 3 || !proof?.retakeAccount || unsafe || mutationPending) throw error;
+        // The private close proof, not the public diagnostic, authorizes a new
+        // GET with the same credential and command deadline.
+        const uncertain = () => stopped(true, providerFailure(error));
+        const current = options.now();
+        if (!(current >= proof.at && current < options.readDeadline) || interrupted()) throw uncertain();
+        if (options.readDeadline - current <= accountRetryPauseMs) throw error;
+        try {
+          await sleep(accountRetryPauseMs);
+          await controlCheckpoint(interrupted);
+        } catch { throw uncertain(); }
+        const next = options.now();
+        if (!(next >= current && next < options.readDeadline) || unsafe || mutationPending || resources.live.size)
+          throw uncertain();
+        options = { ...options, timeout: Math.ceil(options.readDeadline - next) };
+      }
     }
   }
   let credential, context;
